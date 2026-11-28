@@ -804,13 +804,6 @@ public static class ClusterRuntime
         ClusterSeams.RaiseServicesInstalled();
     }
 
-    /// <summary>
-    /// Applies the gateway's handover-config document to this node. Keys this build does not know
-    /// are skipped and named, not fatal: a gateway may run ahead of a node. Returns false if the
-    /// document could not be read or was rejected, so the caller does not latch a revision it never
-    /// applied — latching it regardless turned one unreadable document into a permanent, silent
-    /// divergence (w22, 2026-08-21).
-    /// </summary>
     /// <summary>Console as well as MyLog: the registration document is applied before MyLog exists.</summary>
     private static void LogNodeLine(string line)
     {
@@ -818,6 +811,16 @@ public static class ClusterRuntime
         MyLog.Default?.WriteLineAndConsole(line);
     }
 
+    /// <summary>The handover-config revision this node last pulled; both heartbeats offer their answer to it.</summary>
+    internal static readonly GatewayConfigPull GatewayConfig = new GatewayConfigPull();
+
+    /// <summary>
+    /// Applies the gateway's handover-config document to this node. Keys this build does not know
+    /// are skipped and named, not fatal: a gateway may run ahead of a node. Returns false if the
+    /// document could not be read or was rejected, so the caller does not latch a revision it never
+    /// applied — latching it regardless turned one unreadable document into a permanent, silent
+    /// divergence (w22, 2026-08-21).
+    /// </summary>
     internal static bool ApplyGatewayConfig(JsonElement document)
     {
         if (
@@ -1113,6 +1116,23 @@ public static class ClusterRuntime
                     && heartbeat.RootElement.TryGetProperty("Lobby", out var lobby)
                 )
                     AdminSafeZones.ReceiveLobbyAnchor(lobby);
+                // SE-2036: the World Authority has no persistence heartbeat, so it pulls a handover-config revision it
+                // has not applied here. A fetch that fails is retried on the next heartbeat and never fences the node.
+                try
+                {
+                    GatewayConfig.Offer(
+                        heartbeat.RootElement,
+                        () => Get(m_registryClient, gateway + "/registry/handover-config"),
+                        ApplyGatewayConfig
+                    );
+                }
+                catch (Exception exception)
+                {
+                    LogNodeLine(
+                        "[ClusterPlugin] gateway config pull failed, retrying: "
+                            + SecretRedactor.Redact(exception.Message)
+                    );
+                }
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AccountingClock",

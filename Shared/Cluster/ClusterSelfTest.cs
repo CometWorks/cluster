@@ -120,6 +120,7 @@ internal static partial class ClusterSelfTest
         ("store-payment-async", StorePaymentAsync), // SE-1525
         ("admin-player-markers", AdminPlayerMarkerRules),
         ("admin-menu", AdminMenuRules),
+        ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
     };
 
     /// <summary>

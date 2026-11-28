@@ -3885,7 +3885,6 @@ internal sealed partial class PartitionPersistence
 
     /// <summary>UtcNow ticks when the registry first reported this node Closed (T-0048 memberless release gate).</summary>
     private long m_closedAtTicks;
-    private long m_appliedConfigRevision = -1;
 
     /// <summary>
     /// Hands failed recovery claims back to the registry. T-0317: the registry refuses the release (409
@@ -4492,21 +4491,11 @@ internal sealed partial class PartitionPersistence
                 double clockReceive = ClusterRuntime.LocalMilliseconds;
                 // §2: the gateway's handover-config document wins; a node that missed the PUT fan-out
                 // (or was relaunched) converges within one heartbeat by pulling it.
-                if (
-                    heartbeat.RootElement.TryGetProperty(
-                        "HandoverConfigRevision",
-                        out JsonElement configRevision
-                    )
-                    && configRevision.ValueKind == JsonValueKind.Number
-                    && configRevision.GetInt64() != m_appliedConfigRevision
-                )
-                {
-                    using JsonDocument config = Get(client, "/registry/handover-config");
-                    // Only latch the revision the node actually applied; latching it regardless turned
-                    // an unreadable document into a permanent, silent divergence (w22, 2026-08-21).
-                    if (ClusterRuntime.ApplyGatewayConfig(config.RootElement))
-                        m_appliedConfigRevision = configRevision.GetInt64();
-                }
+                ClusterRuntime.GatewayConfig.Offer(
+                    heartbeat.RootElement,
+                    () => Get(client, "/registry/handover-config"),
+                    ClusterRuntime.ApplyGatewayConfig
+                );
                 // T-0339 (design C): transfers only where the registry says it applies them; absent on an older registry.
                 m_partitions.RegistryTransfer =
                     !m_transferRefused
