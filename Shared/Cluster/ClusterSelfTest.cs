@@ -35,6 +35,7 @@ internal static partial class ClusterSelfTest
         ("membership-atomicity", MembershipAtomicity),
         ("membership-conga", MembershipConga),
         ("membership-pinning", MembershipPinning),
+        ("membership-emptied", MembershipEmptied),
         ("membership-revert", MembershipRevert),
         ("membership-held", MembershipHeld),
         ("membership-registry-hold", MembershipRegistryHold),
@@ -1206,6 +1207,48 @@ internal static partial class ClusterSelfTest
     /// whose entity has not reached the census yet (parallel entity init) must stay PINNED in its
     /// layout - not dissolve and then get a brand-new registered partition minted around it when
     /// the entity finally surfaces.
+    /// SE-2039: a layout whose members all left the census is dropped, and the pass says which: no lineage tells the
+    /// registry. A layout that merges away or only loses some members is not listed, and it is listed once.
+    private static void MembershipEmptied()
+    {
+        PartitionMembership membership = Fresh();
+        membership.Evaluate(new[] { At(1, 0), At(2, 1000), At(3, 50000), At(4, 100000) }, 0);
+        ulong pair = membership.Layouts.Single(layout => layout.Members.Contains(1)).Id;
+        ulong lone = membership.Layouts.Single(layout => layout.Members.Contains(3)).Id;
+        Assert(membership.Emptied.Count == 0, "the first pass empties nothing");
+
+        // One of two members leaves: the layout stays.
+        membership.Evaluate(new[] { At(1, 0), At(3, 50000), At(4, 100000) }, 1);
+        Assert(membership.Emptied.Count == 0, "a layout that keeps a member is not emptied");
+
+        // The only member of a layout leaves: dropped and listed, with the members it had.
+        PartitionMembership.Change[] changes = membership.Evaluate(
+            new[] { At(1, 0), At(4, 100000) },
+            2
+        );
+        Assert(changes.Length == 0, "an emptied layout is no topology change");
+        Assert(
+            membership.Emptied.Count == 1
+                && membership.Emptied[0].Id == lone
+                && membership.Emptied[0].Members.SequenceEqual(new long[] { 3 }),
+            "the emptied layout is listed as it stood"
+        );
+        Assert(
+            membership.Layouts.All(layout => layout.Id != lone),
+            "the emptied layout is dropped"
+        );
+
+        // Listed once: the next pass starts clean.
+        membership.Evaluate(new[] { At(1, 0), At(4, 100000) }, 3);
+        Assert(membership.Emptied.Count == 0, "an emptied layout is listed by one pass only");
+
+        // A merge retires a layout through lineage, not as emptied.
+        changes = membership.Evaluate(new[] { At(1, 0), At(4, 500) }, 100);
+        Assert(changes.Length == 1 && !changes[0].Split, "the two layouts merge");
+        Assert(membership.Emptied.Count == 0, "a merged layout is not emptied");
+        Assert(membership.Layouts.Count == 1 && pair != 0, "one layout is left");
+    }
+
     private static void MembershipPinning()
     {
         PartitionMembership membership = Fresh();

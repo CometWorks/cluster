@@ -484,6 +484,10 @@ public static class ClusterConfig
         // partition unowned once its empty Final is catalogued, and the registry reaps the row. "false" restores
         // holding it, unreported, until the node's drain releases it.
         ["recovery.releaseEmpty"] = "true",
+        // SE-2039: a partition whose last member is destroyed (closed by anything but the cluster: a plugin, the trash,
+        // a grinder) gets an empty Final and is released, and the registry reaps the row. "false" restores keeping the
+        // row, unreported and with the save that still holds the member, until the node's drain releases it.
+        ["recovery.releaseDestroyed"] = "true",
         // SE-1892: "staged" builds a recovery's entities on the staged import's builders (import.stageWorkers) and Adds
         // them over frames of at most activatePerFrame entities in whole physical groups; the partition is owned and
         // its Final captured after the last one. "inline" restores creating every entity in the load frame.
