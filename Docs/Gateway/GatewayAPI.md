@@ -98,8 +98,9 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   hitches per transfer, see `cluster-regression/bin/handover-hitch-report`), `GET /registry/handover-blocked`,
   `POST /registry/handover-blocked/clear`
 - **Handover config**: `GET /registry/handover-config` — the node-pull side of
-  `/admin/v1/handover-config`; nodes fetch it when the heartbeat response's
-  `HandoverConfigRevision` moves
+  `/admin/v1/handover-config`; every node, the World Authority too (SE-2036), fetches it when a
+  heartbeat response's `HandoverConfigRevision` moves, and skips the keys its build does not know.
+  The pull is what applies a document whose push the node refused for such a key
 - **Grants & fencing**: `GET|POST /registry/grants`, `POST /registry/grants/validate`
 - **Saves & lineage**: `GET|POST /registry/saves`, `/registry/saves/newest`,
   `/registry/saves/holders`, `/registry/saves/cover`, `/registry/saves/resolve`,

@@ -475,7 +475,8 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// HandoverImprovements.md §2: PUT merges {key: value} (null removes) into the durable document and
     /// fans it out to every Active node's /cluster/config; a node that misses the fan-out pulls it on
-    /// its next heartbeat (HandoverConfigRevision). The nodes validate keys and values - an unknown key
+    /// its next heartbeat (HandoverConfigRevision), the World Authority too (SE-2036), and applies it
+    /// without the keys its build does not know. The nodes validate keys and values - an unknown key
     /// is reported by the first node that refuses it, in the operation's detail.
     /// </summary>
     private void AdminPutHandoverConfig(HttpListenerContext context, AdminActor actor)
