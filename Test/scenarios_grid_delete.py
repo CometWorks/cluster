@@ -7,12 +7,13 @@ grid, driven by Tools/leftover-ship-sweep.py.
 
 One regular node + WA, no client. Five 27-block probes ('cluster-trash-probe-N') far out: A alone, D 100 m from
 A (same partition), B and C alone, E alone. The sweep keeps A's number and deletes B, C and D; E is closed the
-way trash or combat closes a grid (the test plugin's /test-close-entity) as the control.
+way trash, combat or a plugin closes a grid (the test plugin's /test-close-entity).
 
 * ``P2-GRID-DELETE`` - refusals (wrong name, not here) change nothing; the dry run lists B, C, D; the sweep
   deletes exactly those; A stays. B's and C's partitions, emptied by the delete, get an empty Final and are
-  reaped by the registry, so no recovery can load the grids back. E's emptied partition keeps its row and its
-  last save, which still holds E: the state the delete has to avoid (the earned red, in the same run).
+  reaped by the registry, so no recovery can load the grids back. So is E's partition, which a plain close
+  emptied (SE-2039). Before SE-2039 it kept its row and its last save, which still held E, and the node's drain
+  handed that to the next recovery: a grid stored in the Hangar came back in the world.
 * ``P2-GRID-DELETE-SLOW-FRAME`` - SE-897: the game thread stalls right after the delete of a partition's only grid
   (/test-empty-release-stall), so heartbeats run on the member counts published before it. The partition is still
   released and reaped, not "left alone: it has members again" until the drain.
@@ -165,10 +166,16 @@ def p2_grid_delete(bench) -> None:
     bench.check("the registry reaped the partitions B and C emptied", reaped,
                 json.dumps({k: rows.get(homes[k]) for k in "BC"})[:400])
     bench.check("A's partition is still node-1's", _all_partitions(bench).get(homes["A"]) == NODE)
-    # The earned red: E's partition, emptied by a plain close, keeps its row and its last save still holds E.
-    e_entities = _newest_entities(bench, homes["E"])
-    bench.check("control: the partition a plain close emptied keeps its row and a save holding the grid",
-                homes["E"] in rows and (e_entities or 0) >= 1, json.dumps({"row": rows.get(homes["E"]), "entities": e_entities}))
+    # SE-2039: E's partition, emptied by a plain close, is released and reaped the same way.
+    try:
+        wait_until(lambda: homes["E"] not in _rows(bench), REAP_TIMEOUT, "E's row reaped")
+    except ClusterError:
+        pass
+    rows = _rows(bench)
+    bench.check("the partition a plain close emptied queued its empty release",
+                bool(_lines(bench, NODE, rf"partition {homes['E']} generation \d+ is empty after its last member was destroyed")))
+    bench.check("the registry reaped the partition a plain close emptied", homes["E"] not in rows,
+                json.dumps({"row": rows.get(homes["E"]), "entities": _newest_entities(bench, homes["E"])})[:400])
     bench.exercised(grids=grids, partitions=homes, swept=swept)
 
 

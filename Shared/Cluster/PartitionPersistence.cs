@@ -898,6 +898,8 @@ internal sealed partial class PartitionPersistence
         // T-0193: before the drain gate, so a transition already in flight when the node is closed still
         // reaches its verdict (a committed offline row closes, anything else thaws and the drain takes it).
         UpdateOffline();
+        // SE-2039: before the drain gate too, or the drain's memberless release leaves the old save as the newest.
+        ReleaseDestroyed();
         if (m_closed)
         {
             UpdateDrain();
@@ -4006,7 +4008,11 @@ internal sealed partial class PartitionPersistence
     /// catalogued (<see cref="ReleaseEmptyRecoveries"/>), and the registry reaps the row. Game thread, right after the
     /// close (the closing grid is out of the census already). Null when queued, else why not.
     /// </summary>
-    internal string ReleaseEmptied(ulong partition)
+    internal string ReleaseEmptied(
+        ulong partition,
+        string cause = "an admin grid delete",
+        string ticket = "#1334"
+    )
     {
         string blocker = EmptyReleaseBlocker(partition);
         if (blocker != null)
@@ -4026,9 +4032,52 @@ internal sealed partial class PartitionPersistence
                 + partition
                 + " generation "
                 + generation
-                + " is empty after an admin grid delete; it is released unowned once its empty Final is catalogued (#1334)"
+                + " is empty after "
+                + cause
+                + "; it is released unowned once its empty Final is catalogued ("
+                + ticket
+                + ")"
         );
         return null;
+    }
+
+    /// <summary>SE-2039: partitions whose last members were destroyed and whose empty Final could not be queued yet. Game thread.</summary>
+    private readonly HashSet<ulong> m_destroyedPartitions = new HashSet<ulong>();
+
+    /// <summary>
+    /// SE-2039: a partition whose last member is closed by anything but the cluster (a plugin such as the Hangar storing
+    /// a grid, the trash, a grinder, a death) is dropped by the next sweep and was never saved again. Its row stayed
+    /// here with the save that still holds the member as its newest; the drain released it, and the next recovery
+    /// loaded the member back: a grid in the Hangar and in the world. It now gets what an admin delete gets
+    /// (<see cref="ReleaseEmptied"/>): its empty Final, a release, and the registry reaps the row. Retried every frame
+    /// while a save or a registry request of the partition is in flight. Off with recovery.releaseDestroyed=false. Game thread.
+    /// </summary>
+    private void ReleaseDestroyed()
+    {
+        ulong[] destroyed = m_partitions.TakeDestroyed();
+        if (ClusterConfig.GetBool("recovery.releaseDestroyed"))
+            m_destroyedPartitions.UnionWith(destroyed);
+        else
+            m_destroyedPartitions.Clear();
+        if (
+            m_destroyedPartitions.Count == 0
+            || m_root == null
+            || m_fenced
+            || RegistryEnabled && !m_registryReady
+        )
+            return;
+        foreach (ulong partition in m_destroyedPartitions.ToArray())
+        {
+            // A cluster delete service queued it itself, or something arrived under the id since (a recovery, an import).
+            if (m_emptyRecoveries.ContainsKey(partition) || m_partitions.HasMembers(partition))
+            {
+                m_destroyedPartitions.Remove(partition);
+                continue;
+            }
+            string blocker = ReleaseEmptied(partition, "its last member was destroyed", "SE-2039");
+            if (blocker == null || !OwnsPartition(partition))
+                m_destroyedPartitions.Remove(partition);
+        }
     }
 
     internal enum EmptyRecoveryStep

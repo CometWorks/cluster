@@ -724,6 +724,8 @@ public static class ClusterRuntime
         PartitionManager partitions = new PartitionManager(() =>
             EntityIdAllocator.CurrentRangeIndex
         );
+        // SE-2039: tells a destroyed member from one the cluster moved out
+        Sandbox.Game.Entities.MyEntities.OnEntityDelete += partitions.NoteDeleted;
         m_persistence = new PartitionPersistence(partitions);
         m_partitions = partitions;
         ConcealableContentService.Persistence = m_persistence;

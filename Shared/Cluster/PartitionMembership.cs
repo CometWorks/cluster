@@ -117,6 +117,10 @@ internal sealed class PartitionMembership
     /// <summary>T-0354: the layouts the last pass made around unassigned members (not split outputs) - the caller claims their ids.</summary>
     public List<ulong> Created { get; } = new();
 
+    /// <summary>SE-2039: the layouts the last pass dropped because none of their members is in the census any more, as they
+    /// stood before it. No lineage records this (nothing was merged or moved), so only the caller can tell the registry.</summary>
+    public List<Layout> Emptied { get; } = new();
+
     public void SetDistance(double distance) => m_distance = distance;
 
     /// <summary>
@@ -582,6 +586,7 @@ internal sealed class PartitionMembership
         Member[] members = input.OrderBy(x => x.Id).ToArray();
         Dictionary<long, Member> byId = members.ToDictionary(x => x.Id);
         Created.Clear();
+        Emptied.Clear();
         HeldMerges = 0;
         HoldoffsStarted.Clear();
         DeferredSplits.Clear();
@@ -628,7 +633,7 @@ internal sealed class PartitionMembership
                     now < x.PinnedUntil
                         ? x.Pending.Where(id => !byId.ContainsKey(id)).ToArray()
                         : Array.Empty<long>();
-                return x with
+                Layout kept = x with
                 {
                     Members = x
                         .Members.Where(id => byId.ContainsKey(id) || pending.Contains(id))
@@ -637,6 +642,9 @@ internal sealed class PartitionMembership
                     Pending = pending,
                     PinCover = pending.Length == 0 ? null : x.PinCover,
                 };
+                if (kept.Members.Length == 0 && x.Members.Length != 0)
+                    Emptied.Add(x);
+                return kept;
             })
             .Where(x => x.Members.Length != 0)
             .OrderBy(x => x.Id)
