@@ -15,6 +15,7 @@ grid was in the world and in the Hangar.
 
 P2-HANGAR-DUPE, one ship per case, each at its own spot:
   remote    the ship is alone in its partition and the player stores it by name from elsewhere on the node
+  seated    the player sits in the ship and stores it; the close puts the body out
   beside    the player stands by the ship, in its partition, and stores it; the partition keeps the body
 then
   leave     the client disconnects; each partition's row and saves are recorded while it settles
@@ -52,7 +53,7 @@ SOURCE, TARGET = "node-1", "node-2"
 NODES = [SOURCE, TARGET]
 FAR = 600_000.0
 SPOT_GAP = 40_000.0
-CASES = [c for c in os.environ.get("SE2039_CASES", "remote,beside").split(",") if c]
+CASES = [c for c in os.environ.get("SE2039_CASES", "remote,seated,beside").split(",") if c]
 # How long the partitions are watched after the player left
 SETTLE = int(os.environ.get("SE2039_SETTLE", "30"))
 HANGAR_CFG = (
@@ -194,26 +195,35 @@ def run(bench) -> None:
     ships: dict[str, dict] = {}
     for index, case in enumerate(CASES):
         spot = (FAR + index * SPOT_GAP, 0.0, 0.0)
-        if case == "beside":
+        if case != "remote":
             api.character_teleport(*spot)
-        probe = cluster.node(SOURCE, f"/trash-test-spawn?x={spot[0] + 30}&y=0&z=0&static=false&blocks=27", "POST")
+        if case == "seated":
+            # A ship with seats, and the player in one of them when the store closes it
+            probe = cluster.node(SOURCE, f"/rich-test-spawn?kind=lounge&x={spot[0] + 30}&y=0&z=0", "POST")["grids"][0]
+            cluster.node(SOURCE, f"/rich-test-act?grid={probe['grid']}&action=seat&target={character}", "POST")
+        else:
+            probe = cluster.node(SOURCE, f"/trash-test-spawn?x={spot[0] + 30}&y=0&z=0&static=false&blocks=27", "POST")
         grid, name = int(probe["grid"]), probe["name"]
-        want = sorted((grid, character)) if case == "beside" else [grid]
 
         def home():
+            """The ship's partition once it holds what the case needs: the ship, and the body or nothing else"""
             now = members()
             partition = now.get(grid, (None, None))[1]
-            mine = sorted(k for k, v in now.items() if v[1] == partition)
-            return partition if partition and mine == want else None
+            others = {k for k, v in now.items() if v[1] == partition} - {grid}
+            fits = {"remote": not others, "beside": others == {character}, "seated": others <= {character}}[case]
+            return (partition, sorted(others)) if partition and fits else None
 
         try:
-            partition = wait_until(home, 120, "the ship's partition")
+            partition, others = wait_until(home, 120, "the ship's partition")
         except ClusterError:
-            partition = None
+            partition, others = None, []
         if not bench.check(
-            f"{case} setup: the ship is {'with the character' if case == 'beside' else 'alone'} in a partition",
-            partition, json.dumps({str(k): v for k, v in members().items()})[:600]):  # fmt: skip
+            f"{case} setup: the ship is in a partition {'of its own' if case == 'remote' else 'with the player'}",
+            partition,
+            json.dumps({str(k): v for k, v in members().items()})[:600],
+        ):
             raise ClusterError("the ship's partition is not as the case needs it")
+        want = [grid, *others]
 
         def captured():
             _try(lambda: cluster.node(SOURCE, f"/save-capture?partition={partition}", "POST"))
@@ -230,7 +240,7 @@ def run(bench) -> None:
             raise ClusterError("no save of the ship")
 
         # -- store ---------------------------------------------------------------------------------
-        reply = hangar(api, f"save {name}")
+        reply = hangar(api, f"save {grid}")  # by id: the SDK keeps only the first word of a name
         try:
             wait_until(lambda: grid not in members(), 30, "the ship out of the world")
             gone = True
@@ -238,7 +248,7 @@ def run(bench) -> None:
             gone = False
         bench.check(f"{case} store: the Hangar took the ship out of the world", "Saved" in reply and gone, reply)
         bench.check(f"{case} store: the player's Hangar holds it once", stored(name) == 1, str(stored(name)))
-        ships[case] = {"grid": grid, "name": name, "partition": partition, "reply": reply}
+        ships[case] = {"grid": grid, "name": name, "partition": partition, "with": others, "reply": reply}
     bench.record("ships", ships)
     partitions = [ship["partition"] for ship in ships.values()]
     watch("stored", partitions, 10)
