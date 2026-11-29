@@ -26,8 +26,9 @@ internal static partial class SelfTest
                     .Partitions()
                     .Single(x => x.Partition == partition)
                     .Generation;
-                SaveId Save(int sequence)
+                SaveId Save(int time)
                 {
+                    int sequence = time + 1;
                     var id = new SaveId(partition, generation, sequence);
                     registry.RegisterSave(
                         id,
@@ -36,7 +37,7 @@ internal static partial class SelfTest
                         SaveKind.Periodic,
                         1,
                         $"c{sequence}",
-                        sequence,
+                        time,
                         $"one/{sequence}",
                         "http://one"
                     );
@@ -66,12 +67,12 @@ internal static partial class SelfTest
                     "shutdown",
                 ];
                 Assert(registry.AdminSnapshots().Select(x => x.SnapshotId).SequenceEqual(expected));
-                // The saves only the expired snapshots named (1-9) go; the kept snapshots' saves stay.
+                // The saves only the expired snapshots named (times 1-9) go; the kept snapshots' saves stay.
                 Assert(
                     deletes
                         .Select(x => x.SaveId.Sequence)
                         .Order()
-                        .SequenceEqual(Enumerable.Range(1, 9).Select(x => (long)x))
+                        .SequenceEqual(Enumerable.Range(2, 9).Select(x => (long)x))
                 );
                 // A second pass expires nothing more.
                 Assert(registry.PlanRetention().Length == 0);
