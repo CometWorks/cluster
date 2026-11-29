@@ -87,9 +87,7 @@ internal static partial class SelfTest
                     TimeSpan.FromSeconds(600)
                 )
             )
-                Assert(
-                    registry.AdminSnapshots().Select(x => x.SnapshotId).SequenceEqual(expected)
-                );
+                Assert(registry.AdminSnapshots().Select(x => x.SnapshotId).SequenceEqual(expected));
         }
         finally
         {
