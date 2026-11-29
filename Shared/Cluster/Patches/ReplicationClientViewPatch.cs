@@ -723,6 +723,8 @@ public static class ReplicationClientViewPatch
             );
         ReplicationNetworkIdPatch.RequireComplete(server);
         ValidateBindings(server, clientState, state);
+        // SE-2052: whatever this node kept of the client's inventories from an earlier visit is stale now.
+        InventoryViewKeep.ForgetClient(server, endpoint.Id);
         Dictionary<ClientReplicableState, IMyReplicable> resolved =
             new Dictionary<ClientReplicableState, IMyReplicable>();
         HashSet<uint> adopted = new HashSet<uint>();
@@ -801,6 +803,23 @@ public static class ReplicationClientViewPatch
                             + exported.NetworkId
                     );
                 abandoned++;
+                // SE-2052: the client keeps its copy of a left-out inventory and its message ids; when this node
+                // adds it later (the child repair), it continues from the source's ids instead of 0.
+                if (
+                    exported.InventoryMessageIds.Count != 0
+                    && server.m_networkIDToObject.TryGetValue(
+                        new NetworkId(exported.NetworkId),
+                        out IMyNetObject leftObject
+                    )
+                    && leftObject is IMyReplicable left
+                    && ClusterConfig.GetBool("handover.inventoryCounters")
+                )
+                    InventoryViewKeep.KeepExported(
+                        GroupsOf(server, left),
+                        endpoint,
+                        exported.InventoryMessageIds,
+                        exported.InventoryHeld
+                    );
                 if (!ReplicationNetworkIdPatch.WasDropped(server, exported.NetworkId))
                     MyLog.Default?.WriteLine(
                         $"client_view_adopt_dropped client={endpoint.Id.Value} networkId={exported.NetworkId} reason=unresolved"
@@ -1469,36 +1488,46 @@ public static class ReplicationClientViewPatch
             {
                 data.ClientItems.Clear();
                 data.ClientItemsSorted.Clear();
-                foreach (InventoryHeldItem item in each.Items)
+                foreach (MyEntityInventoryStateGroup.ClientInvetoryData row in HeldRows(each))
                 {
-                    // An item of a definition this node does not have is left out: the next change of that
-                    // inventory then sends it as new.
-                    if (
-                        !MyDefinitionId.TryParse(item.Definition, out MyDefinitionId id)
-                        || MyObjectBuilderSerializerKeen.CreateNewObject(id)
-                            is not MyObjectBuilder_PhysicalObject content
-                    )
-                        continue;
-                    MyFixedPoint amount = default;
-                    amount.RawValue = item.AmountRaw;
-                    MyEntityInventoryStateGroup.ClientInvetoryData row =
-                        new MyEntityInventoryStateGroup.ClientInvetoryData
-                        {
-                            Item = new MyPhysicalInventoryItem(amount, content)
-                            {
-                                ItemId = item.ItemId,
-                            },
-                            Amount = amount,
-                            GasAmount = item.Gas,
-                        };
                     data.ClientItems.Add(row);
-                    data.ClientItemsSorted[item.ItemId] = row;
+                    data.ClientItemsSorted[row.Item.ItemId] = row;
                 }
                 data.Dirty = true;
             }
             markDirty(inventories[each.Group]);
         }
         return held.Count;
+    }
+
+    /// <summary>The source's record of the client's items as rows of the target's record. An item of a definition this
+    /// node does not have is left out: the next change of that inventory then sends it as new.</summary>
+    internal static List<MyEntityInventoryStateGroup.ClientInvetoryData> HeldRows(
+        InventoryHeld held
+    )
+    {
+        List<MyEntityInventoryStateGroup.ClientInvetoryData> rows =
+            new List<MyEntityInventoryStateGroup.ClientInvetoryData>();
+        foreach (InventoryHeldItem item in held.Items)
+        {
+            if (
+                !MyDefinitionId.TryParse(item.Definition, out MyDefinitionId id)
+                || MyObjectBuilderSerializerKeen.CreateNewObject(id)
+                    is not MyObjectBuilder_PhysicalObject content
+            )
+                continue;
+            MyFixedPoint amount = default;
+            amount.RawValue = item.AmountRaw;
+            rows.Add(
+                new MyEntityInventoryStateGroup.ClientInvetoryData
+                {
+                    Item = new MyPhysicalInventoryItem(amount, content) { ItemId = item.ItemId },
+                    Amount = amount,
+                    GasAmount = item.Gas,
+                }
+            );
+        }
+        return rows;
     }
 
     /// <returns>False when the target's inventory groups do not line up with the exported ones (nothing is set).</returns>

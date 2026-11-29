@@ -2015,6 +2015,39 @@ internal static partial class ClusterSelfTest
                 && redeliveredData.ClientItems[0].Item.ItemId == iron.ItemId,
             "a re-delivered inventory takes the source's record of the client's items, not its deltas"
         );
+
+        // SE-2052: an inventory taken out of the client's view without a destroy keeps the node's record for when it
+        // comes back; a destroy sent to the client discards it.
+        var kept = Group();
+        var keptData = kept.m_clientInventoryUpdate[endpoint];
+        keptData.CurrentMessageId = 7;
+        keptData.ClientItems.Add(sourceData.ClientItems[0]);
+        keptData.ClientItems.Add(sourceData.ClientItems[0]);
+        keptData.ClientItemsSorted[iron.ItemId] = sourceData.ClientItems[0];
+        keptData.SendPackets[200] = sent;
+        InventoryViewKeep.Keep(kept, endpoint);
+        kept.m_clientInventoryUpdate.Remove(endpoint);
+        kept.CreateClientData(endpoint);
+        var back = kept.m_clientInventoryUpdate[endpoint];
+        Assert(
+            InventoryViewKeep.Restore(kept, endpoint)
+                && back.CurrentMessageId == 7
+                && back.Dirty
+                && back.ClientItems.Count == 1
+                && back.ClientItems[0].Item.ItemId == iron.ItemId
+                && back.FailedIncompletePackets.Count == 1,
+            "an inventory added back to a client's view continues the kept message ids and record, one row per item"
+        );
+        Assert(!InventoryViewKeep.Restore(kept, endpoint), "a kept record is put back once");
+        InventoryViewKeep.Keep(kept, endpoint);
+        InventoryViewKeep.Forget(kept, endpoint.Id);
+        kept.m_clientInventoryUpdate.Remove(endpoint);
+        kept.CreateClientData(endpoint);
+        Assert(
+            !InventoryViewKeep.Restore(kept, endpoint)
+                && kept.m_clientInventoryUpdate[endpoint].CurrentMessageId == 0,
+            "after a destroy sent to the client the inventory starts again at message id 0"
+        );
     }
 
     private static void StaleHomeCopy()
