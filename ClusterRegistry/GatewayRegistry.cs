@@ -6272,6 +6272,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                     : !_state.Nodes.Keys.Any(HolderUsable)
             )
                 return [];
+            // SE-2054: old snapshots stop pinning their saves.
+            bool expired = ExpireSnapshots() != 0;
             HashSet<SaveId> retained = _state
                 .Saves.Values.GroupBy(x => x.SaveId.Partition)
                 .SelectMany(x =>
@@ -6370,7 +6372,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             result.AddRange(PlanGlobalRetention());
             // SE-1347: and the copies of retained saves above the copy target (CopyTrim.cs).
             result.AddRange(PlanCopyTrim());
-            bool changed = ArchiveRetired(needed) != 0 || result.Count != 0;
+            bool changed = ArchiveRetired(needed) != 0 || result.Count != 0 || expired;
             // T-0400: the archive retention pass, in the same pass and lock, against the same `needed`: a partition
             // still archived here is reached by no live cover and no snapshot.
             if (SweepArchivedFiles(needed, archiveDue))
