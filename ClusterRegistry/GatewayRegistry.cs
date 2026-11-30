@@ -11,6 +11,7 @@ namespace ClusterRegistry;
 internal sealed partial class GatewayRegistry : IDisposable
 {
     internal static readonly TimeSpan HandoverFinalizationLease = TimeSpan.FromSeconds(20);
+
     // SE-2013: 45 s, was 15 s. A World Authority's startup frames reached 11 s on live and passed 15 s on a slower
     // host (journal catch-up plus a heap dump), and the Closed WA took the whole cluster down with it.
     private static readonly TimeSpan SimulationStallDrain = TimeSpan.FromSeconds(45);
@@ -9933,7 +9934,9 @@ internal sealed record NodeJoinRequest(
     string? ControlEndpoint = null,
     string? Host = null,
     int? Pid = null,
-    bool HostStore = false
+    bool HostStore = false,
+    // SE-2094: the build's compatibility contract (ClusterProtocol.Compatibility.Own).
+    string? Compatibility = null
 );
 
 internal sealed class NodeAdmission
@@ -9992,6 +9995,10 @@ internal sealed class NodeAdmission
     public string WorldSettingsHash => _worldSettingsHash;
     public double SyncDistance => _syncDistance;
 
+    /// <summary>SE-2094: a join request without a compatibility contract is refused. On for a real Gateway;
+    /// the self tests build admissions directly and send no contract.</summary>
+    public bool RequireCompatibility { get; init; }
+
     public static NodeAdmission FromEnvironment()
     {
         static string Required(string name) =>
@@ -10023,7 +10030,10 @@ internal sealed class NodeAdmission
                 Path.Combine(Required("CLUSTER_WORLD"), "Sandbox.sbc")
             ),
             syncDistance
-        );
+        )
+        {
+            RequireCompatibility = true,
+        };
     }
 
     public void Validate(NodeJoinRequest request)
@@ -10050,6 +10060,12 @@ internal sealed class NodeAdmission
             Reject("world settings hash");
         if (!double.IsFinite(request.SyncDistance) || request.SyncDistance != _syncDistance)
             Reject("sync distance");
+        // SE-2094: a build that cannot read what this one writes, or the reverse, must not join.
+        if (
+            (RequireCompatibility || request.Compatibility is not null)
+            && ClusterProtocol.Compatibility.Refusal(request.Compatibility) is { } refusal
+        )
+            Reject("compatibility: " + refusal);
     }
 
     public bool AcceptsToken(string token)

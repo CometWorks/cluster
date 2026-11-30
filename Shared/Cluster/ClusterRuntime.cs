@@ -1360,6 +1360,8 @@ public static class ClusterRuntime
             // T-0321: the ADVERTISED endpoint (CLUSTER_NODE_CONTROL_ENDPOINT), the one peers on other hosts can dial;
             // without it the bind, as before.
             ControlEndpoint = AdvertisedControlEndpoint(),
+            // SE-2094: the Gateway refuses a build it cannot run next to.
+            Compatibility = ClusterProtocol.Compatibility.Own,
         };
         using StringContent content = new StringContent(
             JsonSerializer.Serialize(request),

@@ -60,6 +60,17 @@ if (args.Length == 2 && args[0] == "--plugin-sdk-contract")
     return;
 }
 
+// SE-2094: the build's compatibility contract, for the release package and the deploy tooling.
+if (args.Length == 1 && args[0] == "--compatibility")
+{
+    Console.WriteLine(
+        ClusterProtocol.Compatibility.Json(
+            typeof(ClusterProtocol.Compatibility).Assembly.GetName().Version!.ToString(3)
+        )
+    );
+    return;
+}
+
 // Build/release.sh records the game version the plugins were built against (SE-1655).
 if (args.Length == 2 && args[0] == "--game-version")
 {

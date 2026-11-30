@@ -10866,6 +10866,47 @@ internal static partial class SelfTest
                     registry.RegisterNode(valid with { WorldSettingsHash = "other" })
                 );
                 AssertConflict(() => registry.RegisterNode(valid with { SyncDistance = 2999 }));
+                // SE-2094: a contract that is sent is checked: one side must read what the other writes.
+                AssertConflict(() =>
+                    registry.RegisterNode(valid with { Compatibility = "handover-capture=3:3-3" })
+                );
+                AssertConflict(() => registry.RegisterNode(valid with { Compatibility = "junk" }));
+                Assert(ClusterProtocol.Compatibility.Refusal(null) != null); // a real Gateway requires one
+                Assert(
+                    ClusterProtocol.Compatibility.Refusal(ClusterProtocol.Compatibility.Own) == null
+                );
+                // The reader ships first: a build that reads 2-3 and still writes 2 runs next to this one,
+                // the build that then writes 3 does not.
+                string Bumped(int writes, int to) =>
+                    ClusterProtocol.Compatibility.Own.Replace(
+                        "handover-capture=2:2-2",
+                        $"handover-capture={writes}:2-{to}"
+                    );
+                Assert(Bumped(2, 3) != ClusterProtocol.Compatibility.Own);
+                Assert(ClusterProtocol.Compatibility.Refusal(Bumped(2, 3)) == null);
+                Assert(
+                    ClusterProtocol.Compatibility.Refusal(Bumped(3, 3))
+                        == "handover-capture: the node writes 3, the Gateway reads 2-2"
+                );
+                // A surface this build does not know is fine while the other side writes nothing on it.
+                Assert(
+                    ClusterProtocol.Compatibility.Refusal(
+                        ClusterProtocol.Compatibility.Own + ";new-thing=0:1-1"
+                    ) == null
+                );
+                Assert(
+                    ClusterProtocol.Compatibility.Refusal(
+                        ClusterProtocol.Compatibility.Own + ";new-thing=1:1-1"
+                    ) != null
+                );
+                // A surface the other side lacks, which this build writes.
+                Assert(ClusterProtocol.Compatibility.Refusal("registry-api=1:1-1") != null);
+                // The contract follows the constants it describes.
+                Assert(Surface("handover-capture").Writes == HandoverCapture.Format);
+                Assert(
+                    Surface("plugin-bus").Writes
+                        == new PluginSdk.Clustering.PluginRequest().Protocol
+                );
                 Assert(registry.Nodes().Length == 0);
                 registry.RegisterNode(valid);
                 registry.RegisterNode(
@@ -11062,6 +11103,9 @@ internal static partial class SelfTest
                 )
         );
     }
+
+    private static ClusterProtocol.Compatibility.Surface Surface(string name) =>
+        ClusterProtocol.Compatibility.Surfaces.Single(x => x.Name == name);
 
     private static NodeJoinRequest Join(
         string node,

@@ -1,0 +1,171 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
+namespace ClusterProtocol;
+
+/// <summary>
+/// The compatibility contract of this build (SE-2094): for every surface that crosses a process or a
+/// build boundary, the version this build writes and the range of versions it reads. Two builds may run
+/// in one cluster (an online roll-out, SE-2093) only when each reads what the other writes, on every
+/// surface. Nodes and the World Authority send <see cref="Own"/> when they join and the Gateway refuses a
+/// build it is not compatible with; <c>ClusterRegistry --compatibility</c> prints it for the release
+/// package and the deploy tooling. See Docs/Compatibility.md for the rules of changing a surface.
+/// </summary>
+internal static class Compatibility
+{
+    /// <summary>One surface: <paramref name="Writes"/> is the version this build emits (0: it emits none
+    /// yet), <paramref name="ReadsFrom"/>..<paramref name="ReadsTo"/> the versions it accepts.</summary>
+    internal readonly record struct Surface(string Name, int Writes, int ReadsFrom, int ReadsTo);
+
+    // Bump a surface in the pull request that changes it. A change old builds cannot read ships in two
+    // releases: first the reader (ReadsTo goes up, Writes stays), then the writer.
+    internal static readonly Surface[] Surfaces =
+    {
+        // Join request and reply, heartbeat and the other JSON calls of a node on the registry.
+        new("registry-api", 1, 1, 1),
+        // Gateway to node link: connect key SE-ClusterNodeLink-v2 and the NodeLinkMessage kinds.
+        new("node-link", 2, 2, 2),
+        // Node control server routes the Gateway and peer nodes call: capture, import, adopt, snapshot.
+        new("node-control", 1, 1, 1),
+        // Handover capture frame (HandoverCapture.Format).
+        new("handover-capture", 2, 2, 2),
+        // Client state inside a handover (ClientHandoverCodec, magic CHV1).
+        new("handover-client", 1, 1, 1),
+        // Plugin states carried by a handover (PluginHandoverService).
+        new("handover-plugins", 1, 1, 1),
+        // Partition save container (PartitionSaveFile: LegacyVersion 1, ProfileVersion 2), also the handover sector.
+        new("partition-save", 2, 1, 2),
+        // Delta body of a partition snapshot (DeltaCodec, magic MPSD).
+        new("partition-delta", 1, 1, 1),
+        // Global state envelope and the payloads of the cluster's own subsystems, commands included.
+        new("global-state", 1, 1, 1),
+        // Global command journal entries held by the Gateway.
+        new("global-journal", 1, 1, 1),
+        // World Authority global save (GlobalSaveFile: 1 is the body without magic, 2 has BodyMagic).
+        new("global-save", 2, 1, 2),
+        // Voxel journal entries and batches (VoxelJournalCodec, VoxelJournalService).
+        new("voxel-journal", 1, 1, 1),
+        // Plugin bus requests and messages (PluginProtocol.cs, shared with Magnetar's PluginSdk).
+        new("plugin-bus", 1, 1, 1),
+    };
+
+    /// <summary>This build's contract as sent in the join request: <c>name=writes:from-to;...</c>.</summary>
+    internal static readonly string Own = Encode(Surfaces);
+
+    internal static string Encode(IEnumerable<Surface> surfaces) =>
+        string.Join(
+            ";",
+            surfaces.Select(x =>
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{x.Name}={x.Writes}:{x.ReadsFrom}-{x.ReadsTo}"
+                )
+            )
+        );
+
+    /// <summary>Parses <see cref="Encode"/>'s text; null when it is malformed.</summary>
+    internal static Surface[]? Parse(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+        var result = new List<Surface>();
+        foreach (string item in text.Split(';'))
+        {
+            // Names contain '-', so the name is cut off at '=' first.
+            int equals = item.IndexOf('=');
+            string[] parts =
+                equals < 0
+                    ? Array.Empty<string>()
+                    : new[] { item.Substring(0, equals) }
+                        .Concat(item.Substring(equals + 1).Split(':', '-'))
+                        .ToArray();
+            if (
+                parts.Length != 4
+                || parts[0].Length == 0
+                || !int.TryParse(
+                    parts[1],
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out int writes
+                )
+                || !int.TryParse(
+                    parts[2],
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out int from
+                )
+                || !int.TryParse(
+                    parts[3],
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out int to
+                )
+                || from > to
+                || result.Any(x => x.Name == parts[0])
+            )
+                return null;
+            result.Add(new Surface(parts[0], writes, from, to));
+        }
+        return result.ToArray();
+    }
+
+    /// <summary>Why builds <paramref name="a"/> and <paramref name="b"/> may not run together, or null
+    /// when each reads everything the other writes. The names label the sides in the message.</summary>
+    internal static string? Mismatch(
+        IReadOnlyCollection<Surface> a,
+        IReadOnlyCollection<Surface> b,
+        string aName,
+        string bName
+    ) => Unread(a, b, aName, bName) ?? Unread(b, a, bName, aName);
+
+    private static string? Unread(
+        IReadOnlyCollection<Surface> writer,
+        IReadOnlyCollection<Surface> reader,
+        string writerName,
+        string readerName
+    )
+    {
+        foreach (Surface written in writer)
+        {
+            if (written.Writes == 0)
+                continue;
+            Surface read = reader.FirstOrDefault(x => x.Name == written.Name);
+            if (read.Name is null)
+                return $"{written.Name}: {writerName} writes {written.Writes}, {readerName} does not know the surface";
+            if (written.Writes < read.ReadsFrom || written.Writes > read.ReadsTo)
+                return $"{written.Name}: {writerName} writes {written.Writes}, {readerName} reads {read.ReadsFrom}-{read.ReadsTo}";
+        }
+        return null;
+    }
+
+    /// <summary>Why a joining build with the contract text <paramref name="theirs"/> is refused by this
+    /// build, or null when the two may run together.</summary>
+    internal static string? Refusal(string? theirs)
+    {
+        Surface[]? parsed = Parse(theirs);
+        if (parsed is null)
+            return string.IsNullOrWhiteSpace(theirs)
+                ? "the build declares no compatibility contract"
+                : "malformed compatibility contract";
+        return Mismatch(parsed, Surfaces, "the node", "the Gateway");
+    }
+
+    /// <summary>The contract as the JSON the deploy tooling compares (scripts/deploy-octahedron/compat.py).</summary>
+    internal static string Json(string version) =>
+        "{\"component\":\"cluster\",\"version\":\""
+        + version
+        + "\",\"surfaces\":{"
+        + string.Join(
+            ",",
+            Surfaces.Select(x =>
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"\"{x.Name}\":{{\"writes\":{x.Writes},\"reads\":[{x.ReadsFrom},{x.ReadsTo}]}}"
+                )
+            )
+        )
+        + "}}";
+}

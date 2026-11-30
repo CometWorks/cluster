@@ -142,7 +142,9 @@ SDK_CONTRACT="$(dotnet "$REGISTRY_OUT/ClusterRegistry.dll" --plugin-sdk-contract
 SE_VERSION="$(dotnet "$REGISTRY_OUT/ClusterRegistry.dll" --game-version "$GAME_DIRECTORY")"
 [[ "$SE_VERSION" =~ ^[0-9]+\.[0-9]{3}\.[0-9]{3}$ ]] || { echo "could not read SE_VERSION from $GAME_DIRECTORY" >&2; exit 1; }
 echo "== Built for Space Engineers $SE_VERSION"
-python3 - "$STAGING/cli/deployment-capabilities.json" "${SDK_DIRECTORY}PluginSdk.dll" "$SDK_CONTRACT" "$SE_VERSION" <<'SDKPIN'
+# SE-2094: which builds this one may run next to in an online roll-out (Docs/Compatibility.md).
+COMPATIBILITY="$(dotnet "$REGISTRY_OUT/ClusterRegistry.dll" --compatibility)"
+python3 - "$STAGING/cli/deployment-capabilities.json" "${SDK_DIRECTORY}PluginSdk.dll" "$SDK_CONTRACT" "$SE_VERSION" "$COMPATIBILITY" <<'SDKPIN'
 import hashlib, json, pathlib, sys
 path = pathlib.Path(sys.argv[1])
 data = json.loads(path.read_text())
@@ -150,6 +152,7 @@ data["pluginSdkSha256"] = hashlib.sha256(pathlib.Path(sys.argv[2]).read_bytes())
 if sys.argv[3]:
     data["pluginSdkContract"] = sys.argv[3]
 data["spaceEngineersVersion"] = sys.argv[4]
+data["compatibility"] = json.loads(sys.argv[5])
 path.write_text(json.dumps(data, separators=(",", ":")) + "\n")
 SDKPIN
 chmod +x "$STAGING/cli/cluster" "$STAGING/cli/cluster-status" "$STAGING/cli/gateway-admin"
