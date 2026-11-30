@@ -59,9 +59,13 @@ internal static class Compatibility
         string.Join(
             ";",
             surfaces.Select(x =>
-                string.Create(
+                string.Format(
                     CultureInfo.InvariantCulture,
-                    $"{x.Name}={x.Writes}:{x.ReadsFrom}-{x.ReadsTo}"
+                    "{0}={1}:{2}-{3}",
+                    x.Name,
+                    x.Writes,
+                    x.ReadsFrom,
+                    x.ReadsTo
                 )
             )
         );
@@ -161,9 +165,13 @@ internal static class Compatibility
         + string.Join(
             ",",
             Surfaces.Select(x =>
-                string.Create(
+                string.Format(
                     CultureInfo.InvariantCulture,
-                    $"\"{x.Name}\":{{\"writes\":{x.Writes},\"reads\":[{x.ReadsFrom},{x.ReadsTo}]}}"
+                    "\"{0}\":{{\"writes\":{1},\"reads\":[{2},{3}]}}",
+                    x.Name,
+                    x.Writes,
+                    x.ReadsFrom,
+                    x.ReadsTo
                 )
             )
         )
