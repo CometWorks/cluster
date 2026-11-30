@@ -24,7 +24,9 @@ Gateway refuses the new build's node and the old node keeps serving.
 
 ``--old-extra`` / ``--new-extra`` add local plugins per build (``node:/path/Plugin`` or
 ``wa:/path/Plugin``, as ``CLUSTER_EXTRA_PLUGINS``), to roll another plugin than the cluster's: give
-the same cluster package twice and the two builds of the plugin as extras.
+the same cluster package twice and the two builds of the plugin as extras, and name the two builds
+with ``--old-label`` / ``--new-label`` (the plugin's commits): the deploy tooling matches a result to
+a release by the cluster package's version, or by these labels when another component rolls.
 
 Usage::
 
@@ -74,7 +76,7 @@ def mismatch(a: dict | None, b: dict | None, a_name: str = OLD, b_name: str = NE
     return None
 
 
-def identity(package: Path, extras: list[str]) -> dict:
+def identity(package: Path, extras: list[str], label: str | None = None) -> dict:
     """What names a build in the result: its manifest and the hash of every plugin file it loads."""
     digest = hashlib.sha256()
     roots = [package / "plugins"] + [Path(entry.partition(":")[2] or entry).expanduser() for entry in extras]
@@ -85,7 +87,7 @@ def identity(package: Path, extras: list[str]) -> dict:
                 digest.update(path.read_bytes())
     manifest = package / "manifest.json"
     return {"package": str(package), "manifest": json.loads(manifest.read_text()) if manifest.is_file() else None,
-            "extras": extras, "plugins": digest.hexdigest(), "compatibility": contract(package)}
+            "extras": extras, "label": label, "plugins": digest.hexdigest(), "compatibility": contract(package)}
 
 
 def _arguments(argv: list[str]) -> argparse.Namespace:
@@ -95,6 +97,8 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--new", required=True, help="unpacked package of the candidate build")
     parser.add_argument("--old-extra", action="append", default=[], help="extra local plugin of the old build")
     parser.add_argument("--new-extra", action="append", default=[], help="extra local plugin of the new build")
+    parser.add_argument("--old-label", help="names the old build of the extras in the result, e.g. its commit")
+    parser.add_argument("--new-label", help="names the new build of the extras in the result")
     parser.add_argument("--expect-refusal", action="store_true",
                         help="the contracts must not match and the Gateway must refuse the new build")
     parser.add_argument("--results", help="results directory (default CLUSTER_TEST_RESULTS/mixed-<run id>)")
@@ -278,8 +282,8 @@ def main(args: argparse.Namespace) -> int:
     results_root = Path(args.results).expanduser() if args.results else HOST.results / f"mixed-{run_id}"
     results_root.mkdir(parents=True, exist_ok=True)
     result_file = results_root / "mixed-bench.json"
-    result = {"run": run_id, "host": os.uname().nodename, "old": identity(old, args.old_extra),
-              "new": identity(new, args.new_extra), "expectRefusal": args.expect_refusal,
+    result = {"run": run_id, "host": os.uname().nodename, "old": identity(old, args.old_extra, args.old_label),
+              "new": identity(new, args.new_extra, args.new_label), "expectRefusal": args.expect_refusal,
               # A selection proves less than the whole bench: only a complete run may gate a roll.
               "complete": not args.scenarios, "scenarios": [], "passed": False}
     result["contract"] = mismatch(result["old"]["compatibility"], result["new"]["compatibility"])
