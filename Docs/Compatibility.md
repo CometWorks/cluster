@@ -26,6 +26,7 @@ this build writes and the range it reads:
 | `global-journal` | the global command journal entries the Gateway holds |
 | `global-save` | the World Authority's global save (`GlobalSaveFile`) |
 | `voxel-journal` | voxel journal entries and batches |
+| `registry-store` | the registry's files, which the next Gateway build reads |
 | `plugin-bus` | plugin bus requests and messages (`PluginProtocol.cs`) |
 
 The game's own serialization inside a save or a handover (object builders, the replication type
@@ -45,9 +46,12 @@ only while the other side writes nothing on it (`Writes` 0).
 - **At admission.** A node or World Authority sends its contract in the join request
   (`Compatibility`). The Gateway refuses the join with 409 `Node admission rejected: compatibility:
   <surface>: ...` when the rule does not hold against its own build, and when the request carries no
-  contract at all. A 409 is terminal for the node. The Gateway does not roll online, so it is always
-  on the build the roll started from; a candidate that the current build cannot run next to never gets
-  a partition.
+  contract at all. A 409 is terminal for the node. A candidate that the Gateway's build cannot
+  run next to never gets a partition.
+- **When a Gateway starts.** The registry keeps the contract each node joined with. A Gateway that starts
+  over nodes with a live lease (an update of the Gateway by quick reconnect, SE-2104) checks them with the
+  same rule and refuses to start when one does not match: `This Gateway build cannot take over the running
+  nodes: ...`. Registrations left by a full stop have no live lease and are not checked.
 - **In the release package.** `ClusterRegistry --compatibility` prints the contract as JSON, and
   `Build/release.sh` writes it into `cli/deployment-capabilities.json` as `compatibility`. The deploy
   tooling compares the packages of the running and the candidate release with the same rule before it
@@ -104,7 +108,7 @@ check is the tooling's and the bench's (`--old-extra` / `--new-extra`).
 
 ## What the contract does not cover
 
-- The Gateway and the registry store. They do not roll online.
+- Client connections. A Gateway update disconnects every client; they reconnect (SE-2104).
 - Game, Magnetar and loader updates, and anything else admission already requires to be identical.
 - Behavior. Two builds can read each other's data and still disagree about what to do with it. That is
   what the mixed-build bench and the soak after each roll step are for.

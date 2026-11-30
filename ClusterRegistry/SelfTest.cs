@@ -10908,7 +10908,23 @@ internal static partial class SelfTest
                         == new PluginSdk.Clustering.PluginRequest().Protocol
                 );
                 Assert(registry.Nodes().Length == 0);
-                registry.RegisterNode(valid);
+                // SE-2094: the contract a node joined with stays in its registration, and a Gateway build that
+                // cannot run next to a live node refuses to take over.
+                NodeRegistration joined = registry.RegisterNode(
+                    valid with
+                    {
+                        Compatibility = ClusterProtocol.Compatibility.Own,
+                    }
+                );
+                Assert(joined.Compatibility == ClusterProtocol.Compatibility.Own);
+                Assert(registry.AdoptionRefusal() == null);
+                joined.Compatibility = Bumped(3, 3);
+                Assert(
+                    registry.AdoptionRefusal()
+                        == "handover-capture: node node writes 3, this Gateway reads 2-2"
+                );
+                joined.LeaseExpires = DateTimeOffset.MinValue; // gone: a leftover of a full stop
+                Assert(registry.AdoptionRefusal() == null);
                 registry.RegisterNode(
                     Join(
                         "current",

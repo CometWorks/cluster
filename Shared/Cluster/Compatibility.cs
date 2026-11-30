@@ -48,6 +48,8 @@ internal static class Compatibility
         new("global-save", 2, 1, 2),
         // Voxel journal entries and batches (VoxelJournalCodec, VoxelJournalService).
         new("voxel-journal", 1, 1, 1),
+        // The registry's files (GatewayRegistry WAL and snapshot records CGR1 to CGR3), read by the next Gateway build.
+        new("registry-store", 3, 1, 3),
         // Plugin bus requests and messages (PluginProtocol.cs, shared with Magnetar's PluginSdk).
         new("plugin-bus", 1, 1, 1),
     };

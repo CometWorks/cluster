@@ -449,6 +449,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         ? gatewayHost
                         : null
                 );
+        // SE-2094: a Gateway started over running nodes (an update by quick reconnect) must be able to run next to them.
+        if (_registry?.AdoptionRefusal() is { } refusal)
+            throw new InvalidOperationException(
+                "This Gateway build cannot take over the running nodes: " + refusal
+            );
         if (_registry != null)
         {
             _registry.EventSink = (type, target, data) =>

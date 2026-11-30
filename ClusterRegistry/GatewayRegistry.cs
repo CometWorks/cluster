@@ -1005,6 +1005,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 Spare = _state.SpareNodes.Contains(node),
                 Host = string.IsNullOrWhiteSpace(request.Host) ? controlled?.Host : request.Host,
                 Pid = request.Pid,
+                Compatibility = request.Compatibility,
             };
             registration.Activated = registration.Spare ? null : now;
             if (controlled != null)
@@ -3229,6 +3230,39 @@ internal sealed partial class GatewayRegistry : IDisposable
                 _state.ClientPartitions[client] = location;
             Persist();
             return location == null ? null : ResolveClientRoute(client, location);
+        }
+    }
+
+    /// <summary>SE-2094: why this Gateway build must not take over the nodes the registry holds, or null. A Gateway
+    /// update by quick reconnect (SE-2104) starts a new build over running nodes that never join again, so the
+    /// contracts they joined with are checked here. Only nodes whose lease is still live count: after a full stop
+    /// the registrations are leftovers of processes that are gone.</summary>
+    public string? AdoptionRefusal()
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = _clock();
+            foreach (NodeRegistration node in _state.Nodes.Values.OrderBy(x => x.Node))
+            {
+                if (
+                    node.State != NodeState.Active
+                    || node.LeaseExpires <= now
+                    || node.Compatibility is null
+                )
+                    continue;
+                string? reason = ClusterProtocol.Compatibility.Parse(node.Compatibility)
+                    is { } contract
+                    ? ClusterProtocol.Compatibility.Mismatch(
+                        contract,
+                        ClusterProtocol.Compatibility.Surfaces,
+                        "node " + node.Node,
+                        "this Gateway"
+                    )
+                    : "node " + node.Node + " holds a malformed compatibility contract";
+                if (reason != null)
+                    return reason;
+            }
+            return null;
         }
     }
 
@@ -9396,6 +9430,10 @@ internal sealed record NodeRegistration(
     /// <summary>T-0320: the host the node process runs on and its pid, as the node reported them at registration.</summary>
     public string? Host { get; set; }
     public int? Pid { get; set; }
+
+    /// <summary>SE-2094: the compatibility contract the node joined with, kept so a Gateway started on another build
+    /// can check the nodes it takes over (<see cref="GatewayRegistry.AdoptionRefusal"/>).</summary>
+    public string? Compatibility { get; set; }
 
     /// <summary>T-0340: the registry told this incarnation, in its registration answer, to keep its saves in its host's
     /// store (GatewayRegistry.NodeUsesHostStore). False: the node keeps them in its own data dir.</summary>
