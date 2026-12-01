@@ -232,7 +232,9 @@ CLEANUP_PROBES = {
     "DEBRIS": ("ownerless, built by the player, in a gap band", 15, "builtBy={player}"),
     # SE-2152: the two grids of one global encounter, in the gap band: a Factorum station and its Prototech Module.
     "GE_STATION": ("global encounter, NPC-owned", None, "npc=true&owner={SPRT}&encounter=-1"),
-    "GE_MODULE": ("global encounter, ownerless, dynamic", None, "builtBy=0&encounter={encounter}"),
+    # Built by the NPC owner, unowned (armor): vanilla spawns encounters with SetAuthorship, and a grid flagged NPC-spawned
+    # with no NPC-built block loses the flag at load, which drops it from the NPC claim system and strips its encounter.
+    "GE_MODULE": ("global encounter, ownerless, dynamic", None, "builtBy={SPRT}&encounter={encounter}"),
 }
 CLEANUP_KINDS = {"KEEP": "keep", "LANE": "unowned", "MES": "npc", "NOKEY": "npc", "FOREIGN": "npc", "DROP": "unowned", "DEBRIS": "unowned",
                  "GE_STATION": "npc", "GE_MODULE": "unowned"}
@@ -259,6 +261,10 @@ def p2_grid_cleanup(bench) -> None:
     bench.record("config-sweep", bench.cluster.handover_config({
         "npc.sweepSeconds": "5", "npc.unvisitedMinutes": "2", "npc.gapRemovalFactor": "4", "npc.sweepKeepFactions": "OCT,RLWE",
         "cleanup.unownedMinutes": "1"}))
+    # The gateway's fan-out can reach the node tens of seconds later; a count that starts before the sweep runs makes
+    # every gap removal late.
+    wait_until(lambda: bench.cluster.node(NODE, "/config")["values"].get("npc.sweepSeconds") == "5" or None, 120,
+               "the sweep config live on the node")
     probes = {}
     fill = dict(owners)
     for name in order:
