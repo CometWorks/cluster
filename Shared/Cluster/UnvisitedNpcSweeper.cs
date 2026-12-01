@@ -111,6 +111,8 @@ internal static class UnvisitedNpcSweeper
             players
         );
         int interval = ClusterConfig.GetInt("npc.sweepSeconds");
+        // A shorter interval set at runtime counts from now, not after the longer one already scheduled.
+        m_nextSweep = Math.Min(m_nextSweep, now + interval * 1000.0);
         if (interval <= 0 || now < m_nextSweep)
             return;
         m_nextSweep = now + interval * 1000.0;
