@@ -289,6 +289,15 @@ public static class TrashTestHarness
                 MySession.Static.Settings.PlayerDistanceThreshold
             ),
             registryPlayers = PositionRegistryService.Players.Count,
+            // SE-2152: the grid's global encounter, if any, and whether vanilla's generator still holds it.
+            encounter = grid.Components.TryGet<MyGlobalEncounterComponent>(out var encounter)
+                ? encounter.EncounterId
+                : 0,
+            encounterRegistered = EncounterDirectorService.IsEncounter(grid),
+            encounterActive = encounter != null
+                && MySession
+                    .Static.GetComponent<MyGlobalEncountersGenerator>()
+                    .m_encounterComponents.ContainsKey(encounter.EncounterId),
         };
     }
 }
