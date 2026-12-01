@@ -271,6 +271,7 @@ internal sealed partial class DirectGateway
         string Line() => string.Join(" ", phases.Select(phase => phase.Key + "=" + phase.Value));
         try
         {
+            _registry!.HoldStandby(true);
             Freeze(from.Generation);
             Console.WriteLine(
                 $"wa_swap freeze from={from.Node} generation={from.Generation} standby={standby.Node}"
@@ -280,7 +281,7 @@ internal sealed partial class DirectGateway
             Thread.Sleep(1000);
             Mark("settled");
             _swapClosing = from.Node;
-            _registry!.CloseNode(from.Node!, from.Epoch, maxFreeze);
+            _registry.CloseNode(from.Node!, from.Epoch, maxFreeze);
             // Empty = its Final is registered.
             Await(
                 () =>
@@ -306,6 +307,7 @@ internal sealed partial class DirectGateway
             );
             Mark("replicated");
             _registry.PromoteStandby(standby.Node, standby.Instance);
+            _registry.HoldStandby(false);
             Await(
                 () => _registry.WorldAuthority().Node == standby.Node,
                 "The standby's registration as the World Authority"
@@ -348,6 +350,7 @@ internal sealed partial class DirectGateway
         }
         finally
         {
+            _registry!.HoldStandby(false);
             _swapClosing = null;
             Volatile.Write(ref _swapRunning, 0);
         }

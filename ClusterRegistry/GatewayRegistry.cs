@@ -950,11 +950,23 @@ internal sealed partial class GatewayRegistry : IDisposable
     // standby asks again within a second, also after a Gateway restart.
     private WorldAuthorityStandby? _standby;
 
+    // SE-2096: set while a swap runs, which promotes the standby itself once the old World Authority's Final is safe.
+    private bool _standbyHeld;
+
+    /// <summary>SE-2096: while a swap runs, no standby takes over by itself (StandbyPoll).</summary>
+    public void HoldStandby(bool held)
+    {
+        lock (_lock)
+            _standbyHeld = held;
+    }
+
     /// <summary>
     /// SE-2096: a World Authority process started as the standby asks here instead of registering, until it is
     /// promoted. It passes the same admission checks as a registration, so a build the Gateway would refuse is
-    /// refused while it waits and not at the swap. Returns true once a swap has promoted it: it then registers
-    /// as the World Authority. One standby at a time; a second one is refused while the first still asks.
+    /// refused while it waits and not at the swap. Returns true once it may register as the World Authority:
+    /// a swap promoted it, or there is no World Authority to wait for (none yet, or it died; not while one
+    /// drains or a swap runs), so a standby is also the failover. One standby at a time; a second one waits
+    /// (busy) until the first has registered.
     /// </summary>
     public bool StandbyPoll(NodeJoinRequest request)
     {
@@ -976,7 +988,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 && (other.Node != request.Node || other.Instance != request.Instance)
                 && now - other.Seen < StandbyFreshness
             )
-                throw new RegistryConflictException(
+                throw new RegistryBusyException(
                     $"'{other.Node}' is already the standby World Authority"
                 );
             if (_standby is not { } standby || standby.Instance != request.Instance)
@@ -991,9 +1003,25 @@ internal sealed partial class GatewayRegistry : IDisposable
                 Emit("wa.standby", request.Node, new Dictionary<string, string>());
             }
             standby.Seen = now;
+            if (!standby.Promote && !_standbyHeld && !WorldAuthorityLive() && !WorldAuthorityDraining())
+            {
+                standby.Promote = true;
+                Emit(
+                    "wa.standby.promote",
+                    standby.Node,
+                    new Dictionary<string, string> { ["reason"] = "no World Authority" }
+                );
+            }
             return standby.Promote;
         }
     }
+
+    /// <summary>The World Authority is closed and still writing its Final: its successor waits for it.</summary>
+    private bool WorldAuthorityDraining() =>
+        _state.WorldAuthority.Node is { } node
+        && _state.Nodes.TryGetValue(node, out NodeRegistration? row)
+        && row.Epoch == _state.WorldAuthority.Epoch
+        && row.State == NodeState.Closed;
 
     /// <summary>The standby World Authority while it still asks, else null.</summary>
     public WorldAuthorityStandby? Standby()

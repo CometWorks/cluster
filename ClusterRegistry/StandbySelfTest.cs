@@ -49,8 +49,10 @@ internal static partial class SelfTest
                 "a waiting standby is no node"
             );
             Check(
-                Refused(() => registry.StandbyPoll(Wa("wa-3", "127.0.0.1:28443", Guid.NewGuid()))),
-                "a second standby is refused while the first asks"
+                Throws<RegistryBusyException>(() =>
+                    registry.StandbyPoll(Wa("wa-3", "127.0.0.1:28443", Guid.NewGuid()))
+                ),
+                "a second standby waits while the first asks"
             );
             Check(
                 Refused(() => registry.StandbyPoll(Join("node-9", "127.0.0.1:28449", Guid.NewGuid()))),
@@ -81,15 +83,28 @@ internal static partial class SelfTest
                 "the promoted standby registers as the World Authority under a new generation"
             );
             Check(registry.Standby() == null, "the promoted standby is no longer the standby");
-            now += GatewayRegistry.StandbyFreshness;
+            // Time passes in steps the World Authority's lease outlives, as its heartbeat renews it.
+            void Pass(TimeSpan time)
+            {
+                now += time;
+                registry.Heartbeat(promoted.Node, promoted.Epoch, [], liveness: true);
+            }
+            Pass(GatewayRegistry.StandbyFreshness);
             var next = Wa("wa-1", "127.0.0.1:28440", Guid.NewGuid());
             Check(!registry.StandbyPoll(next), "the old slot's new process waits as the next standby");
-            now += GatewayRegistry.StandbyFreshness;
+            Pass(GatewayRegistry.StandbyFreshness);
             Check(registry.Standby() == null, "a standby that stops asking is gone");
-            Check(
-                !registry.StandbyPoll(Wa("wa-3", "127.0.0.1:28443", Guid.NewGuid())),
-                "another standby may wait once the first is gone"
-            );
+            var third = Wa("wa-3", "127.0.0.1:28443", Guid.NewGuid());
+            Check(!registry.StandbyPoll(third), "another standby may wait once the first is gone");
+            // A swap holds the failover: the World Authority's Final comes first.
+            var current = registry.Nodes().Single(node => node.Node == "wa-2");
+            registry.HoldStandby(true);
+            registry.CloseNode(current.Node, current.Epoch);
+            Check(!registry.StandbyPoll(third), "no takeover while the World Authority drains");
+            registry.MarkEmpty(current.Node, current.Epoch);
+            Check(!registry.StandbyPoll(third), "no takeover while a swap holds it");
+            registry.HoldStandby(false);
+            Check(registry.StandbyPoll(third), "a standby takes over when no World Authority is left");
         }
         finally
         {

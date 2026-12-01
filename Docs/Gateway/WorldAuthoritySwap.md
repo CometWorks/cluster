@@ -11,9 +11,13 @@ then waits at the point where a WA registers, before its world load. It holds no
 generation and is not a node. Every 250 ms it sends its join request to
 `POST /registry/world-authority/standby`, which runs the same admission checks as a registration
 (managed inventory, token, hashes, compatibility contract). A build the Gateway would refuse is
-refused while it waits, not at the swap, and the process exits. One standby at a time: a second one is
-refused while the first still asks. `GET /registry/world-authority/standby` shows it. A standby that
-has not asked for 5 s is gone.
+refused while it waits, not at the swap, and the process exits. One standby at a time: a second one
+gets 503 and asks again until the first has registered. `GET /registry/world-authority/standby` shows
+it. A standby that has not asked for 5 s is gone.
+
+The standby is also the failover: when no World Authority is left (none registered yet, or its lease
+lapsed), it is promoted at its next poll. Not while the World Authority drains (Closed, writing its
+Final) and not while a swap runs, which promotes it itself once the Final is safe.
 
 ## The swap
 
