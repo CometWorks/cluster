@@ -907,7 +907,10 @@ internal static class Program
                     if (positional.Count != 1)
                         throw new ArgumentException(Usage);
                     (method, command) = ("POST", "roll");
-                    body = JsonSerializer.Serialize(new Admin.RollRequest(positional[0]), JsonOptions);
+                    body = JsonSerializer.Serialize(
+                        new Admin.RollRequest(positional[0]),
+                        JsonOptions
+                    );
                     break;
                 case "roll-abort":
                     if (positional.Count != 1)

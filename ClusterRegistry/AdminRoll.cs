@@ -9,7 +9,9 @@ internal sealed partial class DirectGateway
     private void AdminRoll(HttpListenerContext context, AdminActor actor, bool abort)
     {
         Admin.RollRequest? start = abort ? null : ReadAdminBody<Admin.RollRequest>(context);
-        Admin.RollAbortRequest? stop = abort ? ReadAdminBody<Admin.RollAbortRequest>(context) : null;
+        Admin.RollAbortRequest? stop = abort
+            ? ReadAdminBody<Admin.RollAbortRequest>(context)
+            : null;
         if (!abort && string.IsNullOrWhiteSpace(start?.Candidate))
         {
             WriteAdminError(context, 400, "invalid_arguments", "A candidate revision is required.");
@@ -43,7 +45,11 @@ internal sealed partial class DirectGateway
             }
             catch (ArgumentException error)
             {
-                _registry!.FailAdminOperation(record.OperationId, "invalid_arguments", error.Message);
+                _registry!.FailAdminOperation(
+                    record.OperationId,
+                    "invalid_arguments",
+                    error.Message
+                );
             }
             catch (RegistryConflictException error)
             {

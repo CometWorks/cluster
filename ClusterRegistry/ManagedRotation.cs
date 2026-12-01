@@ -140,11 +140,7 @@ internal sealed partial class GatewayRegistry
         );
         _state.Scale.Retiring.Add(oldest.Node);
         _state.Scale.Retired.Remove(oldest.Node);
-        Emit(
-            "scale.retiring",
-            oldest.Node,
-            new Dictionary<string, string> { ["why"] = why }
-        );
+        Emit("scale.retiring", oldest.Node, new Dictionary<string, string> { ["why"] = why });
         // Desired stays Wanted: the incumbent's Empty turns Draining into Kill (MarkEmpty), and after Gone the slot restarts.
         NodeSlotPlan slot = _state.NodePlan.Values.Single(x =>
             x.Role == NodeRole.Regular

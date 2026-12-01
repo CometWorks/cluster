@@ -87,7 +87,8 @@ internal static partial class SelfTest
                     }
                 );
             }
-            catch (RegistryConflictException error) when (error.Message.Contains("cluster config hash"))
+            catch (RegistryConflictException error)
+                when (error.Message.Contains("cluster config hash"))
             {
                 refused = true;
             }
@@ -95,7 +96,10 @@ internal static partial class SelfTest
             Check(fleet.Tick(30) == null, "no step without a roll");
 
             Admin.RollStatus status = registry.StartRoll(new(candidate), "self-test");
-            Check(status.State == Admin.RollState.Rolling && status.Candidate == candidate, "the roll starts");
+            Check(
+                status.State == Admin.RollState.Rolling && status.Candidate == candidate,
+                "the roll starts"
+            );
 
             // Step 1: the spare restarts on the candidate.
             string? closed = fleet.Tick(2);
@@ -107,7 +111,10 @@ internal static partial class SelfTest
                     && fleet.Live("s1").State == NodeState.Closed,
                 "the spare is closed and its slot is assigned the candidate"
             );
-            Check(registry.RollStatus().Step is { Kind: "spare", Node: "s1" }, "the step is the spare");
+            Check(
+                registry.RollStatus().Step is { Kind: "spare", Node: "s1" },
+                "the step is the spare"
+            );
             fleet.Respawn("s1", candidate);
             Check(fleet.Live("s1").Spare, "the spare comes back as the spare");
             fleet.Tick(7);
@@ -115,7 +122,12 @@ internal static partial class SelfTest
                 registry.RollStatus() is { StepsDone: 1, LastGates: var gates }
                     && gates.All(g => g.Passed),
                 "step 1 settled and passed its gates: "
-                    + string.Join("; ", registry.RollStatus().LastGates.Select(g => g.Name + "=" + g.Passed + " " + g.Detail))
+                    + string.Join(
+                        "; ",
+                        registry
+                            .RollStatus()
+                            .LastGates.Select(g => g.Name + "=" + g.Passed + " " + g.Detail)
+                    )
             );
 
             // Steps 2-4: each serving node, oldest first, drains into the candidate spare.
@@ -123,7 +135,9 @@ internal static partial class SelfTest
             List<string> recycled = [];
             for (int step = 2; step <= 4; step++)
             {
-                string? node = registry.RetiringNodes() is [string retiring] ? retiring : fleet.Tick(3);
+                string? node = registry.RetiringNodes() is [string retiring]
+                    ? retiring
+                    : fleet.Tick(3);
                 Check(node != null, $"step {step}: a node is recycled");
                 Check(
                     registry.PreferredDrainReceiver(node!) == spare,
@@ -139,7 +153,8 @@ internal static partial class SelfTest
                     fleet.Restart();
                     registry = fleet.Registry;
                     Check(
-                        registry.RollStatus() is { State: Admin.RollState.Rolling, Step.Kind: "recycle" }
+                        registry.RollStatus()
+                            is { State: Admin.RollState.Rolling, Step.Kind: "recycle" }
                             && registry.RetiringNodes().SequenceEqual([node!]),
                         "a gateway restart keeps the roll and its step"
                     );
@@ -151,18 +166,26 @@ internal static partial class SelfTest
                 Check(registry.RollStatus().StepsDone == step, $"step {step} is done");
                 spare = node!;
             }
-            Check(recycled.SequenceEqual(["r1", "r2", "r3"]), "oldest first: " + string.Join(",", recycled));
+            Check(
+                recycled.SequenceEqual(["r1", "r2", "r3"]),
+                "oldest first: " + string.Join(",", recycled)
+            );
             fleet.Tick(2);
             status = registry.RollStatus();
             Check(
                 status.State == Admin.RollState.Rolled
-                    && status.Slots.Where(x => x.Role == Admin.NodeRole.Regular)
+                    && status
+                        .Slots.Where(x => x.Role == Admin.NodeRole.Regular)
                         .All(x => x.Assigned == candidate && x.Running == candidate),
                 "every regular slot is assigned and runs the candidate: "
-                    + string.Join(", ", status.Slots.Select(x => $"{x.Node} {x.Assigned}/{x.Running}"))
+                    + string.Join(
+                        ", ",
+                        status.Slots.Select(x => $"{x.Node} {x.Assigned}/{x.Running}")
+                    )
             );
             Check(
-                status.Slots.Single(x => x.Role == Admin.NodeRole.WorldAuthority).Running == current,
+                status.Slots.Single(x => x.Role == Admin.NodeRole.WorldAuthority).Running
+                    == current,
                 "the World Authority stays on the current revision"
             );
             Check(registry.Partitions().Count(x => x.Node != null) == 3, "no partition is lost");
@@ -232,7 +255,10 @@ internal static partial class SelfTest
             );
             fleet.Ratios["r2"] = 1;
             status = registry.StartRoll(new(candidate), "self-test");
-            Check(status.State == Admin.RollState.Rolling && status.AbortReason == null, "the round resumes");
+            Check(
+                status.State == Admin.RollState.Rolling && status.AbortReason == null,
+                "the round resumes"
+            );
             Check(fleet.Tick(3) == "r1", "the resumed round recycles the oldest node");
             status = registry.AbortRoll(new("operator stop"), "self-test");
             Check(
@@ -272,7 +298,14 @@ internal static partial class SelfTest
             _root = root;
             _deployment = deployment;
             Registry = Create();
-            _request = new Admin.ExecutorPollRequest("host-1", "executor-1", Guid.NewGuid(), null, 1, [])
+            _request = new Admin.ExecutorPollRequest(
+                "host-1",
+                "executor-1",
+                Guid.NewGuid(),
+                null,
+                1,
+                []
+            )
             {
                 DeploymentRevision = deployment.Revision,
             };
@@ -289,7 +322,8 @@ internal static partial class SelfTest
                 managedDeployment: _deployment
             );
             registry.SimulationRatios = () =>
-                Registry.Nodes()
+                Registry
+                    .Nodes()
                     .Where(x => x.State == NodeState.Active)
                     .ToDictionary(x => x.Node, x => Ratios.GetValueOrDefault(x.Node, 1));
             return registry;
@@ -300,7 +334,12 @@ internal static partial class SelfTest
             Registry.Flush();
             Registry.Dispose();
             Registry = Create();
-            _request = _request with { Lease = null, Sequence = _request.Sequence + 1, Reports = [] };
+            _request = _request with
+            {
+                Lease = null,
+                Sequence = _request.Sequence + 1,
+                Reports = [],
+            };
             _request = _request with { Lease = Registry.PollExecutor(_request).Lease };
         }
 
@@ -415,12 +454,23 @@ internal static partial class SelfTest
                 Sequence = _request.Sequence + 1,
                 Reports =
                 [
-                    new(node, "attempt-" + node + from.Epoch, Admin.NodeObservation.Gone, node, from.Epoch, null),
+                    new(
+                        node,
+                        "attempt-" + node + from.Epoch,
+                        Admin.NodeObservation.Gone,
+                        node,
+                        from.Epoch,
+                        null
+                    ),
                 ],
             };
-            Admin.NodePlan slot = Registry.PollExecutor(_request).Plan.Single(x => x.SlotKey == node);
+            Admin.NodePlan slot = Registry
+                .PollExecutor(_request)
+                .Plan.Single(x => x.SlotKey == node);
             if (!slot.SpawnAllowed || slot.IncumbentAction != Admin.IncumbentAction.None)
-                throw new InvalidOperationException($"managed-roll: {node}: Gone lets the slot respawn");
+                throw new InvalidOperationException(
+                    $"managed-roll: {node}: Gone lets the slot respawn"
+                );
             if ((slot.Revision ?? _deployment.Revision) != revision)
                 throw new InvalidOperationException(
                     $"managed-roll: {node}: the plan names {slot.Revision ?? _deployment.Revision}, not {revision}"

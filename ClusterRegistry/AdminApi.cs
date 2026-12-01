@@ -258,7 +258,12 @@ internal sealed partial class DirectGateway
             WriteAdminEnvelope(context, _registry.RotationStatus());
             return;
         }
-        if (path.Equals(Admin.AdminProtocol.RoutePrefix + "/roll", StringComparison.OrdinalIgnoreCase))
+        if (
+            path.Equals(
+                Admin.AdminProtocol.RoutePrefix + "/roll",
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
         {
             try
             {

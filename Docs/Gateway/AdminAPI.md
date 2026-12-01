@@ -78,6 +78,9 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `POST /admin/v1/node-control/remove` | drain and stop the selected node; its host's target drops by one |
 | `POST /admin/v1/node-control/recycle` | drain and stop the selected node; a spare (or a new node) replaces it, the count is unchanged |
 | `POST /admin/v1/node-control/hosts-file` | the launcher's `start` applies the hosts file: every live node to the history, fresh ids for the whole plan |
+| `GET /admin/v1/roll` | the managed roll (SE-2095, ManagedDeployment.md "Roll"): `current` and `candidate` revisions, `state` (`Rolling`, `Rolled`, `Aborted`), steps done, the step in flight, the abort reason, the last health gates, and per regular slot the revision it is assigned to and runs; 409 `roll_unavailable` without a managed deployment |
+| `POST /admin/v1/roll` | start or resume a roll `{candidate}` onto a revision staged on every Host; 409 `roll_conflict` when the cluster is not Serving, has no hot spare or another candidate is recorded |
+| `POST /admin/v1/roll/abort` | stop the round where it is `{reason}`; a recycle already draining finishes; nothing is rolled back |
 | `GET /admin/v1/diag?depth=...` | the Orchestration §11.1 structured snapshot behind the versioned envelope and scope check; filters (`node`, `partition`, `player`, `entity`, `limit`, `cursor`) unchanged |
 | `POST /admin/v1/triggers/{task}` | run a maintenance task through the same code path as the scheduler; stable vocabulary `balance`, `save`, `split-sweep`, `membership-eval`, `conceal-eval`, `compact`, `catalog-gc`, `rotation-check`; scoping via `node`/`partition`/`unthrottled` query params joins the idempotency fingerprint |
 
@@ -313,8 +316,9 @@ Mutations (each takes `--key IDEMPOTENCY_KEY`, generated when omitted):
 `world-export [--ttl-hours H]`, `registry-backup [--ttl-hours H]`, `artifact-release ID`,
 `node-control-set HOST [--serving N] [--spares S] [--reason R] [--requested-by W]`,
 `node-control-remove SELECTOR [--now] [--drain-timeout S] [--reason R] [--requested-by W]`,
-`node-control-recycle SELECTOR [same options]`, `node-control-hosts-file FILE|-`
-(reads also include `artifacts`, `artifact ID`, `node-control` and
+`node-control-recycle SELECTOR [same options]`, `node-control-hosts-file FILE|-`,
+`roll-start CANDIDATE`, `roll-abort REASON`
+(reads also include `artifacts`, `artifact ID`, `node-control`, `roll` and
 `node-control-history [--limit M] [--cursor N] [--host H]`).
 Gateway JSON is printed
 unchanged on stdout; diagnostics go to stderr. `--url` overrides the env var,

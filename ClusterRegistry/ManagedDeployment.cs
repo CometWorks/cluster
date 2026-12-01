@@ -306,7 +306,10 @@ internal sealed partial class GatewayRegistry
         else
         {
             _state.ManagedProofs.Remove(slot.SlotKey);
-            if (node.State == NodeState.Active && (failure is not null || !RevisionAdmitted(revision)))
+            if (
+                node.State == NodeState.Active
+                && (failure is not null || !RevisionAdmitted(revision))
+            )
             {
                 CloseNode(node.Node, node.Epoch);
                 var plan = _state.NodePlan[slot.SlotKey];

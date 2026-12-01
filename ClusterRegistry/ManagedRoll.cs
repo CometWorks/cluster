@@ -281,13 +281,19 @@ internal sealed partial class GatewayRegistry
             Admin.RollGate[] failed = [.. roll.LastGates.Where(gate => !gate.Passed)];
             Console.WriteLine(
                 $"Roll: step {roll.StepsDone} ({step.Kind} {step.Node}) gates: "
-                    + string.Join("; ", roll.LastGates.Select(g => $"{g.Name} {(g.Passed ? "ok" : "FAILED")} ({g.Detail})"))
+                    + string.Join(
+                        "; ",
+                        roll.LastGates.Select(g =>
+                            $"{g.Name} {(g.Passed ? "ok" : "FAILED")} ({g.Detail})"
+                        )
+                    )
             );
             if (failed.Length != 0)
             {
                 EndRoll(
                     Admin.RollState.Aborted,
-                    "health gate failed: " + string.Join("; ", failed.Select(g => $"{g.Name}: {g.Detail}"))
+                    "health gate failed: "
+                        + string.Join("; ", failed.Select(g => $"{g.Name}: {g.Detail}"))
                 );
                 return true;
             }
@@ -321,21 +327,30 @@ internal sealed partial class GatewayRegistry
 
     private Admin.RollGate[] RollGates(ManagedRollStep step)
     {
-        long aborts = _handoverAborts < step.HandoverAborts ? _handoverAborts : _handoverAborts - step.HandoverAborts;
-        long failedLoads = _recoveryFailures < step.RecoveryFailures
-            ? _recoveryFailures
-            : _recoveryFailures - step.RecoveryFailures;
+        long aborts =
+            _handoverAborts < step.HandoverAborts
+                ? _handoverAborts
+                : _handoverAborts - step.HandoverAborts;
+        long failedLoads =
+            _recoveryFailures < step.RecoveryFailures
+                ? _recoveryFailures
+                : _recoveryFailures - step.RecoveryFailures;
         double maxAborts = RotationSeconds(RollMaxHandoverAbortsKey, 0);
         double minSimSpeed = RotationSeconds(RollMinSimSpeedKey, 0.8);
         string[] slotFailures =
         [
-            .. _state.NodePlan.Values.Where(slot => slot.Failures.Any(at => at >= step.StartedAt))
+            .. _state
+                .NodePlan.Values.Where(slot => slot.Failures.Any(at => at >= step.StartedAt))
                 .Select(slot => $"{slot.SlotKey}: {slot.LastFailure ?? "failed"}"),
         ];
         string[] serving =
         [
-            .. _state.Nodes.Values.Where(x =>
-                    x.Role == NodeRole.Regular && x.State == NodeState.Active && x.Serving && !x.Spare
+            .. _state
+                .Nodes.Values.Where(x =>
+                    x.Role == NodeRole.Regular
+                    && x.State == NodeState.Active
+                    && x.Serving
+                    && !x.Spare
                 )
                 .Select(x => x.Node),
         ];
@@ -348,7 +363,8 @@ internal sealed partial class GatewayRegistry
             string[] missing = [.. serving.Where(node => !ratios.ContainsKey(node))];
             (string Node, double Ratio)[] slow =
             [
-                .. serving.Where(ratios.ContainsKey)
+                .. serving
+                    .Where(ratios.ContainsKey)
                     .Select(node => (node, ratios[node]))
                     .Where(x => x.Item2 < minSimSpeed),
             ];
@@ -356,9 +372,10 @@ internal sealed partial class GatewayRegistry
                 "sim-speed",
                 missing.Length == 0 && slow.Length == 0,
                 missing.Length != 0 ? "no report from " + string.Join(", ", missing)
-                : slow.Length != 0
-                    ? string.Join(", ", slow.Select(x => $"{x.Node} {x.Ratio:0.00}")) + $" < {minSimSpeed:0.00}"
-                : $"min {(serving.Length == 0 ? 1 : serving.Min(node => ratios[node])):0.00} >= {minSimSpeed:0.00}"
+                    : slow.Length != 0
+                        ? string.Join(", ", slow.Select(x => $"{x.Node} {x.Ratio:0.00}"))
+                            + $" < {minSimSpeed:0.00}"
+                    : $"min {(serving.Length == 0 ? 1 : serving.Min(node => ratios[node])):0.00} >= {minSimSpeed:0.00}"
             );
         }
         return
@@ -453,10 +470,14 @@ internal sealed partial class GatewayRegistry
         // 2. The oldest serving node not on the candidate drains into a live candidate spare.
         NodeRegistration[] active =
         [
-            .. _state.Nodes.Values.Where(x => x.Role == NodeRole.Regular && x.State == NodeState.Active),
+            .. _state.Nodes.Values.Where(x =>
+                x.Role == NodeRole.Regular && x.State == NodeState.Active
+            ),
         ];
         NodeRegistration? oldest = RotationOrder(active, now)
-            .FirstOrDefault(node => !OnCandidate(deployment.Slots.Single(s => s.Node == node.Node)));
+            .FirstOrDefault(node =>
+                !OnCandidate(deployment.Slots.Single(s => s.Node == node.Node))
+            );
         if (oldest == null)
         {
             RollWait("no serving node left to recycle, but some slot is not on the candidate yet");

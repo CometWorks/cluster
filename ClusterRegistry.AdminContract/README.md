@@ -27,3 +27,7 @@ consumers must check the operation capability before enabling the feature.
 Policies carry short-lived Discord decisions, never OAuth or bot credentials.
 
 Package `0.13.0` adds `LobbyContract.cs` and capability `lobbyAnchor=v1` for reading the lobby and adopting or creating its station.
+
+Package `0.14.0` adds `RollContract.cs`, the optional `Revision` of a managed `NodePlan` and capability `roll=v1`:
+`GET /admin/v1/roll`, `POST /admin/v1/roll` and `POST /admin/v1/roll/abort` start, follow and stop an online roll onto
+a candidate revision (SE-2095). See `Docs/Gateway/ManagedDeployment.md` "Roll".
