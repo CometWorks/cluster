@@ -1023,7 +1023,7 @@ internal sealed partial class DirectGateway
         if (!replayed)
         {
             _admission.Ban(request.UserId, true);
-            _banStore?.Save(_admission.BannedUsers());
+            _banStore?.Save(_admission.BanOverrides());
             if (_clients.TryGetValue(request.UserId, out ClientSession? banned))
                 ForceReconnect(banned, "banned-by-admins");
             _registry!.CompleteAdminOperation(
@@ -1053,7 +1053,7 @@ internal sealed partial class DirectGateway
         if (!replayed)
         {
             _admission.Ban(userId, false);
-            _banStore?.Save(_admission.BannedUsers());
+            _banStore?.Save(_admission.BanOverrides());
             _registry!.CompleteAdminOperation(
                 record.OperationId,
                 new Dictionary<string, string>

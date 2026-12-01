@@ -61,8 +61,8 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `DELETE /admin/v1/admission/kicks/{userId}` | clear this player's Gateway admission kick deadline; manage scope and `Idempotency-Key` required; bans are unchanged |
 | `POST /admin/v1/clients/{id}/kick` | punitive kick (arms the anti-flap cooldown) or, with `{"reconnect":true}`, a rescue reconnect that does not lock the player out |
 | `GET /admin/v1/admission/bans` | the effective admin ban set |
-| `POST /admin/v1/admission/bans` | ban `{userId}`; persisted to `admission-bans.json` under the registry dir (atomic rewrite, applied over the admission config at start), and the connected session is disconnected |
-| `DELETE /admin/v1/admission/bans/{userId}` | unban, persisted the same way |
+| `POST /admin/v1/admission/bans` | ban `{userId}`; persisted as an override in `admission-bans.json` under the registry dir (atomic rewrite, `{"banned":[...],"unbanned":[...]}`, applied over the admission config's `banned` at start), and the connected session is disconnected |
+| `DELETE /admin/v1/admission/bans/{userId}` | unban, persisted the same way; an unban of an id the admission config bans is kept in `unbanned`, so it survives a Gateway restart until an admin bans the id again. A file without `unbanned` (from an older Gateway) loads with no unbans; an older Gateway ignores `unbanned` |
 | `POST /admin/v1/chat` | cluster-global chat send `{message, sender}` routed through the World Authority (the single accept point); `sender` must be a real identity |
 | `GET /admin/v1/chat/history?cursor=N&limit=M` | accepted global chat captured at the WA, with `worldAuthorityEpoch` so a resuming reader knows when its cursor became stale (the ring restarts with the WA incarnation) |
 | `GET /admin/v1/ship-storage/takes` | the ship storage takes the World Authority holds (#1316): ship `id`, `owner`, `name`, `position` (terminal plus the ship's offset, near where vanilla pastes it), `takenBy` node, `take` id, `taken` (UTC; restarts with a WA restore), `fetched` and `stranded` (blueprint fetched and held 10 min: the WA log says `ship storage take stranded id=...`), with `worldAuthorityEpoch` |

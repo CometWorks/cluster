@@ -232,6 +232,7 @@ internal static partial class SelfTest
         ("client-placement", TestClientPlacement),
         ("plugin-persistence", TestPluginPersistence),
         ("admin-admission", TestAdminAdmission),
+        ("ban-overrides-restart", TestBanOverridesRestart),
         ("player-moderation", TestPlayerModeration),
         ("player-access", TestPlayerAccess),
         ("node-moderation", TestNodeModeration),
@@ -1665,31 +1666,30 @@ internal static partial class SelfTest
         {
             // Admin bans survive a restart: the store rewrites atomically and reloads.
             BanStore store = BanStore.Open(directory)!;
-            Assert(store.Load().Length == 0);
+            Assert(store.Load() == BanOverrides.None);
             var book = new AdmissionBook(new AdmissionSettings());
             book.Ban(76561198000000001, true);
             book.Ban(76561198000000002, true);
-            store.Save(book.BannedUsers());
+            store.Save(book.BanOverrides());
             Assert(
                 BanStore
                     .Open(directory)!
                     .Load()
-                    .SequenceEqual([76561198000000001UL, 76561198000000002UL])
+                    .Banned.SequenceEqual([76561198000000001UL, 76561198000000002UL])
             );
 
             var recovered = new AdmissionBook(new AdmissionSettings());
-            foreach (ulong banned in store.Load())
-                recovered.Ban(banned, true);
+            recovered.ApplyBanOverrides(store.Load());
             Assert(recovered.IsBanned(76561198000000001) && recovered.IsBanned(76561198000000002));
 
-            // Unban persists the shrunken set.
+            // Unban of an id the configuration does not ban persists the shrunken set and no unban override.
             recovered.Ban(76561198000000001, false);
-            store.Save(recovered.BannedUsers());
-            Assert(store.Load().SequenceEqual([76561198000000002UL]));
+            store.Save(recovered.BanOverrides());
+            Assert(store.Load() is { Banned: [76561198000000002UL], Unbanned: [] });
 
             // A corrupt store degrades to no admin bans instead of failing the start.
             File.WriteAllText(Path.Combine(directory, "admission-bans.json"), "{ not json");
-            Assert(BanStore.Open(directory)!.Load().Length == 0);
+            Assert(BanStore.Open(directory)!.Load() == BanOverrides.None);
         }
         finally
         {
