@@ -26,8 +26,11 @@ Player moderation can be checked without game processes or Steam:
 production promotion owner, command ledger and global-save section codec using
 inert game/scheduler/envelope adapters. The Registry's `--self-test player-moderation`
 uses real loopback HTTP auth and UDP WA command routing, plus admission state and
-durable operation recovery. Build plugins with `-p:RunPostBuildEvent=Never` for
-verification so the normal post-build target does not deploy to a local Magnetar.
+durable operation recovery. A plain plugin build no longer deploys to a local Magnetar
+(deployment is opt-in, see [Manual deployment](../Docs/ManualDeployment.md#deploying-a-build-into-a-local-magnetar-or-pulsar));
+`-p:RunPostBuildEvent=Never` stays useful for verification because it also overrides a
+`DeployPlugin` opt-in in `Directory.Build.props.user`. `python3 Test/check_build_deploy.py`
+checks, against scratch plugin folders, that a plain build deploys nothing.
 
 The projector remap of a staged handover import (SE-1231) is checked the same way:
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/ProjectorRemap/ProjectorRemapChecks.csproj`

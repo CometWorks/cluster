@@ -288,8 +288,7 @@
        Each build lands in its own subfolder as plugin.dll next to the plugin.xml
        metadata, so Pulsar picks up the friendly name and the runtime restrictions.
        (Pulsar/Modern belongs to Space Engineers 2 and is never a target here.) -->
-  <Target Name="DeployPlugin" AfterTargets="Build"
-          Condition="'$(RunPostBuildEvent)' != 'Never' And '$(TargetFramework)' != '' And Exists('$(Pulsar)')">
+  <Target Name="DeployPlugin" Condition="'$(TargetFramework)' != '' And Exists('$(Pulsar)')">
     <PropertyGroup>
       <PulsarEdition Condition="$(TargetFramework.StartsWith('net4'))">Legacy</PulsarEdition>
       <PulsarEdition Condition="'$(PulsarEdition)' == '' And Exists('$(Pulsar)$(PathSeparator)Interim')">Interim</PulsarEdition>
@@ -316,6 +315,21 @@
           SourceFiles="$(PluginDataFile)" DestinationFiles="$(PluginDirectory)$(PathSeparator)plugin.xml" />
     <Message Condition="'$(PluginDirectory)' != ''" Importance="high"
              Text="Deployed the $(TargetFramework) client build to &quot;$(PluginDirectory)&quot;" />
+  </Target>
+
+  <!-- Deployment is opt-in (SE-1858): a plain build only compiles, so a verification build never
+       overwrites the plugin a local server or game loads. Deploy explicitly with either
+         dotnet build <project> -t:Deploy
+         dotnet build <project> -p:DeployPlugin=true
+       or set <DeployPlugin>true</DeployPlugin> in Directory.Build.props.user to deploy after every
+       build (the old IDE behaviour). -p:RunPostBuildEvent=Never still suppresses the after-build
+       deployment, which keeps the release and check scripts safe from that user override. -->
+  <Target Name="DeployAfterBuild" AfterTargets="Build" DependsOnTargets="DeployPlugin"
+          Condition="'$(DeployPlugin)' == 'true' And '$(RunPostBuildEvent)' != 'Never' And '$(TargetFramework)' != ''" />
+
+  <!-- Named deploy entry point: builds every target framework with deployment switched on. -->
+  <Target Name="Deploy">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Build" Properties="DeployPlugin=true" />
   </Target>
 
   <ItemGroup>
