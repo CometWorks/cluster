@@ -1413,7 +1413,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 }
             }
             DateTimeOffset expires = now + _leaseTtl;
-            if (current.Role == NodeRole.WA)
+            // SE-2096: an Empty World Authority holds nothing; after a swap it only serves its Final to its successor.
+            if (current.Role == NodeRole.WA && current.State != NodeState.Empty)
             {
                 WorldAuthority authority = RequireWorldAuthority(
                     node,

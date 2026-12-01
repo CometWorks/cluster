@@ -34,7 +34,9 @@ internal sealed partial class DirectGateway
     private long _thawedTo;
     private DateTimeOffset _carryUntil;
 
-    // The World Authority a swap closed: its heartbeat says so, and it exits once its Final is registered.
+    // The World Authority a swap closed: its heartbeat says so until the swap ends. It stays up after its Final, which the
+    // successor fetches from it first: a regular node's copy may be slow to get, as its one control listener can wait
+    // on its game thread, which waits on the frozen commands.
     private volatile string? _swapClosing;
     private int _swapRunning;
 
@@ -162,9 +164,11 @@ internal sealed partial class DirectGateway
         var request =
             ReadAdminBody<Admin.WorldAuthoritySwapRequest>(context)
             ?? new Admin.WorldAuthoritySwapRequest();
-        if (request.MaxFreezeSeconds is <= 0 or > 120)
+        // A node's game thread waiting on a World Authority command waits out the freeze; past 45 s without a frame
+        // the Gateway drains the node as stalled (SimulationStallDrain), so the freeze stays well below that.
+        if (request.MaxFreezeSeconds is <= 0 or > 40)
         {
-            WriteAdminError(context, 400, "invalid_arguments", "maxFreezeSeconds must be 1-120.");
+            WriteAdminError(context, 400, "invalid_arguments", "maxFreezeSeconds must be 1-40.");
             return;
         }
         // Checked before the operation starts: a swap that cannot run is refused and changes nothing.
@@ -200,7 +204,7 @@ internal sealed partial class DirectGateway
                         record,
                         authority,
                         standby!,
-                        TimeSpan.FromSeconds(request.MaxFreezeSeconds ?? 45)
+                        TimeSpan.FromSeconds(request.MaxFreezeSeconds ?? 30)
                     )
                 );
         }

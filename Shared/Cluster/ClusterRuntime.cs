@@ -1152,16 +1152,14 @@ public static class ClusterRuntime
                     state.ValueKind == JsonValueKind.String
                         ? state.GetString() == "Closed"
                         : state.GetInt32() == 1;
-                if (IsWorldAuthority && closed)
-                {
-                    // SE-2096: a swap closed it; the standby takes over, so no peers to wait for after the Final.
-                    if (
+                // SE-2096: a swap closed it; it leaves when the swap ends, not when the peers have drained.
+                if (IsWorldAuthority)
+                    m_worldAuthorityPersistence?.Swapping(
                         heartbeat.RootElement.TryGetProperty("WaSwap", out JsonElement swap)
-                        && swap.ValueKind == JsonValueKind.True
-                    )
-                        m_worldAuthorityPersistence?.ExitAfterFinal();
+                            && swap.ValueKind == JsonValueKind.True
+                    );
+                if (IsWorldAuthority && closed)
                     m_worldAuthorityPersistence?.RequestShutdown();
-                }
                 if (!m_isWorldAuthority)
                     GlobalStateChannel.SetFrozen(
                         heartbeat.RootElement.TryGetProperty("GlobalFreeze", out JsonElement frozen)

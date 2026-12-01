@@ -176,7 +176,7 @@ public sealed record WorldAuthorityMoveRequest(double? ForceAfterSeconds = null)
 
 /// <summary>
 /// SE-2096: hand the World Authority to the warm standby. <c>Standby</c> names the expected standby node (any
-/// when null). The Gateway freezes the global commands for at most <c>MaxFreezeSeconds</c> (default 45).
+/// when null). The Gateway freezes the global commands for at most <c>MaxFreezeSeconds</c> (default 30, at most 40).
 /// </summary>
 public sealed record WorldAuthoritySwapRequest(string? Standby = null, double? MaxFreezeSeconds = null);
 

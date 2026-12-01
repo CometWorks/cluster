@@ -117,11 +117,17 @@ internal sealed class WorldAuthorityPersistence
             }
             // Never block the game thread here: the WA has to keep SERVING the peers it is
             // waiting for. The watch thread sets the flag; this only reads it.
-            if (DateTime.UtcNow < m_exitDeadline && !m_peersDrained && !m_swapExit)
+            if (m_swapExit)
+            {
+                // The successor fetches the Final from here while the swap runs (Docs/Gateway/WorldAuthoritySwap.md).
+                if (m_swapRunning && DateTime.UtcNow < m_exitDeadline)
+                    return;
+            }
+            else if (DateTime.UtcNow < m_exitDeadline && !m_peersDrained)
                 return;
             m_exitRequested = false;
             string why =
-                m_swapExit ? "a swap hands the World Authority to the standby"
+                m_swapExit ? "a swap handed the World Authority to the standby"
                 : DateTime.UtcNow >= m_exitDeadline
                     ? $"peer drain grace {PeerDrainGrace.TotalSeconds:F0}s expired"
                     : "no live regular nodes remain";
@@ -178,10 +184,17 @@ internal sealed class WorldAuthorityPersistence
     public void RequestShutdown() => m_shutdownRequested = true;
 
     private volatile bool m_swapExit;
+    private volatile bool m_swapRunning;
 
-    /// <summary>SE-2096: a World Authority swap closed this one: exit once the Final is registered, without
-    /// holding for the regular nodes, which keep running under the standby.</summary>
-    public void ExitAfterFinal() => m_swapExit = true;
+    /// <summary>SE-2096, from every heartbeat: whether a World Authority swap closed this one and still runs. Such a
+    /// World Authority exits after its Final once the swap ends (at most at the peer drain deadline), not when the
+    /// regular nodes have drained: they keep running under the standby.</summary>
+    public void Swapping(bool running)
+    {
+        m_swapRunning = running;
+        if (running)
+            m_swapExit = true;
+    }
 
     /// <summary>
     /// Poll the registry off the game thread until no live REGULAR node remains, then release the
