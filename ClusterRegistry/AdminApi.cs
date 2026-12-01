@@ -45,6 +45,7 @@ internal sealed partial class DirectGateway
         ["playerAccess"] = "v1",
         ["lobbyAnchor"] = "v1",
         ["offlinePartitions"] = "v1",
+        ["roll"] = "v1",
     };
 
     /// <summary>
@@ -255,6 +256,18 @@ internal sealed partial class DirectGateway
         )
         {
             WriteAdminEnvelope(context, _registry.RotationStatus());
+            return;
+        }
+        if (path.Equals(Admin.AdminProtocol.RoutePrefix + "/roll", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                WriteAdminEnvelope(context, _registry.RollStatus());
+            }
+            catch (RegistryConflictException error)
+            {
+                WriteAdminError(context, 409, "roll_unavailable", error.Message);
+            }
             return;
         }
         if (

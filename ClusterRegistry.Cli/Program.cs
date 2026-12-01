@@ -22,6 +22,7 @@ internal static class Program
                    | gateway-restart | save-all [--sweep]
                    | handover-config | handover-config-set FILE
                    | rotation | rotation-set FILE (RotationPublication JSON)
+                   | roll | roll-start CANDIDATE_REVISION | roll-abort REASON (SE-2095)
                    | client-diagnostics --node NODE
                    | config-set FILE (AdminConfigUpdate JSON; '-' reads stdin)
                    | player-access-set FILE (PlayerAccessPolicy JSON; '-' reads stdin)
@@ -84,6 +85,9 @@ internal static class Program
         ("operation {id}", "GET /admin/v1/operations/{id}", []),
         ("rotation", "GET /admin/v1/rotation", []),
         ("rotation-set {file}", "PUT /admin/v1/rotation", []),
+        ("roll", "GET /admin/v1/roll", []),
+        ("roll-start {candidate}", "POST /admin/v1/roll", []),
+        ("roll-abort {reason}", "POST /admin/v1/roll/abort", []),
         ("client-diagnostics", "GET /admin/v1/client-diagnostics", ["--node", "node-1"]),
         ("config", "GET /admin/v1/config", []),
         ("handover-config", "GET /admin/v1/handover-config", []),
@@ -768,6 +772,9 @@ internal static class Program
                             or "snapshots"
                             or "rotation"
                             or "rotation-set"
+                            or "roll"
+                            or "roll-start"
+                            or "roll-abort"
                             or "client-diagnostics"
                             or "handover-config"
                             or "handover-config-set"
@@ -895,6 +902,21 @@ internal static class Program
                         positional[0] == "-"
                             ? Console.In.ReadToEnd()
                             : File.ReadAllText(positional[0]);
+                    break;
+                case "roll-start":
+                    if (positional.Count != 1)
+                        throw new ArgumentException(Usage);
+                    (method, command) = ("POST", "roll");
+                    body = JsonSerializer.Serialize(new Admin.RollRequest(positional[0]), JsonOptions);
+                    break;
+                case "roll-abort":
+                    if (positional.Count != 1)
+                        throw new ArgumentException(Usage);
+                    (method, command) = ("POST", "roll/abort");
+                    body = JsonSerializer.Serialize(
+                        new Admin.RollAbortRequest(positional[0]),
+                        JsonOptions
+                    );
                     break;
                 case "node-close":
                     if (positional.Count != 1)

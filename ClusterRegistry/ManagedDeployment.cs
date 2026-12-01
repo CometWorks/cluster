@@ -212,6 +212,7 @@ internal sealed partial class GatewayRegistry
     {
         _state.SpareNodes.Clear();
         _state.ManagedRotation = null; // SE-1168: a new generation starts from the approved spares, so no recycle carries over
+        _state.ManagedRoll = null; // SE-2095: and from one revision: its Hosts staged no candidate
         foreach (var slot in deployment.Slots.Where(slot => slot.Spare))
             _state.SpareNodes.Add(slot.Node);
         foreach (var node in _state.Nodes.Values)
@@ -297,7 +298,7 @@ internal sealed partial class GatewayRegistry
         var slot = deployment.Slots.Single(s => s.Node == node.Node);
         if (
             verified
-            && revision == deployment.Revision
+            && RevisionAdmitted(revision)
             && failure is null
             && node.State == NodeState.Active
         )
@@ -305,10 +306,7 @@ internal sealed partial class GatewayRegistry
         else
         {
             _state.ManagedProofs.Remove(slot.SlotKey);
-            if (
-                node.State == NodeState.Active
-                && (failure is not null || revision != deployment.Revision)
-            )
+            if (node.State == NodeState.Active && (failure is not null || !RevisionAdmitted(revision)))
             {
                 CloseNode(node.Node, node.Epoch);
                 var plan = _state.NodePlan[slot.SlotKey];
@@ -352,6 +350,6 @@ internal sealed partial class GatewayRegistry
             && _state.ManagedProofs.Values.Any(proof =>
                 proof.Node == node.Node
                 && proof.Epoch == node.Epoch
-                && proof.Revision == deployment.Revision
+                && RevisionAdmitted(proof.Revision)
             );
 }
