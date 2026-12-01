@@ -416,6 +416,7 @@ internal static partial class SelfTest
         ("save-response-isolation", TestSaveResponseIsolation),
         ("lineage-cover-walk", TestLineageCoverWalk),
         ("lineage-same-pass", TestLineageSamePass),
+        ("deep-lineage-chain", TestDeepLineageChain),
         ("split-keeps-input-id", TestSplitKeepsInputId),
         ("partition-id-claimed-elsewhere", TestPartitionIdClaimedElsewhere),
         ("topology-transfer", TestTopologyTransfer),
