@@ -51,6 +51,11 @@ cluster then recovers as after a WA crash.
 A node's game thread that waits for a banking or identity command stalls for the freeze. That is the
 short world freeze the swap costs, and the reason for the limit.
 
+The players hear of it from the caller, before the swap: global chat goes through the World Authority,
+so it cannot be sent during the freeze. On production that is the 5, 2 and 1 minute warnings and the
+"happening now" message of SE-2112 (`count_down` in `scripts/deploy-octahedron/deploy.py`, wired to the
+swap by the online deploy mode, SE-2097); a test cluster gets only the last one.
+
 ## The old World Authority
 
 It exits after its Final, so the next standby is a new process on the old build in the slot it left.
