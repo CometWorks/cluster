@@ -81,6 +81,47 @@ public static class GlobalStateChannel
     private const double QueuedSnapshotMaxAgeMs = 60000;
     private static long m_resyncsCoalesced;
 
+    // SE-2096: a World Authority swap freezes the global commands at the Gateway, which queues them for the new
+    // World Authority. While the heartbeat says so, and for a while after, a pending command keeps waiting: its
+    // timeout counts from the thaw, and a generation change does not fail it.
+    private static volatile bool m_frozen;
+    private static long m_thawedAt;
+    private static readonly TimeSpan MaxFreezeHold = TimeSpan.FromSeconds(120);
+    private const double ThawGraceMs = 10000;
+
+    internal static void SetFrozen(bool frozen)
+    {
+        if (m_frozen == frozen)
+            return;
+        m_frozen = frozen;
+        if (!frozen)
+            Interlocked.Exchange(ref m_thawedAt, System.Diagnostics.Stopwatch.GetTimestamp());
+        Console.WriteLine("[ClusterPlugin] global_freeze frozen=" + frozen);
+    }
+
+    internal static bool Frozen => m_frozen;
+
+    /// <summary>Frozen now, or thawed less than <see cref="ThawGraceMs"/> ago.</summary>
+    internal static bool FreezeHolds =>
+        m_frozen
+        || Interlocked.Read(ref m_thawedAt) is long thawed
+            && thawed != 0
+            && System.Diagnostics.Stopwatch.GetElapsedTime(thawed).TotalMilliseconds < ThawGraceMs;
+
+    /// <summary>Waits for <paramref name="task"/> up to <paramref name="timeoutMilliseconds"/>, not counting a
+    /// freeze: while frozen it keeps waiting (at most <see cref="MaxFreezeHold"/>), and after a thaw the full
+    /// timeout runs again from the thaw.</summary>
+    internal static bool WaitThroughFreeze(Task task, int timeoutMilliseconds)
+    {
+        if (task.Wait(timeoutMilliseconds))
+            return true;
+        var held = System.Diagnostics.Stopwatch.StartNew();
+        while (m_frozen && held.Elapsed < MaxFreezeHold)
+            if (task.Wait(100))
+                return true;
+        return FreezeHolds && task.Wait(timeoutMilliseconds);
+    }
+
     public static void Start(string node)
     {
         m_node = node ?? throw new ArgumentNullException(nameof(node));
@@ -282,7 +323,7 @@ public static class GlobalStateChannel
             else if (!TrySend(command))
                 throw new InvalidOperationException("Global-state node link is disconnected");
             long waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            bool answered = pending.Task.Wait(timeoutMilliseconds);
+            bool answered = WaitThroughFreeze(pending.Task, timeoutMilliseconds);
             // SE-1883: a game thread waiting for the World Authority shows in the hitch line as wa_wait.
             HitchRecorder.Add(HitchRecorder.Bucket.WorldAuthorityWait, waitStarted);
             if (!answered)
@@ -402,6 +443,17 @@ public static class GlobalStateChannel
                 foreach (string subsystem in SnapshotHandlers.Keys)
                     PendingResync.Add(subsystem);
             m_nextResync = 0;
+            // SE-2096: a swap's freeze queued them at the Gateway for the new World Authority, which answers them.
+            if (FreezeHolds && generation > 0)
+            {
+                Console.WriteLine(
+                    "[ClusterPlugin] global_freeze generation="
+                        + generation
+                        + " held_commands="
+                        + PendingCommands.Count
+                );
+                return;
+            }
             pending = PendingCommands.Values.ToArray();
             PendingCommands.Clear();
         }

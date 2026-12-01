@@ -13,7 +13,10 @@ build that runs now (``--old``) and the candidate (``--new``), both unpacked rel
    * ``MIX-REC-FWD`` / ``MIX-REC-BACK``  a node dies and a node on the other build recovers its
      partitions from the saves the dead one wrote;
    * ``MIX-WA-ROLL`` / ``MIX-WA-BACK``   the World Authority on one build serves nodes on the other,
-     then restarts on the nodes' build and loads the global save the first one wrote.
+     then restarts on the nodes' build and loads the global save the first one wrote;
+   * ``MIX-WA-STANDBY``                  SE-2096: the old World Authority hands over to a warm standby on the
+     new build with a short global freeze while the nodes keep sending global commands, then a standby on
+     the old build takes it back (the rollback). No command may fail; the freezes are measured.
 
 It prints ``MIXED-BUILD PASS <result file>`` or ``MIXED-BUILD FAIL <result file>`` and exits 0 only
 on a pass. The result file names both builds by the hash of their plugins, so a pass cannot be
@@ -43,6 +46,7 @@ import json
 import os
 import random
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -221,6 +225,153 @@ def _wa_swap(first: str, nodes: str):
     return run
 
 
+def _standby(bench) -> str | None:
+    return (bench.cluster.get("/registry/world-authority/standby").get("Standby") or {}).get("Node")
+
+
+def _admin(bench, method: str, path: str, body: dict | None = None) -> dict:
+    headers = {"Idempotency-Key": str(uuid.uuid4())} if method != "GET" else None
+    return bench.cluster._request(method, "/admin/v1" + path, bench.cluster.config.gateway_control, 60,
+                                  body=body, headers=headers)["data"]
+
+
+class _Load:
+    """Global commands from the regular nodes while a swap runs, each timed: a journaled banking transfer
+    from each node in a loop (``/banking-test-command``, the asking node waits for the answer) and a plugin
+    global command (``ExecuteGlobalAsync``) from node-1."""
+
+    def __init__(self, bench, source: int, sink: int):
+        self.bench, self.source, self.sink = bench, source, sink
+        self.stop = threading.Event()
+        self.rows: list[dict] = []
+        self.lock = threading.Lock()
+        self.threads = [threading.Thread(target=self._banking, args=(node,), daemon=True) for node in ("node-1", "node-2")]
+        self.threads.append(threading.Thread(target=self._plugin, daemon=True))
+
+    def _record(self, kind: str, node: str, started: float, ok: bool, detail: str) -> None:
+        with self.lock:
+            self.rows.append({"kind": kind, "node": node, "start": started, "ms": round((time.time() - started) * 1000),
+                              "ok": ok, "detail": detail[:200]})
+
+    def _banking(self, node: str) -> None:
+        while not self.stop.is_set():
+            started = time.time()
+            try:
+                answer = self.bench.cluster.node(
+                    node, f"/banking-test-command?from={self.source}&to={self.sink}&amount=1"
+                          f"&operationId={uuid.uuid4()}&timeoutMs=5000", "POST", timeout=150)
+                self._record("banking", node, started, answer.get("success") is True, json.dumps(answer))
+            except Exception as error:  # noqa: BLE001 - a failed command is the finding
+                self._record("banking", node, started, False, str(error))
+            time.sleep(0.2)
+
+    def _plugin(self) -> None:
+        while not self.stop.is_set():
+            started = time.time()
+            try:
+                result = self.bench.cluster.node("node-1", f"/plugin-global?run=swap&op={uuid.uuid4()}",
+                                                 timeout=150).get("result") or {}
+                self._record("plugin", "node-1", started, result.get("code") == "Success", json.dumps(result))
+            except Exception as error:  # noqa: BLE001
+                self._record("plugin", "node-1", started, False, str(error))
+            time.sleep(0.5)
+
+    def __enter__(self):
+        for thread in self.threads:
+            thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        for thread in self.threads:
+            thread.join(timeout=200)
+
+
+def _register_plugin_command(bench, node: str) -> bool:
+    try:
+        return bench.cluster.node(node, "/plugin-global?register=1", timeout=5).get("registered") is True
+    except Exception:  # noqa: BLE001 - not up yet
+        return False
+
+
+def _swap(bench, old: str, new: str, source: int, sink: int, moved: int, label: str) -> int:
+    """One swap from the serving World Authority ``old`` to the standby ``new`` under load; returns how many
+    units the transfers have moved in all."""
+    wait_until(lambda: _standby(bench) == new, 300, f"{new} waiting as the standby World Authority")
+    started = time.time()
+    with _Load(bench, source, sink) as load:
+        time.sleep(3)
+        operation = _admin(bench, "POST", "/world-authority/swap", {"standby": new})
+        # The test plugin registers its global command at runtime: register it on the new World Authority as
+        # soon as its control server answers, before the thaw sends it the queued commands.
+        registered = False
+        def done():
+            nonlocal registered
+            registered = registered or _register_plugin_command(bench, new)
+            row = _admin(bench, "GET", f"/operations/{operation['operationId']}")
+            return row if row["state"] in ("Succeeded", "Failed") else None
+        result = wait_until(done, 180, f"the swap {label}")
+        time.sleep(5)
+    rows = load.rows
+    bench.record(f"swap-{label}", {"operation": result, "commands": rows})
+    phases = result.get("result") or {}
+    bench.check(f"{label}: the swap succeeded", result["state"] == "Succeeded", json.dumps(result)[:500])
+    freeze = int(phases.get("freezeMs", -1))
+    failed = [row for row in rows if not row["ok"]]
+    during = [row for row in rows if row["start"] >= started + 3]
+    held = [row for row in during if row["ms"] >= 1000]
+    bench.check(f"{label}: no global command failed ({len(rows)} sent, {len(during)} after the freeze began)",
+                not failed and len(during) > 0, json.dumps(failed[:5]))
+    bench.check(f"{label}: commands were held across the freeze, not refused", len(held) > 0,
+                f"{len(held)} held, slowest {max((row['ms'] for row in rows), default=0)} ms")
+    bench.check(f"{label}: the freeze took {freeze} ms", 0 < freeze <= 30000, json.dumps(phases))
+    moved += sum(1 for row in rows if row["kind"] == "banking" and row["ok"])
+    try:
+        wait_until(lambda: _balance(bench, new, sink) == 1 + moved, 60, f"{new} to hold every transfer")
+        exact = True
+    except ClusterError:
+        exact = False
+    bench.check(f"{label}: the new World Authority holds every transfer exactly once ({moved})", exact,
+                f"sink {_balance(bench, new, sink)}, source {_balance(bench, new, source)}")
+    process = bench.cluster.processes.get(old)
+    try:
+        code = process.wait(timeout=60) if process else None
+    except Exception:  # noqa: BLE001 - still running is the failure
+        code = "running"
+    bench.check(f"{label}: the old World Authority exited cleanly", code == 0, str(code))
+    bench.exercised(**{f"freezeMs {label}": freeze, f"phases {label}": phases,
+                       f"commands {label}": len(rows), f"slowestMs {label}": max((row["ms"] for row in rows), default=0)})
+    return moved
+
+
+def wa_standby(bench) -> None:
+    """SE-2096: the old World Authority with nodes on the new build hands over to a warm standby on the new build,
+    then a standby on the old build takes it back. Global commands run on both nodes all along."""
+    cluster = bench.cluster
+    builds = assign(bench, {"wa-1": OLD, "wa-2": NEW, "node-1": NEW, "node-2": NEW})
+    api = _join(bench)
+    source = _account(bench, "swap source", "node-1", ("node-1", "node-2"), 1_000_000)
+    sink = _account(bench, "swap sink", "node-2", ("node-1", "node-2"), 1)
+    wait_until(lambda: _register_plugin_command(bench, "wa-1"), 60, "the plugin command on wa-1")
+    spec = cluster.config.node_spec("wa-2", max(node.epoch for node in cluster.config.nodes) + 1, role="WA")
+    cluster.config.nodes.append(spec)
+    standby = {"CLUSTER_WA_STANDBY": "1"}
+    cluster.config.node_env_by_id["wa-2"] = standby
+    try:
+        cluster.start_node("wa-2")
+        moved = _swap(bench, "wa-1", "wa-2", source, sink, 0, f"{OLD}->{NEW}")
+        builds["wa-1"] = OLD
+        cluster.config.node_env_by_id["wa-1"] = standby
+        cluster.start_node("wa-1")
+        _swap(bench, "wa-2", "wa-1", source, sink, moved, f"{NEW}->{OLD}")
+        bench.check("the client's character is alive after both swaps", _character(api) is not None)
+        _no_reconnect(bench, "WA standby swaps")
+    finally:
+        cluster.config.nodes.remove(spec)
+        cluster.config.node_env_by_id.pop("wa-2", None)
+        cluster.config.node_env_by_id.pop("wa-1", None)
+
+
 def refused(bench) -> None:
     """Contracts that do not match: the Gateway refuses the new build's node, the old one serves."""
     assign(bench, {"wa-1": OLD, "node-1": OLD, "node-2": NEW})
@@ -263,6 +414,7 @@ SCENARIOS = {
     "MIX-REC-BACK": (_mixed(p1_sav_05, _pair(NEW)), "An old node recovers the saves of a dead new node", "mix"),
     "MIX-WA-ROLL": (_wa_swap(OLD, NEW), "Old WA with new nodes, then the WA restarts on the new build", "mix"),
     "MIX-WA-BACK": (_wa_swap(NEW, OLD), "New WA with old nodes, then the WA restarts on the old build", "mix"),
+    "MIX-WA-STANDBY": (wa_standby, "The WA swaps to a warm standby on the new build and back, under load", "mix"),
 }
 REFUSAL = {"MIX-REFUSED": (refused, "The Gateway refuses a build whose contract does not match", "mix")}
 

@@ -912,6 +912,8 @@ public static class ClusterRuntime
                 );
             return;
         }
+        if (m_isWorldAuthority && Environment.GetEnvironmentVariable("CLUSTER_WA_STANDBY") == "1")
+            WaitAsStandby(gateway, node, endpoint);
         // Orchestration §4.2: retry-with-backoff is for UNREACHABILITY only, bounded by nodeReadyTimeout;
         // a definitive rejection is terminal on the first answer.
         TimeSpan readyTimeout = TimeSpan.FromSeconds(
@@ -1151,7 +1153,20 @@ public static class ClusterRuntime
                         ? state.GetString() == "Closed"
                         : state.GetInt32() == 1;
                 if (IsWorldAuthority && closed)
+                {
+                    // SE-2096: a swap closed it; the standby takes over, so no peers to wait for after the Final.
+                    if (
+                        heartbeat.RootElement.TryGetProperty("WaSwap", out JsonElement swap)
+                        && swap.ValueKind == JsonValueKind.True
+                    )
+                        m_worldAuthorityPersistence?.ExitAfterFinal();
                     m_worldAuthorityPersistence?.RequestShutdown();
+                }
+                if (!m_isWorldAuthority)
+                    GlobalStateChannel.SetFrozen(
+                        heartbeat.RootElement.TryGetProperty("GlobalFreeze", out JsonElement frozen)
+                            && frozen.ValueKind == JsonValueKind.True
+                    );
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AuthorityMilliseconds",
@@ -1304,11 +1319,61 @@ public static class ClusterRuntime
         return JsonDocument.Parse(response.Content.ReadAsStream());
     }
 
+    /// <summary>
+    /// SE-2096: a World Authority started as the warm standby (CLUSTER_WA_STANDBY=1) waits here, before it
+    /// registers and so before its world load: Magnetar, the plugins and the DS are up, and a swap costs only
+    /// the world load, the restore and the journal tail. It asks the Gateway with its join request every
+    /// 250 ms, so a build the Gateway would refuse is refused now and not at the swap, and returns once a swap
+    /// promotes it (Docs/Gateway/WorldAuthoritySwap.md). A refusal ends the process, like a refused join.
+    /// </summary>
+    private static void WaitAsStandby(string gateway, string node, string endpoint)
+    {
+        SetNodeState("Standby");
+        var parked = Stopwatch.StartNew();
+        int failures = 0;
+        while (true)
+        {
+            try
+            {
+                using JsonDocument answer = RegisterNode(
+                    m_registryClient,
+                    gateway,
+                    node,
+                    endpoint,
+                    "/registry/world-authority/standby"
+                );
+                failures = 0;
+                if (answer.RootElement.GetProperty("Promote").GetBoolean())
+                {
+                    Console.WriteLine(
+                        "[ClusterPlugin] wa_standby promoted=true parkedSeconds="
+                            + parked.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)
+                    );
+                    return;
+                }
+            }
+            catch (Exception exception)
+            {
+                if (IsDefinitiveRejection(exception))
+                    FailNode("registry refused this standby World Authority: " + exception.Message);
+                if (exception is InvalidOperationException)
+                    FailNode("cluster admission failed: " + exception.Message);
+                if (failures++ % 40 == 0)
+                    Console.WriteLine(
+                        "[ClusterPlugin] wa_standby poll failed retry=true error="
+                            + SecretRedactor.Redact(exception.Message)
+                    );
+            }
+            Thread.Sleep(250);
+        }
+    }
+
     internal static JsonDocument RegisterNode(
         HttpClient client,
         string gateway,
         string node,
-        string endpoint
+        string endpoint,
+        string route = "/registry/nodes"
     )
     {
         string world = Environment.GetEnvironmentVariable("CLUSTER_WORLD");
@@ -1369,7 +1434,7 @@ public static class ClusterRuntime
             "application/json"
         );
         using HttpResponseMessage response = client
-            .PostAsync(gateway + "/registry/nodes", content)
+            .PostAsync(gateway + route, content)
             .GetAwaiter()
             .GetResult();
         return ReadRegistryResponse(response);

@@ -5036,6 +5036,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             else
             {
+                // SE-2096: a World Authority swap holds the regular nodes' frames for it.
+                if (
+                    origin == source.Node
+                    && HoldFrozenFrame(ref payload, ref generation, kind, authority.Generation)
+                )
+                {
+                    Interlocked.Increment(ref _globalMessages);
+                    return;
+                }
                 if (
                     origin != source.Node
                     || generation != authority.Generation
@@ -5584,6 +5593,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             try
             {
+                // SE-2096: a binding asked during a World Authority swap goes to the new one.
+                await WaitForThaw(TimeSpan.FromSeconds(120), session.SessionCancellation.Token);
                 WorldAuthority authority = _registry.WorldAuthority();
                 if (authority.Node == null || authority.Generation <= 0)
                     throw new InvalidOperationException("World Authority is unavailable");
@@ -6989,6 +7000,29 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && path.Equals(
+                    "/registry/world-authority/standby",
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+            {
+                // SE-2096: the standby World Authority asks here until a swap promotes it; GET shows it.
+                if (context.Request.HttpMethod == "POST")
+                    WriteJson(
+                        context,
+                        200,
+                        new { Promote = _registry.StandbyPoll(ReadJson<NodeJoinRequest>(context)) }
+                    );
+                else
+                    WriteJson(
+                        context,
+                        200,
+                        new { Standby = _registry.Standby(), Frozen = _globalFrozen }
+                    );
+                return;
+            }
+            if (
+                _registry != null
                 && context.Request.HttpMethod == "POST"
                 && path.Equals("/registry/client-routes", StringComparison.OrdinalIgnoreCase)
             )
@@ -7615,7 +7649,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             request.AccountingClock
                         ),
                         ServerDataWanted: _admission.ServerData == null,
-                        Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null
+                        Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
+                        GlobalFreeze: _globalFrozen,
+                        WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing
                     )
                 );
                 return;
@@ -14154,7 +14190,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool TopologyTransfer = true,
         AccountingClockSample? AccountingClock = null,
         bool ServerDataWanted = false,
-        CometWorks.ClusterGateway.AdminContract.V1.LobbyAnchor? Lobby = null
+        CometWorks.ClusterGateway.AdminContract.V1.LobbyAnchor? Lobby = null,
+        // SE-2096: a World Authority swap freezes the global commands: a node holds its pending ones. WaSwap tells
+        // the World Authority a swap closed it, so it exits once its Final is registered.
+        bool GlobalFreeze = false,
+        bool WaSwap = false
     );
 
     // SE-1076: ServerDataWanted asks the node for MyCachedServerItem.GetServerData() in its next heartbeat's ServerData
