@@ -1369,7 +1369,10 @@ public static class ClusterRuntime
                 {
                     Console.WriteLine(
                         "[ClusterPlugin] wa_standby promoted=true parkedSeconds="
-                            + parked.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)
+                            + parked.Elapsed.TotalSeconds.ToString(
+                                "F1",
+                                CultureInfo.InvariantCulture
+                            )
                     );
                     return;
                 }

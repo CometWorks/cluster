@@ -1025,7 +1025,13 @@ internal static class MovedRoutes
                         )
                         .Success;
                 // SE-2096: async=1 sends it off the control listener, which would wait with it (GET /test-async-result).
-                if (TestRoutes.StartAsync(context, commandOperation.ToString(), () => new { success = Send() }))
+                if (
+                    TestRoutes.StartAsync(
+                        context,
+                        commandOperation.ToString(),
+                        () => new { success = Send() }
+                    )
+                )
                     return;
                 bool commandSuccess = Send();
                 Write(

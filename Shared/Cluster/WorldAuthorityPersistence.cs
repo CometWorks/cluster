@@ -130,7 +130,7 @@ internal sealed class WorldAuthorityPersistence
                 m_swapExit ? "a swap handed the World Authority to the standby"
                 : DateTime.UtcNow >= m_exitDeadline
                     ? $"peer drain grace {PeerDrainGrace.TotalSeconds:F0}s expired"
-                    : "no live regular nodes remain";
+                : "no live regular nodes remain";
             MyLog.Default?.WriteLineAndConsole(
                 "[ClusterPlugin] global final registered; World Authority Empty (" + why + ")"
             );

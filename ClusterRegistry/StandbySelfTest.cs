@@ -55,7 +55,9 @@ internal static partial class SelfTest
                 "a second standby waits while the first asks"
             );
             Check(
-                Refused(() => registry.StandbyPoll(Join("node-9", "127.0.0.1:28449", Guid.NewGuid()))),
+                Refused(() =>
+                    registry.StandbyPoll(Join("node-9", "127.0.0.1:28449", Guid.NewGuid()))
+                ),
                 "a regular node cannot be the standby"
             );
             Check(
@@ -96,7 +98,10 @@ internal static partial class SelfTest
             }
             Pass(GatewayRegistry.StandbyFreshness);
             var next = Wa("wa-1", "127.0.0.1:28440", Guid.NewGuid());
-            Check(!registry.StandbyPoll(next), "the old slot's new process waits as the next standby");
+            Check(
+                !registry.StandbyPoll(next),
+                "the old slot's new process waits as the next standby"
+            );
             Pass(GatewayRegistry.StandbyFreshness);
             Check(registry.Standby() == null, "a standby that stops asking is gone");
             var third = Wa("wa-3", "127.0.0.1:28443", Guid.NewGuid());
@@ -109,7 +114,10 @@ internal static partial class SelfTest
             registry.MarkEmpty(current.Node, current.Epoch);
             Check(!registry.StandbyPoll(third), "no takeover while a swap holds it");
             registry.HoldStandby(false);
-            Check(registry.StandbyPoll(third), "a standby takes over when no World Authority is left");
+            Check(
+                registry.StandbyPoll(third),
+                "a standby takes over when no World Authority is left"
+            );
         }
         finally
         {

@@ -170,11 +170,21 @@ internal static class TestRoutes
             object outcome;
             try
             {
-                outcome = new { done = true, result = work(), ms = watch.ElapsedMilliseconds };
+                outcome = new
+                {
+                    done = true,
+                    result = work(),
+                    ms = watch.ElapsedMilliseconds,
+                };
             }
             catch (Exception error)
             {
-                outcome = new { done = true, error = error.Message, ms = watch.ElapsedMilliseconds };
+                outcome = new
+                {
+                    done = true,
+                    error = error.Message,
+                    ms = watch.ElapsedMilliseconds,
+                };
             }
             AsyncResults[op] = outcome;
         });

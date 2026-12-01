@@ -974,7 +974,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         {
             EnsurePersistenceHealthy();
             if (request.Role != NodeRole.WA)
-                throw new RegistryConflictException("Only a World Authority process can be the standby");
+                throw new RegistryConflictException(
+                    "Only a World Authority process can be the standby"
+                );
             if (string.IsNullOrWhiteSpace(request.Node) || request.Instance == Guid.Empty)
                 throw new ArgumentException("A standby needs a node and a process instance GUID");
             RequireAdmissible(request);
@@ -1003,7 +1005,12 @@ internal sealed partial class GatewayRegistry : IDisposable
                 Emit("wa.standby", request.Node, new Dictionary<string, string>());
             }
             standby.Seen = now;
-            if (!standby.Promote && !_standbyHeld && !WorldAuthorityLive() && !WorldAuthorityDraining())
+            if (
+                !standby.Promote
+                && !_standbyHeld
+                && !WorldAuthorityLive()
+                && !WorldAuthorityDraining()
+            )
             {
                 standby.Promote = true;
                 Emit(
@@ -1028,7 +1035,8 @@ internal sealed partial class GatewayRegistry : IDisposable
     {
         lock (_lock)
             return _standby is { } standby && _clock() - standby.Seen < StandbyFreshness
-                ? standby with { }
+                ? standby with
+                { }
                 : null;
     }
 
@@ -1038,7 +1046,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         lock (_lock)
         {
             if (_standby is not { } standby || standby.Node != node || standby.Instance != instance)
-                throw new RegistryConflictException($"'{node}' is no longer the standby World Authority");
+                throw new RegistryConflictException(
+                    $"'{node}' is no longer the standby World Authority"
+                );
             standby.Promote = true;
             Emit("wa.standby.promote", node, new Dictionary<string, string>());
         }
