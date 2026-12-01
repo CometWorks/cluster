@@ -28,8 +28,8 @@ toolchain pinned in [GatewayRs/rust-toolchain.toml](../GatewayRs/rust-toolchain.
 ## Build
 
 ```sh
-dotnet build ClusterNodePlugin/ClusterNodePlugin.csproj -c Release -p:RunPostBuildEvent=Never
-dotnet build WorldAuthorityPlugin/WorldAuthorityPlugin.csproj -c Release -p:RunPostBuildEvent=Never
+dotnet build ClusterNodePlugin/ClusterNodePlugin.csproj -c Release
+dotnet build WorldAuthorityPlugin/WorldAuthorityPlugin.csproj -c Release
 dotnet build Tools/MagnetarWorld/MagnetarWorld.csproj -c Release
 dotnet build ClusterRegistry/ClusterRegistry.csproj -c Release
 ```
@@ -38,8 +38,30 @@ The msbuild build is the compile check (Krafs publicizer, same publicized assemb
 uses). In development Magnetar compiles the plugins from the dev folders at server start; a
 release (`Build/release.sh`) ships this same msbuild output as precompiled Magnetar *local*
 plugins (`plugins/ClusterNode`, `plugins/WorldAuthority`) that the CLI installs per node.
-Without `-p:RunPostBuildEvent=Never` a build also deploys the DLL into Magnetar's `Local`
-folder of the host config, which is not how the cluster loads them.
+
+### Deploying a build into a local Magnetar or Pulsar
+
+A plain build only compiles: it never copies anything into Magnetar's `Local` folder
+(`MagnetarData`, `~/.config/Magnetar` on Linux) or Pulsar's (`ClientDiagnosticsPlugin`), so a
+verification build cannot replace the plugin a local server or game loads. Deploying is opt-in:
+
+```sh
+dotnet build ClusterNodePlugin/ClusterNodePlugin.csproj -c Release -t:Deploy
+dotnet build WorldAuthorityPlugin/WorldAuthorityPlugin.csproj -c Release -p:DeployPlugin=true
+```
+
+Both build and then copy the DLL, PDB and registration XML (`<AssemblyName>.dll.xml`) into the
+`Local` folder; `-t:Deploy` also covers every target framework of a Windows build. To get the old
+deploy-after-every-build behaviour back (an IDE workflow), set `<DeployPlugin>true</DeployPlugin>`
+in `Directory.Build.props.user`. `-p:RunPostBuildEvent=Never` still switches that after-build
+deployment off, which is why the release and check scripts keep passing it. Copying a plugin into
+`Local` is not how the cluster loads it (see below); it is for a hand-run host.
+
+`Test/check_build_deploy.py` checks this without touching the real plugin folders: it points
+`MagnetarData` and `Pulsar` at a scratch directory seeded with stand-in plugin files, verifies a
+plain build leaves them byte-for-byte untouched and that `-p:DeployPlugin=true` and `-t:Deploy`
+deploy, and hashes the real configured `Local` folders before and after
+(`MAGNETAR_HOME=<Magnetar install> python3 Test/check_build_deploy.py`).
 
 ## Register with Magnetar
 

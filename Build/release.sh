@@ -57,7 +57,8 @@ dotnet build "$REPO/ClusterRegistry/ClusterRegistry.csproj" -c "$CONFIGURATION" 
 dotnet build "$REPO/ClusterRegistry.Cli/ClusterRegistry.Cli.csproj" -c "$CONFIGURATION" "${props[@]}" --nologo -v q
 dotnet build "$REPO/Tools/MagnetarWorld/MagnetarWorld.csproj" -c "$CONFIGURATION" "${props[@]}" --nologo -v q
 # The plugins build against the host's DedicatedServer64 and Magnetar (Directory.Build.props).
-# RunPostBuildEvent=Never: the post-build step deploys into a dev Magnetar; a release does not.
+# RunPostBuildEvent=Never: deploying into a dev Magnetar is opt-in (DeployPlugin); this keeps a
+# Directory.Build.props.user opt-in from deploying during a release build.
 # CopyLocalLockFileAssemblies: the NuGet assemblies a local plugin needs beside its DLL.
 for plugin in ClusterNodePlugin WorldAuthorityPlugin; do
     dotnet build "$REPO/$plugin/$plugin.csproj" -c "$CONFIGURATION" "${props[@]}" --nologo -v q \
