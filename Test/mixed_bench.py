@@ -238,10 +238,12 @@ def _admin(bench, method: str, path: str, body: dict | None = None) -> dict:
 class _Load:
     """Global commands from the regular nodes while a swap runs, each timed: a journaled banking transfer
     from each node in a loop (``/banking-test-command``, the asking node waits for the answer) and a plugin
-    global command (``ExecuteGlobalAsync``) from node-1."""
+    global command (``ExecuteGlobalAsync``) from node-1, both off the node's one control listener
+    (``async=1``), and game-thread balance changes on both nodes (``/test-wa-command-burst``, the production
+    path and timeout: the node's simulation waits for each answer)."""
 
-    def __init__(self, bench, source: int, sink: int):
-        self.bench, self.source, self.sink = bench, source, sink
+    def __init__(self, bench, source: int, sink: int, burst: int):
+        self.bench, self.source, self.sink, self.burst = bench, source, sink, burst
         self.stop = threading.Event()
         self.rows: list[dict] = []
         self.lock = threading.Lock()
@@ -253,30 +255,44 @@ class _Load:
             self.rows.append({"kind": kind, "node": node, "start": started, "ms": round((time.time() - started) * 1000),
                               "ok": ok, "detail": detail[:200]})
 
+    def _outcome(self, node: str, op: str) -> dict:
+        """The outcome of a route started with async=1."""
+        deadline = time.time() + 180
+        while time.time() < deadline:
+            answer = self.bench.cluster.node(node, f"/test-async-result?op={op}", timeout=10)
+            if answer.get("done"):
+                return answer
+            time.sleep(0.1)
+        return {"error": "no outcome in 180 s"}
+
     def _banking(self, node: str) -> None:
         while not self.stop.is_set():
-            started = time.time()
+            started, op = time.time(), str(uuid.uuid4())
             try:
-                answer = self.bench.cluster.node(
-                    node, f"/banking-test-command?from={self.source}&to={self.sink}&amount=1"
-                          f"&operationId={uuid.uuid4()}&timeoutMs=5000", "POST", timeout=150)
-                self._record("banking", node, started, answer.get("success") is True, json.dumps(answer))
+                self.bench.cluster.node(node, f"/banking-test-command?from={self.source}&to={self.sink}&amount=1"
+                                              f"&operationId={op}&timeoutMs=5000&async=1", "POST")
+                outcome = self._outcome(node, op)
+                self._record("banking", node, started, (outcome.get("result") or {}).get("success") is True,
+                             json.dumps(outcome))
             except Exception as error:  # noqa: BLE001 - a failed command is the finding
                 self._record("banking", node, started, False, str(error))
             time.sleep(0.2)
 
     def _plugin(self) -> None:
         while not self.stop.is_set():
-            started = time.time()
+            started, op = time.time(), str(uuid.uuid4())
             try:
-                result = self.bench.cluster.node("node-1", f"/plugin-global?run=swap&op={uuid.uuid4()}",
-                                                 timeout=150).get("result") or {}
-                self._record("plugin", "node-1", started, result.get("code") == "Success", json.dumps(result))
+                self.bench.cluster.node("node-1", f"/plugin-global?run=swap&op={op}&async=1")
+                outcome = self._outcome("node-1", op)
+                self._record("plugin", "node-1", started, (outcome.get("result") or {}).get("code") == "Success",
+                             json.dumps(outcome))
             except Exception as error:  # noqa: BLE001
                 self._record("plugin", "node-1", started, False, str(error))
             time.sleep(0.5)
 
     def __enter__(self):
+        for node in ("node-1", "node-2"):
+            self.bench.cluster.node(node, f"/test-wa-command-burst?ownerId={self.burst}&ms=40000", "POST")
         for thread in self.threads:
             thread.start()
         return self
@@ -286,6 +302,12 @@ class _Load:
         for thread in self.threads:
             thread.join(timeout=200)
 
+    def bursts(self) -> dict:
+        """Each node's game-thread burst, once it ended."""
+        return {node: wait_until(lambda node=node: (lambda row: row if row.get("done") else None)(
+                    self.bench.cluster.node(node, "/test-wa-command-burst")), 90, f"the burst on {node}")
+                for node in ("node-1", "node-2")}
+
 
 def _register_plugin_command(bench, node: str) -> bool:
     try:
@@ -294,12 +316,12 @@ def _register_plugin_command(bench, node: str) -> bool:
         return False
 
 
-def _swap(bench, old: str, new: str, source: int, sink: int, moved: int, label: str) -> int:
+def _swap(bench, old: str, new: str, source: int, sink: int, burst: int, moved: int, label: str) -> int:
     """One swap from the serving World Authority ``old`` to the standby ``new`` under load; returns how many
     units the transfers have moved in all."""
     wait_until(lambda: _standby(bench) == new, 300, f"{new} waiting as the standby World Authority")
     started = time.time()
-    with _Load(bench, source, sink) as load:
+    with _Load(bench, source, sink, burst) as load:
         time.sleep(3)
         operation = _admin(bench, "POST", "/world-authority/swap", {"standby": new})
         # The test plugin registers its global command at runtime: register it on the new World Authority as
@@ -313,7 +335,11 @@ def _swap(bench, old: str, new: str, source: int, sink: int, moved: int, label: 
         result = wait_until(done, 180, f"the swap {label}")
         time.sleep(5)
     rows = load.rows
-    bench.record(f"swap-{label}", {"operation": result, "commands": rows})
+    bursts = load.bursts()
+    bench.record(f"swap-{label}", {"operation": result, "commands": rows, "bursts": bursts})
+    bench.check(f"{label}: no game-thread command failed or timed out",
+                all(row["failed"] == 0 and row["timedOut"] == 0 and row["sent"] > 0 for row in bursts.values()),
+                json.dumps(bursts))
     phases = result.get("result") or {}
     bench.check(f"{label}: the swap succeeded", result["state"] == "Succeeded", json.dumps(result)[:500])
     freeze = int(phases.get("freezeMs", -1))
@@ -339,7 +365,7 @@ def _swap(bench, old: str, new: str, source: int, sink: int, moved: int, label: 
     except Exception:  # noqa: BLE001 - still running is the failure
         code = "running"
     bench.check(f"{label}: the old World Authority exited cleanly", code == 0, str(code))
-    bench.exercised(**{f"freezeMs {label}": freeze, f"phases {label}": phases,
+    bench.exercised(**{f"freezeMs {label}": freeze, f"phases {label}": phases, f"bursts {label}": bursts,
                        f"commands {label}": len(rows), f"slowestMs {label}": max((row["ms"] for row in rows), default=0)})
     return moved
 
@@ -352,6 +378,7 @@ def wa_standby(bench) -> None:
     api = _join(bench)
     source = _account(bench, "swap source", "node-1", ("node-1", "node-2"), 1_000_000)
     sink = _account(bench, "swap sink", "node-2", ("node-1", "node-2"), 1)
+    burst = _account(bench, "burst", "node-1", ("node-1", "node-2"), 1000)
     wait_until(lambda: _register_plugin_command(bench, "wa-1"), 60, "the plugin command on wa-1")
     spec = cluster.config.node_spec("wa-2", max(node.epoch for node in cluster.config.nodes) + 1, role="WA")
     cluster.config.nodes.append(spec)
@@ -359,11 +386,11 @@ def wa_standby(bench) -> None:
     cluster.config.node_env_by_id["wa-2"] = standby
     try:
         cluster.start_node("wa-2")
-        moved = _swap(bench, "wa-1", "wa-2", source, sink, 0, f"{OLD}->{NEW}")
+        moved = _swap(bench, "wa-1", "wa-2", source, sink, burst, 0, f"{OLD}->{NEW}")
         builds["wa-1"] = OLD
         cluster.config.node_env_by_id["wa-1"] = standby
         cluster.start_node("wa-1")
-        _swap(bench, "wa-2", "wa-1", source, sink, moved, f"{NEW}->{OLD}")
+        _swap(bench, "wa-2", "wa-1", source, sink, burst, moved, f"{NEW}->{OLD}")
         bench.check("the client's character is alive after both swaps", _character(api) is not None)
         _no_reconnect(bench, "WA standby swaps")
     finally:

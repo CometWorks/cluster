@@ -122,6 +122,7 @@ internal static class TestRoutes
         HeapHoldRoutes.Register(); // SE-1615 managed heap held past the World Authority's wa.heapLimitMb
         AdminSyncRoutes.Register(); // SE-1596 Alt-F10 trash settings and admin weather changes made on a node
         HelmetTestRoutes.Register(); // SE-1976 the server's copy of a client's helmet
+        AddAsyncResultRoute(); // SE-2096 the outcome of a route started with async=1
     }
 
     public static bool Dispatch(HttpListenerContext context, string path)
@@ -148,6 +149,52 @@ internal static class TestRoutes
     }
 
     // -- response and request helpers ---------------------------------------------------------
+
+    // SE-2096: results of the routes started with async=1, by operation id, for GET /test-async-result?op=.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        string,
+        object
+    > AsyncResults = new();
+
+    /// <summary>With <c>async=1</c> in the query: runs <paramref name="work"/> on a pool thread, answers 202 at
+    /// once and keeps the outcome for <c>GET /test-async-result?op=</c>; false without the flag. A route that
+    /// waits on the World Authority holds the node's one control listener otherwise, and every other request to
+    /// the node with it.</summary>
+    public static bool StartAsync(HttpListenerContext context, string op, Func<object> work)
+    {
+        if (context.Request.QueryString["async"] != "1")
+            return false;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            object outcome;
+            try
+            {
+                outcome = new { done = true, result = work(), ms = watch.ElapsedMilliseconds };
+            }
+            catch (Exception error)
+            {
+                outcome = new { done = true, error = error.Message, ms = watch.ElapsedMilliseconds };
+            }
+            AsyncResults[op] = outcome;
+        });
+        Json(context, 202, new { op });
+        return true;
+    }
+
+    private static void AddAsyncResultRoute() =>
+        Add(
+            "GET",
+            "/test-async-result",
+            context =>
+                Json(
+                    context,
+                    200,
+                    AsyncResults.TryRemove(Query(context, "op"), out object outcome)
+                        ? outcome
+                        : new { done = false }
+                )
+        );
 
     public static void Json(HttpListenerContext context, int status, object value)
     {

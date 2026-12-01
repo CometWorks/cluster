@@ -1005,24 +1005,29 @@ internal static class MovedRoutes
                 // (so the lane can kill the WA mid-mutation). Deliberately no local apply: the replica
                 // converges through the banking snapshot, and the lane asserts authority-side balances.
                 // A refusal (link down, timeout, fenced generation) surfaces as the HTTP error text.
-                bool commandSuccess = BankingAuthorityCodec
-                    .ReadResult(
-                        GlobalStateChannel.SendCommand(
-                            "banking",
-                            BankingAuthorityCodec.WriteRequest(
-                                new BankingAuthorityRequest(
-                                    "Transfer",
-                                    commandFrom,
-                                    commandAmount,
-                                    commandTo,
-                                    commandDelay
-                                )
-                            ),
-                            commandOperation,
-                            commandTimeout
+                bool Send() =>
+                    BankingAuthorityCodec
+                        .ReadResult(
+                            GlobalStateChannel.SendCommand(
+                                "banking",
+                                BankingAuthorityCodec.WriteRequest(
+                                    new BankingAuthorityRequest(
+                                        "Transfer",
+                                        commandFrom,
+                                        commandAmount,
+                                        commandTo,
+                                        commandDelay
+                                    )
+                                ),
+                                commandOperation,
+                                commandTimeout
+                            )
                         )
-                    )
-                    .Success;
+                        .Success;
+                // SE-2096: async=1 sends it off the control listener, which would wait with it (GET /test-async-result).
+                if (TestRoutes.StartAsync(context, commandOperation.ToString(), () => new { success = Send() }))
+                    return;
+                bool commandSuccess = Send();
                 Write(
                     context,
                     200,
