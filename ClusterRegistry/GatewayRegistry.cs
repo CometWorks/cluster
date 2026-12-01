@@ -7501,6 +7501,16 @@ internal sealed partial class GatewayRegistry : IDisposable
             ? producers.Select(index => _state.Lineage[index])
             : [];
 
+    /// <summary>
+    /// The saves that make up <paramref name="partition"/>'s state before <paramref name="until"/>: its newest usable
+    /// save, or else the lineage that produced it, walked back to saves through every split and merge hop.
+    /// </summary>
+    /// <remarks>
+    /// SE-2119: the walk keeps its own stack on the heap. It recursed once per hop, and a live registry grew merge
+    /// chains thousands of hops deep: a Recovery start, which walks every unowned partition, overran the main
+    /// thread's 8 MB stack at 7-8k frames and the Gateway died with "Stack overflow." before it could serve.
+    /// The order of the result is the recursive walk's: the anchor, then each step's cover in step order.
+    /// </remarks>
     private List<SaveCover> ResolveCover(
         ulong partition,
         long until,
@@ -7511,116 +7521,169 @@ internal sealed partial class GatewayRegistry : IDisposable
     )
     {
         // An empty filter means no entity of the target partition descends through this branch;
-        // recursing anyway emitted covers with EntityIds:[] that made the partition claimable
+        // walking it anyway emitted covers with EntityIds:[] that made the partition claimable
         // while contributing nothing - the node then adopted an empty set (see P1-SAV-07).
         if (filter is { Count: 0 })
             return [];
         // PORTED-PERF-FIX: memoise the walk within one top-level resolution.
         //
-        // `visiting` is an on-stack set - it is removed again in the finally - so it
-        // detects CYCLES but does nothing about re-exploration: a lineage DAG whose
-        // merges reconverge is walked once per distinct path, which is exponential in
-        // the depth. Each node also runs two linear scans of _state.Lineage. The result
-        // is a pure function of (_state, partition, until, filter, catalogOnly), so a
-        // per-resolution cache keyed on exactly those is sound.
+        // `visiting` holds the hops on the walk's stack, so it detects CYCLES but does nothing
+        // about re-exploration: a lineage DAG whose merges reconverge is walked once per distinct
+        // path, which is exponential in the depth. The result is a pure function of (_state,
+        // partition, until, filter, catalogOnly), so a cache keyed on exactly those is sound.
         //
         // The only behavioural difference is that a cached subtree is not re-entered, so
         // a cycle that closes only through an already-completed subtree no longer raises
         // "Cyclic partition lineage". That subtree demonstrably terminated when it was
         // computed, so termination of the whole walk is unaffected.
         memo ??= [];
-        (ulong, long, string, bool) key = (
-            partition,
-            until,
-            filter == null ? "*" : string.Join(',', filter.Order()),
-            catalogOnly
-        );
+        (ulong, long, string, bool) key = CoverKey(partition, until, filter, catalogOnly);
         if (memo.TryGetValue(key, out List<SaveCover>? cached))
             return cached;
-        if (!visiting.Add((partition, until)))
-            throw new InvalidDataException("Cyclic partition lineage");
+        Stack<CoverHop> stack = new();
         try
         {
-            List<SaveCover> result = [];
-            SaveRegistration? anchor = catalogOnly
-                ? NewestForRecovery(partition, until)
-                : Newest(partition, until);
-            LineageRecord? split = LineageProducing(partition)
-                .Where(x => x.Kind == LineageKind.Split && x.ClusterTime < until)
-                .OrderByDescending(x => x.ClusterTime)
-                .FirstOrDefault();
-            // T-0339: a split may keep its input's id for one output. A save of that id from before the split holds
-            // the members that left as well, so it is not the partition's state: it is the PARENT's, and is read
-            // through the split like any other parent's (cut to the members the split left under the id). Judged on
-            // the generation, which every lineage operation advances - never on the times, which can tie.
-            if (
-                anchor != null
-                && split != null
-                && anchor.SaveId.Generation < SplitOutputGeneration(split, partition)
-            )
-                anchor = null;
-            long after = 0;
-            if (anchor != null)
+            stack.Push(EnterCoverHop(partition, until, filter, key, visiting, catalogOnly));
+            while (true)
             {
-                result.Add(new SaveCover(anchor, filter?.Order().ToArray()));
-                after = anchor.ClusterTime;
-            }
-            else
-            {
-                if (split != null)
+                CoverHop hop = stack.Peek();
+                if (hop.Next < hop.Steps.Count)
                 {
-                    HashSet<long> child = split.Members[partition].ToHashSet();
-                    if (filter != null)
-                        child.IntersectWith(filter);
-                    // T-0339 (design C): members only leave the source of a transfer, so its output reads the source alone. The
-                    // target reads both: its own members from itself, the moved ones from the source. (Reading the target
-                    // for the source as well, as a registry without transfers does after a rollback, is still exact: every
-                    // hop is cut to the members recorded for it - it only fetches a file that contributes nothing.)
-                    IEnumerable<PartitionVersion> parents =
-                        IsTransfer(split) && split.Inputs[0].Partition == partition
-                            ? split.Inputs.Take(1)
-                            : split.Inputs;
-                    foreach (PartitionVersion parent in parents)
-                        result.AddRange(
-                            ResolveCover(
-                                parent.Partition,
-                                split.ClusterTime,
-                                child,
+                    (ulong stepPartition, long stepUntil, HashSet<long>? stepFilter) = hop.Steps[
+                        hop.Next++
+                    ];
+                    if (stepFilter is { Count: 0 })
+                        continue;
+                    (ulong, long, string, bool) stepKey = CoverKey(
+                        stepPartition,
+                        stepUntil,
+                        stepFilter,
+                        catalogOnly
+                    );
+                    if (memo.TryGetValue(stepKey, out List<SaveCover>? done))
+                        hop.Result.AddRange(done);
+                    else
+                        stack.Push(
+                            EnterCoverHop(
+                                stepPartition,
+                                stepUntil,
+                                stepFilter,
+                                stepKey,
                                 visiting,
-                                catalogOnly,
-                                memo
+                                catalogOnly
                             )
                         );
-                    after = split.ClusterTime;
+                    continue;
                 }
+                stack.Pop();
+                visiting.Remove((hop.Partition, hop.Until));
+                memo[hop.Key] = hop.Result;
+                if (stack.Count == 0)
+                    return hop.Result;
+                stack.Peek().Result.AddRange(hop.Result);
             }
-            foreach (
-                LineageRecord merge in LineageProducing(partition)
-                    .Where(x =>
-                        x.Kind == LineageKind.Merge
-                        && x.ClusterTime > after
-                        && x.ClusterTime < until
-                    )
-                    .OrderBy(x => x.ClusterTime)
-            )
-            foreach (PartitionVersion input in merge.Inputs.Where(x => x.Partition != partition))
-                result.AddRange(
-                    ResolveCover(
-                        input.Partition,
-                        merge.ClusterTime,
-                        filter,
-                        visiting,
-                        catalogOnly,
-                        memo
-                    )
-                );
-            memo[key] = result;
-            return result;
         }
         finally
         {
-            visiting.Remove((partition, until));
+            // Only on a throw: a finished walk has emptied the stack.
+            foreach (CoverHop hop in stack)
+                visiting.Remove((hop.Partition, hop.Until));
         }
+    }
+
+    private static (ulong, long, string, bool) CoverKey(
+        ulong partition,
+        long until,
+        HashSet<long>? filter,
+        bool catalogOnly
+    ) => (partition, until, filter == null ? "*" : string.Join(',', filter.Order()), catalogOnly);
+
+    /// <summary>One hop of the ResolveCover walk: its anchor (in <see cref="Result"/>) and the parent hops still to
+    /// walk, in order.</summary>
+    private sealed class CoverHop(
+        ulong partition,
+        long until,
+        (ulong, long, string, bool) key,
+        List<(ulong Partition, long Until, HashSet<long>? Filter)> steps,
+        List<SaveCover> result
+    )
+    {
+        public readonly ulong Partition = partition;
+        public readonly long Until = until;
+        public readonly (ulong, long, string, bool) Key = key;
+        public readonly List<(ulong Partition, long Until, HashSet<long>? Filter)> Steps = steps;
+        public readonly List<SaveCover> Result = result;
+        public int Next;
+    }
+
+    /// <summary>
+    /// Opens one hop of the cover walk: the partition's anchor save, or else the parents of the split that produced it,
+    /// then the other inputs of every later merge into it. The parents are listed, not walked: the caller walks them.
+    /// </summary>
+    private CoverHop EnterCoverHop(
+        ulong partition,
+        long until,
+        HashSet<long>? filter,
+        (ulong, long, string, bool) key,
+        HashSet<(ulong, long)> visiting,
+        bool catalogOnly
+    )
+    {
+        if (visiting.Contains((partition, until)))
+            throw new InvalidDataException("Cyclic partition lineage");
+        List<SaveCover> result = [];
+        List<(ulong, long, HashSet<long>?)> steps = [];
+        SaveRegistration? anchor = catalogOnly
+            ? NewestForRecovery(partition, until)
+            : Newest(partition, until);
+        LineageRecord? split = LineageProducing(partition)
+            .Where(x => x.Kind == LineageKind.Split && x.ClusterTime < until)
+            .OrderByDescending(x => x.ClusterTime)
+            .FirstOrDefault();
+        // T-0339: a split may keep its input's id for one output. A save of that id from before the split holds
+        // the members that left as well, so it is not the partition's state: it is the PARENT's, and is read
+        // through the split like any other parent's (cut to the members the split left under the id). Judged on
+        // the generation, which every lineage operation advances - never on the times, which can tie.
+        if (
+            anchor != null
+            && split != null
+            && anchor.SaveId.Generation < SplitOutputGeneration(split, partition)
+        )
+            anchor = null;
+        long after = 0;
+        if (anchor != null)
+        {
+            result.Add(new SaveCover(anchor, filter?.Order().ToArray()));
+            after = anchor.ClusterTime;
+        }
+        else if (split != null)
+        {
+            HashSet<long> child = split.Members[partition].ToHashSet();
+            if (filter != null)
+                child.IntersectWith(filter);
+            // T-0339 (design C): members only leave the source of a transfer, so its output reads the source alone. The
+            // target reads both: its own members from itself, the moved ones from the source. (Reading the target
+            // for the source as well, as a registry without transfers does after a rollback, is still exact: every
+            // hop is cut to the members recorded for it - it only fetches a file that contributes nothing.)
+            IEnumerable<PartitionVersion> parents =
+                IsTransfer(split) && split.Inputs[0].Partition == partition
+                    ? split.Inputs.Take(1)
+                    : split.Inputs;
+            foreach (PartitionVersion parent in parents)
+                steps.Add((parent.Partition, split.ClusterTime, child));
+            after = split.ClusterTime;
+        }
+        foreach (
+            LineageRecord merge in LineageProducing(partition)
+                .Where(x =>
+                    x.Kind == LineageKind.Merge && x.ClusterTime > after && x.ClusterTime < until
+                )
+                .OrderBy(x => x.ClusterTime)
+        )
+        foreach (PartitionVersion input in merge.Inputs.Where(x => x.Partition != partition))
+            steps.Add((input.Partition, merge.ClusterTime, filter));
+        visiting.Add((partition, until));
+        return new CoverHop(partition, until, key, steps, result);
     }
 
     /// <summary>
@@ -8150,17 +8213,24 @@ internal sealed partial class GatewayRegistry : IDisposable
                 && x.LeaseExpires > _clock()
             )
             .ToArray();
+        //
+        // SE-2119: the covers are resolved only when a live regular could take a partition, and with ONE memo for
+        // the whole pass. Every status call runs this, and in a Recovery start every partition is unowned: resolving
+        // each one's cover on its own walked the same lineage chains 90k times, under the registry lock, while no
+        // node was there to take any of them.
+        if (liveRegulars.Length == 0)
+            return reasons.ToArray();
+        Dictionary<(ulong, long, string, bool), List<SaveCover>> memo = [];
         PartitionOwnership[] recoverable = _state
             .Partitions.Values.Where(x =>
                 x.Node == null
                 && !IsRetired(x.Partition)
                 && !_state.OfflinePartitions.ContainsKey(x.Partition)
-                && ResolveCover(x.Partition, long.MaxValue, null, []).Count != 0
+                && ResolveCover(x.Partition, long.MaxValue, null, [], memo: memo).Count != 0
             )
             .ToArray();
         if (
-            liveRegulars.Length != 0
-            && recoverable.Length != 0
+            recoverable.Length != 0
             && !liveRegulars.Any(node =>
             {
                 bool countOk =
