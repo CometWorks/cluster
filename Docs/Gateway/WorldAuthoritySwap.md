@@ -21,7 +21,8 @@ Final) and not while a swap runs, which promotes it itself once the Final is saf
 
 ## The swap
 
-`POST /admin/v1/world-authority/swap` (`{standby?, maxFreezeSeconds?}`, default 45 s) refuses with
+`POST /admin/v1/world-authority/swap` (`{standby?, maxFreezeSeconds?}`, default 30 s, at most 40 s so a
+node stalled by the freeze stays below the 45 s simulation-stall drain) refuses with
 409 unless a standby waits, the WA serves, and every regular node holds its commands through a
 freeze (`global-freeze` in its contract, [Compatibility.md](../Compatibility.md)). Then it runs as an
 operation:
@@ -34,13 +35,17 @@ operation:
 2. **Settle**, 1 s: the commands already at the WA are answered, so their results go into its Final
    or the journal.
 3. **Final.** The Gateway closes the WA. Its heartbeat says `WaSwap`, so after the Final global save
-   it waits until a regular node holds a copy, reports Empty and exits at once, without the 90 s
-   hold for draining peers that a cluster stop needs.
+   it reports Empty but keeps its process and node link until the swap ends: a regular node whose
+   game thread waits on a frozen command cannot serve its copy of the Final, so the promoted WA may
+   fetch it from the old one. It then exits without the 90 s hold for draining peers that a cluster
+   stop needs.
 4. **Promote.** The standby registers as the WA under a new generation, loads the world, restores the
    Final and replays the journal after it, as any replacement WA does.
 5. **Thaw**, once the new WA serves and at least 2 s after its registration, so every node has the new
    generation from its heartbeat. The queued frames go to the new WA, rewritten to its generation. For
-   10 s a frame still sent under the old generation is carried over the same way.
+   10 s a frame still sent under the old generation is carried over the same way. A node applies a
+   new generation on its game thread, which may be the thread waiting for the answer, so it also takes
+   an answer under the generation its last heartbeat announced.
 
 The freeze lasts from step 1 to step 5. The operation's result lists the time of each phase in ms
 since the freeze (`settledMs`, `finalMs`, `replicatedMs`, `registeredMs`, `servingMs`, `thawedMs`), the
@@ -58,7 +63,7 @@ swap by the online deploy mode, SE-2097); a test cluster gets only the last one.
 
 ## The old World Authority
 
-It exits after its Final, so the next standby is a new process on the old build in the slot it left.
+It exits when the swap ends, so the next standby is a new process on the old build in the slot it left.
 That is the rollback (SE-2097): swap back to it. Until the release is confirmed the old bundle stays
 staged.
 
@@ -66,6 +71,7 @@ staged.
 
 `Test/mixed_bench.py MIX-WA-STANDBY` swaps a WA on the old build to a standby on the new build, then to
 a standby on the old build again, while both nodes send journaled banking transfers and node-1 sends
-plugin global commands. It checks that no command failed, some were held across the freeze, the new WA
+plugin global commands and both nodes' game threads send a steady burst of banking commands. It checks that no command failed, some were held across the freeze, the new WA
 holds every transfer exactly once, the old WA exited with 0 and the client never reconnected, and it
-records each freeze.
+records each freeze. On polaris (2026-12-01) both freezes took about 11 s, most of it the promoted WA's
+world load after its registration (`registeredMs` about 2.7 s, `servingMs` about 10.8 s).
