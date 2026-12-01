@@ -7551,6 +7551,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 HeartbeatRequest request = ReadJson<HeartbeatRequest>(context);
+                var beat = Stopwatch.StartNew();
                 NodeRegistration node = _registry.Heartbeat(
                     request.Node,
                     request.Epoch,
@@ -7643,10 +7644,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         currentAuthorityMilliseconds,
                         _registry.HandoverConfigRevision,
                         _registry.ShuttingDown,
+                        // SE-2096: an Empty World Authority serving its Final to its successor has no clock to report.
                         AccountingClock: _registry.AccountingClock(
                             node.Node,
                             node.Epoch,
-                            request.AccountingClock
+                            node.State == NodeState.Empty ? null : request.AccountingClock
                         ),
                         ServerDataWanted: _admission.ServerData == null,
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
@@ -7654,6 +7656,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing
                     )
                 );
+                if (beat.ElapsedMilliseconds >= 1000)
+                    Console.WriteLine(
+                        $"Heartbeat of {node.Node} took {beat.ElapsedMilliseconds} ms in the Gateway"
+                    );
                 return;
             }
             if (

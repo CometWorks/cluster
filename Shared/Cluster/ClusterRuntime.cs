@@ -1064,6 +1064,8 @@ public static class ClusterRuntime
     {
         while (true)
         {
+            var beat = Stopwatch.StartNew();
+            long posted = 0;
             try
             {
                 double clockSend = LocalMilliseconds;
@@ -1100,6 +1102,7 @@ public static class ClusterRuntime
                     .GetAwaiter()
                     .GetResult();
                 response.EnsureSuccessStatusCode();
+                posted = beat.ElapsedMilliseconds;
                 double clockReceive = LocalMilliseconds;
                 using JsonDocument heartbeat = JsonDocument.Parse(response.Content.ReadAsStream());
                 long worldGeneration = heartbeat
@@ -1205,6 +1208,14 @@ public static class ClusterRuntime
                         + SecretRedactor.Redact(exception.Message)
                 );
             }
+            // SE-2096: a late heartbeat is a late lease renewal and, during a swap, a node that does not hold its commands.
+            if (beat.ElapsedMilliseconds >= 2000)
+                Console.WriteLine(
+                    "[ClusterPlugin] heartbeat_slow ms="
+                        + beat.ElapsedMilliseconds
+                        + " postMs="
+                        + posted
+                );
             Thread.Sleep(1000);
         }
     }
