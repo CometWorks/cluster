@@ -479,8 +479,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             PlayerAccessLaunchIntent.FromEnvironment()
         );
         _banStore = BanStore.Open(options.RegistryDirectory);
-        foreach (ulong banned in _banStore?.Load() ?? [])
-            _admission.Ban(banned, true);
+        // The persisted admin overrides go over the configured bans (#1859).
+        _admission.ApplyBanOverrides(_banStore?.Load() ?? BanOverrides.None);
         _artifacts = options.ExportRoot == null ? null : new ArtifactStore(options.ExportRoot);
         _eos =
             options.EosListen == null
