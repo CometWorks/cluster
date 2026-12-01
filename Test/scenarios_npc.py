@@ -283,11 +283,6 @@ def p2_grid_cleanup(bench) -> None:
         members = _members(bench)
         return {name for name, grid in grids.items() if grid in members}
 
-    encounter_states = []
-    for _ in range(5):
-        encounter_states.append({n: bench.cluster.node(NODE, f"/trash-test-state?entityId={grids[n]}") for n in ENCOUNTER_PROBES})
-        time.sleep(3)
-    bench.record("encounter-states", encounter_states)
     seen = wait_until(lambda: (lambda r: r if {grids[n] for n in CLEANUP_KINDS if n != "DEBRIS"} <= r.keys() else None)(_grid_rows(bench)),
                       60, "the probes in the census")
     kinds = {name: seen.get(grids[name], {}).get("k") for name in CLEANUP_KINDS}
@@ -331,6 +326,9 @@ def p2_grid_cleanup(bench) -> None:
         kept = wait_until(lambda: (lambda k: k if min(k.values()) >= overdue else None)(kept_counts()), 60, "the kept grids overdue in the census")
     except ClusterError:
         kept = kept_counts()
+    states = {n: bench.cluster.node(NODE, f"/trash-test-state?entityId={grids[n]}") for n in ENCOUNTER_PROBES}
+    bench.check("the encounter's grids are still registered with vanilla's generator",
+                all(x.get("encounterRegistered") is True and x.get("encounterActive") is True for x in states.values()), json.dumps(states))
     bench.check(f"the kept grids are overdue for every rule (unvisited >= {overdue} s) and still in the census",
                 min(kept.values()) >= overdue, json.dumps(kept))
 

@@ -153,6 +153,11 @@ public static class TrashTestHarness
             if (batteriesOff)
                 battery.Enabled = false;
         }
+        // SE-2152: vanilla spawns an encounter's grids NPC-spawned (its spawn groups' EnableNpcResources defaults to true).
+        // A grid that is not gets unregistered from the NPC claim system at its first update, and the encounter
+        // generator's claim handler then strips its encounter component.
+        if (encounter != 0)
+            builder.IsNpcSpawnedGrid = true;
         MyEntity spawned =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
             ?? throw new InvalidOperationException("Could not spawn the trash probe grid");
