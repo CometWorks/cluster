@@ -515,6 +515,19 @@ public static class ClusterRuntime
     public static bool AcceptAuthorityMessage(long generation) =>
         !IsAuthorityFenced && generation > 0 && generation == AuthorityGeneration;
 
+    // The World Authority generation of the latest heartbeat, which the game thread applies at its next update.
+    private static long m_announcedAuthorityGeneration;
+
+    /// <summary>
+    /// SE-2096: the answer to a command may come under the generation the heartbeat announced before the game thread
+    /// applied it. After a World Authority swap the answers to the held commands come from the new one at once, and a
+    /// game thread that waits for such an answer applies the new generation only after it: dropped, it timed out.
+    /// </summary>
+    internal static bool AcceptAnnouncedAuthority(long generation) =>
+        !IsAuthorityFenced
+        && generation > 0
+        && generation == Interlocked.Read(ref m_announcedAuthorityGeneration);
+
     internal static void AdvanceAuthorityClock(double milliseconds)
     {
         if (
@@ -1828,6 +1841,7 @@ public static class ClusterRuntime
             throw new ArgumentOutOfRangeException(nameof(generation));
         if (m_isWorldAuthority)
             return;
+        Interlocked.Exchange(ref m_announcedAuthorityGeneration, generation);
         if (MySession.Static?.Ready == true)
             Interlocked.Exchange(ref m_pendingAuthorityGeneration, generation);
         else if (AuthorityGeneration != generation)

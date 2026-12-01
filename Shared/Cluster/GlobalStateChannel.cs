@@ -583,7 +583,14 @@ public static class GlobalStateChannel
             envelope =
                 JsonSerializer.Deserialize<Envelope>(bytes)
                 ?? throw new InvalidOperationException("Empty global-state frame");
-            if (!ClusterRuntime.AcceptAuthorityMessage(envelope.Generation))
+            if (
+                !ClusterRuntime.AcceptAuthorityMessage(envelope.Generation)
+                && !(
+                    envelope.Kind == "Response"
+                    && !ClusterRuntime.IsWorldAuthority
+                    && ClusterRuntime.AcceptAnnouncedAuthority(envelope.Generation)
+                )
+            )
             {
                 lock (Sync)
                     m_rejected++;

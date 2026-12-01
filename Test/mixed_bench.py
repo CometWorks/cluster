@@ -259,7 +259,11 @@ class _Load:
         """The outcome of a route started with async=1."""
         deadline = time.time() + 180
         while time.time() < deadline:
-            answer = self.bench.cluster.node(node, f"/test-async-result?op={op}", timeout=10)
+            try:
+                # The node's one control listener is busy while a route waits on its frozen game thread: ask again.
+                answer = self.bench.cluster.node(node, f"/test-async-result?op={op}", timeout=30)
+            except Exception:  # noqa: BLE001
+                continue
             if answer.get("done"):
                 return answer
             time.sleep(0.1)
@@ -270,7 +274,7 @@ class _Load:
             started, op = time.time(), str(uuid.uuid4())
             try:
                 self.bench.cluster.node(node, f"/banking-test-command?from={self.source}&to={self.sink}&amount=1"
-                                              f"&operationId={op}&timeoutMs=5000&async=1", "POST")
+                                              f"&operationId={op}&timeoutMs=5000&async=1", "POST", timeout=60)
                 outcome = self._outcome(node, op)
                 self._record("banking", node, started, (outcome.get("result") or {}).get("success") is True,
                              json.dumps(outcome))
@@ -282,7 +286,7 @@ class _Load:
         while not self.stop.is_set():
             started, op = time.time(), str(uuid.uuid4())
             try:
-                self.bench.cluster.node("node-1", f"/plugin-global?run=swap&op={op}&async=1")
+                self.bench.cluster.node("node-1", f"/plugin-global?run=swap&op={op}&async=1", timeout=60)
                 outcome = self._outcome("node-1", op)
                 self._record("plugin", "node-1", started, (outcome.get("result") or {}).get("code") == "Success",
                              json.dumps(outcome))
