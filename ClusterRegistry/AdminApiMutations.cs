@@ -117,6 +117,22 @@ internal sealed partial class DirectGateway
             return;
         }
         if (
+            context.Request.HttpMethod == "POST"
+            && path.Equals(prefix + "/roll", StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            AdminRoll(context, actor, abort: false);
+            return;
+        }
+        if (
+            context.Request.HttpMethod == "POST"
+            && path.Equals(prefix + "/roll/abort", StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            AdminRoll(context, actor, abort: true);
+            return;
+        }
+        if (
             context.Request.HttpMethod == "PUT"
             && path.Equals(prefix + "/config", StringComparison.OrdinalIgnoreCase)
         )

@@ -70,16 +70,7 @@ internal sealed partial class GatewayRegistry
         TimeSpan age = now - (oldest.Activated ?? oldest.Registered);
         if (age < spacing || _state.LastManagedRotationAt is { } last && now - last < spacing)
             return false;
-        string? wait =
-            _state.Scale.Retiring.Count != 0 ? "a node is retiring"
-            : _state.Nodes.Values.Any(x =>
-                x.Role == NodeRole.Regular && x.State == NodeState.Closed
-            )
-                ? "a node is closing"
-            : _state.NodePlan.Values.Any(x => x.IncumbentAction != NodeIncumbentAction.None)
-                ? "a node slot has a kill or drain planned"
-            : RecoveryPending() ? "a recovery is pending"
-            : null;
+        string? wait = RecycleWait();
         string? host = HostOfNode(oldest.Node);
         NodeRegistration? spare = regulars
             .Where(x =>
@@ -106,7 +97,35 @@ internal sealed partial class GatewayRegistry
             return false;
         }
         _rotationWaitLogged = null;
-        _state.SpareNodes.Remove(spare!.Node);
+        StartManagedRecycle(oldest, spare!, host, now, "rotation");
+        Console.WriteLine(
+            $"Rotation: recycling {oldest.Node} epoch={oldest.Epoch} after {Duration(age)} of serving "
+                + $"({OwnedPartitions(oldest.Node)} partition(s)); hot spare {spare!.Node} takes its place, its slot restarts as the spare"
+        );
+        return true;
+    }
+
+    /// <summary>Why no recycle may start now, or null. Caller holds _lock.</summary>
+    private string? RecycleWait() =>
+        _state.Scale.Retiring.Count != 0 ? "a node is retiring"
+        : _state.Nodes.Values.Any(x => x.Role == NodeRole.Regular && x.State == NodeState.Closed)
+            ? "a node is closing"
+        : _state.NodePlan.Values.Any(x => x.IncumbentAction != NodeIncumbentAction.None)
+            ? "a node slot has a kill or drain planned"
+        : RecoveryPending() ? "a recovery is pending"
+        : null;
+
+    /// <summary>Activates <paramref name="spare"/> and starts draining <paramref name="oldest"/> into it; its slot restarts
+    /// as the next spare once it is Empty. Lifetime rotation and a roll step (SE-2095) share it. Caller holds _lock.</summary>
+    private NodeSlotPlan StartManagedRecycle(
+        NodeRegistration oldest,
+        NodeRegistration spare,
+        string? host,
+        DateTimeOffset now,
+        string why
+    )
+    {
+        _state.SpareNodes.Remove(spare.Node);
         spare.Spare = false;
         spare.Activated = now;
         Emit(
@@ -121,11 +140,7 @@ internal sealed partial class GatewayRegistry
         );
         _state.Scale.Retiring.Add(oldest.Node);
         _state.Scale.Retired.Remove(oldest.Node);
-        Emit(
-            "scale.retiring",
-            oldest.Node,
-            new Dictionary<string, string> { ["why"] = "rotation" }
-        );
+        Emit("scale.retiring", oldest.Node, new Dictionary<string, string> { ["why"] = why });
         // Desired stays Wanted: the incumbent's Empty turns Draining into Kill (MarkEmpty), and after Gone the slot restarts.
         NodeSlotPlan slot = _state.NodePlan.Values.Single(x =>
             x.Role == NodeRole.Regular
@@ -140,11 +155,7 @@ internal sealed partial class GatewayRegistry
         _state.NodePlanUpdated = now;
         _state.ManagedRotation = new(oldest.Node, oldest.Epoch, spare.Node, now);
         _state.LastManagedRotationAt = now;
-        Console.WriteLine(
-            $"Rotation: recycling {oldest.Node} epoch={oldest.Epoch} after {Duration(age)} of serving "
-                + $"({OwnedPartitions(oldest.Node)} partition(s)); hot spare {spare.Node} takes its place, its slot restarts as the spare"
-        );
-        return true;
+        return slot;
     }
 
     /// <summary>The serving regular nodes rotation may recycle, oldest serving first: the order it recycles them in.</summary>

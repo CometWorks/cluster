@@ -469,6 +469,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             };
             _registry.DrainingNodes = DrainingNodes;
             _registry.HeavyNodes = () => _heavyNodes;
+            // SE-2095: the roll's sim speed gate reads the newest complete report pass (the balancer's view).
+            _registry.SimulationRatios = () =>
+                _lastPartitionReports is { } reports
+                && DateTime.UtcNow - reports.At <= TimeSpan.FromSeconds(30)
+                    ? reports.Reports.ToDictionary(x => x.Node, x => x.Report.SimulationRatio)
+                    : null;
             // T-0321 P4: lease hold for remote nodes inside the configured network windows (off unless configured).
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
             if (_registry.LeaseHold is { } hold)

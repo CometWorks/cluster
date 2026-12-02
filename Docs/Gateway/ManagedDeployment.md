@@ -162,6 +162,58 @@ recycle after a start comes lifetime / n after it. A deployment without a spare 
 Release capability `managedHotSpares: 1` declares this. An older package ignores `spare`, so its spares would
 serve; Quasar checks the capability before it writes a spare into a specification.
 
+### Roll (SE-2095)
+
+A roll moves the regular nodes onto a candidate revision one at a time while the cluster keeps serving. Quasar
+prepares the candidate as a whole new bundle that differs from the deployment in one component (the cluster's node
+plugins, one other plugin, or a plugin's configuration), stages it on every Host next to the active bundle, and then
+starts the roll here. The Gateway and the World Authority keep running on the deployment's revision; the Gateway, mods,
+the world seed and the Dedicated Server still need the full-stop update.
+
+`POST /admin/v1/roll {candidate}` records the candidate in the registry state (`ManagedRoll`), so a Gateway restart
+continues the round. From then on admission accepts both revisions: a node whose `CLUSTER_CONFIG_HASH` and canonical
+configuration revision name the candidate registers and proves its configuration like one on the deployment's
+revision, and a third revision is still closed with `deployment_revision_mismatch`. Each slot of the node plan carries
+the revision it is assigned to (`revision` in the executor's `NodePlan`; absent means the deployment's own). Host
+starts the slot from the bundle of that revision and fails it with `unstaged_revision` when that bundle is not staged
+there.
+
+The round runs in the node-control pass, in place of lifetime rotation, one step at a time:
+
+1. **Spares first.** A hot spare that is not on the candidate is assigned to it and closed. It holds nothing, so it
+   reports Empty at once, Host kills it and restarts the slot from the candidate bundle.
+2. **Then the oldest serving node.** The oldest serving regular node that is not on the candidate is recycled into a
+   live spare that proved the candidate, the same way as a lifetime recycle (scale-in drain, clients last). Its slot
+   is assigned to the candidate, so the freed slot restarts on it and becomes the next spare.
+3. A step has **settled** once the slot's new incarnation is Active, holds a live lease and proved the candidate. Then,
+   after `roll.settleSeconds`, the health gates are checked. The round ends Rolled when every regular slot is assigned
+   to and runs the candidate.
+
+| Gate | Passes when, since the step started |
+|---|---|
+| `handovers` | at most `roll.maxHandoverAborts` handovers were aborted, and the recycle drained without hitting the drain timeout |
+| `sim-speed` | every serving regular node reported a simulation ratio of at least `roll.minSimSpeed` in the last 30 s |
+| `recoveries` | no partition failed to load in a recovery |
+| `errors` | no slot failed to start or crashed |
+
+A failed gate, or a step that has not settled after `roll.stepTimeoutSeconds`, stops the round where it is: the state
+becomes Aborted with the reason, nothing is rolled back, and the nodes that moved keep running the candidate next to
+the others. `POST /admin/v1/roll/abort {reason}` stops it the same way; a recycle already draining finishes first.
+`POST /admin/v1/roll` with the same candidate resumes an aborted round. Another candidate is refused while one is
+recorded, and a new deployment (`prepare` and start) clears it. Confirming the candidate as the deployment revision or
+rolling it back is SE-2097. `GET /admin/v1/roll` shows the state, the step in flight, the last gates and the revision
+each regular slot is assigned to and runs.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `roll.settleSeconds` | 30 | wait after a step settled before the gates are checked |
+| `roll.stepTimeoutSeconds` | 900 | a step not settled after this stops the round |
+| `roll.minSimSpeed` | 0.8 | lowest simulation ratio a serving node may report |
+| `roll.maxHandoverAborts` | 0 | aborted handovers a step may cause |
+
+They are handover-config keys like the rotation ones. A roll needs a Serving cluster with a hot spare, and the World
+Authority is not rolled (SE-2096).
+
 Node control (T-0320, NodeControl.md) is **read-only** on a managed deployment. `GET /admin/v1/node-control` and
 its history work (records built from the slots; a host's serving target is its regular slots that are not
 designated spares now, its spares target the ones that are); `PUT .../hosts/{host}`, `remove`, `recycle` and

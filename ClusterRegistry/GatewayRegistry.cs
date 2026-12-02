@@ -939,7 +939,8 @@ internal sealed partial class GatewayRegistry : IDisposable
             );
         if (_state.Phase is ClusterPhase.Draining or ClusterPhase.Down)
             throw new RegistryConflictException("Cluster admission is closed");
-        _admission.Validate(request);
+        // SE-2095: during a roll the candidate's nodes carry its revision as their config hash.
+        _admission.Validate(request, _state.ManagedRoll?.Candidate);
         RequireReachableFromGateway(request);
     }
 
@@ -5329,6 +5330,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 handover.SourceGeneration
             );
             handover.State = HandoverState.Aborted;
+            _handoverAborts++;
             Touch(handover);
             Persist();
             return handover;
@@ -5668,8 +5670,11 @@ internal sealed partial class GatewayRegistry : IDisposable
                     "handover-reconciled"
                 );
             }
-            if (handover.State != HandoverState.Committed)
+            if (handover.State is not (HandoverState.Committed or HandoverState.Aborted))
+            {
                 handover.State = HandoverState.Aborted;
+                _handoverAborts++;
+            }
             handover.Reconciled = true;
             Touch(handover);
             Persist();
@@ -7078,7 +7083,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                     slot.RetryAt,
                     slot.FailureCount,
                     slot.FailureAlert,
-                    slot.SpawnAllowed
+                    slot.SpawnAllowed,
+                    slot.Revision
                 ))
                 .ToArray();
     }
@@ -9468,6 +9474,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// <summary>SE-1168: the managed lifetime recycle in flight, if any, and when the last one started (ManagedRotation.cs).</summary>
         public ManagedRecycle? ManagedRotation { get; set; }
         public DateTimeOffset? LastManagedRotationAt { get; set; }
+
+        /// <summary>SE-2095: the roll round onto a candidate revision, if one is recorded (ManagedRoll.cs).</summary>
+        public ManagedRollState? ManagedRoll { get; set; }
     }
 }
 
@@ -10113,6 +10122,9 @@ internal sealed record NodeSlotPlan(
     public int FailureCount => Failures.Count;
     public bool FailureAlert => Failures.Count >= 3;
 
+    /// <summary>SE-2095: the deployment revision the slot spawns from during a roll; null is the deployment's own.</summary>
+    public string? Revision { get; set; }
+
     // Serialized for the executor's plan reads; NodePlan() recomputes it on every request, so a
     // stale persisted value is never observable.
     public bool SpawnAllowed { get; init; }
@@ -10281,7 +10293,7 @@ internal sealed class NodeAdmission
         };
     }
 
-    public void Validate(NodeJoinRequest request)
+    public void Validate(NodeJoinRequest request, string? alsoAdmittedConfigHash = null)
     {
         if (!AcceptsToken(request.Token ?? string.Empty))
             Reject("join token");
@@ -10289,7 +10301,17 @@ internal sealed class NodeAdmission
             Reject("cluster identity");
         if (!string.Equals(request.WorldId, _worldId, StringComparison.Ordinal))
             Reject("world identity");
-        if (!string.Equals(request.ClusterConfigHash, _clusterConfigHash, StringComparison.Ordinal))
+        if (
+            !string.Equals(request.ClusterConfigHash, _clusterConfigHash, StringComparison.Ordinal)
+            && (
+                alsoAdmittedConfigHash == null
+                || !string.Equals(
+                    request.ClusterConfigHash,
+                    alsoAdmittedConfigHash,
+                    StringComparison.Ordinal
+                )
+            )
+        )
             Reject("cluster config hash");
         if (!string.Equals(request.BinaryVersion, _binaryVersion, StringComparison.Ordinal))
             Reject("binary version");
