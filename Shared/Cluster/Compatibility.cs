@@ -52,7 +52,17 @@ internal static class Compatibility
         new("registry-store", 3, 1, 3),
         // Plugin bus requests and messages (PluginProtocol.cs, shared with Magnetar's PluginSdk).
         new("plugin-bus", 1, 1, 1),
+        // SE-2096: no format, a behavior. A node that reads 1 holds its World Authority commands while the
+        // Gateway freezes them for a World Authority swap, instead of failing them. Writes 0, so it never
+        // refuses a peer; the Gateway refuses a swap while a node without it runs.
+        new("global-freeze", 0, 1, 1),
     };
+
+    /// <summary>SE-2096: whether a node with the contract text <paramref name="text"/> holds its commands
+    /// across a World Authority swap's freeze.</summary>
+    internal static bool HoldsAcrossFreeze(string? text) =>
+        Parse(text) is { } surfaces
+        && surfaces.Any(x => x.Name == "global-freeze" && x.ReadsFrom <= 1 && 1 <= x.ReadsTo);
 
     /// <summary>This build's contract as sent in the join request: <c>name=writes:from-to;...</c>.</summary>
     internal static readonly string Own = Encode(Surfaces);

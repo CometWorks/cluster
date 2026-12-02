@@ -28,6 +28,7 @@ this build writes and the range it reads:
 | `voxel-journal` | voxel journal entries and batches |
 | `registry-store` | the registry's files, which the next Gateway build reads |
 | `plugin-bus` | plugin bus requests and messages (`PluginProtocol.cs`) |
+| `global-freeze` | no format but a behavior, `Writes` 0: a node that reads 1 holds its World Authority commands through a swap's freeze ([WorldAuthoritySwap.md](Gateway/WorldAuthoritySwap.md)); the Gateway refuses a swap while a node without it runs |
 
 The game's own serialization inside a save or a handover (object builders, the replication type
 table) is not a surface here. It belongs to the game and Magnetar build, which must be identical on

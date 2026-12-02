@@ -142,6 +142,14 @@ internal sealed partial class DirectGateway
         }
         if (
             context.Request.HttpMethod == "POST"
+            && path.Equals(prefix + "/world-authority/swap", StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            AdminWorldAuthoritySwap(context, actor);
+            return;
+        }
+        if (
+            context.Request.HttpMethod == "POST"
             && path.StartsWith(prefix + "/triggers/", StringComparison.OrdinalIgnoreCase)
         )
         {

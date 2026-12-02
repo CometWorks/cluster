@@ -55,6 +55,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `POST /admin/v1/nodes/{slot}/close` | graceful drain of the node a slot observes, with client handover and `forceAfterSeconds` deadline |
 | `POST /admin/v1/nodes/{slot}/kill` | provenance-bound force removal: the body must name the exact `node`+`epoch` the slot observes; the still-wanted slot respawns only after the executor reports the incumbent gone |
 | `POST /admin/v1/world-authority/move` | drains the current WA incarnation; the successor spawns via the NodePlan and takes a bumped authority generation |
+| `POST /admin/v1/world-authority/swap` | SE-2096: hands the WA to the warm standby with a short global freeze; body `{standby?, maxFreezeSeconds?}`; 409 when no standby waits, the WA is not serving or a node's build would fail its commands in the freeze; the operation's result has the phase times and `freezeMs` ([WorldAuthoritySwap.md](WorldAuthoritySwap.md)) |
 | `GET /admin/v1/clients` | stable player/session view: identity, admission state, admin flag, and the authoritative registry route (node/partition) when known |
 | `GET /admin/v1/players/moderation` | authoritative promotion entries `{userId, level, revision}` and active admission kick deadlines `{userId, expiresAt}`, including offline players |
 | `PUT /admin/v1/players/{userId}/promotion` | set `{level, expectedRevision}` through the current fenced World Authority; manage scope and `Idempotency-Key` required |

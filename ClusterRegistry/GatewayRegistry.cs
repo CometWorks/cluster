@@ -922,27 +922,145 @@ internal sealed partial class GatewayRegistry : IDisposable
             );
     }
 
+    /// <summary>The checks a join request passes before it may register, also as a standby World Authority:
+    /// the managed inventory, an open admission, the token, hashes and contract, and a reachable endpoint.</summary>
+    private void RequireAdmissible(NodeJoinRequest request)
+    {
+        if (
+            _state.ManagedDeployment is { } deployment
+            && !deployment.Slots.Any(slot =>
+                slot.Node == request.Node
+                && slot.Endpoint == request.Endpoint
+                && slot.Role == request.Role
+            )
+        )
+            throw new RegistryConflictException(
+                "Node is outside the managed deployment inventory."
+            );
+        if (_state.Phase is ClusterPhase.Draining or ClusterPhase.Down)
+            throw new RegistryConflictException("Cluster admission is closed");
+        _admission.Validate(request);
+        RequireReachableFromGateway(request);
+    }
+
+    /// <summary>A standby that has not asked for this long is gone (it asks every 250 ms).</summary>
+    internal static readonly TimeSpan StandbyFreshness = TimeSpan.FromSeconds(5);
+
+    // SE-2096: the warm standby World Authority, a WA process parked before its world load. Memory only: a
+    // standby asks again within a second, also after a Gateway restart.
+    private WorldAuthorityStandby? _standby;
+
+    // SE-2096: set while a swap runs, which promotes the standby itself once the old World Authority's Final is safe.
+    private bool _standbyHeld;
+
+    /// <summary>SE-2096: while a swap runs, no standby takes over by itself (StandbyPoll).</summary>
+    public void HoldStandby(bool held)
+    {
+        lock (_lock)
+            _standbyHeld = held;
+    }
+
+    /// <summary>
+    /// SE-2096: a World Authority process started as the standby asks here instead of registering, until it is
+    /// promoted. It passes the same admission checks as a registration, so a build the Gateway would refuse is
+    /// refused while it waits and not at the swap. Returns true once it may register as the World Authority:
+    /// a swap promoted it, or there is no World Authority to wait for (none yet, or it died; not while one
+    /// drains or a swap runs), so a standby is also the failover. One standby at a time; a second one waits
+    /// (busy) until the first has registered.
+    /// </summary>
+    public bool StandbyPoll(NodeJoinRequest request)
+    {
+        lock (_lock)
+        {
+            EnsurePersistenceHealthy();
+            if (request.Role != NodeRole.WA)
+                throw new RegistryConflictException(
+                    "Only a World Authority process can be the standby"
+                );
+            if (string.IsNullOrWhiteSpace(request.Node) || request.Instance == Guid.Empty)
+                throw new ArgumentException("A standby needs a node and a process instance GUID");
+            RequireAdmissible(request);
+            DateTimeOffset now = _clock();
+            if (_state.WorldAuthority.Node == request.Node && WorldAuthorityLive())
+                throw new RegistryConflictException(
+                    $"'{request.Node}' is the World Authority, not a standby"
+                );
+            if (
+                _standby is { } other
+                && (other.Node != request.Node || other.Instance != request.Instance)
+                && now - other.Seen < StandbyFreshness
+            )
+                throw new RegistryBusyException(
+                    $"'{other.Node}' is already the standby World Authority"
+                );
+            if (_standby is not { } standby || standby.Instance != request.Instance)
+            {
+                _standby = standby = new WorldAuthorityStandby(
+                    request.Node,
+                    request.Instance,
+                    request.Endpoint,
+                    request.Compatibility,
+                    now
+                );
+                Emit("wa.standby", request.Node, new Dictionary<string, string>());
+            }
+            standby.Seen = now;
+            if (
+                !standby.Promote
+                && !_standbyHeld
+                && !WorldAuthorityLive()
+                && !WorldAuthorityDraining()
+            )
+            {
+                standby.Promote = true;
+                Emit(
+                    "wa.standby.promote",
+                    standby.Node,
+                    new Dictionary<string, string> { ["reason"] = "no World Authority" }
+                );
+            }
+            return standby.Promote;
+        }
+    }
+
+    /// <summary>The World Authority is closed and still writing its Final: its successor waits for it.</summary>
+    private bool WorldAuthorityDraining() =>
+        _state.WorldAuthority.Node is { } node
+        && _state.Nodes.TryGetValue(node, out NodeRegistration? row)
+        && row.Epoch == _state.WorldAuthority.Epoch
+        && row.State == NodeState.Closed;
+
+    /// <summary>The standby World Authority while it still asks, else null.</summary>
+    public WorldAuthorityStandby? Standby()
+    {
+        lock (_lock)
+            return _standby is { } standby && _clock() - standby.Seen < StandbyFreshness
+                ? standby with
+                { }
+                : null;
+    }
+
+    /// <summary>SE-2096: lets the standby register as the World Authority at its next poll.</summary>
+    public void PromoteStandby(string node, Guid instance)
+    {
+        lock (_lock)
+        {
+            if (_standby is not { } standby || standby.Node != node || standby.Instance != instance)
+                throw new RegistryConflictException(
+                    $"'{node}' is no longer the standby World Authority"
+                );
+            standby.Promote = true;
+            Emit("wa.standby.promote", node, new Dictionary<string, string>());
+        }
+    }
+
     public NodeRegistration RegisterNode(NodeJoinRequest request)
     {
         lock (_lock)
         {
             EnsurePersistenceHealthy();
             RequireNotTestRejected(request.Node);
-            if (
-                _state.ManagedDeployment is { } deployment
-                && !deployment.Slots.Any(slot =>
-                    slot.Node == request.Node
-                    && slot.Endpoint == request.Endpoint
-                    && slot.Role == request.Role
-                )
-            )
-                throw new RegistryConflictException(
-                    "Node is outside the managed deployment inventory."
-                );
-            if (_state.Phase is ClusterPhase.Draining or ClusterPhase.Down)
-                throw new RegistryConflictException("Cluster admission is closed");
-            _admission.Validate(request);
-            RequireReachableFromGateway(request);
+            RequireAdmissible(request);
             string node = request.Node;
             string endpoint = request.Endpoint;
             Guid instance = request.Instance;
@@ -983,6 +1101,9 @@ internal sealed partial class GatewayRegistry : IDisposable
             long authorityGeneration = 0;
             if (request.Role == NodeRole.WA)
             {
+                // SE-2096: a promoted standby is the World Authority now, and no longer the standby.
+                if (_standby?.Node == node)
+                    _standby = null;
                 authorityGeneration = ++_state.WorldAuthority.Generation;
                 _state.WorldAuthority.Node = node;
                 _state.WorldAuthority.Epoch = epoch;
@@ -1302,7 +1423,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 }
             }
             DateTimeOffset expires = now + _leaseTtl;
-            if (current.Role == NodeRole.WA)
+            // SE-2096: an Empty World Authority holds nothing; after a swap it only serves its Final to its successor.
+            if (current.Role == NodeRole.WA && current.State != NodeState.Empty)
             {
                 WorldAuthority authority = RequireWorldAuthority(
                     node,
@@ -9525,6 +9647,19 @@ internal sealed record WorldAuthority(
     public long Generation { get; set; } = Generation;
     public DateTimeOffset LeaseExpires { get; set; } = LeaseExpires;
     public string? ControlEndpoint { get; set; } = ControlEndpoint;
+}
+
+/// <summary>SE-2096: the warm standby World Authority (GatewayRegistry.StandbyPoll).</summary>
+internal sealed record WorldAuthorityStandby(
+    string Node,
+    Guid Instance,
+    string Endpoint,
+    string? Compatibility,
+    DateTimeOffset Seen
+)
+{
+    public DateTimeOffset Seen { get; set; } = Seen;
+    public bool Promote { get; set; }
 }
 
 internal sealed record NetworkIdBlock(
