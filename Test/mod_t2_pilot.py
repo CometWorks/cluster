@@ -310,6 +310,17 @@ def compare(stock, cluster, baseline):
     return {p: d for p, d in probes.items() if d}
 
 
+def disk_guard(*paths):
+    """Stop before a mod when a run or results folder has less free disk than the floor."""
+    floor = float(os.environ.get("MOD_T2_MIN_FREE_DISK_GB", "50"))
+    for path in paths:
+        free = shutil.disk_usage(path).free / 1e9
+        if free < floor:
+            raise SystemExit(
+                f"STOP: {free:.0f} GB free at {path}, floor {floor:.0f} GB"
+            )
+
+
 def ram_guard():
     """Wait for RAM before a mod starts its servers, if the host provides a guard command."""
     guard = os.environ.get("MOD_T2_RAM_GUARD")
@@ -556,6 +567,7 @@ def main():
         claims = args.results / "claims"
         claims.mkdir(exist_ok=True)
         for row in mods:
+            disk_guard(args.results, HOST.test_root.parent)
             try:
                 (claims / row["id"]).mkdir()
             except FileExistsError:
