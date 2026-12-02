@@ -186,13 +186,18 @@ def observe_cluster(bench, staged):
 
 
 def flatten(state):
-    """grid name -> {key: value} of one state answer, entity ids left out."""
+    """grid name -> {key: value} of one state answer, entity ids left out. A mod storage entry
+    counts by presence: records carry write times, so even their length differs between servers
+    (the content hash under ``~`` is compared softly)."""
     flat = {}
     for name, grid in state.get("grids", {}).items():
         values = {f"grid.{k}": v for k, v in grid["grid"].items()}
         for i, block in enumerate(grid["blocks"]):
             values.update({f"{i}.{k}": v for k, v in block.items()})
-        flat[name] = values
+        flat[name] = {
+            k: "present" if k.split(".")[-1].startswith("s:") and "~" not in k else v
+            for k, v in values.items()
+        }
     return flat
 
 
@@ -480,7 +485,12 @@ def report(table):
 
 
 def top_scripted(catalog, top):
-    rows = [r for r in csv.DictReader(catalog.open(), delimiter="\t") if r["il_sha256"]]
+    # Rank 0 rows are dependencies outside the subscription ranking.
+    rows = [
+        r
+        for r in csv.DictReader(catalog.open(), delimiter="\t")
+        if r["il_sha256"] and r["rank"] != "0"
+    ]
     return sorted(rows, key=lambda r: int(r["rank"]))[:top]
 
 
