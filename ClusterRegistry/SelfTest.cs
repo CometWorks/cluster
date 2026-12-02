@@ -392,6 +392,7 @@ internal static partial class SelfTest
         ("replica-work-spread", TestReplicaWorkSpread),
         ("replica-queue", TestReplicaQueue),
         ("save-archive", TestSaveArchive),
+        ("snapshot-expiry", TestSnapshotExpiry),
         ("archive-retention", TestArchiveRetention),
         ("archive-retention-guards", TestArchiveRetentionGuards),
         ("archive-retention-first-sight", TestArchiveRetentionFirstSight),
