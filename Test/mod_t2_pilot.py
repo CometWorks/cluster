@@ -228,7 +228,12 @@ def volatile(*pairs):
     return keys
 
 
+DATA_PATH = re.compile(r"/\S*?/(?:stock|wa-\d+|node-\d+)-data/")
+
+
 def def_diff(a, b):
+    # Some definition ids are file paths (LCD textures) under the server's own data folder.
+    a, b = ({DATA_PATH.sub("<data>/", k): v for k, v in d.items()} for d in (a, b))
     return {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
 
 
