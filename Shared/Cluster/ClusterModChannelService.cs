@@ -303,13 +303,29 @@ public static class ClusterModChannelService
     /// SE-1911: a mod message relayed to every other active node, ordered per channel (one per mod). Throws over the
     /// channel quota or without a roster; <see cref="ModMessageRelay"/> logs that and the message stays local.
     /// </summary>
-    internal static void Relay(string channel, long messageId, string payload)
+    internal static void Relay(string channel, long messageId, string payload) =>
+        RelayTo(channel, "relay", payload, messageId, Roster().Others);
+
+    /// <summary>
+    /// The relays' send (SE-1911, SE-2162): one delivery of <paramref name="kind"/> per target, ordered per channel
+    /// and target, one quota token per call. Throws over the quota; the caller keeps the message local.
+    /// </summary>
+    internal static void RelayTo(
+        string channel,
+        string kind,
+        string payload,
+        long correlation,
+        IEnumerable<string> targets
+    )
     {
         TakeQuota(channel);
         m_used = true;
-        foreach (string target in Roster().Others)
-            Enqueue(NewDelivery("relay", channel, payload, messageId, target));
+        foreach (string target in targets)
+            Enqueue(NewDelivery(kind, channel, payload, correlation, target));
     }
+
+    /// <summary>The active regular nodes, this one included.</summary>
+    internal static string[] RegularNodes() => Roster().Regulars;
 
     private static string Body(object[] parts, int index)
     {
@@ -367,7 +383,7 @@ public static class ClusterModChannelService
             if (pending.Count == 0)
                 Buffered.Remove(sender);
         }
-        if (delivery.Kind != "relay")
+        if (delivery.Kind is not ("relay" or "to-client"))
             NoteChannel(delivery.Channel);
         // The skipped messages are not coming: the order toward this sender broke, which is what a reset says.
         if (gap)
@@ -378,6 +394,11 @@ public static class ClusterModChannelService
             if (item.Kind == "relay")
             {
                 ModMessageRelay.Dispatch(item.Origin, item.CorrelationId, item.Payload);
+                continue;
+            }
+            if (item.Kind == "to-client")
+            {
+                ClientMessageRelay.Dispatch(item.Origin, item.CorrelationId, item.Payload);
                 continue;
             }
             object[] handed = item.Kind switch
@@ -573,7 +594,7 @@ public static class ClusterModChannelService
             Interlocked.Increment(ref m_sent);
             RecordJournal(delivery, error);
             // A relayed message has no mod-channel user to fault: the journal line above is its record.
-            if (error != null && delivery.Kind != "relay")
+            if (error != null && delivery.Kind is not ("relay" or "to-client"))
                 FaultLater(delivery.Channel, error, delivery.CorrelationId);
         }
     }
@@ -1157,6 +1178,7 @@ public static class ClusterModChannelCodec
                     or "to-node"
                     or "to-owner"
                     or "relay"
+                    or "to-client"
                 )
             || string.IsNullOrEmpty(delivery.Channel)
             || delivery.Channel.Length > ClusterModChannelService.MaxChannelLength
