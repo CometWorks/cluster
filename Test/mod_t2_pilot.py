@@ -424,12 +424,28 @@ def make_baseline(corpus, results, plugins):
     return baseline
 
 
-def verdict(facts, baseline):
+INFRA = re.compile(r"rate limit exceeded|'xmlns:xsi' is a duplicate attribute")
+
+
+def infrastructure(folder):
+    """A Magnetar start that failed on the host, not on the mod: the hub's GitHub fetch hit the
+    anonymous rate limit, or the sources config it then wrote was broken."""
+    return any(
+        INFRA.search(log.read_text(errors="replace")) for log in folder.glob("*.log")
+    )
+
+
+def verdict(facts, baseline, folder=None):
+    failed = "error" in facts or "cluster_error" in facts
+    if failed and folder is not None and infrastructure(folder):
+        return "ERROR", "infra", "Magnetar hub fetch rate limited; rerun", ""
     if "error" in facts:
         return "ERROR", "", facts["error"][:200], ""
     if "cluster_error" in facts:
         crashed = facts.get("crashed") or []
         probes = "crash" if crashed else "cluster"
+        if "/handover?" in facts["cluster_error"]:
+            probes = "handover"
         detail = ",".join(crashed) + " " + facts["cluster_error"]
         return "DIFF", probes, detail[:200], ""
     diffs = compare(facts["stock"], facts["cluster"], baseline)
@@ -447,7 +463,9 @@ def rescore(results):
     rows = list(csv.DictReader(table.open(), delimiter="\t"))
     for row in rows:
         facts = json.loads((results / f"T2-{row['id']}" / "facts.json").read_text())
-        result, probes, detail, soft = verdict(facts, baseline)
+        result, probes, detail, soft = verdict(
+            facts, baseline, results / f"T2-{row['id']}"
+        )
         row.update(result=result, probes=probes, detail=clean(detail), soft=soft)
     with table.open("w") as out:
         out.write("\t".join(COLUMNS) + "\n")
@@ -575,7 +593,9 @@ def main():
             facts, times = run_mod(
                 args.corpus, args.results, requirements(requires, row["id"]), plugins
             )
-            result, probes, detail, soft = verdict(facts, baseline)
+            result, probes, detail, soft = verdict(
+                facts, baseline, args.results / f"T2-{row['id']}"
+            )
             values = [
                 row["rank"],
                 row["id"],
