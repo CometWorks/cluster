@@ -61,8 +61,9 @@ picked up by mistake (all 9 SAME, kept as extra coverage).
 
 - **handover, 13 mods.** The forced handover of the probe grids failed: the target refused
   the import because the frozen source and the imported object builders differed
-  (`HandoverImportException ... residuals=7..14`). Ten are WeaponCore weapon packs or depend on
-  WeaponCore (3154371364, itself DIFF), plus NPC Defense Shields Provider. Filed as
+  (`HandoverImportException ... residuals=7..14`). Eight are WeaponCore (3154371364) and seven
+  weapon packs on it; the others are Ladder, Plane Parts, Ship Parachutes, NPC Defense Shields
+  Provider and Daily Needs Survival Kit. Filed as
   [SE-2180](https://tasks.cometworks.se/tasks/SE-2180).
 - **spawn, 1 mod.** Projector Preview (517675282) adds a mod storage entry to a block on
   standalone but not on node-1.
@@ -96,7 +97,7 @@ Disagreements:
   queries) that need a player, a client or a specific trigger, which generic server probes do
   not exercise. SAME here does not clear them; it says the load, definitions, entities, mod
   channels and a mod block's state survive. These are the candidates for T3.
-- U: 15 SAME and 7 DIFF (6 of them WeaponCore handover refusals), so T2 gives a first live
+- U: 15 SAME and 7 DIFF (all handover refusals), so T2 gives a first live
   answer for mods the scan could not classify.
 
 ## Cost
