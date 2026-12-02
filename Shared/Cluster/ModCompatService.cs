@@ -67,6 +67,7 @@ internal static class ModCompatService
             ModOfAssembly.Clear();
             m_admin = null;
         }
+        ModMessageRelay.Clear();
     }
 
     /// <summary>Script mods: decide here, and skip the registration of a WA-only mod on a regular node.</summary>
@@ -168,6 +169,20 @@ internal static class ModCompatService
 
         (string Value, string Source)? author = AuthorDeclaration(context.ModPath, scan, warnings);
         (string Value, string Source)? admin = AdminOverride(modId);
+        bool relay = false;
+        if (admin is { } entry)
+        {
+            // SE-1911: relay-messages is a flag next to the verdict, admin only; a line may carry the flag alone
+            string[] words = entry.Value.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            relay = words.Contains(ModMessageRelay.Flag, StringComparer.OrdinalIgnoreCase);
+            string rest = string.Join(
+                " ",
+                words.Where(word =>
+                    !word.Equals(ModMessageRelay.Flag, StringComparison.OrdinalIgnoreCase)
+                )
+            );
+            admin = rest.Length == 0 ? null : (rest, entry.Source);
+        }
         var verdicts = new List<(string Name, ModCompatClass Class, ModPlacement Placement)>
         {
             ("automatic", scan.Class, scan.Placement),
@@ -283,6 +298,7 @@ internal static class ModCompatService
             ["author"] = authorJson,
             ["admin"] = adminJson,
             ["storage"] = storage.Count == 0 ? "NONE" : storage,
+            ["relayMessages"] = relay,
             ["warnings"] = warnings,
         };
         lock (Sync)
@@ -291,6 +307,8 @@ internal static class ModCompatService
             foreach (Assembly each in assemblies)
                 ModOfAssembly[each] = modId;
         }
+        if (relay && ClusterRuntime.IsClustered)
+            ModMessageRelay.OptIn(modId, assemblies);
 
         string groups = string.Join(
             ",",
@@ -301,7 +319,7 @@ internal static class ModCompatService
             $"cluster_mod_compat mod={modId} name=\"{context.ModName}\" role={Role} class={finalClass}"
                 + $" placement={ModCompatScanner.Name(placement)} here={here} decidedBy={decidedBy}"
                 + $" auto={scan.Class}/{ModCompatScanner.Name(scan.Placement)} author={author?.Value ?? "NONE"} admin={admin?.Value ?? "NONE"}"
-                + $" il={scan.IlSha256 ?? "-"} groups={(groups.Length == 0 ? "NONE" : groups)} storage={storageText}"
+                + $" relay={(relay ? "on" : "off")} il={scan.IlSha256 ?? "-"} groups={(groups.Length == 0 ? "NONE" : groups)} storage={storageText}"
         );
         Log("cluster_mod_compat_json " + JsonSerializer.Serialize(record));
         foreach (string warning in warnings)
@@ -427,6 +445,12 @@ internal static class ModCompatService
         context.ModItem.PublishedFileId != 0
             ? context.ModItem.PublishedFileId.ToString()
             : context.ModId ?? context.ModName ?? "?";
+
+    internal static bool IsModAssembly(Assembly assembly)
+    {
+        lock (Sync)
+            return ModOfAssembly.ContainsKey(assembly);
+    }
 
     private static string StripDll(string name) =>
         name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
