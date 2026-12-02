@@ -101,6 +101,7 @@ Nothing here names a host, a user or a path outside the repository: everything h
 | `scenarios_suite.py` | suite self-checks (the test plugin, the production route surface without it) |
 | `coverage.py` | which `TestPlan.md` ids are native, retired, a plan gap, or need a host capability this host lacks |
 | `soak_1149.py` | SE-1149, run by hand: a regular node's live heap and live grid count under handover churn, with a gcdump of both nodes every `SOAK_DUMP_EVERY` seconds. `SOAK_MODE` picks clientless ping-pong (default), client traversals or antenna proxies. `SOAK_TOOLCORE=on\|off` adds the ToolCore mod with `RespectPlayerMaxPCU` on (red: every grid a handover brought in stays alive) or off (green: the live grids stay at the spawned ones) |
+| `mixed_bench.py` | SE-2094, the precondition of an online roll-out: `--old A --new B` compares the two packages' compatibility contracts (`Docs/Compatibility.md`), then runs both builds in one cluster: handovers and crash recovery between nodes on different builds, the World Authority on one build with nodes on the other. Prints `MIXED-BUILD PASS\|FAIL <result file>` |
 | `nas_smoke.py`, `probe_lab.py` | manual tools: connect+spawn against a deployed cluster; movement probe lab |
 
 The shell harness these scenarios replace (`run-cluster.sh` and its lanes) was removed on

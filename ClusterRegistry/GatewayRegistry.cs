@@ -11,6 +11,7 @@ namespace ClusterRegistry;
 internal sealed partial class GatewayRegistry : IDisposable
 {
     internal static readonly TimeSpan HandoverFinalizationLease = TimeSpan.FromSeconds(20);
+
     // SE-2013: 45 s, was 15 s. A World Authority's startup frames reached 11 s on live and passed 15 s on a slower
     // host (journal catch-up plus a heap dump), and the Closed WA took the whole cluster down with it.
     private static readonly TimeSpan SimulationStallDrain = TimeSpan.FromSeconds(45);
@@ -1004,6 +1005,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 Spare = _state.SpareNodes.Contains(node),
                 Host = string.IsNullOrWhiteSpace(request.Host) ? controlled?.Host : request.Host,
                 Pid = request.Pid,
+                Compatibility = request.Compatibility,
             };
             registration.Activated = registration.Spare ? null : now;
             if (controlled != null)
@@ -3228,6 +3230,39 @@ internal sealed partial class GatewayRegistry : IDisposable
                 _state.ClientPartitions[client] = location;
             Persist();
             return location == null ? null : ResolveClientRoute(client, location);
+        }
+    }
+
+    /// <summary>SE-2094: why this Gateway build must not take over the nodes the registry holds, or null. A Gateway
+    /// update by quick reconnect (SE-2104) starts a new build over running nodes that never join again, so the
+    /// contracts they joined with are checked here. Only nodes whose lease is still live count: after a full stop
+    /// the registrations are leftovers of processes that are gone.</summary>
+    public string? AdoptionRefusal()
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = _clock();
+            foreach (NodeRegistration node in _state.Nodes.Values.OrderBy(x => x.Node))
+            {
+                if (
+                    node.State != NodeState.Active
+                    || node.LeaseExpires <= now
+                    || node.Compatibility is null
+                )
+                    continue;
+                string? reason = ClusterProtocol.Compatibility.Parse(node.Compatibility)
+                    is { } contract
+                    ? ClusterProtocol.Compatibility.Mismatch(
+                        contract,
+                        ClusterProtocol.Compatibility.Surfaces,
+                        "node " + node.Node,
+                        "this Gateway"
+                    )
+                    : "node " + node.Node + " holds a malformed compatibility contract";
+                if (reason != null)
+                    return reason;
+            }
+            return null;
         }
     }
 
@@ -9468,6 +9503,10 @@ internal sealed record NodeRegistration(
     public string? Host { get; set; }
     public int? Pid { get; set; }
 
+    /// <summary>SE-2094: the compatibility contract the node joined with, kept so a Gateway started on another build
+    /// can check the nodes it takes over (<see cref="GatewayRegistry.AdoptionRefusal"/>).</summary>
+    public string? Compatibility { get; set; }
+
     /// <summary>T-0340: the registry told this incarnation, in its registration answer, to keep its saves in its host's
     /// store (GatewayRegistry.NodeUsesHostStore). False: the node keeps them in its own data dir.</summary>
     public bool HostStore { get; set; }
@@ -10005,7 +10044,9 @@ internal sealed record NodeJoinRequest(
     string? ControlEndpoint = null,
     string? Host = null,
     int? Pid = null,
-    bool HostStore = false
+    bool HostStore = false,
+    // SE-2094: the build's compatibility contract (ClusterProtocol.Compatibility.Own).
+    string? Compatibility = null
 );
 
 internal sealed class NodeAdmission
@@ -10064,6 +10105,10 @@ internal sealed class NodeAdmission
     public string WorldSettingsHash => _worldSettingsHash;
     public double SyncDistance => _syncDistance;
 
+    /// <summary>SE-2094: a join request without a compatibility contract is refused. On for a real Gateway;
+    /// the self tests build admissions directly and send no contract.</summary>
+    public bool RequireCompatibility { get; init; }
+
     public static NodeAdmission FromEnvironment()
     {
         static string Required(string name) =>
@@ -10095,7 +10140,10 @@ internal sealed class NodeAdmission
                 Path.Combine(Required("CLUSTER_WORLD"), "Sandbox.sbc")
             ),
             syncDistance
-        );
+        )
+        {
+            RequireCompatibility = true,
+        };
     }
 
     public void Validate(NodeJoinRequest request)
@@ -10122,6 +10170,12 @@ internal sealed class NodeAdmission
             Reject("world settings hash");
         if (!double.IsFinite(request.SyncDistance) || request.SyncDistance != _syncDistance)
             Reject("sync distance");
+        // SE-2094: a build that cannot read what this one writes, or the reverse, must not join.
+        if (
+            (RequireCompatibility || request.Compatibility is not null)
+            && ClusterProtocol.Compatibility.Refusal(request.Compatibility) is { } refusal
+        )
+            Reject("compatibility: " + refusal);
     }
 
     public bool AcceptsToken(string token)

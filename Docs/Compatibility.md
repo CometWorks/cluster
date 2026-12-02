@@ -1,0 +1,114 @@
+# Compatibility contract
+
+An online roll-out replaces the nodes and the World Authority one at a time (SE-2093), so two builds
+run in one cluster for a while: an old node hands a partition to a new one, a new World Authority
+answers old nodes, one build loads a save the other wrote. That is safe only when the two builds are
+compatible both ways. This document says how a build declares what it is compatible with, how that is
+enforced, and how to change a format without losing the online roll.
+
+## Surfaces
+
+A surface is anything one build writes and another reads: a wire message, a file format, a stored
+record. Each has a small integer version. `Shared/Cluster/Compatibility.cs` lists them with the version
+this build writes and the range it reads:
+
+| Surface | What it covers |
+|---|---|
+| `registry-api` | the JSON calls of a node on the registry: join, heartbeat and the rest |
+| `node-link` | the Gateway to node link: its connect key and the `NodeLinkMessage` kinds |
+| `node-control` | the node control routes the Gateway and peer nodes call: capture, import, adopt, snapshot |
+| `handover-capture` | the handover capture frame (`HandoverCapture.Format`) |
+| `handover-client` | the client state inside a handover (`ClientHandoverCodec`) |
+| `handover-plugins` | plugin states carried by a handover (`PluginHandoverService`) |
+| `partition-save` | the partition save container (`PartitionSaveFile`), also the sector of a handover |
+| `partition-delta` | the delta body of a partition snapshot (`DeltaCodec`) |
+| `global-state` | the global state envelope and the payloads of the cluster's own subsystems and commands |
+| `global-journal` | the global command journal entries the Gateway holds |
+| `global-save` | the World Authority's global save (`GlobalSaveFile`) |
+| `voxel-journal` | voxel journal entries and batches |
+| `registry-store` | the registry's files, which the next Gateway build reads |
+| `plugin-bus` | plugin bus requests and messages (`PluginProtocol.cs`) |
+
+The game's own serialization inside a save or a handover (object builders, the replication type
+table) is not a surface here. It belongs to the game and Magnetar build, which must be identical on
+every node and is checked at admission already (`BinaryVersion`, `ReplicationTypeTableHash`).
+
+## The rule
+
+Builds A and B may run together when, on every surface, the version A writes is inside the range B
+reads, and the version B writes is inside the range A reads. A surface one side does not know is fine
+only while the other side writes nothing on it (`Writes` 0).
+
+`Compatibility.Mismatch` implements the rule and returns the first surface that breaks it.
+
+## Where it is enforced
+
+- **At admission.** A node or World Authority sends its contract in the join request
+  (`Compatibility`). The Gateway refuses the join with 409 `Node admission rejected: compatibility:
+  <surface>: ...` when the rule does not hold against its own build, and when the request carries no
+  contract at all. A 409 is terminal for the node. A candidate that the Gateway's build cannot
+  run next to never gets a partition.
+- **When a Gateway starts.** The registry keeps the contract each node joined with. A Gateway that starts
+  over nodes with a live lease (an update of the Gateway by quick reconnect, SE-2104) checks them with the
+  same rule and refuses to start when one does not match: `This Gateway build cannot take over the running
+  nodes: ...`. Registrations left by a full stop have no live lease and are not checked.
+- **In the release package.** `ClusterRegistry --compatibility` prints the contract as JSON, and
+  `Build/release.sh` writes it into `cli/deployment-capabilities.json` as `compatibility`. The deploy
+  tooling compares the packages of the running and the candidate release with the same rule before it
+  offers an online roll.
+- **On the bench.** `Test/mixed_bench.py --old A --new B` first compares the two contracts, then runs
+  both builds in one cluster. The contract says what the developers believe; the bench checks it. Only
+  a pass of the whole bench allows an online roll.
+
+## Changing a surface
+
+Bump the surface's version in the pull request that changes what is written or how it is read. The
+`node-admission` self test ties the contract to the constants it describes where there is one
+(`HandoverCapture.Format`, the plugin bus protocol).
+
+A change that old builds can read anyway (a new optional JSON field that old readers ignore, a new
+trailing section an old reader skips) needs no bump. Check that the old reader really ignores it: an
+unknown `NodeLinkMessage` kind disconnects the link, an unknown global state kind forces a resync, and
+`Enum.Parse` on a new enum name throws.
+
+A change that old builds cannot read takes two releases:
+
+1. **The reader.** The new build reads both versions and still writes the old one: `ReadsTo` goes up,
+   `Writes` stays. This release is compatible with the previous one in both directions and rolls
+   online.
+2. **The writer.** The next release starts to write the new version: `Writes` goes up. It is
+   compatible with release 1, which already reads it, and rolls online from there. It can no longer run
+   next to builds from before release 1.
+
+Raising `ReadsFrom` (dropping support for an old version) follows the same thinking in reverse: only
+once no build that still writes it can be in the cluster.
+
+A new surface starts with `Writes` 0 in the release that adds the reader, and gets its first version in
+the release that starts to write.
+
+Doing both steps in one release is allowed. The contract then reports a mismatch with the previous
+release, and that release is deployed with a full stop.
+
+## Other plugins and mods
+
+The same rule covers any server plugin or mod that takes part in a roll (Octahedron, Hangar, a world
+mod). Each one that wants to roll online keeps a `compatibility.json` in its repository in the JSON
+shape `ClusterRegistry --compatibility` prints:
+
+```json
+{"component": "octahedron", "version": "1.2.15",
+ "surfaces": {"builds-book": {"writes": 6, "reads": [3, 6]}}}
+```
+
+Its surfaces are its own stored state, its config files, and the messages its nodes, its World
+Authority part and its clients exchange. The deploy tooling compares the file at the running commit
+with the file at the candidate commit. A component without the file declares nothing and is deployed
+with a full stop. The Gateway does not see these contracts: plugins are compiled on the host, so the
+check is the tooling's and the bench's (`--old-extra` / `--new-extra`).
+
+## What the contract does not cover
+
+- Client connections. A Gateway update disconnects every client; they reconnect (SE-2104).
+- Game, Magnetar and loader updates, and anything else admission already requires to be identical.
+- Behavior. Two builds can read each other's data and still disagree about what to do with it. That is
+  what the mixed-build bench and the soak after each roll step are for.
