@@ -107,13 +107,44 @@ in the record even when an override decides.
 A verdict is `<A|B|C|D> [placement]` or a placement alone. Placements: `everywhere` (synonym `nodes`),
 `wa-only` (synonym `wa`), `adapted`. A class alone implies its default placement (C wa-only, D adapted, else
 everywhere); a placement alone keeps the automatic class. An admin line may also carry the flags
-`relay-messages` and `relay-client-messages`, alone or next to the verdict: Docs/ModMessageRelay.md.
+`relay-messages` and `relay-client-messages` (Docs/ModMessageRelay.md) and `switch-events` (below), alone or next to
+the verdict.
 
 ## Enforcement
 
 Only the placement is enforced. On a regular node of a cluster, a `wa-only` mod's session components are not
 registered (`MySession.RegisterComponentsFromAssembly`); the WA and a standalone server register them. Its
 game-logic components still run wherever their entity is. No mod is ever refused.
+
+## Player events across a node switch (SE-1881)
+
+When a client's partition moves to another node, the source removes the player and the target adds it. Vanilla
+raises `MyVisualScriptLogicProvider.PlayerDisconnected` on the source and `PlayerConnected` on the target on the
+way, so a mod that greets players, hands out starter items or writes "joined/left" lines does it at every switch.
+These two events are the only join/leave events a mod can subscribe to: `IMyPlayerCollection` and
+`IMyMultiplayer` have none, and a mod polling `GetPlayers` sees the node's own players, so a switch looks like a
+logout and a login there whatever the cluster does.
+
+With `mods.suppressSwitchPlayerEvents` true (the default), neither event is raised for a switch, only for a real
+login or logout, as on a single server. `Shared/Patches/SwitchPlayerEventsPatch.cs` swaps the event for the
+duration of `MyPlayerCollection.AddPlayer` / `RemovePlayerFromDictionary` while `IsArrivingByHandover` /
+`IsLeavingByHandover` holds. Everything else in those methods runs: the player is still removed and added, the
+login and logout times and `PlayersChanged` are updated. The game's own subscribers are the match and team
+balancer session components; the first acts on a living character joining a running match and the second gives a
+factionless player a faction, so skipping them on a switch is also what a single server does. Each suppression
+logs `[ClusterPlugin] switch_player_event suppressed kind=... client=... subscribers=N kept=M`.
+
+A mod that keeps per-node player state and must learn about the player on every node it visits (for example a set
+of players it pushes data to) can be placed with `switch-events` and gets both events at every switch, as before.
+Setting the config key to false gives every mod the per-switch events again.
+
+Measured with `P2-SWITCH-EVENTS` (one login, two switches, one logout; a plain copy and a `switch-events` copy of
+`Test/SwitchEventsFixture`): today 3 connects and 3 disconnects per mod; with the default, 1 and 1 for the plain copy
+and 3 and 3 for the flagged one.
+
+The WA hosts no clients, so a mod on the WA never gets either event, in vanilla or with this patch. Synthetic
+once-per-session events for `wa-only` mods (from the cluster-wide online list) are not built: a handler usually
+looks the player up with `GetPlayers` or acts on its character, and neither exists on the WA.
 
 ## The load record
 

@@ -428,6 +428,11 @@ public static class ClusterConfig
         // window so a lane need not wait out the production one.
         ["modChannel.quotaMessages"] = "30",
         ["modChannel.quotaWindowMs"] = "10000",
+        // SE-1881 (SwitchPlayerEventsPatch): a client node switch raises MyVisualScriptLogicProvider.PlayerDisconnected on
+        // the source and PlayerConnected on the target. True: neither is raised to mods for a switch, so a mod sees one
+        // connect per login and one disconnect per logout, as on a single server; mods placed with switch-events still get
+        // both. False: every switch raises both to every mod. Read per event.
+        ["mods.suppressSwitchPlayerEvents"] = "true",
         // SE-1146: seconds a NEW container drop stays in the world before vanilla removes it (and the World Authority's drop GPS
         // markers last this long plus up to a minute); 0 = vanilla's (the drop system definition's 15 min). Read by the node at
         // each spawn and by the WA's marker sweep (5 s). A bench sets a few seconds so drops come and go within a lane.

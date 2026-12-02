@@ -69,6 +69,7 @@ internal static class ModCompatService
         }
         ModMessageRelay.Clear();
         ClientMessageRelay.Clear();
+        Shared.Patches.SwitchPlayerEventsPatch.Clear();
     }
 
     /// <summary>Script mods: decide here, and skip the registration of a WA-only mod on a regular node.</summary>
@@ -171,14 +172,24 @@ internal static class ModCompatService
         (string Value, string Source)? author = AuthorDeclaration(context.ModPath, scan, warnings);
         (string Value, string Source)? admin = AdminOverride(modId);
         bool relay = false,
-            relayClient = false;
+            relayClient = false,
+            switchEvents = false;
         if (admin is { } entry)
         {
             // SE-1911, SE-2162: the relay flags stand next to the verdict, admin only; a line may carry flags alone
-            string[] flags = { ModMessageRelay.Flag, ClientMessageRelay.Flag };
+            string[] flags =
+            {
+                ModMessageRelay.Flag,
+                ClientMessageRelay.Flag,
+                Shared.Patches.SwitchPlayerEventsPatch.Flag,
+            };
             string[] words = entry.Value.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
             relay = words.Contains(ModMessageRelay.Flag, StringComparer.OrdinalIgnoreCase);
             relayClient = words.Contains(ClientMessageRelay.Flag, StringComparer.OrdinalIgnoreCase);
+            switchEvents = words.Contains(
+                Shared.Patches.SwitchPlayerEventsPatch.Flag,
+                StringComparer.OrdinalIgnoreCase
+            );
             string rest = string.Join(
                 " ",
                 words.Where(word => !flags.Contains(word, StringComparer.OrdinalIgnoreCase))
@@ -302,6 +313,7 @@ internal static class ModCompatService
             ["storage"] = storage.Count == 0 ? "NONE" : storage,
             ["relayMessages"] = relay,
             ["relayClientMessages"] = relayClient,
+            ["switchEvents"] = switchEvents,
             ["warnings"] = warnings,
         };
         lock (Sync)
@@ -314,6 +326,8 @@ internal static class ModCompatService
             ModMessageRelay.OptIn(modId, assemblies);
         if (relayClient && ClusterRuntime.IsClustered)
             ClientMessageRelay.OptIn(modId, assemblies, placement == ModPlacement.WaOnly);
+        if (switchEvents)
+            Shared.Patches.SwitchPlayerEventsPatch.Keep(assemblies);
 
         string groups = string.Join(
             ",",
@@ -324,7 +338,7 @@ internal static class ModCompatService
             $"cluster_mod_compat mod={modId} name=\"{context.ModName}\" role={Role} class={finalClass}"
                 + $" placement={ModCompatScanner.Name(placement)} here={here} decidedBy={decidedBy}"
                 + $" auto={scan.Class}/{ModCompatScanner.Name(scan.Placement)} author={author?.Value ?? "NONE"} admin={admin?.Value ?? "NONE"}"
-                + $" relay={(relay ? "on" : "off")} relayClient={(relayClient ? "on" : "off")} il={scan.IlSha256 ?? "-"} groups={(groups.Length == 0 ? "NONE" : groups)} storage={storageText}"
+                + $" relay={(relay ? "on" : "off")} relayClient={(relayClient ? "on" : "off")} switchEvents={(switchEvents ? "on" : "off")} il={scan.IlSha256 ?? "-"} groups={(groups.Length == 0 ? "NONE" : groups)} storage={storageText}"
         );
         Log("cluster_mod_compat_json " + JsonSerializer.Serialize(record));
         foreach (string warning in warnings)
