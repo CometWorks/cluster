@@ -240,6 +240,30 @@ three cluster processes. Standalone servers load the `ModStaging` test plugin,
 which applies the cluster's own local-folder patch so the staged files load
 instead of a Workshop download, and nothing else.
 
+### Generic T2 pilot
+
+`mod_t2_pilot.py` runs the same generic observations for any Workshop mod, with no
+mod-specific code: the `ModDiffProbe` test plugin records compiled scripts, a hash of
+every definition, the entity census, mod message channels and the state of probe
+grids built from the mod's own blocks, on standalone and on all three cluster
+processes, and the runner forces the probe grids across a handover. One unmodded
+run per results folder is the baseline that cluster-only noise is subtracted
+against. Each mod gets one row in `t2.tsv`: SAME, DIFF with the probes that
+differed, or ERROR when standalone could not load it.
+
+```bash
+uv run python mod_t2_pilot.py /path/to/corpus /path/to/results \
+    --catalog ../Docs/ModCorpus/verdicts.tsv --top 100 --shard 0/2
+uv run python mod_t2_pilot.py /path/to/corpus /path/to/results \
+    --catalog ../Docs/ModCorpus/verdicts.tsv --rescore
+```
+
+Workers sharing one results folder claim mods from it, so several can run on one
+host with their own `CLUSTER_TEST_ROOT` and `CLUSTER_TEST_PORT_BASE`. Set
+`MOD_T2_RAM_GUARD` to the host's RAM guard command to make each mod wait for
+memory. `--rescore` recomputes the table from the saved facts and prints the
+report. See [the pilot results](../Docs/ModT2Pilot.md).
+
 ### Workshop definition comparisons
 
 With the standard bench environment, a claimed slot and its RAM guard, run
