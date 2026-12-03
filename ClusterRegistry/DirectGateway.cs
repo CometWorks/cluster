@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -581,6 +582,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         StartSessionMaintenance();
         if (_registry != null)
             _ = Task.Run(RunLobbyWorker);
+        if (_registry != null)
+            _ = Task.Run(KeepControlLinksWarm);
         _backThread = _options.ExternalRelay
             ? null
             : StartPollThread("Gateway-Backend-Poll", _back);
@@ -797,6 +800,48 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>A node the automatic loop may move partitions between: registered active regular,
     /// or one side of the configured pair when running without a registry.</summary>
     private sealed record ServedNode(string Node, long Epoch, string Control, IPEndPoint Backend);
+
+    /// <summary>
+    /// SE-2221: a node's HttpListener closes a control connection idle for 15 s, and the next call to it opens a new one,
+    /// a TCP handshake: a round trip across a region link, which a handover paid on its import or commit (netem 220 ms:
+    /// the import reached a remote target 2.5 round trips after it was sent). Every <see cref="KeepWarmInterval"/> the
+    /// Gateway asks each node on another host a question that costs it nothing (an unknown transfer's tee status, off
+    /// the game thread), so one connection to it stays open.
+    /// </summary>
+    internal static readonly TimeSpan KeepWarmInterval = TimeSpan.FromSeconds(10);
+
+    private async Task KeepControlLinksWarm()
+    {
+        while (_running)
+        {
+            await Task.Delay(KeepWarmInterval);
+            ServedNode[] served;
+            try
+            {
+                served = ServedNodes();
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+            await Task.WhenAll(
+                served
+                    .Where(node => !OnGatewayHost(StripScheme(node.Control)))
+                    .Select(async node =>
+                    {
+                        try
+                        {
+                            using HttpResponseMessage _ = await _http.GetAsync(
+                                ClusterUrl(StripScheme(node.Control), "tee-status")
+                                    + "?transferId="
+                                    + Guid.NewGuid()
+                            );
+                        }
+                        catch (Exception) { }
+                    })
+            );
+        }
+    }
 
     private ServedNode[] ServedNodes() =>
         _registry != null
@@ -10499,8 +10544,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // SE-2221: the prepare (the network state; for a crew, which clients this transfer carries, so the target can
             // refuse to commit on a partial adoption) goes in the import call, one round trip less to a remote target.
             prepared = true;
-            byte[] prepareState = Encoding.UTF8.GetBytes(handover.NetworkState);
-            LogTransfer(transferId, partition, "prepared", " with=import");
+            byte[] prepareState = PrepareBody(handover.NetworkState);
+            LogTransfer(
+                transferId,
+                partition,
+                "prepared",
+                $" with=import prepareBytes={prepareState.Length}"
+            );
 
             handover = await ImportWithFallback(
                 source,
@@ -11318,8 +11368,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // SE-2221: the prepare (the network state; for a crew, which clients this transfer carries, so the target can
             // refuse to commit on a partial adoption) goes in the import call, one round trip less to a remote target.
             prepared = true;
-            byte[] prepareState = Encoding.UTF8.GetBytes(handover.NetworkState);
-            LogTransfer(transferId, partition, "prepared", " with=import");
+            byte[] prepareState = PrepareBody(handover.NetworkState);
+            LogTransfer(
+                transferId,
+                partition,
+                "prepared",
+                $" with=import prepareBytes={prepareState.Length}"
+            );
 
             handover = await ImportWithFallback(
                 source,
@@ -11910,7 +11965,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     + Uri.EscapeDataString(source)
                     + "&sha256="
                     + kept.Sha256
-                    + (prepare == null ? "" : "&prepareBytes=" + prepare.Length)
+                    + (
+                        prepare == null
+                            ? ""
+                            : "&prepareEncoding=gzip&prepareBytes=" + prepare.Length
+                    )
             )
         )
         {
@@ -11962,6 +12021,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// and verifying every entity, which grows with the partition's content: a 60,000-block grid took 10.6 s and
     /// was cancelled at 10 s, and the target then discarded the import, so the partition could never move.
     /// </summary>
+    /// <summary>
+    /// SE-2221: the network state that rides in the import, gzipped (the node reads prepareEncoding=gzip). It is text;
+    /// raw it took the import body past the initial TCP window, a round trip more across a region link.
+    /// </summary>
+    private static byte[] PrepareBody(string state)
+    {
+        using var buffer = new MemoryStream();
+        using (var gzip = new GZipStream(buffer, CompressionLevel.Fastest, leaveOpen: true))
+            gzip.Write(Encoding.UTF8.GetBytes(state));
+        return buffer.ToArray();
+    }
+
     private async Task<HttpResponseMessage> PostImport(
         string url,
         byte[] sector,
@@ -11972,7 +12043,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         TimeSpan timeout = ImportTimeout(sector);
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
-            prepare == null ? url : url + "&prepareBytes=" + prepare.Length
+            prepare == null ? url : url + "&prepareEncoding=gzip&prepareBytes=" + prepare.Length
         )
         {
             Content = new ByteArrayContent(prepare == null ? sector : [.. prepare, .. sector]),

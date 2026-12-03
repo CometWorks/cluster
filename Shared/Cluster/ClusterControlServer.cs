@@ -2965,7 +2965,11 @@ internal sealed partial class ClusterControlServer
                         throw new ArgumentException("prepareBytes is longer than the body");
                     RunPrepareImport(
                         context,
-                        System.Text.Encoding.UTF8.GetString(body, 0, prepareBytes),
+                        PrepareState(
+                            body,
+                            prepareBytes,
+                            context.Request.QueryString["prepareEncoding"]
+                        ),
                         transferId,
                         partition,
                         generation
@@ -6639,6 +6643,20 @@ internal sealed partial class ClusterControlServer
         return Guid.TryParse(value, out Guid id) && id != Guid.Empty
             ? id
             : throw new ArgumentException("Invalid transferId query parameter");
+    }
+
+    /// <summary>SE-2221: the network state at the start of a merged import's body, gzipped when prepareEncoding=gzip.</summary>
+    private static string PrepareState(byte[] body, int length, string encoding)
+    {
+        if (!string.Equals(encoding, "gzip", StringComparison.OrdinalIgnoreCase))
+            return System.Text.Encoding.UTF8.GetString(body, 0, length);
+        using var input = new MemoryStream(body, 0, length);
+        using var gzip = new System.IO.Compression.GZipStream(
+            input,
+            System.IO.Compression.CompressionMode.Decompress
+        );
+        using var reader = new StreamReader(gzip, System.Text.Encoding.UTF8);
+        return reader.ReadToEnd();
     }
 
     private static void RunPrepareImport(

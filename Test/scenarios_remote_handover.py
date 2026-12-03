@@ -115,8 +115,9 @@ def p2_remote_handover(bench) -> None:
     for label in ("remote-remote", "main-remote", "remote-main"):
         bench.check(f"{label}: a handover takes at most {BUDGET_ROUND_TRIPS} round trips ({BUDGET_MS} ms) longer than "
                     "main-main (median)", medians[label] <= medians["main-main"] + BUDGET_MS, json.dumps(medians))
-    bench.check("remote-remote: no slower than main-remote (median, within the jitter)",
-                medians["remote-remote"] <= medians["main-remote"] + JITTER_MS, json.dumps(medians))
+    # Both legs cross the link about three times, each round trip ± JITTER_MS on its own.
+    bench.check(f"remote-remote: no slower than main-remote (median, within {3 * JITTER_MS} ms of jitter)",
+                medians["remote-remote"] <= medians["main-remote"] + 3 * JITTER_MS, json.dumps(medians))
 
     # remote <-> remote: the sector went node to node. The Gateway logged the capture as kept (fetch=direct), the
     # target fetched exactly that many bytes from its peer, and no fallback carried it through the Gateway.
