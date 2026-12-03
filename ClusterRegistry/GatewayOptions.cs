@@ -271,6 +271,14 @@ internal sealed record GatewayOptions(
             : null;
         if (regionRelays is { Length: > 0 } && !externalRelay)
             throw new ArgumentException("--region-relays needs --relay external");
+        // A region relay authenticates its TCP Hello with the join token (Security.md §4).
+        if (
+            regionRelays is { Length: > 0 }
+            && string.IsNullOrEmpty(
+                read("CLUSTER_JOIN_TOKEN_CURRENT") ?? read("CLUSTER_JOIN_TOKEN")
+            )
+        )
+            throw new ArgumentException("--region-relays needs CLUSTER_JOIN_TOKEN_CURRENT");
         if (regionRelays?.Any(relay => relay.Region == region) == true)
             throw new ArgumentException(
                 $"region '{region}' has the main relay already; a region has one relay"

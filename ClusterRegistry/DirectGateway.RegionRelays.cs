@@ -51,6 +51,7 @@ internal sealed partial class DirectGateway
 {
     private RelayContext? _mainRelay;
     private RelayContext[] _regionRelays = [];
+    private Timer? _regionSweep;
 
     /// <summary>The relay that terminates <paramref name="session"/>; the main one when it names none.</summary>
     private RelayIpcServer? RelayServerOf(ClientSession? session) =>
@@ -113,6 +114,23 @@ internal sealed partial class DirectGateway
                 $"Relay: region relay {relay.Id} ({relay.Region}) on tcp://{relay.Server.Address}; waiting for it to connect"
             );
         }
+        // Its own timer: the routing refresh runs only with a registry, the hold must end without one too.
+        _regionSweep = new Timer(
+            _ =>
+            {
+                try
+                {
+                    SweepRegionRelays();
+                }
+                catch (Exception e)
+                {
+                    Console.Error.WriteLine("Region relay sweep failed: " + e.Message);
+                }
+            },
+            null,
+            1000,
+            1000
+        );
     }
 
     /// <summary>The Config, pause, Steam row and node links a (re)connected region relay needs (§4).</summary>

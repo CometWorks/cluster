@@ -1,0 +1,597 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using static ClusterRegistry.DirectGateway;
+
+namespace ClusterRegistry;
+
+internal static partial class SelfTest
+{
+    private const string RegionRelayId = "eu1";
+    private const string RegionToken = "selftest-join-token";
+
+    /// <summary>
+    /// SE-2194 (Plan/MultiRegion.md §3-§5): a main gateway-rs on the Unix socket and a region gateway-rs on
+    /// TCP, both real binaries. Node 0 stands on the main host and node 1 on the region host, so the
+    /// region relay's IPC and its link to node 0, and the main relay's link to node 1, cross the 220 ms
+    /// region link (110 ms each way, added by a TCP proxy and by the fake nodes). A client joins through
+    /// each relay, lands on both nodes over its own relay's links, and survives handovers; the region
+    /// relay keeps forwarding through a short IPC loss and ends its clients after a long one.
+    /// </summary>
+    private static void TestMultiRegionExternal()
+    {
+        string? binary = Environment.GetEnvironmentVariable("GATEWAY_RS_BIN");
+        if (string.IsNullOrEmpty(binary))
+        {
+            Console.WriteLine(
+                "self-test section multi-region-external: SKIPPED (GATEWAY_RS_BIN is not set)"
+            );
+            return;
+        }
+        Assert(File.Exists(binary));
+        TimeSpan oneWay = TimeSpan.FromMilliseconds(110);
+        const double HoldSeconds = 4,
+            DeadSeconds = 3;
+
+        int mainPort = FreeUdpPort(),
+            regionPort = FreeUdpPort();
+        var nodes = new RegionFakeNode[2];
+        // Node 0 is on the main host, node 1 on the region host: the link between a relay and the
+        // node on the other host crosses the region link.
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            int index = i;
+            nodes[i] = new RegionFakeNode(
+                oneWay,
+                relay => index == 0 ? relay == RegionRelayId : relay == ""
+            );
+        }
+        int controlPort = FreeTcpPort(),
+            registryIpcPort = FreeTcpPort();
+        using var ipcProxy = new DelayTcpProxy(
+            new IPEndPoint(IPAddress.Loopback, registryIpcPort),
+            oneWay
+        );
+        string relayDirectory = Directory.CreateTempSubdirectory("relay-mr-selftest-").FullName;
+        var options = new GatewayOptions(
+            new(IPAddress.Loopback, mainPort),
+            new(IPAddress.Loopback, nodes[0].Port),
+            new(IPAddress.Loopback, controlPort),
+            false,
+            null,
+            null,
+            null,
+            null,
+            TimeSpan.FromSeconds(10),
+            null,
+            null,
+            [],
+            DirectFrontend: true,
+            JoinToken: RegionToken,
+            ExternalRelay: true,
+            RelaySocket: Path.Combine(relayDirectory, "gateway-relay.sock"),
+            RegionRelays:
+            [
+                new RegionRelayOptions(
+                    RegionRelayId,
+                    "eu",
+                    new IPEndPoint(IPAddress.Loopback, registryIpcPort),
+                    Steam: null,
+                    Direct: new IPEndPoint(IPAddress.Loopback, regionPort),
+                    ServerName: null,
+                    HoldSeconds: HoldSeconds,
+                    DeadSeconds: DeadSeconds
+                ),
+            ]
+        );
+        using var gateway = new DirectGateway(options);
+        Exception? gatewayFailure = null;
+        var gatewayThread = new Thread(() =>
+        {
+            try
+            {
+                gateway.Run();
+            }
+            catch (Exception e)
+            {
+                gatewayFailure = e;
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "Gateway-MultiRegion-Self-Test",
+        };
+        gatewayThread.Start();
+        using KillOnDispose mainRelay = new(StartGatewayRs(binary, options.RelaySocket!));
+        var regionStart = new ProcessStartInfo(binary) { UseShellExecute = false };
+        foreach (
+            string argument in new[]
+            {
+                "--ipc",
+                $"tcp://127.0.0.1:{ipcProxy.Port}",
+                "--gateway-id",
+                RegionRelayId,
+                "--region",
+                "eu",
+                "--ipc-dead-seconds",
+                DeadSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--workers",
+                "2",
+            }
+        )
+            regionStart.ArgumentList.Add(argument);
+        regionStart.Environment["CLUSTER_RELAY_TOKEN"] = RegionToken;
+        using KillOnDispose regionRelay = new(
+            Process.Start(regionStart)
+                ?? throw new InvalidOperationException("region gateway-rs did not start")
+        );
+
+        using var http = new HttpClient();
+        JsonElement Status()
+        {
+            using JsonDocument document = JsonDocument.Parse(
+                http.GetStringAsync($"http://127.0.0.1:{controlPort}/transport/status")
+                    .GetAwaiter()
+                    .GetResult()
+            );
+            return document.RootElement.Clone();
+        }
+        JsonElement RegionStatus() => Status().GetProperty("regionRelays")[0];
+        JsonElement? SessionOf(ulong client) =>
+            Status()
+                .GetProperty("sessions")
+                .EnumerateArray()
+                .Where(x => x.GetProperty("client").GetUInt64() == client)
+                .Select(x => (JsonElement?)x)
+                .SingleOrDefault();
+
+        using TestClient home = new(101, mainPort);
+        using TestClient visitor = new(202, regionPort);
+        NetManager[] clients = [home.Manager, visitor.Manager];
+        void Pump(Func<bool> condition, double seconds = 15) =>
+            RegionPumpUntil(condition, nodes, clients, seconds);
+        var results = new List<string>();
+        void Pass(string what) => results.Add("PASS " + what);
+
+        Stopwatch joined = Stopwatch.StartNew();
+        Pump(() =>
+            home.Peer?.ConnectionState == ConnectionState.Connected
+            && visitor.Peer?.ConnectionState == ConnectionState.Connected
+            && nodes[0].Attached(101) == ""
+            && nodes[0].Attached(202) == RegionRelayId
+        );
+        Pass(
+            $"join through each relay: home via main, visitor via {RegionRelayId}, both on node 0 ({joined.ElapsedMilliseconds} ms)"
+        );
+        Assert(RegionStatus().GetProperty("connected").GetBoolean());
+        JsonElement visitorSession = SessionOf(202)!.Value;
+        JsonElement homeSession = SessionOf(101)!.Value;
+        Assert(
+            visitorSession.GetProperty("ingressRegion").GetString() == "eu"
+                && visitorSession.GetProperty("relay").GetString() == RegionRelayId
+                && homeSession.GetProperty("ingressRegion").GetString() == GatewayOptions.HomeRegion
+                && homeSession.GetProperty("relay").GetString() == ""
+                && Status().GetProperty("region").GetString() == GatewayOptions.HomeRegion
+        );
+        Pass("status: ingressRegion eu/home and relay per session");
+
+        byte next = 10;
+        // A round trip for one client over the node it is on, through its own relay's link.
+        void RoundTrip(TestClient client, ulong id, string relayId, int node)
+        {
+            byte up = next++,
+                down = next++;
+            client.Send(up);
+            Pump(() => nodes[node].Relayed(id, up) is { } from && from == relayId);
+            for (int other = 0; other < nodes.Length; other++)
+                Assert(other == node || nodes[other].Relayed(id, up) == null);
+            nodes[node].Reply(relayId, id, down);
+            Pump(() => client.Received.Contains(down));
+        }
+        RoundTrip(home, 101, "", 0);
+        RoundTrip(visitor, 202, RegionRelayId, 0);
+        Pass("data both ways for both clients on node 0");
+
+        var random = new Random(0x2194);
+        var switchMs = new List<double>();
+        int[] at = [0, 0];
+        for (int i = 0; i < 16; i++)
+        {
+            int which = i % 2;
+            TestClient client = which == 0 ? home : visitor;
+            ulong id = which == 0 ? 101UL : 202UL;
+            string relayId = which == 0 ? "" : RegionRelayId;
+            int target = 1 - at[which];
+            if (random.Next(4) == 0)
+                target = at[which]; // a switch to the node it is on already
+            Stopwatch took = Stopwatch.StartNew();
+            Task<HttpResponseMessage> request = http.PostAsync(
+                $"http://127.0.0.1:{controlPort}/switch?client={id}&backend=127.0.0.1:{nodes[target].Port}",
+                null
+            );
+            Pump(() => request.IsCompleted);
+            using HttpResponseMessage response = request.GetAwaiter().GetResult();
+            response.EnsureSuccessStatusCode();
+            switchMs.Add(took.Elapsed.TotalMilliseconds);
+            at[which] = target;
+            Pump(() =>
+                nodes[target].Attached(id) == relayId && nodes[1 - target].Attached(id) == null
+            );
+            RoundTrip(client, id, relayId, target);
+        }
+        Assert(
+            nodes.All(node => node.LinkCount("") == 1 && node.LinkCount(RegionRelayId) == 1)
+                && home.Peer?.ConnectionState == ConnectionState.Connected
+                && visitor.Peer?.ConnectionState == ConnectionState.Connected
+        );
+        switchMs.Sort();
+        Pass(
+            $"16 handovers across nodes, each over the client's own relay; switch median {switchMs[switchMs.Count / 2]:F0} ms, max {switchMs[^1]:F0} ms"
+        );
+
+        // §4.5: a short, silent IPC loss (the link drops everything, no FIN): both ends notice it by missed
+        // heartbeats within the dead time. The region relay holds: its client keeps playing, and the
+        // Registry keeps the session until the relay is back and restates it.
+        ipcProxy.Stall();
+        Stopwatch stalled = Stopwatch.StartNew();
+        Pump(() => RegionStatus().GetProperty("held").GetBoolean(), DeadSeconds + 5);
+        double noticed = stalled.Elapsed.TotalSeconds;
+        Assert(noticed >= DeadSeconds - 1.5);
+        RoundTrip(visitor, 202, RegionRelayId, at[1]);
+        Assert(SessionOf(202) != null);
+        ipcProxy.Restore();
+        Pump(
+            () =>
+                RegionStatus() is var relay
+                && relay.GetProperty("connected").GetBoolean()
+                && !relay.GetProperty("held").GetBoolean(),
+            DeadSeconds + 10
+        );
+        RoundTrip(visitor, 202, RegionRelayId, at[1]);
+        Assert(
+            SessionOf(202)?.GetProperty("relay").GetString() == RegionRelayId
+                && visitor.Peer?.ConnectionState == ConnectionState.Connected
+        );
+        Pass(
+            $"silent IPC loss noticed after {noticed:F1} s (dead {DeadSeconds} s): region client kept forwarding and its session"
+        );
+
+        // A long loss, closed at once: the hold ends on both sides, the region client is disconnected, the
+        // home one plays on.
+        ipcProxy.Break();
+        Stopwatch lost = Stopwatch.StartNew();
+        Pump(
+            () =>
+                visitor.Peer?.ConnectionState != ConnectionState.Connected
+                && SessionOf(202) == null,
+            DeadSeconds + HoldSeconds + 10
+        );
+        RoundTrip(home, 101, "", at[0]);
+        Pass(
+            $"long IPC loss: region client ended after {lost.Elapsed.TotalSeconds:F1} s (hold {HoldSeconds} s), home client unaffected"
+        );
+        ipcProxy.Restore();
+        Pump(() => RegionStatus().GetProperty("connected").GetBoolean(), DeadSeconds + 10);
+        using TestClient again = new(303, regionPort);
+        Pump(
+            () =>
+                again.Peer?.ConnectionState == ConnectionState.Connected
+                && nodes[0].Attached(303) == RegionRelayId,
+            15
+        );
+        Pass("region relay back: a new client joins through it");
+
+        Assert(gatewayFailure == null);
+        foreach (string line in results)
+            Console.WriteLine("multi-region-external: " + line);
+        gateway.Stop();
+        gatewayThread.Join(2000);
+        foreach (RegionFakeNode node in nodes)
+            node.Dispose();
+        Directory.Delete(relayDirectory, true);
+    }
+
+    private static void RegionPumpUntil(
+        Func<bool> condition,
+        RegionFakeNode[] nodes,
+        NetManager[] clients,
+        double seconds
+    )
+    {
+        Stopwatch timeout = Stopwatch.StartNew();
+        while (!condition() && timeout.Elapsed < TimeSpan.FromSeconds(seconds))
+        {
+            foreach (RegionFakeNode node in nodes)
+                node.Poll();
+            foreach (NetManager client in clients)
+                client.PollEvents();
+            Thread.Sleep(1);
+        }
+        Assert(condition());
+    }
+
+    /// <summary>
+    /// A cluster node's link end for several relays: accepts the node-link handshake with an optional relay
+    /// id, acks attaches and detaches, and records relayed frames by relay. Traffic with the relays
+    /// <c>delayed</c> names waits <c>oneWay</c> in each direction, as over the region link.
+    /// </summary>
+    private sealed class RegionFakeNode : IDisposable
+    {
+        private readonly NetManager _manager;
+        private readonly Dictionary<NetPeer, string> _relayOf = [];
+        private readonly Dictionary<string, NetPeer> _peers = [];
+        private readonly List<(long Due, Action Act)> _pending = [];
+        private readonly Func<string, bool> _delayed;
+        private readonly long _delayTicks;
+
+        /// <summary>client → the relay its current attach came over; absent while detached.</summary>
+        private readonly Dictionary<ulong, string> _attached = [];
+        private readonly Dictionary<(ulong, byte), string> _relayed = [];
+        private readonly Dictionary<string, int> _links = [];
+        public readonly int Port;
+
+        public RegionFakeNode(TimeSpan oneWay, Func<string, bool> delayed)
+        {
+            _delayed = delayed;
+            _delayTicks = (long)(oneWay.TotalSeconds * Stopwatch.Frequency);
+            var listener = new EventBasedNetListener();
+            listener.ConnectionRequestEvent += request =>
+            {
+                if (
+                    !DirectTransportCodec.TryDecodeHandshake(request.Data, out ulong id)
+                    || id != DirectTransportCodec.NodeLinkId
+                    || !DirectTransportCodec.TryDecodeNodeLinkHandshake(
+                        request.Data,
+                        out string token,
+                        out string relayId
+                    )
+                    || token != RegionToken
+                )
+                {
+                    request.Reject();
+                    return;
+                }
+                NetPeer peer = request.Accept();
+                _relayOf[peer] = relayId;
+                _peers[relayId] = peer;
+                _links[relayId] = _links.GetValueOrDefault(relayId) + 1;
+            };
+            listener.NetworkReceiveEvent += (peer, reader, _, delivery) =>
+            {
+                string relayId = _relayOf[peer];
+                NodeLinkPacket packet = DirectTransportCodec.DecodeNodeLink(
+                    reader.GetRemainingBytes(),
+                    delivery
+                );
+                Later(relayId, () => Handle(relayId, packet));
+            };
+            _manager = TestManager(listener);
+            do Port = FreeUdpPort();
+            while (!_manager.Start(IPAddress.Loopback, IPAddress.IPv6Any, Port));
+        }
+
+        private void Later(string relayId, Action act)
+        {
+            if (_delayed(relayId))
+                _pending.Add((Stopwatch.GetTimestamp() + _delayTicks, act));
+            else
+                act();
+        }
+
+        private void Handle(string relayId, NodeLinkPacket packet)
+        {
+            switch (packet.Kind)
+            {
+                case NodeLinkMessage.Attach:
+                    _attached[packet.ClientId] = relayId;
+                    Send(relayId, packet.ClientId, NodeLinkMessage.AttachAck, []);
+                    break;
+                case NodeLinkMessage.Detach:
+                    if (_attached.GetValueOrDefault(packet.ClientId) == relayId)
+                        _attached.Remove(packet.ClientId);
+                    Send(relayId, packet.ClientId, NodeLinkMessage.DetachAck, []);
+                    break;
+                case NodeLinkMessage.Relay when packet.Payload.Length > 0:
+                    _relayed[(packet.ClientId, packet.Payload[^1])] = relayId;
+                    break;
+            }
+        }
+
+        private void Send(string relayId, ulong clientId, NodeLinkMessage kind, byte[] payload)
+        {
+            NodeLinkPacket packet = new(
+                kind,
+                clientId,
+                kind == NodeLinkMessage.Relay ? (byte)2 : (byte)0,
+                payload,
+                DeliveryMethod.ReliableOrdered
+            );
+            Later(
+                relayId,
+                () =>
+                {
+                    if (_peers.TryGetValue(relayId, out NetPeer? peer))
+                        peer.Send(
+                            DirectTransportCodec.EncodeNodeLink(packet),
+                            (byte)(clientId % 16),
+                            packet.Delivery
+                        );
+                }
+            );
+        }
+
+        public void Reply(string relayId, ulong clientId, byte value) =>
+            Send(relayId, clientId, NodeLinkMessage.Relay, GameFrame(7, value));
+
+        public string? Attached(ulong clientId) => _attached.GetValueOrDefault(clientId);
+
+        public string? Relayed(ulong clientId, byte value) =>
+            _relayed.GetValueOrDefault((clientId, value));
+
+        public int LinkCount(string relayId) => _links.GetValueOrDefault(relayId);
+
+        public void Poll()
+        {
+            _manager.PollEvents();
+            long now = Stopwatch.GetTimestamp();
+            // In order: the delay is the same for every packet, so due order is arrival order.
+            while (_pending.Count > 0 && _pending[0].Due <= now)
+            {
+                Action act = _pending[0].Act;
+                _pending.RemoveAt(0);
+                act();
+            }
+        }
+
+        public void Dispose() => _manager.Stop();
+    }
+
+    /// <summary>
+    /// A TCP proxy that delays every byte by <c>oneWay</c> in each direction, so a RelayIpc connection
+    /// through it sees twice that as its round trip. <see cref="Break"/> closes the connections and
+    /// <see cref="Stall"/> silently drops their bytes; both refuse new ones until <see cref="Restore"/>.
+    /// </summary>
+    private sealed class DelayTcpProxy : IDisposable
+    {
+        private readonly IPEndPoint _upstream;
+        private readonly TimeSpan _oneWay;
+        private readonly List<Socket> _open = [];
+        private TcpListener _listener;
+        private volatile bool _stalled;
+        public readonly int Port;
+
+        public DelayTcpProxy(IPEndPoint upstream, TimeSpan oneWay)
+        {
+            _upstream = upstream;
+            _oneWay = oneWay;
+            Port = FreeTcpPort();
+            _listener = Listen();
+        }
+
+        private TcpListener Listen()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, Port);
+            listener.Server.SetSocketOption(
+                SocketOptionLevel.Socket,
+                SocketOptionName.ReuseAddress,
+                true
+            );
+            listener.Start();
+            new Thread(() => Accept(listener)) { IsBackground = true }.Start();
+            return listener;
+        }
+
+        private void Accept(TcpListener listener)
+        {
+            while (true)
+            {
+                Socket client;
+                try
+                {
+                    client = listener.AcceptSocket();
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                var server = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                client.NoDelay = true;
+                try
+                {
+                    server.Connect(_upstream);
+                }
+                catch (SocketException)
+                {
+                    client.Dispose();
+                    server.Dispose();
+                    continue;
+                }
+                lock (_open)
+                    _open.AddRange([client, server]);
+                Pipe(client, server);
+                Pipe(server, client);
+            }
+        }
+
+        private void Pipe(Socket from, Socket to)
+        {
+            var queue = new BlockingCollection<(long Due, byte[] Data)>();
+            long delay = (long)(_oneWay.TotalSeconds * Stopwatch.Frequency);
+            new Thread(() =>
+            {
+                byte[] buffer = new byte[64 * 1024];
+                try
+                {
+                    int read;
+                    while ((read = from.Receive(buffer)) > 0)
+                        queue.Add((Stopwatch.GetTimestamp() + delay, buffer[..read]));
+                }
+                catch (Exception) { }
+                queue.CompleteAdding();
+            })
+            {
+                IsBackground = true,
+            }.Start();
+            new Thread(() =>
+            {
+                try
+                {
+                    foreach ((long due, byte[] data) in queue.GetConsumingEnumerable())
+                    {
+                        long wait = due - Stopwatch.GetTimestamp();
+                        if (wait > 0)
+                            Thread.Sleep(TimeSpan.FromSeconds((double)wait / Stopwatch.Frequency));
+                        if (!_stalled)
+                            to.Send(data);
+                    }
+                    to.Shutdown(SocketShutdown.Send);
+                }
+                catch (Exception)
+                {
+                    from.Dispose();
+                    to.Dispose();
+                }
+            })
+            {
+                IsBackground = true,
+            }.Start();
+        }
+
+        public void Break()
+        {
+            _listener.Stop();
+            lock (_open)
+            {
+                foreach (Socket socket in _open)
+                {
+                    try
+                    {
+                        socket.Shutdown(SocketShutdown.Both);
+                    }
+                    catch (Exception) { }
+                    socket.Dispose();
+                }
+                _open.Clear();
+            }
+        }
+
+        public void Stall()
+        {
+            _stalled = true;
+            _listener.Stop();
+        }
+
+        public void Restore()
+        {
+            Break();
+            _stalled = false;
+            _listener = Listen();
+        }
+
+        public void Dispose() => Break();
+    }
+}

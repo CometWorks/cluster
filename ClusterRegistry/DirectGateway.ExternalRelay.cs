@@ -1445,7 +1445,6 @@ internal sealed partial class DirectGateway
         if (_relay == null)
             return;
         PushPaused(force: false);
-        SweepRegionRelays();
         foreach (ClientSession session in _clients.Values)
             if (session.RelaySession != 0)
                 PushRouting(session);

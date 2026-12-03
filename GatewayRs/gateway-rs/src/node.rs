@@ -440,6 +440,10 @@ impl NodeThread {
         if let Some(peer) = link.peer
             && self.endpoint.peer(peer).is_some_and(|info| matches!(info.state, ConnectionState::Connected | ConnectionState::Outgoing))
         {
+            // A Registry that reconnects after an IPC loss (SE-2194 hold) forgot this link: restate it.
+            if link.connected {
+                self.shared.ipc.send_json(types::LINK_STATE, 0, &LinkState { endpoint: &link.endpoint, connected: true, reason: None });
+            }
             return;
         }
         let data = nodelink::node_link_handshake(&self.join_token, &self.shared.relay_id);

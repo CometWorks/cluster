@@ -661,6 +661,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         try
         {
             _relay?.Dispose();
+            _regionSweep?.Dispose();
             foreach (RelayContext region in _regionRelays)
                 region.Server.Dispose();
         }
