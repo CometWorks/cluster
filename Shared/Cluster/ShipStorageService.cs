@@ -897,6 +897,8 @@ internal static partial class ShipStorageService
             storage?.m_gridsToClose.Select(grid => grid.EntityId).ToHashSet()
             ?? new HashSet<long>();
         closing.UnionWith(Unstoring.Values.SelectMany(origins => origins));
+        // SE-2200: a store in flight holds its grids until the WA answers; the WA's fan-out can arrive first.
+        closing.UnionWith(HeldGrids);
         var doomed = MyEntities
             .GetEntities()
             .OfType<MyCubeGrid>()
