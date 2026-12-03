@@ -7088,6 +7088,7 @@ internal sealed partial class ClusterControlServer
         byte[] body
     )
     {
+        TestLinkDelay.BeforeResponse(body.Length);
         context.Response.StatusCode = status;
         context.Response.ContentType = contentType;
         context.Response.ContentLength64 = body.Length;
