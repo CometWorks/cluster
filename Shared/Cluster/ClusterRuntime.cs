@@ -1183,6 +1183,15 @@ public static class ClusterRuntime
                         heartbeat.RootElement.TryGetProperty("GlobalFreeze", out JsonElement frozen)
                             && frozen.ValueKind == JsonValueKind.True
                     );
+                // SE-2197: the Registry's link-loss window for this node; its node links hold clients that long.
+                DirectTransportNodeLinkPatch.LinkLossHoldSeconds =
+                    heartbeat.RootElement.TryGetProperty(
+                        "LinkLossHoldSeconds",
+                        out JsonElement linkLoss
+                    )
+                    && linkLoss.ValueKind == JsonValueKind.Number
+                        ? linkLoss.GetDouble()
+                        : 0;
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AuthorityMilliseconds",
