@@ -9,7 +9,7 @@ and the region relay keeps its local clients, as on a real cut; ssh and the clie
 Client 1 joins through the main relay, client 2 through the region relay, and both characters are moved onto node-2,
 so client 1 plays across the link and client 2 locally.
 
-1. Short cut (20 s, inside the 30 s window): the window says ``held``, balancing is paused, client 2 keeps moving on
+1. Short cut (30 s; the window opens about 15 s in and holds 30 s): the window says ``held``, balancing is paused, client 2 keeps moving on
    node-2, client 1 moves again after the return, no lease expires, no handover starts, the probes keep their owners.
 2. Flapping: four 3 s cuts with 3 s between; no lease expires, both clients are still in the game.
 3. A cut 0.3 s into a handover of a 3,000-block grid from node-1 to node-2: one owner afterwards.
@@ -33,6 +33,7 @@ import remote as multiregion
 from rigconfig import load
 
 REGION_NODES = ("node-2", "node-3")
+SHORT_CUT_S = 30
 FENCE = r"registry rejection is terminal|node admission failed terminally|registration heartbeat rejected"
 
 
@@ -114,17 +115,18 @@ def p2_region_link_loss(bench) -> None:
     bench.assert_move_probe(1, "client 1 before the cuts")
     bench.assert_move_probe(2, "client 2 before the cuts")
 
-    # 1. Short cut, 20 s inside the window. The automatic loop runs (the probes are pinned by nothing else moving
+    # 1. Short cut, inside the window. The automatic loop runs (the probes are pinned by nothing else moving
     # them in 20 s) so its pause is observable.
     expired_before, handovers_before = expired(), handovers()
     bench.cluster.post("/automatic/resume")
     started = time.time()
     cut(True)
-    # The return comes from a timer, so the cut lasts 20 s whatever the probes below take.
-    restore = threading.Timer(20, cut, args=(False,))
+    # The return comes from a timer, so the cut lasts SHORT_CUT_S whatever the probes below take. The window opens a
+    # lease TTL (15 s) plus the Registry's sweep after the cut and lasts the hold, so 30 s ends well inside it.
+    restore = threading.Timer(SHORT_CUT_S, cut, args=(False,))
     restore.start()
     try:
-        held = wait_until(lambda: (lambda r: r if r.get("state") == "held" else None)(link()), 18,
+        held = wait_until(lambda: (lambda r: r if r.get("state") == "held" else None)(link()), SHORT_CUT_S - 2,
                           "the link-loss window to open")
         timings["short.heldAfterS"] = round(time.time() - started, 1)
         during = regions()
