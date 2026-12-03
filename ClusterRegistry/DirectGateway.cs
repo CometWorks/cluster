@@ -4810,8 +4810,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         Console.WriteLine($"Node link {link.Endpoint} disconnected: {reason}");
         link.DisconnectedAt = DateTimeOffset.UtcNow;
         link.LastDisconnectReason = reason;
+        // SE-2197: a node of a region host may come back inside its link-loss window; its clients wait for it.
+        TimeSpan? hold = _registry?.LinkLossHoldAt(link.Endpoint.ToString());
         foreach (ClientSession attached in link.Clients.Values)
         {
+            // SE-2194: a region relay's client rides that relay's own link to the node, not this one.
+            if (attached.Relay is { IsMain: false })
+                continue;
             lock (attached.RelayLock)
             {
                 bool attachChanged =
@@ -4830,8 +4835,51 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     attached.DetachCompleted.Set();
             }
             if (ReferenceEquals(attached.Link, link) && !attached.SwitchingBackend)
-                ForceReconnect(attached, "node-link-lost");
+            {
+                if (hold is { } window)
+                    HoldForLinkLoss(attached, link, window);
+                else
+                    ForceReconnect(attached, "node-link-lost");
+            }
         }
+    }
+
+    /// <summary>
+    /// SE-2197: the client of a region node whose link went down stalls instead of reconnecting. The link's return
+    /// re-attaches it (<see cref="OnLinkConnected"/>); the node declared Dead (its window ran out) or the window plus
+    /// two minutes gone without the link reconnects it as a lost link does.
+    /// </summary>
+    private void HoldForLinkLoss(ClientSession session, NodeLink link, TimeSpan hold)
+    {
+        Console.WriteLine(
+            $"Holding client {session.ClientId} for node link {link.Endpoint}: a region host, up to its "
+                + $"{hold.TotalSeconds:0} s link-loss window (SE-2197)"
+        );
+        DateTimeOffset deadline = DateTimeOffset.UtcNow + hold + TimeSpan.FromMinutes(2);
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1));
+                if (session.DisconnectReason != null || !ReferenceEquals(session.Link, link))
+                    return;
+                if (link.IsConnected)
+                {
+                    Console.WriteLine(
+                        $"Client {session.ClientId} kept: node link {link.Endpoint} is back (SE-2197)"
+                    );
+                    return;
+                }
+                if (
+                    DateTimeOffset.UtcNow > deadline
+                    || _registry?.LinkLossHoldAt(link.Endpoint.ToString()) == null
+                )
+                {
+                    ForceReconnect(session, "node-link-lost");
+                    return;
+                }
+            }
+        });
     }
 
     public void OnNetworkReceive(
