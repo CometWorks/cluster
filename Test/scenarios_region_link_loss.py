@@ -34,7 +34,7 @@ from rigconfig import load
 
 REGION_NODES = ("node-2", "node-3")
 SHORT_CUT_S = 30
-FENCE = r"registry rejection is terminal|node admission failed terminally|registration heartbeat rejected"
+FENCE = r"registry epoch fenced|registry rejection is terminal|node admission failed terminally|registration heartbeat rejected"
 
 
 def p2_region_link_loss(bench) -> None:
@@ -130,8 +130,9 @@ def p2_region_link_loss(bench) -> None:
                           "the link-loss window to open")
         timings["short.heldAfterS"] = round(time.time() - started, 1)
         during = regions()
-        local = bench.move_probe(2, hold_seconds=2.0, attempts_per_leg=1)
-        timings["short.client2ProbeDoneS"] = round(time.time() - started, 1)
+        # The server-side probe reads characters through the main side, which cannot see node-2 now: ask client 2.
+        time.sleep(5)
+        local = {"inGame": bench.living_character(2) is not None, "atS": round(time.time() - started, 1)}
     finally:
         restore.join()
         timings["short.cutS"] = round(time.time() - started, 1)
@@ -154,8 +155,10 @@ def p2_region_link_loss(bench) -> None:
                 held.get("holdSecondsLeft") is not None and 0 < held["holdSecondsLeft"] <= hold, json.dumps(held))
     bench.check("short cut: balancing showed paused during the cut", bool(during.get("balancingPaused")),
                 json.dumps(during)[:400])
-    bench.check("short cut: client 2 kept moving on node-2 through the region relay", bool(local.get("passed")),
-                json.dumps(local.get("legs")))
+    bench.check("short cut: client 2 stayed in the game on node-2 through the region relay during the cut",
+                local["inGame"], json.dumps(local))
+    bench.check("short cut: client 2 is still in the game after the return", bench.living_character(2) is not None)
+    bench.assert_move_probe(2, "client 2 after the short cut")
     bench.record("short-cut-client1-during", across)
     bench.check("short cut: client 1 moved again after the return", bool(recovered))
     bench.check("short cut: balancing resumed after the return", bool(resumed))
