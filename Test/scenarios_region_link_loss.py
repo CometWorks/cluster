@@ -159,7 +159,12 @@ def p2_region_link_loss(bench) -> None:
         held = wait_until(lambda: (lambda r: r if r.get("state") == "held" else None)(link()), SHORT_CUT_S - 2,
                           "the link-loss window to open")
         timings["short.heldAfterS"] = round(time.time() - started, 1)
-        during = regions()
+        # The flag is set by the next balance pass, a few seconds after the window opens.
+        try:
+            during = wait_until(lambda: (lambda d: d if d.get("balancingPaused") else None)(regions()), 8,
+                                "balancing to show paused")
+        except ClusterError:
+            during = regions()
         # The server-side probe reads characters through the main side, which cannot see node-2 now: ask client 2.
         time.sleep(5)
         local = {"inGame": in_game(bench, 2), "client1InGame": in_game(bench, 1), "atS": round(time.time() - started, 1)}
@@ -170,15 +175,15 @@ def p2_region_link_loss(bench) -> None:
     back = time.time()
     wait_until(lambda: link().get("state") == "up" or None, 60, "the window to close after the return")
     timings["short.upAfterReturnS"] = round(time.time() - back, 1)
+    resumed = wait_until(lambda: (lambda r: r if not r.get("balancingPaused") else None)(regions()), 120,
+                         "balancing to resume after the quiet")
+    timings["short.balancingResumedAfterReturnS"] = round(time.time() - back, 1)
     try:
         recovered = wait_until(lambda: (lambda r: r if r.get("passed") else None)(bench.move_probe(1)), 120,
                                "client 1 to move again after the return")
         timings["short.client1BackAfterReturnS"] = round(time.time() - back, 1)
     except ClusterError:
         recovered = None  # a check below; the later cases still run
-    resumed = wait_until(lambda: (lambda r: r if not r.get("balancingPaused") else None)(regions()), 120,
-                         "balancing to resume after the quiet")
-    timings["short.balancingResumedAfterReturnS"] = round(time.time() - back, 1)
     bench.cluster.post("/automatic/pause")
     time.sleep(5)
     after = owners()
