@@ -60,9 +60,15 @@ internal sealed partial class DirectGateway
     /// <summary>region-scenario: node regions without a registry or hosts file.</summary>
     internal Dictionary<string, string>? TestNodeRegions;
 
-    /// <summary>A node's region: its host's region from the hosts file, else the main relay's.</summary>
+    /// <summary>A node's region: its host's region from the hosts file or the region relays file's hostRegions, else
+    /// the main relay's.</summary>
     private string RegionOfNode(string node) =>
-        TestNodeRegions?.GetValueOrDefault(node) ?? _registry?.RegionOfNode(node) ?? _options.Region;
+        TestNodeRegions?.GetValueOrDefault(node)
+        ?? _registry?.RegionOfNode(node)
+        ?? (
+            _registry?.HostOf(node) is { } host ? Policy.HostRegions?.GetValueOrDefault(host) : null
+        )
+        ?? _options.Region;
 
     /// <summary>
     /// region-scenario: the region part of one balance pass on the given reports and clock, as the loop runs it.

@@ -553,13 +553,15 @@ internal sealed record RegionRelayOptions(
 /// <c>--region-relays</c> file's optional top-level keys:
 /// <c>"regions": {"eu": {"reserve": 8, "displayName": "EU"}}</c> and
 /// <c>"regionNotice": {"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText", "reconnectGraceSeconds"}</c>.
+/// <c>"hostRegions": {"host": "region"}</c> gives the node regions where no hosts file does (managed deployments).
 /// <c>{region}</c> in <c>awayText</c> is the display name of the region the player's area is hosted in.
 /// </summary>
 internal sealed record RegionPolicy(
     IReadOnlyDictionary<string, int> Reserve,
     IReadOnlyDictionary<string, string> DisplayNames,
     RegionNoticeOptions Notice,
-    double ReconnectGraceSeconds = RegionPolicy.DefaultReconnectGraceSeconds
+    double ReconnectGraceSeconds = RegionPolicy.DefaultReconnectGraceSeconds,
+    IReadOnlyDictionary<string, string>? HostRegions = null
 )
 {
     /// <summary>A player back within this long after leaving keeps their slot against the reserves.</summary>
@@ -614,7 +616,13 @@ internal sealed record RegionPolicy(
             );
             grace = Seconds(n, "reconnectGraceSeconds", grace);
         }
-        return new RegionPolicy(reserve, names, notice, grace);
+        // SE-2205: managed deployments have no hosts file; the bundle names each host's region here.
+        Dictionary<string, string> hostRegions = [];
+        if (root.TryGetProperty("hostRegions", out System.Text.Json.JsonElement hosts))
+            foreach (System.Text.Json.JsonProperty host in hosts.EnumerateObject())
+                if (host.Value.GetString() is { Length: > 0 } region)
+                    hostRegions[host.Name] = region;
+        return new RegionPolicy(reserve, names, notice, grace, hostRegions);
     }
 
     private static double Seconds(System.Text.Json.JsonElement entry, string name, double fallback)
