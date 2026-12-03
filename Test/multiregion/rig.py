@@ -178,6 +178,35 @@ def markdown(summary: dict, delay: bool, config, before: dict, after: dict) -> s
     return "\n".join(lines) + "\n"
 
 
+def compare(without: Path, with_delay: Path) -> str:
+    """Markdown: every scenario of two runs side by side, the ones that fail only with the delay first."""
+    rows = {}
+    for key, results in (("off", without), ("on", with_delay)):
+        for row in summarize(results)["rows"]:
+            rows.setdefault(row["scenario"], {})[key] = row
+
+    def verdict(row):
+        return "-" if row is None else ("PASS" if row["passed"] else f"FAIL ({row['cause']})")
+
+    def order(item):
+        off, on = item[1].get("off"), item[1].get("on")
+        delay_only = bool(off and on and off["passed"] and not on["passed"])
+        return (not delay_only, bool(off and on and off["passed"] == on["passed"]), item[0])
+
+    lines = [
+        f"Without delay: `{without}`  ",
+        f"With delay: `{with_delay}`",
+        "",
+        "| Scenario | No delay | Delay | First failure with delay |",
+        "|---|---|---|---|",
+    ]
+    for name, pair in sorted(rows.items(), key=order):
+        on = pair.get("on")
+        failure = "" if on is None or on["passed"] else on["failure"].replace("|", "/").replace("\n", " ")[:240]
+        lines.append(f"| `{name}` | {verdict(pair.get('off'))} | {verdict(on)} | {failure} |")
+    return "\n".join(lines) + "\n"
+
+
 class Lease(threading.Thread):
     """Refreshes the netem watchdogs' lease while the run lasts."""
 
@@ -201,8 +230,12 @@ def main(argv: list[str]) -> int:
         default="hosts",
         help="hosts: the two hosts of host.env; netns: both on this host in namespaces (no sudo)",
     )
+    parser.add_argument("--compare", nargs=2, metavar=("OFF", "ON"), help="side by side table of two runs")
     parser.add_argument("--summary", help="print the summary of a finished run's results directory and exit")
     args = parser.parse_args(argv)
+    if args.compare:
+        print(compare(Path(args.compare[0]).expanduser(), Path(args.compare[1]).expanduser()), end="")
+        return 0
     if args.summary:
         print_summary(summarize(Path(args.summary).expanduser()))
         return 0

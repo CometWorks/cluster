@@ -21,6 +21,13 @@ host. It is a hosts file v2 multi-host start (`Docs/Gateway/NodeControl.md`): on
 host, nodes started over ssh with the remote login's game install and Magnetar. The clients stay on
 the main host.
 
+The Registry plans hosts in name order and the first serving node recovers every seed partition,
+so two things keep the scenarios' layout (the fixture on `node-1`, `node-2` empty): the remote
+host's name (`CLUSTER_MR_REMOTE_HOST`, a label, not its hostname) must sort after the main host's,
+and the remote host starts with no serving node and is raised to its share once the main host's
+nodes serve. After that the bench lists both hosts' nodes (`multiregion-nodes.json` in the
+evidence), so scenarios find `node-2`'s endpoints on the remote address.
+
 Before each scenario's start, the bench (with `CLUSTER_MR=1`) writes the scenario's hosts file,
 copies the package, the test plugin and a seeded Magnetar plugin cache to `CLUSTER_MR_REMOTE_DIR`,
 writes the server env the hosts file names, and wipes the remote run root. During the scenario it
