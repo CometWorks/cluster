@@ -146,7 +146,7 @@ def _waits(bench) -> dict:
     return bench.cluster.node("node-1", "/test-game-thread-waits")
 
 
-def _path_phase(bench, label: str, asynchronous: bool, fx: dict) -> dict:
+def _path_phase(bench, label: str, asynchronous: bool, fx: dict, part: str) -> dict:
     """One pass over the three paths on node-1: a ship stored and retrieved, a mod contract accepted, a grid taken
     offline and woken. Each must end as the blocking path ends it; the game-thread waits are counted per WA subsystem."""
     from scenarios_blocks import _request_result
@@ -157,6 +157,8 @@ def _path_phase(bench, label: str, asynchronous: bool, fx: dict) -> dict:
     time.sleep(3)
     bench.cluster.node("node-1", "/test-game-thread-waits", "POST")
     timings = {}
+    if part == "offline":
+        return _offline_phase(bench, label, timings)
 
     # SE-2200: store, then retrieve, the phase's own ship.
     ship, terminal, owner = fx["ships"][label], fx["terminal"], fx["owner"]
@@ -197,14 +199,29 @@ def _path_phase(bench, label: str, asynchronous: bool, fx: dict) -> dict:
     bench.check(f"{label}: the acceptor paid the collateral once ({COLLATERAL})", bool(paid),
                 json.dumps({"before": before, "now": ledger.balance(fx["acceptor"])}))
     bench.record(f"contract-{label}", {"contract": contract, "reward": REWARD})
+    waits = _waits(bench)
+    bench.record(f"waits-{label}-{part}", {"waits": waits, "timings": timings})
+    return {"waits": waits, "timings": timings}
 
-    # SE-2202: a quiet grid goes offline (freeze) and is woken on node-1 (wake).
-    grid, partition = fx["offline"][label]
+
+def _offline_phase(bench, label: str, timings: dict) -> dict:
+    """SE-2202: a quiet grid goes offline (freeze) and is woken on node-1 (wake). Runs after both online phases: the
+    sweep takes every quiet partition offline, the storage terminal's too. The grid is spawned here, so the blocking
+    phase's sweep cannot take the async phase's grid."""
+    from scenarios_ext import _wait_partition
+    from scenarios_offline import _offline_row, _put_config
+
+    spawned = bench.cluster.node("node-1", f"/trash-test-spawn?x={-900000 if label == 'blocking' else -960000}"
+                                           f"&y=0&z=0&builtBy=0&static=true&blocks=20", "POST")
+    grid = spawned["grid"]
+    partition = _wait_partition(bench, "node-1", grid)
+    bench.cluster.node("node-1", "/test-game-thread-waits", "POST")
     _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0",
                                   "offline.graceSeconds": "0", "offline.settleFrames": "0"})
     started = time.monotonic()
     row = _poll(lambda: _offline_row(bench, partition), 180, 2)
     timings["offlineS"] = round(time.monotonic() - started, 2)
+    bench.record(f"offline-status-{label}", bench.cluster.node("node-1", "/offline"))
     _put_config(bench, "node-1", {"offline.enabled": "false"})
     bench.check(f"{label}: the grid went offline", bool(row), str(partition))
     if row:
@@ -216,7 +233,7 @@ def _path_phase(bench, label: str, asynchronous: bool, fx: dict) -> dict:
         bench.check(f"{label}: the offline row was removed by the wake",
                     bool(_poll(lambda: _offline_row(bench, partition) is None or None, 60, 2)))
     waits = _waits(bench)
-    bench.record(f"waits-{label}", {"waits": waits, "timings": timings})
+    bench.record(f"waits-{label}-offline", {"waits": waits, "timings": timings})
     return {"waits": waits, "timings": timings}
 
 
@@ -231,8 +248,8 @@ def p2_remote_wait_paths(bench) -> None:
         **bench.cluster.config.node_env_by_id.get("node-1", {}),
         "CLUSTER_TEST_LINK_DELAY_MS": str(LINK_DELAY_MS),
     }
+    # The automatic loop stays on: its partition reports are what the Registry checks before it takes a partition offline.
     bench.start_cluster(["wa-1", "node-1"])
-    bench.cluster.post("/automatic/pause")
     for name in ("node-1",):
         from scenarios_offline import _put_config
         _put_config(bench, name, {"offline.wakeMeters": "0", "offline.leadSeconds": "0", "offline.quietMeters": "0",
@@ -242,17 +259,24 @@ def p2_remote_wait_paths(bench) -> None:
     storage = _storage_fixtures(bench, ["blocking", "async"], owner)
     ledger = _Ledger(bench)
     _, block, _ = _block_grid(bench, ledger, owner, 890000)
-    offline = {}
-    for index, label in enumerate(("blocking", "async")):
-        spawned = bench.cluster.node("node-1", f"/trash-test-spawn?x={-900000 - index * 60000}&y=0&z=0&builtBy=0"
-                                               f"&static=true&blocks=20", "POST")
-        offline[label] = (spawned["grid"], _wait_partition(bench, "node-1", spawned["grid"]))
     fx = {"owner": owner, "acceptor": acceptor, "terminal": storage.rows[TERMINAL]["block"],
           "ships": {label: storage.rows[label]["grid"] for label in ("blocking", "async")},
-          "block": block, "offline": offline}
+          "block": block}
     bench.record("fixtures", fx)
-    before = _path_phase(bench, "blocking", False, fx)
-    after = _path_phase(bench, "async", True, fx)
+    phases = {(label, part): _path_phase(bench, label, label == "async", fx, part)
+              for part in ("online", "offline") for label in ("blocking", "async")}
+
+    def merged(label):
+        kinds_, total, timings = {}, 0, {}
+        for part in ("online", "offline"):
+            result = phases[(label, part)]
+            total += result["waits"]["total"]
+            timings.update(result["timings"])
+            for kind, row in result["waits"]["kinds"].items():
+                kinds_.setdefault(kind, {"count": 0})["count"] += (row or {}).get("count", 0)
+        return {"waits": {"total": total, "kinds": kinds_}, "timings": timings}
+
+    before, after = merged("blocking"), merged("async")
 
     def kinds(result):
         return {kind: (result["waits"]["kinds"].get(kind) or {}).get("count", 0) for kind in PATH_KINDS}
@@ -269,6 +293,8 @@ def p2_remote_wait_paths(bench) -> None:
                 json.dumps(after["waits"]["kinds"]))
     bench.exercised(before=summary["blocking"], after=summary["async"], delayMs=LINK_DELAY_MS)
 
+
+p2_remote_wait_paths.regular_nodes = 1
 
 SCENARIOS_REMOTE_NODE = {
     "P2-REMOTE-WAIT": (p2_remote_wait, "SE-2193: a node 220 ms from the WA never waits for it on its game thread", "2"),
