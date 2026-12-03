@@ -22,6 +22,7 @@ import os
 import shlex
 import subprocess
 import threading
+import urllib.request
 from pathlib import Path
 
 from rigconfig import RigConfig, load
@@ -115,6 +116,26 @@ def region_listen() -> str:
     """The remote region relay's Direct Transport endpoint (hosts file "direct": true)."""
     config = load()
     return f"{config.remote.address}:{27116 + config.port_base}"
+
+
+class NodeToken(urllib.request.BaseHandler):
+    """A multi-host start's nodes answer their LAN-bound control endpoints only with the admin token. Scenarios
+    written for one host call them with plain urllib; this adds the token to exactly those endpoints."""
+
+    def __init__(self, cluster) -> None:
+        self.cluster = cluster
+
+    def http_request(self, request):
+        token = self.cluster.config.admin_token()
+        if token and not request.has_header("Authorization") and request.host in {
+            node.control for node in self.cluster.config.nodes
+        }:
+            request.add_unredirected_header("Authorization", "Bearer " + token)
+        return request
+
+
+def install_node_token(cluster) -> None:
+    urllib.request.install_opener(urllib.request.build_opener(NodeToken(cluster)))
 
 
 def remote_share(regular_nodes: int) -> int:
