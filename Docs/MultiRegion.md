@@ -57,6 +57,31 @@ The cluster was tested at 220 ± 20 ms, and Quasar's management paths also at 50
 A node 50 ms or more from the main host takes the asynchronous save tee on handover whatever
 `tee.async` says.
 
+### What a handover costs across the link
+
+A partition handover with a node on the remote host takes a few round trips of the link on top of
+what it takes between two main-host nodes (about 150 ms). The Gateway runs on the main host and
+drives every handover, and the target commits only once the source's save copy (the handover tee) is
+catalogued by the Registry on the main host. The link-loss takeover depends on that copy, so it
+stays.
+
+| Direction | Round trips on the critical path | netem, 220 ± 20 ms (median) |
+|---|---|---|
+| main → remote | import 2 (the call, the target's grant check with the Registry), commit 1 | 812 ms |
+| remote → main | capture 2 (the call, and the sector in its answer takes one slow-start round), the source's answer that its tee is durable 1 (the import on the main node runs meanwhile), source release 1 | 901 ms |
+| remote ↔ remote | capture 1, import 2, commit 1 | 997.5 ms |
+
+remote ↔ remote pays one round trip more than main → remote, because the Gateway asks the remote
+source for the capture. The sector itself goes from node to node on the remote host. The source's
+tee to the Registry takes one round trip and runs alongside the import, so it adds nothing as long
+as it ends first. Every direction stays within four round trips of a main-host handover.
+`P2-REMOTE-HANDOVER` checks that, and it counts the round trips of each step from the transfer's
+state times, so a new serial call across the link fails it. A node checks grants and registers
+saves on the Registry connection its heartbeats keep open, because a new connection costs a TCP
+handshake, one round trip more ([SE-2221](https://tasks.cometworks.se/tasks/SE-2221)).
+The netem medians are from before saves were registered on that connection; until then a remote
+source's tee took two round trips and could end after the import.
+
 ### MTU: `regionLink.mtu`
 
 Set `network.regionLink.mtu` to the MTU of the VPN path (1380 is a common WireGuard value). The
