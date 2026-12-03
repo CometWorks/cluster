@@ -261,6 +261,9 @@ internal sealed partial class ClusterControlServer
             {
                 HttpListenerContext context = m_listener.GetContext();
                 long started = Stopwatch.GetTimestamp();
+                // SE-2192 test knob: a request from beyond the simulated region link is served a round trip later.
+                if (TestLinkDelay.DeferRequest(context, () => Serve(context, started)))
+                    continue;
                 // T-0340 step 5: a save file read (grant validation and the copy to the requester) runs on the save-file
                 // worker; this thread goes back to accepting, so the node's other control requests do not wait behind it.
                 if (
@@ -287,6 +290,24 @@ internal sealed partial class ClusterControlServer
                 Log("ERROR: Cluster control failed: " + e);
             }
         }
+    }
+
+    private void Serve(HttpListenerContext context, long started)
+    {
+        if (
+            m_saveFiles.Dispatch(
+                context.Request.HttpMethod,
+                context.Request.Url.AbsolutePath,
+                () =>
+                {
+                    Handle(context);
+                    CountServed(context, started);
+                }
+            )
+        )
+            return;
+        Handle(context);
+        CountServed(context, started);
     }
 
     private static Func<HttpListenerContext, string, bool>[] m_routeExtensions = Array.Empty<
@@ -2237,7 +2258,19 @@ internal sealed partial class ClusterControlServer
                                 + " has no baseline on this node; answering with the full capture"
                         );
                 }
+                // SE-2192 §9: the target fetches the sector from here; the gateway gets the rest.
+                if (transferId.HasValue && context.Request.QueryString["keep"] == "true")
+                    body = KeepCapture(context, transferId.Value, body);
                 Write(context, 200, "application/octet-stream", body);
+                return;
+            }
+
+            if (
+                context.Request.HttpMethod == "GET"
+                && path.EndsWith("/capture-result", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                ServeKeptCapture(context);
                 return;
             }
 
@@ -2947,6 +2980,15 @@ internal sealed partial class ClusterControlServer
                 );
                 Guid? transferId = OptionalTransferId(context);
                 uint? generation = OptionalGeneration(context, transferId);
+                // SE-2192 §9: an empty body with fetchFrom = the sector is kept on the source node.
+                string fetchFrom = context.Request.QueryString["fetchFrom"];
+                if (fetchFrom != null && body.Length == 0)
+                    body = FetchKeptCapture(
+                        fetchFrom,
+                        transferId ?? throw new ArgumentException("fetchFrom needs a transferId"),
+                        context.Request.QueryString["sha256"]
+                            ?? throw new ArgumentException("fetchFrom needs a sha256")
+                    );
                 int count = Import(body, partition, transferId, generation);
                 WriteText(context, 200, "imported " + count + " entities\n");
                 return;
@@ -3223,6 +3265,7 @@ internal sealed partial class ClusterControlServer
                     context,
                     e is UnauthorizedAccessException ? 401
                         : e is PresyncMissingException ? 424
+                        : e is CaptureFetchException ? 502
                         : IsNotFound(e) ? 404
                         : 500,
                     e + "\n"

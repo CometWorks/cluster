@@ -54,7 +54,10 @@ public static class CharacterHomeService
 
     // T-0350: the report is a synchronous request per online player on the game thread; 3 s bounds the one attempt
     // that finds the registry gone (it then sets the hold and the pass stops).
-    private static readonly HttpClient ReportClient = AuthorizedClient(TimeSpan.FromSeconds(3));
+    // SE-2192: no client timeout; each post gets 3 s plus four round trips to the main host (LinkRtt).
+    private static readonly HttpClient ReportClient = AuthorizedClient(
+        System.Threading.Timeout.InfiniteTimeSpan
+    );
     private static double m_nextReport;
     private static readonly ConcurrentDictionary<
         ulong,
@@ -571,8 +574,11 @@ public static class CharacterHomeService
     {
         string query = report.Query;
         using StringContent empty = new StringContent(string.Empty);
+        using var deadline = new System.Threading.CancellationTokenSource(
+            LinkRtt.Scaled(TimeSpan.FromSeconds(3), 4)
+        );
         using HttpResponseMessage response = ReportClient
-            .PostAsync(registry + "/registry/character-homes" + query, empty)
+            .PostAsync(registry + "/registry/character-homes" + query, empty, deadline.Token)
             .GetAwaiter()
             .GetResult();
         if (response.StatusCode == HttpStatusCode.Conflict)

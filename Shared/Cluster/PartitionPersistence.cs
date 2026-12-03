@@ -2252,7 +2252,8 @@ internal sealed partial class PartitionPersistence
     // T-0350: the registry requests of the membership pass (partition ids, claims, topology apply) ask with a short
     // timeout, so the first unanswered attempt returns in 3 s and sets the registry hold, and log their retry line once
     // per 10 s. T-0354: sent by the ClusterRegistryApply worker; on the game thread only with CLUSTER_REGISTRY_APPLY_ASYNC=0.
-    private static readonly TimeSpan RetryLoopTimeout = TimeSpan.FromSeconds(3);
+    // SE-2192: plus four round trips to the main host (LinkRtt), so a remote node's request is not cut at 3 s of queueing.
+    private static TimeSpan RetryLoopTimeout => LinkRtt.Scaled(TimeSpan.FromSeconds(3), 4);
     private static readonly long RetryLogTicks = TimeSpan.FromSeconds(10).Ticks;
     private long m_allocationRetryLoggedTicks;
     private long m_topologyRetryLoggedTicks;
@@ -3536,7 +3537,7 @@ internal sealed partial class PartitionPersistence
             );
             return live;
         }
-        using HttpClient peer = ClusterHttp.Client(TimeSpan.FromSeconds(5));
+        using HttpClient peer = ClusterHttp.Client(LinkRtt.Scaled(TimeSpan.FromSeconds(5), 4)); // SE-2192
         // T-0321: N7 is a peer route; over a LAN prefix it needs the join token, which this census never sent.
         ClusterRuntime.AuthorizeRegistryClient(peer);
         // All peers at once: the census is as slow as the slowest peer, not the sum (a wake has a 16 s lead).

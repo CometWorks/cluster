@@ -23,6 +23,15 @@ public static class DirectTransportNodeLinkPatch
         }
     }
 
+    /// <summary>SE-2192: the gateway link's measured round trip in ms; 0 without a link.</summary>
+    public static int GlobalRoundTripMilliseconds()
+    {
+        lock (GlobalSync)
+            return m_globalPeer?.ConnectionState == ConnectionState.Connected
+                ? m_globalPeer.RoundTripTime
+                : 0;
+    }
+
     public static bool SendPlugin(byte[] payload)
     {
         if (payload == null || payload.Length == 0 || payload.Length > 128 * 1024)
