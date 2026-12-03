@@ -457,7 +457,9 @@ internal static partial class SelfTest
             );
         }
 
-        private void Send(ushort type, object body)
+        private void Send(ushort type, object body) => Send(type, 0, body);
+
+        public void Send(ushort type, uint correlation, object body)
         {
             byte[] json = JsonSerializer.SerializeToUtf8Bytes(body);
             byte[] frame = new byte[4 + 6 + json.Length];
@@ -466,6 +468,10 @@ internal static partial class SelfTest
                 (uint)(6 + json.Length)
             );
             System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(4), type);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(
+                frame.AsSpan(6),
+                correlation
+            );
             json.CopyTo(frame, 10);
             lock (_sendLock)
                 _socket.Send(frame);
@@ -516,11 +522,15 @@ internal static partial class SelfTest
             }
         }
 
-        public RelayIpcMessage Read(ushort wanted)
+        public RelayIpcMessage Read(ushort wanted, Func<RelayIpcMessage, bool>? match = null)
         {
             Stopwatch waited = Stopwatch.StartNew();
             while (waited.Elapsed < TimeSpan.FromSeconds(10))
-                if (Next() is { } message && message.Type == wanted)
+                if (
+                    Next() is { } message
+                    && message.Type == wanted
+                    && (match == null || match(message))
+                )
                     return message;
             throw new InvalidOperationException($"self-test: no region relay message {wanted}");
         }

@@ -78,7 +78,78 @@ internal static class TestLinkDelay
     internal static Task Delay(Uri target = null) =>
         Milliseconds == 0 || target != null && PeerPorts.Contains(target.Port)
             ? Task.CompletedTask
-            : Task.Delay(Current());
+            : Task.Delay(Rounds(1 + (target != null && NewConnection(target.Authority) ? 1 : 0)));
+
+    /// <summary>
+    /// SE-2221: what a real link costs on top of one round trip per call, measured with netem 110 ± 10 ms each way
+    /// between a .NET HttpClient and HttpListener: a call on a new TCP connection takes a round trip more (the
+    /// handshake), and a body over the initial congestion window takes a round trip per window doubling (17 KB: 2
+    /// round trips, 100 KB: 3, either way, also on a kept-alive connection that was idle). HttpListener drops a
+    /// connection idle for 15 s, so the next call opens a new one.
+    /// </summary>
+    internal const int InitialWindowBytes = 16 * 1024;
+
+    internal const int IdleCloseMilliseconds = 15000;
+
+    private static readonly ConcurrentDictionary<string, long> Connections =
+        new ConcurrentDictionary<string, long>();
+
+    [ThreadStatic]
+    private static bool t_serving;
+
+    /// <summary>The extra round trips a body of <paramref name="bytes"/> takes in slow start.</summary>
+    internal static int BodyRounds(long bytes)
+    {
+        int rounds = 0;
+        for (long window = InitialWindowBytes, sent = window; bytes > sent; sent += window)
+        {
+            window *= 2;
+            rounds++;
+        }
+        return rounds;
+    }
+
+    /// <summary>Whether a call on <paramref name="connection"/> now opens a new TCP connection; marks it used.</summary>
+    private static bool NewConnection(string connection)
+    {
+        long now = Stopwatch.GetTimestamp();
+        bool fresh =
+            !Connections.TryGetValue(connection, out long last)
+            || (now - last) * 1000 / Stopwatch.Frequency > IdleCloseMilliseconds;
+        Connections[connection] = now;
+        return fresh;
+    }
+
+    private static int Rounds(int rounds)
+    {
+        int total = 0;
+        for (int i = 0; i < rounds; i++)
+            total += Current();
+        return total;
+    }
+
+    /// <summary>
+    /// SE-2221: an outgoing call across the link also waits the round trips its request and response bodies take in
+    /// slow start (the far side is not a delayed node, so nobody else charges them).
+    /// </summary>
+    internal static Task AfterResponse(Uri target, long? requestBytes, long? responseBytes)
+    {
+        if (Milliseconds == 0 || target != null && PeerPorts.Contains(target.Port))
+            return Task.CompletedTask;
+        int rounds = BodyRounds(requestBytes ?? 0) + BodyRounds(responseBytes ?? 0);
+        return rounds == 0 ? Task.CompletedTask : Task.Delay(Rounds(rounds));
+    }
+
+    /// <summary>
+    /// SE-2221: called before a control response of <paramref name="bytes"/> is written; a response to a request from
+    /// beyond the link waits the round trips its body takes in slow start.
+    /// </summary>
+    internal static void BeforeResponse(long bytes)
+    {
+        int rounds = t_serving ? BodyRounds(bytes) : 0;
+        if (rounds > 0)
+            Thread.Sleep(Rounds(rounds));
+    }
 
     /// <summary>
     /// SE-2192: serves an incoming control request after the delay (in arrival order, on its own thread, so the listener
@@ -88,7 +159,25 @@ internal static class TestLinkDelay
     {
         if (Milliseconds == 0 || context.Request.Headers[GroupHeader] == Group)
             return false;
-        Requests.Defer(serve);
+        int rounds =
+            1
+            + (NewConnection("in:" + context.Request.RemoteEndPoint) ? 1 : 0)
+            + BodyRounds(Math.Max(0, context.Request.ContentLength64));
+        Requests.Defer(
+            () =>
+            {
+                t_serving = true;
+                try
+                {
+                    serve();
+                }
+                finally
+                {
+                    t_serving = false;
+                }
+            },
+            rounds
+        );
         return true;
     }
 
@@ -101,7 +190,7 @@ internal static class TestLinkDelay
 
         internal DelayLine(string name) => m_name = name;
 
-        internal void Defer(Action action)
+        internal void Defer(Action action, int rounds = 1)
         {
             if (Milliseconds == 0)
             {
@@ -118,7 +207,7 @@ internal static class TestLinkDelay
                     m_worker.Start();
                 }
             m_queue.Add(
-                (Stopwatch.GetTimestamp() + Current() * Stopwatch.Frequency / 1000, action)
+                (Stopwatch.GetTimestamp() + Rounds(rounds) * Stopwatch.Frequency / 1000, action)
             );
         }
 
