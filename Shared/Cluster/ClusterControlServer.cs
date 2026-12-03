@@ -465,25 +465,21 @@ internal sealed partial class ClusterControlServer
                 Task<bool> tee = m_tees.TryGetValue(teeTransfer, out Task<bool> pendingTee)
                     ? pendingTee
                     : null;
-                Write(
-                    context,
-                    200,
-                    "application/json",
-                    Encoding.UTF8.GetBytes(
-                        JsonSerializer.Serialize(
-                            new
-                            {
-                                known = tee != null,
-                                completed = tee == null || tee.IsCompleted,
-                                succeeded = tee == null
-                                    || tee.IsCompletedSuccessfully && tee.Result,
-                                error = tee?.IsFaulted == true
-                                    ? tee.Exception?.GetBaseException().Message
-                                    : null,
-                            }
-                        )
-                    )
-                );
+                // SE-2221: waitMs = answer when the tee completes, at most that much later, so the gateway asks once
+                // instead of polling across the region link. The answer is written from the continuation; this
+                // thread goes back to accepting.
+                if (
+                    tee != null
+                    && !tee.IsCompleted
+                    && int.TryParse(context.Request.QueryString["waitMs"], out int waitMs)
+                    && waitMs > 0
+                )
+                {
+                    Task.WhenAny(tee, Task.Delay(Math.Min(waitMs, 10000)))
+                        .ContinueWith(_ => WriteTeeStatus(context, tee));
+                    return;
+                }
+                WriteTeeStatus(context, tee);
                 return;
             }
             if (m_partitions == null)
@@ -2926,29 +2922,7 @@ internal sealed partial class ClusterControlServer
                 Guid? transferId = OptionalTransferId(context);
                 ulong? partition = OptionalPartition(context, transferId);
                 uint? generation = OptionalGeneration(context, transferId);
-                bool clientless =
-                    bool.TryParse(
-                        context.Request.QueryString["clientless"],
-                        out bool parsedClientless
-                    ) && parsedClientless;
-                ulong[] expected = ParseClients(context.Request.QueryString["clients"]);
-                InvokePhase(
-                    "prepare_import",
-                    transferId,
-                    partition ?? 0,
-                    () =>
-                    {
-                        PrepareImport(
-                            state,
-                            transferId,
-                            partition,
-                            generation,
-                            clientless,
-                            expected
-                        );
-                        return 0;
-                    }
-                );
+                RunPrepareImport(context, state, transferId, partition, generation);
                 WriteText(context, 200, "ready\n");
                 return;
             }
@@ -2980,6 +2954,24 @@ internal sealed partial class ClusterControlServer
                 );
                 Guid? transferId = OptionalTransferId(context);
                 uint? generation = OptionalGeneration(context, transferId);
+                // SE-2221: prepareBytes = the body starts with the network state of /prepare-import, which runs
+                // first, so a handover to a node across the region link costs one round trip less.
+                if (
+                    int.TryParse(context.Request.QueryString["prepareBytes"], out int prepareBytes)
+                    && prepareBytes > 0
+                )
+                {
+                    if (prepareBytes > body.Length)
+                        throw new ArgumentException("prepareBytes is longer than the body");
+                    RunPrepareImport(
+                        context,
+                        System.Text.Encoding.UTF8.GetString(body, 0, prepareBytes),
+                        transferId,
+                        partition,
+                        generation
+                    );
+                    body = body.AsSpan(prepareBytes).ToArray();
+                }
                 // SE-2192 §9: an empty body with fetchFrom = the sector is kept on the source node.
                 string fetchFrom = context.Request.QueryString["fetchFrom"];
                 if (fetchFrom != null && body.Length == 0)
@@ -6647,6 +6639,52 @@ internal sealed partial class ClusterControlServer
         return Guid.TryParse(value, out Guid id) && id != Guid.Empty
             ? id
             : throw new ArgumentException("Invalid transferId query parameter");
+    }
+
+    private static void RunPrepareImport(
+        HttpListenerContext context,
+        string state,
+        Guid? transferId,
+        ulong? partition,
+        uint? generation
+    )
+    {
+        bool clientless =
+            bool.TryParse(context.Request.QueryString["clientless"], out bool parsedClientless)
+            && parsedClientless;
+        ulong[] expected = ParseClients(context.Request.QueryString["clients"]);
+        InvokePhase(
+            "prepare_import",
+            transferId,
+            partition ?? 0,
+            () =>
+            {
+                PrepareImport(state, transferId, partition, generation, clientless, expected);
+                return 0;
+            }
+        );
+    }
+
+    private static void WriteTeeStatus(HttpListenerContext context, Task<bool> tee)
+    {
+        Write(
+            context,
+            200,
+            "application/json",
+            Encoding.UTF8.GetBytes(
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        known = tee != null,
+                        completed = tee == null || tee.IsCompleted,
+                        succeeded = tee == null || tee.IsCompletedSuccessfully && tee.Result,
+                        error = tee?.IsFaulted == true
+                            ? tee.Exception?.GetBaseException().Message
+                            : null,
+                    }
+                )
+            )
+        );
     }
 
     private static void RequireRegistryGrant(HttpListenerContext context, string path)

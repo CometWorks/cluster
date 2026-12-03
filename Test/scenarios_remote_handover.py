@@ -6,10 +6,12 @@ them and the main host (the Gateway, the Registry, the WA, node-3 and node-4) ta
 calls between the two of them none. A grid then moves clientless between every kind of pair, several times:
 
 * main <-> main (node-3, node-4) with ``handover.fetch=via-gateway``, the path from before SE-2192: the baseline;
-* remote <-> remote (node-1, node-2) and across (node-1 <-> node-3) with ``handover.fetch=direct``.
+* remote <-> remote (node-1, node-2) and across (node-1 <-> node-3) with ``handover.fetch=auto``: direct between the
+  two remote nodes, through the Gateway across the link (SE-2221).
 
-The design's budget: a cross-host or region-internal handover of a unit under 5 MB takes at most 1.5 s longer than
-main <-> main. A remote <-> remote handover must move the sector node to node (the target's ``capture_fetch`` from its
+SE-2221's budget: a handover with a remote node costs at most four link round trips more than main <-> main (about
+1.2 s in all at 220 ms), and remote <-> remote no more than main -> remote. A remote <-> remote handover must move
+the sector node to node (the target's ``capture_fetch`` from its
 peer, the Gateway's capture answer without it). Then the cluster soaks with 500 ms spikes on top of the delay, and no
 lease may lapse and no node may be fenced or declared dead.
 """
@@ -31,7 +33,8 @@ SPIKE_MS = int(os.environ.get("SE2192_SPIKE_MS", "500"))
 SOAK_SECONDS = int(os.environ.get("SE2192_SOAK_S", "300"))
 ROUNDS = int(os.environ.get("SE2192_ROUNDS", "3"))
 BLOCKS = int(os.environ.get("SE2192_BLOCKS", "3000"))
-BUDGET_MS = 1500
+BUDGET_ROUND_TRIPS = 4
+BUDGET_MS = BUDGET_ROUND_TRIPS * LINK_DELAY_MS
 REMOTE = ("node-1", "node-2")
 
 
@@ -87,22 +90,33 @@ def p2_remote_handover(bench) -> None:
         rows.setdefault(label, []).append({"transfer": row["TransferId"], "source": source, "target": target,
                                            "ms": round(_released(row) - _begun(row), 1), "fetch": fetch})
 
+    # handover.fetch=auto tells hosts apart by address. On one host (the knob bench, every node on loopback) it cannot,
+    # so the legs ask for what auto picks between real hosts: direct between the remote nodes, via-gateway across.
+    one_host = len({node.control.rpartition(":")[0] for node in nodes.values()}) == 1
+    across, within = ("via-gateway", "direct") if one_host else ("auto", "auto")
+    if os.environ.get("SE2192_FETCH"):  # e.g. direct, what auto picked across hosts before SE-2221
+        across = within = os.environ["SE2192_FETCH"]
     # The probe starts on node-3 (main). Every leg runs ROUNDS times.
     for _ in range(ROUNDS):
         move("main-main", "node-4", "via-gateway")
         move("main-main", "node-3", "via-gateway")
     for _ in range(ROUNDS):
-        move("main-remote", "node-1", "direct")
-        move("remote-remote", "node-2", "direct")
-        move("remote-remote", "node-1", "direct")
-        move("remote-main", "node-3", "direct")
+        move("main-remote", "node-1", across)
+        move("remote-remote", "node-2", within)
+        move("remote-remote", "node-1", within)
+        move("remote-main", "node-3", across)
     bench.record("handovers", rows)
     medians = {label: statistics.median(r["ms"] for r in legs) for label, legs in rows.items()}
     bench.record("medians", medians)
     print(json.dumps(medians, indent=1))
+    round_trips = {label: round((ms - medians["main-main"]) / LINK_DELAY_MS, 1) for label, ms in medians.items()}
+    bench.record("round-trips-over-local", round_trips)
+    print("link round trips over main-main:", json.dumps(round_trips))
     for label in ("remote-remote", "main-remote", "remote-main"):
-        bench.check(f"{label}: a handover takes at most {BUDGET_MS} ms longer than main-main (median)",
-                    medians[label] <= medians["main-main"] + BUDGET_MS, json.dumps(medians))
+        bench.check(f"{label}: a handover takes at most {BUDGET_ROUND_TRIPS} round trips ({BUDGET_MS} ms) longer than "
+                    "main-main (median)", medians[label] <= medians["main-main"] + BUDGET_MS, json.dumps(medians))
+    bench.check("remote-remote: no slower than main-remote (median, within the jitter)",
+                medians["remote-remote"] <= medians["main-remote"] + JITTER_MS, json.dumps(medians))
 
     # remote <-> remote: the sector went node to node. The Gateway logged the capture as kept (fetch=direct), the
     # target fetched exactly that many bytes from its peer, and no fallback carried it through the Gateway.
