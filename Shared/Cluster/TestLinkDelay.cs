@@ -36,7 +36,10 @@ internal static class TestLinkDelay
         Milliseconds == 0 ? null : "ports:" + string.Join(",", PeerPorts.OrderBy(port => port));
 
     private static readonly DelayLine Messages = new DelayLine("ClusterTestLinkDelay");
-    private static readonly DelayLine Requests = new DelayLine("ClusterTestLinkRequests");
+    private static readonly DelayLine Requests = new DelayLine(
+        "ClusterTestLinkRequests",
+        byDue: true
+    );
 
     private static readonly int JitterMs = Read("CLUSTER_TEST_LINK_JITTER_MS");
     private static readonly int SpikeMs = Read("CLUSTER_TEST_LINK_SPIKE_MS");
@@ -159,10 +162,15 @@ internal static class TestLinkDelay
     {
         if (Milliseconds == 0 || context.Request.Headers[GroupHeader] == Group)
             return false;
-        int rounds =
-            1
-            + (NewConnection("in:" + context.Request.RemoteEndPoint) ? 1 : 0)
-            + BodyRounds(Math.Max(0, context.Request.ContentLength64));
+        bool fresh = NewConnection("in:" + context.Request.RemoteEndPoint);
+        int rounds = 1 + (fresh ? 1 : 0) + BodyRounds(Math.Max(0, context.Request.ContentLength64));
+        if (fresh)
+            Console.WriteLine(
+                "[ClusterPlugin] test_link_new_connection from="
+                    + context.Request.RemoteEndPoint
+                    + " path="
+                    + context.Request.Url.AbsolutePath
+            );
         Requests.Defer(
             () =>
             {
@@ -181,14 +189,27 @@ internal static class TestLinkDelay
         return true;
     }
 
+    /// <summary>
+    /// Runs deferred actions on one thread. In order (Messages): a message waits for every one before it, as on one
+    /// ordered stream. By due time (Requests, SE-2221): every request is served at its own time, as on a real link where
+    /// concurrent calls ride their own connections; in order, a request charged a handshake (a save-file copy on a new
+    /// connection) held up a release behind it by up to a round trip.
+    /// </summary>
     private sealed class DelayLine
     {
-        private readonly BlockingCollection<(long Due, Action Action)> m_queue =
-            new BlockingCollection<(long Due, Action Action)>();
+        private readonly SortedDictionary<(long Due, long Sequence), Action> m_queue =
+            new SortedDictionary<(long Due, long Sequence), Action>();
         private readonly string m_name;
+        private readonly bool m_byDue;
+        private long m_sequence;
+        private long m_lastDue;
         private Thread m_worker;
 
-        internal DelayLine(string name) => m_name = name;
+        internal DelayLine(string name, bool byDue = false)
+        {
+            m_name = name;
+            m_byDue = byDue;
+        }
 
         internal void Defer(Action action, int rounds = 1)
         {
@@ -197,7 +218,9 @@ internal static class TestLinkDelay
                 action();
                 return;
             }
+            long due = Stopwatch.GetTimestamp() + Rounds(rounds) * Stopwatch.Frequency / 1000;
             lock (m_queue)
+            {
                 if (m_worker == null)
                 {
                     Console.WriteLine(
@@ -206,18 +229,40 @@ internal static class TestLinkDelay
                     m_worker = new Thread(Loop) { IsBackground = true, Name = m_name };
                     m_worker.Start();
                 }
-            m_queue.Add(
-                (Stopwatch.GetTimestamp() + Rounds(rounds) * Stopwatch.Frequency / 1000, action)
-            );
+                // In order: never before the one queued ahead of it.
+                if (!m_byDue)
+                    due = Math.Max(due, m_lastDue);
+                m_lastDue = due;
+                m_queue.Add((due, m_sequence++), action);
+                Monitor.PulseAll(m_queue);
+            }
         }
 
         private void Loop()
         {
-            foreach ((long due, Action action) in m_queue.GetConsumingEnumerable())
+            while (true)
             {
-                long wait = (due - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
-                if (wait > 0)
-                    Thread.Sleep((int)wait);
+                Action action;
+                lock (m_queue)
+                {
+                    while (true)
+                    {
+                        if (m_queue.Count != 0)
+                        {
+                            (long Due, long Sequence) next = m_queue.Keys.First();
+                            long wait =
+                                (next.Due - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
+                            if (wait <= 0)
+                                break;
+                            Monitor.Wait(m_queue, (int)Math.Min(wait, int.MaxValue));
+                        }
+                        else
+                            Monitor.Wait(m_queue);
+                    }
+                    (long Due, long Sequence) first = m_queue.Keys.First();
+                    action = m_queue[first];
+                    m_queue.Remove(first);
+                }
                 try
                 {
                     action();
