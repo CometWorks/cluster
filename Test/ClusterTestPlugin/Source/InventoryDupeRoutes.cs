@@ -163,7 +163,48 @@ internal static class InventoryDupeRoutes
                 );
             }
         );
+        // GET /client-packet-ids?client= - SE-2228: this node's state-sync and streaming packet ids for the client,
+        // and whether its view is suspended for a handover. A source must not move them once it exported them.
+        TestRoutes.Add(
+            "GET",
+            "/client-packet-ids",
+            context =>
+            {
+                ulong client = Client(context);
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyReplicationServer server =
+                            MyMultiplayer.Static?.ReplicationLayer as MyReplicationServer;
+                        MyClient state = server?.m_clientStates.Values.FirstOrDefault(c =>
+                            c.State.EndpointId.Id.Value == client
+                        );
+                        return state == null
+                            ? (object)new { connected = false }
+                            : new
+                            {
+                                connected = true,
+                                stateSync = state.m_stateSyncPacketId,
+                                streaming = state.m_streamingPacketId,
+                                lastAck = state.m_lastReceivedAckId,
+                                suspended = IsSuspended(server, state.State.EndpointId),
+                            };
+                    })
+                );
+            }
+        );
     }
+
+    // Looked up by name so the route also runs against a package from before SE-2228 (null there).
+    private static bool? IsSuspended(MyReplicationServer server, Endpoint endpoint) =>
+        AppDomain
+            .CurrentDomain.GetAssemblies()
+            .Select(assembly => assembly.GetType("ClusterPlugin.ReplicationClientViewPatch"))
+            .FirstOrDefault(type => type != null)
+            ?.GetMethod("IsSuspended")
+            ?.Invoke(null, new object[] { server, endpoint }) as bool?;
 
     private static ulong Client(System.Net.HttpListenerContext context) =>
         ulong.Parse(TestRoutes.Query(context, "client", "0"), CultureInfo.InvariantCulture);

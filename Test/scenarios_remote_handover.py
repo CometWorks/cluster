@@ -32,6 +32,7 @@ JITTER_MS = int(os.environ.get("SE2192_JITTER_MS", "20"))
 SPIKE_MS = int(os.environ.get("SE2192_SPIKE_MS", "500"))
 SOAK_SECONDS = int(os.environ.get("SE2192_SOAK_S", "300"))
 ROUNDS = int(os.environ.get("SE2192_ROUNDS", "3"))
+WARMUP_ROUNDS = int(os.environ.get("SE2192_WARMUP_ROUNDS", "2"))
 BLOCKS = int(os.environ.get("SE2192_BLOCKS", "3000"))
 BUDGET_ROUND_TRIPS = 4
 BUDGET_MS = BUDGET_ROUND_TRIPS * LINK_DELAY_MS
@@ -81,7 +82,7 @@ def p2_remote_handover(bench) -> None:
     wait_until(lambda: place(grid), 120, "the probe grid's partition")
     rows: dict[str, list[dict]] = {}
 
-    def move(label: str, target: str, fetch: str) -> None:
+    def move(label: str | None, target: str, fetch: str) -> None:
         bench.cluster.handover_config({"handover.fetch": fetch})
         bench.quiesce(timeout=120)
         source, partition = wait_until(lambda: place(grid), 120, "a single owner for the probe")
@@ -92,6 +93,8 @@ def p2_remote_handover(bench) -> None:
                                        if int(r["Partition"]) == partition and r["SourceNode"] == source
                                        and r["TargetNode"] == target and _released(r) is not None), None),
                          60, "the released transfer row")
+        if label is None:
+            return
         states = {s["State"]: s["AtMs"] for s in row["States"]}
         committed = next((at for state, at in states.items() if "committed" in state.lower()), None)
         rows.setdefault(label, []).append({"transfer": row["TransferId"], "source": source, "target": target,
@@ -106,15 +109,21 @@ def p2_remote_handover(bench) -> None:
     across, within = ("via-gateway", "direct") if one_host else ("auto", "auto")
     if os.environ.get("SE2192_FETCH"):  # e.g. direct, what auto picked across hosts before SE-2221
         across = within = os.environ["SE2192_FETCH"]
-    # The probe starts on MAIN[0]. Every leg runs ROUNDS times.
-    for _ in range(ROUNDS):
-        move("main-main", MAIN[1], "via-gateway")
-        move("main-main", MAIN[0], "via-gateway")
-    for _ in range(ROUNDS):
-        move("main-remote", REMOTE[0], across)
-        move("remote-remote", REMOTE[1], within)
-        move("remote-remote", REMOTE[0], within)
-        move("remote-main", MAIN[0], across)
+    # Warm-up, not measured: a node's first few imports stage the grid in ~235 ms instead of ~45 (JIT), with or without
+    # the delay. WARMUP_ROUNDS of every leg run first, or the cold samples land in whichever leg first reaches a node
+    # (remote-remote, both of whose nodes are new to the probe). The probe starts on MAIN[0].
+    for round_ in range(WARMUP_ROUNDS + ROUNDS):
+        def leg(label: str) -> str | None:
+            return None if round_ < WARMUP_ROUNDS else label
+        move(leg("main-main"), MAIN[1], "via-gateway")
+        move(leg("main-main"), MAIN[0], "via-gateway")
+    for round_ in range(WARMUP_ROUNDS + ROUNDS):
+        def leg(label: str) -> str | None:
+            return None if round_ < WARMUP_ROUNDS else label
+        move(leg("main-remote"), REMOTE[0], across)
+        move(leg("remote-remote"), REMOTE[1], within)
+        move(leg("remote-remote"), REMOTE[0], within)
+        move(leg("remote-main"), MAIN[0], across)
     bench.record("handovers", rows)
     medians = {label: statistics.median(r["ms"] for r in legs) for label, legs in rows.items()}
     bench.record("medians", medians)
@@ -125,8 +134,9 @@ def p2_remote_handover(bench) -> None:
     for label in ("remote-remote", "main-remote", "remote-main"):
         bench.check(f"{label}: a handover takes at most {BUDGET_ROUND_TRIPS} round trips ({BUDGET_MS} ms) longer than "
                     "main-main (median)", medians[label] <= medians["main-main"] + BUDGET_MS, json.dumps(medians))
-    bench.check("remote-remote: no slower than main-remote (median, within the jitter)",
-                medians["remote-remote"] <= medians["main-remote"] + JITTER_MS, json.dumps(medians))
+    # Both legs cross the link about three times, each round trip ± JITTER_MS on its own.
+    bench.check(f"remote-remote: no slower than main-remote (median, within {3 * JITTER_MS} ms of jitter)",
+                medians["remote-remote"] <= medians["main-remote"] + 3 * JITTER_MS, json.dumps(medians))
 
     # remote <-> remote: the sector went node to node. The Gateway logged the capture as kept (fetch=direct), the
     # target fetched exactly that many bytes from its peer, and no fallback carried it through the Gateway.
