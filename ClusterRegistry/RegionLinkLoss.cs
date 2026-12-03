@@ -227,6 +227,25 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    /// <summary>
+    /// SE-2197, for a region relay's links to main-host nodes: <paramref name="host"/> is a region host whose link-loss
+    /// window has not run out (not opened yet, open, or resumed). Null when it is not a region host or its window ran out.
+    /// </summary>
+    public TimeSpan? LinkLossHoldOfHost(string host)
+    {
+        lock (_lock)
+        {
+            if (!RegionLinkHosts.TryGetValue(host, out double hold))
+                return null;
+            return
+                _linkLoss.TryGetValue(host, out LinkLossWindow? window)
+                && window.Resumed == null
+                && !LinkLossOpen(host, _clock())
+                ? null
+                : TimeSpan.FromSeconds(hold);
+        }
+    }
+
     /// <summary>/admin/v1/regions: per region host its node link (up, held, lost) and the seconds its window has left.</summary>
     public IReadOnlyList<RegionLinkState> LinkLossStatus()
     {

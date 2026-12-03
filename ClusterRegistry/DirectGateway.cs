@@ -4811,7 +4811,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         link.DisconnectedAt = DateTimeOffset.UtcNow;
         link.LastDisconnectReason = reason;
         // SE-2197: a node of a region host may come back inside its link-loss window; its clients wait for it.
-        TimeSpan? hold = _registry?.LinkLossHoldAt(link.Endpoint.ToString());
+        TimeSpan? hold = LinkLossHoldAt(link.Endpoint);
         foreach (ClientSession attached in link.Clients.Values)
         {
             // SE-2194: a region relay's client rides that relay's own link to the node, not this one.
@@ -4844,15 +4844,43 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
     }
 
+    /// <summary>Self-test hook: stands in for the Registry's link-loss hold of a node endpoint.</summary>
+    internal static Func<string, TimeSpan?>? LinkLossHoldForTest;
+
+    private TimeSpan? LinkLossHoldAt(IPEndPoint endpoint) =>
+        LinkLossHoldForTest != null
+            ? LinkLossHoldForTest(endpoint.ToString())
+            : _registry?.LinkLossHoldAt(endpoint.ToString());
+
+    private void HoldForLinkLoss(ClientSession session, NodeLink link, TimeSpan hold) =>
+        HoldForLinkLoss(
+            session,
+            link,
+            hold,
+            "node link " + link.Endpoint,
+            () => link.IsConnected,
+            () => LinkLossHoldAt(link.Endpoint) != null,
+            "node-link-lost"
+        );
+
     /// <summary>
-    /// SE-2197: the client of a region node whose link went down stalls instead of reconnecting. The link's return
-    /// re-attaches it (<see cref="OnLinkConnected"/>); the node declared Dead (its window ran out) or the window plus
-    /// two minutes gone without the link reconnects it as a lost link does.
+    /// SE-2197: the client of a link that crossed a cut to a region host stalls instead of reconnecting. The link's
+    /// return re-attaches it (<see cref="OnLinkConnected"/>, or the region relay's link-up); the window run out (the
+    /// node declared Dead, the host lost) or the hold plus two minutes gone without the link reconnects it as a lost
+    /// link does.
     /// </summary>
-    private void HoldForLinkLoss(ClientSession session, NodeLink link, TimeSpan hold)
+    private void HoldForLinkLoss(
+        ClientSession session,
+        NodeLink link,
+        TimeSpan hold,
+        string what,
+        Func<bool> up,
+        Func<bool> held,
+        string reason
+    )
     {
         Console.WriteLine(
-            $"Holding client {session.ClientId} for node link {link.Endpoint}: a region host, up to its "
+            $"Holding client {session.ClientId} for {what}: a region host link, up to its "
                 + $"{hold.TotalSeconds:0} s link-loss window (SE-2197)"
         );
         DateTimeOffset deadline = DateTimeOffset.UtcNow + hold + TimeSpan.FromMinutes(2);
@@ -4863,19 +4891,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 await Task.Delay(TimeSpan.FromSeconds(1));
                 if (session.DisconnectReason != null || !ReferenceEquals(session.Link, link))
                     return;
-                if (link.IsConnected)
+                if (up())
                 {
-                    Console.WriteLine(
-                        $"Client {session.ClientId} kept: node link {link.Endpoint} is back (SE-2197)"
-                    );
+                    Console.WriteLine($"Client {session.ClientId} kept: {what} is back (SE-2197)");
                     return;
                 }
-                if (
-                    DateTimeOffset.UtcNow > deadline
-                    || _registry?.LinkLossHoldAt(link.Endpoint.ToString()) == null
-                )
+                if (DateTimeOffset.UtcNow > deadline || !held())
                 {
-                    ForceReconnect(session, "node-link-lost");
+                    ForceReconnect(session, reason);
                     return;
                 }
             }
