@@ -128,6 +128,14 @@ def p2_remote_handover(bench) -> None:
     bench.check(f"remote-remote: no slower than main-remote (median, within {3 * JITTER_MS} ms of jitter)",
                 medians["remote-remote"] <= medians["main-remote"] + 3 * JITTER_MS, json.dumps(medians))
 
+    # SE-2221: a node checks each import's (and save copy's) grant with the registry on the connection its heartbeats
+    # keep warm. A new HttpClient per check cost a TCP handshake as well: two round trips before every import to a
+    # remote node. The knob logs every outgoing call it charges a new connection.
+    cold_checks = {name: _lines(bench, name, r"test_link_new_connection to=.* path=/registry/grants/validate")
+                   for name in REMOTE}
+    bench.check("remote nodes: no grant check opened a new connection to the registry",
+                not any(cold_checks.values()), json.dumps({k: len(v) for k, v in cold_checks.items()}))
+
     # remote <-> remote: the sector went node to node. The Gateway logged the capture as kept (fetch=direct), the
     # target fetched exactly that many bytes from its peer, and no fallback carried it through the Gateway.
     gateway = _lines(bench, "gateway", r"captured .*fetch=direct|direct capture fetch .* failed")
