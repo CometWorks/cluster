@@ -170,9 +170,12 @@ def p2_region_link_loss(bench) -> None:
     back = time.time()
     wait_until(lambda: link().get("state") == "up" or None, 60, "the window to close after the return")
     timings["short.upAfterReturnS"] = round(time.time() - back, 1)
-    recovered = wait_until(lambda: (lambda r: r if r.get("passed") else None)(bench.move_probe(1)), 120,
-                           "client 1 to move again after the return")
-    timings["short.client1BackAfterReturnS"] = round(time.time() - back, 1)
+    try:
+        recovered = wait_until(lambda: (lambda r: r if r.get("passed") else None)(bench.move_probe(1)), 120,
+                               "client 1 to move again after the return")
+        timings["short.client1BackAfterReturnS"] = round(time.time() - back, 1)
+    except ClusterError:
+        recovered = None  # a check below; the later cases still run
     resumed = wait_until(lambda: (lambda r: r if not r.get("balancingPaused") else None)(regions()), 120,
                          "balancing to resume after the quiet")
     timings["short.balancingResumedAfterReturnS"] = round(time.time() - back, 1)
