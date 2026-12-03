@@ -23,6 +23,12 @@ The World Authority creates one native admin safe zone centred on the bound stat
 
 MagnetarMod reports successful travel on the local server via message `0x4D47545000000001`. Load a MagnetarMod build with the player teleporter and completion event in the cluster world. A trip from a pad inside the zone to a pad outside marks the player as departed. A completed inbound trip restores entry. Walking, flying, reconnecting, starting a countdown, and travel between two pads on the same side preserve that state. A departed non-admin flying back on foot or aboard a ship encounters the native safe-zone push. A ship carrying a departed player is pushed as a unit. A departed rider in a seat attached to a station is released so the zone can push the character. Players with the cluster Admin role can fly in. First-spawn placement and respawn menu routing are separate gameplay features.
 
+### Players waiting for whitelist authorization
+
+A serving station with an enabled lobby zone and a clear landing admits guests automatically. They can walk, use blocks and chat inside the zone. A guest who crosses the boundary returns to the lobby, including a rider who leaves aboard a grid. Teleporter departures and normal respawn destinations are locked until the Gateway receives an access grant. Returning players rejoin through their character's owner so their existing body can move to the lobby.
+
+Update the Gateway and game nodes together. When MagnetarMod pads are installed, the node checks that the mod supports the server-side departure veto. A missing station, incompatible node or unavailable character owner leaves the join waiting at the Gateway. The access policy's `kickDelaySeconds` sets the timeout. The Gateway rechecks lobby readiness and authorization during the wait.
+
 ### DTOs and limits
 
 | Station source | Fields in the `PUT /lobby` request |

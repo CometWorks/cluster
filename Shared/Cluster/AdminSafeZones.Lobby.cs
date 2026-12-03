@@ -4,11 +4,13 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Definitions;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
+using VRage.Game.Components;
 using VRage.Game.Entity;
 using VRage.Game.ModAPI;
 using VRage.ObjectBuilders;
@@ -20,9 +22,11 @@ internal static partial class AdminSafeZones
 {
     // MagnetarMod sends this server-local message after confirming the destination character.
     private const long TeleportCompleted = 0x4D47545000000001;
+    private const long DeparturePolicyMessage = 0x4D47545000000002;
+    private const long DeparturePolicyProbe = 0x4D47545000000003;
     private const string PadSubtype = "MagnetarMod_PlayerTeleporter";
 
-    private sealed record Point(double X, double Y, double Z);
+    internal sealed record Point(double X, double Y, double Z);
 
     private sealed record Anchor(long GridId, Point Position, long MoveRevision = 0);
 
@@ -30,6 +34,15 @@ internal static partial class AdminSafeZones
     private static volatile Anchor s_desired;
     private static Anchor s_installed;
     private static Lobby s_lobby; // World Authority, persisted with its zone set under Gate.
+
+    internal sealed record AccessLobbyReport(long GridId, long Generation, Point Landing, long MoveRevision);
+
+    internal static volatile AccessLobbyReport AccessLobby;
+    private static double s_nextPadProbe;
+    private static bool s_padPolicyAvailable;
+
+    internal static bool CanAttachGuest(PlayerAccessLobby guest) =>
+        AccessLobby is { } ready && ready.GridId == guest.GridId && ready.MoveRevision == guest.MoveRevision;
 
     internal static void ReceiveLobbyAnchor(JsonElement value)
     {
@@ -142,6 +155,147 @@ internal static partial class AdminSafeZones
             TeleportCompleted,
             OnTeleportCompleted
         );
+        Sandbox.ModAPI.MyAPIUtilities.Static.RegisterMessageHandler(
+            DeparturePolicyMessage,
+            OnDeparturePolicy
+        );
+    }
+
+    private static void OnDeparturePolicy(object message) =>
+        ApplyDeparturePolicy(message, MyPlayerCollectionPatch.AccessGuests);
+
+    internal static void ApplyDeparturePolicy(
+        object message,
+        IReadOnlyDictionary<ulong, PlayerAccessLobby> guests
+    )
+    {
+        if (message is MyTuple<ulong, Action> request && guests.ContainsKey(request.Item1))
+            request.Item2();
+    }
+
+    private static void UpdateAccessLobby()
+    {
+        Lobby lobby;
+        lock (Gate)
+            lobby =
+                s_newest?.Generation == ClusterRuntime.AuthorityGeneration ? s_newest.Lobby : null;
+        MySafeZone zone = null;
+        bool ready = lobby != null && TryZone(lobby, out zone) && zone.Enabled;
+        if (ClusterRuntime.LocalMilliseconds >= s_nextPadProbe)
+        {
+            s_nextPadProbe = ClusterRuntime.LocalMilliseconds + 1000;
+            s_padPolicyAvailable = false;
+            Sandbox.ModAPI.MyAPIUtilities.Static.SendModMessage(
+                DeparturePolicyProbe,
+                (Action)(() => s_padPolicyAvailable = true)
+            );
+            s_padPolicyAvailable |= !MyDefinitionManager.Static.TryGetCubeBlockDefinition(
+                new MyDefinitionId(typeof(MyObjectBuilder_FunctionalBlock), PadSubtype),
+                out _
+            );
+            Point landing = null;
+            if (
+                ready
+                && s_padPolicyAvailable
+                && MyEntities.TryGetEntityById(lobby.Grid, out MyCubeGrid grid)
+                && grid.IsStatic
+                && !grid.MarkedForClose
+                && !ClusterRuntime.IsFrozen(grid.EntityId)
+            )
+            {
+                var origin = grid.PositionComp.GetPosition();
+                // Prefer a clear spot at the station. A solid blueprint pivot can be deep inside the hull.
+                var up = grid.WorldMatrix.Up;
+                Vector3D? point = null;
+                foreach (var respawn in MyRespawnComponent.GetAllRespawns())
+                {
+                    if (respawn.Entity?.CubeGrid == grid && respawn.Entity.IsWorking)
+                        point = LandingNear(respawn.GetSpawnPosition().Translation, zone);
+                    if (point.HasValue)
+                        break;
+                }
+                point ??= LandingNear(origin + up * 2, zone)
+                    ?? LandingNear(
+                        grid.PositionComp.WorldAABB.Center
+                            + up * (grid.PositionComp.LocalAABB.HalfExtents.Y + 2),
+                        zone
+                    );
+                if (point is Vector3D position)
+                    landing = new(position.X, position.Y, position.Z);
+            }
+            AccessLobby =
+                ready && s_padPolicyAvailable
+                    ? new(lobby.Grid, ClusterRuntime.AuthorityGeneration, landing, lobby.MoveRevision)
+                    : null;
+        }
+        if (!ready || AccessLobby?.GridId != lobby.Grid || AccessLobby.MoveRevision != lobby.MoveRevision)
+            AccessLobby = null;
+
+        foreach (var binding in MyPlayerCollectionPatch.AccessGuests)
+        {
+            var player = MySession.Static.Players.GetPlayerById(
+                new MyPlayer.PlayerId(binding.Key, 0)
+            );
+            if (player?.Identity == null)
+                continue;
+            var guest = binding.Value;
+            var boundary = ready && lobby.Grid == guest.GridId ? zone : null;
+            var arrival = new Vector3D(guest.X, guest.Y, guest.Z);
+            var character = player.Character;
+            if (character is { IsDead: false })
+            {
+                var current = character.PositionComp.GetPosition();
+                if (InsideAccessLobby(boundary, current, arrival))
+                    continue;
+                if (ClusterRuntime.IsFrozen(character.GetTopMostParent().EntityId))
+                    continue;
+            }
+            if (boundary != null && !boundary.Contains(arrival))
+                arrival = boundary.PositionComp.GetPosition();
+            // The station owner checked this landing. On another node the station itself is
+            // absent; the Gateway records a directed move so co-location brings the character to it.
+            var target = LandingNear(arrival, boundary);
+            if (character == null || character.IsDead)
+            {
+                // A reconnect or handover must let the native respawn path reclaim the saved body.
+                if (
+                    player.SavedCharacters.Any(saved => !saved.IsDead)
+                    || character == null && guest.AwaitExistingCharacter
+                )
+                    continue;
+                if (boundary == null || !target.HasValue)
+                    continue;
+                player.SpawnAt(
+                    MatrixD.CreateWorld(
+                        target.Value,
+                        boundary.WorldMatrix.Forward,
+                        boundary.WorldMatrix.Up
+                    ),
+                    Vector3.Zero,
+                    null,
+                    null,
+                    findFreePlace: false
+                );
+                continue;
+            }
+            if (character.Parent is MyCockpit seat)
+                seat.RemovePilot();
+            if (character.IsOnLadder)
+                character.GetOffLadder();
+            var pose = character.WorldMatrix;
+            pose.Translation = target ?? arrival;
+            character.Physics?.ClearSpeed();
+            character.Teleport(pose);
+        }
+    }
+
+    internal static bool InsideAccessLobby(MySafeZone zone, Vector3D current, Vector3D arrival) =>
+        zone?.Contains(current) ?? Vector3D.DistanceSquared(current, arrival) < 4;
+
+    private static Vector3D? LandingNear(Vector3D position, MySafeZone zone)
+    {
+        var free = MyEntities.FindFreePlace(position, 1, 32, 8, 1, allowSafezones: true);
+        return free.HasValue && (zone == null || zone.Contains(free.Value)) ? free : null;
     }
 
     private static void AcknowledgeTravel(Queued queued)
@@ -242,6 +396,7 @@ internal static partial class AdminSafeZones
                 ulong user = player.Id.SteamId;
                 if (
                     player.Character is not { IsDead: false } character
+                    || MyPlayerCollectionPatch.AccessLobbyFor(user) != null
                     || PromotionService.HasLevel(user, MyPromoteLevel.Admin)
                 )
                     continue;

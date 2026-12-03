@@ -31,3 +31,5 @@ Package `0.13.0` adds `LobbyContract.cs` and capability `lobbyAnchor=v1` for rea
 Package `0.14.0` adds `RollContract.cs`, the optional `Revision` of a managed `NodePlan` and capability `roll=v1`:
 `GET /admin/v1/roll`, `POST /admin/v1/roll` and `POST /admin/v1/roll/abort` start, follow and stop an online roll onto
 a candidate revision (SE-2095). See `Docs/Gateway/ManagedDeployment.md` "Roll".
+
+Package `0.15.0` adds the optional whitelist kick delay in seconds. Gateways advertise `playerAccessGrace=v1` for the delay and `playerAccessLobby=v1` for restricted lobby admission.

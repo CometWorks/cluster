@@ -76,6 +76,101 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    internal (
+        Admin.LobbyAnchor Anchor,
+        ClientRoute Route,
+        Admin.LobbyPosition Landing
+    )? ResolveAccessLobby(ulong client)
+    {
+        lock (_lock)
+        {
+            if (_state.LobbyAnchor is not { } anchor || !WorldAuthorityLive())
+                return null;
+            ulong partition = LivePartition(anchor.Partition, anchor.GridId);
+            if (
+                !_state.Partitions.TryGetValue(partition, out var owner)
+                || owner.Node == null
+                || !_state.Nodes.TryGetValue(owner.Node, out var node)
+                || !LobbyNodeReady(node, anchor.GridId)
+                || node.AccessLobby?.Landing is not { } landing
+                || !double.IsFinite(landing.X)
+                || !double.IsFinite(landing.Y)
+                || !double.IsFinite(landing.Z)
+            )
+                return null;
+            try
+            {
+                return (
+                    anchor,
+                    ResolveClientRoute(client, new ClientPartition(partition, anchor.GridId)),
+                    landing
+                );
+            }
+            catch (Exception error)
+                when (error is RegistryBusyException or RegistryConflictException)
+            {
+                return null;
+            }
+        }
+    }
+
+    internal bool CanHostAccessLobby(IPEndPoint endpoint, long grid)
+    {
+        lock (_lock)
+            return _state.Nodes.Values.Any(node =>
+                LobbyNodeReady(node, grid)
+                && EndpointParser
+                    .Parse(node.Endpoint, DirectTransportConstants.DefaultPort)
+                    .Equals(endpoint)
+            );
+    }
+
+    private bool LobbyNodeReady(NodeRegistration node, long grid) =>
+        node.Role == NodeRole.Regular
+        && node.Serving
+        && node.State == NodeState.Active
+        && node.AccessLobby is { } report
+        && report.GridId == grid
+        && _state.LobbyAnchor is { } anchor && anchor.GridId == grid && report.MoveRevision == anchor.MoveRevision
+        && report.Generation == WorldAuthorityGeneration
+        && node.LeaseExpires > _clock()
+        && _clock() - node.AccessLobbyReportedAt < TimeSpan.FromSeconds(5);
+
+    internal bool HasAccessLobbyCharacterHome(ulong client)
+    {
+        lock (_lock)
+            return _state.CharacterHomes.TryGetValue(client, out var home)
+                && !IsRetired(LiveHomePartition(home));
+    }
+
+    internal ClientRoute? ResolveAccessLobbyJoin(ulong client, ClientRoute lobbyRoute, long grid)
+    {
+        lock (_lock)
+        {
+            ClientPartition? location = _state.ClientPartitions.GetValueOrDefault(client);
+            if (
+                (location == null || IsRetired(location.Partition))
+                && _state.CharacterHomes.TryGetValue(client, out var home)
+            )
+                location = new ClientPartition(LiveHomePartition(home), home.Entity);
+            if (location == null || IsRetired(location.Partition))
+                return lobbyRoute;
+            try
+            {
+                var route = ResolveClientRoute(client, location);
+                if (!LobbyNodeReady(_state.Nodes[route.Node], grid))
+                    return null;
+                _joining[client] = (route.Partition, _clock() + JoiningPlacementTtl);
+                return route;
+            }
+            catch (Exception error)
+                when (error is RegistryBusyException or RegistryConflictException)
+            {
+                return null;
+            }
+        }
+    }
+
     internal void ReserveLobby(AdminOperationRecord operation, Admin.LobbyUpdate update)
     {
         lock (_lock)

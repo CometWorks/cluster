@@ -372,8 +372,15 @@ The response is `PlayerAccessStatus` in the normal v1 envelope.
 The Gateway persists the admission policy in Registry storage before publication
 and checks it both on ticket validation and final admission. Stale enabled
 whitelists refuse new joins. Priority bypasses only the player cap; bans,
-cooldowns and whitelist remain authoritative. Fresh confirmed removals force a
-non-punitive reconnect; an infrastructure outage alone does not eject sessions.
+cooldowns and whitelist remain authoritative. Gateways advertising
+`playerAccessGrace: v1` accept an optional `kickDelaySeconds` from 1 to 300,
+defaulting to 30. With `playerAccessLobby: v1`, a player waiting for authorization
+enters the configured lobby whenever its station, zone and game node are ready.
+Guests can walk, chat and interact inside the zone. Authorization releases them
+during the same session. If the lobby is unavailable, a new player waits at the
+Gateway until the lobby becomes available, access is granted, or the delay
+expires. Confirmed revocations use the same lobby and delay. An infrastructure
+outage alone does not revoke a playing member's grant.
 
 The Gateway sends role grants to the World Authority through the fenced,
 journaled `promotion-access` command. Baselines, entitlements and expiry persist

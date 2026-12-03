@@ -82,6 +82,7 @@ internal static partial class AdminSafeZones
             ReconcileLobbyZone();
             return;
         }
+        UpdateAccessLobby();
         UpdateLobbyEntry();
         Set newest;
         lock (Gate)
