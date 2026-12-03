@@ -148,6 +148,13 @@ internal static class ClusterHttp
             await TestLinkDelay.Delay(request.RequestUri).ConfigureAwait(false); // SE-2193, SE-2192
             HttpResponseMessage response = await base.SendAsync(request, cancellationToken)
                 .ConfigureAwait(false);
+            await TestLinkDelay
+                .AfterResponse(
+                    request.RequestUri,
+                    request.Content?.Headers.ContentLength,
+                    response.Content?.Headers.ContentLength
+                )
+                .ConfigureAwait(false); // SE-2221
             string body = null;
             if (MayBeRejection(response) && response.Content != null)
             {

@@ -129,6 +129,18 @@ internal static class TestLinkDelay
     }
 
     /// <summary>
+    /// SE-2221: an outgoing call across the link also waits the round trips its request and response bodies take in
+    /// slow start (the far side is not a delayed node, so nobody else charges them).
+    /// </summary>
+    internal static Task AfterResponse(Uri target, long? requestBytes, long? responseBytes)
+    {
+        if (Milliseconds == 0 || target != null && PeerPorts.Contains(target.Port))
+            return Task.CompletedTask;
+        int rounds = BodyRounds(requestBytes ?? 0) + BodyRounds(responseBytes ?? 0);
+        return rounds == 0 ? Task.CompletedTask : Task.Delay(Rounds(rounds));
+    }
+
+    /// <summary>
     /// SE-2221: called before a control response of <paramref name="bytes"/> is written; a response to a request from
     /// beyond the link waits the round trips its body takes in slow start.
     /// </summary>
