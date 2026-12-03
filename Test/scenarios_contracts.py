@@ -41,7 +41,7 @@ import time
 from cluster import wait_until
 from scenarios import _all_partitions, _force_handover
 from scenarios_blocks import _identity
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _handover_url, _nodes, _partitions
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _handover_url, _lines, _nodes, _partitions
 from scenarios_ext import _wait_arrival, _wait_partition
 from scenarios_recovery import RECOVERY_TIMEOUT
 from scenarios_redeliver import CLIENT2_ID, CLIENT2_PORT
@@ -306,24 +306,34 @@ def p3_con_ledger(bench) -> None:
         answer = ledger.node(holder, f"/contract-test-accept?contract={stranded}&identity={acceptor}&block={block}", "POST")
         if asynchronous:
             # SE-2201: the WA's refusal comes after the answer; the node drops the acceptance and refunds the deposit.
-            bench.check("stranded (async): the WA refused the acceptance late and the node refunded it",
+            bench.check("stranded (async): the WA refused the acceptance late and the node took it back",
                         _node_line(bench, holder, f"contract_accept_refused id={stranded} .*async=true", 30) is not None,
                         json.dumps(answer))
-            ledger.wait_listed("stranded (async): the refused acceptance is listed nowhere", stranded, acceptor, False)
+            states = _poll(lambda: (lambda st: st if not any(v.get("active") for v in st.values())
+                                    and st.get(holder, {}).get("offered") else None)(
+                ledger.everywhere(stranded, acceptor)), 30)
+            bench.check("stranded (async): no copy is active and the offer is back at the block", states is not None,
+                        json.dumps(ledger.everywhere(stranded, acceptor))[:600])
         else:
             bench.check("stranded: a live reservation refuses another acceptance", not answer.get("accepted"),
                         json.dumps(answer))
         expect("stranded: the refused acceptance cost nothing", 0, 0)
 
+        def refusals() -> int:
+            return len(_lines(bench, holder, f"contract_accept_refused id={stranded} "))
+
         def taken_at_wa() -> bool:
+            if asynchronous and ledger.active(ledger.wa, stranded, acceptor).get("active"):
+                return True
+            before = refusals()
             accepted = ledger.node(
                 holder, f"/contract-test-accept?contract={stranded}&identity={acceptor}&block={block}", "POST"
             ).get("accepted")
             if not accepted or not asynchronous:
                 return bool(accepted) or None
-            # Asynchronous: the answer is the node's; the WA's verdict is its listing, or the node's late refusal.
+            # Asynchronous: the answer is the node's; the WA's verdict is its listing, or a new late refusal here.
             verdict = _poll(lambda: True if ledger.active(ledger.wa, stranded, acceptor).get("active") else (
-                False if _node_line(bench, holder, f"contract_accept_refused id={stranded} ", 0.5) else None), 10, 0.5)
+                False if refusals() > before else None), 10, 0.5)
             return verdict or None
 
         def reservation_seconds(value: str) -> None:
