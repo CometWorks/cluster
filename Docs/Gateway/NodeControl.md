@@ -86,6 +86,43 @@ carries the start's join and admin tokens and gets no `CLUSTER_SHARED_ROOT` (Env
 every agent first, then drains the cluster and waits for the node processes on every host; `cluster kill` covers
 every host.
 
+### Regions and gateways (SE-2194)
+
+Three optional keys put relays on more than one host (clustering-plan `Plan/MultiRegion.md` §3). A
+file without them is one region (`home`, or the gateway host's `region`) with one relay on the
+gateway host, as before.
+
+```json
+{"network": {"regionLink": {"rttMs": 220, "holdSeconds": 180}},
+ "regions": {"eu": {"reserve": 8}, "us": {"reserve": 8}},
+ "gateways": [{"host": "polaris", "steam": "0.0.0.0:27016", "publicAddress": "203.0.113.10"},
+              {"host": "us1", "steam": "0.0.0.0:27017", "publicAddress": "203.0.113.10", "serverName": "Octahedron US"}],
+ "hosts": {"polaris": {"region": "eu", "...": "..."}, "us1": {"region": "us", "...": "..."}}}
+```
+
+| Key | Meaning (default) |
+|---|---|
+| `hosts.<h>.region` | the host's region, `[a-z][a-z0-9-]{0,15}` (the gateway host's region, else `home`) |
+| `regions.<r>.reserve` | player slots reserved for the region (0); read by SE-2196 |
+| `regions.<r>.displayName` | the region's name in UIs (the region in capitals) |
+| `gateways[].host` | the host that runs the relay. The gateway host's entry is the main relay; every other entry is a region relay that cluster-hostd starts on its host |
+| `gateways[].steam` | Steam bind `ip:port`, or none. On the main entry it replaces `CLUSTER_STEAM_LISTEN` when given |
+| `gateways[].direct` | Direct Transport bind `ip:port`, or `true` for `<address>:27116+B` (test builds only, `CLUSTER_ALLOW_TEST_ACCEPT_ALL`) |
+| `gateways[].publicAddress` | the public IP its Steam entry is reached on, for the SE-2088 check |
+| `gateways[].serverName` | its browser name (the admission name, plus ` <REGION>` for a region relay) |
+| `network.regionLink.rttMs` | round trip of the region link (0); the IPC dead time is `max(10, 3 + 4 x rttMs/1000)` s |
+| `network.regionLink.mtu` | MTU of the VPN path, recorded for later use |
+| `network.regionLink.holdSeconds` | how long a region relay and ClusterRegistry keep its sessions after losing each other (180) |
+
+Checks: one gateway per host and per region, an entry for the gateway host, a gateway in every region
+with serving nodes, distinct server names, and no two Steam entries on one public address and port
+(SE-2088: the second takes the first off the browser). Two entries without `publicAddress` count as one
+address. The Gateway gets `--region <gateway host's region>` and `--region-relays <root>/region-relays.json`;
+region relay k reaches it at `<gateway address>:27216+B+k`. cluster-hostd on a region relay's host runs
+`gateway_supervisor.py gateway-rs --ipc tcp://... --gateway-id <host> --region <region>` with the join token
+in `CLUSTER_RELAY_TOKEN`, logs to `<runRoot>/region-relay.log`, and stops it when the agent stops or on
+`hostd kill-nodes`.
+
 ## Node identity
 
 - Node ids are global and **never reused**: `node-9` follows `node-8`, whatever the host. A node that stopped or

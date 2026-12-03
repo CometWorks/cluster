@@ -265,7 +265,7 @@ HOSTS_FILE_KEYS_V2 = HOSTS_FILE_KEYS | {"network", "regions", "gateways"}
 HOST_KEYS_V2 = HOST_KEYS | {"address", "ssh", "runRoot", "serverEnv", "portSlots", "portBase", "executor", "region"}
 NETWORK_KEYS = frozenset({"internalNetworks", "portBase", "networkWindows", "regionLink"})
 GATEWAY_KEYS = frozenset({"host", "steam", "direct", "publicAddress", "serverName"})
-REGION_KEYS = frozenset({"reserve"})
+REGION_KEYS = frozenset({"reserve", "displayName"})
 REGION_LINK_KEYS = frozenset({"rttMs", "mtu", "holdSeconds"})
 #: The main relay's region when no host names one (GatewayOptions.HomeRegion).
 HOME_REGION = "home"
@@ -574,9 +574,14 @@ def _validate_regions(data: dict, hosts: dict, normalized: dict[str, dict], gate
             problems.append(f"regions.{name} must be an object")
             continue
         problems += [f"regions.{name}: unknown key {key!r}" for key in sorted(set(entry) - REGION_KEYS)]
-        regions[name] = {"reserve": _non_negative_int(entry.get("reserve"), f"regions.{name}.reserve", problems, 0, 1000)}
+        display = entry.get("displayName", name.upper())
+        if not isinstance(display, str) or not display.strip():
+            problems.append(f"regions.{name}.displayName must be a non-empty string, not {display!r}")
+            display = name.upper()
+        regions[name] = {"reserve": _non_negative_int(entry.get("reserve"), f"regions.{name}.reserve", problems, 0, 1000),
+                         "displayName": display}
     for region in {out["region"] for out in normalized.values()}:
-        regions.setdefault(region, {"reserve": 0})
+        regions.setdefault(region, {"reserve": 0, "displayName": region.upper()})
     raw = data.get("gateways")
     if raw is None:
         raw = [{"host": gateway}]

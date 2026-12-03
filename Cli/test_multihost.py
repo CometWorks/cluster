@@ -41,7 +41,7 @@ class HostsFileV2Test(unittest.TestCase):
                                                           "deadSeconds": 10.0}})
         # SE-2194: a file without regions is one region with one implicit gateway on the gateway host.
         self.assertEqual({h["region"] for h in spec["hosts"].values()}, {"home"})
-        self.assertEqual(spec["regions"], {"home": {"reserve": 0}})
+        self.assertEqual(spec["regions"], {"home": {"reserve": 0, "displayName": "HOME"}})
         self.assertEqual([(g["host"], g["main"], g["steamSet"]) for g in spec["gateways"]], [("polaris", True, False)])
         polaris, ai = spec["hosts"]["polaris"], spec["hosts"]["ai"]
         self.assertEqual((polaris["ssh"], polaris["serverEnv"], polaris["runRoot"]), ("local", None, ROOT_PATH))
@@ -114,7 +114,7 @@ def two_regions(**overrides):
     data["hosts"]["polaris"]["region"] = "eu"
     data["hosts"]["ai"]["region"] = "us"
     data["network"]["regionLink"] = {"rttMs": 250, "holdSeconds": 120}
-    data["regions"] = {"eu": {"reserve": 4}, "us": {"reserve": 2}}
+    data["regions"] = {"eu": {"reserve": 4}, "us": {"reserve": 2, "displayName": "US East"}}
     data["gateways"] = [{"host": "polaris", "steam": "0.0.0.0:27016", "publicAddress": "203.0.113.10"},
                         {"host": "ai", "steam": "0.0.0.0:27017", "publicAddress": "203.0.113.10",
                          "serverName": "Octahedron US"}]
@@ -133,7 +133,8 @@ class RegionsTest(unittest.TestCase):
     def test_two_regions_normalize(self):
         spec = cluster.validate_hosts_file(two_regions(), "polaris", Path(ROOT_PATH))
         self.assertEqual((spec["hosts"]["polaris"]["region"], spec["hosts"]["ai"]["region"]), ("eu", "us"))
-        self.assertEqual(spec["regions"], {"eu": {"reserve": 4}, "us": {"reserve": 2}})
+        self.assertEqual(spec["regions"], {"eu": {"reserve": 4, "displayName": "EU"},
+                                           "us": {"reserve": 2, "displayName": "US East"}})
         self.assertEqual(spec["network"]["regionLink"], {"rttMs": 250, "mtu": None, "holdSeconds": 120,
                                                          "deadSeconds": 10.0})
         main, us = spec["gateways"]
