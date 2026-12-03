@@ -111,6 +111,8 @@ def p2_remote_handover(bench) -> None:
 
     # remote <-> remote: the sector went node to node. The Gateway logged the capture as kept (fetch=direct), the
     # target fetched exactly that many bytes from its peer, and no fallback carried it through the Gateway.
+    if MR:
+        time.sleep(6)  # the remote host's node logs reach this host through a 3 s mirror
     gateway = _lines(bench, "gateway", r"captured .*fetch=direct|direct capture fetch .* failed")
     evidence = []
     for leg in rows["remote-remote"]:
