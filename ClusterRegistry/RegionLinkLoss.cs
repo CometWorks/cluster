@@ -246,6 +246,19 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    /// <summary>
+    /// SE-2197, for a node's heartbeat answer: how long the node keeps the clients of a lost link to another host. A node
+    /// of a region host gets its host's window; a node of the main host the longest region window (its links to region
+    /// relays cross the cut too). 0: no region hosts, no hold.
+    /// </summary>
+    public double LinkLossHoldSecondsFor(string? host)
+    {
+        IReadOnlyDictionary<string, double> hosts = RegionLinkHosts;
+        if (host != null && hosts.TryGetValue(host, out double hold))
+            return hold;
+        return hosts.Count == 0 ? 0 : hosts.Values.Max();
+    }
+
     /// <summary>/admin/v1/regions: per region host its node link (up, held, lost) and the seconds its window has left.</summary>
     public IReadOnlyList<RegionLinkState> LinkLossStatus()
     {
