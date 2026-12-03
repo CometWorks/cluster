@@ -245,6 +245,20 @@ def main(argv: list[str]) -> int:
     if not args.delay:
         parser.error("--delay on|off is required")
     delay = args.delay == "on"
+    if not os.environ.get("PULSAR_GITHUB_TOKEN"):
+        # Every node start asks GitHub for its hub pins' hashes. Anonymous, that is 60 requests an
+        # hour per public address, which a few parallel beds use up in minutes, after which nodes
+        # fail "Failed to load core plugin". Hosts keep the token in .bashrc (docs/test-hosts.md).
+        token = os.environ.get("GITHUB_TOKEN") or subprocess.run(
+            ["bash", "-ic", 'printf %s "${PULSAR_GITHUB_TOKEN:-$GITHUB_TOKEN}"'],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        ).stdout.strip()
+        if token:
+            os.environ["PULSAR_GITHUB_TOKEN"] = token
+        else:
+            print("[rig] warning: no PULSAR_GITHUB_TOKEN; parallel beds will hit GitHub's anonymous rate limit")
     if args.bed == "netns" and os.environ.get("CLUSTER_MR_BED") != "netns":
         state = hostenv.HOST.test_root.parent / "netns-bed"
         bed = Path(__file__).resolve().parent / "netns-bed.sh"
