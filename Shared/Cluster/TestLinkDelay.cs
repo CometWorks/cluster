@@ -116,6 +116,22 @@ internal static class TestLinkDelay
     [ThreadStatic]
     private static bool t_serving;
 
+    [ThreadStatic]
+    private static long t_bodyDue;
+
+    /// <summary>
+    /// SE-2221: a deferred request is served when its headers arrive; the rest of a body over the initial window arrives
+    /// the slow-start round trips later. Called before a handler reads the body, so what it does first (the grant check)
+    /// overlaps them, as on a real link. Charging them before serving made an import to a remote node a round trip
+    /// slower on the knob bench than with netem.
+    /// </summary>
+    internal static void AwaitBody()
+    {
+        long wait = (t_bodyDue - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
+        if (wait > 0)
+            Thread.Sleep((int)wait);
+    }
+
     /// <summary>The extra round trips a body of <paramref name="bytes"/> takes in slow start.</summary>
     internal static int BodyRounds(long bytes)
     {
@@ -179,7 +195,8 @@ internal static class TestLinkDelay
         if (Milliseconds == 0 || context.Request.Headers[GroupHeader] == Group)
             return false;
         bool fresh = NewConnection("in:" + context.Request.RemoteEndPoint);
-        int rounds = 1 + (fresh ? 1 : 0) + BodyRounds(Math.Max(0, context.Request.ContentLength64));
+        int rounds = 1 + (fresh ? 1 : 0);
+        int bodyRounds = BodyRounds(Math.Max(0, context.Request.ContentLength64));
         if (fresh)
             Console.WriteLine(
                 "[ClusterPlugin] test_link_new_connection from="
@@ -191,6 +208,7 @@ internal static class TestLinkDelay
             () =>
             {
                 t_serving = true;
+                t_bodyDue = Stopwatch.GetTimestamp() + Rounds(bodyRounds) * Stopwatch.Frequency / 1000;
                 try
                 {
                     serve();
@@ -198,6 +216,7 @@ internal static class TestLinkDelay
                 finally
                 {
                     t_serving = false;
+                    t_bodyDue = 0;
                 }
             },
             rounds
