@@ -77,11 +77,27 @@ internal static class TestLinkDelay
     /// <summary>Runs <paramref name="action"/> after the delay, in the order of the calls; at once without one.</summary>
     internal static void Defer(Action action) => Messages.Defer(action);
 
-    /// <summary>The delay before an outgoing call to <paramref name="target"/>; none to a node of this simulated host.</summary>
-    internal static Task Delay(Uri target = null) =>
-        Milliseconds == 0 || target != null && PeerPorts.Contains(target.Port)
-            ? Task.CompletedTask
-            : Task.Delay(Rounds(1 + (target != null && NewConnection(target.Authority) ? 1 : 0)));
+    /// <summary>
+    /// The delay before an outgoing call to <paramref name="target"/>; none to a node of this simulated host.
+    /// <paramref name="pool"/> names the caller's connection pool (one per HttpClient handler): SE-2221, a new HttpClient
+    /// opens a new TCP connection even while another client of this process keeps one to the same host warm.
+    /// </summary>
+    internal static Task Delay(Uri target = null, long pool = 0)
+    {
+        if (Milliseconds == 0 || target != null && PeerPorts.Contains(target.Port))
+            return Task.CompletedTask;
+        bool fresh = target != null && NewConnection(pool + "|" + target.Authority);
+        if (fresh)
+            Console.WriteLine(
+                "[ClusterPlugin] test_link_new_connection to="
+                    + target.Authority
+                    + " pool="
+                    + pool
+                    + " path="
+                    + target.AbsolutePath
+            );
+        return Task.Delay(Rounds(1 + (fresh ? 1 : 0)));
+    }
 
     /// <summary>
     /// SE-2221: what a real link costs on top of one round trip per call, measured with netem 110 ± 10 ms each way
