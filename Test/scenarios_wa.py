@@ -1001,16 +1001,47 @@ def _bank_race(bench, ctx) -> None:
     results = _parallel(lambda: _post(bench, "node-1", path), lambda: _post(bench, "node-2", path))
     bench.record("bank-race-results", [str(r) if isinstance(r, Exception) else r for r in results])
     winners = sum(1 for r in results if isinstance(r, dict) and r.get("success"))
-    _require(bench, "concurrent cross-node debits produced exactly one winner", winners == 1, str(results)[:300])
-    _require(bench, "the WA balance converged after the concurrent debits",
-             _poll(lambda: _balances(bench, ctx.bank_owner, 40), HANDOVER_TIMEOUT))
+    owner = ctx.bank_owner
+
+    def debt() -> int:
+        return int((_node(bench, "wa-1", f"/test-store-debt?ownerId={owner}") or {}).get("debt") or 0)
+    if winners == 2:
+        # SE-2193 (wa.asyncCommands): each node approves the debit against its replica and settles it with the WA
+        # afterwards. The WA admits one; the other finds the money spent, so the WA takes what is left (40) and books
+        # the rest (20) as debt that the owner's next income pays off, and the paying node tells the owner. No money
+        # is created: the account is charged 120 for the two debits that went through.
+        settled = rf"store payment banking .* payer={owner} amount=60 "
+
+        def legs() -> list[str] | None:
+            lines = [line for node in ("node-1", "node-2") for line in dict.fromkeys(_lines(bench, node, settled))]
+            return lines if len(lines) >= 2 else None
+        seen = _poll(legs, HANDOVER_TIMEOUT) or []
+        _require(bench, "concurrent cross-node debits: the WA admitted exactly one, the other was clawed back",
+                 sum("reserved=True" in line for line in seen) == 1
+                 and sum("reserved=False" in line and "clawback=True collected=40 debt=20" in line for line in seen) == 1,
+                 json.dumps(seen)[:600])
+        _require(bench, "the WA balance converged after the concurrent debits (40 taken back, 20 owed)",
+                 _poll(lambda: _balances(bench, owner, 0) and debt() == 20 or None, HANDOVER_TIMEOUT),
+                 json.dumps({"wa": _balance(bench, "wa-1", owner), "debt": debt()}))
+        bench.check("the paying node told the owner about the debt",
+                    any(_lines(bench, node, rf"store debt notice payer={owner} collected=40 debt=20")
+                        for node in ("node-1", "node-2")))
+        after_credit, debt_after = 0, 15
+    else:
+        _require(bench, "concurrent cross-node debits produced exactly one winner", winners == 1, str(results)[:300])
+        _require(bench, "the WA balance converged after the concurrent debits",
+                 _poll(lambda: _balances(bench, owner, 40), HANDOVER_TIMEOUT))
+        after_credit, debt_after = 45, 0
     ctx.bank_operation = f"00000000-0000-4000-8000-{random.randrange(32768):012d}"
     dedup = f"/banking-test-change?ownerId={ctx.bank_owner}&amount=5&operationId={ctx.bank_operation}"
     ctx.bank_dedup = [_post(bench, "node-1", dedup), _post(bench, "node-1", dedup)]
     _require(bench, "a duplicate banking operation returned its original success",
              all(r.get("success") and r.get("operationId") == ctx.bank_operation for r in ctx.bank_dedup), json.dumps(ctx.bank_dedup))
+    # With a debt the credit pays it off first (5 of the 20).
     _require(bench, "the duplicate banking operation applied exactly once",
-             _poll(lambda: _balances(bench, ctx.bank_owner, 45, ("wa-1",)), HANDOVER_TIMEOUT))
+             _poll(lambda: _balances(bench, owner, after_credit, ("wa-1",)) and debt() == debt_after or None,
+                   HANDOVER_TIMEOUT),
+             json.dumps({"wa": _balance(bench, "wa-1", owner), "debt": debt()}))
     bench.record("world-authority-banking", {"create": create, "race": results, "dedup": ctx.bank_dedup})
 
 
