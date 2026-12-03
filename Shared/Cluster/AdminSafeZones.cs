@@ -427,6 +427,7 @@ internal static partial class AdminSafeZones
     {
         lock (Gate)
         {
+            s_installed = null;
             if (string.IsNullOrEmpty(record))
             {
                 s_zones = null;

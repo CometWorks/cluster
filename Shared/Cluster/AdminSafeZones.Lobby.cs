@@ -24,7 +24,7 @@ internal static partial class AdminSafeZones
 
     private sealed record Point(double X, double Y, double Z);
 
-    private sealed record Anchor(long GridId, Point Position);
+    private sealed record Anchor(long GridId, Point Position, long MoveRevision = 0);
 
     private static readonly Anchor NoAnchor = new(0, null);
     private static volatile Anchor s_desired;
@@ -62,7 +62,8 @@ internal static partial class AdminSafeZones
                 );
                 long id = s_lobby?.Zone ?? MyEntityIdentifier.AllocateId();
                 var zone = s_zones.TryGetValue(id, out var xml) ? FromXml(xml) : null;
-                if (zone != null && s_lobby.Grid == anchor.GridId)
+                // Compare the binding itself so an admin-adjusted zone keeps its pose across restarts.
+                if (zone != null && s_lobby.Grid == anchor.GridId && s_lobby.MoveRevision == anchor.MoveRevision)
                 {
                     s_installed = anchor;
                     return;
@@ -80,13 +81,12 @@ internal static partial class AdminSafeZones
                     AccessTypeFactions = MySafeZoneAccess.Blacklist,
                     AccessTypeFloatingObjects = MySafeZoneAccess.Blacklist,
                 };
-                zone.PositionAndOrientation = new MyPositionAndOrientation(
-                    position,
-                    Vector3.Forward,
-                    Vector3.Up
-                );
+                var pose = zone.PositionAndOrientation
+                    ?? new MyPositionAndOrientation(position, Vector3.Forward, Vector3.Up);
+                pose.Position = position;
+                zone.PositionAndOrientation = pose;
                 s_zones[id] = ToXml(zone);
-                s_lobby = new Lobby(anchor.GridId, id, s_lobby?.Travel ?? []);
+                s_lobby = new Lobby(anchor.GridId, id, s_lobby?.Travel ?? [], anchor.MoveRevision);
                 s_installed = anchor;
             }
             s_version++;
