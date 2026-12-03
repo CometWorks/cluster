@@ -1028,7 +1028,10 @@ def _bank_race(bench, ctx) -> None:
         settled = rf"store payment banking .* payer={owner} amount=60 "
 
         def legs() -> list[str] | None:
-            lines = [line for node in ("node-1", "node-2") for line in dict.fromkeys(_lines(bench, node, settled))]
+            # One line per reserve: a node logs it to its console and to its DS log.
+            by_reserve = {re.search(r"reserve=(\S+)", line).group(1): line
+                          for node in ("node-1", "node-2") for line in _lines(bench, node, settled)}
+            lines = list(by_reserve.values())
             return lines if len(lines) >= 2 else None
         seen = _poll(legs, HANDOVER_TIMEOUT) or []
         _require(bench, "concurrent cross-node debits: the WA admitted exactly one, the other was clawed back",
