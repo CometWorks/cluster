@@ -106,8 +106,9 @@ internal static class RemoteWorkloadRoutes
                     .Split(',', StringSplitOptions.RemoveEmptyEntries)
                     .Select(long.Parse)
                     .ToArray();
-                long identity = TestRoutes.Long(context, "identityId");
-                long faction = TestRoutes.Long(context, "factionId");
+                // Both optional: without them only the identities and accounts are counted.
+                long.TryParse(context.Request.QueryString["identityId"], out long identity);
+                long.TryParse(context.Request.QueryString["factionId"], out long faction);
                 TestRoutes.Json(
                     context,
                     200,
@@ -121,12 +122,14 @@ internal static class RemoteWorkloadRoutes
                                 accounts = ids.Count(id =>
                                     MyBankingSystem.Static.TryGetAccountInfo(id, out _)
                                 ),
-                                reputation = MySession
-                                    .Static.Factions.GetRelationBetweenPlayerAndFaction(
-                                        identity,
-                                        faction
-                                    )
-                                    .Item2,
+                                reputation = identity == 0 || faction == 0
+                                    ? 0
+                                    : MySession
+                                        .Static.Factions.GetRelationBetweenPlayerAndFaction(
+                                            identity,
+                                            faction
+                                        )
+                                        .Item2,
                             }
                     )
                 );

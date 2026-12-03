@@ -36,8 +36,7 @@ def _accounts(bench) -> tuple[int, int]:
     # /banking-test-status answers 0 for an account it lacks: also require node-1's replica to hold both, as vanilla's
     # Transfer_Internal does before it reaches the cluster's transfer seam.
     _require(bench, "node-1's replica holds both accounts", bool(_poll(
-        lambda: (_try(bench.cluster.node, "node-1", f"/test-remote-workload-check?identities={payer},{payer + 1}"
-                      "&identityId=0&factionId=0") or {}).get("accounts") == 2, 60)))
+        lambda: (_try(bench.cluster.node, "node-1", f"/test-remote-workload-check?identities={payer},{payer + 1}") or {}).get("accounts") == 2, 60)))
     return payer, payer + 1
 
 
