@@ -256,8 +256,8 @@ internal static partial class ContractLedger
     /// <summary>
     /// SE-2201: a non-player activation (a mod, station code) decided on this node, the World Authority asked from the
     /// outbox. A contract this node knows as settled is refused at once, as the WA would. Any other refusal comes a round
-    /// trip later: the acceptance is dropped here, so the next snapshot removes the active copy and brings the offer
-    /// back (SE-1925), and the deposit goes back to its payer.
+    /// trip later: the active copy goes and the offer comes back here, as the WA's withdrawal does it (SE-1925), and the
+    /// deposit vanilla took goes back to its payer.
     /// </summary>
     private static bool AcceptAsync(
         MyContract contract,
@@ -310,6 +310,32 @@ internal static partial class ContractLedger
 
     private static void AcceptRefused(long id, long player, long payer, long deposit, string reason)
     {
+        lock (Sync)
+        {
+            AcceptedHere.Remove(id);
+            if (reason == AlreadySettled)
+                Remember(id);
+        }
+        MySessionComponentContractSystem system = System;
+        bool restored = false;
+        if (
+            system != null
+            && system.m_activeContracts.TryGetValue(id, out MyContract contract)
+            && contract.State == MyContractStateEnum.Active
+        )
+        {
+            system.RemoveActiveContract(id);
+            if (reason != AlreadySettled && !system.m_inactiveContracts.ContainsKey(id))
+            {
+                MyObjectBuilder_Contract offer = contract.GetObjectBuilder();
+                offer.State = MyContractStateEnum.Inactive;
+                int acceptor = offer.Owners.LastIndexOf(player);
+                if (acceptor >= 0)
+                    offer.Owners.RemoveAt(acceptor);
+                system.AddContract(MyContractFactory.CreateInstance(offer));
+                restored = true;
+            }
+        }
         Console.WriteLine(
             "[ClusterPlugin] contract_accept_refused id="
                 + id
@@ -317,15 +343,11 @@ internal static partial class ContractLedger
                 + player
                 + " reason="
                 + reason
-                + " async=true deposit_refund="
+                + " async=true offer_restored="
+                + (restored ? "true" : "false")
+                + " deposit_refund="
                 + deposit
         );
-        lock (Sync)
-        {
-            AcceptedHere.Remove(id);
-            if (reason == AlreadySettled)
-                Remember(id);
-        }
         if (deposit > 0)
             MyBankingSystem.ChangeBalance(payer, deposit);
     }
