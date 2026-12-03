@@ -143,12 +143,23 @@ internal static class InventoryDupeRoutes
             "/inv-dupe-test-state",
             context =>
             {
-                long entity = TestRoutes.Long(context, "entity");
+                // grid=&cell=x,y,z names a block by its grid and a cell it covers (Remote's block_list has no
+                // entity ids): P1-HND-04 reads both counters inventories on both nodes when the client's amounts
+                // are wrong.
+                string grid = TestRoutes.Query(context, "grid", "");
+                string cell = TestRoutes.Query(context, "cell", "");
+                long entity = grid.Length == 0 ? TestRoutes.Long(context, "entity") : 0;
                 ulong client = Client(context);
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => State(entity, client, null))
+                    TestRoutes.OnGameThread(() =>
+                        State(
+                            grid.Length == 0 ? entity : BlockAt(long.Parse(grid), cell),
+                            client,
+                            null
+                        )
+                    )
                 );
             }
         );
@@ -156,6 +167,16 @@ internal static class InventoryDupeRoutes
 
     private static ulong Client(System.Net.HttpListenerContext context) =>
         ulong.Parse(TestRoutes.Query(context, "client", "0"), CultureInfo.InvariantCulture);
+
+    private static long BlockAt(long gridId, string cell)
+    {
+        int[] at = cell.Split(',').Select(int.Parse).ToArray();
+        MyCubeGrid grid =
+            MyEntities.GetEntityById(gridId) as MyCubeGrid
+            ?? throw new KeyNotFoundException("No grid " + gridId + " on this node");
+        return grid.GetCubeBlock(new VRageMath.Vector3I(at[0], at[1], at[2]))?.FatBlock?.EntityId
+            ?? throw new KeyNotFoundException("No block at " + cell + " on grid " + gridId);
+    }
 
     private static MyEntity Entity(long entityId, ulong client)
     {

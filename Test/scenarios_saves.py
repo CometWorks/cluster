@@ -631,7 +631,20 @@ def p1_hnd_04(bench) -> None:
             return None
         return final == (COUNTERS_TOTAL_RAW - COUNTERS_TRANSFERS * COUNTERS_UNIT_RAW, COUNTERS_TRANSFERS * COUNTERS_UNIT_RAW)
 
-    bench.check("the final inventory amounts are exactly 45000000/19000000", _poll(converged, HANDOVER_TIMEOUT) is not None,
+    amounts_converged = _poll(converged, HANDOVER_TIMEOUT) is not None
+    # SE-2199 hosts-on 64000000/19000000: tell a stale client view from a real duplicate. Each node's own items for
+    # both inventories and its record of what the client holds (message id, unacknowledged deltas), pass or fail.
+    evidence = {"client": final}
+    for name, block_min in (("source", source_min), ("destination", destination_min)):
+        cell = ",".join(str(axis) for axis in block_min)
+        for node_id in ("node-1", "node-2"):
+            try:
+                evidence[f"{node_id}-{name}"] = bench.cluster.node(
+                    node_id, f"/inv-dupe-test-state?grid={grid}&cell={cell}&client={CLIENT_ID}")
+            except ClusterError as error:
+                evidence[f"{node_id}-{name}"] = str(error)[:300]
+    bench.record("counters-inventory-evidence", evidence)
+    bench.check("the final inventory amounts are exactly 45000000/19000000", amounts_converged,
                 f"{final[0]}/{final[1]}")
     bench.check("the final inventory total is conserved",
                 None not in final and sum(final) == COUNTERS_TOTAL_RAW, str(final))
