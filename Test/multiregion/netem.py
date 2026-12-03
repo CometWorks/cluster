@@ -160,6 +160,16 @@ def apply(config: RigConfig) -> None:
         )
 
 
+def cut(config: RigConfig, lost: bool) -> None:
+    """Cut the delayed traffic between the hosts (netem loss 100 % in both directions) or restore it. Only what the
+    delay covers is cut: the cluster's node, control and region link ports and ICMP echo, never ssh or the clients'
+    own links to their relays. Needs the delay applied."""
+    for side, peer in ((config.main, config.remote), (config.remote, config.main)):
+        dev = shlex.quote(interface(side, peer.address))
+        run(side, f"sudo -n tc qdisc change dev {dev} parent {BAND} handle {NETEM_HANDLE} netem"
+                  f" delay {config.delay_ms}ms {config.jitter_ms}ms limit 100000" + (" loss 100%" if lost else ""))
+
+
 def clear(config: RigConfig) -> bool:
     """Delete our qdisc on both hosts (never another root qdisc). True when both are clear."""
     clean = True

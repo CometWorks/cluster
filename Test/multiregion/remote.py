@@ -95,6 +95,8 @@ def hosts_file(run_root: Path, regular_nodes: int, spare_nodes: int) -> Path:
         data["gateways"] = [{"host": config.main.name}, {"host": config.remote.name, "direct": True}]
         delayed = os.environ.get("CLUSTER_MR_DELAYED") == "1"
         data["network"]["regionLink"] = {"rttMs": 2 * (config.delay_ms + config.jitter_ms) if delayed else 0}
+        if os.environ.get("CLUSTER_MR_HOLD_SECONDS"):
+            data["network"]["regionLink"]["holdSeconds"] = int(os.environ["CLUSTER_MR_HOLD_SECONDS"])
     path = run_root.parent / f"hosts-{run_root.name}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=1) + "\n")
