@@ -707,6 +707,19 @@ public static class ReplicationClientViewPatch
     public static void Finish(MyReplicationServer server, Endpoint endpoint) =>
         Suspended.GetOrCreateValue(server).Remove(endpoint);
 
+    /// <summary>SE-2228 self-test: marks a client suspended as Prune does, without a view to prune.</summary>
+    internal static void SuspendForSelfTest(MyReplicationServer server, Endpoint endpoint) =>
+        Suspended
+            .GetOrCreateValue(server)
+            .Add(endpoint, new List<KeyValuePair<IMyReplicable, byte>>());
+
+    /// <summary>SE-2228: the client's view was exported for a handover and not yet resumed or finished.</summary>
+    public static bool IsSuspended(MyReplicationServer server, Endpoint endpoint) =>
+        Suspended.TryGetValue(
+            server,
+            out Dictionary<Endpoint, List<KeyValuePair<IMyReplicable, byte>>> suspended
+        ) && suspended.ContainsKey(endpoint);
+
     public static int Adopt(
         MyReplicationServer server,
         Endpoint endpoint,
@@ -725,6 +738,8 @@ public static class ReplicationClientViewPatch
         ValidateBindings(server, clientState, state);
         // SE-2052: whatever this node kept of the client's inventories from an earlier visit is stale now.
         InventoryViewKeep.ForgetClient(server, endpoint.Id);
+        // SE-2228: so is a suspension left from a handover that took the client away and never finished here.
+        Finish(server, endpoint);
         Dictionary<ClientReplicableState, IMyReplicable> resolved =
             new Dictionary<ClientReplicableState, IMyReplicable>();
         HashSet<uint> adopted = new HashSet<uint>();
