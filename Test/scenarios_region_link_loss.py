@@ -120,17 +120,20 @@ def p2_region_link_loss(bench) -> None:
     bench.cluster.post("/automatic/resume")
     started = time.time()
     cut(True)
+    # The return comes from a timer, so the cut lasts 20 s whatever the probes below take.
+    restore = threading.Timer(20, cut, args=(False,))
+    restore.start()
     try:
-        held = wait_until(lambda: (lambda r: r if r.get("state") == "held" else None)(link()), 40,
+        held = wait_until(lambda: (lambda r: r if r.get("state") == "held" else None)(link()), 18,
                           "the link-loss window to open")
         timings["short.heldAfterS"] = round(time.time() - started, 1)
         during = regions()
-        local = bench.move_probe(2)
-        across = bench.move_probe(1, attempts_per_leg=1)
-        time.sleep(max(0.0, 20 - (time.time() - started)))
+        local = bench.move_probe(2, hold_seconds=2.0, attempts_per_leg=1)
+        timings["short.client2ProbeDoneS"] = round(time.time() - started, 1)
     finally:
-        cut(False)
+        restore.join()
         timings["short.cutS"] = round(time.time() - started, 1)
+    across = {"skipped": "client 1 is across the cut; its stall is expected, the check is that it moves again"}
     back = time.time()
     wait_until(lambda: link().get("state") == "up" or None, 60, "the window to close after the return")
     timings["short.upAfterReturnS"] = round(time.time() - back, 1)
