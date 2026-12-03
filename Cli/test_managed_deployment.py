@@ -246,7 +246,7 @@ class ManagedPreparationTest(unittest.TestCase):
                 gateway_bundle, region_bundle = (managed.read_json(Path(managed.prepare(
                     root, region_path, region_sha, host, world, base / (host + "-region-config"))["manifest"]))
                     for host in ("host-1", "host-2"))
-                socket = str(base / "host-1-run/gateway-relay.sock")
+                socket = "../gateway-relay.sock"  # <runRoot>/gateway-relay.sock from <runRoot>/gateway and /relay
                 arguments = gateway_bundle["gateway"]["arguments"]
                 self.assertEqual(["--relay", "external", "--relay-socket", socket, "--region", "eu",
                                   "--region-relays", str(base / "host-1-region-config/region-relays.json")],

@@ -341,10 +341,10 @@ def region_layout(spec: dict, hosts: dict, ports: dict) -> dict | None:
         raise ValueError("gateways has no entry for the gateway host")
     if not relays:
         return None
-    socket_path = str(Path(spec["hosts"][[h["id"] for h in spec["hosts"]].index(gateway_host)]["runRoot"])
-                      / "gateway-relay.sock")
-    if len(socket_path.encode()) > 100:
-        raise ValueError("the gateway host's runRoot is too long for the relay socket path")
+    # <runRoot>/gateway-relay.sock, named relative to the working directories: Quasar.Host runs the Gateway in
+    # <runRoot>/gateway and the main relay in <runRoot>/relay. A Unix socket path holds at most 107 bytes, and a
+    # Quasar Host's runRoot (<state>/conversions/<32 hex>/runtime) alone can take 100.
+    socket_path = "../gateway-relay.sock"
     return {"home": home, "relays": relays, "deadSeconds": dead, "ipcPorts": ipc_ports, "socket": socket_path,
             "file": {"regions": regions, "hostRegions": host_regions, "relays": [
                 {"id": host_id, "region": r["region"], "ipcListen": r["ipcListen"], "steam": r["steam"],
