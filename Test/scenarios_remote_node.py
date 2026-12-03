@@ -299,8 +299,62 @@ def p2_remote_wait_paths(bench) -> None:
 
 p2_remote_wait_paths.regular_nodes = 1
 
+
+def p2_clock_late_reply(bench) -> None:
+    """SE-2211: a WA clock reply that arrives after a newer sample must not refuse an offline freeze. node-1's next reply
+    of the offline-accounting-clock subsystem is held 4 s on arrival (under the 5 s command timeout); meanwhile node-2 has the WA commit a newer sample,
+    which node-1's next Registry heartbeat brings. Before the fix the held reply threw "moved backwards" and the freeze
+    was refused for offline.retrySeconds. Runs blocking and async."""
+    from scenarios_core import _lines
+    from scenarios_ext import _wait_partition
+    from scenarios_offline import _offline_row, _put_config
+
+    bench.start_cluster(["wa-1", "node-1", "node-2"])
+    refusal = r"moved backwards|accounting clock fresh read failed"
+    for index, mode in enumerate(("blocking", "async")):
+        applied = len(_lines(bench, "node-1", r"config revision=\d+ changed .*wa\.asyncCommands="))
+        bench.record(f"config-{mode}", bench.cluster.handover_config(
+            {"wa.asyncCommands": "true" if mode == "async" else "false"}))
+        # The Gateway pushes the whole document: wait for it, or it resets the offline knobs set below.
+        _poll(lambda: len(_lines(bench, "node-1", r"config revision=\d+ changed .*wa\.asyncCommands=")) > applied
+              or None, 30, 1)
+        time.sleep(2)
+        _put_config(bench, "node-1", {"offline.enabled": "false", "offline.wakeMeters": "0",
+                                      "offline.leadSeconds": "0", "offline.quietMeters": "0"})
+        grid = bench.cluster.node("node-1", f"/trash-test-spawn?x={-700000 - index * 60000}&y=0&z=0&builtBy=0"
+                                            f"&static=true&blocks=20", "POST")["grid"]
+        partition = _wait_partition(bench, "node-1", grid)
+        held_before = len(_lines(bench, "node-1", r"command-response-drop held subsystem=offline-accounting-clock"))
+        # A refusal is logged twice (console and game log), not always flushed together: compare by timestamp.
+        refused_before = {line[:23] for line in _lines(bench, "node-1", refusal)}
+        bench.cluster.node("node-1", "/test-drop-command-responses?subsystem=offline-accounting-clock&count=1"
+                                     "&delayMs=4000", "POST")
+        _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0",
+                                      "offline.graceSeconds": "0", "offline.settleFrames": "0"})
+        held = _poll(lambda: len(_lines(bench, "node-1", r"command-response-drop held subsystem="
+                                                         r"offline-accounting-clock")) > held_before or None, 120, 1)
+        newer = bench.cluster.node("node-2", "/test-accounting-clock-read", "POST") if held else None
+        row = _poll(lambda: _offline_row(bench, partition), 90, 2)
+        _put_config(bench, "node-1", {"offline.enabled": "false"})
+        refused = [line for line in _lines(bench, "node-1", refusal) if line[:23] not in refused_before]
+        bench.record(f"late-reply-{mode}", {"partition": partition, "newer": newer, "refused": refused[:3],
+                                            "offline": bool(row)})
+        bench.check(f"{mode}: node-1's clock reply was held while node-2 had a newer sample committed",
+                    bool(held) and bool(newer), json.dumps(newer))
+        bench.check(f"{mode}: the late reply refused nothing", not refused, json.dumps(refused[:3]))
+        bench.check(f"{mode}: the grid went offline", bool(row), str(partition))
+        if row:
+            bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=remote")
+            _poll(lambda: bench.entity_owner(bench.diag("entities"), grid) or None, 180, 2)
+    bench.exercised(heldMs=4000)
+
+
+p2_clock_late_reply.regular_nodes = 2
+
 SCENARIOS_REMOTE_NODE = {
     "P2-REMOTE-WAIT": (p2_remote_wait, "SE-2193: a node 220 ms from the WA never waits for it on its game thread", "2"),
+    "P2-CLOCK-LATE-REPLY": (p2_clock_late_reply,
+                            "SE-2211: a late WA clock reply refuses no offline freeze", "2"),
     "P2-REMOTE-WAIT-PATHS": (p2_remote_wait_paths, "SE-2200..2202: ship storage, mod contract accepts and the offline "
                                                    "clock without a game-thread WA wait", "2"),
 }

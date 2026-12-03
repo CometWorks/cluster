@@ -466,13 +466,18 @@ internal static class AccountingClock
                 && (
                     value.World != committed.World
                     || value.Epoch != committed.Epoch
-                    || value.Frame < committed.Frame
+                    || value.Frame < committed.Frame && value.Generation > committed.Generation
                 )
             )
                 throw new InvalidDataException(
                     "Durable accounting clock changed epoch or moved backwards"
                 );
-            if (committed != null && value.Generation < committed.Generation)
+            // SE-2211: a sample of this or an older generation below the committed frame is a late reply: the
+            // Registry's heartbeat brought a newer one first (both are durable). Keep the newer one.
+            if (
+                committed != null
+                && (value.Generation < committed.Generation || value.Frame < committed.Frame)
+            )
                 return;
             committed = value;
             foreach (long key in pendingSun.Keys.TakeWhile(k => k < value.Frame).ToArray())
