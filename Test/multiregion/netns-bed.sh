@@ -10,6 +10,7 @@
 # roots under the same path, as hosts file v2 requires. `ssh mr-remote CMD` (the ssh shim in
 # STATE_DIR/bin, first on PATH) runs CMD in the remote namespace; any other ssh target goes to ssh.
 set -euo pipefail
+export PATH="$PATH:/usr/sbin:/sbin"  # ip and tc, on hosts where a plain login lacks them
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ "${MR_BED_STAGE:-}" != inner ]]; then
@@ -88,4 +89,6 @@ export CLUSTER_MR_MAIN_ADDRESS=10.219.0.1 CLUSTER_MR_MAIN_SUDO=ns
 export CLUSTER_MR_REMOTE_HOST=us-remote CLUSTER_MR_REMOTE_ADDRESS=10.219.0.2 CLUSTER_MR_REMOTE_SUDO="nsenter:$remote"
 export CLUSTER_MR_REMOTE_SSH=mr-remote CLUSTER_MR_REMOTE_DIR="$state/remote-home" CLUSTER_MR_NETWORK=10.219.0.0/24
 export CLUSTER_MR_BED=netns
+# One machine, one Magnetar install for both sides.
+export CLUSTER_MR_REMOTE_MAGNETAR="${MAGNETAR_HOME:-$HOME/.config/Magnetar}"
 "$@"
