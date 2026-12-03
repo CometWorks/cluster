@@ -530,7 +530,11 @@ public static class MyBankingSystemPatch
         return true;
     }
 
-    /// <summary>SE-2193: a transfer decided against the replica, settled as a debit and a credit (<see cref="ChangeAsync"/>).</summary>
+    /// <summary>
+    /// SE-2193: a transfer decided against the replica and settled as one atomic WA transfer. Unlike a balance change
+    /// it is not clawed back: if another node spent the money first, the WA refuses the whole transfer, as the blocking
+    /// call did, and the next snapshot takes it back from both accounts here.
+    /// </summary>
     private static bool TransferAsync(long from, long to, long amount)
     {
         MyBankingSystem banking = MyBankingSystem.Static;
@@ -552,10 +556,9 @@ public static class MyBankingSystemPatch
         ChangeBalanceInternal.Invoke(banking, new object[] { to, amount, null });
         AddPending(from, -amount);
         AddPending(to, amount);
-        StorePaymentJournal.SettleBanking(
+        StorePaymentJournal.SettleTransfer(
             Command,
             from,
-            amount,
             to,
             amount,
             version =>

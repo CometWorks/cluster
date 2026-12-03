@@ -58,7 +58,11 @@ internal static class StorePaymentJournal
         [property: System.Text.Json.Serialization.JsonIgnore(
             Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
         )]
-            Guid ContractOperation = default
+            Guid ContractOperation = default,
+        [property: System.Text.Json.Serialization.JsonIgnore(
+            Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
+        )]
+            bool Transfer = false
     );
 
     /// <summary><paramref name="Reserved"/>: the reserve leg is known to have applied, so only the refund is left.</summary>
@@ -201,17 +205,59 @@ internal static class StorePaymentJournal
         Action<long> settled
     )
     {
-        var entry = new Entry(
-            "async",
-            Guid.NewGuid(),
-            Guid.NewGuid(),
-            payer,
-            amount,
-            Guid.NewGuid(),
-            payee,
-            credit,
-            Async: true
+        Settle(
+            command,
+            new Entry(
+                "async",
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                payer,
+                amount,
+                Guid.NewGuid(),
+                payee,
+                credit,
+                Async: true
+            ),
+            settled
         );
+    }
+
+    /// <summary>
+    /// SE-2193: journals a transfer between two accounts the node already applied to its replica, and settles it as one
+    /// atomic WA "Transfer": all or nothing, so two nodes spending the same money admit exactly one transfer. A refused
+    /// one moves nothing at the WA, and the next snapshot takes it back from both replica accounts.
+    /// <paramref name="settled"/> gets the WA's banking version, also on a refusal.
+    /// </summary>
+    internal static void SettleTransfer(
+        Func<BankingAuthorityRequest, Guid, BankingAuthorityResult> command,
+        long from,
+        long to,
+        long amount,
+        Action<long> settled
+    ) =>
+        Settle(
+            command,
+            new Entry(
+                "async",
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                from,
+                amount,
+                Guid.Empty,
+                to,
+                amount,
+                Async: true,
+                Transfer: true
+            ),
+            settled
+        );
+
+    private static void Settle(
+        Func<BankingAuthorityRequest, Guid, BankingAuthorityResult> command,
+        Entry entry,
+        Action<long> settled
+    )
+    {
         Append(entry);
         Enqueue(new Work(null, entry, entry, false, "banking", command, settled));
     }
@@ -536,6 +582,33 @@ internal static class StorePaymentJournal
             );
             version = Math.Max(version, result.Version);
             return result;
+        }
+        if (entry.Transfer)
+        {
+            bool moved = Leg(
+                "transfer",
+                new BankingAuthorityRequest("Transfer", entry.Payer, entry.Amount, entry.Payee),
+                entry.ReserveId
+            ).Success;
+            Console.WriteLine(
+                "[ClusterPlugin] banking transfer "
+                    + work.Verb
+                    + " operation="
+                    + entry.ReserveId
+                    + " from="
+                    + entry.Payer
+                    + " to="
+                    + entry.Payee
+                    + " amount="
+                    + entry.Amount
+                    + " moved="
+                    + moved
+                    + " version="
+                    + version
+            );
+            work.Settled?.Invoke(version);
+            Close(entry.ReserveId);
+            return version;
         }
         // SE-2193: payer 0 is a credit alone.
         bool reserved =
