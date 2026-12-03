@@ -20,7 +20,7 @@ both stay in one scenario.
 | 1136-1219 | rival faction; neutral seed; UI war and peace | P2-WA-01 |
 | 1220-1288 | corrective faction snapshot reaches the client-visible table | P2-WA-01 |
 | 1289-1305 | respawn execution idempotent by operation id | P2-WA-01 |
-| 1307-1319 | session clock converges to the WA (< 250 ms) | P2-WA-00 |
+| 1307-1319 | session clock converges to the WA (< 50 ms, offsets by request midpoint) | P2-WA-00 |
 | 1321-1344 | ordered global-state fan-out and gap resync | P2-WA-00 |
 | 1346-1361 | node-forwarded chat validated and published by the WA | P2-WA-01 |
 | 1363-1386 | WA identity allocation replicated to every player collection | P2-WA-00 |
@@ -504,13 +504,28 @@ def _found_faction(bench, ctx: SimpleNamespace) -> None:
              json.dumps(seen)[:300])
 
 
+CLOCK_SPREAD_MS = 50
+
+
 def _clock_spread(bench, generation: int, wa: str) -> tuple[float, dict]:
-    clocks = {node_id: _try(bench, node_id, f"/authority-state?generation={generation}")
-              for node_id in ("node-1", "node-2", wa)}
-    if not all(isinstance(c, dict) and c.get("accepts") is True for c in clocks.values()):
-        return 1e9, clocks
-    values = [c["clockMilliseconds"] for c in clocks.values()]
-    return max(values) - min(values), clocks
+    """Each node's cluster clock minus the bench's clock at the midpoint of the request that read it, best of three
+    reads by round trip, so a node behind a slow link (the rig's 220 ms region link) is not read as late by the time
+    its answer takes. The spread is the largest difference between those offsets."""
+    clocks, offsets = {}, {}
+    for node_id in ("node-1", "node-2", wa):
+        best = None
+        for _ in range(3):
+            sent = time.monotonic()
+            state = _try(bench, node_id, f"/authority-state?generation={generation}")
+            received = time.monotonic()
+            if not (isinstance(state, dict) and state.get("accepts") is True):
+                return 1e9, {**clocks, node_id: state}
+            rtt = (received - sent) * 1000
+            if best is None or rtt < best[0]:
+                best = (rtt, state["clockMilliseconds"] - (sent + received) / 2 * 1000, state)
+        clocks[node_id] = {**best[2], "readRttMs": round(best[0], 1), "offsetMs": round(best[1], 1)}
+        offsets[node_id] = best[1]
+    return round(max(offsets.values()) - min(offsets.values()), 1), clocks
 
 
 def _wait_clock(bench, generation: int, wa: str) -> tuple[bool, float, dict]:
@@ -518,7 +533,7 @@ def _wait_clock(bench, generation: int, wa: str) -> tuple[bool, float, dict]:
 
     def converged():
         last["spread"], last["clocks"] = _clock_spread(bench, generation, wa)
-        return last["spread"] < 250
+        return last["spread"] < CLOCK_SPREAD_MS
     ok = bool(_poll(converged, HANDOVER_TIMEOUT))
     return ok, last["spread"], last["clocks"]
 
@@ -1144,7 +1159,7 @@ def _failover(bench, ctx) -> None:
              replacement.get("Node") == "wa-2" and replacement_generation > generation
              and replacement.get("ControlEndpoint") == f"http://{replacement_spec.control}", json.dumps(replacement))
     ok, spread, clocks = _wait_clock(bench, replacement_generation, "wa-2")
-    _require(bench, "the nodes resynced to the replacement WA clock (< 250 ms)", ok, f"spread={spread} ms")
+    _require(bench, f"the nodes resynced to the replacement WA clock (< {CLOCK_SPREAD_MS} ms)", ok, f"spread={spread} ms")
     binding_state = {"state": "disconnected"}
 
     def refreshed():
@@ -2226,7 +2241,7 @@ def p2_wa_00(bench) -> None:
     _found_faction(bench, ctx)
     ok, spread, clocks = _wait_clock(bench, ctx.generation, "wa-1")
     bench.record("world-authority-clock-before", {**clocks, "spreadMilliseconds": spread})
-    bench.check("the regular nodes converged to the WA clock (< 250 ms)", ok, f"spread={spread} ms")
+    bench.check(f"the regular nodes converged to the WA clock (< {CLOCK_SPREAD_MS} ms)", ok, f"spread={spread} ms")
     _leg(bench, "global-state", _global_state_order, bench, ctx)
     _identity_allocation(bench, ctx)
     _bank_race(bench, ctx)
