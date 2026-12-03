@@ -665,6 +665,7 @@ public static class ClusterConfig
     {
         ["import.mode"] = new[] { "legacy", "staged" },
         ["recovery.mode"] = new[] { "inline", "staged" },
+        ["handover.fetch"] = new[] { "auto", "direct", "via-gateway" },
         // T-0120. Without this entry Normalize() has no branch that accepts a word: the key is not a
         // list, not an enumeration, its default is not true/false, so every PUT falls through to the
         // integer branch and throws "expects a non-negative integer, got off". The knob would have
