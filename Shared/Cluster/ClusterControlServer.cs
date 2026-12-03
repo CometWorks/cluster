@@ -3813,6 +3813,9 @@ internal sealed partial class ClusterControlServer
     /// that all of them leave the source at the same instant: their replication views are exported
     /// from a single frozen state, never one freeze per client. Empty means a clientless capture.
     /// </param>
+    /// <summary>SE-2203: the round trip to the main host from which a capture always tees asynchronously.</summary>
+    private const int AsyncTeeRttMs = 50;
+
     private static byte[] Capture(
         ulong[] clients,
         ulong partitionId,
@@ -3994,7 +3997,9 @@ internal sealed partial class ClusterControlServer
                     ClusterRuntime.CatalogClusterMilliseconds()
                 );
             }
-            else if (ClusterConfig.GetBool("tee.async"))
+            // SE-2203, SE-2192: a node far from the main host takes the async tee whatever tee.async says. The sync
+            // tee's RegisterSave POST to the Gateway would hold the capture frame for at least one round trip.
+            else if (ClusterConfig.GetBool("tee.async") || LinkRtt.Milliseconds >= AsyncTeeRttMs)
             {
                 // §4 tee.async: serialise here, hand the bytes to the write worker and return without
                 // waiting for the previous save or this write. Durability becomes a post-condition the
