@@ -160,6 +160,34 @@ def prepare(run_root: Path, package: Path, test_root: Path) -> None:
     ssh(config, f"rm -rf {root} && mkdir -p {root}")
 
 
+def node_specs(cluster, run_root: Path) -> list:
+    """The cluster's live nodes on both hosts as the bench's NodeSpecs. A multi-host start leaves only the
+    World Authority in the local Config (cluster-hostd plans the regular nodes), but the scenarios look
+    nodes up by id for their endpoints."""
+    from cluster import NodeSpec
+
+    config = load()
+    remote_text = ssh(config, f"cat {shlex.quote(str(run_root))}/node-set.json 2>/dev/null || true")
+    sides = [
+        (json.loads((run_root / "node-set.json").read_text()), config.main.address),
+        (json.loads(remote_text) if remote_text.strip() else {"nodes": []}, config.remote.address),
+    ]
+    specs = {}
+    for data, address in sides:
+        for entry in data.get("nodes", []):
+            if entry.get("retired"):
+                continue
+            slot, base = entry["slot"], config.port_base
+            specs[entry["id"]] = NodeSpec(
+                entry["id"],
+                entry.get("epoch", slot),
+                f"{address}:{28416 + base + slot}",
+                f"{address}:{29416 + base + slot}",
+                role=entry.get("role", "regular"),
+            )
+    return sorted(specs.values(), key=lambda spec: (spec.role == "WA", spec.node_id))
+
+
 class LogMirror:
     """Copies the remote nodes' logs into the local run root until stopped."""
 

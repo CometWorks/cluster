@@ -198,6 +198,9 @@ class Bench:
         self.cluster.start(nodes)
         # Serving, not just "Game ready": lanes spawn fixtures right after this returns (SE-1804).
         self.cluster.wait_ready(nodes=nodes, serving=True)
+        if multiregion.enabled() and nodes is None:
+            self.cluster.config.nodes = multiregion.node_specs(self.cluster, self.run_root)
+            self.record("multiregion-nodes.json", [vars(spec) for spec in self.cluster.config.nodes])
 
     def remote_port(self, port: int) -> int:
         """The scenarios name ports as 24158 + n; the bench runs them at the host's base + n."""
