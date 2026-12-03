@@ -459,8 +459,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         if (
             _registry != null
             && options.RegionPolicy?.RegionLinkRttMs is int rttMs
-            && _registry.HandoverConfig().Values.GetValueOrDefault("regionLink.rttMs")
-                != rttMs.ToString(CultureInfo.InvariantCulture)
+            && (
+                !_registry.HandoverConfig().Values.TryGetValue("regionLink.rttMs", out string? current)
+                || current != rttMs.ToString(CultureInfo.InvariantCulture)
+            )
         )
             _registry.SetHandoverConfig(
                 new Dictionary<string, string?>
