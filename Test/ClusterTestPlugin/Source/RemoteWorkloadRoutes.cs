@@ -75,7 +75,16 @@ internal static class RemoteWorkloadRoutes
                 Interlocked.Exchange(ref m_payee, payee);
                 Interlocked.Exchange(ref m_ms, ms);
                 Plugin.Log($"remote-workload armed payer={payer} payee={payee} ms={ms} (SE-2193)");
-                TestRoutes.Json(context, 200, new { payer, payee, ms });
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new
+                    {
+                        payer,
+                        payee,
+                        ms,
+                    }
+                );
             }
         );
         // GET /test-remote-workload - the last run's outcome; done=false while it runs.

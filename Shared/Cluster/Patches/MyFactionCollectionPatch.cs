@@ -184,7 +184,11 @@ public static class MyFactionCollectionPatch
         // not wait for it; the outbox keeps the order of this node's faction requests.
         if (WaOutbox.Enabled)
         {
-            WaOutbox.Command(Subsystem, payload, refused: exception => CommandFailed(operation, exception));
+            WaOutbox.Command(
+                Subsystem,
+                payload,
+                refused: exception => CommandFailed(operation, exception)
+            );
             return false;
         }
         try

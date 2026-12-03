@@ -42,7 +42,10 @@ internal static class GameThreadWaits
                 break;
         long now = Environment.TickCount64;
         long logged = Interlocked.Read(ref kind.LoggedAt);
-        if (now - logged >= 10000 && Interlocked.CompareExchange(ref kind.LoggedAt, now, logged) == logged)
+        if (
+            now - logged >= 10000
+            && Interlocked.CompareExchange(ref kind.LoggedAt, now, logged) == logged
+        )
             Console.WriteLine(
                 "[ClusterPlugin] game_thread_cross_host_wait what="
                     + what

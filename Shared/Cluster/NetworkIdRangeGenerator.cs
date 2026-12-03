@@ -117,21 +117,21 @@ public sealed class NetworkIdRangeGenerator : SequenceIdGenerator
                         StartPrefetch(current);
                     else
                         try
-                    {
-                        Add(m_allocate());
-                        m_prefetched = true;
-                        Volatile.Write(ref current.Limit, current.End + 1);
-                    }
-                    catch (Exception error)
-                    {
-                        m_prefetchRetryAfter = m_clock() + PrefetchBackoffMilliseconds;
-                        Console.WriteLine(
-                            "[ClusterPlugin] network_id_block prefetch failed, retrying after 5 s: "
-                                + error.GetType().Name
-                                + ": "
-                                + error.Message
-                        );
-                    }
+                        {
+                            Add(m_allocate());
+                            m_prefetched = true;
+                            Volatile.Write(ref current.Limit, current.End + 1);
+                        }
+                        catch (Exception error)
+                        {
+                            m_prefetchRetryAfter = m_clock() + PrefetchBackoffMilliseconds;
+                            Console.WriteLine(
+                                "[ClusterPlugin] network_id_block prefetch failed, retrying after 5 s: "
+                                    + error.GetType().Name
+                                    + ": "
+                                    + error.Message
+                            );
+                        }
                 }
                 if (next > current.End)
                 {

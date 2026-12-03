@@ -55,6 +55,7 @@ public static class MyBankingSystemPatch
     private static long Version =>
         (ClusterRuntime.AuthorityGeneration << 32)
         | (Interlocked.Read(ref m_mutations) & 0xFFFFFFFFL);
+
     // SE-2193, regular node: balance changes this node applied to its replica that the WA has not confirmed yet. A snapshot
     // shows the WA's balance plus these, so an older snapshot does not undo them; each ends once the replica applied the
     // banking version that carries it. Accounts created or removed here are kept or left out the same way. Game thread.
@@ -114,7 +115,10 @@ public static class MyBankingSystemPatch
         {
             // SE-2193: the account exists here at once; the WA creates it in the background.
             ApplyLocally(() => __instance.CreateAccount(ownerIdentifier, startingBalance));
-            AccountAsync(new BankingAuthorityRequest("Create", ownerIdentifier, startingBalance), true);
+            AccountAsync(
+                new BankingAuthorityRequest("Create", ownerIdentifier, startingBalance),
+                true
+            );
             return false;
         }
         BankingAuthorityCodec.ReadResult(
@@ -581,7 +585,8 @@ public static class MyBankingSystemPatch
         );
     }
 
-    private static long PendingOf(long owner) => Pending.TryGetValue(owner, out long delta) ? delta : 0;
+    private static long PendingOf(long owner) =>
+        Pending.TryGetValue(owner, out long delta) ? delta : 0;
 
     private static void AddPending(long owner, long delta)
     {
@@ -625,7 +630,10 @@ public static class MyBankingSystemPatch
                 && account.Balance != settled + PendingOf(owner)
             )
                 ApplyLocally(() =>
-                    MyBankingSystem.ChangeBalance(owner, settled + PendingOf(owner) - account.Balance)
+                    MyBankingSystem.ChangeBalance(
+                        owner,
+                        settled + PendingOf(owner) - account.Balance
+                    )
                 );
     }
 

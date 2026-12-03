@@ -56,8 +56,10 @@ public static class CharacterHomeService
     // that finds the registry gone (it then sets the hold and the pass stops).
     private static readonly HttpClient ReportClient = AuthorizedClient(TimeSpan.FromSeconds(3));
     private static double m_nextReport;
-    private static readonly ConcurrentDictionary<ulong, (long Version, long Revision)> HomeVersions =
-        new();
+    private static readonly ConcurrentDictionary<
+        ulong,
+        (long Version, long Revision)
+    > HomeVersions = new();
 
     // SE-2193: the game thread only builds the pass; a worker sends it, one pass at a time.
     private static Task m_reportPass = Task.CompletedTask;

@@ -201,7 +201,9 @@ public static class RespawnRegistryService
         {
             if (
                 MySession
-                    .Static?.Players.GetPlayerById(new MyPlayer.PlayerId(userId, msg.PlayerSerialId))
+                    .Static?.Players.GetPlayerById(
+                        new MyPlayer.PlayerId(userId, msg.PlayerSerialId)
+                    )
                     ?.Identity == null
             )
                 return true;
@@ -370,14 +372,18 @@ public static class RespawnRegistryService
         if (player?.Identity == null || ClusterRuntime.RegistryUnreachable)
             return true;
         long identityId = player.Identity.IdentityId;
-        string registry = Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")?.TrimEnd('/');
+        string registry = Environment
+            .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
+            ?.TrimEnd('/');
         Task.Run(async () =>
         {
             string target = null;
             try
             {
                 PodPlacement placement = JsonSerializer.Deserialize<PodPlacement>(
-                    await Gateway.GetStringAsync(registry + "/registry/pod-placement").ConfigureAwait(false),
+                    await Gateway
+                        .GetStringAsync(registry + "/registry/pod-placement")
+                        .ConfigureAwait(false),
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true }
                 );
                 target = placement?.Node;
@@ -401,7 +407,13 @@ public static class RespawnRegistryService
                             || ClusterRuntime.RegistryUnreachable
                         )
                         {
-                            using (MyEventContext.Set(new EndpointId(userId), null, isInvokedLocally: false))
+                            using (
+                                MyEventContext.Set(
+                                    new EndpointId(userId),
+                                    null,
+                                    isInvokedLocally: false
+                                )
+                            )
                                 RunRouted(() =>
                                     MyPlayerCollection.OnRespawnRequest(
                                         msg.JoinGame,

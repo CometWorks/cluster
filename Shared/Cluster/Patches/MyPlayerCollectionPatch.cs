@@ -682,15 +682,15 @@ public static class MyPlayerCollectionPatch
                             )
                     : request.Kind == "Npc"
                         ? MySession.Static.Players.CreateNewNpcIdentity(request.Name)
-                        : MySession.Static.Players.CreateNewIdentity(
-                            request.Name,
-                            request.Model,
-                            request.HasColor
-                                ? new Vector3(request.ColorX, request.ColorY, request.ColorZ)
-                                : null,
-                            request.InitialPlayer,
-                            request.AddToNpcs
-                        );
+                    : MySession.Static.Players.CreateNewIdentity(
+                        request.Name,
+                        request.Model,
+                        request.HasColor
+                            ? new Vector3(request.ColorX, request.ColorY, request.ColorZ)
+                            : null,
+                        request.InitialPlayer,
+                        request.AddToNpcs
+                    );
                 if (
                     MyBankingSystem.Static != null
                     && !MyBankingSystem.Static.TryGetAccountInfo(identity.IdentityId, out var _)
@@ -959,7 +959,8 @@ public static class MyPlayerCollectionPatch
                     wanted.ContainsKey(identity.IdentityId)
                     || players.TryGetPlayerId(identity.IdentityId, out _)
                     || PendingIdentities.TryGetValue(identity.IdentityId, out double queued)
-                        && ClusterRuntime.LocalMilliseconds - queued < PendingIdentityStaleMilliseconds
+                        && ClusterRuntime.LocalMilliseconds - queued
+                            < PendingIdentityStaleMilliseconds
                 )
                     continue;
                 MyBankingSystemPatch.ApplyLocally(() =>

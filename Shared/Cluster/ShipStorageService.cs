@@ -118,8 +118,10 @@ internal static class ShipStorageService
     private static readonly List<Pending> Outbox = new List<Pending>();
 
     /// <summary>SE-2193: Unstores handed to the WA outbox and not answered yet, for the sweep's spare check.</summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> UnstoresInFlight =
-        new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        Guid,
+        byte
+    > UnstoresInFlight = new();
 
     /// <summary>#1317: the grids of a store whose answer was lost, which the sweep spares until the Unstore is through.</summary>
     private static readonly Dictionary<Guid, long[]> Unstoring = new Dictionary<Guid, long[]>();
@@ -351,16 +353,16 @@ internal static class ShipStorageService
             {
                 result = Submit(new Request("Delete", id), Command, Outbox.Add) == "true";
             }
-        catch (Exception error)
-        {
-            Console.WriteLine(
-                "[ClusterPlugin] ship storage delete failed id="
-                    + id
-                    + ": "
-                    + SecretRedactor.Redact(error.Message)
-            );
-            result = false;
-        }
+            catch (Exception error)
+            {
+                Console.WriteLine(
+                    "[ClusterPlugin] ship storage delete failed id="
+                        + id
+                        + ": "
+                        + SecretRedactor.Redact(error.Message)
+                );
+                result = false;
+            }
         if (result)
             storage.m_storedGridsData.Remove(id);
         return false;

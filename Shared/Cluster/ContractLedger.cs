@@ -469,7 +469,11 @@ internal static partial class ContractLedger
             Subsystem,
             () =>
             {
-                Result result = SendUntilAnswered(request, unanswered.Operation, unanswered.Payload);
+                Result result = SendUntilAnswered(
+                    request,
+                    unanswered.Operation,
+                    unanswered.Payload
+                );
                 lock (Sync)
                 {
                     SettlesInFlight.Remove(contractId);
@@ -486,7 +490,9 @@ internal static partial class ContractLedger
             operation = Guid.NewGuid();
         return WaOutbox.Answer(
             Subsystem,
-            () => Send(request, operation, payload) ?? throw new TimeoutException("contract ledger unanswered")
+            () =>
+                Send(request, operation, payload)
+                ?? throw new TimeoutException("contract ledger unanswered")
         );
     }
 

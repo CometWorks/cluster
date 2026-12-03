@@ -43,7 +43,8 @@ internal static class TestLinkDelay
         Queue.Add((Stopwatch.GetTimestamp() + Milliseconds * Stopwatch.Frequency / 1000, action));
     }
 
-    internal static Task Delay() => Milliseconds == 0 ? Task.CompletedTask : Task.Delay(Milliseconds);
+    internal static Task Delay() =>
+        Milliseconds == 0 ? Task.CompletedTask : Task.Delay(Milliseconds);
 
     private static void Loop()
     {
