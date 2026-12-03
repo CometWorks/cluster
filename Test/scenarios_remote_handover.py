@@ -32,7 +32,10 @@ SOAK_SECONDS = int(os.environ.get("SE2192_SOAK_S", "300"))
 ROUNDS = int(os.environ.get("SE2192_ROUNDS", "3"))
 BLOCKS = int(os.environ.get("SE2192_BLOCKS", "3000"))
 BUDGET_MS = 1500
-REMOTE = ("node-1", "node-2")
+# On the multi-region rig (CLUSTER_MR=1, CLUSTER_MR_REMOTE_SERVING=2) node-3 and node-4 run on the remote host and
+# netem on the link between the hosts is the delay, so the test knob and its spikes stay off.
+MR = os.environ.get("CLUSTER_MR") == "1"
+MAIN, REMOTE = (("node-1", "node-2"), ("node-3", "node-4")) if MR else (("node-3", "node-4"), ("node-1", "node-2"))
 
 
 def _released(row: dict) -> float | None:
@@ -49,7 +52,7 @@ def p2_remote_handover(bench) -> None:
     ports = ",".join(nodes[name].control.rpartition(":")[2] for name in REMOTE)
     spike_file = bench.run_root / "link-spike"
     spike_file.unlink(missing_ok=True)
-    for name in REMOTE:
+    for name in () if MR else REMOTE:
         bench.cluster.config.node_env_by_id[name] = {
             **bench.cluster.config.node_env_by_id.get(name, {}),
             "CLUSTER_TEST_LINK_DELAY_MS": str(LINK_DELAY_MS),
@@ -67,7 +70,7 @@ def p2_remote_handover(bench) -> None:
         places = bench.entity_owner(bench.diag("entities"), entity)
         return places[0] if len(places) == 1 else None
 
-    spawned = bench.cluster.node("node-3", f"/trash-test-spawn?x=850000&y=0&z=0&builtBy=0&static=true&blocks={BLOCKS}",
+    spawned = bench.cluster.node(MAIN[0], f"/trash-test-spawn?x=850000&y=0&z=0&builtBy=0&static=true&blocks={BLOCKS}",
                                  "POST")
     grid = spawned["grid"]
     wait_until(lambda: place(grid), 120, "the probe grid's partition")
@@ -87,15 +90,15 @@ def p2_remote_handover(bench) -> None:
         rows.setdefault(label, []).append({"transfer": row["TransferId"], "source": source, "target": target,
                                            "ms": round(_released(row) - _begun(row), 1), "fetch": fetch})
 
-    # The probe starts on node-3 (main). Every leg runs ROUNDS times.
+    # The probe starts on MAIN[0]. Every leg runs ROUNDS times.
     for _ in range(ROUNDS):
-        move("main-main", "node-4", "via-gateway")
-        move("main-main", "node-3", "via-gateway")
+        move("main-main", MAIN[1], "via-gateway")
+        move("main-main", MAIN[0], "via-gateway")
     for _ in range(ROUNDS):
-        move("main-remote", "node-1", "direct")
-        move("remote-remote", "node-2", "direct")
-        move("remote-remote", "node-1", "direct")
-        move("remote-main", "node-3", "direct")
+        move("main-remote", REMOTE[0], "direct")
+        move("remote-remote", REMOTE[1], "direct")
+        move("remote-remote", REMOTE[0], "direct")
+        move("remote-main", MAIN[0], "direct")
     bench.record("handovers", rows)
     medians = {label: statistics.median(r["ms"] for r in legs) for label, legs in rows.items()}
     bench.record("medians", medians)
@@ -125,7 +128,8 @@ def p2_remote_handover(bench) -> None:
 
     # Soak: the delay with a 500 ms spike every 10 s. No lease lapses, no node fenced or declared dead.
     expired_before = len(_lines(bench, "gateway", r"lease expired partition="))
-    spike_file.write_text("on\n")
+    if not MR:
+        spike_file.write_text("on\n")
     time.sleep(SOAK_SECONDS)
     spike_file.unlink(missing_ok=True)
     spikes = {name: len(_lines(bench, name, r"heartbeat_slow ms=")) for name in REMOTE}
@@ -138,7 +142,8 @@ def p2_remote_handover(bench) -> None:
     bench.record("soak", {"seconds": SOAK_SECONDS, "expired": expired, "heartbeatSlow": spikes,
                           "fenced": {k: v[:3] for k, v in fenced.items() if v}, "states": states})
     spiked = {name: len(_lines(bench, name, r"test_link_spike ms=")) for name in REMOTE}
-    bench.check("soak: the spikes happened on both remote nodes", all(spiked.values()), json.dumps(spiked))
+    if not MR:
+        bench.check("soak: the spikes happened on both remote nodes", all(spiked.values()), json.dumps(spiked))
     bench.check(f"soak: no partition lease lapsed in {SOAK_SECONDS} s of {LINK_DELAY_MS} ± {JITTER_MS} ms with "
                 f"{SPIKE_MS} ms spikes", not expired, json.dumps(expired[:3]))
     bench.check("soak: no node was fenced", not any(fenced.values()),
