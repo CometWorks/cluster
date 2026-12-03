@@ -4799,7 +4799,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         foreach (ClientSession attached in link.Clients.Values)
         {
             // SE-2194: a region relay's client rides that relay's own link to the node, not this one.
-            if (attached.Relay != null)
+            if (attached.Relay is { IsMain: false })
                 continue;
             lock (attached.RelayLock)
             {
