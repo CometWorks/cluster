@@ -49,7 +49,7 @@ def _begun(row: dict) -> float | None:
 def p2_remote_handover(bench) -> None:
     """SE-2192, see the module docstring."""
     nodes = {node.node_id: node for node in bench.cluster.config.nodes}
-    ports = ",".join(nodes[name].control.rpartition(":")[2] for name in REMOTE)
+    ports = "" if MR else ",".join(nodes[name].control.rpartition(":")[2] for name in REMOTE)
     spike_file = bench.run_root / "link-spike"
     spike_file.unlink(missing_ok=True)
     for name in () if MR else REMOTE:
@@ -62,6 +62,8 @@ def p2_remote_handover(bench) -> None:
             "CLUSTER_TEST_LINK_SPIKE_FILE": str(spike_file),
         }
     bench.start_cluster()
+    # On the rig the remote host's nodes are known (and listed with their own address) only once they serve.
+    nodes = {node.node_id: node for node in bench.cluster.config.nodes}
     bench.record("config", bench.cluster.handover_config({"regionLink.rttMs": str(LINK_DELAY_MS + JITTER_MS)}))
     bench.cluster.post("/automatic/pause")
     bench.quiesce(timeout=120)
