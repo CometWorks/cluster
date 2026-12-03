@@ -164,9 +164,26 @@ public static class RespawnRegistryService
         }
     }
 
+    /// <summary>SE-2193: set while this node runs a respawn it already routed, so the request is not routed again.</summary>
+    [ThreadStatic]
+    private static bool m_routed;
+
+    private static void RunRouted(Action respawn)
+    {
+        m_routed = true;
+        try
+        {
+            respawn();
+        }
+        finally
+        {
+            m_routed = false;
+        }
+    }
+
     public static bool RouteExactRespawn(MyPlayerCollection.RespawnMsg msg)
     {
-        if (!ClusterRuntime.IsClustered || ClusterRuntime.IsWorldAuthority)
+        if (!ClusterRuntime.IsClustered || ClusterRuntime.IsWorldAuthority || m_routed)
             return true;
         // Pod respawns legitimately carry NewIdentity (vanilla sets it from FirstSpawnDone), so the
         // ship check comes first; the identity recreation runs on the executing node through the
@@ -178,6 +195,21 @@ public static class RespawnRegistryService
         bool remote = false;
         ulong userId = MyEventContext.Current.Sender.Value;
         Guid operationId = Guid.NewGuid();
+        // SE-2193: the arbitration is a World Authority round trip. The request goes to the pending queue at once, whose
+        // worker arbitrates and completes it like a respawn whose first arbitration failed; the client keeps its spinner.
+        if (WaOutbox.Enabled)
+        {
+            if (
+                MySession
+                    .Static?.Players.GetPlayerById(new MyPlayer.PlayerId(userId, msg.PlayerSerialId))
+                    ?.Identity == null
+            )
+                return true;
+            QueuePendingRespawn(operationId, userId, msg);
+            lock (Sync)
+                m_nextPendingAttempt = 0;
+            return false;
+        }
         try
         {
             var playerId = new MyPlayer.PlayerId(userId, msg.PlayerSerialId);
@@ -258,6 +290,8 @@ public static class RespawnRegistryService
         bool remote = false;
         ulong userId = MyEventContext.Current.Sender.Value;
         Guid operationId = Guid.NewGuid();
+        if (WaOutbox.Enabled)
+            return RoutePodSpawnAsync(msg, userId, operationId);
         try
         {
             var playerId = new MyPlayer.PlayerId(userId, msg.PlayerSerialId);
@@ -320,6 +354,102 @@ public static class RespawnRegistryService
         }
     }
 
+    /// <summary>
+    /// SE-2193: the pod placement asked on a worker. The answer comes back to the game thread, which spawns the pod here
+    /// (the same node, or no answer) or switches the client to the named node.
+    /// </summary>
+    private static bool RoutePodSpawnAsync(
+        MyPlayerCollection.RespawnMsg msg,
+        ulong userId,
+        Guid operationId
+    )
+    {
+        MyPlayer player = MySession.Static?.Players.GetPlayerById(
+            new MyPlayer.PlayerId(userId, msg.PlayerSerialId)
+        );
+        if (player?.Identity == null || ClusterRuntime.RegistryUnreachable)
+            return true;
+        long identityId = player.Identity.IdentityId;
+        string registry = Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")?.TrimEnd('/');
+        Task.Run(async () =>
+        {
+            string target = null;
+            try
+            {
+                PodPlacement placement = JsonSerializer.Deserialize<PodPlacement>(
+                    await Gateway.GetStringAsync(registry + "/registry/pod-placement").ConfigureAwait(false),
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true }
+                );
+                target = placement?.Node;
+            }
+            catch (Exception exception)
+            {
+                ClusterRuntime.NoteRegistryFailure(exception);
+                Console.WriteLine(
+                    "[ClusterPlugin] pod route failed, spawning locally: "
+                        + SecretRedactor.Redact(exception.Message)
+                );
+            }
+            MySandboxGame.Static?.Invoke(
+                () =>
+                {
+                    try
+                    {
+                        if (
+                            string.IsNullOrEmpty(target)
+                            || target == Node
+                            || ClusterRuntime.RegistryUnreachable
+                        )
+                        {
+                            using (MyEventContext.Set(new EndpointId(userId), null, isInvokedLocally: false))
+                                RunRouted(() =>
+                                    MyPlayerCollection.OnRespawnRequest(
+                                        msg.JoinGame,
+                                        msg.NewIdentity,
+                                        msg.RespawnEntityId,
+                                        msg.RespawnShipId,
+                                        null,
+                                        null,
+                                        null,
+                                        null,
+                                        realPlayer: true,
+                                        msg.PlayerSerialId,
+                                        msg.ModelName,
+                                        msg.Color
+                                    )
+                                );
+                            return;
+                        }
+                        Console.WriteLine(
+                            $"[ClusterPlugin] pod route operation={operationId:D} target={target} ship={msg.RespawnShipId}"
+                        );
+                        FinishRemoteRespawn(
+                            operationId,
+                            userId,
+                            msg.PlayerSerialId,
+                            identityId,
+                            new ClusterRespawnDecision(0, 0, target, 0, 0),
+                            msg.JoinGame,
+                            msg.ModelName,
+                            msg.Color.PackedValue,
+                            msg.RespawnShipId,
+                            msg.NewIdentity
+                        );
+                    }
+                    catch (Exception exception)
+                    {
+                        Console.WriteLine(
+                            "[ClusterPlugin] pod route completion failed: "
+                                + SecretRedactor.Redact(exception.Message)
+                        );
+                    }
+                },
+                "ClusterPlugin pod route"
+            );
+        });
+        return false;
+    }
+
     private sealed record PodPlacement(string Node);
 
     private static void FinishRemoteRespawn(
@@ -360,12 +490,81 @@ public static class RespawnRegistryService
                 respawnShipId,
                 newIdentity
             );
-            ClusterRespawnExecutionResult result = PostSwitch(request);
-            Console.WriteLine(
-                $"[ClusterPlugin] respawn route operation={operationId:D} success={result.Success} ready={result.Ready} controlled={result.ControlledEntityId}"
-            );
+            if (WaOutbox.Enabled)
+            {
+                // SE-2193: the detach above ran on the game thread; the Gateway switch runs on a worker.
+                string detached = clientState;
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        Switch(request, operationId);
+                    }
+                    catch (Exception exception)
+                    {
+                        SwitchFailed(
+                            exception,
+                            operationId,
+                            userId,
+                            serialId,
+                            identityId,
+                            decision,
+                            joinGame,
+                            modelName,
+                            packedColor,
+                            respawnShipId,
+                            failures,
+                            detached
+                        );
+                    }
+                });
+                return;
+            }
+            Switch(request, operationId);
         }
         catch (Exception exception)
+        {
+            SwitchFailed(
+                exception,
+                operationId,
+                userId,
+                serialId,
+                identityId,
+                decision,
+                joinGame,
+                modelName,
+                packedColor,
+                respawnShipId,
+                failures,
+                clientState
+            );
+            throw;
+        }
+    }
+
+    private static void Switch(ClusterRespawnExecution request, Guid operationId)
+    {
+        ClusterRespawnExecutionResult result = PostSwitch(request);
+        Console.WriteLine(
+            $"[ClusterPlugin] respawn route operation={operationId:D} success={result.Success} ready={result.Ready} controlled={result.ControlledEntityId}"
+        );
+    }
+
+    private static void SwitchFailed(
+        Exception exception,
+        Guid operationId,
+        ulong userId,
+        int serialId,
+        long identityId,
+        ClusterRespawnDecision decision,
+        bool joinGame,
+        string modelName,
+        uint packedColor,
+        string respawnShipId,
+        int failures,
+        string clientState
+    )
+    {
         {
             Console.WriteLine(
                 "[ClusterPlugin] remote respawn failed: " + SecretRedactor.Redact(exception.Message)
@@ -397,7 +596,6 @@ public static class RespawnRegistryService
                         !string.IsNullOrEmpty(respawnShipId)
                     )
                 );
-            throw;
         }
     }
 
@@ -815,19 +1013,21 @@ public static class RespawnRegistryService
                                         isInvokedLocally: false
                                     )
                                 )
-                                    MyPlayerCollection.OnRespawnRequest(
-                                        pending.JoinGame,
-                                        newIdentity: false,
-                                        pending.RespawnEntityId,
-                                        null,
-                                        null,
-                                        null,
-                                        null,
-                                        null,
-                                        realPlayer: true,
-                                        pending.SerialId,
-                                        pending.ModelName,
-                                        new Color(pending.PackedColor)
+                                    RunRouted(() =>
+                                        MyPlayerCollection.OnRespawnRequest(
+                                            pending.JoinGame,
+                                            newIdentity: false,
+                                            pending.RespawnEntityId,
+                                            null,
+                                            null,
+                                            null,
+                                            null,
+                                            null,
+                                            realPlayer: true,
+                                            pending.SerialId,
+                                            pending.ModelName,
+                                            new Color(pending.PackedColor)
+                                        )
                                     );
                                 Console.WriteLine(
                                     $"[ClusterPlugin] respawn pending completed operation={pending.OperationId:D} target=local"

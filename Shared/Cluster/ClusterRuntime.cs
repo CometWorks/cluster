@@ -1033,7 +1033,8 @@ public static class ClusterRuntime
                                 false
                             )
                         ),
-                    () => RegistryUnreachable
+                    () => RegistryUnreachable,
+                    backgroundPrefetch: true // SE-2193
                 );
                 ReplicationNetworkIdGeneratorPatch.Factory = () => generator;
                 NetworkIds = generator;

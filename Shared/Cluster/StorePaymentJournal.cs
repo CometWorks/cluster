@@ -40,12 +40,10 @@ namespace ClusterPlugin;
 internal static class StorePaymentJournal
 {
     private static readonly object Sync = new object();
-    private static readonly BlockingCollection<Work> Queue = new BlockingCollection<Work>();
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
     private static string m_path;
     private static bool m_ready;
     private static bool m_reconciled;
-    private static Thread m_worker;
 
     private sealed record Entry(
         string Op,
@@ -70,7 +68,8 @@ internal static class StorePaymentJournal
         Entry Commit,
         bool Reserved,
         string Verb,
-        Func<BankingAuthorityRequest, Guid, BankingAuthorityResult> Command = null
+        Func<BankingAuthorityRequest, Guid, BankingAuthorityResult> Command = null,
+        Action<long> Settled = null
     );
 
     /// <summary>SE-1525 test knobs, zero in production: the worker waits before a payment until this
@@ -186,6 +185,35 @@ internal static class StorePaymentJournal
         );
         Append(entry);
         Enqueue(new Work(null, entry, entry, false, "settled", command));
+    }
+
+    /// <summary>
+    /// SE-2193: journals a balance change or transfer the node already applied to its replica and settles it like an
+    /// SE-1525 store payment: <paramref name="payer"/> 0 is a credit alone, <paramref name="payee"/> 0 a debit alone.
+    /// <paramref name="settled"/> gets the banking version that carries the last leg, on the outbox worker.
+    /// </summary>
+    internal static void SettleBanking(
+        Func<BankingAuthorityRequest, Guid, BankingAuthorityResult> command,
+        long payer,
+        long amount,
+        long payee,
+        long credit,
+        Action<long> settled
+    )
+    {
+        var entry = new Entry(
+            "async",
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            payer,
+            amount,
+            Guid.NewGuid(),
+            payee,
+            credit,
+            Async: true
+        );
+        Append(entry);
+        Enqueue(new Work(null, entry, entry, false, "banking", command, settled));
     }
 
     /// <summary>Self-test: settles one SE-1525 payment on the calling thread, as the background worker would.</summary>
@@ -399,52 +427,35 @@ internal static class StorePaymentJournal
     internal static HashSet<Guid> ContractOperations() =>
         m_ready ? ContractOperations(ReadEntries()) : new HashSet<Guid>();
 
-    private static void Enqueue(Work work)
-    {
-        lock (Sync)
-        {
-            if (m_worker == null)
-            {
-                m_worker = new Thread(SettleLoop)
-                {
-                    IsBackground = true,
-                    Name = "ClusterStorePaymentSettle",
-                };
-                m_worker.Start();
-            }
-        }
-        Queue.Add(work);
-    }
+    // SE-2193: on the WA outbox, so a payment settles in order with the node's other queued WA commands.
+    private static void Enqueue(Work work) => WaOutbox.Enqueue("store-payment", () => Run(work));
 
-    private static void SettleLoop()
+    private static void Run(Work work)
     {
-        foreach (Work work in Queue.GetConsumingEnumerable())
+        try
         {
-            try
+            long holdUntil = Interlocked.Read(ref TestHoldUntil);
+            while (Environment.TickCount64 < holdUntil)
             {
-                long holdUntil = Interlocked.Read(ref TestHoldUntil);
-                while (Environment.TickCount64 < holdUntil)
-                {
-                    Thread.Sleep(50);
-                    holdUntil = Interlocked.Read(ref TestHoldUntil);
-                }
-                if (work.Reserve.Async)
-                    SettleAsync(work);
-                else
-                    Settle(work);
+                Thread.Sleep(50);
+                holdUntil = Interlocked.Read(ref TestHoldUntil);
             }
-            catch (Exception exception)
-            {
-                // Left open: the next restart retries with the same ids, which stays exactly-once.
-                Console.WriteLine(
-                    "[ClusterPlugin] store payment "
-                        + work.Verb
-                        + " failed reserve="
-                        + work.Reserve.ReserveId
-                        + " error="
-                        + SecretRedactor.Redact(exception.Message)
-                );
-            }
+            if (work.Reserve.Async)
+                SettleAsync(work);
+            else
+                Settle(work);
+        }
+        catch (Exception exception)
+        {
+            // Left open: the next restart retries with the same ids, which stays exactly-once.
+            Console.WriteLine(
+                "[ClusterPlugin] store payment "
+                    + work.Verb
+                    + " failed reserve="
+                    + work.Reserve.ReserveId
+                    + " error="
+                    + SecretRedactor.Redact(exception.Message)
+            );
         }
     }
 
@@ -526,11 +537,14 @@ internal static class StorePaymentJournal
             version = Math.Max(version, result.Version);
             return result;
         }
-        bool reserved = Leg(
-            "reserve",
-            new BankingAuthorityRequest("Change", entry.Payer, -entry.Amount),
-            entry.ReserveId
-        ).Success;
+        // SE-2193: payer 0 is a credit alone.
+        bool reserved =
+            entry.Payer == 0
+            || Leg(
+                "reserve",
+                new BankingAuthorityRequest("Change", entry.Payer, -entry.Amount),
+                entry.ReserveId
+            ).Success;
         long collected = entry.Amount,
             debt = 0;
         bool clawed = false;
@@ -601,7 +615,9 @@ internal static class StorePaymentJournal
             MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] " + line);
         else
             MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] ERROR: " + line);
-        if (work.Verb != "self-test")
+        if (work.Settled != null)
+            work.Settled(version);
+        else if (work.Verb != "self-test")
             StorePaymentHolds.End(entry.Payer, entry.Amount, version);
         Close(entry.ReserveId);
         return version;

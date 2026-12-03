@@ -113,6 +113,11 @@ internal static partial class ContractLedger
     // admitted one, so the contract is kept here and the transition runs again under the same operation, whose
     // stored result the World Authority's command ledger replays.
     private static readonly Dictionary<long, Unanswered> UnansweredSettlements = new();
+
+    // SE-2193: settlements the WA outbox is sending, and the answers it got, by contract. The game thread never waits for
+    // one: TrySettle says "not yet" (as for an unanswered one) and the retry finishes the contract once the answer is in.
+    private static readonly HashSet<long> SettlesInFlight = new();
+    private static readonly Dictionary<long, (Guid Operation, Result Result)> SettleAnswers = new();
     private static double m_nextUnansweredRetry;
 
     internal sealed record Acceptance(
@@ -288,7 +293,11 @@ internal static partial class ContractLedger
         }
         lock (Sync)
             AcceptedHere.Remove(contractId);
-        Send(new Request("Withdraw", contractId, AcceptanceOperation: operation));
+        var withdraw = new Request("Withdraw", contractId, AcceptanceOperation: operation);
+        if (WaOutbox.Enabled)
+            WaOutbox.Enqueue(Subsystem, () => SendUntilAnswered(withdraw, Guid.NewGuid(), null)); // SE-2193
+        else
+            Send(withdraw);
     }
 
     private static bool TrySettle(MyContract contract, string kind, bool punishOwner)
@@ -329,7 +338,30 @@ internal static partial class ContractLedger
             JsonSerializer.Serialize(request),
             punishOwner
         );
-        Result result = Send(request, unanswered.Operation, unanswered.Payload);
+        Result result;
+        if (WaOutbox.Enabled)
+        {
+            lock (Sync)
+            {
+                if (
+                    SettleAnswers.TryGetValue(contract.Id, out var answer)
+                    && answer.Operation == unanswered.Operation
+                )
+                {
+                    SettleAnswers.Remove(contract.Id);
+                    result = answer.Result;
+                }
+                else
+                {
+                    UnansweredSettlements[contract.Id] = unanswered;
+                    if (SettlesInFlight.Add(contract.Id))
+                        SettleAsync(contract.Id, request, unanswered);
+                    return false;
+                }
+            }
+        }
+        else
+            result = Send(request, unanswered.Operation, unanswered.Payload);
         lock (Sync)
         {
             // No authority answer means no settlement here yet: the contract stays Active and nothing is paid twice.
@@ -428,6 +460,33 @@ internal static partial class ContractLedger
         GlobalStateChannel.SendRequest(
             Subsystem,
             JsonSerializer.Serialize(new Request("BlockGone", 0, Block: blockId))
+        );
+    }
+
+    /// <summary>SE-2193: sends a settlement from the WA outbox; the next retry pass (at once) finishes the contract.</summary>
+    private static void SettleAsync(long contractId, Request request, Unanswered unanswered) =>
+        WaOutbox.Enqueue(
+            Subsystem,
+            () =>
+            {
+                Result result = SendUntilAnswered(request, unanswered.Operation, unanswered.Payload);
+                lock (Sync)
+                {
+                    SettlesInFlight.Remove(contractId);
+                    SettleAnswers[contractId] = (unanswered.Operation, result);
+                    m_nextUnansweredRetry = 0;
+                }
+            }
+        );
+
+    /// <summary>SE-2193, outbox worker: <see cref="Send"/> until the World Authority answers.</summary>
+    private static Result SendUntilAnswered(Request request, Guid operation, string payload)
+    {
+        if (operation == Guid.Empty)
+            operation = Guid.NewGuid();
+        return WaOutbox.Answer(
+            Subsystem,
+            () => Send(request, operation, payload) ?? throw new TimeoutException("contract ledger unanswered")
         );
     }
 
@@ -1083,15 +1142,18 @@ internal static partial class ContractLedger
         if (MySession.Static?.Ready != true)
             return;
         double now = ClusterRuntime.LocalMilliseconds;
-        if (now < m_nextUnansweredRetry)
-            return;
-        m_nextUnansweredRetry = now + UnansweredRetryMilliseconds;
         KeyValuePair<long, Unanswered>[] pending;
         lock (Sync)
         {
+            if (now < m_nextUnansweredRetry)
+                return;
+            m_nextUnansweredRetry = now + UnansweredRetryMilliseconds;
             if (UnansweredSettlements.Count == 0)
                 return;
-            pending = UnansweredSettlements.ToArray();
+            // SE-2193: only those with an answer in, while the outbox is still sending others.
+            pending = UnansweredSettlements
+                .Where(pair => !SettlesInFlight.Contains(pair.Key))
+                .ToArray();
         }
         MySessionComponentContractSystem system = System;
         if (system == null)
@@ -1104,7 +1166,10 @@ internal static partial class ContractLedger
             )
             {
                 lock (Sync)
+                {
                     UnansweredSettlements.Remove(id);
+                    SettleAnswers.Remove(id);
+                }
                 continue;
             }
             Console.WriteLine(
