@@ -254,7 +254,7 @@ node, which drops its sim speed far below 1 at 220 ms.
 |---|---|---|
 | `wa.asyncCommands` | `true` | a regular node waits on its game thread for every World Authority command (banking, factions, identities, ship storage, contract accept, finish and fail, the offline accounting clock) |
 | `store.asyncPayments` | `true` | a store trade waits for its payment at the World Authority |
-| `handover.fetch` | `auto` | `direct`: the target node always fetches the sector from the source; `auto`: direct when either node is off the gateway host; anything else (`via-gateway`): the Gateway carries every sector |
+| `handover.fetch` | `auto` | `direct`: the target node always fetches the sector from the source; `auto`: direct when both nodes are on the same host and it is not the gateway's (SE-2221: across the link the Gateway carries the sector inside the capture or the import, which costs fewer round trips than the target's own fetch); anything else (`via-gateway`): the Gateway carries every sector |
 | `tee.async` | `false` | on: every node takes the asynchronous handover save tee. Nodes 50 ms or more from the main host take it anyway |
 
 ## Known limits and follow-ups
