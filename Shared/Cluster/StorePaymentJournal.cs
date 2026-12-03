@@ -728,6 +728,8 @@ internal static class StorePaymentJournal
             MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] " + line);
         else
             MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] ERROR: " + line);
+        if (!reserved && clawed && debt > 0)
+            TellDebt(entry.Payer, collected, debt);
         if (work.Settled != null)
             work.Settled(version);
         else if (work.Verb != "self-test")
@@ -735,6 +737,32 @@ internal static class StorePaymentJournal
         Close(entry.ReserveId);
         return version;
     }
+
+    /// <summary>
+    /// SE-2193 (P2-WA-00): a payment this node approved against its replica was refused at the World Authority because
+    /// the money went on another node first. The WA took what was there and booked the rest as debt, which the payer's
+    /// next income pays off. The payer hears it here, if they are on this node.
+    /// </summary>
+    private static void TellDebt(long payer, long collected, long debt) =>
+        Sandbox.MySandboxGame.Static?.Invoke(
+            () =>
+            {
+                bool online =
+                    Sandbox.Game.World.MySession.Static?.Players.IsPlayerOnline(payer) == true;
+                Console.WriteLine(
+                    $"[ClusterPlugin] store debt notice payer={payer} collected={collected} debt={debt} online={online}"
+                );
+                if (!online)
+                    return;
+                Sandbox.Game.MyVisualScriptLogicProvider.SendChatMessage(
+                    $"A payment of {collected + debt} SC made a moment ago found your balance already spent on another server. "
+                        + $"{collected} SC was taken now; {debt} SC is owed and comes out of your next income.",
+                    "Bank",
+                    payer
+                );
+            },
+            "ClusterPlugin store debt notice"
+        );
 
     /// <summary>
     /// The World Authority's yes or no to one leg. Anything else (a timeout, a lost link, a generation change) says
