@@ -320,7 +320,7 @@ def main(argv: list[str]) -> int:
         if not ok:
             print("[rig] the measured latency is not what the run needs; stopping")
             return 5
-        env = {**os.environ, "CLUSTER_MR": "1", "PYTHONUNBUFFERED": "1"}
+        env = {**os.environ, "CLUSTER_MR": "1", "CLUSTER_MR_DELAYED": "1" if delay else "0", "PYTHONUNBUFFERED": "1"}
         with open(results / "suite.log", "w") as log:
             suite = subprocess.Popen(
                 [sys.executable, str(TEST_DIR / "run_suite.py"), "--results", str(results), *selection],
