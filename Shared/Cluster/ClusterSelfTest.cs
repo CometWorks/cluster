@@ -94,6 +94,7 @@ internal static partial class ClusterSelfTest
         ("network-id-lockfree", NetworkIdLockFree),
         ("gateway-pass-coalesce", GatewayPassCoalesce),
         ("inventory-message-ids", InventoryMessageIds),
+        ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
         ("activate-slices", ActivateSlices),
         ("import-activation-guard", ImportActivationGuardRules),
@@ -1653,6 +1654,65 @@ internal static partial class ClusterSelfTest
     /// T-0265: the per-client inventory delta counters travel with the client's view. The codec carries them
     /// (and still reads a state written without them), and the target's fresh counter is raised to the source's.
     /// </summary>
+    /// <summary>
+    /// SE-2228: a source holds its sends to a client from the capture's Prune on. Every way the handover can end for that
+    /// client lifts the hold for that client only: Resume (rolled back), Finish (released), and the client leaving the
+    /// node, which is also how a client held through a link loss (SE-2197) ends when its hold window runs out.
+    /// </summary>
+    private static void SuspendedClientSends()
+    {
+        var server = (VRage.Network.MyReplicationServer)
+            System.Runtime.Serialization.FormatterServices.GetUninitializedObject(
+                typeof(VRage.Network.MyReplicationServer)
+            );
+        typeof(VRage.Network.MyReplicationServer)
+            .GetField(
+                "m_clientStates",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+            )
+            .SetValue(
+                server,
+                new System.Collections.Concurrent.ConcurrentDictionary<
+                    VRage.Network.Endpoint,
+                    VRage.Network.MyClient
+                >()
+            );
+        var player = new VRage.Network.Endpoint(76561199500022280UL, 0);
+        var other = new VRage.Network.Endpoint(76561199500022281UL, 0);
+        Assert(
+            !ReplicationClientViewPatch.IsSuspended(server, player),
+            "a client is not held before a capture"
+        );
+        ReplicationClientViewPatch.SuspendForSelfTest(server, other);
+
+        ReplicationClientViewPatch.SuspendForSelfTest(server, player);
+        Assert(ReplicationClientViewPatch.IsSuspended(server, player), "the capture holds it");
+        ReplicationClientViewPatch.Resume(server, player);
+        Assert(
+            !ReplicationClientViewPatch.IsSuspended(server, player),
+            "a rollback (Resume) lifts the hold"
+        );
+
+        ReplicationClientViewPatch.SuspendForSelfTest(server, player);
+        ReplicationClientViewPatch.Finish(server, player);
+        Assert(
+            !ReplicationClientViewPatch.IsSuspended(server, player),
+            "a release (Finish) lifts the hold"
+        );
+
+        ReplicationClientViewPatch.SuspendForSelfTest(server, player);
+        SuspendedClientRemovePatch.Postfix(server, player);
+        Assert(
+            !ReplicationClientViewPatch.IsSuspended(server, player),
+            "the client leaving the node (RemoveClient, a link-loss hold that ran out) lifts the hold"
+        );
+        Assert(
+            ReplicationClientViewPatch.IsSuspended(server, other),
+            "another client's hold is untouched by all of that"
+        );
+        ReplicationClientViewPatch.Finish(server, other);
+    }
+
     private static void InventoryMessageIds()
     {
         ClientHandoverState state = new ClientHandoverState();
