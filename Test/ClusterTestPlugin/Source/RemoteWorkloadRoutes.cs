@@ -10,6 +10,7 @@ using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
+using VRage.Game.Entity;
 using VRage.Game.ModAPI;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
@@ -180,7 +181,7 @@ internal static class RemoteWorkloadRoutes
                 2000,
                 () =>
                 {
-                    MyFaction faction = MySession.Static.Factions.TryGetFactionById(m_faction);
+                    var faction = (MyFaction)MySession.Static.Factions.TryGetFactionById(m_faction);
                     faction.AcceptHumans = !faction.AcceptHumans;
                     return true;
                 }

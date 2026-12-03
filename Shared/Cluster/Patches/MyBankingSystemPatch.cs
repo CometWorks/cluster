@@ -504,7 +504,7 @@ public static class MyBankingSystemPatch
         if (amount < 0)
         {
             if (!known || account.Balance - StorePaymentHolds.HeldOf(owner) < -amount)
-                return false;
+                return Refused("change", owner, 0, amount, known, true);
         }
         else if (!known)
         {
@@ -516,14 +516,16 @@ public static class MyBankingSystemPatch
             return false;
         ApplyLocally(() => MyBankingSystem.ChangeBalance(owner, amount));
         AddPending(owner, amount);
-        double queued = ClusterRuntime.LocalMilliseconds;
         StorePaymentJournal.SettleBanking(
             Command,
             amount < 0 ? owner : 0,
             amount < 0 ? -amount : 0,
             amount > 0 ? owner : 0,
             amount > 0 ? amount : 0,
-            version => Released.Enqueue(new Release(owner, amount, version, queued))
+            version =>
+                Released.Enqueue(
+                    new Release(owner, amount, version, ClusterRuntime.LocalMilliseconds)
+                )
         );
         return true;
     }
@@ -532,14 +534,16 @@ public static class MyBankingSystemPatch
     private static bool TransferAsync(long from, long to, long amount)
     {
         MyBankingSystem banking = MyBankingSystem.Static;
+        bool fromKnown = banking.TryGetAccountInfo(from, out MyAccountInfo fromInfo);
+        bool toKnown = banking.TryGetAccountInfo(to, out MyAccountInfo toInfo);
         if (
             amount < 0
-            || !banking.TryGetAccountInfo(from, out MyAccountInfo fromInfo)
-            || !banking.TryGetAccountInfo(to, out MyAccountInfo toInfo)
+            || !fromKnown
+            || !toKnown
             || fromInfo.Balance - StorePaymentHolds.HeldOf(from) < amount
             || amount > long.MaxValue - toInfo.Balance
         )
-            return false;
+            return Refused("transfer", from, to, amount, fromKnown, toKnown);
         if (amount == 0)
             return true;
         PrepareClients(from, true);
@@ -548,7 +552,6 @@ public static class MyBankingSystemPatch
         ChangeBalanceInternal.Invoke(banking, new object[] { to, amount, null });
         AddPending(from, -amount);
         AddPending(to, amount);
-        double queued = ClusterRuntime.LocalMilliseconds;
         StorePaymentJournal.SettleBanking(
             Command,
             from,
@@ -557,8 +560,9 @@ public static class MyBankingSystemPatch
             amount,
             version =>
             {
-                Released.Enqueue(new Release(from, -amount, version, queued));
-                Released.Enqueue(new Release(to, amount, version, queued));
+                double answered = ClusterRuntime.LocalMilliseconds;
+                Released.Enqueue(new Release(from, -amount, version, answered));
+                Released.Enqueue(new Release(to, amount, version, answered));
             }
         );
         return true;
@@ -568,7 +572,6 @@ public static class MyBankingSystemPatch
     {
         long owner = request.OwnerId;
         PendingAccounts[owner] = exists;
-        double queued = ClusterRuntime.LocalMilliseconds;
         WaOutbox.Command(
             Subsystem,
             BankingAuthorityCodec.WriteRequest(request),
@@ -578,11 +581,54 @@ public static class MyBankingSystemPatch
                         owner,
                         AccountRelease,
                         BankingAuthorityCodec.ReadResult(answer).Version,
-                        queued
+                        ClusterRuntime.LocalMilliseconds
                     )
                 ),
-            _ => Released.Enqueue(new Release(owner, AccountRelease, 0, queued))
+            _ =>
+                Released.Enqueue(
+                    new Release(owner, AccountRelease, 0, ClusterRuntime.LocalMilliseconds)
+                )
         );
+    }
+
+    private static double m_refusalLoggedAt = double.MinValue;
+
+    /// <summary>One line at most every 10 s: why the replica refused a change, with what it held.</summary>
+    private static bool Refused(
+        string kind,
+        long owner,
+        long other,
+        long amount,
+        bool ownerKnown,
+        bool otherKnown
+    )
+    {
+        double now = ClusterRuntime.LocalMilliseconds;
+        if (now - m_refusalLoggedAt < 10000)
+            return false;
+        m_refusalLoggedAt = now;
+        MyBankingSystem.Static.TryGetAccountInfo(owner, out MyAccountInfo account);
+        Console.WriteLine(
+            "[ClusterPlugin] banking async refused kind="
+                + kind
+                + " owner="
+                + owner
+                + " other="
+                + other
+                + " amount="
+                + amount
+                + " ownerKnown="
+                + ownerKnown
+                + " otherKnown="
+                + otherKnown
+                + " balance="
+                + account.Balance
+                + " pending="
+                + PendingOf(owner)
+                + " held="
+                + StorePaymentHolds.HeldOf(owner)
+        );
+        return false;
     }
 
     private static long PendingOf(long owner) =>
