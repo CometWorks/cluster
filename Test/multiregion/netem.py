@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Delay the cluster traffic between the rig's two hosts with tc netem, and only that traffic.
+
+On each host the egress interface towards the other host gets a ``prio`` root qdisc with one extra
+band that holds ``netem delay <delay> <jitter>`` (and a ``pfifo`` under it, so jitter does not reorder
+packets). flower filters send a packet into that band only when its destination is the other host's
+address and one of its ports is in the cluster's node port ranges (backend UDP and control TCP of
+every port slot, the Gateway control port included), or when it is an ICMP echo to the other host so
+that ping can prove the delay. Everything else, ssh and rsync among it, keeps its normal path.
+
+Each host also runs a watchdog that deletes the qdisc once the lease file the rig refreshes is older
+than ``LEASE_STALE_SECONDS``: a rig killed with SIGKILL leaves no delay behind for longer than that.
+
+sudo is used for ``tc`` only (and reads ``tc``'s own state); every host-specific value comes from
+host.env through ``rigconfig``.
+
+Usage::
+
+    uv run python multiregion/netem.py apply|clear|status|verify
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import socket
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from rigconfig import RigConfig, Side, load  # noqa: E402
+
+#: Our root qdisc's handle and the delayed band.
+HANDLE = "5190:"
+BAND = "5190:4"
+NETEM_HANDLE = "5191:"
+#: The watchdog clears the delay when the rig has not refreshed its lease for this long.
+LEASE_STALE_SECONDS = 600
+SSH_BASE = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+#: Root qdiscs a host may have before we replace it (the kernel defaults); anything else is someone's.
+DEFAULT_ROOTS = ("fq_codel", "mq", "pfifo_fast", "noqueue", "fq")
+
+
+def run(side: Side, script: str, check: bool = True, timeout: float = 60) -> str:
+    """A shell script as the host's sudo login (locally when it is ``local``)."""
+    argv = ["bash", "-c", script] if side.sudo == "local" else [*SSH_BASE, side.sudo, script]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    if check and done.returncode:
+        raise RuntimeError(f"{side.name}: {script[:120]} -> exit {done.returncode}: {done.stderr.strip()[-400:]}")
+    return done.stdout
+
+
+def interface(side: Side, peer: str) -> str:
+    out = run(side, f"ip -o route get {shlex.quote(peer)}")
+    match = re.search(r"\bdev (\S+)", out)
+    if not match:
+        raise RuntimeError(f"{side.name}: no route to {peer}: {out.strip()}")
+    return match.group(1)
+
+
+def root_qdisc(side: Side, dev: str) -> str:
+    out = run(side, f"sudo -n tc qdisc show dev {shlex.quote(dev)} root")
+    return out.strip().splitlines()[0] if out.strip() else ""
+
+
+def ours(line: str) -> bool:
+    return line.startswith("qdisc prio ") and f" {HANDLE} " in f" {line.split()[2]} "
+
+
+def port_ranges(config: RigConfig) -> list[tuple[int, int]]:
+    """Backend UDP and control TCP of every node port slot (slot 0 is the Gateway control port)."""
+    base, slots = config.port_base, config.port_slots
+    return [(28416 + base, 28416 + base + slots), (29416 + base, 29416 + base + slots)]
+
+
+def apply_script(config: RigConfig, side: Side, peer: Side, dev: str) -> str:
+    q = shlex.quote
+    lines = [
+        f"sudo -n tc qdisc replace dev {q(dev)} root handle {HANDLE} prio bands 4"
+        " priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1",
+        f"sudo -n tc qdisc add dev {q(dev)} parent {BAND} handle {NETEM_HANDLE} netem"
+        f" delay {config.delay_ms}ms {config.jitter_ms}ms limit 100000",
+        f"sudo -n tc qdisc add dev {q(dev)} parent {NETEM_HANDLE}1 pfifo limit 100000",
+    ]
+    filters = ["ip_proto icmp type 8", "ip_proto icmp type 0"]
+    for low, high in port_ranges(config):
+        for proto in ("tcp", "udp"):
+            filters.append(f"ip_proto {proto} dst_port {low}-{high}")
+            filters.append(f"ip_proto {proto} src_port {low}-{high}")
+    for spec in filters:
+        lines.append(
+            f"sudo -n tc filter add dev {q(dev)} parent {HANDLE} protocol ip prio 1 flower"
+            f" dst_ip {peer.address} {spec} classid {BAND}"
+        )
+    return " && ".join(lines)
+
+
+def watchdog_script(side: Side, dev: str, lease: str) -> str:
+    """Detached: clear our qdisc once the lease is stale or gone; exit when the qdisc is gone."""
+    q = shlex.quote
+    loop = (
+        f"while sleep 30; do"
+        f" sudo -n tc qdisc show dev {q(dev)} root | grep -q 'prio {HANDLE}' || exit 0;"
+        f" age=$(( $(date +%s) - $(stat -c %Y {q(lease)} 2>/dev/null || echo 0) ));"
+        f" if [ $age -gt {LEASE_STALE_SECONDS} ]; then sudo -n tc qdisc del dev {q(dev)} root; exit 0; fi;"
+        f" done"
+    )
+    return f"nohup setsid bash -c {q(loop)} >/dev/null 2>&1 < /dev/null &"
+
+
+def lease_path(side: Side) -> str:
+    return f"/var/tmp/cluster-netem-{side.address}.lease"
+
+
+def touch_lease(config: RigConfig) -> None:
+    for side in (config.main, config.remote):
+        run(side, f"touch {shlex.quote(lease_path(side))}", check=False)
+
+
+def apply(config: RigConfig) -> None:
+    for side, peer in ((config.main, config.remote), (config.remote, config.main)):
+        dev = interface(side, peer.address)
+        current = root_qdisc(side, dev)
+        if current and not ours(current) and current.split()[1] not in DEFAULT_ROOTS:
+            raise RuntimeError(f"{side.name} {dev}: root qdisc is not a default one, refusing to replace it: {current}")
+        if ours(current):
+            run(side, f"sudo -n tc qdisc del dev {shlex.quote(dev)} root")
+        run(side, f"touch {shlex.quote(lease_path(side))}")
+        try:
+            run(side, apply_script(config, side, peer, dev))
+        except Exception:
+            run(side, f"sudo -n tc qdisc del dev {shlex.quote(dev)} root", check=False)
+            raise
+        run(side, watchdog_script(side, dev, lease_path(side)))
+        print(
+            f"[netem] {side.name} {dev}: delay {config.delay_ms}±{config.jitter_ms} ms to {peer.address}, ports "
+            + ", ".join(f"{low}-{high}" for low, high in port_ranges(config))
+            + " and ICMP echo"
+        )
+
+
+def clear(config: RigConfig) -> bool:
+    """Delete our qdisc on both hosts (never another root qdisc). True when both are clear."""
+    clean = True
+    for side, peer in ((config.main, config.remote), (config.remote, config.main)):
+        try:
+            dev = interface(side, peer.address)
+            if ours(root_qdisc(side, dev)):
+                run(side, f"sudo -n tc qdisc del dev {shlex.quote(dev)} root")
+            still = ours(root_qdisc(side, dev))
+            run(side, f"rm -f {shlex.quote(lease_path(side))}", check=False)
+            print(f"[netem] {side.name} {dev}: " + ("STILL DELAYED" if still else "clear"))
+            clean &= not still
+        except Exception as error:  # keep clearing the other host
+            print(f"[netem] {side.name}: clearing failed: {error}")
+            clean = False
+    return clean
+
+
+def status(config: RigConfig) -> dict:
+    out = {}
+    for side, peer in ((config.main, config.remote), (config.remote, config.main)):
+        dev = interface(side, peer.address)
+        root = root_qdisc(side, dev)
+        out[side.name] = {"dev": dev, "root": root, "delayed": ours(root)}
+    return out
+
+
+def ping(side: Side, peer: str, count: int = 20) -> list[float]:
+    out = run(
+        side,
+        f"ping -n -q -c {count} -i 0.2 {shlex.quote(peer)} >/dev/null; "
+        f"ping -n -c {count} -i 0.2 {shlex.quote(peer)}",
+        timeout=120,
+    )
+    return [float(value) for value in re.findall(r"time=([\d.]+) ms", out)]
+
+
+def tcp_rtt(side: Side, peer: str, port: int, count: int = 5) -> list[float]:
+    """Connect times in ms from ``side`` to ``peer:port``. A closed port answers with a RST, which
+    takes the same path back, so no listener is needed."""
+    code = (
+        "import socket,sys,time\n"
+        "out=[]\n"
+        "for _ in range(int(sys.argv[3])):\n"
+        " s=socket.socket(); s.settimeout(5); t=time.monotonic()\n"
+        " try: s.connect((sys.argv[1],int(sys.argv[2])))\n"
+        " except OSError: pass\n"
+        " out.append((time.monotonic()-t)*1000); s.close(); time.sleep(0.2)\n"
+        "print(' '.join(f'{v:.2f}' for v in out))"
+    )
+    out = run(side, f"python3 -c {shlex.quote(code)} {shlex.quote(peer)} {port} {count}", timeout=60)
+    return [float(value) for value in out.split()]
+
+
+def summarize(values: list[float]) -> dict:
+    if not values:
+        return {"n": 0}
+    return {
+        "n": len(values),
+        "min": round(min(values), 1),
+        "avg": round(statistics.mean(values), 1),
+        "max": round(max(values), 1),
+        "mdev": round(statistics.pstdev(values), 1),
+    }
+
+
+def verify(config: RigConfig, delayed: bool) -> tuple[bool, dict]:
+    """Measure what the filter delays and what it must not: ICMP and a cluster port both ways, and ssh
+    (port 22), which must stay at LAN latency. With ``delayed`` False everything must be LAN latency."""
+    rtt = 2 * config.delay_ms
+    low, high = rtt - 2 * config.jitter_ms - 5, rtt + 2 * config.jitter_ms + 25
+    cluster_port = port_ranges(config)[1][0] + config.port_slots - 1  # a control slot nobody uses
+    result, ok = {}, True
+    for side, peer in ((config.main, config.remote), (config.remote, config.main)):
+        measured = {
+            "ping": summarize(ping(side, peer.address)),
+            "tcp-cluster-port": summarize(tcp_rtt(side, peer.address, cluster_port)),
+            "tcp-ssh": summarize(tcp_rtt(side, peer.address, 22)),
+        }
+        for kind in ("ping", "tcp-cluster-port"):
+            stats = measured[kind]
+            good = (
+                (stats["n"] > 0 and low <= stats["avg"] <= high and stats["min"] >= low)
+                if delayed
+                else (stats["n"] > 0 and stats["avg"] < 20)
+            )
+            measured[kind]["pass"] = good
+            ok &= good
+        ssh_good = measured["tcp-ssh"]["n"] > 0 and measured["tcp-ssh"]["avg"] < 20
+        measured["tcp-ssh"]["pass"] = ssh_good
+        ok &= ssh_good
+        result[f"{side.name}->{peer.name}"] = measured
+    result["expected"] = {"delayed": delayed, "rttRange": [low, high] if delayed else [0, 20]}
+    return ok, result
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] not in ("apply", "clear", "status", "verify"):
+        print(__doc__)
+        return 2
+    config = load()
+    if argv[0] == "apply":
+        apply(config)
+        ok, data = verify(config, delayed=True)
+        print(json.dumps(data, indent=1))
+        print(f"NETEM VERIFY {'PASS' if ok else 'FAIL'}")
+        return 0 if ok else 1
+    if argv[0] == "clear":
+        return 0 if clear(config) else 1
+    if argv[0] == "status":
+        print(json.dumps(status(config), indent=1))
+        return 0
+    delayed = any(entry["delayed"] for entry in status(config).values())
+    ok, data = verify(config, delayed)
+    print(json.dumps(data, indent=1))
+    print(f"NETEM VERIFY ({'delayed' if delayed else 'clear'}) {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
