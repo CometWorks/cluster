@@ -135,6 +135,143 @@ def p2_remote_wait(bench) -> None:
     bench.exercised(before=summary["blocking"], after=summary["async"], delayMs=LINK_DELAY_MS)
 
 
+
+
+# -- P2-REMOTE-WAIT-PATHS: SE-2200, SE-2201, SE-2202 ------------------------------------------------------------------
+
+PATH_KINDS = ("wa:ship-storage", "wa:ship-storage-blueprint", "wa:contracts", "wa:offline-accounting-clock")
+
+
+def _waits(bench) -> dict:
+    return bench.cluster.node("node-1", "/test-game-thread-waits")
+
+
+def _path_phase(bench, label: str, asynchronous: bool, fx: dict) -> dict:
+    """One pass over the three paths on node-1: a ship stored and retrieved, a mod contract accepted, a grid taken
+    offline and woken. Each must end as the blocking path ends it; the game-thread waits are counted per WA subsystem."""
+    from scenarios_blocks import _request_result
+    from scenarios_contracts import COLLATERAL, REWARD, _Ledger
+    from scenarios_offline import _offline_row, _put_config
+
+    bench.record(f"config-{label}", bench.cluster.handover_config({"wa.asyncCommands": "true" if asynchronous else "false"}))
+    time.sleep(3)
+    bench.cluster.node("node-1", "/test-game-thread-waits", "POST")
+    timings = {}
+
+    # SE-2200: store, then retrieve, the phase's own ship.
+    ship, terminal, owner = fx["ships"][label], fx["terminal"], fx["owner"]
+    started = time.monotonic()
+    request = bench.cluster.node("node-1", f"/block-test-store-grid?terminal={terminal}&grid={ship}&owner={owner}",
+                                 "POST")["request"]
+    stored = _request_result(bench, "node-1", request, 120)
+    timings["storeS"] = round(time.monotonic() - started, 2)
+    bench.check(f"{label}: the ship was stored", stored == "Success", str(stored))
+    listing = {row["name"]: row["id"] for row in bench.cluster.node("node-1", "/block-test-stored-grids")["grids"]}
+    stored_id = next((sid for name, sid in listing.items() if name == f"blk-{label}"), None)
+    bench.check(f"{label}: the terminal lists the stored ship once", stored_id is not None, json.dumps(listing))
+    grid_gone = _poll(lambda: not bench.entity_owner(bench.diag("entities"), ship) or None, 60, 2)
+    bench.check(f"{label}: the stored ship's grid left the world", bool(grid_gone))
+    bench.record(f"store-{label}", {"result": stored, "listing": listing, "gridGone": bool(grid_gone)})
+    if stored_id:
+        started = time.monotonic()
+        request = bench.cluster.node("node-1", f"/block-test-retrieve-grid?terminal={terminal}&id={stored_id}"
+                                               f"&owner={owner}", "POST")["request"]
+        retrieved = _request_result(bench, "node-1", request, 120)
+        timings["retrieveS"] = round(time.monotonic() - started, 2)
+        bench.check(f"{label}: the ship was retrieved", retrieved == "Success", str(retrieved))
+        gone = _poll(lambda: f"blk-{label}" not in {row["name"] for row in
+                                                     bench.cluster.node("node-1", "/block-test-stored-grids")["grids"]}
+                     or None, 30, 2)
+        bench.check(f"{label}: after its retrieval the terminal no longer lists it", bool(gone))
+
+    # SE-2201: a mod contract accepted through the non-player activation.
+    ledger = _Ledger(bench)
+    contract = ledger.post("node-1", fx["block"])
+    before = ledger.balance(fx["acceptor"])
+    started = time.monotonic()
+    ledger.accept("node-1", contract, fx["acceptor"], fx["block"])
+    timings["acceptS"] = round(time.monotonic() - started, 2)
+    listed = _poll(lambda: ledger.active(ledger.wa, contract, fx["acceptor"]).get("active") or None, 120)
+    bench.check(f"{label}: the World Authority holds the accepted contract", bool(listed))
+    paid = _poll(lambda: ledger.balance(fx["acceptor"]) == before - COLLATERAL or None, 120)
+    bench.check(f"{label}: the acceptor paid the collateral once ({COLLATERAL})", bool(paid),
+                json.dumps({"before": before, "now": ledger.balance(fx["acceptor"])}))
+    bench.record(f"contract-{label}", {"contract": contract, "reward": REWARD})
+
+    # SE-2202: a quiet grid goes offline (freeze) and is woken on node-1 (wake).
+    grid, partition = fx["offline"][label]
+    _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0",
+                                  "offline.graceSeconds": "0", "offline.settleFrames": "0"})
+    started = time.monotonic()
+    row = _poll(lambda: _offline_row(bench, partition), 180, 2)
+    timings["offlineS"] = round(time.monotonic() - started, 2)
+    _put_config(bench, "node-1", {"offline.enabled": "false"})
+    bench.check(f"{label}: the grid went offline", bool(row), str(partition))
+    if row:
+        bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=remote")
+        started = time.monotonic()
+        back = _poll(lambda: bench.entity_owner(bench.diag("entities"), grid) or None, 180, 2)
+        timings["wakeS"] = round(time.monotonic() - started, 2)
+        bench.check(f"{label}: the grid woke on node-1", bool(back))
+        bench.check(f"{label}: the offline row was removed by the wake",
+                    bool(_poll(lambda: _offline_row(bench, partition) is None or None, 60, 2)))
+    waits = _waits(bench)
+    bench.record(f"waits-{label}", {"waits": waits, "timings": timings})
+    return {"waits": waits, "timings": timings}
+
+
+def p2_remote_wait_paths(bench) -> None:
+    """SE-2200..2202: ship storage, a mod's contract acceptance and the offline accounting clock on a node 220 ms from
+    the WA: blocking before, no game-thread wait after, the same outcomes."""
+    from scenarios_blocks import TERMINAL, _identity, _storage_fixtures
+    from scenarios_contracts import _block_grid, _Ledger
+    from scenarios_ext import _wait_partition
+
+    bench.cluster.config.node_env_by_id["node-1"] = {
+        **bench.cluster.config.node_env_by_id.get("node-1", {}),
+        "CLUSTER_TEST_LINK_DELAY_MS": str(LINK_DELAY_MS),
+    }
+    bench.start_cluster(["wa-1", "node-1"])
+    bench.cluster.post("/automatic/pause")
+    for name in ("node-1",):
+        from scenarios_offline import _put_config
+        _put_config(bench, name, {"offline.wakeMeters": "0", "offline.leadSeconds": "0", "offline.quietMeters": "0",
+                                  "offline.enabled": "false"})
+    owner = _identity(bench, f"se2200-owner-{random.randrange(10 ** 6)}")
+    acceptor = _identity(bench, f"se2201-acceptor-{random.randrange(10 ** 6)}")
+    storage = _storage_fixtures(bench, ["blocking", "async"], owner)
+    ledger = _Ledger(bench)
+    _, block, _ = _block_grid(bench, ledger, owner, 890000)
+    offline = {}
+    for index, label in enumerate(("blocking", "async")):
+        spawned = bench.cluster.node("node-1", f"/trash-test-spawn?x={-900000 - index * 60000}&y=0&z=0&builtBy=0"
+                                               f"&static=true&blocks=20", "POST")
+        offline[label] = (spawned["grid"], _wait_partition(bench, "node-1", spawned["grid"]))
+    fx = {"owner": owner, "acceptor": acceptor, "terminal": storage.rows[TERMINAL]["block"],
+          "ships": {label: storage.rows[label]["grid"] for label in ("blocking", "async")},
+          "block": block, "offline": offline}
+    bench.record("fixtures", fx)
+    before = _path_phase(bench, "blocking", False, fx)
+    after = _path_phase(bench, "async", True, fx)
+
+    def kinds(result):
+        return {kind: (result["waits"]["kinds"].get(kind) or {}).get("count", 0) for kind in PATH_KINDS}
+
+    summary = {"blocking": {"waits": kinds(before), "total": before["waits"]["total"], "timings": before["timings"]},
+               "async": {"waits": kinds(after), "total": after["waits"]["total"], "timings": after["timings"],
+                         "all": after["waits"]["kinds"]}}
+    bench.record("summary", summary)
+    print(json.dumps(summary, indent=1))
+    bench.check("blocking: each path waited on the WA on node-1's game thread (the rig works)",
+                all(summary["blocking"]["waits"][kind] > 0 for kind in
+                    ("wa:ship-storage", "wa:contracts", "wa:offline-accounting-clock")), json.dumps(summary["blocking"]))
+    bench.check("async: no cross-host wait on node-1's game thread", after["waits"]["total"] == 0,
+                json.dumps(after["waits"]["kinds"]))
+    bench.exercised(before=summary["blocking"], after=summary["async"], delayMs=LINK_DELAY_MS)
+
+
 SCENARIOS_REMOTE_NODE = {
     "P2-REMOTE-WAIT": (p2_remote_wait, "SE-2193: a node 220 ms from the WA never waits for it on its game thread", "2"),
+    "P2-REMOTE-WAIT-PATHS": (p2_remote_wait_paths, "SE-2200..2202: ship storage, mod contract accepts and the offline "
+                                                   "clock without a game-thread WA wait", "2"),
 }
