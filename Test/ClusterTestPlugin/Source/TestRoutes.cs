@@ -92,6 +92,7 @@ internal static class TestRoutes
         BlockCoverageHarness.Register(); // SE1-0163 one fixture per vanilla functional block type
         ContractConfirmHoldRoutes.Register();
         ContractRefuseKindRoutes.Register();
+        ContractSettleRoutes.Register(); // SE-2209
         ContractTestRoutes.Register(); // SE1-0232 contract offers across handover and restart
         GridDeleteFaultRoutes.Register(); // #1295 a grid whose BeforeDelete throws in a cluster close
         CollisionFilterFaultRoutes.Register(); // SE-1491 a stale collision filter refresh left by a drain's close

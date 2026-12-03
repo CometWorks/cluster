@@ -1409,6 +1409,19 @@ def _contract_activation(bench, ctx) -> None:
     bench.record("world-authority-contract", {"activate": activate, "overdraw": overdraw, "final": _balance(bench, "wa-1", payer)})
 
 
+def _late_refusals(bench, contract: int, settled_here: int) -> int:
+    """SE-2209: with wa.asyncCommands a node answers its Finish or Fail at once and sends the settlement on its outbox;
+    the World Authority's refusal of a lost race arrives a round trip later and skips that node's payments. Waits until
+    each async answer of `contract` is in and returns how many were refusals (0 on the blocking path, which answers
+    with the WA's decision)."""
+    pattern = rf"contract_settle_answered id={contract} kind=\w+ success=(True|False) async=true"
+
+    def answers() -> list[str]:
+        return [line for node in ("node-1", "node-2") for line in dict.fromkeys(_lines(bench, node, pattern))]
+    _poll(lambda: len(answers()) >= settled_here or None, 30)
+    return sum(1 for line in answers() if "success=False" in line)
+
+
 def _contract_settlement(bench, ctx) -> None:
     """WA-2: terminal-state arbitration. Every node holds its own copy of a contract, and each copy can
     reach a terminal state independently - a player finishing on one node while another node (or the WA
@@ -1421,15 +1434,21 @@ def _contract_settlement(bench, ctx) -> None:
     base = f"/contract-test-settle?contractId={contract}&payerId={payer}&deposit=40&kind="
     finish, failed = _parallel(lambda: _post(bench, "node-1", base + "Finish"), lambda: _post(bench, "node-2", base + "Fail"))
     both = [finish, failed]
+    settled_here = sum(1 for r in both if isinstance(r, dict) and r.get("settled"))
+    late = _late_refusals(bench, contract, settled_here)
     _require(bench, "the contract terminal arbitration admitted exactly one settlement",
-             all(isinstance(r, dict) for r in both) and sum(1 for r in both if r.get("settled")) == 1, str(both)[:300])
-    # The loser must have moved nothing and stayed Active; a Finish loser reports vanilla's refusal code.
+             all(isinstance(r, dict) for r in both) and settled_here - late == 1,
+             f"{str(both)[:300]} late refusals {late}")
+    # The loser must have moved nothing and stayed Active; a Finish loser reports vanilla's refusal code. A loser the
+    # WA refused late (SE-2209) ran its transition here; its payments were skipped (the balance checks below).
     bench.check("the losing settlement moved no state and no money",
                 all(r.get("state") == "Active" and r.get("credited") == 0 for r in both if not r.get("settled")), json.dumps(both))
-    # A replayed settlement of the same contract must be refused no matter which node retries it.
+    # A replayed settlement of the same contract must be refused no matter which node retries it: at once, or by the WA
+    # a round trip later with its payments skipped.
     retry = _post(bench, "node-2", base + "Finish")
-    bench.check("a replayed contract settlement was refused", retry.get("settled") is False and retry.get("state") == "Active",
-                json.dumps(retry))
+    refused = retry.get("settled") is False and retry.get("state") == "Active" or \
+        retry.get("settled") and _late_refusals(bench, contract, settled_here + 1) == late + 1
+    bench.check("a replayed contract settlement was refused", bool(refused), json.dumps(retry))
     # If Finish won, the deposit came back to the payer at the WA; if Fail won (punishOwner false, NPC
     # contract), nothing moved. Either way the balance must converge and then hold.
     expected = 90 if finish.get("settled") else 50
@@ -1461,7 +1480,10 @@ def _contract_split(bench, ctx) -> None:
                       and ((_balance(bench, "node-2", b) or {}).get("balance") or 0) == before_b + 150, HANDOVER_TIMEOUT),
                 f"a={_wa_balance(bench, a)} want {before_a + 150}, b={(_balance(bench, 'node-2', b) or {}).get('balance')} want {before_b + 150}")
     replay = _post(bench, "node-2", path)
-    bench.check("a replayed split settlement was refused", replay.get("settled") is False, json.dumps(replay))
+    # Refused at once, or (SE-2209) by the WA a round trip later with its payments skipped.
+    bench.check("a replayed split settlement was refused",
+                replay.get("settled") is False or replay.get("settled") and _late_refusals(bench, contract, 2) == 1,
+                json.dumps(replay))
     time.sleep(3)  # a late replay would land inside this window
     hold_a, hold_b = _wa_balance(bench, a), _wa_balance(bench, b)
     bench.check("no late split replay leaked money", hold_a == before_a + 150 and hold_b == before_b + 150, f"a={hold_a} b={hold_b}")

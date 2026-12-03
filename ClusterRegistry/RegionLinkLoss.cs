@@ -201,6 +201,51 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    /// <summary>
+    /// SE-2197, for the Gateway: the hold window of the region host whose live node serves at <paramref name="endpoint"/>
+    /// while that node is not Dead (null otherwise: a main-host node, an unknown endpoint, a node already declared Dead).
+    /// A lost node link to such a node holds its clients instead of reconnecting them: the window may still keep it.
+    /// </summary>
+    public TimeSpan? LinkLossHoldAt(string endpoint)
+    {
+        lock (_lock)
+        {
+            NodeRegistration? node = LiveFirst(
+                _state.Nodes.Values.Where(x =>
+                    string.Equals(
+                        x.Endpoint.TrimEnd('/'),
+                        endpoint.TrimEnd('/'),
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+            );
+            return
+                node is { Host: { } host, State: NodeState.Active or NodeState.Closed }
+                && RegionLinkHosts.TryGetValue(host, out double hold)
+                ? TimeSpan.FromSeconds(hold)
+                : null;
+        }
+    }
+
+    /// <summary>
+    /// SE-2197, for a region relay's links to main-host nodes: <paramref name="host"/> is a region host whose link-loss
+    /// window has not run out (not opened yet, open, or resumed). Null when it is not a region host or its window ran out.
+    /// </summary>
+    public TimeSpan? LinkLossHoldOfHost(string host)
+    {
+        lock (_lock)
+        {
+            if (!RegionLinkHosts.TryGetValue(host, out double hold))
+                return null;
+            return
+                _linkLoss.TryGetValue(host, out LinkLossWindow? window)
+                && window.Resumed == null
+                && !LinkLossOpen(host, _clock())
+                ? null
+                : TimeSpan.FromSeconds(hold);
+        }
+    }
+
     /// <summary>/admin/v1/regions: per region host its node link (up, held, lost) and the seconds its window has left.</summary>
     public IReadOnlyList<RegionLinkState> LinkLossStatus()
     {

@@ -51,6 +51,11 @@ internal static partial class SelfTest
                         "short cut: status held with 25 s left: " + held
                     );
                     MultiHostCheck(
+                        registry.LinkLossHoldAt("r1-ep") == TimeSpan.FromSeconds(30),
+                        S,
+                        "short cut: the Gateway holds a held region node's clients"
+                    );
+                    MultiHostCheck(
                         Refused(() => Handover(registry, "h-in", 9, m1, r1)),
                         S,
                         "short cut: a handover into a held region node is refused"
@@ -125,6 +130,11 @@ internal static partial class SelfTest
                         registry.LinkLossStatus().Single().State == "lost",
                         S,
                         "long cut: status lost"
+                    );
+                    MultiHostCheck(
+                        registry.LinkLossHoldAt("r1-ep") == null,
+                        S,
+                        "long cut: the Gateway stops holding a Dead region node's clients"
                     );
                     MultiHostCheck(
                         Refused(() => beat(r1)),
@@ -415,6 +425,13 @@ internal static partial class SelfTest
             NodeRegistration e1 = On("e1", "eu1"),
                 u1 = On("u1", "us1"),
                 m1 = On("m1", "main");
+            MultiHostCheck(
+                registry.LinkLossHoldAt("u1-ep") == TimeSpan.FromSeconds(60)
+                    && registry.LinkLossHoldAt("m1-ep") == null
+                    && registry.LinkLossHoldAt("unknown-ep") == null,
+                S,
+                "the Gateway holds the clients of a region node's lost link for its host's window, not a main node's"
+            );
             PartitionOwnership one = registry.ClaimPartition(1, e1.Node, e1.Epoch, 0);
             var save = new SaveId(1, one.Generation, 1);
             registry.RegisterSave(

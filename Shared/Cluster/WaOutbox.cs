@@ -31,6 +31,13 @@ internal static class WaOutbox
 
     internal static void Enqueue(string name, Action work)
     {
+        // SE-2209: what a contract Finish or Fail sends besides its payments (reputation) waits for its settlement.
+        if (
+            name != "store-payment"
+            && name != ContractLedger.Subsystem
+            && ContractLedger.CurrentSettleGate is { } gate
+        )
+            work = gate.Guard(name, work);
         lock (Sync)
             if (m_worker == null)
             {

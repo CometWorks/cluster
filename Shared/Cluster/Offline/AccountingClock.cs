@@ -57,6 +57,8 @@ internal static class AccountingClock
             Subsystem,
             (_, _) =>
             {
+                // The sample is taken on the game thread; the Registry commit runs here, on the link thread, so
+                // the WA's game thread does not wait for the Registry (SE-2193 audit).
                 var done = new TaskCompletionSource<Sample>(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
@@ -65,7 +67,7 @@ internal static class AccountingClock
                     {
                         try
                         {
-                            done.TrySetResult(Commit());
+                            done.TrySetResult(Sampled());
                         }
                         catch (Exception e)
                         {
@@ -75,18 +77,22 @@ internal static class AccountingClock
                     "Cluster native accounting snapshot"
                 );
                 return JsonSerializer.Serialize(
-                    done.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
+                    Commit(done.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult())
                 );
             }
         );
     }
 
-    private static Sample Commit()
+    /// <summary>Game thread: the WA's current sample, as committed next.</summary>
+    private static Sample Sampled()
     {
         Update();
-        var sample =
-            Proposal()
+        return Proposal()
             ?? throw new InvalidOperationException("WA simulation clock has not initialized");
+    }
+
+    private static Sample Commit(Sample sample)
+    {
         var body = new
         {
             Node = Environment.GetEnvironmentVariable("CLUSTER_NODE_ID"),
@@ -202,7 +208,7 @@ internal static class AccountingClock
                 if (DateTime.UtcNow < s_freshUntil && Ready)
                     return Read();
         var sample = ClusterRuntime.IsWorldAuthority
-            ? Commit()
+            ? Commit(Sampled())
             : JsonSerializer.Deserialize<Sample>(GlobalStateChannel.SendCommand(Subsystem, ""));
         Receive(sample, ClusterRuntime.AuthorityGeneration);
         return Read();
@@ -466,13 +472,18 @@ internal static class AccountingClock
                 && (
                     value.World != committed.World
                     || value.Epoch != committed.Epoch
-                    || value.Frame < committed.Frame
+                    || value.Frame < committed.Frame && value.Generation > committed.Generation
                 )
             )
                 throw new InvalidDataException(
                     "Durable accounting clock changed epoch or moved backwards"
                 );
-            if (committed != null && value.Generation < committed.Generation)
+            // SE-2211: a sample of this or an older generation below the committed frame is a late reply: the
+            // Registry's heartbeat brought a newer one first (both are durable). Keep the newer one.
+            if (
+                committed != null
+                && (value.Generation < committed.Generation || value.Frame < committed.Frame)
+            )
                 return;
             committed = value;
             foreach (long key in pendingSun.Keys.TakeWhile(k => k < value.Frame).ToArray())
