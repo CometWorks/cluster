@@ -87,6 +87,7 @@ FLOOR_REMOTE_GB = float(os.environ.get("CLUSTER_MR_REMOTE_FLOOR_GB", "10"))
 CAUSES = [
     ("rig: staged start", r"needs node control: no explicit node selection"),
     ("rig: node id reuse", r"node_id_retired|node_not_planned"),
+    ("rig: node restart", r"was not started by this bench"),
     ("rig: layout", r"fixture layout|reports no \w+ partition it owns|expected on node-\d"),
     ("start", r"multi-host start not settled|did not start on|staging the world"),
     ("timeout", r"[Tt]imed? ?out|did not .* within|not settled within|TimeoutExpired|deadline"),
