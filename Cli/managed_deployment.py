@@ -282,6 +282,8 @@ def convert(root: Path, source: Path, destination: Path) -> dict:
         shutil.rmtree(staging)
 
 
+REGION_NOTICE_KEYS = frozenset({"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText",
+                                "reconnectGraceSeconds"})
 REGION_NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")
 
 
@@ -313,6 +315,10 @@ def region_layout(spec: dict, hosts: dict, ports: dict) -> dict | None:
     if not 0 <= rtt <= 2000 or not 10 <= hold <= 3600:
         raise ValueError("regionLink rttMs or holdSeconds out of range")
     dead = max(10.0, 3 + 4 * rtt / 1000)  # Plan/MultiRegion.md §4.2, as cluster.py's hosts file
+    # SE-2196 §12.2: the cross-region chat notice, the same keys as the hosts file's regionNotice.
+    notice = spec.get("regionNotice")
+    if notice is not None and (not isinstance(notice, dict) or set(notice) - REGION_NOTICE_KEYS):
+        raise ValueError(f"regionNotice takes only {sorted(REGION_NOTICE_KEYS)}")
     relays, seen, ipc_ports = {}, set(), []
     for entry in gateways:
         host_id, region = entry.get("host"), entry.get("region")
@@ -346,7 +352,8 @@ def region_layout(spec: dict, hosts: dict, ports: dict) -> dict | None:
     # Quasar Host's runRoot (<state>/conversions/<32 hex>/runtime) alone can take 100.
     socket_path = "../gateway-relay.sock"
     return {"home": home, "relays": relays, "deadSeconds": dead, "ipcPorts": ipc_ports, "socket": socket_path,
-            "file": {"regions": regions, "hostRegions": host_regions, "relays": [
+            "file": {"regions": regions, "hostRegions": host_regions,
+                     **({"regionNotice": notice} if notice is not None else {}), "relays": [
                 {"id": host_id, "region": r["region"], "ipcListen": r["ipcListen"], "steam": r["steam"],
                  "direct": r["direct"], "serverName": r["serverName"], "holdSeconds": hold, "deadSeconds": dead}
                 for host_id, r in sorted(relays.items())]}}
