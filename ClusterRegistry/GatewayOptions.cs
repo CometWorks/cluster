@@ -30,7 +30,9 @@ internal sealed record GatewayOptions(
     string? WorldTool = null,
     bool ExternalRelay = false,
     string? RelaySocket = null,
-    [property: JsonIgnore] string[]? ExtraAdminTokens = null
+    [property: JsonIgnore] string[]? ExtraAdminTokens = null,
+    string Region = GatewayOptions.HomeRegion,
+    RegionRelayOptions[]? RegionRelays = null
 )
 {
     private enum Arity
@@ -71,7 +73,14 @@ internal sealed record GatewayOptions(
         // the relay IPC (Docs/Gateway/RelayIpc.md); "internal" is the in-process relay.
         new("--relay", Arity.Value, "internal"),
         new("--relay-socket", Arity.Value),
+        // SE-2194: the region of the main relay, and the region relays on other hosts (a JSON file
+        // the CLI writes from the hosts file's `gateways`).
+        new("--region", Arity.Value, HomeRegion),
+        new("--region-relays", Arity.Value),
     ];
+
+    /// <summary>The main relay's region when the hosts file names none.</summary>
+    public const string HomeRegion = "home";
 
     /// <param name="environment">The environment to read, for a self-test that must not depend on
     /// the ambient one. Defaults to the process environment.</param>
@@ -256,6 +265,17 @@ internal sealed record GatewayOptions(
                 );
         }
 
+        string region = values["--region"] ?? HomeRegion;
+        RegionRelayOptions[]? regionRelays = values["--region-relays"] is { } relaysPath
+            ? RegionRelayOptions.Load(relaysPath, internalNetworks, read)
+            : null;
+        if (regionRelays is { Length: > 0 } && !externalRelay)
+            throw new ArgumentException("--region-relays needs --relay external");
+        if (regionRelays?.Any(relay => relay.Region == region) == true)
+            throw new ArgumentException(
+                $"region '{region}' has the main relay already; a region has one relay"
+            );
+
         return new GatewayOptions(
             listenEndpoint,
             backendEndpoint,
@@ -289,7 +309,10 @@ internal sealed record GatewayOptions(
                             Path.GetDirectoryName(Path.GetFullPath(registryDirectory)) ?? ".",
                             "gateway-relay.sock"
                         )
-                )
+                ),
+            null,
+            region,
+            regionRelays
         );
     }
 
@@ -393,4 +416,124 @@ internal readonly record struct IpNetwork(IPAddress Address, int PrefixLength)
         return bits == 0
             || (network[bytes] & (0xff << (8 - bits))) == (candidate[bytes] & (0xff << (8 - bits)));
     }
+}
+
+/// <summary>
+/// SE-2194: one region relay (gateway-rs on another host, Plan/MultiRegion.md §3-§4), from the JSON
+/// file named by <c>--region-relays</c>: <c>{"relays": [{"id", "region", "ipcListen", "steam",
+/// "direct", "serverName", "holdSeconds", "deadSeconds"}]}</c>.
+/// </summary>
+internal sealed record RegionRelayOptions(
+    string Id,
+    string Region,
+    IPEndPoint IpcListen,
+    IPEndPoint? Steam,
+    IPEndPoint? Direct,
+    string? ServerName,
+    double HoldSeconds,
+    double DeadSeconds
+)
+{
+    /// <summary>Plan/MultiRegion.md §11: the link-loss hold window (decided on SE-2191).</summary>
+    public const double DefaultHoldSeconds = 180;
+
+    /// <summary>Plan/MultiRegion.md §4.2: silence after which the TCP IPC counts as lost.</summary>
+    public const double DefaultDeadSeconds = 10;
+
+    public static RegionRelayOptions[] Load(
+        string path,
+        IpNetwork[] internalNetworks,
+        Func<string, string?> environment
+    )
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        var relays = new List<RegionRelayOptions>();
+        foreach (
+            System.Text.Json.JsonElement entry in document
+                .RootElement.GetProperty("relays")
+                .EnumerateArray()
+        )
+        {
+            string id = Required(entry, "id");
+            string region = Required(entry, "region");
+            IPEndPoint ipc = EndpointParser.Parse(Required(entry, "ipcListen"), 27216);
+            if (
+                !IPAddress.IsLoopback(ipc.Address)
+                && !internalNetworks.Any(network => network.Contains(ipc.Address))
+            )
+                throw new ArgumentException(
+                    $"region relay {id}: the IPC address {ipc} is outside CLUSTER_INTERNAL_NETWORKS"
+                );
+            IPEndPoint? steam = Optional(entry, "steam") is { } steamText
+                ? EndpointParser.Parse(steamText, DirectTransportConstants.DefaultPort)
+                : null;
+            IPEndPoint? direct = Optional(entry, "direct") is { } directText
+                ? EndpointParser.Parse(directText, DirectTransportConstants.DefaultClientPort)
+                : null;
+            if (steam == null && direct == null)
+                throw new ArgumentException($"region relay {id} has no client frontend");
+            // Security.md §3.6, as for the main relay's --direct: accept-all is test-only and never public.
+            if (direct != null)
+            {
+                if (
+                    !string.Equals(
+                        environment("CLUSTER_ALLOW_TEST_ACCEPT_ALL"),
+                        "true",
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+                    throw new ArgumentException(
+                        $"region relay {id}: a Direct frontend enables accept-all admission and requires CLUSTER_ALLOW_TEST_ACCEPT_ALL=true"
+                    );
+                if (
+                    !IPAddress.IsLoopback(direct.Address)
+                    && !direct.Address.Equals(IPAddress.Any)
+                    && !internalNetworks.Any(network => network.Contains(direct.Address))
+                )
+                    throw new ArgumentException(
+                        $"region relay {id}: the Direct frontend refuses the publicly reachable interface {direct.Address}"
+                    );
+            }
+            relays.Add(
+                new RegionRelayOptions(
+                    id,
+                    region,
+                    ipc,
+                    steam,
+                    direct,
+                    Optional(entry, "serverName"),
+                    Number(entry, "holdSeconds", DefaultHoldSeconds),
+                    Number(entry, "deadSeconds", DefaultDeadSeconds)
+                )
+            );
+        }
+        if (relays.Select(relay => relay.Id).Distinct().Count() != relays.Count)
+            throw new ArgumentException("region relays: two relays share an id");
+        if (relays.Select(relay => relay.Region).Distinct().Count() != relays.Count)
+            throw new ArgumentException("region relays: a region has one relay");
+        if (relays.Select(relay => relay.IpcListen).Distinct().Count() != relays.Count)
+            throw new ArgumentException("region relays: two relays share an IPC address");
+        return relays.ToArray();
+    }
+
+    private static string Required(System.Text.Json.JsonElement entry, string name) =>
+        Optional(entry, name)
+        ?? throw new ArgumentException($"region relay entry without '{name}'");
+
+    private static string? Optional(System.Text.Json.JsonElement entry, string name) =>
+        entry.TryGetProperty(name, out System.Text.Json.JsonElement value)
+        && value.ValueKind == System.Text.Json.JsonValueKind.String
+        && value.GetString() is { Length: > 0 } text
+            ? text
+            : null;
+
+    private static double Number(
+        System.Text.Json.JsonElement entry,
+        string name,
+        double fallback
+    ) =>
+        entry.TryGetProperty(name, out System.Text.Json.JsonElement value)
+        && value.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? value.GetDouble()
+            : fallback;
 }

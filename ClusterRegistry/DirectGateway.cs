@@ -661,6 +661,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         try
         {
             _relay?.Dispose();
+            foreach (RelayContext region in _regionRelays)
+                region.Server.Dispose();
         }
         catch { }
     }
@@ -4968,7 +4970,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private NodeLink GetNodeLink(IPEndPoint endpoint) =>
         _nodes.GetOrAdd(
             endpoint,
-            value => new NodeLink(value, external: _relay != null) { Relay = _relay }
+            value => new NodeLink(value, external: _relay != null)
+            {
+                Relay = _relay,
+                RelayFor = RelayServerOfClient,
+            }
         );
 
     private void RouteGlobalMessage(NodeLink sourceLink, byte[] payload)
@@ -5880,7 +5886,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         if (switchHold)
             return "held: its backend is being switched";
         held = false;
-        if (!link.IsConnected)
+        if (!LinkUp(session, link))
             return "not sent: node link not connected";
         if (
             _registry != null
@@ -6113,6 +6119,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     );
                 }
                 catch (IOException) { }
+            EnsureRegionLinks(link);
             return;
         }
         lock (link.Sync)
@@ -6139,7 +6146,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             session.BackendEndpoint = link.Endpoint;
         }
         ConnectBackend(link);
-        if (link.IsConnected)
+        if (LinkUp(session, link))
             SendAttach(link, session);
     }
 
@@ -6206,11 +6213,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             NodeLink target = GetNodeLink(backend);
             ConnectBackend(target);
-            if (!WaitForSwitchSignal(session, target.Connected, timeout))
+            if (!WaitForSwitchSignal(session, LinkSignal(session, target), timeout))
                 throw new TimeoutException("Timed out connecting backend " + backend);
             lock (target.Sync)
             {
-                if (!target.IsConnected)
+                if (!LinkUp(session, target))
                     throw new IOException("Backend disconnected during switch " + backend);
             }
             NodeLink? source;
@@ -6235,7 +6242,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             lock (target.Sync)
             {
-                if (!target.IsConnected)
+                if (!LinkUp(session, target))
                     throw new IOException("Backend disconnected during switch " + backend);
             }
             DateTimeOffset attachDeadline = DateTimeOffset.UtcNow + timeout;
@@ -12153,7 +12160,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     }
 
     private static bool RouteHealthy(ClientSession session) =>
-        ReferenceEquals(session.AttachedLink, session.Link) && session.Link?.IsConnected == true;
+        ReferenceEquals(session.AttachedLink, session.Link)
+        && session.Link is { } link
+        && LinkUp(session, link);
 
     /// <summary>
     /// Relays the client's original CLIENT_CONNECTED packet to the backend it is now linked to.
@@ -12191,11 +12200,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         if (_relay != null)
         {
             // gateway-rs captured the same packet and replays it to the session's current link.
-            _relay.Send(
-                RelayIpcType.ReplayConnect,
-                0,
-                new { clientId = session.ClientId, session = session.RelaySession }
-            );
+            RelayServerOf(session)!
+                .Send(
+                    RelayIpcType.ReplayConnect,
+                    0,
+                    new { clientId = session.ClientId, session = session.RelaySession }
+                );
             return;
         }
         SendToNode(session.Link, session.ClientConnectedPacket);
@@ -13129,10 +13139,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             },
             steam = _steam?.Status() ?? ExternalSteamStatus(relay),
             eos = _eos?.Status(),
+            region = _options.Region,
+            regionRelays = RegionRelayStatus(),
             sessions = _clients
                 .Values.Select(session => new
                 {
                     client = session.ClientId,
+                    ingressRegion = session.IngressRegion,
+                    relay = session.Relay?.Id ?? "",
                     connectedAt = session.ConnectedAt,
                     lastClientActivity = session.LastClientActivity,
                     lastNodeActivity = nodeActivity.TryGetValue(
@@ -13380,7 +13394,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     // during boot was admitted and bound, no Attach left the gateway, nothing was logged and the
                     // client backlog expired after 10 s. Named once per session and reason.
                     string? skipped =
-                        !link.IsConnected ? "node link not connected"
+                        !LinkUp(session, link) ? "node link not connected"
                         : !_clients.TryGetValue(session.ClientId, out ClientSession? current)
                         || !ReferenceEquals(current, session)
                             ? "session replaced"
@@ -13433,7 +13447,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && !ReferenceEquals(session.AttachingLink, link)
             )
                 return false;
-            if (!link.IsConnected)
+            if (!LinkUp(session, link))
             {
                 session.AttachedLink = null;
                 session.AttachingLink = null;
@@ -13925,6 +13939,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
         /// <summary>gateway-rs's session number for this client (Docs/Gateway/RelayIpc.md); 0 in process.</summary>
         public ulong RelaySession;
+
+        /// <summary>SE-2194: the relay that terminates this client (null: the main relay or the in-process one).</summary>
+        public RelayContext? Relay;
+
+        /// <summary>SE-2194: the region of the Gateway the client connected through, fixed for the session
+        /// (Plan/MultiRegion.md §1). The balancer's region affinity reads it (§6.1).</summary>
+        public string IngressRegion = GatewayOptions.HomeRegion;
         private NodeLink? _link,
             _attachedLink,
             _validationLink;
@@ -14187,6 +14208,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         /// <summary>T-0229: an external relay (gateway-rs) owns this link; its state arrives as LinkState events.</summary>
         public readonly bool External;
         public RelayIpcServer? Relay;
+
+        /// <summary>SE-2194: the relay that carries a client's frames on this node (its session's relay).</summary>
+        public Func<ulong, RelayIpcServer?>? RelayFor;
         public volatile bool ExternalConnected;
 
         /// <summary>The link can carry frames now: the LiteNetLib peer is connected, or gateway-rs says its link is.</summary>
