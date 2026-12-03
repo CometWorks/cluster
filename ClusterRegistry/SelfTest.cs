@@ -248,6 +248,7 @@ internal static partial class SelfTest
         ("multiplexing-external", TestMultiplexingExternal),
         ("multi-region-external", TestMultiRegionExternal),
         ("region-link-loss", TestRegionLinkLoss),
+        ("region-link-loss-gateway", TestRegionLinkLossGateway),
         ("region-relay-steam", TestRegionRelaySteam),
         ("region-want", TestRegionWant),
         ("region-tier", TestRegionTier),

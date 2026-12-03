@@ -337,7 +337,13 @@ internal sealed partial class DirectGateway
         Console.WriteLine(
             $"Node link {endpoint} of region relay {relay.Id} disconnected: {reason}"
         );
-        // The clients this relay routes to that node lost their path: reconnect them, as a lost main link does.
+        // The clients this relay routes to that node lost their path: reconnect them, as a lost main link does. A link
+        // that crosses to the main host from a region host under link loss holds them for the window instead (SE-2197).
+        // A link to a node on a region host (the relay's own, say) does not cross to the main host: no hold.
+        TimeSpan? hold =
+            LinkLossHoldAt(endpoint) != null ? null
+            : LinkLossHoldForTest != null ? LinkLossHoldForTest(relay.Id)
+            : _registry?.LinkLossHoldOfHost(relay.Id);
         if (_nodes.TryGetValue(endpoint, out NodeLink? link))
             foreach (ClientSession session in link.Clients.Values)
                 if (
@@ -346,9 +352,27 @@ internal sealed partial class DirectGateway
                     && !session.SwitchingBackend
                     && session.DisconnectReason == null
                 )
-                    ThreadPool.QueueUserWorkItem(_ =>
-                        ForceReconnect(session, "region-relay-node-link-lost")
-                    );
+                {
+                    if (hold is { } window)
+                        HoldForLinkLoss(
+                            session,
+                            link,
+                            window,
+                            $"node link {endpoint} of region relay {relay.Id}",
+                            () => up.IsSet,
+                            () =>
+                                (
+                                    LinkLossHoldForTest != null
+                                        ? LinkLossHoldForTest(relay.Id)
+                                        : _registry?.LinkLossHoldOfHost(relay.Id)
+                                ) != null,
+                            "region-relay-node-link-lost"
+                        );
+                    else
+                        ThreadPool.QueueUserWorkItem(_ =>
+                            ForceReconnect(session, "region-relay-node-link-lost")
+                        );
+                }
     }
 
     private static void EnsureRegionLink(RelayContext relay, IPEndPoint endpoint)
