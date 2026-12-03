@@ -28,13 +28,43 @@ import time
 from cluster import ClusterError, wait_until
 from scenarios_core import _handover_url, _lines
 
+import base64
+import urllib.request
+
 import netem
 import remote as multiregion
+from clients import REMOTE_PASSWORD, REMOTE_USER
 from rigconfig import load
 
 REGION_NODES = ("node-2", "node-3")
 SHORT_CUT_S = 30
 FENCE = r"registry epoch fenced|registry rejection is terminal|node admission failed terminally|registration heartbeat rejected"
+
+
+def in_game(bench, client_id: int) -> bool:
+    """One plain read of the client's character, without the Remote client's 503 retries and back-off: True while
+    it has a living character, False on a 503, an error or no answer."""
+    auth = base64.b64encode(f"{REMOTE_USER}:{REMOTE_PASSWORD}".encode()).decode()
+    request = urllib.request.Request(f"{bench.clients[client_id].url}/v1/character",
+                                     headers={"Authorization": "Basic " + auth})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            character = json.loads(response.read().decode() or "null")
+    except Exception:  # noqa: BLE001 - a 503 or no answer: not in the game
+        return False
+    return bool(character) and character.get("state") != "dead"
+
+
+def leave_times(bench, clients, started: float, timeout: float) -> dict:
+    """Each client's own leave time in seconds since ``started`` (None: still in the game at the timeout)."""
+    left = {c: None for c in clients}
+    deadline = time.time() + timeout
+    while time.time() < deadline and any(v is None for v in left.values()):
+        for c in clients:
+            if left[c] is None and not in_game(bench, c):
+                left[c] = round(time.time() - started, 1)
+        time.sleep(1)
+    return left
 
 
 def p2_region_link_loss(bench) -> None:
@@ -132,7 +162,7 @@ def p2_region_link_loss(bench) -> None:
         during = regions()
         # The server-side probe reads characters through the main side, which cannot see node-2 now: ask client 2.
         time.sleep(5)
-        local = {"inGame": bench.living_character(2) is not None, "atS": round(time.time() - started, 1)}
+        local = {"inGame": in_game(bench, 2), "client1InGame": in_game(bench, 1), "atS": round(time.time() - started, 1)}
     finally:
         restore.join()
         timings["short.cutS"] = round(time.time() - started, 1)
@@ -239,9 +269,11 @@ def p2_region_link_loss(bench) -> None:
                                "node-1 to recover the region probes")
         timings["long.recoveredAfterS"] = round(time.time() - started, 1)
         states = registry_states()
-        gone = wait_until(lambda: all(bench.living_character(c) is None for c in (1, 2)) or None, 180,
-                          "both clients to leave the game")
-        timings["long.clientsGoneAfterS"] = round(time.time() - started, 1)
+        # The recovery wait above can outlast a client's leave, so also read the relays' logs; the poll records
+        # each client's own leave time from here on.
+        left = leave_times(bench, (1, 2), started, 240)
+        timings.update({f"long.client{c}LeftAfterS": t for c, t in left.items()})
+        gone = all(t is not None for t in left.values())
     finally:
         cut(False)
         timings["long.cutS"] = round(time.time() - started, 1)
