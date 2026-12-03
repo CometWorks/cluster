@@ -261,27 +261,39 @@ def p3_con_ledger(bench) -> None:
         expect("abandon after the failover", REWARD + COLLATERAL, 0)
         ledger.wait_listed("failover: no node lists the abandoned contract any more", failover, acceptor, False)
 
-        # -- both answers to an acceptance lost: that attempt withdraws its own acceptance --
+        # -- both answers to an acceptance lost --
+        # Blocking (wa.asyncCommands=false): that attempt withdraws its own acceptance. SE-2201, asynchronous: a mod's or
+        # station's acceptance answers at once and the outbox retries the same operation until the WA answers, so it ends
+        # accepted exactly once.
         holder = _all_partitions(bench).get(partition) or "node-1"
+        asynchronous = ledger.node(holder, "/config")["values"].get("wa.asyncCommands") == "true"
         lost = ledger.post(holder, block)
         expect("posted for the lost acceptance", -REWARD, 0)
         ledger.node(holder, "/test-drop-command-responses?subsystem=contracts&count=2", "POST")
         answer = ledger.node(holder, f"/contract-test-accept?contract={lost}&identity={acceptor}&block={block}", "POST")
         bench.record("accept-lost-replies", answer)
-        dropped = ledger.node(holder, "/test-drop-command-responses")
-        _require(bench, "lost accept: both answers to the acceptance were dropped", dropped.get("dropped") == 2,
-                 json.dumps(dropped))
-        bench.check("lost accept: the node refused the unanswered acceptance", not answer.get("accepted"),
-                    json.dumps(answer))
-        expect("lost accept: the collateral came back", 0, 0)
-        ledger.wait_listed("lost accept: the winning attempt withdrew its own acceptance everywhere", lost, acceptor, False)
-        # SE-1925: the withdrawal puts the offer back, so the poster's reward is not lost with it.
-        retried = _poll(lambda: ledger.node(
-            holder, f"/contract-test-accept?contract={lost}&identity={acceptor}&block={block}", "POST"
-        ).get("accepted") or None, 30, interval=2)
-        bench.check("lost accept: the offer came back and a new acceptance takes it", retried is not None)
-        expect("lost accept: accepted again", 0, -COLLATERAL)
-        ledger.wait_listed("lost accept: the new acceptance is listed everywhere", lost, acceptor, True)
+        dropped = _poll(lambda: (lambda d: d if d.get("dropped") == 2 else None)(
+            ledger.node(holder, "/test-drop-command-responses")), 60 if asynchronous else 1, interval=1)
+        _require(bench, "lost accept: both answers to the acceptance were dropped", dropped is not None,
+                 json.dumps(ledger.node(holder, "/test-drop-command-responses")))
+        if asynchronous:
+            bench.check("lost accept (async): the node answered at once", bool(answer.get("accepted")),
+                        json.dumps(answer))
+            expect("lost accept (async): the outbox's retry accepted it once", 0, -COLLATERAL)
+            ledger.wait_listed("lost accept (async): the acceptance is listed everywhere", lost, acceptor, True)
+        else:
+            bench.check("lost accept: the node refused the unanswered acceptance", not answer.get("accepted"),
+                        json.dumps(answer))
+            expect("lost accept: the collateral came back", 0, 0)
+            ledger.wait_listed("lost accept: the winning attempt withdrew its own acceptance everywhere", lost, acceptor,
+                               False)
+            # SE-1925: the withdrawal puts the offer back, so the poster's reward is not lost with it.
+            retried = _poll(lambda: ledger.node(
+                holder, f"/contract-test-accept?contract={lost}&identity={acceptor}&block={block}", "POST"
+            ).get("accepted") or None, 30, interval=2)
+            bench.check("lost accept: the offer came back and a new acceptance takes it", retried is not None)
+            expect("lost accept: accepted again", 0, -COLLATERAL)
+            ledger.wait_listed("lost accept: the new acceptance is listed everywhere", lost, acceptor, True)
         answer = ledger.node(holder, f"/contract-test-abandon?contract={lost}&identity={acceptor}", "POST")
         bench.check("lost accept: the contract can be abandoned", answer.get("result") == "Success", json.dumps(answer))
         expect("lost accept: abandoned, the reward went back", REWARD + COLLATERAL, 0)
@@ -292,8 +304,27 @@ def p3_con_ledger(bench) -> None:
         reply = ledger.node(holder, f"/contract-test-strand-reservation?contract={stranded}&identity={acceptor}", "POST")
         _require(bench, "stranded: the World Authority reserved the offer", reply.get("Success") is True, json.dumps(reply))
         answer = ledger.node(holder, f"/contract-test-accept?contract={stranded}&identity={acceptor}&block={block}", "POST")
-        bench.check("stranded: a live reservation refuses another acceptance", not answer.get("accepted"), json.dumps(answer))
+        if asynchronous:
+            # SE-2201: the WA's refusal comes after the answer; the node drops the acceptance and refunds the deposit.
+            bench.check("stranded (async): the WA refused the acceptance late and the node refunded it",
+                        _node_line(bench, holder, f"contract_accept_refused id={stranded} .*async=true", 30) is not None,
+                        json.dumps(answer))
+            ledger.wait_listed("stranded (async): the refused acceptance is listed nowhere", stranded, acceptor, False)
+        else:
+            bench.check("stranded: a live reservation refuses another acceptance", not answer.get("accepted"),
+                        json.dumps(answer))
         expect("stranded: the refused acceptance cost nothing", 0, 0)
+
+        def taken_at_wa() -> bool:
+            accepted = ledger.node(
+                holder, f"/contract-test-accept?contract={stranded}&identity={acceptor}&block={block}", "POST"
+            ).get("accepted")
+            if not accepted or not asynchronous:
+                return bool(accepted) or None
+            # Asynchronous: the answer is the node's; the WA's verdict is its listing, or the node's late refusal.
+            verdict = _poll(lambda: True if ledger.active(ledger.wa, stranded, acceptor).get("active") else (
+                False if _node_line(bench, holder, f"contract_accept_refused id={stranded} ", 0.5) else None), 10, 0.5)
+            return verdict or None
 
         def reservation_seconds(value: str) -> None:
             # The World Authority decides expiry; set its config directly, the way p1_wa_heap_limit does.
@@ -307,13 +338,7 @@ def p3_con_ledger(bench) -> None:
 
         reservation_seconds("5")
         try:
-            taken = _poll(
-                lambda: ledger.node(
-                    holder, f"/contract-test-accept?contract={stranded}&identity={acceptor}&block={block}", "POST"
-                ).get("accepted") or None,
-                30,
-                interval=2,
-            )
+            taken = _poll(taken_at_wa, 30, interval=2)
         finally:
             reservation_seconds("900")
         bench.check("stranded: the expired reservation gave way to a new acceptance", taken is not None)

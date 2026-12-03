@@ -216,8 +216,11 @@ def _offline_phase(bench, label: str, timings: dict) -> dict:
     grid = spawned["grid"]
     partition = _wait_partition(bench, "node-1", grid)
     bench.cluster.node("node-1", "/test-game-thread-waits", "POST")
+    # offline.retrySeconds 5: a refused attempt comes round again within the poll (SE-2211: a late clock reply under
+    # the delay can refuse one).
     _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0",
-                                  "offline.graceSeconds": "0", "offline.settleFrames": "0"})
+                                  "offline.graceSeconds": "0", "offline.settleFrames": "0",
+                                  "offline.retrySeconds": "5"})
     started = time.monotonic()
     row = _poll(lambda: _offline_row(bench, partition), 180, 2)
     timings["offlineS"] = round(time.monotonic() - started, 2)
