@@ -346,7 +346,7 @@ def region_layout(spec: dict, hosts: dict, ports: dict) -> dict | None:
     # Quasar Host's runRoot (<state>/conversions/<32 hex>/runtime) alone can take 100.
     socket_path = "../gateway-relay.sock"
     return {"home": home, "relays": relays, "deadSeconds": dead, "ipcPorts": ipc_ports, "socket": socket_path,
-            "file": {"regions": regions, "hostRegions": host_regions, "relays": [
+            "file": {"regions": regions, "hostRegions": host_regions, "regionLink": {"rttMs": round(rtt)}, "relays": [
                 {"id": host_id, "region": r["region"], "ipcListen": r["ipcListen"], "steam": r["steam"],
                  "direct": r["direct"], "serverName": r["serverName"], "holdSeconds": hold, "deadSeconds": dead}
                 for host_id, r in sorted(relays.items())]}}

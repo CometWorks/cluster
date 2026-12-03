@@ -420,7 +420,8 @@ internal sealed partial class DirectGateway
                     await relay.Server.RequestAsync(
                         RelayIpcType.Status,
                         new { purpose = "steam-identity" },
-                        TimeSpan.FromSeconds(2)
+                        // SE-2199: a region relay is a region link away (SE-2192's base + k × rtt).
+                        TimeSpan.FromSeconds(2) + 2 * LinkRoundTrip()
                     )
                 ).Json;
                 if (SteamServerIdOf(status) is ulong serverId)

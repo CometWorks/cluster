@@ -454,6 +454,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             throw new InvalidOperationException(
                 "This Gateway build cannot take over the running nodes: " + refusal
             );
+        // SE-2199: regionLink.rttMs from the deployment (hosts file or managed spec, through the relays file) is the
+        // handover config value every RTT-aware timeout reads, on the nodes and here (LinkRoundTrip).
+        if (
+            _registry != null
+            && options.RegionPolicy?.RegionLinkRttMs is int rttMs
+            && _registry.HandoverConfig().Values.GetValueOrDefault("regionLink.rttMs")
+                != rttMs.ToString(CultureInfo.InvariantCulture)
+        )
+            _registry.SetHandoverConfig(
+                new Dictionary<string, string?>
+                {
+                    ["regionLink.rttMs"] = rttMs.ToString(CultureInfo.InvariantCulture),
+                }
+            );
         if (_registry != null)
         {
             _registry.EventSink = (type, target, data) =>

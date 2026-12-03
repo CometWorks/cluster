@@ -265,6 +265,7 @@ class ManagedPreparationTest(unittest.TestCase):
                 self.assertEqual({"eu": "eu", "us": "us"}.items(), {
                     "eu": relays_file["hostRegions"]["host-1"], "us": relays_file["hostRegions"]["host-2"]}.items())
                 self.assertEqual(region_spec["regions"], relays_file["regions"])
+                self.assertEqual({"rttMs": 250}, relays_file["regionLink"])  # SE-2199
                 self.assertEqual([{"id": "host-2", "region": "us", "ipcListen": "127.0.0.1:29616",
                                    "steam": "0.0.0.0:28000", "direct": "127.0.0.2:27116",
                                    "serverName": "Test US East", "holdSeconds": 120, "deadSeconds": 10.0}],
