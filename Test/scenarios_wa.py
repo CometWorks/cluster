@@ -1060,6 +1060,7 @@ def _bank_race(bench, ctx) -> None:
              _poll(lambda: _balances(bench, owner, after_credit, ("wa-1",)) and debt() == debt_after or None,
                    HANDOVER_TIMEOUT),
              json.dumps({"wa": _balance(bench, "wa-1", owner), "debt": debt()}))
+    ctx.bank_balance, ctx.bank_debt = after_credit, debt_after
     bench.record("world-authority-banking", {"create": create, "race": results, "dedup": ctx.bank_dedup})
 
 
@@ -1198,7 +1199,11 @@ def _failover(bench, ctx) -> None:
                 restored_identity.get("exists") and restored_identity.get("name") == ctx.identity_name, json.dumps(restored_identity))
     bench.check("the replacement WA restored the Gateway player binding identity", bool(restored_binding.get("exists")))
     bench.check("the replacement WA restored the catalogued bank balance",
-                restored_bank.get("exists") and restored_bank.get("balance") == 45, json.dumps(restored_bank))
+                restored_bank.get("exists") and restored_bank.get("balance") == ctx.bank_balance, json.dumps(restored_bank))
+    if ctx.bank_debt:
+        restored_debt = (_try(bench, "wa-2", f"/test-store-debt?ownerId={ctx.bank_owner}") or {}).get("debt")
+        bench.check("the replacement WA kept the store debt", restored_debt == ctx.bank_debt,
+                    json.dumps({"debt": restored_debt, "expected": ctx.bank_debt}))
     rep, accept = restored_faction.get("reputation"), restored_faction.get("acceptHumans")
     same_faction = restored_faction.get("exists") and restored_faction.get("factionId") == fid
     # #1318: the post-save 999/true mutations were answered, so the WA journaled them before it answered, and the
@@ -1218,7 +1223,7 @@ def _failover(bench, ctx) -> None:
                 "bank": _balance(bench, node_id, ctx.bank_owner) or {},
                 "faction": _faction(bench, node_id, tag=ctx.faction_tag, identityId=founder) or {}}
         return all(r["identity"].get("exists") and r["identity"].get("name") == ctx.identity_name
-                   and r["bank"].get("exists") and r["bank"].get("balance") == 45
+                   and r["bank"].get("exists") and r["bank"].get("balance") == ctx.bank_balance
                    and r["faction"].get("exists") and r["faction"].get("factionId") == fid
                    and r["faction"].get("reputation") == rep and r["faction"].get("acceptHumans") == accept
                    for r in replicas.values())
