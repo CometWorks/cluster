@@ -43,6 +43,8 @@ internal sealed partial class DirectGateway
         ["rotationPublication"] = "v1",
         ["playerModeration"] = "v1",
         ["playerAccess"] = "v1",
+        ["playerAccessGrace"] = "v1",
+        ["playerAccessLobby"] = "v1",
         ["lobbyAnchor"] = "v1",
         ["lobbyMove"] = "v1",
         ["offlinePartitions"] = "v1",
