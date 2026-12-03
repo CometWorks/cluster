@@ -573,6 +573,10 @@ def p1_hnd_04(bench) -> None:
                                               f"&generation={old_generation}")
         bench.check("the paused source is captured and retained",
                     source.get("captured") is True and source.get("released") is False, json.dumps(source)[:200])
+        # SE-2228: the capture exported the client's packet ids and the target continues from them, so the source
+        # must not send the client anything until the handover ends (it sent an empty state sync every 0.4 s).
+        ids_at_pause = bench.cluster.node("node-1", f"/client-packet-ids?client={CLIENT_ID}")
+        paused_at = time.monotonic()
 
         transfers = _grid_ops(api, {"sets": [
             {"type": "inventory_transfer", "gridId": grid, "min": source_min, "inventoryIndex": 0, "itemId": item,
@@ -602,6 +606,13 @@ def p1_hnd_04(bench) -> None:
                     f"grew by {queued_after - queued_before}")
         state = bench.cluster.get(f"/registry/handovers?id={transfer}")["State"]
         bench.check("the registry did not advance while the capture pause was held", state in (0, "Begun"), str(state))
+        time.sleep(max(0.0, 1.5 - (time.monotonic() - paused_at)))
+        ids_later = bench.cluster.node("node-1", f"/client-packet-ids?client={CLIENT_ID}")
+        bench.record("counters-packet-ids", {"atPause": ids_at_pause, "later": ids_later})
+        bench.check("the source sent the switching client nothing after exporting its view",
+                    ids_at_pause.get("connected") is True
+                    and all(ids_later.get(key) == ids_at_pause.get(key) for key in ("stateSync", "streaming")),
+                    f"at the pause {ids_at_pause}, {time.monotonic() - paused_at:.1f} s later {ids_later}")
         source = bench.cluster.node("node-1", f"/status?transferId={transfer}&partition={partition}"
                                               f"&generation={old_generation}")
         bench.check("the source capture was not released while paused",
@@ -631,7 +642,20 @@ def p1_hnd_04(bench) -> None:
             return None
         return final == (COUNTERS_TOTAL_RAW - COUNTERS_TRANSFERS * COUNTERS_UNIT_RAW, COUNTERS_TRANSFERS * COUNTERS_UNIT_RAW)
 
-    bench.check("the final inventory amounts are exactly 45000000/19000000", _poll(converged, HANDOVER_TIMEOUT) is not None,
+    amounts_converged = _poll(converged, HANDOVER_TIMEOUT) is not None
+    # SE-2199 hosts-on 64000000/19000000: tell a stale client view from a real duplicate. Each node's own items for
+    # both inventories and its record of what the client holds (message id, unacknowledged deltas), pass or fail.
+    evidence = {"client": final}
+    for name, block_min in (("source", source_min), ("destination", destination_min)):
+        cell = ",".join(str(axis) for axis in block_min)
+        for node_id in ("node-1", "node-2"):
+            try:
+                evidence[f"{node_id}-{name}"] = bench.cluster.node(
+                    node_id, f"/inv-dupe-test-state?grid={grid}&cell={cell}&client={CLIENT_ID}")
+            except ClusterError as error:
+                evidence[f"{node_id}-{name}"] = str(error)[:300]
+    bench.record("counters-inventory-evidence", evidence)
+    bench.check("the final inventory amounts are exactly 45000000/19000000", amounts_converged,
                 f"{final[0]}/{final[1]}")
     bench.check("the final inventory total is conserved",
                 None not in final and sum(final) == COUNTERS_TOTAL_RAW, str(final))
