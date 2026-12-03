@@ -707,6 +707,12 @@ public static class ReplicationClientViewPatch
     public static void Finish(MyReplicationServer server, Endpoint endpoint) =>
         Suspended.GetOrCreateValue(server).Remove(endpoint);
 
+    /// <summary>SE-2228 self-test: marks a client suspended as Prune does, without a view to prune.</summary>
+    internal static void SuspendForSelfTest(MyReplicationServer server, Endpoint endpoint) =>
+        Suspended
+            .GetOrCreateValue(server)
+            .Add(endpoint, new List<KeyValuePair<IMyReplicable, byte>>());
+
     /// <summary>SE-2228: the client's view was exported for a handover and not yet resumed or finished.</summary>
     public static bool IsSuspended(MyReplicationServer server, Endpoint endpoint) =>
         Suspended.TryGetValue(
