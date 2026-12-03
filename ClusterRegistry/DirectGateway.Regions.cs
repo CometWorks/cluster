@@ -62,7 +62,9 @@ internal sealed partial class DirectGateway
 
     /// <summary>A node's region: its host's region from the hosts file, else the main relay's.</summary>
     private string RegionOfNode(string node) =>
-        TestNodeRegions?.GetValueOrDefault(node) ?? _registry?.RegionOfNode(node) ?? _options.Region;
+        TestNodeRegions?.GetValueOrDefault(node)
+        ?? _registry?.RegionOfNode(node)
+        ?? _options.Region;
 
     /// <summary>
     /// region-scenario: the region part of one balance pass on the given reports and clock, as the loop runs it.
@@ -78,10 +80,7 @@ internal sealed partial class DirectGateway
         lock (_balanceMigrations)
             foreach ((PartitionReport report, string node) in nodes)
             foreach (PartitionInfo partition in report.Partitions)
-                if (
-                    _balanceMigrations.TryGetValue(partition.Id, out var pin)
-                    && pin.Target == node
-                )
+                if (_balanceMigrations.TryGetValue(partition.Id, out var pin) && pin.Target == node)
                     _balanceMigrations.Remove(partition.Id);
         List<RegionPlan> made = [];
         RegionInputs? inputs = RegionPass(
@@ -294,6 +293,18 @@ internal sealed partial class DirectGateway
                     : Interlocked.Read(ref relay.LostAtTicks) != 0 ? "hold"
                     : "lost",
                     holdSecondsLeft = HoldSecondsLeft(relay, now),
+                })
+                .ToArray(),
+            // SE-2197 (§11): the Registry's side of each region host's link, from its nodes' heartbeats.
+            linkLoss = (_registry?.LinkLossStatus() ?? [])
+                .Select(x => new
+                {
+                    host = x.Host,
+                    state = x.State,
+                    holdSeconds = x.HoldSeconds,
+                    holdSecondsLeft = x.HoldSecondsLeft,
+                    openedAt = x.Opened,
+                    resumedAt = x.Resumed,
                 })
                 .ToArray(),
             balancingPaused = _balancePauseReason,

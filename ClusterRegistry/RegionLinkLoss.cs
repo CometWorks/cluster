@@ -1,0 +1,224 @@
+using System.Globalization;
+
+namespace ClusterRegistry;
+
+/// <summary>
+/// SE-2197 (Plan/MultiRegion.md §11): link loss to a region host freezes it and resumes it. When no node of a region host
+/// has heartbeated for a lease TTL, a link-loss window opens for that host. Inside it the host's nodes keep their leases
+/// and partitions (no recovery, no Dead), no handover touches them and balancing pauses cluster-wide. A heartbeat inside
+/// the window closes it: nothing was lost. When the window runs out the nodes' leases lapse as usual, they are declared
+/// Dead and the main host recovers their partitions from the save copies it keeps (<see cref="MainCopyMissing"/>); a node
+/// that comes back later gets 409 on its heartbeat and fences, as before. The network windows of T-0321 do the same
+/// inside fixed clock windows; this window is opened by detection.
+/// </summary>
+internal sealed partial class GatewayRegistry
+{
+    /// <summary>
+    /// The region hosts (hosts-file names, as nodes report them in <c>Host</c>) and their hold windows in seconds: the
+    /// region relays' hosts with their <c>holdSeconds</c>, and <c>CLUSTER_REGION_LINK_HOSTS</c>. Empty: no link-loss hold.
+    /// </summary>
+    internal IReadOnlyDictionary<string, double> RegionLinkHosts { get; set; } =
+        new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>§11: balancing resumes after this much quiet since the last return. A cut inside it continues the window.</summary>
+    internal static readonly TimeSpan LinkLossQuiet = TimeSpan.FromSeconds(30);
+
+    private sealed class LinkLossWindow
+    {
+        public DateTimeOffset Opened;
+        public DateTimeOffset? Resumed;
+        public bool Expired;
+    }
+
+    private readonly Dictionary<string, LinkLossWindow> _linkLoss = new(
+        StringComparer.OrdinalIgnoreCase
+    );
+
+    /// <summary><c>CLUSTER_REGION_LINK_HOSTS</c> = "host[=seconds],...": region hosts without a relay of their own.</summary>
+    internal static Dictionary<string, double> RegionLinkHostsFrom(
+        IEnumerable<RegionRelayOptions>? relays,
+        Func<string, string?>? environment = null
+    )
+    {
+        var hosts = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (RegionRelayOptions relay in relays ?? [])
+            hosts[relay.Id] = relay.HoldSeconds;
+        string? value = (environment ?? Environment.GetEnvironmentVariable)(
+            "CLUSTER_REGION_LINK_HOSTS"
+        );
+        foreach (
+            string item in (value ?? "").Split(
+                ',',
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
+            )
+        )
+        {
+            string[] parts = item.Split('=', 2, StringSplitOptions.TrimEntries);
+            double seconds = RegionRelayOptions.DefaultHoldSeconds;
+            if (
+                parts[0].Length == 0
+                || parts.Length == 2
+                    && (
+                        !double.TryParse(
+                            parts[1],
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out seconds
+                        )
+                        || seconds < 0
+                    )
+            )
+                throw new ArgumentException(
+                    $"CLUSTER_REGION_LINK_HOSTS entry '{item}' is not host or host=seconds"
+                );
+            hosts[parts[0]] = seconds;
+        }
+        return hosts;
+    }
+
+    private bool IsRegionHost(string? host) => host != null && RegionLinkHosts.ContainsKey(host);
+
+    /// <summary>The window of <paramref name="host"/> holds right now: open, not resumed, not run out. Caller holds _lock.</summary>
+    private bool LinkLossOpen(string? host, DateTimeOffset now) =>
+        host != null
+        && RegionLinkHosts.TryGetValue(host, out double hold)
+        && _linkLoss.TryGetValue(host, out LinkLossWindow? window)
+        && window.Resumed == null
+        && now < window.Opened + TimeSpan.FromSeconds(hold);
+
+    /// <summary>
+    /// Whether the link-loss window of <paramref name="node"/>'s region host holds its lease. Opens the window when the
+    /// node's lease has lapsed and so has every other node's of its host: one node of the host still heartbeating means
+    /// this node failed on its own, not the link. A cut within <see cref="LinkLossQuiet"/> of the last return continues
+    /// that window, so a flapping link cannot hold a host forever. Caller holds _lock.
+    /// </summary>
+    private bool LinkLossHeld(NodeRegistration node, DateTimeOffset now)
+    {
+        if (
+            node.Host is not { } host
+            || !RegionLinkHosts.TryGetValue(host, out double hold)
+            || node.State is not (NodeState.Active or NodeState.Closed)
+        )
+            return false;
+        TimeSpan length = TimeSpan.FromSeconds(hold);
+        if (_linkLoss.TryGetValue(host, out LinkLossWindow? window) && window.Resumed == null)
+        {
+            if (now < window.Opened + length)
+                return true;
+            if (!window.Expired)
+            {
+                window.Expired = true;
+                Console.WriteLine(
+                    $"link-loss: region host {host} stayed silent for the whole {hold:0.#} s window (opened {window.Opened:O}); "
+                        + "its nodes' leases lapse now, they are declared Dead and the main host recovers their partitions from saves"
+                );
+            }
+            return false;
+        }
+        if (node.LeaseExpires > now)
+            return false;
+        if (
+            _state.Nodes.Values.Any(x =>
+                x.State is NodeState.Active or NodeState.Closed
+                && string.Equals(x.Host, host, StringComparison.OrdinalIgnoreCase)
+                && x.LeaseExpires > now
+            )
+        )
+            return false;
+        DateTimeOffset opened =
+            window is { Resumed: { } resumed } && now - resumed < LinkLossQuiet
+                ? window.Opened
+                : node.LeaseExpires;
+        _linkLoss[host] = new LinkLossWindow { Opened = opened };
+        Console.WriteLine(
+            $"link-loss: no heartbeat from any node of region host {host} for a lease TTL; holding their leases and "
+                + $"partitions for {hold:0.#} s from {opened:O}"
+                + (opened != node.LeaseExpires ? " (the link flapped: the window continues)" : "")
+                + "; balancing paused, no handover into or out of the host"
+        );
+        return LinkLossHeld(node, now);
+    }
+
+    /// <summary>A heartbeat of a node on a region host was accepted: its window, if open, closes. Caller holds _lock.</summary>
+    private void LinkLossHeard(NodeRegistration node, DateTimeOffset now)
+    {
+        if (
+            node.Host is not { } host
+            || !_linkLoss.TryGetValue(host, out LinkLossWindow? window)
+            || window.Resumed != null
+        )
+            return;
+        window.Resumed = now;
+        Console.WriteLine(
+            $"link-loss: region host {host} is back after {(now - window.Opened).TotalSeconds:0.#} s "
+                + (
+                    window.Expired
+                        ? "- after its window ran out; its old nodes fence on their next heartbeat"
+                        : $"inside its {RegionLinkHosts.GetValueOrDefault(host):0.#} s window; nothing lost"
+                )
+                + $"; balancing resumes after {LinkLossQuiet.TotalSeconds:0} s of quiet"
+        );
+    }
+
+    /// <summary>For the balancer: <c>link-loss &lt;host&gt;</c> while a window holds or within the quiet after a return.</summary>
+    public string? LinkLossPause()
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = _clock();
+            foreach ((string host, LinkLossWindow window) in _linkLoss)
+                if (LinkLossOpen(host, now))
+                    return "link-loss " + host;
+            foreach ((string host, LinkLossWindow window) in _linkLoss)
+                if (window.Resumed is { } resumed && now - resumed < LinkLossQuiet)
+                    return "link-loss " + host + " (quiet after its return)";
+            return null;
+        }
+    }
+
+    /// <summary>/admin/v1/regions: per region host its node link (up, held, lost) and the seconds its window has left.</summary>
+    public IReadOnlyList<RegionLinkState> LinkLossStatus()
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = _clock();
+            var rows = new List<RegionLinkState>();
+            foreach ((string host, double hold) in RegionLinkHosts)
+            {
+                _linkLoss.TryGetValue(host, out LinkLossWindow? window);
+                string state =
+                    window == null || window.Resumed != null ? "up"
+                    : LinkLossOpen(host, now) ? "held"
+                    : "lost";
+                double? left =
+                    state == "held"
+                        ? Math.Round(
+                            (window!.Opened + TimeSpan.FromSeconds(hold) - now).TotalSeconds,
+                            1
+                        )
+                        : null;
+                rows.Add(
+                    new RegionLinkState(host, state, hold, left, window?.Opened, window?.Resumed)
+                );
+            }
+            return rows;
+        }
+    }
+
+    /// <summary>
+    /// §11: a save copy set that a region host's loss would leave without a main-host copy. With region hosts configured
+    /// the replica queue keeps one usable copy of every save on a host that is not a region host, and copy trim never
+    /// drops the last such copy. True when every counted host is a region host.
+    /// </summary>
+    private bool MainCopyMissing(IEnumerable<string?> hosts) =>
+        RegionLinkHosts.Count != 0 && hosts.All(IsRegionHost);
+}
+
+internal sealed record RegionLinkState(
+    string Host,
+    string State,
+    double HoldSeconds,
+    double? HoldSecondsLeft,
+    DateTimeOffset? Opened,
+    DateTimeOffset? Resumed
+);
