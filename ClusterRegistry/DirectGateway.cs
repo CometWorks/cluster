@@ -662,6 +662,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             _relay?.Dispose();
             _regionSweep?.Dispose();
+            _playerRegionTimer?.Dispose();
+            _playerRegions?.Save();
             foreach (RelayContext region in _regionRelays)
                 region.Server.Dispose();
         }
@@ -1153,6 +1155,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         && pauseReason == null
                     )
                     {
+                        // SE-2195: the region tier runs first, without the cooldown; its nodes sit out the load pass.
+                        RegionInputs? regions = RegionPass(reports, model, routed, out HashSet<string> regionEngaged);
                         // Viktor 2026-08-24: with ZERO clients connected - startup before the fleet
                         // joins, the nightly idle window - migration lag has no audience, so the whole
                         // optimizer plan pins at once and the cluster converges in one train instead
@@ -1207,7 +1211,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 gate,
                                 null,
                                 heavy,
-                                HeavyCooling
+                                HeavyCooling,
+                                regions
                             );
                             if (resident.Count != 0)
                                 LogResidenceHeld(
@@ -1226,7 +1231,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         gate,
                                         null,
                                         heavy,
-                                        HeavyCooling
+                                        HeavyCooling,
+                                        regions
                                     )
                                 );
                             _balancePace.Passed(
@@ -1262,6 +1268,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 {
                                     PinMigration(step.Members, step.Target);
                                     LogBalancePin(step, model);
+                                    RegionCrossed(regions, planNodes, step);
                                 }
                                 _lastBalanceMove = DateTime.UtcNow;
                             }
@@ -1275,7 +1282,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             )
                         )
                         {
-                            IReadOnlySet<string> busy = BusyMigrationNodes(reports);
+                            IReadOnlySet<string> busy = regionEngaged.Count == 0
+                                ? BusyMigrationNodes(reports)
+                                : new HashSet<string>([.. BusyMigrationNodes(reports), .. regionEngaged]);
                             IReadOnlySet<string>? overBudget = _balancePace.OverBudget(
                                 model,
                                 paceNow
@@ -1293,7 +1302,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 gate,
                                 overBudget,
                                 heavy,
-                                HeavyCooling
+                                HeavyCooling,
+                                regions
                             );
                             if (resident.Count != 0)
                                 LogResidenceHeld(
@@ -1312,7 +1322,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         gate,
                                         overBudget,
                                         heavy,
-                                        HeavyCooling
+                                        HeavyCooling,
+                                        regions
                                     )
                                 );
                             _balanceDiagnostics = new BalanceDiagnostics(
@@ -1334,6 +1345,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 _lastBalanceMove = DateTime.UtcNow;
                                 _balancePace.Pinned(plan.Target, paceNow);
                                 LogBalancePin(plan, model);
+                                RegionCrossed(regions, planNodes, plan);
                                 if (
                                     plan.Kind
                                     is RebalanceKind.HeavySplit
@@ -2722,6 +2734,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         Evacuate,
         HeavySplit,
         HeavyDedicate,
+        Region,
     }
 
     internal readonly record struct RebalancePlan(
@@ -2758,7 +2771,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool LoadUnit = true,
         bool Heavy = false,
         bool Free = false,
-        bool Content = false
+        bool Content = false,
+        // SE-2195: ms a move to each node pays for leaving a region the unit wants more (RegionPenalty); null = none.
+        double[]? RegionPenalty = null
     );
 
     /// <summary>
@@ -2934,7 +2949,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // audience steers big movers toward client-quiet nodes when an alternative exists;
                 // it never blocks a needed move (a lone candidate still wins).
                 if (assign[i] != components[i].Node)
-                    cost += components[i].CostMs * (1 + (nodeClients?[assign[i]] ?? 0));
+                    cost +=
+                        components[i].CostMs * (1 + (nodeClients?[assign[i]] ?? 0))
+                        + (components[i].RegionPenalty?[assign[i]] ?? 0);
             }
             long peak = load.Max();
             double meanOthers = (load.Sum() - peak) / (double)(nodeCount - 1);
@@ -3161,7 +3178,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         double? gate = null,
         IReadOnlySet<string>? overBudget = null,
         IReadOnlySet<ulong>? heavy = null,
-        Func<ulong, bool>? heavyCooling = null
+        Func<ulong, bool>? heavyCooling = null,
+        RegionInputs? regions = null
     ) =>
         ChooseRebalancePlans(
             nodes,
@@ -3176,7 +3194,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             gate,
             overBudget,
             heavy,
-            heavyCooling
+            heavyCooling,
+            regions
         );
 
     internal static RebalancePlan[] ChooseRebalancePlans(
@@ -3203,7 +3222,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         double? gate = null,
         IReadOnlySet<string>? overBudget = null,
         IReadOnlySet<ulong>? heavy = null,
-        Func<ulong, bool>? heavyCooling = null
+        Func<ulong, bool>? heavyCooling = null,
+        RegionInputs? regions = null
     )
     {
         // #1454: heavy (HeavyMembers: the member ids of the heavy units) and heavyCooling (a heavy unit moved recently)
@@ -3350,7 +3370,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         isLoadUnit,
                         isHeavy,
                         movable && !inFlight,
-                        pcu > 0 || clients > 0
+                        pcu > 0 || clients > 0,
+                        RegionPenalty(members, n, regions, model)
                     )
                 );
             }
@@ -3657,6 +3678,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     / (
                         1.0
                         + (components[i].CostMs + model.HitchMsPerMove) * (1 + nodeClientLoad[t])
+                        + (components[i].RegionPenalty?[t] ?? 0)
                     );
                 candidates.Add(
                     (
@@ -3689,7 +3711,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             double score =
                 reduction
-                / (1.0 + (components[i].CostMs + model.HitchMsPerMove) * (1 + nodeClientLoad[t]));
+                / (
+                    1.0
+                    + (components[i].CostMs + model.HitchMsPerMove) * (1 + nodeClientLoad[t])
+                    + (components[i].RegionPenalty?[t] ?? 0)
+                );
             candidates.Add(
                 (
                     1,

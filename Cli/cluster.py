@@ -670,7 +670,9 @@ def hosts_file_request(spec: dict, sha256: str) -> dict:
     def mb(gb):
         return None if gb is None else int(round(gb * 1024))
     return {"hosts": {name: {"serving": entry["serving"], "spares": entry["spares"],
-                             "ramFloorMb": mb(entry.get("ramFloorGb")), "diskFloorMb": mb(entry.get("diskFloorGb"))}
+                             "ramFloorMb": mb(entry.get("ramFloorGb")), "diskFloorMb": mb(entry.get("diskFloorGb")),
+                             # SE-2195: the balancer's node regions (HostTargetSpec.Region).
+                             **({"region": entry["region"]} if "region" in entry else {})}
                       for name, entry in spec["hosts"].items()},
             "sha256": sha256}
 
