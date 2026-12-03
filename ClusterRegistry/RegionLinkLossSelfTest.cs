@@ -55,7 +55,16 @@ internal static partial class SelfTest
                         S,
                         "short cut: a handover into a held region node is refused"
                     );
-                    advance(10); // 25 s silent: the link comes back
+                    advance(10); // 25 s silent: the link comes back, r1 first
+                    beat(m1);
+                    beat(r1);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r2") && Owner(registry, 8) == "r2",
+                        S,
+                        "return: a node not heard yet keeps its lease while the first one is back"
+                    );
+                    advance(2);
                     beat(m1);
                     beat(r1);
                     beat(r2);
@@ -227,7 +236,11 @@ internal static partial class SelfTest
                     advance(2);
                     beat(m1);
                     beat(r2);
-                    advance(8.5); // r1 lapsed 0.5 s ago, r2 has 1.5 s left
+                    advance(1);
+                    // r2's own heartbeat without its partitions, as the node's runtime heartbeat sends it: its node
+                    // lease runs 1 s past its partition lease.
+                    registry.Heartbeat(r2.Node, r2.Epoch, []);
+                    advance(7.5); // r1 lapsed 0.5 s ago; r2's partition lease 0.5 s ago, its node lease has 2.5 s left
                     beat(m1);
                     registry.ExpireLeases();
                     MultiHostCheck(
@@ -236,6 +249,19 @@ internal static partial class SelfTest
                             && registry.LinkLossStatus().Single().State == "held",
                         S,
                         "staggered cut: the first node to lapse is held"
+                    );
+                    MultiHostCheck(
+                        Owner(registry, 8) == "r2",
+                        S,
+                        "staggered cut: a partition lease that lapses before its node's is kept"
+                    );
+                    advance(3);
+                    beat(m1);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r2") && Owner(registry, 8) == "r2",
+                        S,
+                        "staggered cut: once r2 lapses too, the window holds its partition"
                     );
                 }
             );

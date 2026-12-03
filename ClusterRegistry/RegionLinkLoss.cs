@@ -118,6 +118,14 @@ internal sealed partial class GatewayRegistry
         }
         if (node.LeaseExpires > now)
             return false;
+        // The first node back closes the window; the others lapsed during the cut get one TTL to report in, instead of
+        // looking like nodes that failed on a live host.
+        if (
+            window is { Resumed: { } back, Expired: false }
+            && node.LeaseExpires <= back
+            && now < back + _leaseTtl
+        )
+            return true;
         if (
             _state.Nodes.Values.Any(x =>
                 x.State is NodeState.Active or NodeState.Closed
@@ -139,6 +147,22 @@ internal sealed partial class GatewayRegistry
         );
         return LinkLossHeld(node, now);
     }
+
+    /// <summary>
+    /// A node's own heartbeat and its partition heartbeat are separate, so a cut lapses a region node's partition leases
+    /// up to a heartbeat before the node's lease, while the window cannot open yet. Such a partition waits one more TTL
+    /// for its node: lapsed by then, the window decides; still heartbeating, the partition expires as before. Caller
+    /// holds _lock.
+    /// </summary>
+    private bool RegionPartitionGrace(
+        NodeRegistration holder,
+        PartitionOwnership owner,
+        DateTimeOffset now
+    ) =>
+        IsRegionHost(holder.Host)
+        && holder.State is NodeState.Active or NodeState.Closed
+        && holder.LeaseExpires > now
+        && now < owner.LeaseExpires + _leaseTtl;
 
     /// <summary>A heartbeat of a node on a region host was accepted: its window, if open, closes. Caller holds _lock.</summary>
     private void LinkLossHeard(NodeRegistration node, DateTimeOffset now)

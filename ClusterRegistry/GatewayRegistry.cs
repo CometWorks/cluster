@@ -2326,7 +2326,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                             && !(
                                 _state.Nodes.TryGetValue(x.Node, out NodeRegistration? holder)
                                 && holder.Epoch == x.Epoch
-                                && LeaseHeld(holder, now)
+                                && (LeaseHeld(holder, now) || RegionPartitionGrace(holder, x, now))
                             )
                     )
                 )
