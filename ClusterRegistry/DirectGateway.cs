@@ -4604,6 +4604,30 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // attaching is still in the map, so the same check covers the in-flight case.
             if (_clients.TryGetValue(clientId, out ClientSession? existing))
             {
+                // SE-2197: a player who joins through another relay has left the old one: after a long region link
+                // cut the old relay's session lived on until its own peer timeout (2 min) and refused every join
+                // through the main relay. It ends now and this join is accepted. A move between nodes
+                // (SwitchingBackend) is left alone, and a second join through the same relay is refused as before.
+                if (
+                    request.Relay is { } through
+                    && (existing.Relay ?? _mainRelay) is { } previous
+                    && !ReferenceEquals(through, previous)
+                    && !existing.SwitchingBackend
+                    && existing.DisconnectReason == null
+                )
+                {
+                    Console.WriteLine(
+                        $"Ending client {clientId}'s session through relay {RelayName(previous)}: the player joins again "
+                            + $"through relay {RelayName(through)} (SE-2197)"
+                    );
+                    ForceReconnect(existing, "rejoined-through-another-relay");
+                    // Its relay may never answer for a client that left it: the session goes now, and this join
+                    // goes on.
+                    RemoveDeadSession(existing, "the player joined again through another relay");
+                }
+            }
+            if (_clients.TryGetValue(clientId, out existing))
+            {
                 Interlocked.Increment(ref _singleFlightRefusals);
                 Console.Error.WriteLine(
                     $"Refused second join for identity {clientId} from {request.RemoteEndPoint}: "
@@ -7902,7 +7926,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         ServerDataWanted: _admission.ServerData == null,
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
                         GlobalFreeze: _globalFrozen,
-                        WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing
+                        WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
+                        LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(node.Host)
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -13391,6 +13416,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         return new GatewayPacket(clientId, 0, payload, DeliveryMethod.ReliableOrdered);
     }
 
+    private static string RelayName(RelayContext relay) => relay.IsMain ? "main" : relay.Id;
+
     private void ForceReconnect(ClientSession session, string reason)
     {
         lock (session.RelayLock)
@@ -14484,7 +14511,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // SE-2096: a World Authority swap freezes the global commands: a node holds its pending ones. WaSwap tells
         // the World Authority a swap closed it, so it exits once its Final is registered.
         bool GlobalFreeze = false,
-        bool WaSwap = false
+        bool WaSwap = false,
+        // SE-2197: how long the node keeps the clients of a lost link to another host (0: not at all).
+        double LinkLossHoldSeconds = 0
     );
 
     // SE-1076: ServerDataWanted asks the node for MyCachedServerItem.GetServerData() in its next heartbeat's ServerData
