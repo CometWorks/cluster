@@ -189,6 +189,9 @@ class Bench:
         self.cluster.kill()
         self.cluster.prepare(wipe=True)   # a bench run root is always reset
         if multiregion.enabled():
+            # A selection that names every process is a full start, which a multi-host start can do.
+            if nodes is not None and set(nodes) == {node.node_id for node in self.cluster.config.nodes}:
+                nodes = None
             multiregion.prepare(self.run_root, HOST.package, HOST.test_root)
             if self.log_mirror is None:
                 self.log_mirror = multiregion.LogMirror(self.run_root).start()

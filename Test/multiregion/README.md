@@ -11,6 +11,7 @@ scenarios a WAN latency between hosts breaks.
 | `netem.py` | `apply`, `clear`, `status`, `verify` of the delay on both hosts |
 | `remote.py` | the bench's two-host mode: the scenario's hosts file, the remote host's preparation, the log mirror |
 | `rigconfig.py` | the `CLUSTER_MR_*` settings (`host.env`, see `host.env.example`) |
+| `netns-bed.sh`, `uplink.py` | `--bed netns`: both "hosts" on this machine in unprivileged namespaces |
 
 ## Topology
 
@@ -29,6 +30,25 @@ evidence (`remote-<host>/`).
 
 `CLUSTER_TEST_ROOT` is the hosts file's `runRoot` on both hosts, so it must be a path both logins
 can create, such as `/var/tmp/<name>/runs`.
+
+## Two beds
+
+`--bed hosts` (the default) uses the two machines of `host.env`. It needs ssh from this host's login
+to `CLUSTER_MR_REMOTE_SSH`, sudo for `tc` on both, and firewalls that let each host reach the other's
+node ports.
+
+`--bed netns` runs both sides on this machine and needs neither sudo nor firewall changes. The rig
+re-executes itself inside an unprivileged user namespace (`unshare --user --map-root-user`; the
+kernel must allow it) with a network and mount namespace of its own, the "main" side. A sibling
+network and mount namespace is the "remote" side. A veth pair joins them (10.219.0.1 and
+10.219.0.2), and the same filtered netem sits on it. The remote side sees its own directory at the
+run root's path, so the two hosts' run roots stay apart as on real hosts, and an `ssh` shim first
+on PATH turns `ssh mr-remote CMD` into `nsenter` into the remote namespaces. Both sides reach the
+internet (GitHub, for Magnetar and Pulsar) through `uplink.py`: a CONNECT proxy in the host's
+network on a Unix socket and a relay on 127.0.0.1:3128 in each namespace, with `NO_PROXY` for the
+cluster's addresses. When the run ends, every process left in either namespace is killed and the
+namespaces, the veth and its qdisc go with them. The bed shares the CPU and RAM of one machine,
+and the remote side shares the bench's plugin cache.
 
 ## The delay
 

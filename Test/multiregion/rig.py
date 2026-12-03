@@ -87,6 +87,8 @@ FLOOR_REMOTE_GB = float(os.environ.get("CLUSTER_MR_REMOTE_FLOOR_GB", "10"))
 CAUSES = [
     ("rig: staged start", r"needs node control: no explicit node selection"),
     ("rig: node id reuse", r"node_id_retired|node_not_planned"),
+    ("rig: layout", r"fixture layout|reports no \w+ partition it owns|expected on node-\d"),
+    ("start", r"multi-host start not settled|did not start on|staging the world"),
     ("timeout", r"[Tt]imed? ?out|did not .* within|not settled within|TimeoutExpired|deadline"),
     ("lease", r"[Ll]ease"),
     ("handover", r"[Hh]andover|HandoverBlocked|transfer"),
@@ -193,6 +195,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("scenarios", nargs="*", help="scenario ids (default: --set)")
     parser.add_argument("--delay", choices=("on", "off"), help="apply the netem delay for the run")
     parser.add_argument("--set", choices=("core", "all"), default="core", help="scenario set without ids (core)")
+    parser.add_argument(
+        "--bed",
+        choices=("hosts", "netns"),
+        default="hosts",
+        help="hosts: the two hosts of host.env; netns: both on this host in namespaces (no sudo)",
+    )
     parser.add_argument("--summary", help="print the summary of a finished run's results directory and exit")
     args = parser.parse_args(argv)
     if args.summary:
@@ -201,10 +209,28 @@ def main(argv: list[str]) -> int:
     if not args.delay:
         parser.error("--delay on|off is required")
     delay = args.delay == "on"
+    if args.bed == "netns" and os.environ.get("CLUSTER_MR_BED") != "netns":
+        state = hostenv.HOST.test_root.parent / "netns-bed"
+        bed = Path(__file__).resolve().parent / "netns-bed.sh"
+        os.execvp(
+            "bash",
+            [
+                "bash",
+                str(bed),
+                str(state),
+                str(hostenv.HOST.test_root),
+                "--",
+                sys.executable,
+                str(Path(__file__).resolve()),
+                *argv,
+            ],
+        )
     config = load()
+    netns = os.environ.get("CLUSTER_MR_BED") == "netns"
     selection = args.scenarios or (CORE if args.set == "core" else [])
 
-    main_gb, remote_gb = available_gb(None), available_gb(config.remote_ssh)
+    main_gb = available_gb(None)
+    remote_gb = available_gb(config.remote_ssh) if not netns else main_gb - NEED_MAIN_GB
     print(f"[rig] available RAM: {config.main.name} {main_gb:.1f} GB, {config.remote.name} {remote_gb:.1f} GB")
     if main_gb - NEED_MAIN_GB < FLOOR_MAIN_GB or remote_gb - NEED_REMOTE_GB < FLOOR_REMOTE_GB:
         print(
@@ -213,7 +239,7 @@ def main(argv: list[str]) -> int:
         return 4
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
-    results = hostenv.HOST.results / f"mr-{args.delay}-{stamp}"
+    results = hostenv.HOST.results / f"mr-{args.bed if not netns else 'netns'}-{args.delay}-{stamp}"
     results.mkdir(parents=True, exist_ok=True)
     lease = Lease(config)
 

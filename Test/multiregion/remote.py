@@ -102,6 +102,9 @@ def server_env(config: RigConfig, package: str, cache: str) -> str:
         f"export CLUSTER_ARCHIVE={shlex.quote(package)}",
         f"export DIRECT_TRANSPORT_SOURCE={shlex.quote(os.environ.get('DIRECT_TRANSPORT_SOURCE', 'hub'))}",
         "export DOTNET_CLI_TELEMETRY_OPTOUT=1",
+        # The main host's hub snapshot, so both hosts run the same hub pins and a remote node needs
+        # no hub fetch (cluster.seed_sources).
+        f"export CLUSTER_PREWARM_SOURCES={shlex.quote(config.remote_dir + '/hub-snapshot')}",
     ]
     if os.environ.get("CLUSTER_EXTRA_PLUGINS"):
         lines.append(f"export CLUSTER_EXTRA_PLUGINS={shlex.quote(os.environ['CLUSTER_EXTRA_PLUGINS'])}")
@@ -111,20 +114,34 @@ def server_env(config: RigConfig, package: str, cache: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def push_snapshot(config: RigConfig, sources: Path) -> None:
+    """This run's World Authority hub snapshot (Magnetar Sources: sources.xml + Hubs/) to the remote's
+    CLUSTER_PREWARM_SOURCES, so a remote node pins exactly what the main host's nodes pin. Never an
+    older snapshot: a node whose pins are not in the plugin cache fetches them, and offline that fails."""
+    ssh(
+        config,
+        f"rm -rf {shlex.quote(config.remote_dir)}/hub-snapshot && mkdir -p {shlex.quote(config.remote_dir)}/hub-snapshot",
+    )
+    rsync(config, f"{sources}/", f"{config.remote_dir}/hub-snapshot", "--delete")
+
+
 def prepare(run_root: Path, package: Path, test_root: Path) -> None:
     """Make the remote host ready for this scenario's start (idempotent, cheap after the first)."""
     global _prepared_package
     config = load()
     remote_package = f"{config.remote_dir}/package/{package.name}"
-    cache = f"{config.remote_dir}/magnetar-github"
+    # The netns bed is one machine: the remote shares the bench's cache, as nodes on one host do.
+    shared = os.environ.get("CLUSTER_MR_BED") == "netns" and os.environ.get("MAGNETAR_GITHUB_CACHE")
+    cache = os.environ["MAGNETAR_GITHUB_CACHE"] if shared else f"{config.remote_dir}/magnetar-github"
     if _prepared_package != str(package):
-        ssh(
-            config,
-            f"mkdir -p {shlex.quote(remote_package)} {shlex.quote(cache)}"
-            f" && cp -an ~/.cache/Magnetar/Legacy/GitHub/. {shlex.quote(cache)}/ 2>/dev/null; true",
-        )
+        ssh(config, f"mkdir -p {shlex.quote(remote_package)} {shlex.quote(cache)}")
         rsync(config, f"{package}/", remote_package, "--delete", "--checksum")
         _prepared_package = str(package)
+    # The bench's own plugin cache (hostenv._isolate_magnetar_cache), which the warm-up of this host
+    # filled; the remote nodes then compile the same pins and need no network for them.
+    local_cache = os.environ.get("MAGNETAR_GITHUB_CACHE", "")
+    if local_cache and Path(local_cache).is_dir() and not shared:
+        rsync(config, f"{local_cache}/", cache)
     plugin = test_root / "test-plugin"
     if plugin.is_dir():  # the same absolute path on both hosts, so CLUSTER_EXTRA_PLUGINS carries over
         ssh(config, f"mkdir -p {shlex.quote(str(plugin))}")
@@ -171,8 +188,20 @@ class LogMirror:
             print(f"  (remote log mirror: {error})")
 
     def _loop(self) -> None:
+        pushed = None
         while not self._stop.wait(MIRROR_SECONDS):
             self.sync()
+            sources = self.run_root / "wa-1-magnetar" / "Sources"
+            try:
+                stamp = (sources / "sources.xml").stat().st_mtime if (sources / "Hubs").is_dir() else None
+            except OSError:
+                stamp = None
+            if stamp is not None and stamp != pushed:
+                try:
+                    push_snapshot(self.config, sources)
+                    pushed = stamp
+                except Exception as error:
+                    print(f"  (hub snapshot to the remote host: {error})")
 
     def stop(self) -> None:
         self._stop.set()

@@ -46,9 +46,22 @@ SSH_BASE = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 DEFAULT_ROOTS = ("fq_codel", "mq", "pfifo_fast", "noqueue", "fq")
 
 
+def namespaced(side: Side) -> bool:
+    """A side of the single-host netns bed: root in its own user namespace, no sudo, nothing outlives it."""
+    return side.sudo == "ns" or side.sudo.startswith("nsenter:")
+
+
 def run(side: Side, script: str, check: bool = True, timeout: float = 60) -> str:
-    """A shell script as the host's sudo login (locally when it is ``local``)."""
-    argv = ["bash", "-c", script] if side.sudo == "local" else [*SSH_BASE, side.sudo, script]
+    """A shell script as the host's sudo login (locally when it is ``local``; in the netns bed, in
+    this namespace or through nsenter). ``sudo -n tc`` drops its sudo in the bed."""
+    if namespaced(side):
+        script = script.replace("sudo -n tc ", "tc ")
+    if side.sudo in ("local", "ns"):
+        argv = ["bash", "-c", script]
+    elif side.sudo.startswith("nsenter:"):
+        argv = ["nsenter", "-t", side.sudo.split(":", 1)[1], "-n", "-m", "--", "bash", "-c", script]
+    else:
+        argv = [*SSH_BASE, side.sudo, script]
     done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     if check and done.returncode:
         raise RuntimeError(f"{side.name}: {script[:120]} -> exit {done.returncode}: {done.stderr.strip()[-400:]}")
@@ -119,7 +132,8 @@ def lease_path(side: Side) -> str:
 
 def touch_lease(config: RigConfig) -> None:
     for side in (config.main, config.remote):
-        run(side, f"touch {shlex.quote(lease_path(side))}", check=False)
+        if not namespaced(side):
+            run(side, f"touch {shlex.quote(lease_path(side))}", check=False)
 
 
 def apply(config: RigConfig) -> None:
@@ -136,7 +150,8 @@ def apply(config: RigConfig) -> None:
         except Exception:
             run(side, f"sudo -n tc qdisc del dev {shlex.quote(dev)} root", check=False)
             raise
-        run(side, watchdog_script(side, dev, lease_path(side)))
+        if not namespaced(side):  # a namespace dies with the rig, its qdisc with it
+            run(side, watchdog_script(side, dev, lease_path(side)))
         print(
             f"[netem] {side.name} {dev}: delay {config.delay_ms}±{config.jitter_ms} ms to {peer.address}, ports "
             + ", ".join(f"{low}-{high}" for low, high in port_ranges(config))
