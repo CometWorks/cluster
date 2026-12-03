@@ -33,6 +33,11 @@ def _accounts(bench) -> tuple[int, int]:
         _require(bench, f"account {owner} exists at the WA and on node-1", bool(_poll(
             lambda: all((_try(bench.cluster.node, n, f"/banking-test-status?ownerId={owner}") or {}).get("balance") == start
                         for n in ("wa-1", "node-1")), 60)))
+    # /banking-test-status answers 0 for an account it lacks: also require node-1's replica to hold both, as vanilla's
+    # Transfer_Internal does before it reaches the cluster's transfer seam.
+    _require(bench, "node-1's replica holds both accounts", bool(_poll(
+        lambda: (_try(bench.cluster.node, "node-1", f"/test-remote-workload-check?identities={payer},{payer + 1}"
+                      "&identityId=0&factionId=0") or {}).get("accounts") == 2, 60)))
     return payer, payer + 1
 
 
@@ -102,6 +107,12 @@ def p2_remote_wait(bench) -> None:
                 not slow, json.dumps(slow))
     bench.check("async: node-1 kept its simulation speed (mean >= 0.95)", after["simSpeedMean"] >= 0.95,
                 json.dumps({"before": before["simSpeedMean"], "after": after["simSpeedMean"]}))
+    # The paths SE-2193 moved onto the outbox and the prefetch thread keep their offline checks.
+    for section in ("store-payment-settle", "store-payment-async", "network-id-prefetch", "network-id-lockfree",
+                    "ship-storage-retry"):
+        answer = _try(bench.cluster.node, "node-1", f"/self-test?section={section}")
+        bench.check(f"node self-test `{section}` passes",
+                    bool(answer.get("ok")) and section in (answer.get("ran") or []), json.dumps(answer)[:300])
     summary = {
         label: {
             "simSpeedMean": result["simSpeedMean"],
