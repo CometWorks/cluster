@@ -10483,6 +10483,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 $" sectorBytes={handover.SectorLength} clients={sessions.Count} clientStateBytes={handover.ClientStateBytes}"
                     + ImportSizing(handover)
             );
+            // SE-2192: a cross-host source's tee is asked about while the target imports; one round trip less frozen.
+            Task? teeDurable =
+                handover.Kept == null
+                    ? null
+                    : EarlyDurableTee(source, transferId, partition, handover.Kept);
 
             if (pauseAfterCapture)
             {
@@ -10707,11 +10712,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         + $"totalMs={readiness.Elapsed.TotalMilliseconds:F0} observed=[{string.Join(" ", observed)}]"
                 );
             LogTransfer(transferId, partition, "target-traffic-ready");
-            await AwaitDurableTee(
-                source,
-                transferId,
-                partition,
-                handover.Kept == null ? handover.Sector : null
+            await (
+                teeDurable
+                ?? AwaitDurableTee(
+                    source,
+                    transferId,
+                    partition,
+                    handover.Kept == null ? handover.Sector : null
+                )
             );
 
             HandoverRecord committedHandover;
@@ -11301,6 +11309,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 "captured",
                 $" sectorBytes={handover.SectorLength}" + ImportSizing(handover)
             );
+            // SE-2192: a cross-host source's tee is asked about while the target imports; one round trip less frozen.
+            Task? teeDurable =
+                handover.Kept == null
+                    ? null
+                    : EarlyDurableTee(source, transferId, partition, handover.Kept);
 
             if (pauseAfterCapture)
             {
@@ -11360,11 +11373,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     )
             );
             LogTransfer(transferId, partition, "imported");
-            await AwaitDurableTee(
-                source,
-                transferId,
-                partition,
-                handover.Kept == null ? handover.Sector : null
+            await (
+                teeDurable
+                ?? AwaitDurableTee(
+                    source,
+                    transferId,
+                    partition,
+                    handover.Kept == null ? handover.Sector : null
+                )
             );
 
             registry.Activate(transferId);
@@ -12064,15 +12080,33 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// the capture frame. A source running the synchronous tee (or an older build) answers known=false
     /// and the wait is one round trip.
     /// </summary>
+    /// <summary>
+    /// SE-2192: <see cref="AwaitDurableTee"/> started right after the capture, its deadline extended by the import's, and
+    /// observed even when the handover fails before it is awaited.
+    /// </summary>
+    private Task EarlyDurableTee(string source, string transferId, ulong partition, KeptSector kept)
+    {
+        Task tee = AwaitDurableTee(
+            source,
+            transferId,
+            partition,
+            null,
+            ImportTimeout(kept.BodyBytes + kept.Length) + 4 * LinkRoundTrip()
+        );
+        tee.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        return tee;
+    }
+
     private async Task AwaitDurableTee(
         string source,
         string transferId,
         ulong partition,
-        byte[]? sector
+        byte[]? sector,
+        TimeSpan extraDeadline = default
     )
     {
         string url = ClusterUrl(source, "tee-status") + "?transferId=" + transferId;
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30) + extraDeadline;
         int transportFailures = 0;
         while (true)
         {

@@ -130,13 +130,15 @@ def p2_remote_handover(bench) -> None:
     spike_file.unlink(missing_ok=True)
     spikes = {name: len(_lines(bench, name, r"heartbeat_slow ms=")) for name in REMOTE}
     expired = _lines(bench, "gateway", r"lease expired partition=")[expired_before:]
-    fenced = {name: _lines(bench, name, r"\bfenced\b|FenceForRejection|registration heartbeat rejected")
+    fenced = {name: _lines(bench, name, r"registry rejection is terminal|node admission failed terminally|registration heartbeat rejected")
               for name in nodes}
     status = bench.cluster.get("/registry/status")
     rows_ = status.get("nodes") or status.get("Nodes") or []
     states = {row.get("node", row.get("Node")): row.get("state", row.get("State")) for row in rows_}
     bench.record("soak", {"seconds": SOAK_SECONDS, "expired": expired, "heartbeatSlow": spikes,
                           "fenced": {k: v[:3] for k, v in fenced.items() if v}, "states": states})
+    spiked = {name: len(_lines(bench, name, r"test_link_spike ms=")) for name in REMOTE}
+    bench.check("soak: the spikes happened on both remote nodes", all(spiked.values()), json.dumps(spiked))
     bench.check(f"soak: no partition lease lapsed in {SOAK_SECONDS} s of {LINK_DELAY_MS} ± {JITTER_MS} ms with "
                 f"{SPIKE_MS} ms spikes", not expired, json.dumps(expired[:3]))
     bench.check("soak: no node was fenced", not any(fenced.values()),

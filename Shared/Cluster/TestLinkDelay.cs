@@ -44,6 +44,7 @@ internal static class TestLinkDelay
         "CLUSTER_TEST_LINK_SPIKE_FILE"
     );
     private static readonly Random Jitter = new Random();
+    private static long m_spikes;
 
     private static int Read(string name = "CLUSTER_TEST_LINK_DELAY_MS") =>
         int.TryParse(Environment.GetEnvironmentVariable(name), out int ms) && ms > 0 ? ms : 0;
@@ -57,7 +58,13 @@ internal static class TestLinkDelay
             && Stopwatch.GetTimestamp() / Stopwatch.Frequency % 10 == 0
             && System.IO.File.Exists(SpikeFile)
         )
+        {
+            if (Interlocked.Increment(ref m_spikes) % 100 == 1)
+                Console.WriteLine(
+                    "[ClusterPlugin] test_link_spike ms=" + SpikeMs + " delayed=" + m_spikes
+                );
             return SpikeMs;
+        }
         if (JitterMs == 0)
             return Milliseconds;
         lock (Jitter)
