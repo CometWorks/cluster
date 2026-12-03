@@ -57,8 +57,10 @@ def hosts_file(run_root: Path, regular_nodes: int, spare_nodes: int) -> Path:
     """The scenario's hosts file: the remote host serves CLUSTER_MR_REMOTE_SERVING of the scenario's
     regular nodes, the main host the rest plus the spares and the World Authority."""
     config = load()
-    remote = min(config.remote_serving, regular_nodes)
-    main = max(regular_nodes - remote, 0)
+    # The remote host starts with no serving node and gets its share once the main host's nodes serve
+    # (start_remote_nodes): the first serving node recovers every seed partition, so this keeps the
+    # fixture on node-1 on the main host, as the scenarios expect, and node-2 empty on the remote.
+    main = max(regular_nodes - remote_share(regular_nodes), 1)
     slots = config.port_slots
     data = {
         "version": 2,
@@ -75,7 +77,7 @@ def hosts_file(run_root: Path, regular_nodes: int, spare_nodes: int) -> Path:
                 "portSlots": slots,
             },
             config.remote.name: {
-                "serving": remote,
+                "serving": 0,
                 "spares": 0,
                 "address": config.remote.address,
                 "ssh": config.remote_ssh,
@@ -89,6 +91,18 @@ def hosts_file(run_root: Path, regular_nodes: int, spare_nodes: int) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=1) + "\n")
     return path
+
+
+def remote_share(regular_nodes: int) -> int:
+    return min(load().remote_serving, max(regular_nodes - 1, 0))
+
+
+def start_remote_nodes(cluster, regular_nodes: int, timeout: float = 600) -> None:
+    """Raise the remote host to its share of serving nodes and wait until they serve."""
+    share = remote_share(regular_nodes)
+    if share:
+        cluster.nodes_set(load().remote.name, serving=share)
+        cluster.wait_ready_multi_host(timeout)
 
 
 def server_env(config: RigConfig, package: str, cache: str) -> str:

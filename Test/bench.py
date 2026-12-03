@@ -140,6 +140,7 @@ class Bench:
                                       node_control=node_control, kick_timeout_seconds=kick_timeout_seconds,
                                       **({"hosts_file": hosts_file} if hosts_file else {})))
         self.log_mirror = None
+        self.regular_nodes = regular_nodes
         self.apis: dict[int, RemoteAPI] = {}
         self.clients: dict[object, Client] = {}
         self._positive_control: set[str] = set()
@@ -199,6 +200,7 @@ class Bench:
         # Serving, not just "Game ready": lanes spawn fixtures right after this returns (SE-1804).
         self.cluster.wait_ready(nodes=nodes, serving=True)
         if multiregion.enabled() and nodes is None:
+            multiregion.start_remote_nodes(self.cluster, self.regular_nodes)
             self.cluster.config.nodes = multiregion.node_specs(self.cluster, self.run_root)
             self.record("multiregion-nodes.json", [vars(spec) for spec in self.cluster.config.nodes])
 

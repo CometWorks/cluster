@@ -85,7 +85,7 @@ chmod +x "$state/bin/ssh"
 
 export PATH="$state/bin:$PATH"
 export CLUSTER_MR_MAIN_ADDRESS=10.219.0.1 CLUSTER_MR_MAIN_SUDO=ns
-export CLUSTER_MR_REMOTE_HOST=remote CLUSTER_MR_REMOTE_ADDRESS=10.219.0.2 CLUSTER_MR_REMOTE_SUDO="nsenter:$remote"
+export CLUSTER_MR_REMOTE_HOST=us-remote CLUSTER_MR_REMOTE_ADDRESS=10.219.0.2 CLUSTER_MR_REMOTE_SUDO="nsenter:$remote"
 export CLUSTER_MR_REMOTE_SSH=mr-remote CLUSTER_MR_REMOTE_DIR="$state/remote-home" CLUSTER_MR_NETWORK=10.219.0.0/24
 export CLUSTER_MR_BED=netns
 "$@"

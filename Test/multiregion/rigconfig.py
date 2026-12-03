@@ -45,7 +45,7 @@ def _need(name: str) -> str:
 
 def load() -> RigConfig:
     env = os.environ.get
-    return RigConfig(
+    config = RigConfig(
         main=Side(
             _need("CLUSTER_MR_MAIN_HOST"), _need("CLUSTER_MR_MAIN_ADDRESS"), env("CLUSTER_MR_MAIN_SUDO", "local")
         ),
@@ -61,3 +61,11 @@ def load() -> RigConfig:
         delay_ms=int(env("CLUSTER_MR_DELAY_MS", "110")),
         jitter_ms=int(env("CLUSTER_MR_JITTER_MS", "10")),
     )
+    # The Registry plans hosts in ordinal name order, so the first name gets node-1. The scenarios
+    # expect node-1 to hold the fixture and hand over to node-2: the main host must sort first.
+    if not config.main.name < config.remote.name:
+        raise SystemExit(
+            f"CLUSTER_MR_REMOTE_HOST {config.remote.name!r} must sort after the main host's name"
+            f" {config.main.name!r} (e.g. 'us-{config.remote.name}'), so the main host's node is node-1"
+        )
+    return config
