@@ -8577,10 +8577,10 @@ internal sealed partial class PartitionPersistence
     {
         try
         {
-            using HttpClient client = ClusterHttp.Client(TimeSpan.FromSeconds(10));
-            ClusterRuntime.AuthorizeRegistryClient(client);
+            // SE-2221: on the connection the heartbeats keep warm. A new HttpClient per save paid a TCP handshake as well,
+            // and a handover tee registers here: a remote source's tee became durable two round trips after the capture.
             using JsonDocument registration = Post(
-                client,
+                ClusterRuntime.RegistryClient,
                 "/registry/saves?partition="
                     + save.PartitionId.ToString(CultureInfo.InvariantCulture)
                     + "&node="

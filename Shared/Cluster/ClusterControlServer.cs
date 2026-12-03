@@ -354,6 +354,7 @@ internal sealed partial class ClusterControlServer
             if (!RequestAuthorized(context, path))
                 return;
             RequireRegistryGrant(context, path);
+            TestLinkDelay.AwaitBody();
             // Extension routes (the test utility plugin, Test/ClusterTestPlugin): tried after the
             // authorization above and before the product routes, under the same error handling.
             foreach (Func<HttpListenerContext, string, bool> extension in m_routeExtensions)
