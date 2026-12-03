@@ -92,8 +92,13 @@ def p2_remote_handover(bench) -> None:
                                        if int(r["Partition"]) == partition and r["SourceNode"] == source
                                        and r["TargetNode"] == target and _released(r) is not None), None),
                          60, "the released transfer row")
+        states = {s["State"]: s["AtMs"] for s in row["States"]}
+        committed = next((at for state, at in states.items() if "committed" in state.lower()), None)
         rows.setdefault(label, []).append({"transfer": row["TransferId"], "source": source, "target": target,
-                                           "ms": round(_released(row) - _begun(row), 1), "fetch": fetch})
+                                           "ms": round(_released(row) - _begun(row), 1), "fetch": fetch,
+                                           "committedToReleasedMs": None if committed is None
+                                           else round(_released(row) - committed, 1),
+                                           "states": states})
 
     # handover.fetch=auto tells hosts apart by address. On one host (the knob bench, every node on loopback) it cannot,
     # so the legs ask for what auto picks between real hosts: direct between the remote nodes, via-gateway across.
