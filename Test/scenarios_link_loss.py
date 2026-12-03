@@ -8,7 +8,7 @@ cut is a SIGSTOP of both region nodes: to the Registry that is exactly a lost li
 1. A cut shorter than the window: the region nodes stay Active, their partitions keep their owners, no lease expires,
    /admin/v1/regions says ``held`` with the seconds left, balancing pauses with ``link-loss eu1``, a handover into the
    host is refused; after SIGCONT the window closes and nothing was lost.
-2. A flapping link: two cuts with a short return between; the second continues the first window.
+2. A flapping link: two 18 s cuts with a 2 s return between; the second continues the first window.
 3. A cut during a handover out of the region host: afterwards the grid has exactly one owner.
 4. A cut longer than the window: the region nodes are declared Dead, node-3 recovers their partitions from the copies
    of their saves on the main host, and after SIGCONT the region nodes fence on their next heartbeat.
@@ -72,7 +72,8 @@ def p2_link_loss(bench) -> None:
                 os.kill(pid, signal.SIGCONT)
 
     def regions():
-        return bench.cluster.get("/admin/v1/regions")
+        answer = bench.cluster.get("/admin/v1/regions")
+        return answer.get("data", answer)  # the admin envelope
 
     def link():
         return next((row for row in regions().get("linkLoss") or [] if row["host"] == "eu1"), {})
@@ -89,8 +90,11 @@ def p2_link_loss(bench) -> None:
     before = owners()
     bench.check("every probe has one owner before the cuts", all(before.values()), json.dumps(before))
 
-    # 1. Short cut: 22 s, past the 10 s lease TTL, inside the window.
+    # 1. Short cut: about 20 s, past the 10 s lease TTL, inside the window. The automatic loop runs through it (it is
+    # suspended elsewhere so nothing moves the probes): its balance pass logs the pause reason. That pass waits on the
+    # frozen nodes' reports, so the line may come only at the return, as "link-loss eu1 (quiet after its return)".
     expired_before = expired()
+    bench.cluster.post("/automatic/resume")
     cut()
     try:
         held = wait_until(lambda: (lambda r: r if r.get("state") == "held" else None)(link()), 30,
@@ -104,17 +108,18 @@ def p2_link_loss(bench) -> None:
                                f"&clientless=true", timeout=60)
         except ClusterError as error:
             refused = str(error)
-        time.sleep(max(0.0, 22 - 13 - 3))
-        paused = regions().get("balancingPaused")
     finally:
         restore()
     wait_until(lambda: link().get("state") == "up" or None, 60, "the window to close after the return")
+    paused = wait_until(lambda: (_lines(bench, "gateway", r"Balancing paused: link-loss eu1") or [None])[-1], 40,
+                        "the balancer's link-loss pause")
+    bench.cluster.post("/automatic/pause")
     time.sleep(5)
     after = owners()
     bench.record("short-cut", {"held": held, "during": during, "refused": refused, "paused": paused, "after": after})
     bench.check("short cut: /admin/v1/regions said held with seconds left",
                 held.get("holdSecondsLeft") is not None and 0 < held["holdSecondsLeft"] <= HOLD_SECONDS, json.dumps(held))
-    bench.check("short cut: balancing paused with link-loss eu1", str(paused).startswith("link-loss eu1"), str(paused))
+    bench.check("short cut: balancing paused with link-loss eu1", "link-loss eu1" in str(paused), str(paused))
     bench.check("short cut: a handover into the held host was refused", refused is not None
                 and "link-loss" in refused, str(refused)[:300])
     bench.check("short cut: no lease expired", expired() == expired_before)
@@ -126,16 +131,17 @@ def p2_link_loss(bench) -> None:
                 bool(_lines(bench, "gateway", r"link-loss: no heartbeat from any node of region host eu1"))
                 and bool(_lines(bench, "gateway", r"link-loss: region host eu1 is back .* nothing lost")))
 
-    # 2. Flapping: 14 s cut, 2 s up, 14 s cut. The second cut opens inside the 30 s quiet and continues the window.
+    # 2. Flapping: 18 s cut, 2 s up, 18 s cut. Each cut outlasts the lease TTL plus the Registry's expiry sweep, so each
+    # opens the window; the second opens inside the 30 s quiet, continues the first window and still ends inside it.
     time.sleep(35)  # past the quiet of the first return, so this is a new window
     expired_before = expired()
     cut()
-    time.sleep(14)
+    time.sleep(18)
     restore()
     time.sleep(2)
     cut()
     try:
-        time.sleep(14)
+        time.sleep(18)
     finally:
         restore()
     wait_until(lambda: link().get("state") == "up" or None, 60, "the window to close after the flaps")
