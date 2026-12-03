@@ -261,6 +261,9 @@ def p2_region_link_loss(bench) -> None:
     bench.record("main-copies", {p: c.get("LocationHolders") for p, c in copies.items()})
     started = time.time()
     cut(True)
+    left: dict = {}
+    watcher = threading.Thread(target=lambda: left.update(leave_times(bench, (1, 2), started, 300)), daemon=True)
+    watcher.start()
     try:
         wait_until(lambda: link().get("state") == "lost" or None, 30 + hold + 60, "the window to run out")
         timings["long.lostAfterS"] = round(time.time() - started, 1)
@@ -269,9 +272,7 @@ def p2_region_link_loss(bench) -> None:
                                "node-1 to recover the region probes")
         timings["long.recoveredAfterS"] = round(time.time() - started, 1)
         states = registry_states()
-        # The recovery wait above can outlast a client's leave, so also read the relays' logs; the poll records
-        # each client's own leave time from here on.
-        left = leave_times(bench, (1, 2), started, 240)
+        watcher.join(320)
         timings.update({f"long.client{c}LeftAfterS": t for c, t in left.items()})
         gone = all(t is not None for t in left.values())
     finally:
