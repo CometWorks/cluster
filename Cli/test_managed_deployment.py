@@ -240,6 +240,7 @@ class ManagedPreparationTest(unittest.TestCase):
                     {"host": "host-2", "region": "us", "steam": "0.0.0.0:28000", "direct": "127.0.0.2:27116",
                      "ipcListen": "127.0.0.1:29616", "serverName": "Test US East"}]
                 region_spec["regionLink"] = {"rttMs": 250, "mtu": 1380, "holdSeconds": 120}
+                region_spec["regionNotice"] = {"delaySeconds": 5, "repeatSeconds": 60}
                 region_path = base / "region-spec.json"
                 managed.write_json(region_path, region_spec)
                 region_sha = managed.digest(region_path)
@@ -266,6 +267,7 @@ class ManagedPreparationTest(unittest.TestCase):
                     "eu": relays_file["hostRegions"]["host-1"], "us": relays_file["hostRegions"]["host-2"]}.items())
                 self.assertEqual(region_spec["regions"], relays_file["regions"])
                 self.assertEqual({"rttMs": 250}, relays_file["regionLink"])  # SE-2199
+                self.assertEqual(region_spec["regionNotice"], relays_file["regionNotice"])
                 self.assertEqual([{"id": "host-2", "region": "us", "ipcListen": "127.0.0.1:29616",
                                    "steam": "0.0.0.0:28000", "direct": "127.0.0.2:27116",
                                    "serverName": "Test US East", "holdSeconds": 120, "deadSeconds": 10.0}],
@@ -278,6 +280,12 @@ class ManagedPreparationTest(unittest.TestCase):
                     managed.prepare(root, region_path, managed.digest(region_path), "host-1", world,
                                     base / "bad-region-config")
                 bad["gateways"][1]["ipcListen"] = "127.0.0.1:29616"
+                bad["regionNotice"] = {"delay": 5}
+                region_path.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, "regionNotice takes only"):
+                    managed.prepare(root, region_path, managed.digest(region_path), "host-1", world,
+                                    base / "bad-region-config")
+                del bad["regionNotice"]
                 bad["hosts"][1]["region"] = "mars"
                 region_path.write_text(json.dumps(bad))
                 with self.assertRaisesRegex(ValueError, "host host-2 is in no known region"):

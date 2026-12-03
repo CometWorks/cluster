@@ -69,7 +69,7 @@ namespace ClusterPlugin;
 /// grid travels with the grid in its handover; a restart or an offline round trip still drops it.
 /// </para>
 /// </summary>
-internal static class ShipStorageService
+internal static partial class ShipStorageService
 {
     private const string Subsystem = "ship-storage";
     private const string BlueprintSubsystem = "ship-storage-blueprint";
@@ -207,6 +207,11 @@ internal static class ShipStorageService
         try
         {
             Ship ship = FromData(id, entry.Value, Pack(File.ReadAllBytes(SbcPath(id))), origins);
+            if (WaOutbox.Enabled) // SE-2200
+            {
+                HoldStore(storage, request, id, ship, origins);
+                return;
+            }
             Submit(
                 new Request("Store", id, ship),
                 Command,
@@ -251,7 +256,7 @@ internal static class ShipStorageService
     /// <summary>RetrieveRequest.Dispatch prefix: take the ship at the WA and put its files where vanilla loads them.</summary>
     internal static bool Retrieving(MyGridsStorageSessionComponent.RetrieveRequest request)
     {
-        if (!Active)
+        if (!Active || s_resuming)
             return true;
         Guid id = request.Id,
             take = Guid.NewGuid();
@@ -268,6 +273,8 @@ internal static class ShipStorageService
                     ?.m_clientOrders.Values.Any(user =>
                         user.Orders.Any(order => order.Id == id && order.InProgress)
                     ) == true;
+            if (WaOutbox.Enabled) // SE-2200
+                return HoldRetrieve(request, ordered);
             TakeAtAuthority(
                 new Request("Take", id, Take: take, Ordered: ordered),
                 request => Command(request, Guid.NewGuid()),
@@ -890,6 +897,8 @@ internal static class ShipStorageService
             storage?.m_gridsToClose.Select(grid => grid.EntityId).ToHashSet()
             ?? new HashSet<long>();
         closing.UnionWith(Unstoring.Values.SelectMany(origins => origins));
+        // SE-2200: a store in flight holds its grids until the WA answers; the WA's fan-out can arrive first.
+        closing.UnionWith(HeldGrids);
         var doomed = MyEntities
             .GetEntities()
             .OfType<MyCubeGrid>()

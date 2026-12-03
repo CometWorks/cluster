@@ -95,6 +95,26 @@ internal static class RemoteWorkloadRoutes
             context =>
                 TestRoutes.Json(context, 200, Volatile.Read(ref m_result) ?? new { done = false })
         );
+        // SE-2200..2202: the game-thread cross-host waits since the last reset, by kind (POST resets).
+        TestRoutes.Add(
+            "GET",
+            "/test-game-thread-waits",
+            context =>
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new { total = GameThreadWaits.Total, kinds = GameThreadWaits.Snapshot() }
+                )
+        );
+        TestRoutes.Add(
+            "POST",
+            "/test-game-thread-waits",
+            context =>
+            {
+                GameThreadWaits.Reset();
+                TestRoutes.Json(context, 200, new { reset = true });
+            }
+        );
         // GET /test-remote-workload-check?identities=1,2&identityId=&factionId= - on any node: which of the identities
         // it knows and the identity's reputation with the faction, to compare the WA with the node that ran the mix.
         TestRoutes.Add(
