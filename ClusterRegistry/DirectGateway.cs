@@ -493,6 +493,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     : null;
             // T-0321 P4: lease hold for remote nodes inside the configured network windows (off unless configured).
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
+            // SE-2197: link-loss windows for the region hosts (relay hosts, CLUSTER_REGION_LINK_HOSTS).
+            _registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(options.RegionRelays);
+            if (_registry.RegionLinkHosts.Count != 0)
+                Console.WriteLine(
+                    "Region link loss: "
+                        + string.Join(
+                            ", ",
+                            _registry.RegionLinkHosts.Select(x => $"{x.Key} holds {x.Value:0.#} s")
+                        )
+                );
             if (_registry.LeaseHold is { } hold)
                 Console.WriteLine(
                     $"Network windows: {string.Join(", ", hold.Windows.Select(w => w.Start.ToString(@"hh\:mm") + "-" + w.End.ToString(@"hh\:mm")))} (+{hold.Grace.TotalSeconds:0} s); "
@@ -1137,7 +1147,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     // waits out node rotations (see GatewayRegistry.RotationInFlight): the drain's
                     // transient loads made the balancer pin 80k PCU into the node being drained.
                     string? pauseReason =
-                        missingReports != null ? missingReports
+                        // SE-2197: cluster-wide while a region host's link is lost, and 30 s after it returns. First: the
+                        // missing reports and the rotation it causes are its symptoms.
+                        _registry?.LinkLossPause()
+                            is { } linkLoss
+                            ? linkLoss
+                        : missingReports != null ? missingReports
                         : _registry?.RecoveryPending() == true
                             ? "partitions are still unowned or recovering"
                         : _registry?.RotationInFlight(TimeSpan.FromSeconds(RotationSettlingSeconds))
@@ -1154,6 +1169,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             pauseReason != null ? $"Balancing paused: {pauseReason}"
                             : _balancePauseReason == "node rotation in flight"
                                 ? "Balancing resumed: rotation settled"
+                            : _balancePauseReason?.StartsWith(
+                                "link-loss ",
+                                StringComparison.Ordinal
+                            ) == true
+                                ? "Balancing resumed: region link quiet"
                             : "Balancing resumed: recovery drained"
                         );
                         // T-0312: BalancerIdle counts quiet time from the end of a rotation or scale-in pause.
@@ -1174,7 +1194,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     )
                     {
                         // SE-2195: the region tier runs first, without the cooldown; its nodes sit out the load pass.
-                        RegionInputs? regions = RegionPass(reports, model, routed, out HashSet<string> regionEngaged);
+                        RegionInputs? regions = RegionPass(
+                            reports,
+                            model,
+                            routed,
+                            out HashSet<string> regionEngaged
+                        );
                         // Viktor 2026-08-24: with ZERO clients connected - startup before the fleet
                         // joins, the nightly idle window - migration lag has no audience, so the whole
                         // optimizer plan pins at once and the cluster converges in one train instead
@@ -1300,9 +1325,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             )
                         )
                         {
-                            IReadOnlySet<string> busy = regionEngaged.Count == 0
-                                ? BusyMigrationNodes(reports)
-                                : new HashSet<string>([.. BusyMigrationNodes(reports), .. regionEngaged]);
+                            IReadOnlySet<string> busy =
+                                regionEngaged.Count == 0
+                                    ? BusyMigrationNodes(reports)
+                                    : new HashSet<string>([
+                                        .. BusyMigrationNodes(reports),
+                                        .. regionEngaged,
+                                    ]);
                             IReadOnlySet<string>? overBudget = _balancePace.OverBudget(
                                 model,
                                 paceNow

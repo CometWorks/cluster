@@ -241,6 +241,22 @@ internal static partial class SelfTest
         Pump(() => RegionStatus().GetProperty("held").GetBoolean(), DeadSeconds + 5);
         double noticed = stalled.Elapsed.TotalSeconds;
         Assert(noticed >= DeadSeconds - 1.5);
+        // SE-2199: /admin/v1/regions shows the held link as Quasar (SE-2198) reads it: state "hold" and whole seconds left.
+        using (
+            JsonDocument regions = JsonDocument.Parse(JsonSerializer.Serialize(gateway.RegionsStatus()))
+        )
+        {
+            JsonElement link = regions.RootElement.GetProperty("links")[0];
+            JsonElement left = link.GetProperty("holdSecondsLeft");
+            Assert(
+                link.GetProperty("state").GetString() == "hold"
+                    && left.ValueKind == JsonValueKind.Number
+                    && left.TryGetInt32(out int seconds)
+                    && seconds >= 0
+                    && seconds <= HoldSeconds
+                    && !left.GetRawText().Contains('.')
+            );
+        }
         RoundTrip(visitor, 202, RegionRelayId, at[1]);
         Assert(SessionOf(202) != null);
         ipcProxy.Restore();
