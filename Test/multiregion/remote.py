@@ -132,7 +132,9 @@ def server_env(config: RigConfig, package: str, cache: str) -> str:
     lines = [
         "# written by the SE-2190 rig (Test/multiregion/remote.py) for every run; do not edit",
         "export SPACE_ENGINEERS_SERVER=$HOME/.steam/steam/steamapps/common/SpaceEngineersDedicatedServer",
-        "export MAGNETAR_HOME=${CLUSTER_MR_REMOTE_MAGNETAR:-$HOME/.config/Magnetar}",
+        # Expanded here: the remote shell does not have CLUSTER_MR_REMOTE_MAGNETAR.
+        "export MAGNETAR_HOME="
+        + (shlex.quote(os.environ["CLUSTER_MR_REMOTE_MAGNETAR"]) if os.environ.get("CLUSTER_MR_REMOTE_MAGNETAR") else "$HOME/.config/Magnetar"),
         f"export MAGNETAR_GITHUB_CACHE={shlex.quote(cache)}",
         f"export CLUSTER_ARCHIVE={shlex.quote(package)}",
         f"export DIRECT_TRANSPORT_SOURCE={shlex.quote(os.environ.get('DIRECT_TRANSPORT_SOURCE', 'hub'))}",
