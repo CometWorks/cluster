@@ -178,12 +178,15 @@ def markdown(summary: dict, delay: bool, config, before: dict, after: dict) -> s
     return "\n".join(lines) + "\n"
 
 
-def compare(without: Path, with_delay: Path) -> str:
-    """Markdown: every scenario of two runs side by side, the ones that fail only with the delay first."""
+def compare(without: str, with_delay: str) -> str:
+    """Markdown: every scenario of two runs side by side, the ones that fail only with the delay first.
+    Each side may name several results folders (shards), comma-separated; a later run of a scenario
+    wins over an earlier one."""
     rows = {}
-    for key, results in (("off", without), ("on", with_delay)):
-        for row in summarize(results)["rows"]:
-            rows.setdefault(row["scenario"], {})[key] = row
+    for key, folders in (("off", without), ("on", with_delay)):
+        for folder in sorted(folders.split(","), key=lambda f: Path(f).expanduser().name):
+            for row in summarize(Path(folder).expanduser())["rows"]:
+                rows.setdefault(row["scenario"], {})[key] = row
 
     def verdict(row):
         return "-" if row is None else ("PASS" if row["passed"] else f"FAIL ({row['cause']})")
@@ -234,7 +237,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--summary", help="print the summary of a finished run's results directory and exit")
     args = parser.parse_args(argv)
     if args.compare:
-        print(compare(Path(args.compare[0]).expanduser(), Path(args.compare[1]).expanduser()), end="")
+        print(compare(args.compare[0], args.compare[1]), end="")
         return 0
     if args.summary:
         print_summary(summarize(Path(args.summary).expanduser()))
