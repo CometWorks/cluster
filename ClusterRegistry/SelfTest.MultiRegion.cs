@@ -295,6 +295,227 @@ internal static partial class SelfTest
         Directory.Delete(relayDirectory, true);
     }
 
+    /// <summary>
+    /// SE-2194 §4.1 and §5.1 with scripted relays, no Steam: a region relay's TCP Hello must name the relay
+    /// of its port and carry the join token; the accepted one gets Steam in its Config and its own browser
+    /// row, the main row's players and cap under its own name.
+    /// </summary>
+    private static void TestRegionRelaySteam()
+    {
+        string directory = Directory.CreateTempSubdirectory("relay-region-steam-").FullName;
+        string path = Path.Combine(directory, "gateway-relay.sock");
+        int ipcPort = FreeTcpPort();
+        var regionSteam = new IPEndPoint(IPAddress.Loopback, FreeUdpPort());
+        var options = new GatewayOptions(
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, FreeTcpPort()),
+            false,
+            null,
+            null,
+            null,
+            null,
+            TimeSpan.FromSeconds(10),
+            null,
+            null,
+            [],
+            SteamListen: new(IPAddress.Loopback, FreeUdpPort()),
+            JoinToken: RegionToken,
+            ExternalRelay: true,
+            RelaySocket: path,
+            Region: "eu",
+            RegionRelays:
+            [
+                new RegionRelayOptions(
+                    RegionRelayId,
+                    "us",
+                    new IPEndPoint(IPAddress.Loopback, ipcPort),
+                    Steam: regionSteam,
+                    Direct: null,
+                    ServerName: null,
+                    HoldSeconds: 30,
+                    DeadSeconds: 10
+                ),
+            ]
+        );
+        using var gateway = new DirectGateway(options);
+        var gatewayThread = new Thread(() =>
+        {
+            try
+            {
+                gateway.Run();
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine("region-relay-steam gateway failed: " + e);
+            }
+        })
+        {
+            IsBackground = true,
+        };
+        gatewayThread.Start();
+        using var main = new ScriptedRelay(path);
+        main.Read(RelayIpcType.Config);
+        JsonElement mainRow = main.Read(RelayIpcType.SteamPublish).Json;
+
+        // Refused: another relay's id on this port, and a wrong token.
+        foreach (
+            (string id, string token) in new[] { ("us2", RegionToken), (RegionRelayId, "wrong") }
+        )
+        {
+            using var refused = new ScriptedTcpRelay(ipcPort, id, "us", token);
+            Assert(refused.Closed());
+        }
+        using var region = new ScriptedTcpRelay(ipcPort, RegionRelayId, "us", RegionToken);
+        JsonElement config = region.Read(RelayIpcType.Config).Json;
+        Assert(
+            config.GetProperty("steam").GetProperty("enabled").GetBoolean()
+                && config.GetProperty("steam").GetProperty("port").GetInt32() == regionSteam.Port
+                && !config.GetProperty("direct").GetProperty("enabled").GetBoolean()
+                && config.GetProperty("holdSeconds").GetDouble() == 30
+        );
+        JsonElement regionRow = region.Read(RelayIpcType.SteamPublish).Json;
+        string mainName = mainRow.GetProperty("serverName").GetString()!;
+        Assert(regionRow.GetProperty("serverName").GetString() == mainName + " US");
+        foreach (string field in new[] { "maxPlayers", "players", "tags", "mapName", "rules" })
+            Assert(
+                regionRow.GetProperty(field).GetRawText() == mainRow.GetProperty(field).GetRawText()
+            );
+        Console.WriteLine(
+            $"region-relay-steam: PASS wrong id and wrong token refused; row '{regionRow.GetProperty("serverName").GetString()}' beside '{mainName}', same players, cap and tags"
+        );
+        gateway.Stop();
+        gatewayThread.Join(2000);
+        Directory.Delete(directory, true);
+    }
+
+    /// <summary>A region relay's end of the TCP IPC, scripted: Hello with its identity, heartbeats, reads.</summary>
+    private sealed class ScriptedTcpRelay : IDisposable
+    {
+        private readonly Socket _socket = new(SocketType.Stream, ProtocolType.Tcp)
+        {
+            ReceiveTimeout = 5000,
+        };
+        private readonly object _sendLock = new();
+        private readonly Timer _heartbeats;
+
+        public ScriptedTcpRelay(int port, string id, string region, string token)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    _socket.Connect(new IPEndPoint(IPAddress.Loopback, port));
+                    break;
+                }
+                catch (SocketException) when (attempt < 100)
+                {
+                    Thread.Sleep(50);
+                }
+            }
+            Send(
+                RelayIpcType.Hello,
+                new
+                {
+                    version = RelayIpcServer.Version,
+                    role = "relay",
+                    pid = 1,
+                    build = "scripted",
+                    gatewayId = id,
+                    region,
+                    token,
+                }
+            );
+            _heartbeats = new Timer(
+                _ =>
+                {
+                    try
+                    {
+                        Send(RelayIpcType.Heartbeat, new { seq = 1 });
+                    }
+                    catch { }
+                },
+                null,
+                0,
+                300
+            );
+        }
+
+        private void Send(ushort type, object body)
+        {
+            byte[] json = JsonSerializer.SerializeToUtf8Bytes(body);
+            byte[] frame = new byte[4 + 6 + json.Length];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(
+                frame,
+                (uint)(6 + json.Length)
+            );
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(4), type);
+            json.CopyTo(frame, 10);
+            lock (_sendLock)
+                _socket.Send(frame);
+        }
+
+        private RelayIpcMessage? Next()
+        {
+            byte[] length = new byte[4];
+            if (!Fill(length))
+                return null;
+            byte[] frame = new byte[
+                System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(length)
+            ];
+            if (!Fill(frame))
+                return null;
+            return new RelayIpcMessage(
+                System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(frame),
+                System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(2)),
+                frame[6..]
+            );
+        }
+
+        private bool Fill(byte[] buffer)
+        {
+            for (int at = 0; at < buffer.Length; )
+            {
+                int read = _socket.Receive(buffer, at, buffer.Length - at, SocketFlags.None);
+                if (read == 0)
+                    return false;
+                at += read;
+            }
+            return true;
+        }
+
+        /// <summary>Whether the Registry closes the connection within 5 s without sending a Config.</summary>
+        public bool Closed()
+        {
+            try
+            {
+                while (Next() is { } message)
+                    if (message.Type == RelayIpcType.Config)
+                        return false;
+                return true;
+            }
+            catch (SocketException)
+            {
+                return true;
+            }
+        }
+
+        public RelayIpcMessage Read(ushort wanted)
+        {
+            Stopwatch waited = Stopwatch.StartNew();
+            while (waited.Elapsed < TimeSpan.FromSeconds(10))
+                if (Next() is { } message && message.Type == wanted)
+                    return message;
+            throw new InvalidOperationException($"self-test: no region relay message {wanted}");
+        }
+
+        public void Dispose()
+        {
+            _heartbeats.Dispose();
+            _socket.Dispose();
+        }
+    }
+
     private static void RegionPumpUntil(
         Func<bool> condition,
         RegionFakeNode[] nodes,

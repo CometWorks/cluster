@@ -247,6 +247,7 @@ internal static partial class SelfTest
         ("multiplexing", TestMultiplexing),
         ("multiplexing-external", TestMultiplexingExternal),
         ("multi-region-external", TestMultiRegionExternal),
+        ("region-relay-steam", TestRegionRelaySteam),
         ("steam-external", TestSteamExternal),
         ("steam-reopen-without-login", TestSteamReopenWithoutLogin),
         ("steam-node-dead", TestSteamNodeDead),
