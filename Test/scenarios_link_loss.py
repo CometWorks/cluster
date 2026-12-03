@@ -63,7 +63,9 @@ def p2_link_loss(bench) -> None:
         return {name: bench.cluster._node_pid(name) for name in REGION}
 
     def cut():
-        for pid in pids().values():
+        for name, pid in pids().items():
+            if not pid:
+                raise ClusterError(f"{name} is not running, so it cannot be cut")
             os.kill(pid, signal.SIGSTOP)
 
     def restore():
