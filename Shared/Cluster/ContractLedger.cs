@@ -69,7 +69,7 @@ namespace ClusterPlugin;
 /// </summary>
 internal static partial class ContractLedger
 {
-    private const string Subsystem = "contracts";
+    internal const string Subsystem = "contracts";
     private const string AlreadySettled = "already settled";
     private const string Unsupported = "unsupported by the World Authority";
     private const int SettlementsKept = 256;
@@ -180,6 +180,8 @@ internal static partial class ContractLedger
         MyContractSeams.ClusterAccept = Accept;
         MyContractSeams.ClusterWithdraw = Withdraw;
         MyContractSeams.ClusterTrySettle = TrySettle;
+        MyContractSeams.ClusterSettleBegin = SettleBegin;
+        MyContractSeams.ClusterSettleEnd = SettleEnd;
         MyContractSeams.ClusterChanged = Changed;
         MyContractSeams.ClusterPosted = Posted;
         MyContractSeams.ClusterRemoveContractGps = RemoveContractGps;
@@ -425,6 +427,9 @@ internal static partial class ContractLedger
         Unanswered unanswered;
         lock (Sync)
             UnansweredSettlements.TryGetValue(contract.Id, out unanswered);
+        // SE-2209: no game-thread wait; a settlement left unanswered by the blocking path still finishes there first.
+        if (unanswered == null && AsyncSettle)
+            return TrySettleAsync(contract, kind, request);
         // An earlier settlement of this contract is still unanswered: only that one may run, under its own operation.
         if (unanswered != null && unanswered.Kind != kind)
         {

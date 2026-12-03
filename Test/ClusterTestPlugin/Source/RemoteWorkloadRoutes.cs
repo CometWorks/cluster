@@ -115,6 +115,27 @@ internal static class RemoteWorkloadRoutes
                 TestRoutes.Json(context, 200, new { reset = true });
             }
         );
+        // POST /test-accounting-clock-read - SE-2211: has the WA commit a fresh accounting clock sample now (the read an
+        // offline freeze makes), from this node's handler thread. Its frame reaches the other nodes in their next
+        // Registry heartbeat answer.
+        TestRoutes.Add(
+            "POST",
+            "/test-accounting-clock-read",
+            context =>
+            {
+                var (epoch, frame, generation, _) = AccountingClock.ReadFresh();
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new
+                    {
+                        epoch,
+                        frame,
+                        generation,
+                    }
+                );
+            }
+        );
         // GET /test-remote-workload-check?identities=1,2&identityId=&factionId= - on any node: which of the identities
         // it knows and the identity's reputation with the faction, to compare the WA with the node that ran the mix.
         TestRoutes.Add(
