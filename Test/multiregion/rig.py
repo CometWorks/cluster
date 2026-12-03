@@ -117,7 +117,12 @@ def classify(entry: dict) -> tuple[str, str]:
 
 
 def summarize(results: Path) -> dict:
-    data = json.loads((results / "results.json").read_text()) if (results / "results.json").is_file() else []
+    if (results / "results.json").is_file():
+        data = json.loads((results / "results.json").read_text())
+    else:
+        # A stopped suite writes no results.json: take each finished scenario's own result.json, in run order.
+        files = sorted(results.glob("*/result.json"), key=lambda f: f.stat().st_mtime)
+        data = [{**json.loads(f.read_text()), "directory": f.parent.name} for f in files]
     rows = []
     for entry in data:
         checks = entry.get("checks", [])
