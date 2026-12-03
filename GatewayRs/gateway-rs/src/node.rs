@@ -442,7 +442,7 @@ impl NodeThread {
         {
             return;
         }
-        let data = nodelink::node_link_handshake(&self.join_token);
+        let data = nodelink::node_link_handshake(&self.join_token, &self.shared.relay_id);
         let mut out = Out { sockets: &mut self.sockets, events: &mut self.events };
         match self.endpoint.connect(now, link.addr, &data, &mut out) {
             Ok(peer) => {
