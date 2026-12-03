@@ -1131,7 +1131,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     // waits out node rotations (see GatewayRegistry.RotationInFlight): the drain's
                     // transient loads made the balancer pin 80k PCU into the node being drained.
                     string? pauseReason =
-                        missingReports != null ? missingReports
+                        // SE-2197: cluster-wide while a region host's link is lost, and 30 s after it returns. First: the
+                        // missing reports and the rotation it causes are its symptoms.
+                        _registry?.LinkLossPause()
+                            is { } linkLoss
+                            ? linkLoss
+                        : missingReports != null ? missingReports
                         : _registry?.RecoveryPending() == true
                             ? "partitions are still unowned or recovering"
                         : _registry?.RotationInFlight(TimeSpan.FromSeconds(RotationSettlingSeconds))
@@ -1141,8 +1146,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         : retiring.Count != 0 ? "scale-in drain in flight"
                         : _registry?.LeaseHoldActive() == true
                             ? "network window: remote node leases held"
-                        // SE-2197: cluster-wide while a region host's link is lost, and 30 s after it returns.
-                        : _registry?.LinkLossPause() is { } linkLoss ? linkLoss
                         : null;
                     if (pauseReason != _balancePauseReason)
                     {

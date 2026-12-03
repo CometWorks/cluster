@@ -222,6 +222,27 @@ internal static partial class SelfTest
             Scenario(
                 (registry, advance, m1, r1, r2, beat) =>
                 {
+                    // The cut on the bench (P2-LINK-LOSS run 1): r2 heartbeated 2 s after r1, so r1's lease lapses while
+                    // r2's still runs. The host is silent all the same; r1 must be held, not declared Dead.
+                    advance(2);
+                    beat(m1);
+                    beat(r2);
+                    advance(8.5); // r1 lapsed 0.5 s ago, r2 has 1.5 s left
+                    beat(m1);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r1")
+                            && Owner(registry, 7) == "r1"
+                            && registry.LinkLossStatus().Single().State == "held",
+                        S,
+                        "staggered cut: the first node to lapse is held"
+                    );
+                }
+            );
+
+            Scenario(
+                (registry, advance, m1, r1, r2, beat) =>
+                {
                     // r2 heartbeats, r1 does not: a node failure, not a link loss. r1 goes Dead at its TTL.
                     advance(11);
                     beat(m1);

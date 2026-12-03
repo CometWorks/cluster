@@ -88,8 +88,9 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// Whether the link-loss window of <paramref name="node"/>'s region host holds its lease. Opens the window when the
-    /// node's lease has lapsed and so has every other node's of its host: one node of the host still heartbeating means
-    /// this node failed on its own, not the link. A cut within <see cref="LinkLossQuiet"/> of the last return continues
+    /// node's lease has lapsed and no other node of its host was heard in the last half TTL: one node of the host still
+    /// heartbeating means this node failed on its own, not the link. (The other nodes' leases lapse a heartbeat or so
+    /// later than this one's after a cut, so "every lease lapsed" would declare the first node Dead.) A cut within <see cref="LinkLossQuiet"/> of the last return continues
     /// that window, so a flapping link cannot hold a host forever. Caller holds _lock.
     /// </summary>
     private bool LinkLossHeld(NodeRegistration node, DateTimeOffset now)
@@ -121,7 +122,7 @@ internal sealed partial class GatewayRegistry
             _state.Nodes.Values.Any(x =>
                 x.State is NodeState.Active or NodeState.Closed
                 && string.Equals(x.Host, host, StringComparison.OrdinalIgnoreCase)
-                && x.LeaseExpires > now
+                && x.LeaseExpires - _leaseTtl > now - _leaseTtl / 2
             )
         )
             return false;
