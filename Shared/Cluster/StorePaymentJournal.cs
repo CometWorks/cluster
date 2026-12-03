@@ -62,7 +62,15 @@ internal static class StorePaymentJournal
         [property: System.Text.Json.Serialization.JsonIgnore(
             Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
         )]
-            bool Transfer = false
+            bool Transfer = false,
+        [property: System.Text.Json.Serialization.JsonIgnore(
+            Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
+        )]
+            Guid SettleOperation = default,
+        [property: System.Text.Json.Serialization.JsonIgnore(
+            Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
+        )]
+            string SettlePayload = null
     );
 
     /// <summary><paramref name="Reserved"/>: the reserve leg is known to have applied, so only the refund is left.</summary>
@@ -97,6 +105,12 @@ internal static class StorePaymentJournal
         Append(
             new Entry("closed", reserveId, Guid.Empty, 0, 0, ContractOperation: contractOperation)
         );
+
+    /// <summary>SE-2209: a contract settlement whose legs wait for the World Authority's answer.</summary>
+    internal static void OpenSettleGate(Guid operation, string payload) =>
+        Append(new Entry("settle", operation, Guid.Empty, 0, 0, SettlePayload: payload));
+
+    internal static void CloseSettleGate(Guid operation) => Close(operation);
 
     internal static void CommitWithoutDeposit(Guid operation) =>
         Append(new Entry("contract", Guid.Empty, Guid.Empty, 0, 0, ContractOperation: operation));
@@ -258,6 +272,9 @@ internal static class StorePaymentJournal
         Action<long> settled
     )
     {
+        // SE-2209: a leg of a contract Finish or Fail pays only if the World Authority admits the settlement.
+        if (ContractLedger.CurrentSettleGate is { } gate)
+            entry = entry with { SettleOperation = gate.Operation };
         Append(entry);
         Enqueue(new Work(null, entry, entry, false, "banking", command, settled));
     }
@@ -424,6 +441,12 @@ internal static class StorePaymentJournal
             .ToDictionary(group => group.Key, group => group.Last());
         foreach (
             Entry entry in entries.Where(entry =>
+                entry.Op == "settle" && !closed.Contains(entry.ReserveId)
+            )
+        )
+            ContractLedger.RestoreSettleGate(entry.ReserveId, entry.SettlePayload);
+        foreach (
+            Entry entry in entries.Where(entry =>
                 entry.Op == "reserve" && !closed.Contains(entry.ReserveId)
             )
         )
@@ -485,6 +508,23 @@ internal static class StorePaymentJournal
             {
                 Thread.Sleep(50);
                 holdUntil = Interlocked.Read(ref TestHoldUntil);
+            }
+            Guid settle = work.Reserve.SettleOperation;
+            if (settle != Guid.Empty && !ContractLedger.SettleAdmitted(settle))
+            {
+                // The World Authority settled the contract elsewhere: the replica's change here goes with the next snapshot.
+                Console.WriteLine(
+                    "[ClusterPlugin] store payment "
+                        + work.Verb
+                        + " skipped reserve="
+                        + work.Reserve.ReserveId
+                        + " settle="
+                        + settle
+                        + " reason=contract settlement refused"
+                );
+                work.Settled?.Invoke(0);
+                Close(work.Reserve.ReserveId);
+                return;
             }
             if (work.Reserve.Async)
                 SettleAsync(work);
