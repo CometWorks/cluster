@@ -1149,6 +1149,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             _balanceResumedAt = DateTime.UtcNow;
                         _balancePauseReason = pauseReason;
                     }
+                    // SE-2196 §12.2: the cross-region chat notice follows the routes whether or not balancing may run.
+                    RegionNoticePass(reports, model, DateTime.UtcNow);
                     if (
                         RebalanceMayStart(decision != null, moverHeld)
                         && reports.Length >= 2
@@ -4582,13 +4584,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 return;
             }
 
+            string joinRegion = request.Region ?? _options.Region;
+            int players = ClusterPlayers().Count,
+                held = ReservedForOthers(clientId, joinRegion);
             var refusal = _admission.Reject(
                 clientId,
                 clientId,
-                ClusterPlayers().Count,
+                players,
                 _clients.ContainsKey(clientId),
-                isProfiling: false
+                isProfiling: false,
+                reservedForOthers: held
             );
+            if (refusal == JoinResult.ServerFull)
+                LogReserveRefusal(clientId, joinRegion, players, held);
             bool accessPending = refusal == JoinResult.NotInGroup;
             if (refusal != null && !accessPending)
             {
@@ -4634,6 +4642,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     : EndpointParser.Parse(route.Endpoint, DirectTransportConstants.DefaultPort);
             session = new ClientSession(clientId, backend, route)
             {
+                IngressRegion = request.Region ?? _options.Region,
                 // The Direct Transport frontend binds the identity from the handshake's asserted id
                 // (Security.md §3.6 test-accept-all); only the ticket step is bypassed. The name is
                 // asserted the same way - without it the player is named after the id, which is what
@@ -5321,6 +5330,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 : EndpointParser.Parse(route.Endpoint, DirectTransportConstants.DefaultPort);
         var session = new ClientSession(userId, backend, route)
         {
+            IngressRegion = _options.Region,
             AdmissionState = "TicketPending",
             RouteDeferred = deferred,
         };
@@ -5425,18 +5435,23 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
         if (admitted)
             return;
+        int players = ClusterPlayers().Count,
+            held = ReservedForOthers(userId, session.IngressRegion);
         if (
             _admission.Reject(
                 userId,
                 ownerId,
-                ClusterPlayers().Count,
+                players,
                 alreadyJoined: false,
-                session.IsProfiling
+                session.IsProfiling,
+                reservedForOthers: held
             )
                 is JoinResult refusal
             && refusal != JoinResult.NotInGroup
         )
         {
+            if (refusal == JoinResult.ServerFull)
+                LogReserveRefusal(userId, session.IngressRegion, players, held);
             RejectClient(session, refusal);
             return;
         }
@@ -5570,14 +5585,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             return;
         }
         // Group/password responses can arrive after an access policy changed.
+        int players = ClusterPlayers().Count,
+            held = ReservedForOthers(session.ClientId, session.IngressRegion);
         var refusal = _admission.Reject(
             session.ClientId,
             session.TicketOwnerId,
-            ClusterPlayers().Count,
+            players,
             alreadyJoined: false,
             session.IsProfiling,
-            lobbyGuest: session.AccessLobby != null
+            lobbyGuest: session.AccessLobby != null,
+            reservedForOthers: held
         );
+        if (refusal == JoinResult.ServerFull)
+            LogReserveRefusal(session.ClientId, session.IngressRegion, players, held);
         if (refusal == JoinResult.NotInGroup)
         {
             BeginPlayerAccessGrace(session);
@@ -13600,6 +13620,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     {
         if (!_clients.TryRemove(new KeyValuePair<ulong, ClientSession>(session.ClientId, session)))
             return false;
+        RecordLeft(session);
         lock (session.RelayLock)
         {
             NodeLink? link = session.Link;

@@ -837,6 +837,26 @@ class RegionRelayStartTest(Fixture):
                                    "steam": "0.0.0.0:27017", "direct": None, "serverName": "Octahedron US",
                                    "holdSeconds": 120, "deadSeconds": 10.0}])
 
+    def test_the_reserve_and_the_notice_ride_in_the_relays_file(self):
+        """SE-2196: regions (reserve, displayName) and regionNotice go to the Gateway in the same file."""
+        notice = {"enabled": False, "delaySeconds": 10, "awayText": "Hosted in {region}"}
+        self.write_hosts(two_regions(regionNotice=notice))
+        instance = self.make("polaris")
+        instance.region_relay_args(instance.config.topology())
+        written = json.loads((self.root / "region-relays.json").read_text())
+        self.assertEqual(written["regions"], {"eu": {"reserve": 4, "displayName": "EU"},
+                                              "us": {"reserve": 2, "displayName": "US East"}})
+        self.assertEqual(written["regionNotice"], notice)
+        self.write_hosts(two_regions())
+        instance = self.make("polaris")
+        instance.region_relay_args(instance.config.topology())
+        self.assertNotIn("regionNotice", json.loads((self.root / "region-relays.json").read_text()))
+
+    def test_an_unknown_notice_key_is_refused(self):
+        with self.assertRaises(cluster.ClusterError) as caught:
+            cluster.validate_hosts_file(two_regions(regionNotice={"enable": True}), "polaris", Path(ROOT_PATH))
+        self.assertIn("regionNotice takes only", str(caught.exception))
+
     def test_a_single_region_file_adds_only_the_region(self):
         self.write_hosts()
         instance = self.make("polaris")

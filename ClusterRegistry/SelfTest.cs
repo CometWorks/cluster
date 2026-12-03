@@ -253,6 +253,8 @@ internal static partial class SelfTest
         ("region-overload", TestRegionOverload),
         ("player-regions", TestPlayerRegions),
         ("region-scenario", TestRegionScenario),
+        ("region-reserve", TestRegionReserveMath),
+        ("region-reserve-scenario", TestRegionReserveScenario),
         ("region-replay", TestRegionReplay),
         ("steam-external", TestSteamExternal),
         ("steam-reopen-without-login", TestSteamReopenWithoutLogin),

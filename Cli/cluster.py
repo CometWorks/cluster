@@ -261,12 +261,15 @@ HOSTS_FILE_KEYS = frozenset({"version", "gateway", "worldAuthority", "hosts"})
 HOST_KEYS = frozenset({"serving", "spares", "ramFloorGb", "diskFloorGb"})
 #: T-0321 hosts file v2 (additive): where each host is and how the launcher reaches it.
 #: SE-2194 (Plan/MultiRegion.md §3) adds regions, gateways, hosts.<h>.region and network.regionLink, all optional.
-HOSTS_FILE_KEYS_V2 = HOSTS_FILE_KEYS | {"network", "regions", "gateways"}
+HOSTS_FILE_KEYS_V2 = HOSTS_FILE_KEYS | {"network", "regions", "gateways", "regionNotice"}
 HOST_KEYS_V2 = HOST_KEYS | {"address", "ssh", "runRoot", "serverEnv", "portSlots", "portBase", "executor", "region"}
 NETWORK_KEYS = frozenset({"internalNetworks", "portBase", "networkWindows", "regionLink"})
 GATEWAY_KEYS = frozenset({"host", "steam", "direct", "publicAddress", "serverName"})
 REGION_KEYS = frozenset({"reserve", "displayName"})
 REGION_LINK_KEYS = frozenset({"rttMs", "mtu", "holdSeconds"})
+#: SE-2196: the cross-region chat notice (ClusterRegistry RegionPolicy); the Gateway checks the values.
+REGION_NOTICE_KEYS = frozenset({"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText",
+                                "reconnectGraceSeconds"})
 #: The main relay's region when no host names one (GatewayOptions.HomeRegion).
 HOME_REGION = "home"
 REGION_NAME = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
@@ -501,9 +504,13 @@ def validate_hosts_file_v2(data: dict, here: str, root: Path | None = None) -> d
                 problems.append(f"{first} and {second} share {address} with overlapping port slots")
     region_link = _validate_region_link(network.get("regionLink"), problems)
     regions, gateways = _validate_regions(data, hosts, normalized, gateway, base, problems)
+    notice = data.get("regionNotice")
+    if notice is not None and (not isinstance(notice, dict) or set(notice) - REGION_NOTICE_KEYS):
+        problems.append(f"regionNotice takes only {sorted(REGION_NOTICE_KEYS)}")
     if problems:
         raise ClusterError("hosts file: " + "; ".join(problems))
     return {"version": 2, "gateway": gateway, "worldAuthority": authority,
+            **({"regionNotice": notice} if notice is not None else {}),
             "network": {"internalNetworks": [str(net) for net in networks], "portBase": base,
                         "networkWindows": list(windows), "regionLink": region_link},
             "regions": regions, "gateways": gateways, "hosts": normalized}
@@ -2035,7 +2042,11 @@ class Cluster:
             return args
         link = topology["network"]["regionLink"]
         path = self.config.root / "region-relays.json"
-        path.write_text(json.dumps({"relays": [
+        # SE-2196: the per-region reserve and the cross-region notice ride in the same file.
+        extra = {"regions": topology["regions"]}
+        if "regionNotice" in topology:
+            extra["regionNotice"] = topology["regionNotice"]
+        path.write_text(json.dumps({**extra, "relays": [
             {"id": g["host"], "region": g["region"], "ipcListen": g["ipcListen"], "steam": g["steam"],
              "direct": g["direct"], "serverName": g["serverName"], "holdSeconds": link["holdSeconds"],
              "deadSeconds": link["deadSeconds"]} for g in relays]}, indent=1) + "\n")

@@ -14,6 +14,9 @@ internal interface IJoinRequest
     /// <summary>The Direct Transport handshake bytes, or null when the relay already decoded them.</summary>
     NetDataReader? Data { get; }
     object RemoteEndPoint { get; }
+
+    /// <summary>SE-2196: the ingress region of the relay the join came through; null for the in-process relay.</summary>
+    string? Region => null;
     void Reject();
 
     /// <summary>Accepts the connection and returns the client half of the session, or null when there is no
@@ -218,6 +221,7 @@ internal sealed partial class DirectGateway
         public ulong Session => session;
         public NetDataReader? Data => null;
         public object RemoteEndPoint => remote;
+        public string? Region => relay.Region;
 
         public void Reject() => Answer(new { decision = "reject" });
 

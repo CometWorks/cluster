@@ -217,7 +217,7 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// GET /admin/v1/regions (SE-2198's contract on SE-2194): per region the players online by ingress region, those
     /// playing on a node of another region, the region moves of the last hour, and its relay; per region relay its
-    /// link. Fields the cluster does not measure yet are null: <c>reserve</c> (SE-2196), the IPC round trip
+    /// link. Fields the cluster does not measure yet are null: the IPC round trip
     /// (Plan/MultiRegion.md §4.2).
     /// </summary>
     internal object RegionsStatus()
@@ -276,7 +276,7 @@ internal sealed partial class DirectGateway
                     playersOnline = online.GetValueOrDefault(name),
                     crossRegionPlayers = snapshot?.CrossRegionPlayers.GetValueOrDefault(name) ?? 0,
                     regionMovesPerHour = moves.Count(x => x.From == name || x.To == name),
-                    reserve = (int?)null,
+                    reserve = Policy.Reserve.GetValueOrDefault(name),
                     relay = name == _options.Region ? RelayOf(_mainRelay, true)
                     : _regionRelays.FirstOrDefault(r => r.Region == name) is { } relay
                         ? RelayOf(relay, false)
@@ -300,6 +300,7 @@ internal sealed partial class DirectGateway
             regionMoves = _regionState.RegionMoves,
             regionMovesWithPlayers = _regionState.RegionMovesWithPlayers,
             crossRegionPairs = snapshot?.CrossRegionPairs,
+            regionNotices = new { sent = _regionNoticesSent, held = _regionNoticesHeld },
         };
     }
 

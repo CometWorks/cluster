@@ -32,7 +32,8 @@ internal sealed record GatewayOptions(
     string? RelaySocket = null,
     [property: JsonIgnore] string[]? ExtraAdminTokens = null,
     string Region = GatewayOptions.HomeRegion,
-    RegionRelayOptions[]? RegionRelays = null
+    RegionRelayOptions[]? RegionRelays = null,
+    RegionPolicy? RegionPolicy = null
 )
 {
     private enum Arity
@@ -320,7 +321,8 @@ internal sealed record GatewayOptions(
                 ),
             null,
             region,
-            regionRelays
+            regionRelays,
+            values["--region-relays"] is { } policyPath ? RegionPolicy.Load(policyPath) : null
         );
     }
 
@@ -545,3 +547,92 @@ internal sealed record RegionRelayOptions(
             ? value.GetDouble()
             : fallback;
 }
+
+/// <summary>
+/// SE-2196 (Plan/MultiRegion.md §12): the per-region slot reserve and the cross-region chat notice, from the
+/// <c>--region-relays</c> file's optional top-level keys:
+/// <c>"regions": {"eu": {"reserve": 8, "displayName": "EU"}}</c> and
+/// <c>"regionNotice": {"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText", "reconnectGraceSeconds"}</c>.
+/// <c>{region}</c> in <c>awayText</c> is the display name of the region the player's area is hosted in.
+/// </summary>
+internal sealed record RegionPolicy(
+    IReadOnlyDictionary<string, int> Reserve,
+    IReadOnlyDictionary<string, string> DisplayNames,
+    RegionNoticeOptions Notice,
+    double ReconnectGraceSeconds = RegionPolicy.DefaultReconnectGraceSeconds
+)
+{
+    /// <summary>A player back within this long after leaving keeps their slot against the reserves.</summary>
+    public const double DefaultReconnectGraceSeconds = 120;
+
+    public static readonly RegionPolicy Default = new(
+        new Dictionary<string, int>(),
+        new Dictionary<string, string>(),
+        new RegionNoticeOptions()
+    );
+
+    public string DisplayName(string region) =>
+        DisplayNames.TryGetValue(region, out string? name) ? name : region.ToUpperInvariant();
+
+    public static RegionPolicy Load(string path)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        System.Text.Json.JsonElement root = document.RootElement;
+        Dictionary<string, int> reserve = [];
+        Dictionary<string, string> names = [];
+        if (root.TryGetProperty("regions", out System.Text.Json.JsonElement regions))
+            foreach (System.Text.Json.JsonProperty region in regions.EnumerateObject())
+            {
+                if (region.Value.TryGetProperty("reserve", out var value))
+                {
+                    if (!value.TryGetInt32(out int slots) || slots < 0)
+                        throw new ArgumentException(
+                            $"regions.{region.Name}.reserve must be a non-negative integer"
+                        );
+                    reserve[region.Name] = slots;
+                }
+                if (
+                    region.Value.TryGetProperty("displayName", out var display)
+                    && display.GetString() is { Length: > 0 } text
+                )
+                    names[region.Name] = text;
+            }
+        var notice = new RegionNoticeOptions();
+        double grace = DefaultReconnectGraceSeconds;
+        if (root.TryGetProperty("regionNotice", out System.Text.Json.JsonElement n))
+        {
+            notice = new RegionNoticeOptions(
+                n.TryGetProperty("enabled", out var enabled) ? enabled.GetBoolean() : notice.Enabled,
+                Seconds(n, "delaySeconds", notice.DelaySeconds),
+                Seconds(n, "repeatSeconds", notice.RepeatSeconds),
+                n.TryGetProperty("awayText", out var away) && away.GetString() is { Length: > 0 } a
+                    ? a
+                    : notice.AwayText,
+                n.TryGetProperty("backText", out var back) && back.GetString() is { Length: > 0 } b
+                    ? b
+                    : notice.BackText
+            );
+            grace = Seconds(n, "reconnectGraceSeconds", grace);
+        }
+        return new RegionPolicy(reserve, names, notice, grace);
+    }
+
+    private static double Seconds(System.Text.Json.JsonElement entry, string name, double fallback)
+    {
+        if (!entry.TryGetProperty(name, out System.Text.Json.JsonElement value))
+            return fallback;
+        double seconds = value.GetDouble();
+        if (seconds < 0 || !double.IsFinite(seconds))
+            throw new ArgumentException($"regionNotice.{name} must not be negative");
+        return seconds;
+    }
+}
+
+/// <summary>SE-2196 §12.2: the chat line when a player's area is hosted in another region, and when it is back.</summary>
+internal sealed record RegionNoticeOptions(
+    bool Enabled = true,
+    double DelaySeconds = 30,
+    double RepeatSeconds = 600,
+    string AwayText = "You are in an area hosted in {region}. Your latency is higher until it moves to your region.",
+    string BackText = "Your area is hosted in your region again."
+);

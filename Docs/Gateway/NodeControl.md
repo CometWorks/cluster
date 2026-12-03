@@ -103,8 +103,9 @@ gateway host, as before.
 | Key | Meaning (default) |
 |---|---|
 | `hosts.<h>.region` | the host's region, `[a-z][a-z0-9-]{0,15}` (the gateway host's region, else `home`) |
-| `regions.<r>.reserve` | player slots reserved for the region (0); read by SE-2196 |
-| `regions.<r>.displayName` | the region's name in UIs (the region in capitals) |
+| `regions.<r>.reserve` | player slots reserved for players joining through the region's relay (0); see "Slot reserve" below |
+| `regions.<r>.displayName` | the region's name in UIs and in the cross-region notice (the region in capitals) |
+| `regionNotice` | the cross-region chat notice, see below: `enabled` (true), `delaySeconds` (30), `repeatSeconds` (600), `awayText`, `backText`, `reconnectGraceSeconds` (120) |
 | `gateways[].host` | the host that runs the relay. The gateway host's entry is the main relay; every other entry is a region relay that cluster-hostd starts on its host |
 | `gateways[].steam` | Steam bind `ip:port`, or none. On the main entry it replaces `CLUSTER_STEAM_LISTEN` when given |
 | `gateways[].direct` | Direct Transport bind `ip:port`, or `true` for `<address>:27116+B` (test builds only, `CLUSTER_ALLOW_TEST_ACCEPT_ALL`) |
@@ -122,6 +123,24 @@ region relay k reaches it at `<gateway address>:27216+B+k`. cluster-hostd on a r
 `gateway_supervisor.py gateway-rs --ipc tcp://... --gateway-id <host> --region <region>` with the join token
 in `CLUSTER_RELAY_TOKEN`, logs to `<runRoot>/region-relay.log`, and stops it when the agent stops or on
 `hostd kill-nodes`.
+
+**Slot reserve** ([SE-2196](https://tasks.cometworks.se/tasks/SE-2196), Plan/MultiRegion.md §12.1). The cap stays
+cluster-wide (`memberLimit`), and every Steam row shows the cluster-wide count and cap. A player joining through
+region r's relay is admitted while `memberLimit − online − Σ (reserve(q) − online(q))` over the other regions q
+with unused reserve is above 0, so a region's reserve never holds slots against its own players and is free for
+anyone once that region's players use it. Admins, reserved ids and priority players bypass it as they bypass the
+cap. A player whose session ended within `reconnectGraceSeconds` keeps their slot. sebot bots count against the
+cap but have no region: every unused reserve holds against them. A refusal is `ServerFull` to the client, and the
+Gateway logs `All open slots are reserved for players of other regions`.
+
+**Cross-region notice** (§12.2). When a player's partition has been on a node of another region than their
+relay's for `delaySeconds`, the Gateway sends them one server chat line, `awayText` with `{region}` replaced by
+that region's display name; when it has been local again for as long, `backText`. At most one line per player
+and direction per `repeatSeconds`; a line the limit holds back is dropped. The line goes through the node's
+`POST /cluster/player-chat` and only that player sees it.
+
+The Gateway reads `regions` and `regionNotice` from its `--region-relays` file, which `cluster` writes from the
+hosts file.
 
 ## Node identity
 
