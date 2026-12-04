@@ -579,6 +579,66 @@ internal static partial class SelfTest
 
         public int Count(string call) => Calls.Count(x => x == call);
 
+        /// <summary>SE-2199: sends the node's ack of a frame the acknowledge callback held back ("target attach", ...).</summary>
+        public void Acknowledge(string action)
+        {
+            string endpoint = action.StartsWith("source ", StringComparison.Ordinal)
+                ? _sourceEndpoint
+                : _targetEndpoint;
+            string kind = action[(action.IndexOf(' ') + 1)..];
+            if (kind == "attach")
+                _attachedTo = endpoint;
+            _relay.Send(
+                RelayIpcType.NodeControl,
+                0,
+                new
+                {
+                    clientId = Client,
+                    session = RelaySession,
+                    endpoint,
+                    kind = kind + "Ack",
+                }
+            );
+        }
+
+        /// <summary>SE-2199: where the Gateway has the client: its link, attached link and pending attach or detach.</summary>
+        public string Binding()
+        {
+            const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
+            object session = (
+                (IDictionary)
+                    typeof(DirectGateway).GetField("_clients", Private)!.GetValue(_gateway)!
+            )[Client]!;
+            string Of(string member) =>
+                (
+                    session.GetType().GetField(member)?.GetValue(session)
+                    ?? session.GetType().GetProperty(member)?.GetValue(session)
+                )
+                    is { } link
+                    ? link.GetType().GetField("Endpoint")!.GetValue(link)!.ToString()
+                    == _targetEndpoint
+                        ? "target"
+                        : "source"
+                    : "none";
+            return $"link={Of("Link")} attached={Of("AttachedLink")} attaching={Of("AttachingLink")} detaching={Of("DetachingLink")}";
+        }
+
+        /// <summary>SE-2199: the Gateway's stale target bindings still open, as client ids.</summary>
+        public int StaleTargetBindings()
+        {
+            var all = (IDictionary)
+                typeof(DirectGateway)
+                    .GetField(
+                        "_staleTargetClients",
+                        BindingFlags.NonPublic | BindingFlags.Instance
+                    )!
+                    .GetValue(_gateway)!;
+            int count = 0;
+            foreach (object perTarget in all.Values)
+                count += ((ICollection)perTarget).Count;
+            return count;
+        }
+
         /// <summary>SE-2235: gateway-rs reports the target's node link down or up again.</summary>
         public void TargetLink(bool connected) =>
             _relay.Send(
@@ -612,9 +672,13 @@ internal static partial class SelfTest
             {
                 lock (notices)
                     notices.Add((p, h));
+                SourceAdoptsAtNotice.Enqueue(Count("source adopt"));
             };
             return notices;
         }
+
+        /// <summary>SE-2199: how many re-adopts the source had been asked for when each held notice went out.</summary>
+        public readonly ConcurrentQueue<int> SourceAdoptsAtNotice = new();
 
         public void Reconcile() =>
             (
@@ -1599,6 +1663,10 @@ internal static partial class SelfTest
                     notices.SequenceEqual([(partition, true)]),
                     "A: the hold was not reported (no paused line): " + string.Join(", ", notices)
                 );
+                Check(
+                    a.SourceAdoptsAtNotice.FirstOrDefault() == 1,
+                    "A: the paused line went out before the client was re-adopted on the source"
+                );
 
                 // The target's node link drops too. At the cap the target is declared dead and the source thaws.
                 a.TargetLink(false);
@@ -1639,7 +1707,8 @@ internal static partial class SelfTest
                 Thread.Sleep(1000);
                 Check(
                     Detaches() == acked,
-                    "A: the stale detach was sent again after the target acked it"
+                    "A: the stale detach was sent again after the target acked it: "
+                        + string.Join(", ", a.SwitchFrames)
                 );
 
                 // And the client moves again.

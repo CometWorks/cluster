@@ -5026,8 +5026,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 }
                 if (!_clients.TryGetValue(envelope.ClientId, out ClientSession? target))
                     return;
-                if (envelope.Kind == NodeLinkMessage.DetachAck)
-                    ClearStaleTargetBinding(link, envelope.ClientId);
+                if (StaleTargetAck(link, envelope.ClientId, envelope.Kind))
+                    return;
                 lock (target.RelayLock)
                 {
                     if (!ReferenceEquals(target.Link, link))
@@ -6408,11 +6408,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             session.Link = link;
             session.BackendEndpoint = link.Endpoint;
         }
-        // SE-2235: attached here again, the client's binding is current: no stale detach may follow it.
-        ClearStaleTargetBinding(link, session.ClientId);
         ConnectBackend(link);
         if (LinkUp(session, link))
+        {
+            // SE-2199: a stale detach still owed an ack goes out again just ahead of this attach, on the same ordered
+            // channel, so the node handles every detach of the old binding before the new one (a node that held the
+            // client through a link loss lets it go instead of resuming it), and their acks are known to come first.
+            DetachStaleBeforeAttach(link, session.ClientId);
             SendAttach(link, session);
+        }
     }
 
     /// <summary>SE-2235: the link a client was switching away from did not ack its detach in time.</summary>
@@ -11330,8 +11334,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         partition,
                         targetFenced ? "target-fenced" : "source-held"
                     );
+                    // SE-2199: the paused line waits for the re-adopt below (AnnounceHeld); the cap counts from here.
                     if (!targetFenced && captured)
-                        NoteHeld(transferId, partition);
+                        NoteHeld(transferId, partition, announce: false);
                 }
                 // SE-2235: the one exception to waiting for the detach ack. A target the client cannot reach and that
                 // the Registry fenced, or that holds a claimed import its source stays frozen for (source-held), cannot
@@ -11367,7 +11372,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 {
                     var stale = _staleTargetClients.GetOrAdd(backend, _ => new());
                     foreach (ClientSession each in withoutAck)
-                        stale[each.ClientId] = 0;
+                        stale.TryAdd(each.ClientId, new StaleDetach());
                     if (!targetFenced)
                         _cutOffClients[transferId] = (backend, withoutAck.ToArray());
                     LogTransfer(
@@ -11424,6 +11429,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             $" clients={string.Join(",", returned.Except(unadopted).Select(x => x.ClientId))}"
                         );
                 }
+                // SE-2199 (mr-design's freeze case 1): the paused line went out 41 ms before the re-adopt, to a client
+                // that was no player on the source yet, and was lost. It goes out once the clients are back.
+                if (!targetFenced && captured)
+                    AnnounceHeld(transferId, partition);
                 bool sourceHadNoCapture = false;
                 if (captured && targetFenced)
                 {
@@ -12369,12 +12378,25 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>
     /// SE-2235: per target backend, the clients that went back to their source without its detach ack, so it may still
     /// think it has them. Each is sent the detach again when that node link comes up and when reconciliation settles the
-    /// handover, until the target acks it or the client attaches there again.
+    /// handover, until the target acks it. SE-2199: an attach of the client there sends one more just ahead of itself;
+    /// the entry stays until every detach sent is acked or the new attach is, and the acks it counts are the stale
+    /// binding's, never the new one's.
     /// </summary>
     private readonly ConcurrentDictionary<
         IPEndPoint,
-        ConcurrentDictionary<ulong, byte>
+        ConcurrentDictionary<ulong, StaleDetach>
     > _staleTargetClients = new();
+
+    /// <summary>
+    /// SE-2199: one stale target binding. <see cref="Owed"/> counts the detaches sent and not acked yet (one sent into a
+    /// link that dropped is never acked, so it can stay above 0 until the next AttachAck there); <see cref="Acked"/> is set
+    /// by the first ack: the node no longer has the binding, so it is not sent again.
+    /// </summary>
+    private sealed class StaleDetach
+    {
+        public int Owed;
+        public volatile bool Acked;
+    }
 
     /// <summary>
     /// SE-2235: reconciliation settled a handover whose source was held with clients kept on it. The target's stale
@@ -12405,8 +12427,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             if (!link.IsConnected)
                 return;
-            foreach (ulong clientId in stale.Keys)
+            foreach ((ulong clientId, StaleDetach entry) in stale)
             {
+                if (entry.Acked)
+                    continue;
+                Interlocked.Increment(ref entry.Owed);
                 SendNodeLink(
                     link,
                     new(NodeLinkMessage.Detach, clientId, 0, [], DeliveryMethod.ReliableOrdered)
@@ -12418,24 +12443,75 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
     }
 
-    private void ClearStaleTargetBinding(NodeLink link, ulong clientId)
+    /// <summary>SE-2199: an attach of a client the target may still have a stale binding of: detach that one first.</summary>
+    private void DetachStaleBeforeAttach(NodeLink link, ulong clientId)
     {
-        if (_staleTargetClients.TryGetValue(link.Endpoint, out var stale))
-            stale.TryRemove(clientId, out _);
+        if (
+            !_staleTargetClients.TryGetValue(link.Endpoint, out var stale)
+            || !stale.TryGetValue(clientId, out StaleDetach? entry)
+            || entry.Acked
+        )
+            return;
+        Interlocked.Increment(ref entry.Owed);
+        SendNodeLink(
+            link,
+            new(NodeLinkMessage.Detach, clientId, 0, [], DeliveryMethod.ReliableOrdered)
+        );
+        Console.WriteLine(
+            $"Detaching client {clientId} from handover target {link.Endpoint} before attaching it there again (stale binding)"
+        );
     }
 
-    private void NoteHeld(string transferId, ulong partition)
+    /// <summary>
+    /// SE-2199: a node's ack about a client it may hold a stale binding of. A DetachAck while detaches of that binding are
+    /// owed is theirs: counted and swallowed, so it never reaches the session's current binding (mr-design's freeze case
+    /// 2: the detach sent at the target's return, and the next handover attaching the client there seconds later). An
+    /// AttachAck means the node handled every detach sent ahead of that attach: the entry is done. True when the ack was
+    /// the stale binding's.
+    /// </summary>
+    private bool StaleTargetAck(NodeLink link, ulong clientId, NodeLinkMessage kind)
+    {
+        if (
+            kind is not (NodeLinkMessage.DetachAck or NodeLinkMessage.AttachAck)
+            || !_staleTargetClients.TryGetValue(link.Endpoint, out var stale)
+            || !stale.TryGetValue(clientId, out StaleDetach? entry)
+        )
+            return false;
+        if (kind == NodeLinkMessage.AttachAck)
+        {
+            stale.TryRemove(new(clientId, entry));
+            return false;
+        }
+        entry.Acked = true;
+        if (Interlocked.Decrement(ref entry.Owed) <= 0)
+            stale.TryRemove(new(clientId, entry));
+        return true;
+    }
+
+    private void NoteHeld(string transferId, ulong partition, bool announce = true)
     {
         // The cap counts from here, not from the first reconciliation pass (about 11 s later; mr-design, SE-2199).
         _heldSources.TryAdd(transferId, DateTimeOffset.UtcNow);
-        if (_heldPartitions.TryAdd(transferId, partition))
-            RaiseHeld(partition, true);
+        if (announce)
+            AnnounceHeld(transferId, partition);
+    }
+
+    /// <summary>The paused line of a held source, unless reconciliation released it meanwhile.</summary>
+    private void AnnounceHeld(string transferId, ulong partition)
+    {
+        lock (_heldPartitions)
+            if (
+                _heldSources.ContainsKey(transferId)
+                && _heldPartitions.TryAdd(transferId, partition)
+            )
+                RaiseHeld(partition, true);
     }
 
     private void NoteReleased(string transferId)
     {
-        if (_heldPartitions.TryRemove(transferId, out ulong partition))
-            RaiseHeld(partition, false);
+        lock (_heldPartitions)
+            if (_heldPartitions.TryRemove(transferId, out ulong partition))
+                RaiseHeld(partition, false);
     }
 
     private void RaiseHeld(ulong partition, bool held)
