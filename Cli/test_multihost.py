@@ -837,6 +837,17 @@ class RegionRelayStartTest(Fixture):
                                    "steam": "0.0.0.0:27017", "direct": None, "serverName": "Octahedron US",
                                    "holdSeconds": 120, "deadSeconds": 10.0}])
 
+    def test_reserves_that_fill_the_cap_warn_for_the_region_left_without_a_slot(self):
+        """SE-2196: 8 + 8 of 16 slots reserved for two regions leaves the third none (mr-rig's three-region run)."""
+        data = two_regions()
+        spec = cluster.validate_hosts_file(data, "polaris", Path(ROOT_PATH))
+        self.assertEqual(cluster.region_reserve_warnings(spec, 16), [])
+        spec["regions"] = {"eu": {"reserve": 0}, "us": {"reserve": 8}, "ap": {"reserve": 8}}
+        warnings = cluster.region_reserve_warnings(spec, 16)
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("players of region eu are refused", warnings[0])
+        self.assertEqual(cluster.region_reserve_warnings(spec, 17), [])
+
     def test_the_reserve_and_the_notice_ride_in_the_relays_file(self):
         """SE-2196: regions (reserve, displayName) and regionNotice go to the Gateway in the same file."""
         notice = {"enabled": False, "delaySeconds": 10, "awayText": "Hosted in {region}"}
