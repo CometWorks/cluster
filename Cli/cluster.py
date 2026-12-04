@@ -293,6 +293,25 @@ def link_mtu_warnings(spec: dict) -> list[str]:
     return [f"network.regionLink.mtu {mtu:g} is below {LINK_PAYLOAD + LINK_HEADERS}: node links across the region"
             f" link send at most {int(mtu) - LINK_HEADERS}-byte datagrams instead of {LINK_PAYLOAD}, so large"
             " messages take more fragments; check the VPN's MTU"]
+
+
+def region_reserve_warnings(spec: dict, member_limit: int) -> list[str]:
+    """SE-2196: a region whose players find every slot of the cap reserved for the other regions. The reserves of
+    the other regions are held free while fewer of their players are online, so this region's first player is
+    refused as server full until they fill (as designed, but rarely what the operator meant)."""
+    regions = spec.get("regions") or {}
+    if len(regions) < 2:
+        return []
+    warnings = []
+    for name in sorted(regions):
+        others = sum(entry["reserve"] for other, entry in regions.items() if other != name)
+        if others >= member_limit:
+            warnings.append(f"the other regions reserve {others} of the {member_limit} player slots (memberLimit), so"
+                            f" players of region {name} are refused as server full while those reserves are not"
+                            " filled; lower the reserves or raise memberLimit")
+    return warnings
+
+
 MAX_NODES_PER_HOST = 16
 #: Port slots per host: node i on a host has backend 28416+B+i and control 29416+B+i, i = 1..portSlots.
 DEFAULT_PORT_SLOTS = 16
@@ -1888,7 +1907,7 @@ class Cluster:
         print(f"[cluster] multi-host start from {source}: gateway {spec['gateway']}, "
               + ", ".join(f"{name} {entry['address']} {entry['serving']}+{entry['spares']}"
                           for name, entry in spec["hosts"].items()))
-        for warning in link_mtu_warnings(spec):
+        for warning in link_mtu_warnings(spec) + region_reserve_warnings(spec, self.config.member_limit):
             print(f"[cluster] warning: {warning}")
         local_archive = archive_identity(ARCHIVE)
         for host in remote:
