@@ -51,7 +51,47 @@ internal static partial class SelfTest
                 + string.Join(" | ", lines)
         );
 
+        // Mid-hold arrivals (mr-design's real-client run): a player whose session ended in the failed handover rejoins,
+        // held off at the join until the abort, and another joins meanwhile. Whoever reaches the held partition after
+        // the paused line hears it then; whoever arrives after the release, within the window, hears the resumed line.
+        // Nobody hears a line twice.
         lines.Clear();
+        CostModel model = CostModel.Deployed();
+        DateTime start = new(2026, 12, 4, 0, 0, 0, DateTimeKind.Utc);
+        (PartitionReport, string)[] On(params ulong[] clients) =>
+            [(new PartitionReport(3000, 1000, [RegionPart(43, 0, 1000, clients)], 0, 50), "eu-0")];
+        gateway.TestHeldRecipients = _ => [("eu-0", 201UL)];
+        gateway.HeldPartitionNotice(43, true);
+        gateway.RegionNoticePassForTest(On(201, 203), model, start);
+        gateway.RegionNoticePassForTest(On(201, 203), model, start.AddSeconds(1));
+        Check(
+            lines.SequenceEqual([("eu-0", 201UL, "paused"), ("eu-0", 203UL, "paused")]),
+            "a player who joined the held partition did not hear the paused line once: " + string.Join(" | ", lines)
+        );
+        lines.Clear();
+        gateway.HeldPartitionNotice(43, false);
+        gateway.RegionNoticePassForTest(On(201, 203, 204), model, start.AddSeconds(30));
+        gateway.RegionNoticePassForTest(On(201, 203, 204), model, start.AddSeconds(31));
+        Check(
+            lines.SequenceEqual([
+                ("eu-0", 201UL, "resumed"),
+                ("eu-0", 203UL, "resumed"),
+                ("eu-0", 204UL, "resumed"),
+            ]),
+            "the players who arrived during or after the hold did not hear the resumed line once: "
+                + string.Join(" | ", lines)
+        );
+        lines.Clear();
+        gateway.RegionNoticePassForTest(
+            On(205),
+            model,
+            DateTime.UtcNow + DirectGateway.HeldResumeWindow + TimeSpan.FromSeconds(1)
+        );
+        Check(lines.Count == 0, "a player arriving long after the release heard the resumed line");
+
+        lines.Clear();
+        gateway.TestHeldRecipients = partition =>
+            partition == 43 ? [("eu-0", 201UL), ("eu-0", 202UL)] : [("home-0", 101UL)];
         gateway.TestRegionPolicy = RegionPolicy.Default with { Notice = notice with { Enabled = false } };
         gateway.HeldPartitionNotice(43, true);
         Check(lines.Count == 0, "a line was sent with regionNotice.enabled off");

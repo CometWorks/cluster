@@ -157,6 +157,58 @@ internal sealed partial class DirectGateway
         foreach (ulong gone in _regionNotices.Keys.Where(id => !seen.Contains(id)).ToArray())
             if (!_clients.ContainsKey(gone))
                 _regionNotices.Remove(gone);
+        HeldNoticePass(reports, now);
+    }
+
+    /// <summary>SE-2235: a held partition's notice state, and who heard which line.</summary>
+    private sealed class HeldNoticeState
+    {
+        public bool Held = true;
+        public DateTime ResumedAt;
+        public readonly HashSet<ulong> ToldPaused = [];
+        public readonly HashSet<ulong> ToldResumed = [];
+    }
+
+    private readonly Dictionary<ulong, HeldNoticeState> _heldNotices = [];
+
+    /// <summary>SE-2235: how long after a release a player who arrives on the partition still gets the resumed line.</summary>
+    internal static readonly TimeSpan HeldResumeWindow = TimeSpan.FromSeconds(120);
+
+    /// <summary>
+    /// SE-2235, per balance pass: a player who reaches a held partition after the paused line went out (a rejoin, a
+    /// join that was held off as "partition is moving") hears it now, and one who arrives within
+    /// <see cref="HeldResumeWindow"/> after the release hears the resumed line, so a session that ended during the hold
+    /// is not left without either.
+    /// </summary>
+    private void HeldNoticePass((ServedNode Node, PartitionReport Report)[] reports, DateTime now)
+    {
+        RegionNoticeOptions notice = Policy.Notice;
+        lock (_heldNotices)
+        {
+            foreach (ulong done in _heldNotices.Where(x => !x.Value.Held && now - x.Value.ResumedAt > HeldResumeWindow).Select(x => x.Key).ToArray())
+                _heldNotices.Remove(done);
+            foreach ((ServedNode node, PartitionReport report) in reports)
+            foreach (PartitionInfo partition in report.Partitions)
+            {
+                if (!_heldNotices.TryGetValue(partition.Id, out HeldNoticeState? state))
+                    continue;
+                foreach (ulong client in partition.Clients)
+                {
+                    if (!(state.Held ? state.ToldPaused : state.ToldResumed).Add(client))
+                        continue;
+                    SendHeldLine(node, client, partition.Id, state.Held, notice);
+                }
+            }
+        }
+    }
+
+    private void SendHeldLine(ServedNode node, ulong client, ulong partition, bool held, RegionNoticeOptions notice)
+    {
+        Interlocked.Increment(ref _regionNoticesSent);
+        Console.WriteLine(
+            $"Region notice: client {client} on {node.Node}: partition {partition} {(held ? "paused" : "resumed")}"
+        );
+        SendPlayerChat(node, client, held ? notice.PausedText : notice.ResumedText);
     }
 
     private void SendPlayerChat(ServedNode node, ulong client, string text)
@@ -222,6 +274,20 @@ internal sealed partial class DirectGateway
         RegionNoticeOptions notice = Policy.Notice;
         if (!notice.Enabled)
             return;
+        HeldNoticeState state;
+        lock (_heldNotices)
+        {
+            if (!_heldNotices.TryGetValue(partition, out state!))
+                _heldNotices[partition] = state = new HeldNoticeState();
+            if (held && !state.Held)
+            {
+                state.ToldPaused.Clear();
+                state.ToldResumed.Clear();
+            }
+            state.Held = held;
+            if (!held)
+                state.ResumedAt = DateTime.UtcNow;
+        }
         IEnumerable<(string Node, ulong Client)> recipients =
             TestHeldRecipients?.Invoke(partition)
             ?? _clients
@@ -229,7 +295,6 @@ internal sealed partial class DirectGateway
                 .Where(x => x != null && x.Partition == partition)
                 .Select(x => (x!.Node, x.Client));
         ServedNode[] served = ServedNodes();
-        string text = held ? notice.PausedText : notice.ResumedText;
         foreach ((string nodeName, ulong client) in recipients)
         {
             ServedNode node =
@@ -237,11 +302,10 @@ internal sealed partial class DirectGateway
                 ?? new ServedNode(nodeName, 0, "", new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
             if (string.IsNullOrEmpty(node.Control) && TestNoticeSink == null)
                 continue;
-            Interlocked.Increment(ref _regionNoticesSent);
-            Console.WriteLine(
-                $"Region notice: client {client} on {nodeName}: partition {partition} {(held ? "paused" : "resumed")}"
-            );
-            SendPlayerChat(node, client, text);
+            lock (_heldNotices)
+                if (!(held ? state.ToldPaused : state.ToldResumed).Add(client))
+                    continue;
+            SendHeldLine(node, client, partition, held, notice);
         }
     }
 }
