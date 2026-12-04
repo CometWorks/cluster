@@ -6687,8 +6687,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
     }
 
-    private bool FinishSwitching(ClientSession session, Action completion) =>
-        FinishSwitching(
+    private bool FinishSwitching(ClientSession session, Action completion)
+    {
+        bool healthy = FinishSwitching(
             session.RelayLock,
             () => RouteHealthy(session),
             () => EnsureAttachedBindingCurrent(session),
@@ -6701,6 +6702,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         + $"{failure.Message}; ending the switch as unhealthy"
                 )
         );
+        // SE-2199: the held-partition lines that waited for this switch, or that it overtook.
+        if (healthy)
+            HeldLinesAfterSwitch(session);
+        return healthy;
+    }
 
     /// <summary>
     /// The end of every backend switch: clears <c>SwitchingBackend</c> and runs <paramref name="completion"/> under
