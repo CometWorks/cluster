@@ -12,6 +12,7 @@ scenarios a WAN latency between hosts breaks.
 | `remote.py` | the bench's multi-host mode: the scenario's hosts file, the remote hosts' preparation, the log mirror |
 | `rigconfig.py` | the `CLUSTER_MR_*` settings (`host.env`, see `host.env.example`) |
 | `netns-bed.sh`, `uplink.py` | `--bed netns`: both "hosts" on this machine in unprivileged namespaces |
+| `wgtunnel.py` | WireGuard keys and peer setup over netlink for the netns bed's tunnel mode (`CLUSTER_MR_TUNNEL=wg`), without the `wg` tool |
 
 ## Topology
 
