@@ -5,7 +5,7 @@ to it must give the client a character there.
 clients through a lost relay link, as a node on another host does (``CLUSTER_TEST_LINK_HOLD_LOCAL=1``). One client
 plays on node-1; automatic balancing is paused.
 
-1. Handover node-1 -> node-2 with the client, node-2 answering adopt-ready "not ready" (``/debug/hold-adopt``). When
+1. A pinned balance migration node-1 -> node-2 with the client, node-2 answering adopt-ready "not ready" (``/debug/hold-adopt``). When
    the Gateway logs 'imported', node-2 is SIGSTOPped. It stays frozen
    until the handover rolled back with the client re-adopted on node-1, and the Gateway's node link to node-2 timed
    out. Then SIGCONT: node-2 finds its link lost and holds the client; the link comes back and the Gateway sends it the
@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import os
 import signal
-import threading
 import time
 
 from cluster import ClusterError, wait_until
@@ -70,21 +69,15 @@ def p2_freeze_rehandover(bench) -> None:
     link_down_before = len(gateway_lines(r"Node link \S+ (of region relay \S+ )?disconnected"))
     stale_before = len(gateway_lines(rf"Detaching client {CLIENT} from handover target .* \(stale binding\)"))
 
-    # 1. The first handover, its target frozen after 'imported'.
+    # 1. The first handover, its target frozen after 'imported'. As in the rig's case it is a pinned balance migration:
+    # its readiness budget is 15 s (BalanceReadinessBudget), so the rollback's detach goes out while the Gateway's link
+    # to the frozen target is still up and goes unacked; the link times out about 30 s into the freeze. The target
+    # answers adopt-ready "not ready" until it is frozen: a real target takes about 80 ms from its import answer to the
+    # adoption, faster than this scenario sees the 'imported' line.
     first: dict = {}
-
-    def run_first():
-        try:
-            handover(source, TARGET, partition)
-            first["result"] = "committed"
-        except ClusterError as error:
-            first["result"] = str(error)[:300]
-
-    # The target answers adopt-ready "not ready" until it is frozen: a real target takes about 80 ms from its import
-    # answer to the adoption, faster than this scenario sees the 'imported' line.
     bench.cluster.node(TARGET, "/cluster/debug/hold-adopt?on=true", "POST")
-    thread = threading.Thread(target=run_first, daemon=True)
-    thread.start()
+    bench.cluster.post("/automatic/resume")
+    first["migrate"] = bench.cluster.post(f"/balance/migrate?partition={partition}&target={TARGET}")
     wait_until(lambda: len(gateway_lines(rf"partition={partition} state=imported")) > imported_before or None, 60,
                "the first handover's import")
     pid = bench.cluster._node_pid(TARGET)
@@ -100,7 +93,7 @@ def p2_freeze_rehandover(bench) -> None:
         os.kill(pid, signal.SIGCONT)
     frozen = round(time.time() - frozen_at, 1)
     wait_until(lambda: bench.cluster.node(TARGET, "/cluster/debug/hold-adopt?on=false", "POST"), 60, "the target to answer")
-    thread.join(120)
+    bench.cluster.post("/automatic/pause")
     restored = len(gateway_lines(rf"partition={partition} state=source-restored-without-target-ack")) > restored_before
     wait_until(lambda: len(gateway_lines(rf"Detaching client {CLIENT} from handover target .* \(stale binding\)"))
                > stale_before or None, 90, "the stale detach to the returning target")
@@ -132,7 +125,8 @@ def p2_freeze_rehandover(bench) -> None:
         "attempts": attempts, "placed": placed, "character": character, "held": held[-3:], "letGo": let_go[-3:],
         "resumed": resumed[-3:], "ended": ended[-5:], "unadopted": unadopted[-5:]})
     bench.check("the first handover rolled back with the client re-adopted on the source",
-                first.get("result") not in (None, "committed"), json.dumps(first))
+                len(gateway_lines(rf"partition={partition} state=source-readopted")) > readopted_before,
+                json.dumps(first)[:300])
     bench.check("the client went back without the frozen target's detach ack", restored)
     bench.check("the target held the client through its lost link", bool(held))
     bench.check("the next handover to the same target committed", attempts[-1] == "committed", json.dumps(attempts))
