@@ -245,13 +245,34 @@ def p2_region_link_loss(bench) -> None:
         time.sleep(20)
     finally:
         cut(False)
-    worker.join(320)
+    # SE-2235: a body still in flight lands when the link returns, so a snapshot at the end cannot see a second copy
+    # that lived for 0.3 s. Ownership is polled from the return until 40 s after it, and the logs are checked below.
+    returned, polls, doubled = time.time(), 0, []
+    while time.time() - returned < 40 or worker.is_alive():
+        seen = bench.entity_owner(bench.diag("entities"), big)
+        polls += 1
+        if len(seen) > 1:
+            doubled.append({"atS": round(time.time() - returned, 2), "places": seen})
+        if time.time() - returned > 320:
+            break
+        time.sleep(0.1)
+    worker.join(1)
     wait_until(lambda: link().get("state") == "up" or None, 60, "the window to close after the handover cut")
     time.sleep(10)
     big_places = bench.entity_owner(bench.diag("entities"), big)
-    bench.record("handover-cut", {"answers": answers, "places": big_places})
+    # The precise form: the target never imports a transfer whose source the Gateway thawed.
+    thawed = {line.split("transferId=")[1].split()[0]
+              for line in _lines(bench, "gateway", rf"partition={partition} state=source-thawed")}
+    imported = sorted({transfer for transfer in thawed
+                       if _lines(bench, "node-2", rf"handover_phase transferId={transfer} .*phase=import_activate")})
+    bench.record("handover-cut", {"answers": answers, "places": big_places, "polls": polls, "doubled": doubled,
+                                  "thawedTransfers": sorted(thawed), "importedAfterThaw": imported})
     bench.check("cut during a cross-region handover: the grid has exactly one owner afterwards", len(big_places) == 1,
                 json.dumps(big_places))
+    bench.check("cut during a cross-region handover: never two owners while the link returned"
+                f" ({polls} polls over 40 s)", not doubled, json.dumps(doubled)[:400])
+    bench.check("cut during a cross-region handover: the target imported no transfer whose source was thawed",
+                not imported, json.dumps(imported))
 
     # 4. Long cut, past the window. The region's partitions need a copy of their newest save on the main host first.
     time.sleep(35)
