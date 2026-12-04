@@ -85,10 +85,11 @@ source's tee took two round trips and could end after the import.
 ### MTU: `regionLink.mtu`
 
 Set `network.regionLink.mtu` to the MTU of the VPN path (1380 is a common WireGuard value). The
-hosts file check accepts 576 to 9000. Today the value is only recorded: nothing sizes packets from
-it, and no run has tested the region link at a reduced MTU yet
-([SE-2220](https://tasks.cometworks.se/tasks/SE-2220)). Check that the VPN does not drop full-size
-UDP datagrams before going live.
+hosts file check accepts 576 to 9000. Node-link datagrams fit any path MTU of 1072 or more, so
+from 1072 up the value changes nothing. Below 1072 the nodes and relays on that link cap their
+datagrams at `mtu - 48` bytes ([SE-2220](https://tasks.cometworks.se/tasks/SE-2220)). Unset, or 0
+as Quasar writes it, means no cap. The handover and link-loss scenarios passed at 1380 and 576.
+Check that the VPN does not drop UDP datagrams of the size it reports before going live.
 
 ### Bandwidth
 
@@ -172,9 +173,9 @@ on, see NodeControl.md). The region keys:
 | `gateways[].publicAddress` | the public IP players reach this Steam entry on, for the SE-2088 check |
 | `gateways[].serverName` | the browser name (the admission name plus ` <REGION>` for a region relay) |
 | `network.regionLink.rttMs` | round trip of the region link in ms, 0 to 5000 (0) |
-| `network.regionLink.mtu` | MTU of the VPN path, 576 to 9000 (none; recorded only) |
+| `network.regionLink.mtu` | MTU of the VPN path, 576 to 9000; below 1072 it caps node-link datagrams at `mtu - 48` (none: no cap) |
 | `network.regionLink.holdSeconds` | the link-loss window, 0 to 3600 (180) |
-| `regionNotice` | the cross-region chat notice: `enabled` (true), `delaySeconds` (30), `repeatSeconds` (600), `awayText`, `backText`, `reconnectGraceSeconds` (120) |
+| `regionNotice` | the cross-region chat notice: `enabled` (true), `delaySeconds` (30), `repeatSeconds` (600), `awayText`, `backText`, `pausedText`, `resumedText`, `reconnectGraceSeconds` (120) |
 
 `cluster` refuses a file that breaks these rules: one gateway per host and per region, an entry for
 the gateway host, a gateway in every region that has serving nodes, distinct server names, and no
@@ -216,6 +217,10 @@ hosted in your region again." Each line goes out at most once per player per dir
 10 minutes. Both texts, the delay and the repeat interval are in `regionNotice`; `enabled: false`
 turns the notice off.
 
+A player frozen by a region link cut (below) gets "Your area is paused while the server recovers
+from a network problem between regions." once, also when they join while it lasts, and "Your area
+is running again." when it moves again. These are `pausedText` and `resumedText`.
+
 Joins fill one cluster-wide cap (`memberLimit`). A region's `reserve` keeps that many slots free for
 players joining through its relay while fewer of them are online. A join that would take a slot
 reserved for another region is refused as server full, and the Gateway logs "All open slots are
@@ -241,6 +246,10 @@ link-loss window for that host, `holdSeconds` long (180 s by default). During th
 - Players routed across the cut, either way, freeze. The relays keep their sessions; the Gateway
   holds them instead of reconnecting them.
 - The main host's own players are not affected.
+- A handover cut off half way, whose target has already taken the import, keeps its source frozen
+  with its clients aboard instead of rolling back ([SE-2235](https://tasks.cometworks.se/tasks/SE-2235)).
+  The Gateway logs `source-held` for it. It settles when the link comes back, or, once
+  `holdSeconds` have passed since `source-held`, the target is declared dead and the source resumes.
 
 If the link comes back inside the window, the window closes, the relay reconnects and reconciles
 its sessions, held clients are re-attached and frozen players continue. Balancing resumes after
@@ -286,8 +295,6 @@ node, which drops its sim speed far below 1 at 220 ms.
 
 - The relay IPC round trip (p50, p99) is not measured; `links[].rttP50Ms` and `rttP99Ms` in
   `/admin/v1/regions` are null. Timeouts use `rttMs` and the node links' own measurements.
-- `regionLink.mtu` is recorded only, and the link has not been tested at a reduced MTU
-  ([SE-2220](https://tasks.cometworks.se/tasks/SE-2220)).
 - The World Authority outbox settles about 4 commands per second at 220 ms, in order. Normal play
   (about 0.2 store trades per second on the live cluster) is far below that
   ([SE-2204](https://tasks.cometworks.se/tasks/SE-2204)).
