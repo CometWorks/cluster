@@ -550,6 +550,12 @@ internal sealed partial class PartitionPersistence
                 m_recoveries.Enqueue(recovery);
                 continue;
             }
+            // SE-2199: this node may hold the partition's uncommitted handover import (it was the target of a handover
+            // whose source died before its tee). The recovery's generation supersedes it, so it goes first.
+            ClusterControlServer.DiscardLiveInboundTransfers(
+                recovery.Partition,
+                recovery.Generation
+            );
             Volatile.Write(ref m_recoveryLoadInFlight, 1);
             // SE-1096: one load per update. A recovery start claims many partitions at once, and each load reads,
             // deserializes and creates its grids on the game thread: all of them in one frame held it for seconds.

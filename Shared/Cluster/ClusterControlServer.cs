@@ -439,6 +439,8 @@ internal sealed partial class ClusterControlServer
             )
             {
                 Guid teeTransfer = RequiredTransferId(context);
+                if (ClusterSeams.HoldTeeStatus?.Invoke() == true)
+                    return; // the test seam: no answer, as from a frozen source
                 // Absent = captured with the tee awaited inside capture (tee.async off) or never captured
                 // here; either way there is nothing outstanding for the gateway to wait for.
                 Task<bool> tee = m_tees.TryGetValue(teeTransfer, out Task<bool> pendingTee)
@@ -6572,6 +6574,47 @@ internal sealed partial class ClusterControlServer
             && !transfer.Discarded
             && transfer.CommittedGeneration == 0
         );
+
+    /// <summary>
+    /// SE-2199 (mr-design's case 4 on package t): the Registry granted this node a recovery of a partition whose
+    /// uncommitted handover import this node still holds: the handover's source died before its tee, and this node is
+    /// its target. That import can never commit (the recovery took the partition's next generation), so it is
+    /// discarded here, before the recovery loads. Kept, the recovery took over its live entities, among them the
+    /// character the adopted client controlled, and the rejoining player found no character. Game thread. Returns
+    /// the number of transfers discarded.
+    /// </summary>
+    internal static int DiscardLiveInboundTransfers(ulong partitionId, uint recoveryGeneration)
+    {
+        int discarded = 0;
+        foreach (
+            KeyValuePair<Guid, Transfer> entry in m_targetTransfers
+                .Where(x =>
+                    x.Value.Partition == partitionId
+                    && !x.Value.Discarded
+                    && x.Value.CommittedGeneration == 0
+                    && x.Value.Generation < recoveryGeneration
+                )
+                .ToArray()
+        )
+        {
+            int closed = Discard(entry.Key, partitionId, entry.Value.Generation);
+            discarded++;
+            Log(
+                "recovery of partition "
+                    + partitionId
+                    + " generation "
+                    + recoveryGeneration
+                    + " discarded the uncommitted import transferId="
+                    + entry.Key
+                    + " generation="
+                    + entry.Value.Generation
+                    + " first ("
+                    + closed
+                    + " entities closed), so the recovery loads the save (SE-2199)"
+            );
+        }
+        return discarded;
+    }
 
     internal static bool IsReleasing(ulong partitionId, uint generation) =>
         m_sourceTransfers.Values.Any(transfer =>
