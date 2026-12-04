@@ -212,6 +212,9 @@ internal sealed partial class GatewayRegistry : IDisposable
     private readonly string _walPath;
     private readonly Func<DateTimeOffset> _clock;
     private readonly TimeSpan _leaseTtl;
+
+    /// <summary>The node lease time to live.</summary>
+    public TimeSpan LeaseTtl => _leaseTtl;
     private readonly NodeAdmission _admission;
 
     // T-0227: the durable store (registry.db). registry.json / registry.wal are read only to migrate.
@@ -2205,12 +2208,40 @@ internal sealed partial class GatewayRegistry : IDisposable
         );
     }
 
+    /// <summary>
+    /// SE-2235: node epochs declared dead although their lease still runs (<see cref="DeclareDead"/>). The next
+    /// <see cref="ExpireLeases"/> ends them like an expired lease, network window or not.
+    /// </summary>
+    private readonly HashSet<(string Node, long Epoch)> _declaredDead = [];
+
+    /// <summary>
+    /// SE-2235: ends a node epoch that still holds its lease but cannot be reached, so whatever it was about to do
+    /// fails at the Registry (grant validation, handover commit) and its partitions are recovered elsewhere. Used for
+    /// the target of a handover whose source has been held frozen past its cap. False when that epoch is not live.
+    /// </summary>
+    public bool DeclareDead(string node, long epoch, string reason)
+    {
+        lock (_lock)
+        {
+            if (
+                !_state.Nodes.TryGetValue(node, out NodeRegistration? row)
+                || row.Epoch != epoch
+                || row.State is not (NodeState.Active or NodeState.Closed)
+            )
+                return false;
+            Console.WriteLine($"Declaring {node} epoch {epoch} dead: {reason}");
+            _declaredDead.Add((node, epoch));
+            ExpireLeases();
+            return true;
+        }
+    }
+
     public int ExpireLeases()
     {
         lock (_lock)
         {
             DateTimeOffset now = _clock();
-            if (now < _expiryHoldUntil)
+            if (now < _expiryHoldUntil && _declaredDead.Count == 0)
                 return 0;
             // T-0321 P4: a remote node's lease is held inside a configured network window (LeaseHeld): not Dead, and its
             // partitions below keep their owner, so a LAN blip recovers nothing and fences nobody. #1218: so is the lease
@@ -2219,19 +2250,24 @@ internal sealed partial class GatewayRegistry : IDisposable
                 .Nodes.Values.Where(x =>
                     x.State is NodeState.Active or NodeState.Closed
                     && (
-                        x.LeaseExpires <= now
-                        || x.SimulationProgress != default
-                            && now - x.SimulationProgress
-                                >= (
-                                    x.RecoveryLoadsPending > 0
-                                        ? SimulationStallRecoveryKill
-                                        : SimulationStallKill
-                                )
+                        _declaredDead.Contains((x.Node, x.Epoch))
+                        || now >= _expiryHoldUntil
+                            && (
+                                x.LeaseExpires <= now
+                                || x.SimulationProgress != default
+                                    && now - x.SimulationProgress
+                                        >= (
+                                            x.RecoveryLoadsPending > 0
+                                                ? SimulationStallRecoveryKill
+                                                : SimulationStallKill
+                                        )
+                            )
+                            && !LeaseHeld(x, now)
                     )
-                    && !LeaseHeld(x, now)
                 )
                 .Select(x => (x.Node, x.Epoch))
                 .ToHashSet();
+            _declaredDead.ExceptWith(dead);
             foreach (
                 NodeRegistration node in _state.Nodes.Values.Where(x =>
                     dead.Contains((x.Node, x.Epoch))

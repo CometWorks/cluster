@@ -126,6 +126,12 @@ internal static partial class SelfTest
                             : call == "target import" && ImportFailureBody is { } refusal
                                 ? System.Text.Encoding.UTF8.GetBytes(refusal)
                             : action == "tee-status" ? "{\"known\":false}"u8.ToArray()
+                            : action == "status" && node == "source"
+                                ? System.Text.Encoding.UTF8.GetBytes(
+                                    "{\"captured\":true,\"imported\":false,\"stateVerified\":false,\"adopted\":false,"
+                                        + "\"clientless\":true,\"committedGeneration\":0,\"released\":false,"
+                                        + $"\"thawed\":{(Calls.Contains("source thaw") ? "true" : "false")},\"discarded\":false}}"
+                                )
                             : "ok\n"u8.ToArray();
                         try
                         {
@@ -472,6 +478,32 @@ internal static partial class SelfTest
         public string Owner => Registry.GetPartitionOwner(Partition).Node ?? "none";
 
         public int Count(string call) => Calls.Count(x => x == call);
+
+        /// <summary>SE-2235: one reconciliation pass over every open handover record.</summary>
+        public DirectGateway Gateway => _gateway;
+
+        /// <summary>SE-2235: what the held-partition seam was told, in order.</summary>
+        public List<(ulong Partition, bool Held)> HeldNotices()
+        {
+            var notices = new List<(ulong, bool)>();
+            _gateway.HeldPartitionChanged = (p, h) =>
+            {
+                lock (notices)
+                    notices.Add((p, h));
+            };
+            return notices;
+        }
+
+        public void Reconcile() =>
+            (
+                (Task)
+                    typeof(DirectGateway)
+                        .GetMethod(
+                            "ReconcileHandovers",
+                            BindingFlags.NonPublic | BindingFlags.Instance
+                        )!
+                        .Invoke(_gateway, null)!
+            ).Wait();
 
         /// <summary>
         /// SE-2235: what the target node does with an import's grant before it touches the body
@@ -914,7 +946,9 @@ internal static partial class SelfTest
             scripted.Registry.ClaimPartition(partition, source.Node, source.Epoch, 0);
             scripted.SourcePartitions =
                 """{"partitions":[{"id":43,"clients":[],"memberCount":1}]}""";
+            var lostNotices = scripted.HeldNotices();
             Exception? failure = scripted.Clientless(partition, null);
+            Check(lostNotices.Count == 0, "a source that thawed was reported held");
             Console.WriteLine(
                 $"handover-late-import: lost body: failure={failure?.GetType().Name ?? "none"} calls=[{string.Join(", ", scripted.Calls)}]"
             );
@@ -953,7 +987,12 @@ internal static partial class SelfTest
             claimed.Registry.ClaimPartition(partition, source.Node, source.Epoch, 0);
             claimed.SourcePartitions =
                 """{"partitions":[{"id":43,"clients":[],"memberCount":1}]}""";
+            var claimedNotices = claimed.HeldNotices();
             Exception? failure = claimed.Clientless(partition, null);
+            Check(
+                claimedNotices.SequenceEqual([(partition, true)]),
+                "the held source was not reported on the seam: " + string.Join(", ", claimedNotices)
+            );
             Console.WriteLine(
                 $"handover-late-import: claimed body: failure={failure?.GetType().Name ?? "none"} calls=[{string.Join(", ", claimed.Calls)}]"
             );
@@ -965,6 +1004,96 @@ internal static partial class SelfTest
             Check(
                 claimed.Registry.Incomplete().Length == 1,
                 "the handover was not left open for reconciliation"
+            );
+        }
+
+        // The target keeps its lease but never answers again (the Gateway cannot reach its control endpoint). The source
+        // must not stay frozen without limit: at the cap the target's epoch is declared dead, the source thaws, and a
+        // body still in flight is refused at its grant check.
+        ScriptedHandover? silent = null;
+        using (
+            silent = new ScriptedHandover(
+                (call, _) =>
+                {
+                    if (call == "target import")
+                        silent!.PresentImportGrant(partition);
+                    return call.StartsWith("target ", StringComparison.Ordinal) ? null : 200;
+                }
+            )
+        )
+        {
+            NodeRegistration source = silent.Registry.Nodes().Single(n => n.Node == "source");
+            silent.Registry.ClaimPartition(partition, source.Node, source.Epoch, 0);
+            silent.SourcePartitions = """{"partitions":[{"id":43,"clients":[],"memberCount":1}]}""";
+            var silentNotices = silent.HeldNotices();
+            Exception? failure = silent.Clientless(partition, null);
+            Check(
+                failure != null && silent.Count("source thaw") == 0,
+                "the held source thawed at the abort"
+            );
+            TransferGrant inFlight = silent.Registry.IssueGrant(
+                new GrantRequest(
+                    "handover",
+                    silent.Grants["target import"].Transfer,
+                    partition,
+                    silent.Registry.GetPartitionOwner(partition).Generation,
+                    0,
+                    source.Node,
+                    source.Epoch,
+                    "target"
+                )
+            );
+            DirectGateway.HeldSourceCapOverride = TimeSpan.FromSeconds(1);
+            try
+            {
+                silent.Reconcile();
+                Check(silent.Count("source thaw") == 0, "the source thawed before the cap");
+                Thread.Sleep(1200);
+                for (int pass = 0; pass < 3 && silent.Count("source thaw") == 0; pass++)
+                    silent.Reconcile();
+            }
+            finally
+            {
+                DirectGateway.HeldSourceCapOverride = null;
+            }
+            NodeRegistration target = silent.Registry.Nodes().Single(n => n.Node == "target");
+            Console.WriteLine(
+                $"handover-late-import: silent target: state={target.State} incomplete={silent.Registry.Incomplete().Length} "
+                    + $"calls=[{string.Join(", ", silent.Calls)}]"
+            );
+            Check(
+                target.State == NodeState.Dead,
+                "the unreachable target was not declared dead at the cap"
+            );
+            Check(silent.Count("source thaw") == 1, "the source did not thaw at the cap");
+            Check(
+                silentNotices.SequenceEqual([(partition, true), (partition, false)]),
+                "the seam did not see the hold and its release: " + string.Join(", ", silentNotices)
+            );
+            Check(silent.Registry.Incomplete().Length == 0, "the handover was not aborted");
+            bool refused = false;
+            try
+            {
+                silent.Registry.ValidateGrant(
+                    new GrantValidation(
+                        inFlight.Token,
+                        "handover",
+                        inFlight.TransferId,
+                        partition,
+                        inFlight.Generation,
+                        0,
+                        target.Node,
+                        target.Epoch
+                    )
+                );
+            }
+            catch (RegistryConflictException)
+            {
+                refused = true;
+            }
+            Check(
+                refused,
+                "a body still in flight passed its grant check after the source thawed at the cap"
             );
         }
     }

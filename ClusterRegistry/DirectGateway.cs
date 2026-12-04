@@ -11164,6 +11164,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         partition,
                         targetFenced ? "target-fenced" : "source-held"
                     );
+                    if (!targetFenced && captured)
+                        NoteHeld(transferId, partition);
                 }
                 // T-0369: the switch DETACHED each of these clients from the source, which is a disconnect there
                 // (vanilla ClientLeft: the player is removed, the body stays), and the restore above attached them
@@ -11782,6 +11784,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         partition,
                         targetFenced ? "target-fenced" : "source-held"
                     );
+                    if (!targetFenced && captured)
+                        NoteHeld(transferId, partition);
                 }
                 bool sourceHadNoCapture = false;
                 if (captured && targetFenced)
@@ -12027,8 +12031,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             sourceGenerationCurrent
         );
         if (action == ReconciliationAction.Wait)
+        {
+            if (!target.Reachable && targetNodeLive)
+                CapHeldSource(registry, handover);
             return;
-        if (TargetDiedMidHandover(handover, action, targetNodeLive))
+        }
+        _heldSources.TryRemove(handover.Id, out _);
+        _heldSourcesLogged.TryRemove(handover.Id, out _);
+        NoteReleased(handover.Id);
+        // SE-2235: a target this Gateway declared dead for being unreachable did not die of the import.
+        if (
+            TargetDiedMidHandover(handover, action, targetNodeLive)
+            && !_declaredDeadTargets.TryRemove(handover.Id, out _)
+        )
             registry.RecordValidationAbort(
                 handover.Partition,
                 TargetDiedSignature,
@@ -12085,6 +12100,112 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             handover.Partition,
             "restart-" + action.ToString().ToLowerInvariant()
         );
+    }
+
+    /// <summary>SE-2235: since when reconciliation has waited on an unreachable live target, per handover id.</summary>
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _heldSources = new();
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _heldSourcesLogged = new();
+    private readonly ConcurrentDictionary<string, byte> _declaredDeadTargets = new();
+
+    /// <summary>
+    /// SE-2235: raised with true when a failed handover leaves its source frozen because the target could not be
+    /// fenced, and with false once reconciliation settles that handover. No-op by default; the region notice
+    /// (SE-2196) registers here where the two stacks meet.
+    /// </summary>
+    internal Action<ulong, bool>? HeldPartitionChanged;
+    private readonly ConcurrentDictionary<string, ulong> _heldPartitions = new();
+
+    private void NoteHeld(string transferId, ulong partition)
+    {
+        if (_heldPartitions.TryAdd(transferId, partition))
+            RaiseHeld(partition, true);
+    }
+
+    private void NoteReleased(string transferId)
+    {
+        if (_heldPartitions.TryRemove(transferId, out ulong partition))
+            RaiseHeld(partition, false);
+    }
+
+    private void RaiseHeld(ulong partition, bool held)
+    {
+        try
+        {
+            HeldPartitionChanged?.Invoke(partition, held);
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"Held partition notice for {partition} failed: {e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// SE-2235: the longest a source stays frozen for a target that claimed its import but cannot be reached while it
+    /// keeps its lease: the larger of this and the lease TTL. 0 by default; a region link sets it to its hold window.
+    /// </summary>
+    internal static TimeSpan HeldSourceFloor = TimeSpan.FromSeconds(
+        double.TryParse(
+            Environment.GetEnvironmentVariable("CLUSTER_HELD_SOURCE_SECONDS"),
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out double held
+        )
+        && held >= 0
+            ? held
+            : 0
+    );
+
+    /// <summary>SE-2235 self-test: replaces the cap.</summary>
+    internal static TimeSpan? HeldSourceCapOverride;
+
+    /// <summary>
+    /// SE-2235: a target that presented its import grant may still import, so its source stays frozen until the target
+    /// answers (FencedHandover's source-held). A target that keeps its Registry lease but never answers would hold the
+    /// source forever, and the players in that area with it. Past the cap its epoch is declared dead: its grant
+    /// validation and any commit then fail, and the next pass aborts the handover and thaws the source.
+    /// </summary>
+    private void CapHeldSource(GatewayRegistry registry, HandoverRecord handover)
+    {
+        if (
+            handover.State == HandoverState.Committed
+            || !handover.TargetClaimed
+            || handover.TargetFenced
+        )
+            return;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        DateTimeOffset since = _heldSources.GetOrAdd(handover.Id, now);
+        TimeSpan cap =
+            HeldSourceCapOverride
+            ?? (HeldSourceFloor > registry.LeaseTtl ? HeldSourceFloor : registry.LeaseTtl);
+        TimeSpan held = now - since;
+        if (held >= cap)
+        {
+            if (
+                registry.DeclareDead(
+                    handover.TargetNode,
+                    handover.TargetEpoch,
+                    $"unreachable for {held.TotalSeconds:F0} s while partition {handover.Partition}'s source "
+                        + $"{handover.SourceNode} is frozen for its claimed import (handover {handover.Id}, cap {cap.TotalSeconds:F0} s)"
+                )
+            )
+            {
+                _declaredDeadTargets[handover.Id] = 0;
+                LogTransfer(handover.Id, handover.Partition, "target-declared-dead");
+            }
+            return;
+        }
+        if (
+            !_heldSourcesLogged.TryGetValue(handover.Id, out DateTimeOffset logged)
+            || now - logged >= TimeSpan.FromSeconds(10)
+        )
+        {
+            _heldSourcesLogged[handover.Id] = now;
+            Console.WriteLine(
+                $"Partition {handover.Partition} stays frozen on {handover.SourceNode}: the target {handover.TargetNode} epoch "
+                    + $"{handover.TargetEpoch} claimed handover {handover.Id} and cannot be reached; held {held.TotalSeconds:F0} s of "
+                    + $"{cap.TotalSeconds:F0} s, then the target is declared dead and the source thaws"
+            );
+        }
     }
 
     /// <summary>SE-1583: the HandoverBlocked signature of a target that died while it held the partition's uncommitted import.</summary>
