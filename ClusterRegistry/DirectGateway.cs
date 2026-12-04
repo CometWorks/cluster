@@ -4959,23 +4959,38 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 + $"{hold.TotalSeconds:0} s link-loss window (SE-2197)"
         );
         DateTimeOffset deadline = DateTimeOffset.UtcNow + hold + TimeSpan.FromMinutes(2);
+        // SE-2199 (mr-design's package v, case 4b): the hold is a deliberate one, so the client's backlog is exempt from
+        // its 10 s age bound, as in a switch; the hold's own deadline bounds it. Without this the relay ended the held
+        // session with client-backlog-overflow 10 s into a 60 s window.
+        int holdId = Interlocked.Increment(ref session.LinkLossHoldId);
+        session.LinkLossHeld = true;
         _ = Task.Run(async () =>
         {
-            while (true)
+            try
             {
-                await Task.Delay(TimeSpan.FromSeconds(1));
-                if (session.DisconnectReason != null || !ReferenceEquals(session.Link, link))
-                    return;
-                if (up())
+                while (true)
                 {
-                    Console.WriteLine($"Client {session.ClientId} kept: {what} is back (SE-2197)");
-                    return;
+                    await Task.Delay(TimeSpan.FromSeconds(1));
+                    if (session.DisconnectReason != null || !ReferenceEquals(session.Link, link))
+                        return;
+                    if (up())
+                    {
+                        Console.WriteLine(
+                            $"Client {session.ClientId} kept: {what} is back (SE-2197)"
+                        );
+                        return;
+                    }
+                    if (DateTimeOffset.UtcNow > deadline || !held())
+                    {
+                        ForceReconnect(session, reason);
+                        return;
+                    }
                 }
-                if (DateTimeOffset.UtcNow > deadline || !held())
-                {
-                    ForceReconnect(session, reason);
-                    return;
-                }
+            }
+            finally
+            {
+                if (Volatile.Read(ref session.LinkLossHoldId) == holdId)
+                    session.LinkLossHeld = false;
             }
         });
     }
@@ -7950,7 +7965,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.ConfigurationVerified,
                     request.ConfigurationFailure,
                     request.Liveness,
-                    request.AccessLobby
+                    request.AccessLobby,
+                    request.RecoveryClaimsLoading
                 );
                 if (!request.Liveness)
                     _registry.ReportRemoteUse(
@@ -13563,7 +13579,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 // A deliberate hold (pause or backend switch) is exempt from the age bound;
                 // the byte cap still catches a wedged switch. Genuine unroutability ages.
-                if (RelayPaused || session.SwitchingBackend)
+                if (RelayPaused || session.SwitchingBackend || session.LinkLossHeld)
                     session.ClientBacklog.RefreshAge();
                 if (!session.ClientBacklog.TryEnqueue(packet))
                     ForceReconnect(
@@ -14423,6 +14439,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         now - session.LastClientActivity
         >= (session.WorldReady ? ClientSilenceLimit : LoadingSilenceLimit);
 
+    /// <summary>SE-2199 self-test: whether the client's session stands in a link-loss hold.</summary>
+    internal bool? LinkLossHeldForSelfTest(ulong clientId) =>
+        _clients.TryGetValue(clientId, out ClientSession? session) ? session.LinkLossHeld : null;
+
     internal (bool WorldReady, string? DisconnectReason)? SessionForSelfTest(ulong clientId) =>
         _clients.TryGetValue(clientId, out ClientSession? session)
             ? (session.WorldReady, session.DisconnectReason)
@@ -14716,6 +14736,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         if (
                             session.Credential != null
                             && Volatile.Read(ref session.PlayerAccessDeadline) == 0
+                            && !session.LinkLossHeld
                             && session.ClientBacklog.IsExpired(now)
                         )
                             ForceReconnect(session, "client-backlog-expired");
@@ -14882,6 +14903,27 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public readonly CancellationTokenSource SessionCancellation = new();
         public int AdmissionStarted;
         public int AttachRetryStarted;
+
+        /// <summary>SE-2199: the latest link-loss hold of this session (HoldForLinkLoss).</summary>
+        public int LinkLossHoldId;
+
+        /// <summary>
+        /// SE-2197/SE-2199: the session waits out a region host's link-loss window. A deliberate hold: the client's
+        /// backlog does not age while it stands.
+        /// </summary>
+        public bool LinkLossHeld
+        {
+            get => Volatile.Read(ref _linkLossHeld);
+            set
+            {
+                if (_linkLossHeld != value)
+                {
+                    Volatile.Write(ref _linkLossHeld, value);
+                    RoutingChanged?.Invoke(this);
+                }
+            }
+        }
+        private bool _linkLossHeld;
         public volatile string AdmissionState = "WaitingForClient";
         public volatile string? AdmissionError;
         public PlayerReady? PlayerReady;
@@ -15177,7 +15219,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         Dictionary<ulong, RemoteUseReport>? RemoteUsers = null,
         AccountingClockSample? AccountingClock = null,
         string? ServerData = null,
-        AccessLobbyReport? AccessLobby = null
+        AccessLobbyReport? AccessLobby = null,
+        ulong[]? RecoveryClaimsLoading = null
     );
 
     /// <summary>A game-thread frame over the node's hitch threshold, with the handover phase that held it (§3).</summary>
