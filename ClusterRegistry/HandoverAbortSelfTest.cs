@@ -100,7 +100,8 @@ internal static partial class SelfTest
             Func<string, int, int?> respond,
             Func<string, bool>? acknowledge = null,
             bool leaveDuringDetach = false,
-            int clients = 1
+            int clients = 1,
+            int ackDelayMs = 0
         )
         {
             Clients = Enumerable.Range(0, clients).Select(i => Client + (ulong)i).ToArray();
@@ -317,17 +318,23 @@ internal static partial class SelfTest
                         return;
                     if (kind == "attach")
                         _attachedTo[frameClient] = endpoint;
-                    _relay!.Send(
-                        RelayIpcType.NodeControl,
-                        0,
-                        new
-                        {
-                            clientId = frameClient,
-                            session = SessionOf(frameClient),
-                            endpoint,
-                            kind = kind + "Ack",
-                        }
-                    );
+                    void SendAck() =>
+                        _relay!.Send(
+                            RelayIpcType.NodeControl,
+                            0,
+                            new
+                            {
+                                clientId = frameClient,
+                                session = SessionOf(frameClient),
+                                endpoint,
+                                kind = kind + "Ack",
+                            }
+                        );
+                    // SE-2199: a node link with a round trip (a relay-ingress client over a delayed region link).
+                    if (ackDelayMs > 0)
+                        _ = Task.Delay(ackDelayMs).ContinueWith(_ => SendAck());
+                    else
+                        SendAck();
                 }
                 // gateway-rs replays the client's connect to the link it is now on; the node's first answer is the target traffic.
                 else if (message.Type == RelayIpcType.ReplayConnect)
@@ -677,12 +684,16 @@ internal static partial class SelfTest
                 lock (notices)
                     notices.Add((p, h));
                 SourceAdoptsAtNotice.Enqueue(Count("source adopt"));
+                ReachedAtNotice.Enqueue(_gateway.HeldLineReachesForTest(Client));
             };
             return notices;
         }
 
         /// <summary>SE-2199: how many re-adopts the source had been asked for when each held notice went out.</summary>
         public readonly ConcurrentQueue<int> SourceAdoptsAtNotice = new();
+
+        /// <summary>SE-2199: whether each held notice's line would have reached the client right away.</summary>
+        public readonly ConcurrentQueue<bool> ReachedAtNotice = new();
 
         public void Reconcile() =>
             (
@@ -1675,6 +1686,12 @@ internal static partial class SelfTest
                 Check(
                     a.SourceAdoptsAtNotice.FirstOrDefault() == 1,
                     "A: the paused line went out before the client was re-adopted on the source"
+                );
+                // mr-design's package v, case 1: the handover's switch stays open until reconciliation settles it, and
+                // the paused line waited for its end (42 s instead of 20 s).
+                Check(
+                    a.ReachedAtNotice.FirstOrDefault(),
+                    "A: the paused line was held back for the open switch of a re-adopted client"
                 );
 
                 // The target's node link drops too. At the cap the target is declared dead and the source thaws.
