@@ -376,6 +376,7 @@ internal static partial class SelfTest
         ("handover-abort-readopts-on-source", TestHandoverAbortReadoptsOnSource),
         ("handover-late-import", TestHandoverLateImportFenced),
         ("handover-cut-keeps-client", TestHandoverCutKeepsClient),
+        ("held-line-lagging-attach", TestHeldLineLaggingAttach),
         ("handover-stale-detach-ack", TestHandoverStaleDetachAck),
         ("handover-switch-failure", TestHandoverSwitchFailure),
         ("handover-pass-skips-closed-node-item", TestHandoverPassSkipsClosedNodeItem),
