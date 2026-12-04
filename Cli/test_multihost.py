@@ -870,6 +870,7 @@ class RegionRelayStartTest(Fixture):
         self.assertEqual(written["regions"], {"eu": {"reserve": 4, "displayName": "EU"},
                                               "us": {"reserve": 2, "displayName": "US East"}})
         self.assertEqual(written["regionNotice"], notice)
+        self.assertEqual(written["regionLink"], {"rttMs": 250})  # SE-2199: the one round trip setting
         self.write_hosts(two_regions())
         instance = self.make("polaris")
         instance.region_relay_args(instance.config.topology())

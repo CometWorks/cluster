@@ -2438,7 +2438,12 @@ def p2_wa_09(bench) -> None:
     identity = _post(bench, "node-1", f"/identity-test-create?name={name}").get("identityId") or 0
     _require(bench, "node-1 got a new identity from wa-1", identity > 0)
     _require(bench, "wa-1 holds 750", _poll(lambda: _balances(bench, owner, 750, ("wa-1",)), HANDOVER_TIMEOUT))
-    before_kill = _node(bench, "wa-1", "/global-state").get("journal") or {}
+
+    def journaled():
+        journal = _node(bench, "wa-1", "/global-state").get("journal") or {}
+        return journal if journal.get("queued") == 0 and (journal.get("appended") or 0) >= 3 else None
+    # SE-2193: node-1 sends its identity through the WA outbox after it answered, so wait until wa-1 journaled it.
+    before_kill = _poll(journaled, HANDOVER_TIMEOUT) or _node(bench, "wa-1", "/global-state").get("journal") or {}
     at_kill = _newest_global(bench) or {}
     bench.record("p2-wa-09-before-kill", {"journal": before_kill, "newestSave": at_kill, "saved": saved,
                                           "debitSeconds": round(debit_seconds, 3)})
