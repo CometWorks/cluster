@@ -104,6 +104,10 @@ def hosts_file(run_root: Path, regular_nodes: int, spare_nodes: int) -> Path:
             data["gateways"].append({"host": host.side.name, "direct": True})
         delayed = os.environ.get("CLUSTER_MR_DELAYED") == "1"
         data["network"]["regionLink"] = {"rttMs": 2 * (config.delay_ms + config.jitter_ms) if delayed else 0}
+        # CLUSTER_MR_RESERVE="far=8,west=7": per-region slot reserves at admission (SE-2196, hosts file "regions").
+        if os.environ.get("CLUSTER_MR_RESERVE"):
+            data["regions"] = {name.strip(): {"reserve": int(count)} for name, count in
+                               (pair.split("=") for pair in os.environ["CLUSTER_MR_RESERVE"].split(","))}
         if os.environ.get("CLUSTER_MR_HOLD_SECONDS"):
             data["network"]["regionLink"]["holdSeconds"] = int(os.environ["CLUSTER_MR_HOLD_SECONDS"])
     path = run_root.parent / f"hosts-{run_root.name}.json"

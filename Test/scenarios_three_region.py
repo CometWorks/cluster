@@ -184,3 +184,52 @@ SCENARIOS_THREE_REGION = {
                         "SE-2199: three regions: far<->west handovers, one region cut while the other plays, affinity",
                         "2"),
 }
+
+
+def p2_three_region_reserve(bench) -> None:
+    """SE-2199 / SE-2196: two region reserves with three regions.
+
+    Needs ``CLUSTER_MR_RESERVE=far=8,west=7`` on the three-region rig; the Gateway's member limit is the bench's 16.
+    Clients 2 (far) and 3 (west) join first, then client 1 through home: 2 online + 7 + 6 held = 15, one slot open.
+    A fourth client through the home relay then finds 3 online + 13 held = 16, the cap: it is refused with the
+    reserve's reason. A fifth through far's relay is admitted (3 online + west's 6 held), since its own region's
+    reserve does not count against it. Equal reserves cannot show both: 2r < 16 and 2r + 1 >= 16 have no integer r.
+    """
+    regions = multiregion.region_names() if multiregion.regions() else []
+    reserve = os.environ.get("CLUSTER_MR_RESERVE", "")
+    bench.check("runs on the three-region rig with CLUSTER_MR_RESERVE=far=8,west=7",
+                len(regions) == 3 and reserve.replace(" ", "") == "far=8,west=7", json.dumps([regions, reserve]))
+    if len(regions) != 3 or reserve.replace(" ", "") != "far=8,west=7":
+        return
+    bench.start_cluster()
+    for client_id, region in ((2, "far"), (3, "west"), (1, "home")):
+        bench.start_client(client_id, remote_port=24157 + client_id, render=False,
+                           gateway=multiregion.region_listen(region))
+        bench.check(f"client {client_id} spawned through the {region} relay", bool(bench.wait_spawned(client_id)))
+    refusal = r"through region home: All open slots are reserved for players of other regions"
+    before = len(_lines(bench, "gateway", refusal))
+    refused = None
+    try:
+        bench.start_client(4, remote_port=24161, render=False, timeout=180)
+        try:
+            bench.wait_spawned(4, timeout=90)
+            refused = False
+        except Exception:  # noqa: BLE001 - not spawning is what is expected
+            refused = True
+    except Exception:  # noqa: BLE001 - the client gave up on the join
+        refused = True
+    lines = _lines(bench, "gateway", refusal)
+    bench.record("home-join", {"refused": refused, "lines": lines[before:][:3]})
+    bench.check("a fourth client through the home relay is refused", refused is True)
+    bench.check("the Gateway gave the reserve as the reason", len(lines) > before, json.dumps(lines[-3:])[:400])
+    bench.kill_client(4)
+    bench.start_client(5, remote_port=24162, render=False, gateway=multiregion.region_listen("far"))
+    bench.check("a client through the far relay is still admitted", bool(bench.wait_spawned(5)))
+    for client_id in (1, 2, 3, 5):
+        bench.check(f"client {client_id} is still in the game", bench.living_character(client_id) is not None)
+    bench.exercised(refusals=lines[before:][:3])
+
+
+p2_three_region_reserve.regular_nodes = 3
+SCENARIOS_THREE_REGION["P2-THREE-REGION-RESERVE"] = (
+    p2_three_region_reserve, "SE-2199: two region reserves with three regions: home refused, far admitted", "2")
