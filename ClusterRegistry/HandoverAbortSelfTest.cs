@@ -33,6 +33,7 @@ internal static partial class SelfTest
         )> SessionUpdates = new();
         public string SourceEndpoint => _sourceEndpoint;
         public string TargetEndpoint => _targetEndpoint;
+        public string TargetControl => _targetControl;
 
         /// <summary>The same requests with their query string, for the assertions on what was asked.</summary>
         public readonly ConcurrentQueue<(
@@ -647,6 +648,212 @@ internal static partial class SelfTest
     /// request dies: the handover must still commit.
     /// </summary>
     /// <summary>
+    /// SE-2237 (mr-design's Quasar rig, package p): the target falls silent while its node link stays up (docker pause:
+    /// the first seconds of a real region-link cut). Its attach ack never comes, so the switch that runs during the import
+    /// never completes, and the abort used to end the client's session ("after an unconfirmed handover switch"). The
+    /// target never got CLIENT_CONNECTED, so the client goes back to its source and is re-adopted there like a client
+    /// whose switch completed. At each point where the target can fall silent: before it claims the import, between the
+    /// claim and the import's answer, and after "imported" before adopt-ready. Each time the client keeps its session, is
+    /// on one backend at every instant, and moves again once the target answers. Joined with SE-2235, a target that
+    /// claimed the import holds the source: the seam reports the hold (paused line) and its release (resumed line).
+    /// </summary>
+    private static void TestHandoverSilentTargetKeepsClient()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("handover-silent-target-keeps-client: " + what);
+        }
+        const BindingFlags Any =
+            BindingFlags.NonPublic
+            | BindingFlags.Public
+            | BindingFlags.Instance
+            | BindingFlags.Static;
+        // SE-2235's held-source seam and reconciliation exist only where both stacks are joined.
+        FieldInfo? seam = typeof(DirectGateway).GetField("HeldPartitionChanged", Any);
+        FieldInfo? cap = typeof(DirectGateway).GetField("HeldSourceCapOverride", Any);
+        DirectGateway.SwitchTimeoutOverride = TimeSpan.FromSeconds(1);
+        try
+        {
+            foreach (string point in new[] { "before-claim", "claimed", "imported" })
+            {
+                bool silent = true;
+                ScriptedHandover? scripted = null;
+                using (
+                    scripted = new ScriptedHandover(
+                        (call, _) =>
+                        {
+                            // Back, the target answers its status probe with an unknown transfer: reachable, so
+                            // reconciliation aborts the open record there.
+                            if (
+                                // On this branch alone the scripted source answers its status with "ok", which is
+                                // no status; SE-2235's harness scripts one.
+                                call == "source status"
+                                    && seam == null
+                                || !Volatile.Read(ref silent) && call == "target status"
+                            )
+                                return 404;
+                            if (!Volatile.Read(ref silent))
+                                return 200;
+                            if (!call.StartsWith("target ", StringComparison.Ordinal))
+                                return 200;
+                            if (call != "target import")
+                                return null;
+                            if (point == "before-claim")
+                                return null;
+                            // SE-2235's harness presents the grant as the target's import would (the claim).
+                            typeof(ScriptedHandover)
+                                .GetMethod("PresentImportGrant", Any)
+                                ?.Invoke(scripted, [ScriptedHandover.Partition]);
+                            return point == "claimed" ? null : 200;
+                        },
+                        acknowledge: action =>
+                            !(Volatile.Read(ref silent) && action == "target attach")
+                    )
+                )
+                {
+                    DirectGateway gateway = (DirectGateway)
+                        typeof(ScriptedHandover).GetField("_gateway", Any)!.GetValue(scripted)!;
+                    var notices = new List<(ulong Partition, bool Held)>();
+                    seam?.SetValue(
+                        gateway,
+                        (Action<ulong, bool>)(
+                            (p, h) =>
+                            {
+                                lock (notices)
+                                    notices.Add((p, h));
+                            }
+                        )
+                    );
+                    Exception? failure = scripted.Handover();
+                    string[] frames = [.. scripted.SwitchFrames];
+                    Console.WriteLine(
+                        $"handover-silent-target-keeps-client: {point}: failure={failure?.GetType().Name ?? "none"} owner={scripted.Owner} "
+                            + $"disconnected={scripted.ClientDisconnected} notices=[{string.Join(", ", notices)}] frames=[{string.Join(", ", frames)}] "
+                            + $"calls=[{string.Join(", ", scripted.Calls)}]"
+                    );
+                    Check(failure != null, point + ": the handover did not fail");
+                    Check(!scripted.ClientDisconnected, point + ": the client's session was ended");
+                    Check(
+                        scripted.Owner == "source",
+                        point + ": the partition is owned by " + scripted.Owner
+                    );
+                    Check(
+                        scripted.Count("source adopt") == 1,
+                        point + ": the source did not re-adopt the client"
+                    );
+                    // One backend at every instant: the source is attached again only after the target was detached.
+                    int toTarget = Array.LastIndexOf(frames, "target attach");
+                    int detached =
+                        toTarget < 0 ? -1 : Array.IndexOf(frames, "target detach", toTarget);
+                    Check(
+                        toTarget >= 0
+                            && detached > toTarget
+                            && Array.LastIndexOf(frames, "source attach") > detached,
+                        point
+                            + ": the client was attached to the source before it was detached from the target: "
+                            + string.Join(", ", frames)
+                    );
+                    if (seam != null && point != "before-claim")
+                    {
+                        // Joined with SE-2235: the target claimed the import, so the source holds until the cap.
+                        Check(
+                            notices.SequenceEqual([(ScriptedHandover.Partition, true)]),
+                            point
+                                + ": the hold was not reported (paused line): "
+                                + string.Join(", ", notices)
+                        );
+                        cap!.SetValue(null, TimeSpan.FromSeconds(1));
+                        try
+                        {
+                            Thread.Sleep(1200);
+                            for (int pass = 0; pass < 2; pass++)
+                                (
+                                    (Task)
+                                        typeof(DirectGateway)
+                                            .GetMethod("ReconcileHandovers", Any)!
+                                            .Invoke(gateway, null)!
+                                ).Wait();
+                        }
+                        finally
+                        {
+                            cap.SetValue(null, null);
+                        }
+                        Check(
+                            notices.SequenceEqual([
+                                (ScriptedHandover.Partition, true),
+                                (ScriptedHandover.Partition, false),
+                            ]),
+                            point
+                                + ": the release was not reported (resumed line): "
+                                + string.Join(", ", notices)
+                        );
+                        // The cap declared the silent target dead; it comes back as a new epoch.
+                        scripted.Registry.RegisterNode(
+                            Join("target", scripted.TargetEndpoint, Guid.NewGuid()) with
+                            {
+                                ControlEndpoint = scripted.TargetControl,
+                            }
+                        );
+                    }
+                    // The target answers again; reconciliation settles a record the abort could not close (the discard
+                    // went unanswered).
+                    Volatile.Write(ref silent, false);
+                    for (
+                        int pass = 0;
+                        pass < 3 && scripted.Registry.Incomplete().Length != 0;
+                        pass++
+                    )
+                        (
+                            (Task)
+                                typeof(DirectGateway)
+                                    .GetMethod("ReconcileHandovers", Any)!
+                                    .Invoke(gateway, null)!
+                        ).Wait();
+                    Check(
+                        scripted.Registry.Incomplete().Length == 0,
+                        point + ": the handover was left open"
+                    );
+                    Check(scripted.Count("source thaw") >= 1, point + ": the source did not thaw");
+                    Check(
+                        !scripted.ClientDisconnected,
+                        point + ": the client's session ended after the rollback"
+                    );
+
+                    // The client moves.
+                    int before = scripted.SwitchFrames.Count;
+                    Exception? again = scripted.Handover();
+                    string[] moved = [.. scripted.SwitchFrames.Skip(before)];
+                    Check(
+                        again == null,
+                        point + ": the client could not move again: " + again?.Message
+                    );
+                    Check(
+                        scripted.Owner == "target",
+                        point + ": owned by " + scripted.Owner + " after moving again"
+                    );
+                    Check(
+                        !scripted.ClientDisconnected,
+                        point + ": the session ended on moving again"
+                    );
+                    Check(
+                        moved.Length >= 2
+                            && moved[0] == "source detach"
+                            && moved[1] == "target attach",
+                        point
+                            + ": moving again did not detach before attaching: "
+                            + string.Join(", ", moved)
+                    );
+                }
+            }
+        }
+        finally
+        {
+            DirectGateway.SwitchTimeoutOverride = null;
+        }
+    }
+
+    /// <summary>
     /// SE-2237 (mr-design's review, items 2 and 4): the client's binding now moves to the target while it imports, so a
     /// failed import has a switched client to bring back. The import fails after the switch completed, on a slow link
     /// (every source answer takes 300 ms). The client goes back to the source, which re-adopts it with the view captured
@@ -886,22 +1093,27 @@ internal static partial class SelfTest
             }
             else
             {
-                for (int waited = 0; waited < 100 && !scripted.ClientDisconnected; waited++)
-                    Thread.Sleep(10);
-                Check(
-                    scripted.ClientDisconnected,
-                    $"Unconfirmed {interrupted} left the client routed"
-                );
+                // SE-2237: a switch left unconfirmed (the source never acked the detach, or the target the attach)
+                // never got the client's CLIENT_CONNECTED to the target, so the client goes back to its source and is
+                // re-adopted there (handover-silent-target-keeps-client).
                 Check(
                     interrupted == "source detach"
                         ? failure is TimeoutException
                         : failure is IOException,
                     $"Expected a real {interrupted} failure, got {failure}"
                 );
+                Check(
+                    !scripted.ClientDisconnected,
+                    $"An unconfirmed {interrupted} ended the client's session"
+                );
+                Check(
+                    scripted.Count("source adopt") == 1,
+                    $"The client whose {interrupted} went unconfirmed was not re-adopted on the source"
+                );
             }
             Assert(scripted.Owner == "source" && scripted.Registry.Incomplete().Length == 0);
             Assert(scripted.Count("target discard") == 1 && scripted.Count("source thaw") == 1);
-            Assert(scripted.Count("source adopt") == 0 && scripted.Count("target adopt") == 0);
+            Assert(scripted.Count("target adopt") == 0);
             Assert(scripted.Count("target commit") == 0 && scripted.Count("source release") == 0);
             Assert(scripted.SwitchFrames.Count(action => action == "source detach") == 1);
             Assert(

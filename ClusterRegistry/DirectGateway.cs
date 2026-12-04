@@ -6125,6 +6125,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             EnsureCurrentClientSession(session);
             link.Clients[session.ClientId] = session;
+            if (!ReferenceEquals(session.ConnectReplayedOn, link))
+                session.ConnectReplayedOn = null;
             session.Link = link;
             session.BackendEndpoint = link.Endpoint;
         }
@@ -6148,14 +6150,22 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private bool WaitForSwitchSignal(
         ClientSession session,
         ManualResetEventSlim signal,
-        TimeSpan timeout
+        TimeSpan timeout,
+        CancellationToken abandon = default
     )
     {
         bool signalled;
         try
         {
+            using CancellationTokenSource? linked = abandon.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(
+                    session.SessionCancellation.Token,
+                    abandon
+                )
+                : null;
             signalled =
-                timeout > TimeSpan.Zero && signal.Wait(timeout, session.SessionCancellation.Token);
+                timeout > TimeSpan.Zero
+                && signal.Wait(timeout, linked?.Token ?? session.SessionCancellation.Token);
         }
         catch (OperationCanceledException)
         {
@@ -6166,19 +6176,23 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         return signalled;
     }
 
+    /// <summary>Self-tests only: the switch's connect, detach and attach waits (10 s).</summary>
+    internal static TimeSpan? SwitchTimeoutOverride;
+
     private void SwitchBackend(ClientSession session, IPEndPoint backend) =>
         SwitchBackend(session, backend, out _);
 
     private void SwitchBackend(
         ClientSession session,
         IPEndPoint backend,
-        out bool routeChangeStarted
+        out bool routeChangeStarted,
+        CancellationToken abandon = default
     )
     {
         routeChangeStarted = false;
         bool ownsSwitch = !session.SwitchingBackend;
         bool completed = false;
-        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TimeSpan timeout = SwitchTimeoutOverride ?? TimeSpan.FromSeconds(10);
         try
         {
             EnsureCurrentClientSession(session);
@@ -6189,7 +6203,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             NodeLink target = GetNodeLink(backend);
             ConnectBackend(target);
-            if (!WaitForSwitchSignal(session, target.Connected, timeout))
+            if (!WaitForSwitchSignal(session, target.Connected, timeout, abandon))
                 throw new TimeoutException("Timed out connecting backend " + backend);
             lock (target.Sync)
             {
@@ -6205,9 +6219,27 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             routeChangeStarted = true;
             if (source != null && !ReferenceEquals(source, target))
             {
-                if (
+                // SE-2237: a link that only got an attach it never acknowledged, and no CLIENT_CONNECTED, never had the
+                // client as a player and was never sent its packets (switching holds them). Its detach follows the
+                // attach on the same reliable ordered link, so the node drops the binding in order, and a late attach
+                // ack finds no attaching link and is ignored: the switch does not wait for an ack a silent node cannot
+                // send. Any other link acks first, so the client is never bound to two backends.
+                bool unconfirmed;
+                lock (session.RelayLock)
+                    unconfirmed =
+                        ReferenceEquals(session.AttachingLink, source)
+                        && !ReferenceEquals(session.AttachedLink, source)
+                        && !ReferenceEquals(session.ConnectReplayedOn, source);
+                if (unconfirmed)
+                {
+                    SendDetach(source, session);
+                    lock (session.RelayLock)
+                        if (ReferenceEquals(session.DetachingLink, source))
+                            session.DetachingLink = null;
+                }
+                else if (
                     SendDetach(source, session)
-                    && !WaitForSwitchSignal(session, session.DetachCompleted, timeout)
+                    && !WaitForSwitchSignal(session, session.DetachCompleted, timeout, abandon)
                 )
                     throw new TimeoutException(
                         "Timed out detaching source backend " + source.Endpoint
@@ -6226,7 +6258,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 Attach(session, target);
                 TimeSpan remaining = attachDeadline - DateTimeOffset.UtcNow;
-                if (!WaitForSwitchSignal(session, session.AttachCompleted, remaining))
+                if (!WaitForSwitchSignal(session, session.AttachCompleted, remaining, abandon))
                     throw new IOException(
                         "Backend failed to attach client during switch " + backend
                     );
@@ -10561,6 +10593,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // prepare sets up the network state the player needs). The partition is frozen on the source since the
             // capture, so the earlier detach changes nothing the player sees; an abort restores the source as before.
             safeRoute = false;
+            // SE-2237: an import that fails stops a switch still waiting on the target (a silent target never acks the
+            // attach), which the rollback then takes back to the source.
+            using CancellationTokenSource abandonSwitch = new();
             // The pre-import capture: it carries every client's view (checked right after the capture), which a
             // rollback during the import hands back to the source (self-test handover-import-failure-readopts).
             switchedWith = handover;
@@ -10577,7 +10612,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     }
                     each.BufferServerPackets = true;
                     incompleteSwitch = each;
-                    SwitchBackend(each, backend, out routeChangeStarted);
+                    SwitchBackend(each, backend, out routeChangeStarted, abandonSwitch.Token);
                     incompleteSwitch = null;
                     lock (switchedSessions)
                         switchedSessions.Add(each);
@@ -10615,6 +10650,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             catch
             {
                 // The rollback below reads which sessions switched: let the switch finish first.
+                abandonSwitch.Cancel();
                 try
                 {
                     await switching;
@@ -10860,6 +10896,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // Every session that made it onto the target goes back to the source, which is still
                 // holding the partition frozen; one that fails to come back is disconnected below.
                 List<ClientSession> stranded = [];
+                // SE-2237: a switch still unconfirmed when the import failed or the target fell silent goes back like a
+                // confirmed one, and is re-adopted on the source with its captured view: the target never got its
+                // CLIENT_CONNECTED, so it cannot have adopted it. Only a session replayed to the target ends.
+                if (
+                    incompleteSwitch is { } unconfirmedSwitch
+                    && !ReferenceEquals(unconfirmedSwitch.ConnectReplayedOn, GetNodeLink(backend))
+                )
+                {
+                    Console.WriteLine(
+                        $"Client {unconfirmedSwitch.ClientId}'s switch to {backend} was unconfirmed; taking it back to the source"
+                    );
+                    switchedSessions.Add(unconfirmedSwitch);
+                    incompleteSwitch = null;
+                }
                 foreach (ClientSession each in switchedSessions)
                 {
                     try
@@ -12420,6 +12470,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             throw new InvalidOperationException(
                 "Cannot attach backend without the original CLIENT_CONNECTED packet"
             );
+        lock (session.RelayLock)
+            session.ConnectReplayedOn = session.Link;
         if (_relay != null)
         {
             // gateway-rs captured the same packet and replays it to the session's current link.
@@ -14192,6 +14244,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
         public NodeLink? AttachingLink;
         public NodeLink? DetachingLink;
+
+        /// <summary>SE-2237: the link this session's CLIENT_CONNECTED was last replayed to (AttachBackend), which
+        /// makes it a player there; null after an attach to another link.</summary>
+        public NodeLink? ConnectReplayedOn;
         public GatewayPacket? ClientConnectedPacket;
 
         /// <summary>T-0244: gateway-rs reported this session's CLIENT_CONNECTED (set on receipt, before
