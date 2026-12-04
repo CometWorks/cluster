@@ -96,6 +96,13 @@ two hosts at 220 ± 20 ms (SE-2237, 472f674):
 With 1 % packet loss the medians hardly move, but a lost segment costs a retransmission timeout, so
 the 95th percentile of a remote target's handover reaches about 1.8 s.
 
+A player who joined through a region relay has that relay drive their node links, from the remote host.
+Their handover between two main-host nodes therefore crosses the region link for the client switch:
+about four round trips (the source's detach and its ack, then the target's attach and its ack, each
+relayed through the remote host). A home player's handover between two main-host nodes crosses it
+none. A crew switches in parallel, so a ship with seven players aboard costs about one switch, not
+seven.
+
 ### MTU: `regionLink.mtu`
 
 Set `network.regionLink.mtu` to the MTU of the VPN path (1380 is a common WireGuard value). The
