@@ -102,8 +102,11 @@ def p2_region_soak(bench) -> None:
         client_id = CLIENT_ID if index == 0 else index + 1
         gateway = None if index % 2 == 0 else multiregion.region_listen()
         try:
-            bench.start_client(client_id, remote_port=24158 + index, render=False, gateway=gateway)
-            bench.wait_spawned(client_id)
+            api = bench.start_client(client_id, remote_port=24158 + index, render=False, gateway=gateway)
+            spawned_at = bench.wait_spawned(client_id)
+            # Each client in its own partition (split distance 12 km), so a mover's handover moves only that client.
+            x, y, z = (spawned_at or {}).get("position") or (0.0, 0.0, 0.0)
+            api.character_teleport(float(x) + 40_000 * (index + 1), float(y), float(z))
         except Exception as error:  # noqa: BLE001 - a client that does not start ends the ramp, recorded
             ram_log.append({"client": client_id, "error": str(error)[:300]})
             bench.kill_client(client_id)
@@ -293,6 +296,10 @@ def p2_region_soak(bench) -> None:
                 json.dumps({g: n for g, n in owners.items() if n != 1}))
     bench.exercised(clients=len(clients), minutes=summary["minutes"], handovers=len(rows))
 
+
+# Two regular nodes per host (with CLUSTER_MR_REMOTE_SERVING=2), so the movers cross main-main, main-remote,
+# remote-remote and remote-main in turn.
+p2_region_soak.regular_nodes = 4
 
 SCENARIOS_REGION_SOAK = {
     "P2-REGION-SOAK": (p2_region_soak, "SE-2199: two-region soak with many clients, movers, money and blocks", "2"),
