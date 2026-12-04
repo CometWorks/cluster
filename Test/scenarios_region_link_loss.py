@@ -34,7 +34,7 @@ import urllib.request
 import netem
 import remote as multiregion
 from clients import REMOTE_PASSWORD, REMOTE_USER
-from ownership import copies, discard_vs_thaw, live_owners
+from ownership import copies as entity_copies, discard_vs_thaw, live_owners
 from rigconfig import load
 
 REGION_NODES = ("node-2", "node-3")
@@ -253,7 +253,7 @@ def p2_region_link_loss(bench) -> None:
     # check still fails on two live copies).
     returned, polls, doubled, frozen_doubles = time.time(), 0, [], []
     while time.time() - returned < 40 or worker.is_alive():
-        seen = copies(bench.diag("entities"), big)
+        seen = entity_copies(bench.diag("entities"), big)
         polls += 1
         live = live_owners(seen)
         if len(live) > 1:

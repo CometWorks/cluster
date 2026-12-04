@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
+import signal
 import subprocess
 import threading
 import urllib.request
@@ -46,6 +48,25 @@ def ssh(config: RigConfig, script: str, timeout: float = 120, check: bool = True
     if check and done.returncode:
         raise RuntimeError(f"{login}: {script[:120]} -> exit {done.returncode}: {done.stderr.strip()[-400:]}")
     return done.stdout
+
+
+def signal_node(bench, node_id: str, sig: signal.Signals) -> str:
+    """SIGSTOP or SIGCONT a node's own process wherever it runs: locally, or on a remote host over ssh (the node
+    login owns its processes, no sudo). Returns "host:pid"."""
+    pid = bench.cluster._node_pid(node_id)
+    if pid:
+        os.kill(pid, sig)
+        return f"local:{pid}"
+    config = load()
+    pattern = shlex.quote(f"MagnetarInterim.*{re.escape(str(bench.cluster.config.root))}/{node_id}-data")
+    for host in config.remotes:
+        # The pgrep matches this script's own bash too; its comm is bash, so it is skipped like the launch wrapper.
+        found = ssh(config, f'for p in $(pgrep -f {pattern}); do [ "$(cat /proc/$p/comm 2>/dev/null)" != bash ] '
+                            f'&& echo $p; done', check=False, host=host).split()
+        if found:
+            ssh(config, f"kill -{sig.name.removeprefix('SIG')} {found[0]}", host=host)
+            return f"{host.side.name}:{found[0]}"
+    raise RuntimeError(f"no process of {node_id} found on any host")
 
 
 def rsync(
