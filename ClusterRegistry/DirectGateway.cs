@@ -7875,7 +7875,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.ConfigurationVerified,
                     request.ConfigurationFailure,
                     request.Liveness,
-                    request.AccessLobby
+                    request.AccessLobby,
+                    request.RecoveryClaimsLoading
                 );
                 if (!request.Liveness)
                     _registry.ReportRemoteUse(
@@ -14714,7 +14715,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         Dictionary<ulong, RemoteUseReport>? RemoteUsers = null,
         AccountingClockSample? AccountingClock = null,
         string? ServerData = null,
-        AccessLobbyReport? AccessLobby = null
+        AccessLobbyReport? AccessLobby = null,
+        ulong[]? RecoveryClaimsLoading = null
     );
 
     /// <summary>A game-thread frame over the node's hitch threshold, with the handover phase that held it (§3).</summary>
