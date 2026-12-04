@@ -269,7 +269,14 @@ internal sealed partial class DirectGateway
                         $"Region notice to {client} on {node.Node} failed: {task.Exception?.GetBaseException().Message}"
                     );
                 else
-                    task.Result.Dispose();
+                    using (HttpResponseMessage response = task.Result)
+                    {
+                        string body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                        if (!response.IsSuccessStatusCode || !body.Contains("\"delivered\":true"))
+                            Console.WriteLine(
+                                $"Region notice to {client} on {node.Node} not delivered: {(int)response.StatusCode} {body.Trim()}"
+                            );
+                    }
             });
     }
 

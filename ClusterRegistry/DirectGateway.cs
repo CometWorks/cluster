@@ -12845,9 +12845,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     /// <summary>
     /// SE-2199: the client is a player on the node of its current link, although the handover
-    /// that took it there keeps its switch open until the commit or the rollback ends. A held-partition line can reach it
-    /// there now (the tee wait for a silent source, the re-adopt on a held source). The node's answer to the adopt is
-    /// the proof, not the relay's attach state (0.3.48: that lagged on every client linked to one of the nodes).
+    /// that took it there keeps its switch open until the commit or the rollback ends. The node's answer to the adopt is
+    /// the proof, not the relay's attach state (0.3.48: that lagged on every client linked to one of the nodes). A
+    /// held-partition line sent there still waits in the session's server backlog while the switch is open: it shows on
+    /// a re-adopt on a held source, which ends the switch, but not during the tee wait for a silent source, which keeps
+    /// it open until the commit (P2-FREEZE-TEE-WAIT).
     /// </summary>
     private static void MarkAdopted(ClientSession session)
     {
