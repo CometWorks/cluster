@@ -10692,14 +10692,24 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // trips. A node without it answers "ready" to the first poll and the adopt goes separately, as before.
             // T-0369: a transport failure is asked again like a "not ready" answer; readiness and the fenced adopt are
             // both idempotent per client on the node.
+            List<ClientSession> notAdopted = new();
             using (
                 CancellationTokenSource readinessTimeout = new(
                     readinessBudget ?? TimeSpan.FromSeconds(30 + 10 * (sessions.Count - 1))
                 )
             )
             {
+                // SE-2237: the last refusal per client, so a budget that runs out names who was still waiting and why.
+                Dictionary<ulong, string> notReady = new();
                 async Task AdoptWhenReady(ClientSession each)
                 {
+                    // A client that leaves meanwhile is not waited for (P3-HND-CREW: a rider's game crashed, and the
+                    // Gateway asked the target to adopt it until the budget ran out).
+                    using CancellationTokenSource asking =
+                        CancellationTokenSource.CreateLinkedTokenSource(
+                            readinessTimeout.Token,
+                            each.SessionCancellation.Token
+                        );
                     while (true)
                     {
                         string answer;
@@ -10716,20 +10726,38 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         token
                                     ),
                                 $"adopt-ready of client {each.ClientId} on {target}",
-                                readinessTimeout.Token
+                                asking.Token
                             );
                             if (!ready.IsSuccessStatusCode)
                             {
-                                await Task.Delay(100, readinessTimeout.Token);
+                                string refusal = HandoverImportException.FirstLine(
+                                    await ready.Content.ReadAsStringAsync(asking.Token)
+                                );
+                                lock (notReady)
+                                    notReady[each.ClientId] = (int)ready.StatusCode + " " + refusal;
+                                await Task.Delay(100, asking.Token);
                                 continue;
                             }
-                            answer = await ready.Content.ReadAsStringAsync(readinessTimeout.Token);
+                            answer = await ready.Content.ReadAsStringAsync(asking.Token);
+                        }
+                        catch (OperationCanceledException)
+                            when (each.SessionCancellation.IsCancellationRequested)
+                        {
+                            throw new ClientSessionEndedException();
                         }
                         catch (OperationCanceledException)
                             when (readinessTimeout.IsCancellationRequested)
                         {
+                            string last;
+                            lock (notReady)
+                                last = notReady.TryGetValue(each.ClientId, out string refusal)
+                                    ? refusal
+                                    : "no answer";
                             throw new TimeoutException(
-                                "Target client adoption readiness timed out"
+                                "Target client adoption readiness timed out: client "
+                                    + each.ClientId
+                                    + " last answered "
+                                    + last
                             );
                         }
                         if (!answer.StartsWith("adopted", StringComparison.Ordinal))
@@ -10751,7 +10779,32 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         return;
                     }
                 }
-                await Task.WhenAll(sessions.Select(AdoptWhenReady));
+                // SE-2237 (P3-HND-CREW): every client's call runs to its own end, and one client that is never adopted
+                // costs only itself once another one was. An adopted client's view now belongs to the target, so the
+                // source cannot take it back (the rollback force-reconnected it); commit with the adopted crew and
+                // disconnect the rest, as the traffic window below does with a silent client. With nobody adopted the
+                // handover rolls back as before, and every client goes back to the source.
+                Task[] calls = sessions.Select(AdoptWhenReady).ToArray();
+                try
+                {
+                    await Task.WhenAll(calls);
+                }
+                catch (Exception) when (adoptedOnTarget.Count != 0)
+                {
+                    for (int i = 0; i < sessions.Count; i++)
+                    {
+                        if (calls[i].IsCompletedSuccessfully)
+                            continue;
+                        ClientSession each = sessions[i];
+                        Console.WriteLine(
+                            $"Client {each.ClientId} was not adopted on {target} ({calls[i].Exception?.InnerException?.Message}); "
+                                + $"disconnecting it and committing partition {partition} with the {adoptedOnTarget.Count} adopted "
+                                + $"(transferId={transferId})"
+                        );
+                        each.Client?.Disconnect();
+                        notAdopted.Add(each);
+                    }
+                }
             }
             // The two stamps the rigs read, now one round: adopt-ready > adopted is 0.
             LogTransfer(transferId, partition, "adopt-ready");
@@ -10768,7 +10821,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // it must cost only itself: disconnect it (its reconnect resolves through the registry
             // to wherever the partition lands) and commit the move for the partition and the crew
             // that did answer.
-            List<ClientSession> live = sessions.ToList();
+            List<ClientSession> live = sessions.Except(notAdopted).ToList();
             // adopted -> target-traffic-ready was the largest span in the whole handover on w22
             // (p95 3.4 s of a 4.5 s transfer), and nothing said what was in it. It is not
             // game-thread cost - it is this wait for each client's first packet to reach the
@@ -10784,7 +10837,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 )
             )
             {
-                foreach (ClientSession each in sessions)
+                foreach (ClientSession each in live.ToList())
                 {
                     try
                     {

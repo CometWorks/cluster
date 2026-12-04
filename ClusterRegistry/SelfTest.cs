@@ -359,6 +359,7 @@ internal static partial class SelfTest
         ("handover-balance-readiness-budget", TestHandoverBalanceReadinessBudget),
         ("handover-abort-readopts-on-source", TestHandoverAbortReadoptsOnSource),
         ("handover-adopt-on-ready", TestHandoverAdoptOnReady),
+        ("handover-crew-adopts", TestHandoverCrewAdopts),
         ("handover-import-failure-readopts", TestHandoverImportFailureReadopts),
         ("handover-silent-target-keeps-client", TestHandoverSilentTargetKeepsClient),
         ("handover-switch-failure", TestHandoverSwitchFailure),

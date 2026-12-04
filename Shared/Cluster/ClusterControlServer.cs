@@ -5540,6 +5540,18 @@ internal sealed partial class ClusterControlServer
                 {
                     if (waited.ElapsedMilliseconds >= waitMs)
                     {
+                        // SE-2237: logged, because the Gateway only retries a 503 until its budget runs out and a
+                        // client that never gets ready here left nothing in the log to say why (P3-HND-CREW).
+                        Log(
+                            "adopt-ready not ready client="
+                                + client
+                                + " transfer="
+                                + transferId
+                                + " waitedMs="
+                                + waited.ElapsedMilliseconds
+                                + " reason="
+                                + notReady.Message
+                        );
                         WriteText(context, 503, "not ready: " + notReady.Message + "\n");
                         return;
                     }
