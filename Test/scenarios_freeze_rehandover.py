@@ -107,7 +107,8 @@ def p2_freeze_rehandover(bench) -> None:
     wait_until(lambda: len(gateway_lines(rf"Detaching client {CLIENT} from handover target .* \(stale binding\)"))
                > stale_before or None, 90, "the stale detach to the returning target")
 
-    # 2. The next handover to the same target.
+    # 2. The next handover to the same target. The frozen one's adoption timeout is expected; count from here.
+    unadopted_before = len(_unadopted_clients(bench))
     attempts = []
     deadline = time.time() + 180
     while True:
