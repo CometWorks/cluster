@@ -100,6 +100,56 @@ Disagreements:
 - U: 15 SAME and 7 DIFF (all handover refusals), so T2 gives a first live
   answer for mods the scan could not classify.
 
+## What the probes cannot see
+
+51 mods that the scan rated D (needs adaptation) came out SAME. Every one of them has
+scan hits in several breakage classes of the clustering plan (`Plan/Modding.md` 4.3): B1
+in 36, B2 35, B3 32, B4 32, B5 29, B6 23, B7 35, B8 29. The pilot's probes compared load,
+definitions, logs, the entity census, mod channel sets and probe grid state, which catch
+none of these classes directly. Since [SE-1846](https://tasks.cometworks.se/tasks/SE-1846)
+the probe records the cheapest generic signal per class, reported as soft probes in the
+`soft` column (with their details at the end of `detail`) and kept out of the result until
+the full run calibrates them against the scan:
+
+| Class | Soft probe | What it compares | Blind spot |
+|---|---|---|---|
+| B1 world scans | `scan~` | entities returned per ModAPI scan (`GetEntities`, sphere and box queries), best role against standalone | scans that run only for a player or a trigger |
+| B2 registries | `registry~` | collection sizes in mod session component fields, per role | static caches: reading a static field runs the type's static constructor, so they are left alone |
+| B3 dereference | `lookup~` | share of ModAPI `GetEntityById`/`TryGetEntityById` calls that miss | ids stored as integers and resolved later |
+| B4 logic state | `logic~`, `logic-handover~` | instance fields of the mod's game logic components on probe blocks: simple values, collection sizes, null or set | blocks the probe does not spawn; values changing within 10 s are dropped as volatile |
+| B5 broadcast | none | needs clients on two nodes; `traffic~` shows only a sender that stops | everything |
+| B6 duplicates | `traffic~` | mod messages, chat lines and notifications per frame, summed over the roles against standalone | timers longer than the run |
+| B7 KV and files | `storage~` | world storage files and ModAPI variable names per role | writes made only at save |
+| B8 per player | none | needs a client switch, covered once for all mods by [SE-1882](https://tasks.cometworks.se/tasks/SE-1882) | everything |
+
+The send counts the pilot already recorded are enough to check the B6 probe offline:
+rescoring the 86 clean pilot runs leaves every SAME/DIFF result as it was and flags
+`traffic~` on 3 of the 51 D-but-SAME mods (Nanite Control Facility, Whip's Railgun Weapon
+Framework, Sleep Mod: Sleep Mod's broadcast ran 49 times on standalone and 77, 63 and 64
+times on the three cluster roles) and on 2 U mods. The other soft probes need the new probe
+build. The pilot's `load` probe also never compared mod session components: the list was
+filtered by a table that holds only entity component types, so it was always empty. Fixed.
+
+## Full run
+
+[SE-1846](https://tasks.cometworks.se/tasks/SE-1846) runs
+[ModCorpus/t2-queue.tsv](ModCorpus/t2-queue.tsv), 392 mods in this order: the 14 pilot
+mods that failed on the hub fetch, the 324 scripted ranked mods the pilot did not run, and
+every 20th ranked data-only mod (54, the plan's 5% sample, spread over the ranking). Each
+part is by subscription rank. [ModCorpus/t2-queue-catalogue.tsv](ModCorpus/t2-queue-catalogue.tsv)
+lists the corpus items it needs, dependencies included: 502 items, 389 of them not yet in the
+pilot corpus, 36.5 GB by catalogue size (up to about 91 GB on disk).
+
+The 14 pilot ERRORs were Magnetar starts without hub data: every run started from an empty
+config, each start asked GitHub for the hub's commit, and from 03:15 CET the anonymous
+allowance of 60 requests an hour (shared by both hosts) was gone. Magnetar then had no
+error-reporting plugin and stopped. Now only the baseline run fetches the hub; the runner
+pins what it got and seeds every later server from it, so a mod run makes no GitHub request.
+
+At the pilot's pace (155 s of worker time per mod, six workers) the run takes about 17
+worker hours, 2.5 to 3 hours of wall clock, and under 1 GB of results; run roots are deleted
+after each mod.
+
 ## Cost
 
 | Tier | Per mod | 100 mods |
