@@ -49,13 +49,15 @@ Set `network.regionLink.rttMs` in the hosts file to the round trip of the VPN pa
 (250 for a link measured at 220 ± 20 ms). It does two things:
 
 - Cross-host timeouts become `base + k × rtt`, where `rtt` is the larger of `rttMs` and the round
-  trip a node measures on its own links. A LAN pair keeps its old timeouts.
+  trip a node measures on its own links. The Gateway copies `rttMs` into the cluster-wide handover
+  config, so every node, the main-host ones included, allows for the region link's round trip. A
+  per-node value is a follow-up.
 - The relay IPC between a region relay and the Registry is declared dead after
   `max(10, 3 + 4 × rttMs / 1000)` seconds of silence (10 s at 250 ms).
 
 The cluster was tested at 220 ± 20 ms, and Quasar's management paths also at 500 ms.
-A node 50 ms or more from the main host takes the asynchronous save tee on handover whatever
-`tee.async` says.
+With `rttMs` at 50 or more, every node takes the asynchronous save tee on handover whatever
+`tee.async` says. A node whose measured round trip to the main host is 50 ms or more does so too.
 
 ### What a handover costs across the link
 
@@ -102,7 +104,8 @@ Set `network.regionLink.mtu` to the MTU of the VPN path (1380 is a common WireGu
 hosts file check accepts 576 to 9000. Node-link datagrams fit any path MTU of 1072 or more, so
 from 1072 up the value changes nothing. Below 1072 the nodes and relays on that link cap their
 datagrams at `mtu - 48` bytes ([SE-2220](https://tasks.cometworks.se/tasks/SE-2220)). Unset, or 0
-as Quasar writes it, means no cap. The handover and link-loss scenarios passed at 1380 and 576.
+as Quasar writes it, means no cap. The handover and link-loss scenarios passed at 1380; at 576 the control and handover checks
+(P1-CTL, P1-HND-03) passed, and link loss was not run.
 Check that the VPN does not drop UDP datagrams of the size it reports before going live.
 
 ### Bandwidth
@@ -152,8 +155,8 @@ Every relay keeps a node link to every node, so the main relay's links to region
 region relay's links to main-host nodes cross the region link. Rule of thumb for the firewall on
 each host: from the other hosts' VPN addresses, allow UDP `28416+B+1` to `28416+B+portSlots`, TCP
 `29416+B` to `29416+B+portSlots`, TCP `27216+B` and up on the main host for the region relays, and
-ssh. The two-host test bed on sirius and nas was blocked by exactly these: its ufw rules opened the
-node ranges to one other host only.
+ssh. A two-host test bed was blocked by exactly these: its ufw rules opened the node ranges to one
+other host only.
 
 ## Hosts file
 
@@ -186,14 +189,18 @@ on, see NodeControl.md). The region keys:
 | `gateways[].direct` | Direct Transport bind, or `true` for `<address>:27116+B` (test builds only) |
 | `gateways[].publicAddress` | the public IP players reach this Steam entry on, for the SE-2088 check |
 | `gateways[].serverName` | the browser name (the admission name plus ` <REGION>` for a region relay) |
-| `network.regionLink.rttMs` | round trip of the region link in ms, 0 to 5000 (0) |
+| `network.regionLink.rttMs` | round trip of the region link in ms, 0 to 5000 (0); 0 to 2000 in a managed deployment |
 | `network.regionLink.mtu` | MTU of the VPN path, 576 to 9000; below 1072 it caps node-link datagrams at `mtu - 48` (none: no cap) |
-| `network.regionLink.holdSeconds` | the link-loss window, 0 to 3600 (180) |
+| `network.regionLink.holdSeconds` | the link-loss window, 0 to 3600 (180); 10 to 3600 in a managed deployment |
 | `regionNotice` | the cross-region chat notice: `enabled` (true), `delaySeconds` (30), `repeatSeconds` (600), `awayText`, `backText`, `pausedText`, `resumedText`, `reconnectGraceSeconds` (120) |
 
 `cluster` refuses a file that breaks these rules: one gateway per host and per region, an entry for
 the gateway host, a gateway in every region that has serving nodes, distinct server names, and no
 two Steam entries on one public address and port. The World Authority stays on the gateway host.
+
+A managed deployment (Quasar, through `Cli/managed_deployment.py`) has tighter limits: Quasar and
+the bundle take `rttMs` 0 to 2000 and `holdSeconds` 10 to 3600. The bundle checks each region's
+name and `reserve`, but not unknown `regions.<r>` keys or `displayName`.
 
 From the hosts file, `cluster start` writes the Gateway's `--region-relays` file (each relay's
 `ipcListen`, Steam and Direct binds, `holdSeconds` and `deadSeconds`, plus `regions`,
@@ -305,8 +312,8 @@ node, which drops its sim speed far below 1 at 220 ms.
 |---|---|---|
 | `wa.asyncCommands` | `true` | a regular node waits on its game thread for every World Authority command (banking, factions, identities, ship storage, contract accept, finish and fail, the offline accounting clock) |
 | `store.asyncPayments` | `true` | a store trade waits for its payment at the World Authority |
-| `handover.fetch` | `auto` | `direct`: the target node always fetches the sector from the source; `auto`: direct when both nodes are on the same host and it is not the gateway's (SE-2221: across the link the Gateway carries the sector inside the capture or the import, which costs fewer round trips than the target's own fetch); anything else (`via-gateway`): the Gateway carries every sector |
-| `tee.async` | `false` | on: every node takes the asynchronous handover save tee. Nodes 50 ms or more from the main host take it anyway |
+| `handover.fetch` | `auto` | `direct`: the target node always fetches the sector from the source; `auto`: direct when both nodes are on the same host and it is not the gateway's (SE-2221: across the link the Gateway carries the sector inside the capture or the import, which costs fewer round trips than the target's own fetch); `via-gateway`: the Gateway carries every sector |
+| `tee.async` | `false` | on: every node takes the asynchronous handover save tee. With `regionLink.rttMs` at 50 or more every node takes it anyway, and so does a node that measures 50 ms or more to the main host |
 
 ## Known limits and follow-ups
 
@@ -317,14 +324,15 @@ node, which drops its sim speed far below 1 at 220 ms.
   ([SE-2204](https://tasks.cometworks.se/tasks/SE-2204)).
 - On a node that loses a race for a contract, Finish or Fail and their mod callbacks run locally
   before the World Authority refuses them; only the payments and the reputation change are skipped.
-- Main-host nodes still wait for the handover save tee on their game thread unless `tee.async` is
-  on ([SE-2216](https://tasks.cometworks.se/tasks/SE-2216)).
+- `regionLink.rttMs` is cluster-wide. With a region host set up, main-host nodes also scale their
+  cross-host timeouts by it and take the asynchronous handover save tee, as in the acceptance runs.
+  A per-node value is a follow-up ([SE-2216](https://tasks.cometworks.se/tasks/SE-2216)).
 - Offline loads are not region aware ([SE-2207](https://tasks.cometworks.se/tasks/SE-2207)).
 - Quasar has no field for `regionNotice`, so Quasar deployments use its defaults
   ([SE-2213](https://tasks.cometworks.se/tasks/SE-2213)), and stopping Quasar.Host leaves region
   relays to the system's kill ([SE-2206](https://tasks.cometworks.se/tasks/SE-2206)).
 - A refused join shows no reason on the client ([SE-2214](https://tasks.cometworks.se/tasks/SE-2214)).
-- Everything so far ran on one machine with delay added (`tc netem`, or two network namespaces on
-  sirius). No run used two real machines, a real VPN or a real Steam logon of a second relay. The
-  Octahedron deployment, its rehearsal on the nas test cluster with a second host, and the real
-  remote host are [SE-2218](https://tasks.cometworks.se/tasks/SE-2218).
+- Everything so far ran on one machine with delay added (`tc netem`, or two network namespaces
+  joined by a WireGuard tunnel with `CLUSTER_MR_TUNNEL=wg`). No run used two separate machines, a VPN
+  between two separate machines or a real Steam logon of a second relay. The Octahedron deployment,
+  its rehearsal on a test cluster with a second host, and the real remote host are [SE-2218](https://tasks.cometworks.se/tasks/SE-2218).
