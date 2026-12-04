@@ -683,7 +683,9 @@ public sealed record HostTargetSpec(
     int Serving,
     int Spares,
     long? RamFloorMb = null,
-    long? DiskFloorMb = null
+    long? DiskFloorMb = null,
+    // SE-2195: the host's region from the hosts file (Plan/MultiRegion.md §3); null = the main relay's region.
+    string? Region = null
 );
 
 /// <summary>POST /admin/v1/node-control/hosts-file: the launcher's start applies the hosts file. Every live node goes
