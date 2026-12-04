@@ -587,7 +587,7 @@ internal static partial class SelfTest
                 : _targetEndpoint;
             string kind = action[(action.IndexOf(' ') + 1)..];
             if (kind == "attach")
-                _attachedTo = endpoint;
+                _attachedTo[Client] = endpoint;
             _relay.Send(
                 RelayIpcType.NodeControl,
                 0,
