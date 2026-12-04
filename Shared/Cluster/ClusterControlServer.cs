@@ -253,6 +253,14 @@ internal sealed partial class ClusterControlServer
             || (candidate[whole] & (0xff << (8 - bits))) == (bytes[whole] & (0xff << (8 - bits)));
     }
 
+    [ThreadStatic]
+    private static long t_receivedAtMs;
+
+    [ThreadStatic]
+    private static long t_loopIdleMs;
+
+    private long m_lastHandled;
+
     private void ListenLoop()
     {
         while (m_running)
@@ -261,6 +269,12 @@ internal sealed partial class ClusterControlServer
             {
                 HttpListenerContext context = m_listener.GetContext();
                 long started = Stopwatch.GetTimestamp();
+                // SE-2237: when this request was taken and how long the loop had waited for it, for the capture's log.
+                t_receivedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                t_loopIdleMs =
+                    m_lastHandled == 0
+                        ? -1
+                        : (started - m_lastHandled) * 1000 / Stopwatch.Frequency;
                 // SE-2192 test knob: a request from beyond the simulated region link is served a round trip later.
                 if (TestLinkDelay.DeferRequest(context, () => Serve(context, started)))
                     continue;
@@ -280,6 +294,7 @@ internal sealed partial class ClusterControlServer
                     continue;
                 Handle(context);
                 CountServed(context, started);
+                m_lastHandled = Stopwatch.GetTimestamp();
             }
             catch (HttpListenerException)
             {
@@ -2244,6 +2259,18 @@ internal sealed partial class ClusterControlServer
                 Guid? transferId = OptionalTransferId(context);
                 uint? generation = OptionalGeneration(context, transferId);
                 bool allowRemoteUse = context.Request.QueryString["allowRemoteUse"] == "true";
+                // SE-2237: with the gateway's capture_call line, says whether a slow capture lost its time before the
+                // request reached this node (a new connection), waiting behind another request here, or in the capture.
+                Log(
+                    "capture_request transferId="
+                        + transferId
+                        + " partition="
+                        + partition
+                        + " receivedAtMs="
+                        + t_receivedAtMs
+                        + " loopIdleMs="
+                        + t_loopIdleMs
+                );
                 byte[] body = InvokePhase(
                     "capture",
                     transferId,
@@ -5570,7 +5597,9 @@ internal sealed partial class ClusterControlServer
         }
         catch (Exception e) when (e is not HttpListenerException)
         {
-            Log("control request failed path=/cluster/adopt-ready client=" + client + " error=" + e);
+            Log(
+                "control request failed path=/cluster/adopt-ready client=" + client + " error=" + e
+            );
             try
             {
                 WriteText(context, 500, e + "\n");
