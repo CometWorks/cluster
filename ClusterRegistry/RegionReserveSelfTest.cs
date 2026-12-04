@@ -92,6 +92,7 @@ internal static partial class SelfTest
             """
             {"regions": {"eu": {"reserve": 3, "displayName": "Europe"}, "home": {}},
              "regionNotice": {"enabled": false, "delaySeconds": 5, "awayText": "Away in {region}"},
+             "regionLink": {"rttMs": 240},
              "relays": []}
             """
         );
@@ -106,8 +107,10 @@ internal static partial class SelfTest
                 && policy.Notice.DelaySeconds == 5
                 && policy.Notice.RepeatSeconds == 600
                 && policy.Notice.AwayText == "Away in {region}"
-                && policy.Notice.BackText == new RegionNoticeOptions().BackText,
-            "the region-relays file's regions and regionNotice keys, with their defaults"
+                && policy.Notice.BackText == new RegionNoticeOptions().BackText
+                && policy.RegionLinkRttMs == 240
+                && RegionPolicy.Default.RegionLinkRttMs == null,
+            "the region-relays file's regions, regionNotice and regionLink keys, with their defaults"
         );
     }
 
