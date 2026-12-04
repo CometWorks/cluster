@@ -1033,7 +1033,8 @@ public static class ClusterRuntime
                                 false
                             )
                         ),
-                    () => RegistryUnreachable
+                    () => RegistryUnreachable,
+                    backgroundPrefetch: true // SE-2193
                 );
                 ReplicationNetworkIdGeneratorPatch.Factory = () => generator;
                 NetworkIds = generator;
@@ -1232,7 +1233,8 @@ public static class ClusterRuntime
                 );
             }
             // SE-2096: a late heartbeat is a late lease renewal and, during a swap, a node that does not hold its commands.
-            if (beat.ElapsedMilliseconds >= 2000)
+            // SE-2192: a remote node's heartbeat takes a round trip more.
+            if (beat.ElapsedMilliseconds >= 2000 + LinkRtt.Milliseconds)
                 Console.WriteLine(
                     "[ClusterPlugin] heartbeat_slow ms="
                         + beat.ElapsedMilliseconds

@@ -38,6 +38,7 @@ public class Plugin : IPlugin
         GameThreadLoadRoutes.Update(); // SE-1134
         WaCommandBurstRoutes.Update(); // SE-1228
         StorePaymentBurstRoutes.Update(); // SE-1883
+        RemoteWorkloadRoutes.Update(); // SE-2193
     }
 
     public void Dispose() { }

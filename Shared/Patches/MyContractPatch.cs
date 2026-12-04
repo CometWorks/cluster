@@ -133,6 +133,14 @@ public static class MyContractPatch
     [HarmonyPatch(typeof(MyContract), nameof(MyContract.Finish))]
     private static class Finish
     {
+        [HarmonyPrefix]
+        private static void Prefix(out object __state) =>
+            __state = MyContractSeams.ClusterSettleBegin?.Invoke();
+
+        [HarmonyFinalizer]
+        private static void Finalizer(object __state) =>
+            MyContractSeams.ClusterSettleEnd?.Invoke(__state);
+
         [HarmonyTranspiler]
         private static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> instructions,
@@ -158,6 +166,14 @@ public static class MyContractPatch
     [HarmonyPatch(typeof(MyContract), nameof(MyContract.Fail))]
     private static class Fail
     {
+        [HarmonyPrefix]
+        private static void Prefix(out object __state) =>
+            __state = MyContractSeams.ClusterSettleBegin?.Invoke();
+
+        [HarmonyFinalizer]
+        private static void Finalizer(object __state) =>
+            MyContractSeams.ClusterSettleEnd?.Invoke(__state);
+
         [HarmonyTranspiler]
         private static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> instructions,
