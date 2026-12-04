@@ -449,7 +449,8 @@ internal sealed partial class DirectGateway
                 request.Reject();
                 return;
             }
-            if (JoinHeldForHomeRecovery(userId))
+            bool waitingForAccess = !_admission.PlayerAccess.Allows(userId, DateTimeOffset.UtcNow);
+            if (!waitingForAccess && JoinHeldForHomeRecovery(userId))
             {
                 // T-0298, the T-0197 correction on the Steam path: a refusal here is a failed login. After every
                 // restart all character homes are offline, so every player's FIRST join asked for its home's load
@@ -463,10 +464,11 @@ internal sealed partial class DirectGateway
                 return;
             }
             ClientRoute? route = null;
-            string? deferred = null;
+            string? deferred = waitingForAccess ? "waiting for player access" : null;
             try
             {
-                route = _registry?.ResolveClientRoute(userId);
+                if (!waitingForAccess)
+                    route = _registry?.ResolveClientRoute(userId);
             }
             // T-0237: "come back shortly" is resolved again at admission (AdmitValidatedClient).
             catch (RegistryBusyException busy)

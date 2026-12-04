@@ -40,6 +40,20 @@ internal static partial class SelfTest
                         }
                     ).ValidationError() != null
                 );
+                var move = new Admin.LobbyUpdate(0, 7, 21, Position: new(1e7, 0, 0));
+                Assert(move.ValidationError() == null && move.Moves && !move.Creates);
+                Assert(desired.Creates && !desired.Moves);
+                Assert(new Admin.LobbyUpdate(0, null, 21).ValidationError() == null);
+                Assert(new Admin.LobbyUpdate(0, 0, 21).ValidationError() != null);
+                Assert((move with { GridId = null }).ValidationError() != null);
+                Assert((move with { Partition = null }).ValidationError() != null);
+                Assert(
+                    (move with { Position = new(0, double.PositiveInfinity, 0) }).ValidationError()
+                        != null
+                );
+                // The idempotency hash covers the wire form only.
+                string wire = System.Text.Json.JsonSerializer.Serialize(move);
+                Assert(!wire.Contains("Moves") && !wire.Contains("Creates"));
                 Assert(r.LobbyStatus().State == "unconfigured");
                 var create = Begin(r, "create");
                 r.ReserveLobby(create, desired);
@@ -83,6 +97,21 @@ internal static partial class SelfTest
                 var stale = Begin(r, "stale");
                 r.ReserveLobby(stale, new(0, grid, 21));
                 Assert(stale.ErrorCode == "revision_mismatch" && r.PendingLobby == null);
+                // Moving the bound station goes to its owner and rebinds it at the new site.
+                var relocate = Begin(r, "relocate");
+                r.ReserveLobby(relocate, new(1, grid, 21, Position: new(2e7, 0, 0)));
+                var moving = r.PendingLobby!;
+                Assert(moving.Grid == grid && moving.Node == node.Node && moving.Update.Moves);
+                Assert(!r.AcceptLobby(moving, node, result with { X = 2e7 }));
+                moving = r.MarkLobbyDispatched(moving);
+                Assert(!r.AcceptLobby(moving, node, result with { GridEntityId = grid + 1, X = 2e7 }));
+                Assert(!r.AcceptLobby(moving, node, result));
+                Assert(!r.AcceptLobby(moving, node, result with { X = 2e7, Status = "pending" }));
+                Assert(r.AcceptLobby(moving, node, result with { X = 2e7 }));
+                Assert(
+                    r.LobbyStatus() is { Revision: 2, Anchor.Position.X: 2e7, Anchor.MoveRevision: 2 }
+                        && r.PendingLobby == null
+                );
                 ulong piece = r.AllocatePartitionIds(node.Node, node.Epoch, 1).Single();
                 r.ApplyLineage(
                     "split-with-lobby",
@@ -96,9 +125,9 @@ internal static partial class SelfTest
                 );
                 Assert(r.LobbyStatus().Anchor!.Partition == piece);
                 var replace = Begin(r, "replace");
-                r.ReserveLobby(replace, new(1, null, 21));
+                r.ReserveLobby(replace, new(2, null, 21));
                 r.RejectLobby(r.PendingLobby!, "invalid_station", "Ambiguous station");
-                Assert(r.LobbyStatus().Anchor?.GridId == grid && r.LobbyStatus().Revision == 1);
+                Assert(r.LobbyStatus().Anchor?.GridId == grid && r.LobbyStatus().Revision == 2);
                 var holder = r.GetPartitionOwner(piece);
                 r.RegisterSave(
                     new SaveId(piece, holder.Generation, 1),
@@ -140,7 +169,7 @@ internal static partial class SelfTest
             }
             using var reopened = new GatewayRegistry(dir, Admission);
             Assert(
-                reopened.LobbyStatus().Anchor?.Name == "Faction Hall"
+                reopened.LobbyStatus().Anchor is { Name: "Faction Hall", MoveRevision: 2 }
                     && reopened.PendingLobby == null
             );
         }
