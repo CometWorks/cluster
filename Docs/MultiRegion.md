@@ -103,6 +103,29 @@ relayed through the remote host). A home player's handover between two main-host
 none. A crew switches in parallel, so a ship with seven players aboard costs about one switch, not
 seven.
 
+### What a region player feels
+
+At a 220 ms round trip, a player who joined through the region relay is frozen for about 1.3 s on
+every handover between two nodes of their own region. The handover waits on five link round trips:
+the capture, the import (two, because the target checks its grant with the Registry on the main
+host), the adopt and the commit. The save copy to the main host and the relay switch run during the
+import and add nothing. When such a player's partition is on main-host nodes, a handover there
+takes about 1.6 s, because the relay switch crosses the link four times. A home player's handover
+between two main-host nodes takes about 0.2 s.
+
+How often this happens depends on how players move between partitions. On the Octahedron cluster,
+players saw about 1.6 handovers per hour of play with a player aboard, all of them between two
+nodes of one host. For a region player that is one 1.3 s freeze roughly every 35 to 40 minutes.
+
+For a first deployment, run one serving node on the region host if its load fits. A region host
+with a single serving node has no handovers inside the region at all; its players see only the
+cross-region moves, which region affinity keeps rare. Faster region handovers are follow-up work:
+[SE-2265](https://tasks.cometworks.se/tasks/SE-2265) (about 0.85 s),
+[SE-2266](https://tasks.cometworks.se/tasks/SE-2266) (about 0.6 s) and
+[SE-2267](https://tasks.cometworks.se/tasks/SE-2267) (about 0.4 s). A balancer option that keeps a
+partition with a player aboard on its region node is
+[SE-2268](https://tasks.cometworks.se/tasks/SE-2268).
+
 ### MTU: `regionLink.mtu`
 
 Set `network.regionLink.mtu` to the MTU of the VPN path (1380 is a common WireGuard value). The
