@@ -142,7 +142,11 @@ def region_listen(region: str = REMOTE_REGION) -> str | None:
     if region == MAIN_REGION:
         return None
     host = config.remotes[REMOTE_REGIONS.index(region)]
-    return f"{host.side.address}:{27116 + config.port_base}"
+    # Tunnel mode (two hosts only): the region's own players reach its relay on the underlay, as they would from
+    # outside the VPN, so a cut of the tunnel cuts the region link and not their link to their relay. The relay's
+    # Direct frontend listens on every address.
+    address = os.environ.get("CLUSTER_MR_UNDERLAY_REMOTE") if os.environ.get("CLUSTER_MR_TUNNEL") == "wg" else None
+    return f"{address or host.side.address}:{27116 + config.port_base}"
 
 
 class NodeToken(urllib.request.BaseHandler):
