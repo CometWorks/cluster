@@ -354,6 +354,7 @@ internal sealed partial class ClusterControlServer
             if (!RequestAuthorized(context, path))
                 return;
             RequireRegistryGrant(context, path);
+            TestLinkDelay.AwaitBody();
             // Extension routes (the test utility plugin, Test/ClusterTestPlugin): tried after the
             // authorization above and before the product routes, under the same error handling.
             foreach (Func<HttpListenerContext, string, bool> extension in m_routeExtensions)
@@ -6783,14 +6784,15 @@ internal sealed partial class ClusterControlServer
             // T-0323: a proxied save fetch; the registry refuses it unless the grant binds this exact location.
             Location = save ? context.Request.QueryString["location"] : null,
         };
-        using HttpClient client = ClusterHttp.Client(TimeSpan.FromSeconds(10));
+        // SE-2221: on the heartbeats' warm connection. A new client per call cost a TCP handshake on top of the request:
+        // two round trips before every import to, and every save copy from, a node across the region link.
         using StringContent content = new StringContent(
             JsonSerializer.Serialize(validation),
             System.Text.Encoding.UTF8,
             "application/json"
         );
-        using HttpResponseMessage response = client
-            .PostAsync(gateway + "/registry/grants/validate", content)
+        using HttpResponseMessage response = ClusterRuntime
+            .RegistryClient.PostAsync(gateway + "/registry/grants/validate", content)
             .GetAwaiter()
             .GetResult();
         if (!response.IsSuccessStatusCode)

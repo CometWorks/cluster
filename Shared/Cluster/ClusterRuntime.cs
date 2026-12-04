@@ -62,6 +62,12 @@ public static class ClusterRuntime
     private static readonly HttpClient m_registryClient = ClusterHttp.Client(
         TimeSpan.FromSeconds(10)
     );
+
+    /// <summary>
+    /// SE-2221: the registry client the heartbeats keep warm. A call that waits on the registry inside a handover uses it, so
+    /// a node across the region link pays one round trip, not a TCP handshake as well.
+    /// </summary>
+    internal static HttpClient RegistryClient => m_registryClient;
     internal static readonly Guid ProcessInstance = Guid.NewGuid();
     internal static long RegistryNodeEpoch;
 

@@ -40,6 +40,6 @@ public static class SuspendedClientRemovePatch
 {
     // A client that left this node is no longer suspended here; if it comes back, sending starts again.
     [HarmonyPostfix]
-    private static void Postfix(MyReplicationServer __instance, Endpoint endpoint) =>
+    internal static void Postfix(MyReplicationServer __instance, Endpoint endpoint) =>
         ReplicationClientViewPatch.Finish(__instance, endpoint);
 }

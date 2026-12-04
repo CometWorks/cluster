@@ -229,6 +229,35 @@ class Lease(threading.Thread):
             netem.touch_lease(self.config)
 
 
+class Impairer(threading.Thread):
+    """CLUSTER_MR_IMPAIR=spikes: 500 ms on top of the delay for 2 s every 30 s, and a 2 s stall (100 % loss) every
+    minute, half a minute after the spikes. Each change is logged with its UTC time to impairments.log."""
+
+    def __init__(self, config, log: Path):
+        super().__init__(daemon=True, name="netem-impair")
+        self.config, self.log, self.stopped = config, log, threading.Event()
+
+    def _do(self, what: str, **change) -> None:
+        if netem.cut_marker().exists():  # a scenario holds the link cut
+            return
+        netem.impair(self.config, **change)
+        with open(self.log, "a") as out:
+            out.write(f"{datetime.now(timezone.utc).strftime('%H:%M:%S.%f')[:-3]} {what}\n")
+
+    def run(self):
+        tick = 0
+        while not self.stopped.wait(15):
+            tick += 1
+            if tick % 2 == 0:  # every 30 s
+                self._do("spike 500 ms", extra_ms=500)
+            elif tick % 4 == 1 and tick > 1:  # every 60 s, offset 15 s from a spike
+                self._do("stall", lost=True)
+            else:
+                continue
+            self.stopped.wait(2)
+            self._do("normal")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scenarios", nargs="*", help="scenario ids (default: --set)")
@@ -296,7 +325,8 @@ def main(argv: list[str]) -> int:
         return 4
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
-    results = hostenv.HOST.results / f"mr-{args.bed if not netns else 'netns'}-{args.delay}-{stamp}"
+    impair = os.environ.get("CLUSTER_MR_IMPAIR", "")
+    results = hostenv.HOST.results / f"mr-{args.bed if not netns else 'netns'}-{args.delay}{'-' + impair if impair else ''}-{stamp}"
     results.mkdir(parents=True, exist_ok=True)
     lease = Lease(config)
 
@@ -338,7 +368,14 @@ def main(argv: list[str]) -> int:
                 start_new_session=True,
             )
             print(f"[rig] suite running (pid {suite.pid}), log {results / 'suite.log'}")
+            impairer = Impairer(config, results / "impairments.log") if delay and netem.profile() == "spikes" else None
+            if impairer:
+                impairer.start()
             code = suite.wait()
+            if impairer:
+                impairer.stopped.set()
+                impairer.join()
+                netem.impair(config)
         suite = None
         ok, after = netem.verify(config, delayed=delay)
         (results / "netem-after.json").write_text(json.dumps(after, indent=1))

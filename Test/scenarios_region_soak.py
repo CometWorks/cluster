@@ -1,0 +1,319 @@
+"""SE-2199: a two-region soak with as many clients as the main host's RAM allows, on the multi-region rig.
+
+``P2-REGION-SOAK`` needs the rig with ``CLUSTER_MR_REGIONS=1`` (``CLUSTER_MR_REMOTE_SERVING=2`` for two region
+nodes). Every client runs on the main host as a bare-bones no-render client, about 3.7 GB each. They are started
+until ``SOAK_CLIENTS`` (20) are in, or until one more would leave less than ``CLUSTER_MR_MAIN_FLOOR_GB`` (16) GB
+available. Odd clients join through the main relay, even ones through the region relay. Half of them are movers:
+every cycle (30 s) the partition of each mover's character is handed to the next regular node, so characters cross
+between the regions and the Gateway's affinity and region moves happen too (automatic balancing stays on). Each cycle
+also commits store payments between four test accounts, spawns a 20-block grid on a regular node and, while the
+Counters fixture is visible to client 1, moves one steel plate between its two containers.
+
+The soak lasts ``SOAK_MINUTES`` (60). Checks at the end: no client dropped, no lease expired, no handover failed, no
+node fenced, the four accounts still hold their total, the Counters containers still hold 64 plates, and every
+spawned grid has exactly one owner. Recorded: sim speed per node (min, median), game-thread waits (``hitch ... wa_wait``
+lines), handover median and p95 per direction, the ``/admin/v1/regions`` counters (cross-region players, region moves,
+notices sent), the chat notice rate, and RAM per node on both hosts.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import statistics
+import subprocess
+import time
+
+import remote as multiregion
+from cluster import ClusterError, wait_until
+from rigconfig import load
+from scenarios_core import CLIENT_ID, _grid_ops, _handover_url, _lines
+from scenarios_region_link_loss import FENCE, in_game
+from scenarios_saves import COUNTERS_TOTAL_RAW, COUNTERS_UNIT_RAW
+from scenarios_wa import _post, _wa_balance
+
+CYCLE_SECONDS = 30
+CLIENT_GB = 3.7
+ACCOUNTS = (91001, 91002, 91003, 91004)
+ACCOUNT_BALANCE = 1_000_000
+
+
+def _available_gb() -> float:
+    with open("/proc/meminfo") as meminfo:
+        for line in meminfo:
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / 1048576
+    return 0.0
+
+
+def _percentile(values: list[float], q: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(round(q * (len(ordered) - 1))))]
+
+
+def _rss(bench, config) -> dict[str, float]:
+    """RSS in GB of each cluster node process on both hosts, by node name, from ps."""
+    pattern = re.compile(r"/((?:node|wa)-\d+)-magnetar")
+    out = {}
+    script = "ps -eo rss,args | grep MagnetarInterim | grep -v grep"
+    local = subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout
+    texts = [(local, str(bench.run_root))]
+    try:
+        texts.append((multiregion.ssh(config, script, timeout=30, check=False), config.remote_dir))
+    except Exception:  # noqa: BLE001 - a missed remote sample is not a failure
+        pass
+    for text, root in texts:
+        for line in text.splitlines():
+            match = pattern.search(line)
+            if match and root in line:
+                out[match.group(1)] = round(int(line.split()[0]) / 1048576, 2)
+    return out
+
+
+def p2_region_soak(bench) -> None:
+    """SE-2199, see the module docstring."""
+    if not multiregion.regions():
+        bench.check("the scenario runs on the multi-region rig with CLUSTER_MR_REGIONS=1", False)
+        return
+    config = load()
+    minutes = float(os.environ.get("SOAK_MINUTES", "60"))
+    wanted = int(os.environ.get("SOAK_CLIENTS", "20"))
+    floor_gb = float(os.environ.get("CLUSTER_MR_MAIN_FLOOR_GB", "16"))
+    rng = random.Random(2199)
+
+    bench.start_cluster()
+    bench.quiesce(timeout=180)
+    nodes = {node.node_id: node for node in bench.cluster.config.nodes}
+    regular = sorted(name for name in nodes if name.startswith("node-"))
+    remote_nodes = {name for name in regular if config.remote.address in str(nodes[name].control)}
+    bench.record("layout", {"regular": regular, "remote": sorted(remote_nodes)})
+
+    # Clients, while RAM allows. Client ids: CLIENT_ID for the first (the Counters fixture's client), then 2, 3, ...
+    clients: dict[int, str | None] = {}
+    api = None
+    ram_log = []
+    for index in range(wanted):
+        available = _available_gb()
+        ram_log.append({"before": index + 1, "availableGb": round(available, 1)})
+        if available - CLIENT_GB < floor_gb:
+            break
+        client_id = CLIENT_ID if index == 0 else index + 1
+        gateway = None if index % 2 == 0 else multiregion.region_listen()
+        try:
+            started_api = bench.start_client(client_id, remote_port=24158 + index, render=False, gateway=gateway)
+            if index == 0:
+                api = started_api
+            bench.wait_spawned(client_id)
+        except Exception as error:  # noqa: BLE001 - a client that does not start ends the ramp, recorded
+            ram_log.append({"client": client_id, "error": str(error)[:300]})
+            bench.kill_client(client_id)
+            break
+        clients[client_id] = gateway
+    bench.record("clients", {"started": len(clients), "wanted": wanted, "ram": ram_log,
+                             "throughRegionRelay": sum(1 for g in clients.values() if g)})
+    print(f"soak: {len(clients)} clients ({sum(1 for g in clients.values() if g)} through the region relay)")
+    bench.check(f"at least 4 clients started within the RAM floor ({floor_gb:.0f} GB free)", len(clients) >= 4,
+                json.dumps(ram_log))
+    if len(clients) < 4:
+        return
+    movers = [c for i, c in enumerate(clients) if i % 2 == 1 or i == 2]  # both relays among the movers
+
+    # Accounts and the Counters fixture.
+    for owner in ACCOUNTS:
+        _post(bench, regular[0], f"/banking-test-create?ownerId={owner}&balance={ACCOUNT_BALANCE}")
+    accounts_ok = wait_until(lambda: all(_wa_balance(bench, o) == ACCOUNT_BALANCE for o in ACCOUNTS) or None, 120,
+                             "the soak accounts at the WA")
+    bench.check("the soak accounts exist", bool(accounts_ok))
+    counters = None
+    try:
+        grids = _grid_ops(api, {"gets": [{"type": "grid_list"}]})["gets"][0]["data"]["grids"]
+        grid = next(g["entityId"] for g in grids if g.get("name") == "Cluster Transport")
+        blocks = _grid_ops(api, {"gets": [{"type": "block_list", "entityId": grid, "limit": 100}]})["gets"][0]["data"]["blocks"]
+        mins = {b.get("customName"): b["min"] for b in blocks}
+        counters = (grid, mins["Counters Source"], mins["Counters Destination"])
+    except Exception as error:  # noqa: BLE001 - the soak runs without it and says so
+        bench.record("counters-missing", str(error)[:300])
+
+    def counter_amounts():
+        grid, source, destination = counters
+        gets = _grid_ops(api, {"gets": [
+            {"type": "inventory", "gridId": grid, "min": source, "inventoryIndex": 0},
+            {"type": "inventory", "gridId": grid, "min": destination, "inventoryIndex": 0}]})["gets"]
+        return gets, [sum(i["amountRaw"] for i in (g.get("data") or {}).get("items") or []) for g in gets]
+
+    def character_place(client_id):
+        try:
+            places = bench.entity_owner(bench.diag("entities"), bench._server_character(client_id))
+        except Exception:  # noqa: BLE001
+            return None
+        return places[0] if len(places) == 1 else None
+
+    history = lambda: bench.cluster.get("/registry/handovers/history") or []  # noqa: E731
+    seen_transfers = {row["TransferId"] for row in history()}
+    expired_before = len(_lines(bench, "gateway", r"lease expired partition="))
+    fenced_before = {name: len(_lines(bench, name, FENCE)) for name in regular}
+    waits_before = {name: len(_lines(bench, name, r"hitch ms=.*wa_wait=")) for name in regular}
+    regions_start = (bench.cluster.get("/admin/v1/regions") or {}).get("data") or {}
+
+    samples = {"sim": {name: [] for name in regular}, "regions": [], "ram": [], "drops": [], "moveErrors": [],
+               "payments": {"approved": 0, "refused": 0, "errors": 0}, "grids": [], "plates": {"ok": 0, "errors": 0}}
+    present = {c: True for c in clients}
+    started = time.time()
+    end = started + minutes * 60
+    cycle = 0
+    plate_forward = True
+    while time.time() < end:
+        cycle_start = time.time()
+        cycle += 1
+        # Movers: hand each mover's partition to the next regular node.
+        for client_id in movers:
+            where = character_place(client_id)
+            if where is None:
+                continue
+            target = regular[(regular.index(where[0]) + 1) % len(regular)] if where[0] in regular else regular[0]
+            try:
+                bench.cluster.post(_handover_url(bench, where[1], source=where[0], target=target, client=client_id),
+                                   timeout=180)
+            except Exception as error:  # noqa: BLE001 - counted; a busy partition is the next cycle's
+                samples["moveErrors"].append({"t": round(time.time() - started), "client": client_id,
+                                              "error": str(error)[:200]})
+        # Money between the four accounts, from random regular nodes.
+        for _ in range(4):
+            payer, payee = rng.sample(ACCOUNTS, 2)
+            try:
+                answer = _post(bench, rng.choice(regular),
+                               f"/banking-test-store-payment?payerId={payer}&payeeId={payee}"
+                               f"&amount={rng.randint(1, 500)}&commit=true", timeout=60)
+                samples["payments"]["approved" if answer.get("approved") else "refused"] += 1
+            except Exception:  # noqa: BLE001
+                samples["payments"]["errors"] += 1
+        # Block placement: a small grid on a regular node.
+        node = rng.choice(regular)
+        try:
+            spawned = bench.cluster.node(node, f"/trash-test-spawn?x={300000 + cycle * 3000}&y=0&z=0&builtBy=0"
+                                               "&static=true&blocks=20", "POST")
+            samples["grids"].append(spawned["grid"])
+        except Exception:  # noqa: BLE001
+            pass
+        # Inventory: one plate between the Counters containers.
+        if counters:
+            grid, source, destination = counters
+            gets, totals = counter_amounts()
+            src, dst = (source, destination) if plate_forward and totals[0] else (destination, source)
+            item = next((i["itemId"] for i in (gets[0 if src == source else 1].get("data") or {}).get("items") or []), None)
+            if item is not None:
+                try:
+                    _grid_ops(api, {"sets": [{"type": "inventory_transfer", "gridId": grid, "min": src,
+                                              "inventoryIndex": 0, "itemId": item, "destinationGridId": grid,
+                                              "destinationMin": dst, "destinationInventoryIndex": 0,
+                                              "amountRaw": COUNTERS_UNIT_RAW}]})
+                    samples["plates"]["ok"] += 1
+                except Exception:  # noqa: BLE001
+                    samples["plates"]["errors"] += 1
+            plate_forward = not plate_forward if totals[1] in (0, COUNTERS_TOTAL_RAW) else plate_forward
+        # Clients still in the game.
+        for client_id in clients:
+            now = in_game(bench, client_id)
+            if present[client_id] and not now:
+                samples["drops"].append({"t": round(time.time() - started), "client": client_id})
+            present[client_id] = now
+        # Health, regions and RAM.
+        try:
+            for row in bench.diag("nodes").get("nodes", []):
+                speed = ((row.get("section") or {}).get("health") or {}).get("simSpeed")
+                if row.get("nodeId") in samples["sim"] and speed is not None:
+                    samples["sim"][row["nodeId"]].append(speed)
+        except Exception:  # noqa: BLE001
+            pass
+        if cycle % 2 == 0:
+            data = (bench.cluster.get("/admin/v1/regions") or {}).get("data") or {}
+            samples["regions"].append({"t": round(time.time() - started), **{
+                key: data.get(key) for key in ("regionMoves", "regionMovesWithPlayers", "regionNotices",
+                                               "crossRegionPairs", "balancingPaused")},
+                "regions": [{k: r.get(k) for k in ("name", "playersOnline", "crossRegionPlayers",
+                                                   "regionMovesPerHour")} for r in data.get("regions", [])]})
+            samples["ram"].append({"t": round(time.time() - started), "availableGb": round(_available_gb(), 1),
+                                   "nodes": _rss(bench, config)})
+        if cycle % 20 == 0:
+            bench.record("soak-progress", samples)
+        time.sleep(max(0.0, CYCLE_SECONDS - (time.time() - cycle_start)))
+
+    elapsed_h = (time.time() - started) / 3600
+    time.sleep(6)  # the remote host's node logs reach this host through a 3 s mirror
+    bench.quiesce(timeout=180)
+    bench.record("soak-samples", samples)
+
+    # Handovers during the soak, per direction.
+    rows = [row for row in history() if row["TransferId"] not in seen_transfers]
+    def side(name):
+        return "remote" if name in remote_nodes else "main"
+    directions: dict[str, list[float]] = {}
+    failed = []
+    for row in rows:
+        states = {s["State"]: s["AtMs"] for s in row.get("States") or []}
+        if "released" not in states or "begun" not in states:
+            failed.append({"transfer": row["TransferId"], "states": list(states)})
+            continue
+        label = f"{side(row.get('SourceNode'))}-{side(row.get('TargetNode'))}"
+        directions.setdefault(label, []).append(states["released"] - states["begun"])
+    handovers = {label: {"n": len(v), "median": round(statistics.median(v), 1), "p95": round(_percentile(v, 0.95), 1)}
+                 for label, v in directions.items()}
+    bench.record("handovers", {"perDirection": handovers, "failed": failed, "total": len(rows)})
+
+    expired = _lines(bench, "gateway", r"lease expired partition=")[expired_before:]
+    fenced = {name: _lines(bench, name, FENCE)[fenced_before[name]:] for name in regular}
+    waits = {name: len(_lines(bench, name, r"hitch ms=.*wa_wait=")) - waits_before[name] for name in regular}
+    sim = {name: {"min": min(v) if v else None, "median": statistics.median(v) if v else None}
+           for name, v in samples["sim"].items()}
+    regions_end = (bench.cluster.get("/admin/v1/regions") or {}).get("data") or {}
+    notices = lambda d: ((d.get("regionNotices") or {}).get("sent") or 0)  # noqa: E731
+    moves = lambda d: d.get("regionMoves") or 0  # noqa: E731
+    summary = {
+        "minutes": round(elapsed_h * 60, 1), "clients": len(clients), "movers": len(movers),
+        "throughRegionRelay": sum(1 for g in clients.values() if g),
+        "handovers": handovers, "handoversFailed": len(failed), "moveErrors": len(samples["moveErrors"]),
+        "leaseExpiries": len(expired), "fenced": {k: len(v) for k, v in fenced.items()},
+        "drops": samples["drops"], "simSpeed": sim, "gameThreadWaits": waits,
+        "regionMovesPerHour": round((moves(regions_end) - moves(regions_start)) / elapsed_h, 1),
+        "noticesPerHour": round((notices(regions_end) - notices(regions_start)) / elapsed_h, 1),
+        "crossRegionPlayersEnd": {r.get("name"): r.get("crossRegionPlayers") for r in regions_end.get("regions", [])},
+        "payments": samples["payments"], "grids": len(samples["grids"]), "plates": samples["plates"],
+        "ramLast": samples["ram"][-1] if samples["ram"] else None,
+        "ramPeakAvailableMinGb": min((s["availableGb"] for s in samples["ram"]), default=None),
+    }
+    bench.record("soak-summary", summary)
+    print("soak summary:", json.dumps(summary))
+
+    bench.check("no client dropped during the soak", not samples["drops"], json.dumps(samples["drops"][:5]))
+    bench.check("every client is still in the game at the end", all(in_game(bench, c) for c in clients))
+    bench.check("no partition lease expired", not expired, json.dumps(expired[:3]))
+    bench.check("no node was fenced", not any(fenced.values()), json.dumps({k: v[:2] for k, v in fenced.items() if v}))
+    bench.check("no handover failed", not failed, json.dumps(failed[:5]))
+    bench.check("handovers crossed between the regions", any(k in handovers for k in ("main-remote", "remote-main")),
+                json.dumps(handovers))
+    bench.check("no game-thread waits on the WA", not any(waits.values()), json.dumps(waits))
+    total = wait_until(lambda: (lambda b: b if None not in b else None)([_wa_balance(bench, o) for o in ACCOUNTS]),
+                       120, "the soak accounts' balances")
+    bench.check("the soak accounts still hold their total", sum(total) == ACCOUNT_BALANCE * len(ACCOUNTS),
+                json.dumps(total))
+    bench.check("payments went through during the soak", samples["payments"]["approved"] > 0,
+                json.dumps(samples["payments"]))
+    if counters:
+        _, amounts = counter_amounts()
+        bench.check("the Counters containers still hold 64 plates", sum(amounts) == COUNTERS_TOTAL_RAW, json.dumps(amounts))
+    else:
+        bench.check("the Counters fixture was visible to client 1", False, "see counters-missing")
+    snapshot = bench.diag("entities")
+    owners = {grid: len(bench.entity_owner(snapshot, grid)) for grid in samples["grids"]}
+    bench.check("every spawned grid has exactly one owner", all(n == 1 for n in owners.values()),
+                json.dumps({g: n for g, n in owners.items() if n != 1}))
+    bench.exercised(clients=len(clients), minutes=summary["minutes"], handovers=len(rows))
+
+
+SCENARIOS_REGION_SOAK = {
+    "P2-REGION-SOAK": (p2_region_soak, "SE-2199: two-region soak with many clients, movers, money and blocks", "2"),
+}
