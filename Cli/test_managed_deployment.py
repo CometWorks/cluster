@@ -270,9 +270,25 @@ class ManagedPreparationTest(unittest.TestCase):
                 self.assertEqual(region_spec["regionNotice"], relays_file["regionNotice"])
                 self.assertEqual([{"id": "host-2", "region": "us", "ipcListen": "127.0.0.1:29616",
                                    "steam": "0.0.0.0:28000", "direct": "127.0.0.2:27116",
-                                   "serverName": "Test US East", "holdSeconds": 120, "deadSeconds": 10.0}],
+                                   "serverName": "Test US East", "holdSeconds": 120, "deadSeconds": 10.0,
+                                   "linkMtu": 1380}],
                                  relays_file["relays"])
+                # SE-2220: every node caps its node links at the path MTU when it is small (LinkMtu.Cap).
+                self.assertEqual({"1380"}, {node["environment"].get("CLUSTER_LINK_MTU")
+                                            for bundle in (gateway_bundle, region_bundle) for node in bundle["nodes"]})
+                self.assertNotIn("CLUSTER_LINK_MTU", bundle["nodes"][0]["environment"])
                 self.assertNotIn("relay", managed.read_json(Path(results[0]["manifest"])))
+                # Quasar (CometWorks/quasar#500) always writes regionLink.mtu, 0 for the default: no cap, as before.
+                default_spec = json.loads(json.dumps(region_spec))
+                default_spec["regionLink"]["mtu"] = 0
+                default_path = base / "default-mtu-spec.json"
+                managed.write_json(default_path, default_spec)
+                default_bundle = managed.read_json(Path(managed.prepare(
+                    root, default_path, managed.digest(default_path), "host-1", world,
+                    base / "default-mtu-config")["manifest"]))
+                self.assertEqual([0], [r["linkMtu"] for r in managed.read_json(
+                    base / "default-mtu-config/region-relays.json")["relays"]])
+                self.assertFalse(any("CLUSTER_LINK_MTU" in node["environment"] for node in default_bundle["nodes"]))
                 bad = json.loads(json.dumps(region_spec))
                 bad["gateways"][1]["ipcListen"] = "127.0.0.1:29416"
                 region_path.write_text(json.dumps(bad))
