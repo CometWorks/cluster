@@ -223,15 +223,29 @@ def compare(without: str, with_delay: str) -> str:
 
 
 class Lease(threading.Thread):
-    """Refreshes the netem watchdogs' lease while the run lasts."""
+    """Refreshes the netem watchdogs' lease while the run lasts, and every 30 s checks that the delay is still in
+    place: a qdisc removed under the run (a manual clear, a watchdog) makes the run fail instead of passing
+    undelayed."""
 
     def __init__(self, config):
         super().__init__(daemon=True, name="netem-lease")
-        self.config, self.stopped = config, threading.Event()
+        self.config, self.stopped, self.losses = config, threading.Event(), []
 
     def run(self):
-        while not self.stopped.wait(60):
-            netem.touch_lease(self.config)
+        tick = 0
+        while not self.stopped.wait(30):
+            tick += 1
+            if tick % 2 == 0:
+                netem.touch_lease(self.config)
+            try:
+                gone = netem.lost(self.config)
+            except Exception as error:  # noqa: BLE001 - a failed check is not a lost delay
+                print(f"[rig] netem check failed: {error}")
+                continue
+            if gone and not self.stopped.is_set():
+                at = datetime.now(timezone.utc).strftime("%H:%M:%SZ")
+                self.losses.append({"at": at, "devices": gone})
+                print(f"[rig] the delay is GONE at {at} on {', '.join(gone)}")
 
 
 class Impairer(threading.Thread):
@@ -393,6 +407,10 @@ def main(argv: list[str]) -> int:
                 impairer.join()
                 netem.impair(config)
         suite = None
+        if lease.losses:
+            (results / "netem-lost.json").write_text(json.dumps(lease.losses, indent=1))
+            print(f"[rig] the delay was lost during the run ({lease.losses[0]['at']} first); the run does not count")
+            code = code or 6
         ok, after = netem.verify(config, delayed=delay)
         (results / "netem-after.json").write_text(json.dumps(after, indent=1))
         print(f"[rig] latency after the run: {'PASS' if ok else 'FAIL'}")

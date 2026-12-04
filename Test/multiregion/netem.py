@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shlex
+import socket
 import statistics
 import subprocess
 import sys
@@ -45,6 +46,10 @@ HANDLE = "5190:"
 NETEM_HANDLE = "5191:"
 #: The watchdog clears the delay when the rig has not refreshed its lease for this long.
 LEASE_STALE_SECONDS = 600
+#: A lease touched this recently by another process means a rig run holds the delay (it touches it every 60 s).
+LEASE_HELD_SECONDS = 180
+#: Written into the lease, so a manual apply or clear can tell a running rig's delay from its own.
+OWNER = f"{socket.gethostname()}:{os.getpid()}"
 SSH_BASE = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 #: Root qdiscs a host may have before we replace it (the kernel defaults); anything else is someone's.
 DEFAULT_ROOTS = ("fq_codel", "mq", "pfifo_fast", "noqueue", "fq")
@@ -239,17 +244,45 @@ def lease_path(side: Side) -> str:
 def touch_lease(config: RigConfig) -> None:
     for side in config.sides():
         if not namespaced(side) and has_tc(side):
-            run(side, f"touch {shlex.quote(lease_path(side))}", check=False)
+            run(side, f"echo {shlex.quote(OWNER)} > {shlex.quote(lease_path(side))}", check=False)
+
+
+def holders(config: RigConfig) -> list[str]:
+    """Other processes whose fresh lease says they hold the delay now (a rig run in progress)."""
+    found = []
+    for side in config.sides():
+        if namespaced(side) or not has_tc(side):
+            continue
+        lease = shlex.quote(lease_path(side))
+        out = run(side, f"[ -f {lease} ] && echo $(( $(date +%s) - $(stat -c %Y {lease}) )) $(cat {lease})",
+                  check=False).split()
+        if len(out) >= 2 and out[0].lstrip("-").isdigit() and int(out[0]) < LEASE_HELD_SECONDS and out[1] != OWNER:
+            found.append(f"{side.name}: {out[1]} ({out[0]} s ago)")
+    return found
+
+
+def guard(config: RigConfig) -> None:
+    """Refuse to change the delay while another rig run holds it: a manual apply or clear would leave that run
+    undelayed without it noticing (SE-2199, 2026-12-04)."""
+    held = holders(config)
+    if held:
+        raise SystemExit("netem: a rig run holds the delay, refusing to change it: " + "; ".join(held))
+
+
+def lost(config: RigConfig) -> list[str]:
+    """The devices whose delay qdisc is gone although the run applied it."""
+    return [f"{side.name} {dev}" for side, dev, _ in groups(config) if not ours(root_qdisc(side, dev))]
 
 
 def apply(config: RigConfig) -> None:
+    guard(config)
     for side, dev, group in groups(config):
         current = root_qdisc(side, dev)
         if current and not ours(current) and current.split()[1] not in DEFAULT_ROOTS:
             raise RuntimeError(f"{side.name} {dev}: root qdisc is not a default one, refusing to replace it: {current}")
         if ours(current):
             run(side, f"sudo -n tc qdisc del dev {shlex.quote(dev)} root")
-        run(side, f"touch {shlex.quote(lease_path(side))}")
+        run(side, f"echo {shlex.quote(OWNER)} > {shlex.quote(lease_path(side))}")
         try:
             run(side, apply_script(config, dev, group))
         except Exception:
@@ -334,6 +367,7 @@ def devices(config: RigConfig, side: Side) -> list[str]:
 
 def clear(config: RigConfig) -> bool:
     """Delete our qdisc on every host with sudo (never another root qdisc). True when all are clear."""
+    guard(config)
     clean = True
     for side in config.sides():
         if not has_tc(side):
