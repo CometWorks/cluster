@@ -24,6 +24,8 @@ import os
 import signal
 import time
 
+import remote as multiregion
+
 from cluster import ClusterError, wait_until
 from scenarios_core import _handover_url, _lines, _unadopted_clients
 
@@ -89,8 +91,7 @@ def p2_freeze_rehandover(bench) -> None:
     first["migrate"] = wait_until(migrate, 90, "the pinned migration to be accepted")
     wait_until(lambda: len(gateway_lines(rf"partition={partition} state=imported")) > imported_before or None, 60,
                "the first handover's import")
-    pid = bench.cluster._node_pid(TARGET)
-    os.kill(pid, signal.SIGSTOP)
+    print("[scenario] SIGSTOP", multiregion.signal_node(bench, TARGET, signal.SIGSTOP))
     frozen_at = time.time()
     try:
         wait_until(lambda: len(gateway_lines(rf"partition={partition} state=source-readopted")) > readopted_before
@@ -99,7 +100,7 @@ def p2_freeze_rehandover(bench) -> None:
                    or None, 90, "the Gateway's node link to the frozen target to time out")
         time.sleep(2)
     finally:
-        os.kill(pid, signal.SIGCONT)
+        multiregion.signal_node(bench, TARGET, signal.SIGCONT)
     frozen = round(time.time() - frozen_at, 1)
     wait_until(lambda: bench.cluster.node(TARGET, "/cluster/debug/hold-adopt?on=false", "POST"), 60, "the target to answer")
     bench.cluster.post("/automatic/pause")

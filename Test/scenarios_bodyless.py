@@ -14,6 +14,11 @@ died, relogged and was still choosing a medbay, and the forced reconnect put him
   relogs, then its node is recycled. The drain moves the client's home partition off the node; the client is never
   force-reconnected, ends on another node, respawns there, and the recycle ends.
 
+* ``P2-HND-DIES-MOVING`` / ``P2-HND-DIES-ROLLBACK`` - SE-2250: the player dies and its partition moves inside the 5 s
+  the dead body counts down before the game tells the client it is dead. The first handover commits; in the second
+  the target's game thread is stalled, so its import times out and the handover rolls back to the source. The client
+  gets exactly one medical screen, within 30 s of the death, on the node it ends on, and respawns.
+
 No timers to shorten: the moves are requested directly, and the recycled node drains in seconds.
 """
 
@@ -165,6 +170,78 @@ def p2_retire_bodyless(bench) -> None:
                           f"{_node_by_backend(bench, (after or {}).get('backend', ''))} -> respawn")
 
 
+def _medical_count(bench) -> int:
+    screens = _try(bench.apis[CLIENT_ID].list_screens)
+    return sum(1 for s in screens if s.get("type") == "MyGuiScreenMedicals") if isinstance(screens, list) else 0
+
+
+def _client_node(bench) -> tuple[str, int] | tuple[None, None]:
+    for node_id in ("node-1", "node-2"):
+        partition = _client_partition(_partitions(bench, node_id))
+        if partition is not None:
+            return node_id, partition
+    return None, None
+
+
+def _dies_then_moves(bench, leg: str, stop_target: bool) -> None:
+    source, partition = _client_node(bench)
+    _require(bench, f"{leg}: SETUP: the living client is on a node's partition", source is not None)
+    target = "node-2" if source == "node-1" else "node-1"
+    finished_before = len(_lines(bench, source, r"finished a pending death"))
+    killed = _try(bench.cluster.node, source, f"/respawn-test-kill?userId={CLIENT_ID}", method="POST")
+    died = time.monotonic()
+    _require(bench, f"{leg}: SETUP: {source} killed the client's character", killed.get("killed") is True,
+             json.dumps(killed))
+    if stop_target:
+        # The target's game thread stops while its control endpoint keeps answering: the handover captures at once and
+        # its import times out (10 s), so it rolls back to the source as 0.3.48 case 2/eu did.
+        _try(bench.cluster.node, target, "/game-thread-stall?ms=20000")
+    answer = _try(
+        bench.cluster.post,
+        _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID),
+        timeout=120,
+    )
+    captured = _lines(bench, "gateway", rf"partition={partition} state=captured")
+    moved = time.monotonic() - died
+    ends_on = source if stop_target else target
+    shown = _poll(lambda: _medical_count(bench) > 0 or None, max(1.0, 30 - (time.monotonic() - died)), 0.5)
+    after = time.monotonic() - died
+    session = _session(bench) or {}
+    bench.record(f"{leg}-handover", {"answer": answer, "movedAfterS": moved, "shownAfterS": after,
+                                     "session": session, "player": _player(bench, ends_on)})
+    bench.check(f"{leg}: {source} captured the client inside the body's 5 s countdown and ended it there",
+                bool(captured) and len(_lines(bench, source, r"finished a pending death")) > finished_before,
+                f"{moved:.1f} s to the handover's answer")
+    if stop_target:
+        bench.check(f"{leg}: the partition stayed on {source}", _owned_by(bench, partition, source), json.dumps(answer)[:400])
+    else:
+        bench.check(f"{leg}: the handover {source} -> {target} committed", _owned_by(bench, partition, target),
+                    json.dumps(answer)[:400])
+    bench.check(f"{leg}: the client ends on {ends_on}",
+                _node_by_backend(bench, session.get("backend", "")) == ends_on, json.dumps(session)[:300])
+    bench.check(f"{leg}: the medical screen opened within 30 s of the death", shown is not None, f"{after:.1f} s")
+    bench.check(f"{leg}: one medical screen, not two", _medical_count(bench) == 1, str(_medical_count(bench)))
+    respawned = _try(bench.wait_spawned, CLIENT_ID)
+    bench.check(f"{leg}: the client respawns", isinstance(respawned, dict) and bench.living_character(CLIENT_ID)
+                is not None, json.dumps(respawned)[:300])
+
+
+def p2_hnd_dies_moving(bench) -> None:
+    """SE-2250: a player who dies just before a committed handover gets the medical screen on the target."""
+    _join(bench)
+    _dies_then_moves(bench, "committed", stop_target=False)
+    bench.check("the client was never force-reconnected", not _forced(bench), json.dumps(_forced(bench))[:600])
+    bench.exercised(route="dies -> moves within 5 s -> medical screen on the target -> respawn")
+
+
+def p2_hnd_dies_rollback(bench) -> None:
+    """SE-2250: a player who dies just before a handover that rolls back gets the medical screen on the source."""
+    _join(bench)
+    _dies_then_moves(bench, "rolled-back", stop_target=True)
+    bench.check("the client was never force-reconnected", not _forced(bench), json.dumps(_forced(bench))[:600])
+    bench.exercised(route="dies -> captured within 5 s -> import times out -> re-adopted -> medical screen -> respawn")
+
+
 p2_retire_bodyless.node_control = True
 p2_retire_bodyless.spare_nodes = 1
 
@@ -172,6 +249,16 @@ SCENARIOS_BODYLESS = {
     "P2-HND-BODYLESS": (
         p2_hnd_bodyless,
         "SE-1876: a dead client on the respawn screen moves with its partition and respawns",
+        "3",
+    ),
+    "P2-HND-DIES-MOVING": (
+        p2_hnd_dies_moving,
+        "SE-2250: a player who dies just before a committed handover gets its medical screen",
+        "3",
+    ),
+    "P2-HND-DIES-ROLLBACK": (
+        p2_hnd_dies_rollback,
+        "SE-2250: a player who dies just before a handover that rolls back gets its medical screen",
         "3",
     ),
     "P2-RETIRE-BODYLESS": (
