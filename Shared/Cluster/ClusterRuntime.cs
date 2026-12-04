@@ -62,6 +62,12 @@ public static class ClusterRuntime
     private static readonly HttpClient m_registryClient = ClusterHttp.Client(
         TimeSpan.FromSeconds(10)
     );
+
+    /// <summary>
+    /// SE-2221: the registry client the heartbeats keep warm. A call that waits on the registry inside a handover uses it, so
+    /// a node across the region link pays one round trip, not a TCP handshake as well.
+    /// </summary>
+    internal static HttpClient RegistryClient => m_registryClient;
     internal static readonly Guid ProcessInstance = Guid.NewGuid();
     internal static long RegistryNodeEpoch;
 
@@ -688,6 +694,7 @@ public static class ClusterRuntime
         MyBankingSystemPatch.Install();
         MyStoreBlockPatch.Install();
         StorePaymentJournal.Install();
+        WaOutbox.Install(); // SE-2236: commands a stop journaled go out again
         MyContractPatch.Install();
         MyFactionCollectionPatch.Install();
         ReplicationServerPatch.ClusterAuthorityGeneration = () => AuthorityGeneration;
@@ -1033,7 +1040,8 @@ public static class ClusterRuntime
                                 false
                             )
                         ),
-                    () => RegistryUnreachable
+                    () => RegistryUnreachable,
+                    backgroundPrefetch: true // SE-2193
                 );
                 ReplicationNetworkIdGeneratorPatch.Factory = () => generator;
                 NetworkIds = generator;
@@ -1182,6 +1190,15 @@ public static class ClusterRuntime
                         heartbeat.RootElement.TryGetProperty("GlobalFreeze", out JsonElement frozen)
                             && frozen.ValueKind == JsonValueKind.True
                     );
+                // SE-2197: the Registry's link-loss window for this node; its node links hold clients that long.
+                DirectTransportNodeLinkPatch.LinkLossHoldSeconds =
+                    heartbeat.RootElement.TryGetProperty(
+                        "LinkLossHoldSeconds",
+                        out JsonElement linkLoss
+                    )
+                    && linkLoss.ValueKind == JsonValueKind.Number
+                        ? linkLoss.GetDouble()
+                        : 0;
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AuthorityMilliseconds",
@@ -1223,7 +1240,8 @@ public static class ClusterRuntime
                 );
             }
             // SE-2096: a late heartbeat is a late lease renewal and, during a swap, a node that does not hold its commands.
-            if (beat.ElapsedMilliseconds >= 2000)
+            // SE-2192: a remote node's heartbeat takes a round trip more.
+            if (beat.ElapsedMilliseconds >= 2000 + LinkRtt.Milliseconds)
                 Console.WriteLine(
                     "[ClusterPlugin] heartbeat_slow ms="
                         + beat.ElapsedMilliseconds

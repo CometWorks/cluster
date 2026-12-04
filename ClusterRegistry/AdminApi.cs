@@ -49,6 +49,7 @@ internal sealed partial class DirectGateway
         ["lobbyMove"] = "v1",
         ["offlinePartitions"] = "v1",
         ["roll"] = "v1",
+        ["regions"] = "v1",
     };
 
     /// <summary>
@@ -152,6 +153,17 @@ internal sealed partial class DirectGateway
                     AdminFeatures
                 )
             );
+            return;
+        }
+        // SE-2195: per-region players, cross-region players, region moves and relay links (Quasar, SE-2198).
+        if (
+            path.Equals(
+                Admin.AdminProtocol.RoutePrefix + "/regions",
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
+        {
+            WriteAdminEnvelope(context, RegionsStatus());
             return;
         }
         if (

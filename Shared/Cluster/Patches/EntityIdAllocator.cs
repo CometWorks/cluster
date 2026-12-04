@@ -180,7 +180,9 @@ public static class EntityIdAllocator
                 // timeout; while the registry is known to be unreachable it throws now instead.
                 if (ClusterRuntime.RegistryUnreachable)
                     throw new InvalidOperationException("Registry unreachable: no entity id range");
+                long fetchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 (long start, long end) = m_fetch();
+                GameThreadWaits.Note("registry:entity-id-range", fetchStarted); // SE-2193
                 next = Validate(start, end);
             }
             if (next.Start <= exhausted.End)

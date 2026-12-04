@@ -246,6 +246,20 @@ internal static partial class SelfTest
         ("packet-queue", TestPacketQueue),
         ("multiplexing", TestMultiplexing),
         ("multiplexing-external", TestMultiplexingExternal),
+        ("multi-region-external", TestMultiRegionExternal),
+        ("region-link-loss", TestRegionLinkLoss),
+        ("region-link-loss-gateway", TestRegionLinkLossGateway),
+        ("region-relay-rejoin", TestRegionRelayRejoin),
+        ("region-relay-steam", TestRegionRelaySteam),
+        ("region-want", TestRegionWant),
+        ("region-tier", TestRegionTier),
+        ("region-overload", TestRegionOverload),
+        ("player-regions", TestPlayerRegions),
+        ("region-scenario", TestRegionScenario),
+        ("region-reserve", TestRegionReserveMath),
+        ("region-reserve-scenario", TestRegionReserveScenario),
+        ("held-partition-notice", TestHeldPartitionNotice),
+        ("region-replay", TestRegionReplay),
         ("steam-external", TestSteamExternal),
         ("steam-reopen-without-login", TestSteamReopenWithoutLogin),
         ("steam-node-dead", TestSteamNodeDead),
@@ -340,6 +354,7 @@ internal static partial class SelfTest
         ("voxel-reset", TestVoxelReset),
         ("voxel-compaction", TestVoxelCompaction),
         ("redeliver-policy", TestRedeliverPolicy),
+        ("link-mtu", TestLinkMtu),
         ("save-sequence-after-rollback", TestSaveSequenceAfterRollback),
         ("global-save-stale", TestGlobalSaveStale),
         ("sigterm-flush", TestSigtermFlush),
@@ -359,6 +374,18 @@ internal static partial class SelfTest
         ("handover-adopt-ready-transport-failure", TestHandoverAdoptReadyTransportFailure),
         ("handover-balance-readiness-budget", TestHandoverBalanceReadinessBudget),
         ("handover-abort-readopts-on-source", TestHandoverAbortReadoptsOnSource),
+        ("handover-late-import", TestHandoverLateImportFenced),
+        ("handover-adopt-on-ready", TestHandoverAdoptOnReady),
+        ("handover-cut-keeps-client", TestHandoverCutKeepsClient),
+        ("handover-crew-adopts", TestHandoverCrewAdopts),
+        ("handover-crew-switch-parallel", TestHandoverCrewSwitchParallel),
+        ("capture-gzip", TestCaptureGzip),
+        ("handover-import-failure-readopts", TestHandoverImportFailureReadopts),
+        ("handover-silent-target-keeps-client", TestHandoverSilentTargetKeepsClient),
+        ("handover-silent-source-tee", TestHandoverSilentSourceTee),
+        ("first-attach-detaches-stale-binding", TestFirstAttachDetachesStaleBinding),
+        ("held-line-lagging-attach", TestHeldLineLaggingAttach),
+        ("handover-stale-detach-ack", TestHandoverStaleDetachAck),
         ("handover-switch-failure", TestHandoverSwitchFailure),
         ("handover-pass-skips-closed-node-item", TestHandoverPassSkipsClosedNodeItem),
         ("closed-node-placeholder-drains", TestClosedNodePlaceholderDrains),
@@ -4371,6 +4398,15 @@ internal static partial class SelfTest
             // heartbeat the ownership that clears Recovering.
             RecoveryClaim[] again = registry.ClaimRecoveries(two.Node, two.Epoch, []);
             Assert(again.Length == 1 && again[0].Ownership.Partition == 6);
+            // SE-2199: the claim rides the heartbeat from its grant, before its save is loaded. Until the node stops
+            // naming it as loading it stays Recovering, so a join is held instead of routed to a node with no body.
+            registry.Heartbeat(
+                two.Node,
+                two.Epoch,
+                [new(6, registry.GetPartitionOwner(6).Generation)],
+                recoveryClaimsLoading: [6]
+            );
+            Assert(registry.GetPartitionOwner(6).Recovering);
             registry.Heartbeat(
                 two.Node,
                 two.Epoch,
@@ -10658,7 +10694,8 @@ internal static partial class SelfTest
             if (packet.Kind == NodeLinkMessage.Attach)
                 Assert(attached.Add(node));
             else if (packet.Kind == NodeLinkMessage.Detach)
-                Assert(attached.Remove(node));
+                // SE-2199: a session's first Attach on a link follows a Detach there, of nothing this model holds.
+                attached.Remove(node);
             Assert(attached.Count <= 1);
         }
         Assert(attached.SetEquals([expectedNode]));
