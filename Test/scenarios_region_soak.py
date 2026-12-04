@@ -6,12 +6,12 @@ until ``SOAK_CLIENTS`` (20) are in, or until one more would leave less than ``CL
 available. Odd clients join through the main relay, even ones through the region relay. Half of them are movers:
 every cycle (30 s) the partition of each mover's character is handed to the next regular node, so characters cross
 between the regions and the Gateway's affinity and region moves happen too (automatic balancing stays on). Each cycle
-also commits store payments between four test accounts, spawns a 20-block grid on a regular node and, while the
-Counters fixture is visible to client 1, moves one steel plate between its two containers.
+also commits store payments between four test accounts and spawns a 20-block grid on a regular node. Each mover's
+character gets 100 iron ore at the start, so its inventory crosses every handover it makes.
 
 The soak lasts ``SOAK_MINUTES`` (60). Checks at the end: no client dropped, no lease expired, no handover failed, no
-node fenced, the four accounts still hold their total, the Counters containers still hold 64 plates, and every
-spawned grid has exactly one owner. Recorded: sim speed per node (min, median), game-thread waits (``hitch ... wa_wait``
+node fenced, the four accounts still hold their total, every mover still carries its ore, and every spawned grid
+has exactly one owner. Recorded: sim speed per node (min, median), game-thread waits (``hitch ... wa_wait``
 lines), handover median and p95 per direction, the ``/admin/v1/regions`` counters (cross-region players, region moves,
 notices sent), the chat notice rate, and RAM per node on both hosts.
 """
@@ -27,11 +27,10 @@ import subprocess
 import time
 
 import remote as multiregion
-from cluster import ClusterError, wait_until
+from cluster import wait_until
 from rigconfig import load
-from scenarios_core import CLIENT_ID, _grid_ops, _handover_url, _lines
+from scenarios_core import CLIENT_ID, _handover_url, _lines
 from scenarios_region_link_loss import FENCE, in_game
-from scenarios_saves import COUNTERS_TOTAL_RAW, COUNTERS_UNIT_RAW
 from scenarios_wa import _post, _wa_balance
 
 CYCLE_SECONDS = 30
@@ -63,7 +62,7 @@ def _rss(bench, config) -> dict[str, float]:
     local = subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout
     texts = [(local, str(bench.run_root))]
     try:
-        texts.append((multiregion.ssh(config, script, timeout=30, check=False), config.remote_dir))
+        texts.append((multiregion.ssh(config, script, timeout=30, check=False), f"/{bench.run_root.name}/"))
     except Exception:  # noqa: BLE001 - a missed remote sample is not a failure
         pass
     for text, root in texts:
@@ -94,7 +93,6 @@ def p2_region_soak(bench) -> None:
 
     # Clients, while RAM allows. Client ids: CLIENT_ID for the first (the Counters fixture's client), then 2, 3, ...
     clients: dict[int, str | None] = {}
-    api = None
     ram_log = []
     for index in range(wanted):
         available = _available_gb()
@@ -104,9 +102,7 @@ def p2_region_soak(bench) -> None:
         client_id = CLIENT_ID if index == 0 else index + 1
         gateway = None if index % 2 == 0 else multiregion.region_listen()
         try:
-            started_api = bench.start_client(client_id, remote_port=24158 + index, render=False, gateway=gateway)
-            if index == 0:
-                api = started_api
+            bench.start_client(client_id, remote_port=24158 + index, render=False, gateway=gateway)
             bench.wait_spawned(client_id)
         except Exception as error:  # noqa: BLE001 - a client that does not start ends the ramp, recorded
             ram_log.append({"client": client_id, "error": str(error)[:300]})
@@ -128,29 +124,27 @@ def p2_region_soak(bench) -> None:
     accounts_ok = wait_until(lambda: all(_wa_balance(bench, o) == ACCOUNT_BALANCE for o in ACCOUNTS) or None, 120,
                              "the soak accounts at the WA")
     bench.check("the soak accounts exist", bool(accounts_ok))
-    counters = None
-    try:
-        grids = _grid_ops(api, {"gets": [{"type": "grid_list"}]})["gets"][0]["data"]["grids"]
-        grid = next(g["entityId"] for g in grids if g.get("name") == "Cluster Transport")
-        blocks = _grid_ops(api, {"gets": [{"type": "block_list", "entityId": grid, "limit": 100}]})["gets"][0]["data"]["blocks"]
-        mins = {b.get("customName"): b["min"] for b in blocks}
-        counters = (grid, mins["Counters Source"], mins["Counters Destination"])
-    except Exception as error:  # noqa: BLE001 - the soak runs without it and says so
-        bench.record("counters-missing", str(error)[:300])
-
-    def counter_amounts():
-        grid, source, destination = counters
-        gets = _grid_ops(api, {"gets": [
-            {"type": "inventory", "gridId": grid, "min": source, "inventoryIndex": 0},
-            {"type": "inventory", "gridId": grid, "min": destination, "inventoryIndex": 0}]})["gets"]
-        return gets, [sum(i["amountRaw"] for i in (g.get("data") or {}).get("items") or []) for g in gets]
-
     def character_place(client_id):
         try:
             places = bench.entity_owner(bench.diag("entities"), bench._server_character(client_id))
         except Exception:  # noqa: BLE001
             return None
         return places[0] if len(places) == 1 else None
+
+    def iron(client_id):
+        """(node, the iron ore on the client's character there) or None while it is not placed."""
+        where = character_place(client_id)
+        if where is None:
+            return None
+        state = bench.cluster.node(where[0], f"/inv-dupe-test-state?entity=0&client={client_id}")
+        return where[0], sum(i["amount"] for i in state.get("items") or [] if i.get("subtype") == "Iron")
+
+    ore = {}
+    for client_id in movers:
+        node, before = wait_until(lambda: iron(client_id), 120, f"client {client_id}'s character")
+        _post(bench, node, f"/inv-dupe-test-add?entity=0&client={client_id}&type=Ore&subtype=Iron&amount=100")
+        ore[client_id] = before + 100
+    bench.record("ore-start", ore)
 
     history = lambda: bench.cluster.get("/registry/handovers/history") or []  # noqa: E731
     seen_transfers = {row["TransferId"] for row in history()}
@@ -160,12 +154,11 @@ def p2_region_soak(bench) -> None:
     regions_start = (bench.cluster.get("/admin/v1/regions") or {}).get("data") or {}
 
     samples = {"sim": {name: [] for name in regular}, "regions": [], "ram": [], "drops": [], "moveErrors": [],
-               "payments": {"approved": 0, "refused": 0, "errors": 0}, "grids": [], "plates": {"ok": 0, "errors": 0}}
+               "payments": {"approved": 0, "refused": 0, "errors": 0}, "grids": [], "gridsUnplaced": []}
     present = {c: True for c in clients}
     started = time.time()
     end = started + minutes * 60
     cycle = 0
-    plate_forward = True
     while time.time() < end:
         cycle_start = time.time()
         cycle += 1
@@ -197,24 +190,11 @@ def p2_region_soak(bench) -> None:
             spawned = bench.cluster.node(node, f"/trash-test-spawn?x={300000 + cycle * 3000}&y=0&z=0&builtBy=0"
                                                "&static=true&blocks=20", "POST")
             samples["grids"].append(spawned["grid"])
-        except Exception:  # noqa: BLE001
-            pass
-        # Inventory: one plate between the Counters containers.
-        if counters:
-            grid, source, destination = counters
-            gets, totals = counter_amounts()
-            src, dst = (source, destination) if plate_forward and totals[0] else (destination, source)
-            item = next((i["itemId"] for i in (gets[0 if src == source else 1].get("data") or {}).get("items") or []), None)
-            if item is not None:
-                try:
-                    _grid_ops(api, {"sets": [{"type": "inventory_transfer", "gridId": grid, "min": src,
-                                              "inventoryIndex": 0, "itemId": item, "destinationGridId": grid,
-                                              "destinationMin": dst, "destinationInventoryIndex": 0,
-                                              "amountRaw": COUNTERS_UNIT_RAW}]})
-                    samples["plates"]["ok"] += 1
-                except Exception:  # noqa: BLE001
-                    samples["plates"]["errors"] += 1
-            plate_forward = not plate_forward if totals[1] in (0, COUNTERS_TOTAL_RAW) else plate_forward
+            if not wait_until(lambda: bench.entity_owner(bench.diag("entities"), spawned["grid"]) or None, 30,
+                              "the new grid's owner", ):
+                samples["gridsUnplaced"].append(spawned["grid"])
+        except Exception as error:  # noqa: BLE001
+            samples["gridsUnplaced"].append(str(error)[:120])
         # Clients still in the game.
         for client_id in clients:
             now = in_game(bench, client_id)
@@ -281,7 +261,7 @@ def p2_region_soak(bench) -> None:
         "regionMovesPerHour": round((moves(regions_end) - moves(regions_start)) / elapsed_h, 1),
         "noticesPerHour": round((notices(regions_end) - notices(regions_start)) / elapsed_h, 1),
         "crossRegionPlayersEnd": {r.get("name"): r.get("crossRegionPlayers") for r in regions_end.get("regions", [])},
-        "payments": samples["payments"], "grids": len(samples["grids"]), "plates": samples["plates"],
+        "payments": samples["payments"], "grids": len(samples["grids"]), "gridsUnplacedAfterSpawn": samples["gridsUnplaced"],
         "ramLast": samples["ram"][-1] if samples["ram"] else None,
         "ramPeakAvailableMinGb": min((s["availableGb"] for s in samples["ram"]), default=None),
     }
@@ -302,12 +282,12 @@ def p2_region_soak(bench) -> None:
                 json.dumps(total))
     bench.check("payments went through during the soak", samples["payments"]["approved"] > 0,
                 json.dumps(samples["payments"]))
-    if counters:
-        _, amounts = counter_amounts()
-        bench.check("the Counters containers still hold 64 plates", sum(amounts) == COUNTERS_TOTAL_RAW, json.dumps(amounts))
-    else:
-        bench.check("the Counters fixture was visible to client 1", False, "see counters-missing")
+    ore_end = {c: (iron(c) or (None, None)) for c in movers}
+    bench.record("ore-end", ore_end)
+    bench.check("every mover still carries its iron ore", all(ore_end[c][1] == ore[c] for c in movers),
+                json.dumps({"start": ore, "end": ore_end}))
     snapshot = bench.diag("entities")
+    bench.record("final-entities", snapshot)
     owners = {grid: len(bench.entity_owner(snapshot, grid)) for grid in samples["grids"]}
     bench.check("every spawned grid has exactly one owner", all(n == 1 for n in owners.values()),
                 json.dumps({g: n for g, n in owners.items() if n != 1}))
