@@ -33,6 +33,10 @@ internal static partial class SelfTest
         public readonly GatewayRegistry Registry;
         public volatile bool ClientDisconnected;
 
+        /// <summary>SE-2235: the last grant token and transfer id each call carried (Authorization, transferId).</summary>
+        public readonly ConcurrentDictionary<string, (string Token, string Transfer)> Grants =
+            new();
+
         /// <summary>T-0373: the source's /cluster/partitions answer (JSON); null answers like any other action.</summary>
         public volatile string? SourcePartitions;
         public volatile string? ImportFailureBody;
@@ -84,6 +88,14 @@ internal static partial class SelfTest
                         }
                         string action = context.Request.Url!.AbsolutePath["/cluster/".Length..];
                         string call = node + " " + action;
+                        if (
+                            context.Request.Headers["Authorization"] is { } authorization
+                            && authorization.StartsWith("Bearer ", StringComparison.Ordinal)
+                        )
+                            Grants[call] = (
+                                authorization[7..],
+                                context.Request.QueryString["transferId"] ?? ""
+                            );
                         Calls.Enqueue(call);
                         Requests.Enqueue((call, context.Request.QueryString));
                         int? status = respond(
@@ -460,6 +472,28 @@ internal static partial class SelfTest
         public string Owner => Registry.GetPartitionOwner(Partition).Node ?? "none";
 
         public int Count(string call) => Calls.Count(x => x == call);
+
+        /// <summary>
+        /// SE-2235: what the target node does with an import's grant before it touches the body
+        /// (ClusterControlServer.RequireRegistryGrant). Throws RegistryConflictException when the Registry refuses it.
+        /// </summary>
+        public void PresentImportGrant(ulong partition)
+        {
+            (string token, string transfer) = Grants["target import"];
+            NodeRegistration target = Registry.Nodes().Single(n => n.Node == "target");
+            Registry.ValidateGrant(
+                new GrantValidation(
+                    token,
+                    "handover",
+                    transfer,
+                    partition,
+                    Registry.GetPartitionOwner(partition).Generation,
+                    0,
+                    target.Node,
+                    target.Epoch
+                )
+            );
+        }
 
         public int IndexOf(string call) => Calls.ToList().IndexOf(call);
 
@@ -849,6 +883,88 @@ internal static partial class SelfTest
             Check(
                 scripted.Count("source thaw") == 1 && scripted.Registry.Incomplete().Length == 0,
                 "a failed re-adoption kept the cleanup from thawing and aborting"
+            );
+        }
+    }
+
+    /// <summary>
+    /// SE-2235 (SE-2199 acceptance, transfer 3a1767af): a region link cut during a clientless handover. The import got
+    /// no answer, the discard could not reach the target, and the Gateway thawed the source anyway; 34 s later the body
+    /// still in flight reached the target, passed its grant check and was imported next to the live source. Here the
+    /// target's import and discard connections die. When the target never presented the grant, the Registry fences it
+    /// and the source thaws, and the late body's grant is refused before anything is imported. When the target did
+    /// present it before the cut, it may still import, so the source must stay frozen for reconciliation.
+    /// Earned red: before the fence the late grant validated and the source thawed in both cases.
+    /// </summary>
+    private static void TestHandoverLateImportFenced()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("handover-late-import: " + what);
+        }
+        const ulong partition = 43;
+        using (
+            var scripted = new ScriptedHandover(
+                (call, _) => call is "target import" or "target discard" ? null : 200
+            )
+        )
+        {
+            NodeRegistration source = scripted.Registry.Nodes().Single(n => n.Node == "source");
+            scripted.Registry.ClaimPartition(partition, source.Node, source.Epoch, 0);
+            scripted.SourcePartitions =
+                """{"partitions":[{"id":43,"clients":[],"memberCount":1}]}""";
+            Exception? failure = scripted.Clientless(partition, null);
+            Console.WriteLine(
+                $"handover-late-import: lost body: failure={failure?.GetType().Name ?? "none"} calls=[{string.Join(", ", scripted.Calls)}]"
+            );
+            Check(failure != null, "the handover did not fail");
+            Check(
+                scripted.Count("source thaw") == 1,
+                "the source did not thaw although the Registry could fence the target"
+            );
+            bool refused = false;
+            try
+            {
+                scripted.PresentImportGrant(partition);
+            }
+            catch (RegistryConflictException)
+            {
+                refused = true;
+            }
+            Check(refused, "the late import body's grant validated after the source thawed");
+        }
+        ScriptedHandover? claimed = null;
+        using (
+            claimed = new ScriptedHandover(
+                (call, _) =>
+                {
+                    if (call == "target import")
+                    {
+                        claimed!.PresentImportGrant(partition);
+                        return null;
+                    }
+                    return call == "target discard" ? null : 200;
+                }
+            )
+        )
+        {
+            NodeRegistration source = claimed.Registry.Nodes().Single(n => n.Node == "source");
+            claimed.Registry.ClaimPartition(partition, source.Node, source.Epoch, 0);
+            claimed.SourcePartitions =
+                """{"partitions":[{"id":43,"clients":[],"memberCount":1}]}""";
+            Exception? failure = claimed.Clientless(partition, null);
+            Console.WriteLine(
+                $"handover-late-import: claimed body: failure={failure?.GetType().Name ?? "none"} calls=[{string.Join(", ", claimed.Calls)}]"
+            );
+            Check(failure != null, "the handover did not fail");
+            Check(
+                claimed.Count("source thaw") == 0,
+                "the source thawed while the target could still import the body it had claimed"
+            );
+            Check(
+                claimed.Registry.Incomplete().Length == 1,
+                "the handover was not left open for reconciliation"
             );
         }
     }
