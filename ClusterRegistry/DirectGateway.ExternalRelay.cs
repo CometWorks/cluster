@@ -17,6 +17,9 @@ internal interface IJoinRequest
 
     /// <summary>SE-2196: the ingress region of the relay the join came through; null for the in-process relay.</summary>
     string? Region => null;
+
+    /// <summary>SE-2197: the relay the join came through; null for the in-process relay.</summary>
+    RelayContext? Relay => null;
     void Reject();
 
     /// <summary>Accepts the connection and returns the client half of the session, or null when there is no
@@ -222,6 +225,7 @@ internal sealed partial class DirectGateway
         public NetDataReader? Data => null;
         public object RemoteEndPoint => remote;
         public string? Region => relay.Region;
+        public RelayContext? Relay => relay;
 
         public void Reject() => Answer(new { decision = "reject" });
 

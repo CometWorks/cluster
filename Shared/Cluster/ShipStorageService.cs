@@ -69,7 +69,7 @@ namespace ClusterPlugin;
 /// grid travels with the grid in its handover; a restart or an offline round trip still drops it.
 /// </para>
 /// </summary>
-internal static class ShipStorageService
+internal static partial class ShipStorageService
 {
     private const string Subsystem = "ship-storage";
     private const string BlueprintSubsystem = "ship-storage-blueprint";
@@ -116,6 +116,12 @@ internal static class ShipStorageService
         new Dictionary<Guid, MyObjectBuilder_SavedGridDetails>();
     private static readonly Dictionary<Guid, Guid> Takes = new Dictionary<Guid, Guid>();
     private static readonly List<Pending> Outbox = new List<Pending>();
+
+    /// <summary>SE-2193: Unstores handed to the WA outbox and not answered yet, for the sweep's spare check.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        Guid,
+        byte
+    > UnstoresInFlight = new();
 
     /// <summary>#1317: the grids of a store whose answer was lost, which the sweep spares until the Unstore is through.</summary>
     private static readonly Dictionary<Guid, long[]> Unstoring = new Dictionary<Guid, long[]>();
@@ -201,6 +207,11 @@ internal static class ShipStorageService
         try
         {
             Ship ship = FromData(id, entry.Value, Pack(File.ReadAllBytes(SbcPath(id))), origins);
+            if (WaOutbox.Enabled) // SE-2200
+            {
+                HoldStore(storage, request, id, ship, origins);
+                return;
+            }
             Submit(
                 new Request("Store", id, ship),
                 Command,
@@ -245,7 +256,7 @@ internal static class ShipStorageService
     /// <summary>RetrieveRequest.Dispatch prefix: take the ship at the WA and put its files where vanilla loads them.</summary>
     internal static bool Retrieving(MyGridsStorageSessionComponent.RetrieveRequest request)
     {
-        if (!Active)
+        if (!Active || s_resuming)
             return true;
         Guid id = request.Id,
             take = Guid.NewGuid();
@@ -262,6 +273,8 @@ internal static class ShipStorageService
                     ?.m_clientOrders.Values.Any(user =>
                         user.Orders.Any(order => order.Id == id && order.InProgress)
                     ) == true;
+            if (WaOutbox.Enabled) // SE-2200
+                return HoldRetrieve(request, ordered);
             TakeAtAuthority(
                 new Request("Take", id, Take: take, Ordered: ordered),
                 request => Command(request, Guid.NewGuid()),
@@ -334,20 +347,29 @@ internal static class ShipStorageService
     {
         if (!Active)
             return true;
-        try
+        if (WaOutbox.Enabled)
         {
-            result = Submit(new Request("Delete", id), Command, Outbox.Add) == "true";
+            // SE-2193: the node's index decides; the WA deletes in the background, and if it refuses, its next index
+            // brings the ship back.
+            result = storage.m_storedGridsData.ContainsKey(id);
+            if (result)
+                Send(new Request("Delete", id));
         }
-        catch (Exception error)
-        {
-            Console.WriteLine(
-                "[ClusterPlugin] ship storage delete failed id="
-                    + id
-                    + ": "
-                    + SecretRedactor.Redact(error.Message)
-            );
-            result = false;
-        }
+        else
+            try
+            {
+                result = Submit(new Request("Delete", id), Command, Outbox.Add) == "true";
+            }
+            catch (Exception error)
+            {
+                Console.WriteLine(
+                    "[ClusterPlugin] ship storage delete failed id="
+                        + id
+                        + ": "
+                        + SecretRedactor.Redact(error.Message)
+                );
+                result = false;
+            }
         if (result)
             storage.m_storedGridsData.Remove(id);
         return false;
@@ -358,6 +380,11 @@ internal static class ShipStorageService
     {
         if (!Active)
             return;
+        if (WaOutbox.Enabled)
+        {
+            Send(new Request("Share", id, Kind: (int)kind)); // SE-2193: nothing waits for the answer
+            return;
+        }
         try
         {
             Submit(new Request("Share", id, Kind: (int)kind), Command, Outbox.Add);
@@ -384,6 +411,27 @@ internal static class ShipStorageService
         if (!Active || storage.GetCurrentClientQueueLength(identity) <= queuedBefore)
             return; // vanilla refused
         MyGridRetrievalOrder order = storage.m_clientOrders[identity].Orders.Last();
+        if (WaOutbox.Enabled)
+        {
+            // SE-2193: as after a lost answer: the order stays queued here, the outbox delivers it, and a refusal is
+            // taken back by the next index.
+            Send(
+                new Request(
+                    "Order",
+                    id,
+                    Identity: identity,
+                    Order: new Order(
+                        order.Id,
+                        order.DisplayName,
+                        order.CountdownMs,
+                        order.CreditsPaid,
+                        order.CallerEndpointId,
+                        order.CallerEntityId
+                    )
+                )
+            );
+            return;
+        }
         try
         {
             Submit(
@@ -621,6 +669,12 @@ internal static class ShipStorageService
     /// </summary>
     private static void Send(Request request)
     {
+        if (WaOutbox.Enabled)
+        {
+            Flush();
+            SendAsync(new Pending(request, Guid.NewGuid()));
+            return;
+        }
         Outbox.Add(new Pending(request, Guid.NewGuid()));
         if (ClusterRuntime.LocalMilliseconds >= s_nextFlush)
             Flush();
@@ -628,6 +682,14 @@ internal static class ShipStorageService
 
     private static void Flush()
     {
+        // SE-2193: the queued changes go to the WA outbox in order, retried there until the WA answers.
+        if (WaOutbox.Enabled)
+        {
+            foreach (Pending pending in Outbox)
+                SendAsync(pending);
+            Outbox.Clear();
+            return;
+        }
         if (
             FlushOutbox(
                 Outbox,
@@ -640,6 +702,53 @@ internal static class ShipStorageService
             )
         )
             s_nextFlush = ClusterRuntime.LocalMilliseconds + 5000;
+    }
+
+    private static void SendAsync(Pending pending)
+    {
+        if (pending.Request.Op == "Unstore")
+            UnstoresInFlight[pending.Request.Id] = 0;
+        WaOutbox.Enqueue(
+            Subsystem,
+            () =>
+            {
+                try
+                {
+                    WaOutbox.Answer(
+                        Subsystem,
+                        () =>
+                        {
+                            try
+                            {
+                                return Command(pending.Request, pending.Operation);
+                            }
+                            catch (Exception error) when (IsLostAnswer(error))
+                            {
+                                throw new TimeoutException(error.Message, error);
+                            }
+                        }
+                    );
+                }
+                catch (Exception error)
+                {
+                    Console.WriteLine(
+                        "[ClusterPlugin] ship storage "
+                            + pending.Request.Op
+                            + " id="
+                            + pending.Request.Id
+                            + " refused: "
+                            + SecretRedactor.Redact(error.Message)
+                    );
+                    lock (Sync)
+                        s_index ??= s_applied;
+                }
+                finally
+                {
+                    if (pending.Request.Op == "Unstore")
+                        UnstoresInFlight.TryRemove(pending.Request.Id, out _);
+                }
+            }
+        );
     }
 
     /// <summary>Sends the outbox in order; true when the World Authority could not be reached and the head stays queued.</summary>
@@ -763,6 +872,7 @@ internal static class ShipStorageService
                     && !Outbox.Any(pending =>
                         pending.Request.Op == "Unstore" && pending.Request.Id == pair.Key
                     )
+                    && !UnstoresInFlight.ContainsKey(pair.Key)
                 )
                 .Select(pair => pair.Key)
                 .ToArray()
@@ -787,6 +897,8 @@ internal static class ShipStorageService
             storage?.m_gridsToClose.Select(grid => grid.EntityId).ToHashSet()
             ?? new HashSet<long>();
         closing.UnionWith(Unstoring.Values.SelectMany(origins => origins));
+        // SE-2200: a store in flight holds its grids until the WA answers; the WA's fan-out can arrive first.
+        closing.UnionWith(HeldGrids);
         var doomed = MyEntities
             .GetEntities()
             .OfType<MyCubeGrid>()

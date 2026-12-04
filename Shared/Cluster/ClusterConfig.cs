@@ -19,6 +19,13 @@ public static class ClusterConfig
     private static readonly Dictionary<string, string> Defaults = new Dictionary<string, string>
     {
         ["tee.async"] = "false",
+        // SE-2192 (MultiRegion.md §10): the round trip in ms to the main host that this node's cross-host timeouts allow
+        // for, on top of the measured one (LinkRtt). 0 = the measured round trip alone. A remote host sets about 240.
+        ["regionLink.rttMs"] = "0",
+        // SE-2192 (MultiRegion.md §9), read by the GATEWAY per handover: where the target gets the sector. direct = from
+        // the source node (capture-result); via-gateway = the gateway carries it, as before; auto = direct when either
+        // node is on another host than the gateway.
+        ["handover.fetch"] = "auto",
         ["import.entitiesPerFrame"] = "0",
         // §5 staged import: legacy = one game-thread frame as before; staged = deserialise and the
         // round-trip compare on the handler thread, entity Init on workers, one activate frame.
@@ -82,6 +89,10 @@ public static class ClusterConfig
         // SE-1525: a store trade finishes against the node's banking replica and settles with the World Authority in the
         // background. false: every trade waits on the game thread for the WA to approve its debit, as before.
         ["store.asyncPayments"] = "true",
+        // SE-2193: a regular node's banking, faction and identity changes are decided against its replicas and sent to the
+        // World Authority in the background, in order, so its game thread never waits a round trip for the WA (a node on
+        // a remote host pays 200 ms or more for each). false: the game thread waits for every such command, as before.
+        ["wa.asyncCommands"] = "true",
         // SE-1909: a player's contract reservation at the World Authority that its origin has neither confirmed nor
         // released this long no longer blocks the offer or counts against the contract limit. A later confirmation
         // still installs the contract if nobody else took the offer in the meantime.
@@ -654,6 +665,7 @@ public static class ClusterConfig
     {
         ["import.mode"] = new[] { "legacy", "staged" },
         ["recovery.mode"] = new[] { "inline", "staged" },
+        ["handover.fetch"] = new[] { "auto", "direct", "via-gateway" },
         // T-0120. Without this entry Normalize() has no branch that accepts a word: the key is not a
         // list, not an enumeration, its default is not true/false, so every PUT falls through to the
         // integer branch and throws "expects a non-negative integer, got off". The knob would have

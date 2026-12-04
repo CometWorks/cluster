@@ -92,6 +92,7 @@ internal static class TestRoutes
         BlockCoverageHarness.Register(); // SE1-0163 one fixture per vanilla functional block type
         ContractConfirmHoldRoutes.Register();
         ContractRefuseKindRoutes.Register();
+        ContractSettleRoutes.Register(); // SE-2209
         ContractTestRoutes.Register(); // SE1-0232 contract offers across handover and restart
         GridDeleteFaultRoutes.Register(); // #1295 a grid whose BeforeDelete throws in a cluster close
         CollisionFilterFaultRoutes.Register(); // SE-1491 a stale collision filter refresh left by a drain's close
@@ -113,6 +114,7 @@ internal static class TestRoutes
         GameThreadLoadRoutes.Register(); // SE-1134 real game-thread time: a busy node, a single hitch
         WaCommandBurstRoutes.Register(); // SE-1228 a node game thread waiting on WA commands back to back
         StorePaymentBurstRoutes.Register(); // SE-1883 store payments back to back on a node game thread
+        RemoteWorkloadRoutes.Register(); // SE-2193 a remote node's WA and Registry calls under load
         StoreBulkBuyRoutes.Register(); // SE-1892 a bulk store purchase's item adds, per unit or batched
         ReputationBurstRoutes.Register(); // SE-1280 a MES-style burst of reputation writes in one frame
         EntitlementRoutes.Register(); // SE-1158 DLC and skin ownership as the game checks it

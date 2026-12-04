@@ -1455,6 +1455,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 );
             if (!finalizing || current.LeaseExpires < expires)
                 current.LeaseExpires = expires;
+            LinkLossHeard(current, now);
             foreach (PartitionVersion version in ownerships)
                 if (
                     _state.Partitions.TryGetValue(version.Partition, out PartitionOwnership? owner)
@@ -2325,7 +2326,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                             && !(
                                 _state.Nodes.TryGetValue(x.Node, out NodeRegistration? holder)
                                 && holder.Epoch == x.Epoch
-                                && LeaseHeld(holder, now)
+                                && (LeaseHeld(holder, now) || RegionPartitionGrace(holder, x, now))
                             )
                     )
                 )
@@ -5043,7 +5044,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             foreach (NodeRegistration end in new[] { source, target })
                 if (LapsedHeld(end, now))
                     throw new RegistryConflictException(
-                        $"Node '{end.Node}' epoch {end.Epoch} has a lapsed lease held by a network window; "
+                        $"Node '{end.Node}' epoch {end.Epoch} has a lapsed lease held by a network or link-loss window; "
                             + "no handover into or out of it until it heartbeats again"
                     );
             if (_state.Handovers.TryGetValue(id, out HandoverRecord? old))

@@ -15,11 +15,14 @@ internal static class CommandResponseDropRoutes
     private static string m_subsystem;
     private static long m_armed;
     private static long m_dropped;
+    private static long m_delayMs;
     private static bool m_patched;
 
     public static void Register()
     {
-        // POST /test-drop-command-responses?subsystem=&count= - arm: drop the next `count` Responses of `subsystem`.
+        // POST /test-drop-command-responses?subsystem=&count=[&delayMs=] - arm: drop the next `count` Responses of
+        // `subsystem`, or with delayMs hold each that long and then deliver it (SE-2211: a reply that arrives after a
+        // newer sample did).
         TestRoutes.Add(
             "POST",
             "/test-drop-command-responses",
@@ -31,17 +34,31 @@ internal static class CommandResponseDropRoutes
                     System.Globalization.CultureInfo.InvariantCulture
                 );
                 ArgumentOutOfRangeException.ThrowIfNegative(count);
+                string delay = TestRoutes.Query(context, "delayMs", "");
+                long delayMs = string.IsNullOrEmpty(delay)
+                    ? 0
+                    : long.Parse(delay, System.Globalization.CultureInfo.InvariantCulture);
                 lock (typeof(CommandResponseDropRoutes))
                 {
                     EnsurePatched();
                     m_subsystem = subsystem;
                     Interlocked.Exchange(ref m_armed, count);
                     Interlocked.Exchange(ref m_dropped, 0);
+                    Interlocked.Exchange(ref m_delayMs, delayMs);
                 }
                 Plugin.Log(
                     $"command-response-drop armed subsystem={subsystem} count={count} (#1271)"
                 );
-                TestRoutes.Json(context, 200, new { armed = count, subsystem });
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new
+                    {
+                        armed = count,
+                        subsystem,
+                        delayMs,
+                    }
+                );
             }
         );
         // GET /test-drop-command-responses - how many Responses were dropped since the last arm, and how many are left.
@@ -100,6 +117,15 @@ internal static class CommandResponseDropRoutes
             return true;
         }
         Interlocked.Increment(ref m_dropped);
+        long delayMs = Interlocked.Read(ref m_delayMs);
+        if (delayMs > 0)
+        {
+            Plugin.Log(
+                $"command-response-drop held subsystem={m_subsystem} sequence={fields.Property("Sequence").GetValue()} ms={delayMs} (SE-2211)"
+            );
+            Thread.Sleep((int)delayMs);
+            return true;
+        }
         Plugin.Log(
             $"command-response-drop dropped subsystem={m_subsystem} sequence={fields.Property("Sequence").GetValue()} (#1271)"
         );
