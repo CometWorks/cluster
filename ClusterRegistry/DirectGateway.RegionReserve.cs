@@ -207,4 +207,41 @@ internal sealed partial class DirectGateway
         );
 
     internal (long Sent, long Held) RegionNoticeCounts => (_regionNoticesSent, _regionNoticesHeld);
+
+    /// <summary>held-partition-notice self-test: the (node, client) pairs on a partition instead of the live sessions.</summary>
+    internal Func<ulong, IEnumerable<(string Node, ulong Client)>>? TestHeldRecipients;
+
+    /// <summary>
+    /// SE-2235: tells the players on <paramref name="partition"/> that their area is paused (<paramref name="held"/>)
+    /// because a region link failed while it moved and its source stays frozen until the target is fenced, or that it
+    /// runs again. Same private chat route and <c>regionNotice.enabled</c> switch as the cross-region line. The
+    /// handover code calls it through its held-partition seam.
+    /// </summary>
+    internal void HeldPartitionNotice(ulong partition, bool held)
+    {
+        RegionNoticeOptions notice = Policy.Notice;
+        if (!notice.Enabled)
+            return;
+        IEnumerable<(string Node, ulong Client)> recipients =
+            TestHeldRecipients?.Invoke(partition)
+            ?? _clients
+                .Values.Select(x => x.RegistryRoute)
+                .Where(x => x != null && x.Partition == partition)
+                .Select(x => (x!.Node, x.Client));
+        ServedNode[] served = ServedNodes();
+        string text = held ? notice.PausedText : notice.ResumedText;
+        foreach ((string nodeName, ulong client) in recipients)
+        {
+            ServedNode node =
+                served.FirstOrDefault(x => x.Node == nodeName)
+                ?? new ServedNode(nodeName, 0, "", new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+            if (string.IsNullOrEmpty(node.Control) && TestNoticeSink == null)
+                continue;
+            Interlocked.Increment(ref _regionNoticesSent);
+            Console.WriteLine(
+                $"Region notice: client {client} on {nodeName}: partition {partition} {(held ? "paused" : "resumed")}"
+            );
+            SendPlayerChat(node, client, text);
+        }
+    }
 }

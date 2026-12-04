@@ -258,6 +258,7 @@ internal static partial class SelfTest
         ("region-scenario", TestRegionScenario),
         ("region-reserve", TestRegionReserveMath),
         ("region-reserve-scenario", TestRegionReserveScenario),
+        ("held-partition-notice", TestHeldPartitionNotice),
         ("region-replay", TestRegionReplay),
         ("steam-external", TestSteamExternal),
         ("steam-reopen-without-login", TestSteamReopenWithoutLogin),
