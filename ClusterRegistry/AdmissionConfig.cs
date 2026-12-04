@@ -235,7 +235,8 @@ internal sealed class AdmissionBook
         ulong ownerId,
         int clusterPlayers,
         bool alreadyJoined,
-        bool isProfiling
+        bool isProfiling,
+        bool lobbyGuest = false
     )
     {
         if (alreadyJoined)
@@ -246,7 +247,10 @@ internal sealed class AdmissionBook
             return JoinResult.KickedRecently;
         if (!Settings.FamilySharing && ownerId != 0 && ownerId != userId)
             return JoinResult.FamilySharing;
-        if (!PlayerAccess.CheckAdmission(userId, DateTimeOffset.UtcNow, out bool hasPriority))
+        if (
+            !PlayerAccess.CheckAdmission(userId, DateTimeOffset.UtcNow, out bool hasPriority)
+            && !lobbyGuest
+        )
             return JoinResult.NotInGroup;
         // Admins and reserved ids bypass the cap - reserved slots are not a separate pool (§3.1).
         if (_administrators.Contains(userId) || _reserved.Contains(userId) || hasPriority)
