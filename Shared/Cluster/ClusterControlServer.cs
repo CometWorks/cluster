@@ -5627,6 +5627,8 @@ internal sealed partial class ClusterControlServer
             {
                 try
                 {
+                    if (ClusterSeams.HoldAdoptReady?.Invoke() == true)
+                        throw new InvalidOperationException("held by the test seam hold-adopt");
                     Invoke(() =>
                     {
                         PrepareClientAdoption(client, state);
