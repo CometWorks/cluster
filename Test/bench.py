@@ -210,16 +210,17 @@ class Bench:
         return HOST.remote_port_base + (port - LEGACY_REMOTE_PORT) if port >= LEGACY_REMOTE_PORT else port
 
     def launch_client(self, client_id: int, remote_port: int = LEGACY_REMOTE_PORT, label: str | None = None,
-                      render: bool | None = None, name: str | None = None) -> Client:
+                      render: bool | None = None, name: str | None = None, gateway: str | None = None) -> Client:
         """Start a client process without waiting for anything. ``label`` keeps two processes that
         assert the SAME identity out of each other's data directory and log - the duplicate-join
-        leg, and any rejoin after a kick. ``render=False`` runs it without a back-buffer."""
+        leg, and any rejoin after a kick. ``render=False`` runs it without a back-buffer. ``gateway`` is the
+        relay to join through (``ip:port``, default the main relay)."""
         key = label or client_id
         previous = self.clients.pop(key, None)
         if previous is not None:
             previous.stop()
-        client = Client(self.run_root, client_id, self.remote_port(remote_port), self.cluster.config.gateway_listen,
-                        name=name, label=label, render=render)
+        client = Client(self.run_root, client_id, self.remote_port(remote_port),
+                        gateway or self.cluster.config.gateway_listen, name=name, label=label, render=render)
         client.start()
         self.clients[key] = client
         return client
@@ -231,8 +232,9 @@ class Bench:
             client.stop()
 
     def start_client(self, client_id: int, remote_port: int = LEGACY_REMOTE_PORT, timeout: float = 420,
-                     label: str | None = None, render: bool | None = None, name: str | None = None) -> RemoteAPI:
-        self.launch_client(client_id, remote_port, label=label, render=render, name=name)
+                     label: str | None = None, render: bool | None = None, name: str | None = None,
+                     gateway: str | None = None) -> RemoteAPI:
+        self.launch_client(client_id, remote_port, label=label, render=render, name=name, gateway=gateway)
         return self.attach_api(client_id, timeout, label=label)
 
     def attach_api(self, client_id: int, timeout: float = 420, label: str | None = None) -> RemoteAPI:

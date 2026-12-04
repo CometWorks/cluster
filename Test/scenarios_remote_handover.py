@@ -50,7 +50,10 @@ LINK_ROUND_TRIPS = {
     "remote-remote": {"capture": 1, "ready": 2, "finish": 1},
     "remote-main": {"capture": 2, "ready": 1, "finish": 1},
 }
-REMOTE = ("node-1", "node-2")
+# On the multi-region rig (CLUSTER_MR=1, CLUSTER_MR_REMOTE_SERVING=2) node-3 and node-4 run on the remote host and
+# netem on the link between the hosts is the delay, so the test knob and its spikes stay off.
+MR = os.environ.get("CLUSTER_MR") == "1"
+MAIN, REMOTE = (("node-1", "node-2"), ("node-3", "node-4")) if MR else (("node-3", "node-4"), ("node-1", "node-2"))
 
 
 def _released(row: dict) -> float | None:
@@ -75,10 +78,10 @@ def _segments(states: dict[str, float]) -> dict[str, float]:
 def p2_remote_handover(bench) -> None:
     """SE-2192, see the module docstring."""
     nodes = {node.node_id: node for node in bench.cluster.config.nodes}
-    ports = ",".join(nodes[name].control.rpartition(":")[2] for name in REMOTE)
+    ports = "" if MR else ",".join(nodes[name].control.rpartition(":")[2] for name in REMOTE)
     spike_file = bench.run_root / "link-spike"
     spike_file.unlink(missing_ok=True)
-    for name in REMOTE:
+    for name in () if MR else REMOTE:
         bench.cluster.config.node_env_by_id[name] = {
             **bench.cluster.config.node_env_by_id.get(name, {}),
             "CLUSTER_TEST_LINK_DELAY_MS": str(LINK_DELAY_MS),
@@ -88,6 +91,8 @@ def p2_remote_handover(bench) -> None:
             "CLUSTER_TEST_LINK_SPIKE_FILE": str(spike_file),
         }
     bench.start_cluster()
+    # On the rig the remote host's nodes are known (and listed with their own address) only once they serve.
+    nodes = {node.node_id: node for node in bench.cluster.config.nodes}
     bench.record("config", bench.cluster.handover_config({"regionLink.rttMs": str(LINK_DELAY_MS + JITTER_MS)}))
     bench.cluster.post("/automatic/pause")
     bench.quiesce(timeout=120)
@@ -96,7 +101,7 @@ def p2_remote_handover(bench) -> None:
         places = bench.entity_owner(bench.diag("entities"), entity)
         return places[0] if len(places) == 1 else None
 
-    spawned = bench.cluster.node("node-3", f"/trash-test-spawn?x=850000&y=0&z=0&builtBy=0&static=true&blocks={BLOCKS}",
+    spawned = bench.cluster.node(MAIN[0], f"/trash-test-spawn?x=850000&y=0&z=0&builtBy=0&static=true&blocks={BLOCKS}",
                                  "POST")
     grid = spawned["grid"]
     wait_until(lambda: place(grid), 120, "the probe grid's partition")
@@ -127,19 +132,19 @@ def p2_remote_handover(bench) -> None:
         across = within = os.environ["SE2192_FETCH"]
     # Warm-up, not measured: a node's first few imports stage the grid in ~235 ms instead of ~45 (JIT), with or without
     # the delay. WARMUP_ROUNDS of every leg run first, or the cold samples land in whichever leg first reaches a node
-    # (remote-remote, both of whose nodes are new to the probe). The probe starts on node-3 (main).
+    # (remote-remote, both of whose nodes are new to the probe). The probe starts on MAIN[0].
     for round_ in range(WARMUP_ROUNDS + ROUNDS):
         def leg(label: str) -> str | None:
             return None if round_ < WARMUP_ROUNDS else label
-        move(leg("main-main"), "node-4", "via-gateway")
-        move(leg("main-main"), "node-3", "via-gateway")
+        move(leg("main-main"), MAIN[1], "via-gateway")
+        move(leg("main-main"), MAIN[0], "via-gateway")
     for round_ in range(WARMUP_ROUNDS + ROUNDS):
         def leg(label: str) -> str | None:
             return None if round_ < WARMUP_ROUNDS else label
-        move(leg("main-remote"), "node-1", across)
-        move(leg("remote-remote"), "node-2", within)
-        move(leg("remote-remote"), "node-1", within)
-        move(leg("remote-main"), "node-3", across)
+        move(leg("main-remote"), REMOTE[0], across)
+        move(leg("remote-remote"), REMOTE[1], within)
+        move(leg("remote-remote"), REMOTE[0], within)
+        move(leg("remote-main"), MAIN[0], across)
     bench.record("handovers", rows)
     medians = {label: statistics.median(r["ms"] for r in legs) for label, legs in rows.items()}
     bench.record("medians", medians)
@@ -174,6 +179,8 @@ def p2_remote_handover(bench) -> None:
 
     # remote <-> remote: the sector went node to node. The Gateway logged the capture as kept (fetch=direct), the
     # target fetched exactly that many bytes from its peer, and no fallback carried it through the Gateway.
+    if MR:
+        time.sleep(6)  # the remote host's node logs reach this host through a 3 s mirror
     gateway = _lines(bench, "gateway", r"captured .*fetch=direct|direct capture fetch .* failed")
     evidence = []
     for leg in rows["remote-remote"]:
@@ -193,7 +200,8 @@ def p2_remote_handover(bench) -> None:
 
     # Soak: the delay with a 500 ms spike every 10 s. No lease lapses, no node fenced or declared dead.
     expired_before = len(_lines(bench, "gateway", r"lease expired partition="))
-    spike_file.write_text("on\n")
+    if not MR:
+        spike_file.write_text("on\n")
     time.sleep(SOAK_SECONDS)
     spike_file.unlink(missing_ok=True)
     spikes = {name: len(_lines(bench, name, r"heartbeat_slow ms=")) for name in REMOTE}
@@ -206,7 +214,8 @@ def p2_remote_handover(bench) -> None:
     bench.record("soak", {"seconds": SOAK_SECONDS, "expired": expired, "heartbeatSlow": spikes,
                           "fenced": {k: v[:3] for k, v in fenced.items() if v}, "states": states})
     spiked = {name: len(_lines(bench, name, r"test_link_spike ms=")) for name in REMOTE}
-    bench.check("soak: the spikes happened on both remote nodes", all(spiked.values()), json.dumps(spiked))
+    if not MR:
+        bench.check("soak: the spikes happened on both remote nodes", all(spiked.values()), json.dumps(spiked))
     bench.check(f"soak: no partition lease lapsed in {SOAK_SECONDS} s of {LINK_DELAY_MS} ± {JITTER_MS} ms with "
                 f"{SPIKE_MS} ms spikes", not expired, json.dumps(expired[:3]))
     bench.check("soak: no node was fenced", not any(fenced.values()),

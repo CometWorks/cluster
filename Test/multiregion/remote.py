@@ -88,10 +88,34 @@ def hosts_file(run_root: Path, regular_nodes: int, spare_nodes: int) -> Path:
             },
         },
     }
+    if regions():
+        # Two regions (SE-2194): the main host's relay is the main one, the remote host runs a region relay with a
+        # Direct Transport frontend on its own address (no Steam entry). The region link's round trip is netem's.
+        data["hosts"][config.main.name]["region"] = MAIN_REGION
+        data["hosts"][config.remote.name]["region"] = REMOTE_REGION
+        data["gateways"] = [{"host": config.main.name}, {"host": config.remote.name, "direct": True}]
+        delayed = os.environ.get("CLUSTER_MR_DELAYED") == "1"
+        data["network"]["regionLink"] = {"rttMs": 2 * (config.delay_ms + config.jitter_ms) if delayed else 0}
+        if os.environ.get("CLUSTER_MR_HOLD_SECONDS"):
+            data["network"]["regionLink"]["holdSeconds"] = int(os.environ["CLUSTER_MR_HOLD_SECONDS"])
     path = run_root.parent / f"hosts-{run_root.name}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=1) + "\n")
     return path
+
+
+MAIN_REGION, REMOTE_REGION = "home", "far"
+
+
+def regions() -> bool:
+    """CLUSTER_MR_REGIONS=1: the remote host is a region of its own with a region relay."""
+    return enabled() and os.environ.get("CLUSTER_MR_REGIONS") == "1"
+
+
+def region_listen() -> str:
+    """The remote region relay's Direct Transport endpoint (hosts file "direct": true)."""
+    config = load()
+    return f"{config.remote.address}:{27116 + config.port_base}"
 
 
 class NodeToken(urllib.request.BaseHandler):
