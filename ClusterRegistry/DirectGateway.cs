@@ -5026,8 +5026,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 }
                 if (!_clients.TryGetValue(envelope.ClientId, out ClientSession? target))
                     return;
-                if (envelope.Kind == NodeLinkMessage.DetachAck)
-                    ClearStaleTargetBinding(link, envelope.ClientId);
+                if (StaleTargetAck(link, envelope.ClientId, envelope.Kind))
+                    return;
                 lock (target.RelayLock)
                 {
                     if (!ReferenceEquals(target.Link, link))
@@ -6408,11 +6408,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             session.Link = link;
             session.BackendEndpoint = link.Endpoint;
         }
-        // SE-2235: attached here again, the client's binding is current: no stale detach may follow it.
-        ClearStaleTargetBinding(link, session.ClientId);
         ConnectBackend(link);
         if (LinkUp(session, link))
+        {
+            // SE-2199: a stale detach still owed an ack goes out again just ahead of this attach, on the same ordered
+            // channel, so the node handles every detach of the old binding before the new one (a node that held the
+            // client through a link loss lets it go instead of resuming it), and their acks are known to come first.
+            DetachStaleBeforeAttach(link, session.ClientId);
             SendAttach(link, session);
+        }
     }
 
     /// <summary>SE-2235: the link a client was switching away from did not ack its detach in time.</summary>
@@ -10846,7 +10850,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             HandoverCapture handover = await FencedCapture(
                 ClusterUrl(source, "capture") + fence + "&clients=" + clientList + presyncQuery,
                 partition,
-                DirectFetch(source, target)
+                DirectFetch(source, target),
+                !OnGatewayHost(source)
             );
             // Every client must have come back with a view. A missing one would only surface at its
             // own adopt, after other clients are already on the target - too late to abort cleanly.
@@ -11329,8 +11334,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         partition,
                         targetFenced ? "target-fenced" : "source-held"
                     );
+                    // SE-2199: the paused line waits for the re-adopt below (AnnounceHeld); the cap counts from here.
                     if (!targetFenced && captured)
-                        NoteHeld(transferId, partition);
+                        NoteHeld(transferId, partition, announce: false);
                 }
                 // SE-2235: the one exception to waiting for the detach ack. A target the client cannot reach and that
                 // the Registry fenced, or that holds a claimed import its source stays frozen for (source-held), cannot
@@ -11366,7 +11372,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 {
                     var stale = _staleTargetClients.GetOrAdd(backend, _ => new());
                     foreach (ClientSession each in withoutAck)
-                        stale[each.ClientId] = 0;
+                        stale.TryAdd(each.ClientId, new StaleDetach());
                     if (!targetFenced)
                         _cutOffClients[transferId] = (backend, withoutAck.ToArray());
                     LogTransfer(
@@ -11423,6 +11429,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             $" clients={string.Join(",", returned.Except(unadopted).Select(x => x.ClientId))}"
                         );
                 }
+                // SE-2199 (mr-design's freeze case 1): the paused line went out 41 ms before the re-adopt, to a client
+                // that was no player on the source yet, and was lost. It goes out once the clients are back.
+                if (!targetFenced && captured)
+                    AnnounceHeld(transferId, partition);
                 bool sourceHadNoCapture = false;
                 if (captured && targetFenced)
                 {
@@ -11567,8 +11577,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// claim of a layout it made a frame ago, a topology apply - and nothing is frozen yet (ClusterControlServer.Capture);
     /// that becomes a <see cref="RegistryApplyPendingRefusal"/>, which a requested move retries.
     /// </summary>
-    private async Task<HandoverCapture> FencedCapture(string url, ulong partition, bool keep)
+    private async Task<HandoverCapture> FencedCapture(
+        string url,
+        ulong partition,
+        bool keep,
+        bool gzip = false
+    )
     {
+        // SE-2237: a source on another host gzips its answer. Its network state is text, and raw the answer (27-30 KB
+        // on the delayed rig) outgrew the initial TCP window: the second half waited for the first ACKs, a round trip
+        // more across the region link (rig: 330 ms back instead of 110). A node without it answers plain.
+        if (gzip)
+            url += "&encoding=gzip";
         // SE-2237: the send time, against the node's capture_request receivedAtMs (both UTC).
         long sentAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Stopwatch watch = Stopwatch.StartNew();
@@ -11587,14 +11607,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             try
             {
-                if (!keep)
-                    return HandoverCapture.Parse(await _http.GetByteArrayAsync(url));
-                // SE-2192 §9: the source keeps the sector for the target and answers without it.
-                using HttpResponseMessage response = await _http.GetAsync(url + "&keep=true");
+                // SE-2192 §9: with keep, the source keeps the sector for the target and answers without it.
+                using HttpResponseMessage response = await _http.GetAsync(
+                    keep ? url + "&keep=true" : url
+                );
                 response.EnsureSuccessStatusCode();
                 HandoverCapture capture = HandoverCapture.Parse(
-                    await response.Content.ReadAsByteArrayAsync()
+                    CaptureBody(response, await response.Content.ReadAsByteArrayAsync())
                 );
+                if (!keep)
+                    return capture;
                 if (!response.Headers.TryGetValues("X-Capture-Sector-Sha256", out var hash))
                     return capture; // a source without §9 answered the full capture
                 return capture with
@@ -11873,7 +11895,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     + (allowRemoteUse ? "&allowRemoteUse=true" : "")
                     + presyncQuery,
                 partition,
-                DirectFetch(source, target)
+                DirectFetch(source, target),
+                !OnGatewayHost(source)
             );
             if (handover.ClientStates.Count != 0)
                 throw new InvalidDataException("Clientless capture included client state");
@@ -12355,12 +12378,25 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>
     /// SE-2235: per target backend, the clients that went back to their source without its detach ack, so it may still
     /// think it has them. Each is sent the detach again when that node link comes up and when reconciliation settles the
-    /// handover, until the target acks it or the client attaches there again.
+    /// handover, until the target acks it. SE-2199: an attach of the client there sends one more just ahead of itself;
+    /// the entry stays until every detach sent is acked or the new attach is, and the acks it counts are the stale
+    /// binding's, never the new one's.
     /// </summary>
     private readonly ConcurrentDictionary<
         IPEndPoint,
-        ConcurrentDictionary<ulong, byte>
+        ConcurrentDictionary<ulong, StaleDetach>
     > _staleTargetClients = new();
+
+    /// <summary>
+    /// SE-2199: one stale target binding. <see cref="Owed"/> counts the detaches sent and not acked yet (one sent into a
+    /// link that dropped is never acked, so it can stay above 0 until the next AttachAck there); <see cref="Acked"/> is set
+    /// by the first ack: the node no longer has the binding, so it is not sent again.
+    /// </summary>
+    private sealed class StaleDetach
+    {
+        public int Owed;
+        public volatile bool Acked;
+    }
 
     /// <summary>
     /// SE-2235: reconciliation settled a handover whose source was held with clients kept on it. The target's stale
@@ -12391,8 +12427,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             if (!link.IsConnected)
                 return;
-            foreach (ulong clientId in stale.Keys)
+            foreach ((ulong clientId, StaleDetach entry) in stale)
             {
+                if (entry.Acked)
+                    continue;
+                Interlocked.Increment(ref entry.Owed);
                 SendNodeLink(
                     link,
                     new(NodeLinkMessage.Detach, clientId, 0, [], DeliveryMethod.ReliableOrdered)
@@ -12404,24 +12443,75 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
     }
 
-    private void ClearStaleTargetBinding(NodeLink link, ulong clientId)
+    /// <summary>SE-2199: an attach of a client the target may still have a stale binding of: detach that one first.</summary>
+    private void DetachStaleBeforeAttach(NodeLink link, ulong clientId)
     {
-        if (_staleTargetClients.TryGetValue(link.Endpoint, out var stale))
-            stale.TryRemove(clientId, out _);
+        if (
+            !_staleTargetClients.TryGetValue(link.Endpoint, out var stale)
+            || !stale.TryGetValue(clientId, out StaleDetach? entry)
+            || entry.Acked
+        )
+            return;
+        Interlocked.Increment(ref entry.Owed);
+        SendNodeLink(
+            link,
+            new(NodeLinkMessage.Detach, clientId, 0, [], DeliveryMethod.ReliableOrdered)
+        );
+        Console.WriteLine(
+            $"Detaching client {clientId} from handover target {link.Endpoint} before attaching it there again (stale binding)"
+        );
     }
 
-    private void NoteHeld(string transferId, ulong partition)
+    /// <summary>
+    /// SE-2199: a node's ack about a client it may hold a stale binding of. A DetachAck while detaches of that binding are
+    /// owed is theirs: counted and swallowed, so it never reaches the session's current binding (mr-design's freeze case
+    /// 2: the detach sent at the target's return, and the next handover attaching the client there seconds later). An
+    /// AttachAck means the node handled every detach sent ahead of that attach: the entry is done. True when the ack was
+    /// the stale binding's.
+    /// </summary>
+    private bool StaleTargetAck(NodeLink link, ulong clientId, NodeLinkMessage kind)
+    {
+        if (
+            kind is not (NodeLinkMessage.DetachAck or NodeLinkMessage.AttachAck)
+            || !_staleTargetClients.TryGetValue(link.Endpoint, out var stale)
+            || !stale.TryGetValue(clientId, out StaleDetach? entry)
+        )
+            return false;
+        if (kind == NodeLinkMessage.AttachAck)
+        {
+            stale.TryRemove(new(clientId, entry));
+            return false;
+        }
+        entry.Acked = true;
+        if (Interlocked.Decrement(ref entry.Owed) <= 0)
+            stale.TryRemove(new(clientId, entry));
+        return true;
+    }
+
+    private void NoteHeld(string transferId, ulong partition, bool announce = true)
     {
         // The cap counts from here, not from the first reconciliation pass (about 11 s later; mr-design, SE-2199).
         _heldSources.TryAdd(transferId, DateTimeOffset.UtcNow);
-        if (_heldPartitions.TryAdd(transferId, partition))
-            RaiseHeld(partition, true);
+        if (announce)
+            AnnounceHeld(transferId, partition);
+    }
+
+    /// <summary>The paused line of a held source, unless reconciliation released it meanwhile.</summary>
+    private void AnnounceHeld(string transferId, ulong partition)
+    {
+        lock (_heldPartitions)
+            if (
+                _heldSources.ContainsKey(transferId)
+                && _heldPartitions.TryAdd(transferId, partition)
+            )
+                RaiseHeld(partition, true);
     }
 
     private void NoteReleased(string transferId)
     {
-        if (_heldPartitions.TryRemove(transferId, out ulong partition))
-            RaiseHeld(partition, false);
+        lock (_heldPartitions)
+            if (_heldPartitions.TryRemove(transferId, out ulong partition))
+                RaiseHeld(partition, false);
     }
 
     private void RaiseHeld(ulong partition, bool held)
@@ -12776,6 +12866,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// SE-2221: the network state that rides in the import, gzipped (the node reads prepareEncoding=gzip). It is text;
     /// raw it took the import body past the initial TCP window, a round trip more across a region link.
     /// </summary>
+    /// <summary>SE-2237: the capture answer as the node wrote it, gunzipped when it says it gzipped it.</summary>
+    internal static byte[] CaptureBody(HttpResponseMessage response, byte[] body)
+    {
+        if (
+            !response.Headers.TryGetValues("X-Capture-Encoding", out var encoding)
+            || encoding.FirstOrDefault() != "gzip"
+        )
+            return body;
+        using var gzip = new GZipStream(new MemoryStream(body), CompressionMode.Decompress);
+        using var plain = new MemoryStream();
+        gzip.CopyTo(plain);
+        return plain.ToArray();
+    }
+
     private static byte[] PrepareBody(string state)
     {
         using var buffer = new MemoryStream();
@@ -12928,6 +13032,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ClusterUrl(source, "tee-status") + "?transferId=" + transferId + "&waitMs=" + TeeWaitMs;
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30) + extraDeadline;
         int transportFailures = 0;
+        bool heldForSource = false;
         while (true)
         {
             HttpResponseMessage response;
@@ -12948,15 +13053,35 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 );
                 return;
             }
-            catch (HttpRequestException error)
-                when (++transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
+            catch (Exception error)
+                when (error is HttpRequestException or TaskCanceledException
+                    && (
+                        (++transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
+                        || SourceStillLive(transferId)
+                    )
+                )
             {
                 // T-0369: a read, asked again. Here every client is already adopted on the target, so letting one
                 // failed GET through aborted the handover at its most expensive point.
-                Console.WriteLine(
-                    $"tee-status of partition {partition} on {source} failed in transport ({error.Message}); "
-                        + $"asking again ({transportFailures}/{TransportAttempts - 1})"
-                );
+                // SE-2199 (mr-design's freeze case 3 on package s): a source that does not answer at all (frozen; the
+                // call times out) is asked again for as long as the Registry holds it live. Rolling back sent the
+                // adopted clients to that silent source and ended their sessions; waiting keeps them on the target,
+                // frozen, until the source answers (commit) or is declared dead (rollback as before).
+                if (transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
+                    Console.WriteLine(
+                        $"tee-status of partition {partition} on {source} failed in transport ({error.Message}); "
+                            + $"asking again ({transportFailures}/{TransportAttempts - 1})"
+                    );
+                else if (!heldForSource)
+                {
+                    heldForSource = true;
+                    LogTransfer(
+                        transferId,
+                        partition,
+                        "tee-waits-for-source",
+                        $" source={source} error={error.GetType().Name}"
+                    );
+                }
                 await Task.Delay(100);
                 continue;
             }
@@ -12993,6 +13118,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             await Task.Delay(100);
         }
     }
+
+    /// <summary>SE-2199: the handover's source is still registered and its lease live (or held), so it may answer yet.</summary>
+    private bool SourceStillLive(string transferId) =>
+        _registry?.Get(transferId) is { } record
+        && _registry.HasLiveNode(record.SourceNode, record.SourceEpoch);
 
     /// <summary>
     /// The handover tee of this capture, if the registry has catalogued it: the captured sector is the
@@ -14360,6 +14490,22 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     session.AttachSkipped = null;
                     session.AttachCompleted.Reset();
                     byte[] binding = AttachBinding(session);
+                    // SE-2199 (mr-design's Gateway restart on package s): gateway-rs outlives the Gateway with its node
+                    // links, so a node can still have this client bound through this link from a session the restart
+                    // ended. An Attach on that binding is acked as already done and starts no session, and the
+                    // client's world request went unanswered for its 40 s. A session's first Attach on each link
+                    // follows a Detach on the same ordered channel, which ends any such binding (a no-op otherwise).
+                    if (session.DetachedBeforeAttach.Add(link))
+                        SendNodeLink(
+                            link,
+                            new(
+                                NodeLinkMessage.Detach,
+                                session.ClientId,
+                                0,
+                                [],
+                                DeliveryMethod.ReliableOrdered
+                            )
+                        );
                     SendNodeLink(
                         link,
                         new(
@@ -14825,6 +14971,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private sealed class ClientSession
     {
+        /// <summary>SE-2199: the links this session sent its first Attach on, each after a Detach (SendAttach).</summary>
+        public readonly HashSet<NodeLink> DetachedBeforeAttach = [];
+
         /// <summary>T-0357: why the last Attach was not sent (null = sent or nothing to say); logged on change.</summary>
         public string? AttachSkipped;
 

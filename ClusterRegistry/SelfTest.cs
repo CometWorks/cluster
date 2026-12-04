@@ -378,8 +378,12 @@ internal static partial class SelfTest
         ("handover-adopt-on-ready", TestHandoverAdoptOnReady),
         ("handover-cut-keeps-client", TestHandoverCutKeepsClient),
         ("handover-crew-adopts", TestHandoverCrewAdopts),
+        ("capture-gzip", TestCaptureGzip),
         ("handover-import-failure-readopts", TestHandoverImportFailureReadopts),
         ("handover-silent-target-keeps-client", TestHandoverSilentTargetKeepsClient),
+        ("handover-silent-source-tee", TestHandoverSilentSourceTee),
+        ("first-attach-detaches-stale-binding", TestFirstAttachDetachesStaleBinding),
+        ("handover-stale-detach-ack", TestHandoverStaleDetachAck),
         ("handover-switch-failure", TestHandoverSwitchFailure),
         ("handover-pass-skips-closed-node-item", TestHandoverPassSkipsClosedNodeItem),
         ("closed-node-placeholder-drains", TestClosedNodePlaceholderDrains),
@@ -10679,7 +10683,8 @@ internal static partial class SelfTest
             if (packet.Kind == NodeLinkMessage.Attach)
                 Assert(attached.Add(node));
             else if (packet.Kind == NodeLinkMessage.Detach)
-                Assert(attached.Remove(node));
+                // SE-2199: a session's first Attach on a link follows a Detach there, of nothing this model holds.
+                attached.Remove(node);
             Assert(attached.Count <= 1);
         }
         Assert(attached.SetEquals([expectedNode]));
