@@ -259,10 +259,22 @@ uv run python mod_t2_pilot.py /path/to/corpus /path/to/results \
 ```
 
 Workers sharing one results folder claim mods from it, so several can run on one
-host with their own `CLUSTER_TEST_ROOT` and `CLUSTER_TEST_PORT_BASE`. Set
-`MOD_T2_RAM_GUARD` to the host's RAM guard command to make each mod wait for
-memory. `--rescore` recomputes the table from the saved facts and prints the
-report. See [the pilot results](../Docs/ModT2Pilot.md).
+host with their own `CLUSTER_TEST_ROOT` and `CLUSTER_TEST_PORT_BASE`; a claim
+whose worker died is taken over. `mod_t2_workers.sh N CORPUS RESULTS -- ARGS`
+starts N such workers, each in a claimed slot under the workspace RAM guard, and
+checks the 16 GB RAM and 50 GB disk floors before every mod. `--rescore`
+recomputes the table from the saved facts and prints the report. Soft probes
+(`soft` column) record breakage-class signals without changing the result.
+
+No server fetches the Magnetar hub from GitHub except in the baseline run: it
+pins the hub it got in `RESULTS/hub-snapshot`, and every later server start is
+seeded from there. A worker stops before its first mod when the snapshot is
+unusable, or when there is none and GitHub has fewer than 10 API requests left
+(`PULSAR_GITHUB_TOKEN`, if set, is used for that check and by Magnetar).
+
+`--make-queue QUEUE --pilot t2-pilot.tsv --mods TopSubscribedMods.tsv` writes
+the full-run queue and, next to it, the catalogue to sync the corpus from. See
+[the pilot results and the full run](../Docs/ModT2Pilot.md).
 
 ### Workshop definition comparisons
 

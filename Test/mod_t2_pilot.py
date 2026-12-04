@@ -12,12 +12,33 @@ Probes, each SAME or DIFF per mod:
   handover  the probe grids' terminal values, mod storage and game logic after a forced handover
   crash     a cluster process exited
 
+Soft probes, listed in the ``soft`` column and not in the result until the full run calibrates
+them against the scan's breakage classes:
+  spawn~ handover~  mod storage content hashes
+  logic~            in-memory fields of the mod's game logic on node-1 against standalone
+  logic-handover~   the same fields after the handover (B4: state lost when the component is recreated)
+  registry~         collections held by mod session components differ between roles (B2)
+  scan~             ModAPI world scans on the cluster return fewer entities than on standalone (B1)
+  lookup~           entity lookups by id miss more often on the cluster (B3)
+  traffic~          a mod message, chat line or notification is sent more often by the cluster's
+                    roles together than by standalone (B6), or no longer at all
+  storage~          world storage files or ModAPI variables differ between a role and standalone (B7)
+
 A mod is ERROR when standalone cannot load it or the harness failed; the client node switch
 probe is not part of this runner (see Docs/ModT2Pilot.md).
 
     uv run python mod_t2_pilot.py CORPUS RESULTS --catalog verdicts.tsv --top 100 --shard 0/2
+    uv run python mod_t2_pilot.py CORPUS RESULTS --catalog verdicts.tsv --queue queue.tsv
+    uv run python mod_t2_pilot.py --make-queue queue.tsv --catalog verdicts.tsv \
+        --pilot ../Docs/ModCorpus/t2-pilot.tsv --mods TopSubscribedMods.tsv
 
-Results are appended to RESULTS/t2.tsv; mods already there are skipped, so a run resumes.
+Results are appended to RESULTS/t2.tsv; mods already there are skipped, so a run resumes. A mod
+whose worker died is taken over by the next worker that reaches it.
+
+No server goes to GitHub for the Magnetar hub: the baseline run fetches it once and saves the
+hub snapshot (RESULTS/hub-snapshot, or MOD_T2_HUB_SNAPSHOT), and every later start is seeded
+from that copy. A worker checks the snapshot before its first mod and stops at once when it is
+missing or unusable, and stops after a mod whose start still failed on the hub fetch.
 """
 
 import argparse
@@ -30,9 +51,13 @@ import socket
 import subprocess
 import tempfile
 import time
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from pathlib import Path
 
 from bench import Bench, HOST
+import magnetar_config  # noqa: E402, on the path once bench is imported
 from cluster import ClusterError, wait_until
 from mod_staging import FAILURES, NODES, build_plugin, stage, world_with_mods
 from scenarios import force_handover
@@ -303,16 +328,96 @@ def compare(stock, cluster, baseline):
     s1, s2 = flatten(stock["state1"]), flatten(stock["state2"])
     c1, c2 = flatten(node1["state1"]), flatten(node1["state2"])
     noise = volatile((s1, s2), (c1, c2))
-    hard, probes["spawn~"] = state_diff(s1, c1, noise)
+    hard, soft = state_diff(s1, c1, noise)
     probes["spawn"] += hard
+    probes["spawn~"], probes["logic~"] = split_fields(soft)
     if "state3" in cluster["node-2"]:
-        hard, probes["handover~"] = state_diff(
-            c2, flatten(cluster["node-2"]["state3"]), noise
-        )
+        hard, soft = state_diff(c2, flatten(cluster["node-2"]["state3"]), noise)
         probes["handover"] += hard
+        probes["handover~"], probes["logic-handover~"] = split_fields(soft)
     elif cluster["handover"].get("ids"):
         probes["handover"].append("no state after handover")
+    probes.update(class_probes(stock, cluster, baseline))
     return {p: d for p, d in probes.items() if d}
+
+
+def split_fields(soft):
+    """Soft state differences: (mod storage hashes, mod game logic fields)."""
+    return [k for k in soft if ".f~" not in k], [k for k in soft if ".f~" in k]
+
+
+def counts(census, base=None):
+    """Mod activity counters of one census answer, minus the unmodded baseline's: mod messages
+    sent, chat and notification calls, world scans and their results, entity lookups and misses.
+    """
+    out = dict(census.get("sends", {}))
+    out.update({f"call:{k}": n for k, n in census.get("calls", {}).items()})
+    for key, pair in (("scan", census.get("scans")), ("lookup", census.get("lookups"))):
+        if pair:
+            out[key], out[key + "-hit" if key == "scan" else key + "-miss"] = pair
+    if base:
+        out = {k: n - base.get(k, 0) for k, n in out.items()}
+    return {k: n for k, n in out.items() if n > 0}
+
+
+def class_probes(stock, cluster, baseline):
+    """The soft probes for breakage classes B1, B2, B3, B6 and B7 from the census answers taken
+    at the end of each run (census_b)."""
+    probes = {}
+    base = baseline.get("counts", {})
+    s_census = stock["census_b"]
+    c_census = {r: cluster[r]["census_b"] for r in NODES}
+    s = counts(s_census, base.get("stock"))
+    c = {r: counts(c_census[r], base.get(r)) for r in NODES}
+    # Rates per frame where the census carries its frame (older facts do not; counts then).
+    s_frames = s_census.get("frame") or 1
+    c_frames = {r: c_census[r].get("frame") or 1 for r in NODES}
+    traffic = []
+    messages = [k for k in set(s).union(*c.values()) if ":" in k]
+    for key in sorted(messages):
+        per = [c[r].get(key, 0) for r in NODES]
+        if s.get(key, 0) >= 3 and sum(per) == 0:
+            traffic.append(f"lost {key} {s[key]}/{per}")
+        elif s.get(key, 0) > 0 and sum(per) >= 3 and sum(n > 0 for n in per) >= 2:
+            ratio = sum(c[r].get(key, 0) / c_frames[r] for r in NODES) / (
+                s[key] / s_frames
+            )
+            if ratio >= 1.8:
+                traffic.append(f"dup {key} {s[key]}/{per}")
+    probes["traffic~"] = traffic
+    scans = [c[r].get("scan", 0) for r in NODES]
+    if s.get("scan", 0) >= 3 and s.get("scan-hit", 0) > 0:
+        mean = s["scan-hit"] / s["scan"]
+        best = max(
+            (c[r].get("scan-hit", 0) / c[r]["scan"] for r in NODES if c[r].get("scan")),
+            default=0,
+        )
+        if best < 0.8 * mean:
+            probes["scan~"] = [f"mean {mean:.1f}/{best:.1f} calls {s['scan']}/{scans}"]
+    looked = sum(c[r].get("lookup", 0) for r in NODES)
+    if looked >= 5:
+        missed = sum(c[r].get("lookup-miss", 0) for r in NODES) / looked
+        expected = s.get("lookup-miss", 0) / max(s.get("lookup", 0), 1)
+        if missed - expected >= 0.2:
+            probes["lookup~"] = [f"miss {expected:.2f}/{missed:.2f} of {looked}"]
+    registry = []
+    reference = s_census.get("registry", {})
+    for key in sorted(
+        set(reference).union(*(x.get("registry", {}) for x in c_census.values()))
+    ):
+        per = [c_census[r].get("registry", {}).get(key, 0) for r in NODES]
+        if reference.get(key, 0) and len(set(per)) > 1:
+            registry.append(f"{key} {reference[key]}/{per}")
+    probes["registry~"] = registry
+    storage = []
+    for kind in ("storage", "variables"):
+        want = set(s_census.get(kind, []))
+        for r in NODES:
+            got = set(c_census[r].get(kind, []))
+            if kind in c_census[r] and got != want:
+                storage.append(f"{r}:{kind} -{len(want - got)} +{len(got - want)}")
+    probes["storage~"] = storage
+    return probes
 
 
 def disk_guard(*paths):
@@ -333,6 +438,207 @@ def ram_guard():
         subprocess.run(
             [*guard.split(), os.environ.get("MOD_T2_NEED_GIB", "14")], check=True
         )
+
+
+HUB_FILE = "Hubs/CometWorks-magnetar-hub.bin"
+#: Plugins every start loads from the hub: core plugins (Magnetar refuses to start without
+#: error-reporting, and on Linux the compat pair) and the cluster's hub plugins.
+HUB_REQUIRED = (
+    "error-reporting",
+    "dotnet-compat",
+    "linux-compat",
+    magnetar_config.TRANSPORT_ID,
+    *magnetar_config.HUB_PLUGINS,
+)
+
+
+def hub_snapshot(results):
+    return Path(os.environ.get("MOD_T2_HUB_SNAPSHOT") or results / "hub-snapshot")
+
+
+def snapshot_problem(snapshot, now=None):
+    """Why ``snapshot`` (sources.xml + Hubs/) cannot serve a Magnetar start without GitHub, or
+    None. Magnetar reads the cached hub only while the hub entry has a Hash and a LastCheck
+    younger than MaxSourceAge; otherwise it asks GitHub first."""
+    sources, hub = snapshot / "sources.xml", snapshot / HUB_FILE
+    if not sources.is_file() or not hub.is_file():
+        return f"no hub snapshot at {snapshot}"
+    entry = ET.parse(sources).getroot().find("RemoteHubSources/RemoteHub")
+    if entry is None or not entry.findtext("Hash") or not entry.findtext("LastCheck"):
+        return "the hub snapshot has no Hash or LastCheck, Magnetar would fetch the hub"
+    stamp = re.sub(
+        r"(\.\d{6})\d+", r"\1", entry.findtext("LastCheck").replace("Z", "+00:00")
+    )
+    checked = datetime.fromisoformat(stamp)
+    if checked.tzinfo is None:
+        checked = checked.replace(tzinfo=timezone.utc)
+    age = ((now or datetime.now(timezone.utc)) - checked).total_seconds() / 3600
+    if age > float(magnetar_config.MAX_SOURCE_AGE_HOURS):
+        return f"the hub snapshot is {age:.0f} h old, older than MaxSourceAge"
+    data = hub.read_bytes()
+    missing = [i for i in HUB_REQUIRED if i.encode() not in data]
+    if missing:
+        return f"the hub snapshot lacks {', '.join(missing)}"
+    return None
+
+
+def save_snapshot(sources, results):
+    """Keep the hub state a successful start wrote (its Sources folder) as the pinned snapshot."""
+    target = hub_snapshot(results)
+    problem = snapshot_problem(sources)
+    if problem:
+        raise SystemExit(f"STOP: cannot pin the hub after the baseline: {problem}")
+    if target.exists():
+        return
+    temp = target.with_name(target.name + f".new{os.getpid()}")
+    shutil.rmtree(temp, ignore_errors=True)
+    (temp / "Hubs").mkdir(parents=True)
+    shutil.copy2(sources / "sources.xml", temp / "sources.xml")
+    shutil.copy2(sources / HUB_FILE, temp / HUB_FILE)
+    temp.rename(target)
+
+
+def seed_sources(root, snapshot):
+    """Give every server of a run the pinned hub state before it starts. The stock server finds
+    it in the run root (scenarios_planet._hub_snapshot) and starts with -noupdate."""
+    for role in ("stock", *NODES):
+        folder = root / f"{role}-magnetar" / "Sources"
+        (folder / "Hubs").mkdir(parents=True, exist_ok=True)
+        # A fresh mtime: _hub_snapshot takes the newest copy under the test root.
+        shutil.copy(snapshot / "sources.xml", folder / "sources.xml")
+        shutil.copy2(snapshot / HUB_FILE, folder / HUB_FILE)
+
+
+def github_allowance():
+    """Remaining GitHub API requests for this host (the rate_limit call itself is free).
+    PULSAR_GITHUB_TOKEN, when set, is the token Magnetar uses too; it is never printed.
+    """
+    request = urllib.request.Request("https://api.github.com/rate_limit")
+    token = os.environ.get("PULSAR_GITHUB_TOKEN")
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=20) as response:
+        core = json.load(response)["resources"]["core"]
+    return core["remaining"], core["reset"]
+
+
+def preflight(results):
+    """Stop before the first mod when no server could get the hub without GitHub. Without a
+    snapshot yet, the baseline run fetches the hub once: check GitHub would answer it.
+    """
+    snapshot = hub_snapshot(results)
+    if snapshot.exists():
+        problem = snapshot_problem(snapshot)
+        if problem:
+            raise SystemExit(f"STOP: {problem}; delete {snapshot} to fetch a new one")
+        return
+    if (results / "baseline.json").exists():
+        raise SystemExit(f"STOP: baseline exists but no hub snapshot at {snapshot}")
+    if (results / "claims" / "VANILLA").exists():
+        return  # another worker is making the baseline and the snapshot
+    need = int(os.environ.get("MOD_T2_GITHUB_NEED", "10"))
+    try:
+        remaining, reset = github_allowance()
+    except OSError as exc:
+        raise SystemExit(f"STOP: GitHub unreachable for the hub fetch: {exc}")
+    if remaining < need:
+        when = datetime.fromtimestamp(reset, timezone.utc).strftime("%H:%M UTC")
+        raise SystemExit(
+            f"STOP: {remaining} GitHub API requests left, the baseline needs {need}; resets {when}"
+        )
+
+
+HUB_FETCH_FAILED = re.compile(r"Error while fetching repository hash")
+
+
+def hub_fetch_failed(folder):
+    return any(
+        HUB_FETCH_FAILED.search(log.read_text(errors="replace"))
+        for log in folder.glob("*.log")
+    )
+
+
+def claim(claims, mod):
+    """Take ``mod`` for this worker: True when it is ours. A claim whose worker is gone (its pid
+    no longer runs on this host) is taken over; claims without an owner are pilot leftovers.
+    """
+    folder = claims / mod
+    try:
+        folder.mkdir()
+    except FileExistsError:
+        try:
+            pid = int((folder / "owner").read_text())
+        except (OSError, ValueError):
+            return False
+        try:
+            os.kill(pid, 0)
+            return False
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            return False
+        stale = folder.with_name(f"{mod}.stale{os.getpid()}")
+        try:
+            folder.rename(stale)  # one worker wins the takeover
+        except OSError:
+            return False
+        shutil.rmtree(stale, ignore_errors=True)
+        try:
+            folder.mkdir()
+        except FileExistsError:
+            return False
+    (folder / "owner").write_text(str(os.getpid()))
+    return True
+
+
+def release(claims, mod):
+    shutil.rmtree(claims / mod, ignore_errors=True)
+
+
+QUEUE_COLUMNS = ("rank", "id", "title", "verdict", "kind")
+
+
+def make_queue(catalog, pilot, mods_table, data_every=20):
+    """The full run, in order: the pilot's infra ERROR rows, the scripted ranked mods the pilot
+    did not run, then every ``data_every``-th ranked data-only mod (the ticket's ~5% sample,
+    systematic over the ranking so it spans popular and rare mods alike). Each part by rank.
+    Returns (queue rows, catalogue rows to sync: the queue, the pilot's mods and dependencies).
+    """
+    verdicts = {r["id"]: r for r in read_tsv(catalog)}
+    ran = {r["id"]: r for r in read_tsv(pilot)}
+    ranked = sorted(
+        (r for r in verdicts.values() if r["rank"] != "0"), key=lambda r: int(r["rank"])
+    )
+    reruns = [verdicts[i] for i, r in ran.items() if r["probes"] == "infra"]
+    scripted = [r for r in ranked if r["il_sha256"] and r["id"] not in ran]
+    data = [r for r in ranked if not r["il_sha256"]][::data_every]
+    queue = [
+        {**{c: r[c] for c in QUEUE_COLUMNS[:-1]}, "kind": kind}
+        for kind, part in (("rerun", reruns), ("scripted", scripted), ("data", data))
+        for r in sorted(part, key=lambda r: int(r["rank"]))
+    ]
+    catalogue = {r["id"]: r for r in read_tsv(mods_table)}
+    wanted, order = set(), []
+
+    def visit(item):
+        if item in wanted:
+            return
+        wanted.add(item)
+        for dep in filter(None, catalogue.get(item, {}).get("requires", "").split(",")):
+            visit(dep.strip())
+        if item in catalogue:
+            order.append(catalogue[item])
+
+    for item in [r["id"] for r in queue] + list(ran):
+        visit(item)
+    return queue, order
+
+
+def write_tsv(path, columns, rows):
+    with path.open("w") as out:
+        out.write("\t".join(columns) + "\n")
+        for row in rows:
+            out.write("\t".join(row.get(c, "") for c in columns) + "\n")
 
 
 def run_mod(corpus, results, mods, plugins, baseline=None):
@@ -357,6 +663,8 @@ def run_mod(corpus, results, mods, plugins, baseline=None):
             for role in ("node", "wa"):
                 config.extra_plugins[role].append(plugins[1])
             bench.cluster.prepare(wipe=True)
+            if hub_snapshot(results).exists():
+                seed_sources(config.root, hub_snapshot(results))
             ram_guard()
             try:
                 facts["stock"] = observe_standalone(bench, world, staged, plugins)
@@ -385,6 +693,12 @@ def run_mod(corpus, results, mods, plugins, baseline=None):
             times["total"] = time.monotonic() - started
             bench.record("facts", facts)
             bench.close()
+            ok = "error" not in facts and "cluster_error" not in facts
+            if not mods and ok:
+                # The unmodded baseline is the one run allowed to fetch the hub; pin what it got.
+                save_snapshot(bench.run_root / "wa-1-magnetar" / "Sources", results)
+            # The logs are in the results; the run root (worlds, node data) would fill the disk.
+            shutil.rmtree(bench.run_root, ignore_errors=True)
     return facts, times
 
 
@@ -415,6 +729,10 @@ def make_baseline(corpus, results, plugins):
         "handlers": {
             "stock": stock["census_b"]["handlers"],
             **{r: cluster[r]["census_b"]["handlers"] for r in NODES},
+        },
+        "counts": {
+            "stock": counts(stock["census_b"]),
+            **{r: counts(cluster[r]["census_b"]) for r in NODES},
         },
         "defs": {
             r: sorted(
@@ -454,18 +772,30 @@ def verdict(facts, baseline, folder=None):
         detail = ",".join(crashed) + " " + facts["cluster_error"]
         return "DIFF", probes, detail[:200], ""
     diffs = compare(facts["stock"], facts["cluster"], baseline)
-    soft = ",".join(p for p in diffs if p.endswith("~"))
-    diffs = {p: d for p, d in diffs.items() if not p.endswith("~")}
-    if not diffs:
-        return "SAME", "", "", soft
-    detail = "; ".join(f"{p}: {', '.join(d[:3])}" for p, d in diffs.items())
-    return "DIFF", ",".join(diffs), detail[:400], soft
+    soft = {p: d for p, d in diffs.items() if p.endswith("~")}
+    hard = {p: d for p, d in diffs.items() if not p.endswith("~")}
+    detail = "; ".join(f"{p}: {', '.join(d[:3])}" for p, d in hard.items())[:400]
+    # Soft details follow, so the calibration can read them from the table.
+    detail = "; ".join(
+        filter(None, [detail, *(f"{p} {', '.join(d[:2])}" for p, d in soft.items())])
+    )[:600]
+    return ("DIFF" if hard else "SAME"), ",".join(hard), detail, ",".join(soft)
+
+
+def read_tsv(path):
+    with path.open() as f:
+        return list(csv.DictReader(f, delimiter="\t"))
+
+
+def latest(table):
+    """One row per mod, the last one written: a rerun replaces an infra ERROR."""
+    return list({r["id"]: r for r in read_tsv(table)}.values())
 
 
 def rescore(results):
     table = results / "t2.tsv"
     baseline = json.loads((results / "baseline.json").read_text())
-    rows = list(csv.DictReader(table.open(), delimiter="\t"))
+    rows = latest(table)
     for row in rows:
         facts = json.loads((results / f"T2-{row['id']}" / "facts.json").read_text())
         result, probes, detail, soft = verdict(
@@ -488,7 +818,7 @@ SAFE = {"A", "B", "B-state", "S"}
 
 def report(table):
     """Markdown: result counts, probe counts, scan verdict against result, disagreements."""
-    rows = list(csv.DictReader(table.open(), delimiter="\t"))
+    rows = latest(table)
     results = ("SAME", "DIFF", "ERROR")
     lines = ["| Result | Mods |", "|---|---|"]
     lines += [f"| {r} | {sum(x['result'] == r for x in rows)} |" for r in results]
@@ -548,12 +878,17 @@ def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("corpus", type=Path, help="folder with catalogue.tsv and 244850/")
-    ap.add_argument("results", type=Path)
+    ap.add_argument(
+        "corpus", type=Path, nargs="?", help="folder with catalogue.tsv and 244850/"
+    )
+    ap.add_argument("results", type=Path, nargs="?")
     ap.add_argument(
         "--catalog", type=Path, required=True, help="Docs/ModCorpus/verdicts.tsv"
     )
     ap.add_argument("--top", type=int, default=100)
+    ap.add_argument(
+        "--queue", type=Path, help="run this queue (--make-queue) instead of --top"
+    )
     ap.add_argument(
         "--shard", default="0/1", help="k[,k...]/n: this host's shares of the list"
     )
@@ -563,7 +898,31 @@ def main():
         action="store_true",
         help="recompute RESULTS/t2.tsv from the saved facts without running anything",
     )
+    ap.add_argument(
+        "--make-queue", type=Path, metavar="QUEUE", help="write the full-run queue"
+    )
+    ap.add_argument("--pilot", type=Path, help="with --make-queue: the pilot's t2.tsv")
+    ap.add_argument(
+        "--mods",
+        type=Path,
+        help="with --make-queue: TopSubscribedMods.tsv (sizes, requires)",
+    )
     args = ap.parse_args()
+    if args.make_queue:
+        queue, catalogue = make_queue(args.catalog, args.pilot, args.mods)
+        write_tsv(args.make_queue, QUEUE_COLUMNS, queue)
+        sync = args.make_queue.with_name(args.make_queue.stem + "-catalogue.tsv")
+        with args.mods.open() as f:
+            columns = f.readline().rstrip("\n").split("\t")
+        write_tsv(sync, columns, catalogue)
+        kinds = {
+            k: sum(r["kind"] == k for r in queue) for k in ("rerun", "scripted", "data")
+        }
+        size = sum(int(r["file_size"] or 0) for r in catalogue) / 1e9
+        print(
+            f"{len(queue)} mods {kinds}; {len(catalogue)} catalogue rows, {size:.1f} GB"
+        )
+        return
     args.results.mkdir(parents=True, exist_ok=True)
     if args.rescore:
         rescore(args.results)
@@ -575,32 +934,44 @@ def main():
         r["id"]: r["requires"]
         for r in csv.DictReader((args.corpus / "catalogue.tsv").open(), delimiter="\t")
     }
-    mods = [
-        r for i, r in enumerate(top_scripted(args.catalog, args.top)) if i % n in shares
-    ]
+    if args.queue:
+        listed = read_tsv(args.queue)
+    else:
+        listed = top_scripted(args.catalog, args.top)
+    mods = [r for i, r in enumerate(listed) if i % n in shares]
     if args.only:
         mods = [r for r in mods if r["id"] in args.only]
+    missing = [r["id"] for r in mods if not (args.corpus / "244850" / r["id"]).is_dir()]
+    if missing:
+        raise SystemExit(
+            f"STOP: {len(missing)} mods not in the corpus, e.g. {missing[:5]}"
+        )
+    preflight(args.results)
+    table = args.results / "t2.tsv"
+    done = (
+        {r["id"] for r in latest(table) if r["probes"] != "infra"}
+        if table.exists()
+        else set()
+    )
     with tempfile.TemporaryDirectory(dir=args.results) as temp:
         plugins = [
             build_plugin("ModStaging", Path(temp)),
             build_plugin("ModDiffProbe", Path(temp)),
         ]
         baseline = make_baseline(args.corpus, args.results, plugins)
-        table = args.results / "t2.tsv"
         claims = args.results / "claims"
         claims.mkdir(exist_ok=True)
         for row in mods:
+            if row["id"] in done:
+                continue
             disk_guard(args.results, HOST.test_root.parent)
-            try:
-                (claims / row["id"]).mkdir()
-            except FileExistsError:
+            if not claim(claims, row["id"]):
                 continue  # another worker on this results folder has it, or it is done
+            folder = args.results / f"T2-{row['id']}"
             facts, times = run_mod(
                 args.corpus, args.results, requirements(requires, row["id"]), plugins
             )
-            result, probes, detail, soft = verdict(
-                facts, baseline, args.results / f"T2-{row['id']}"
-            )
+            result, probes, detail, soft = verdict(facts, baseline, folder)
             values = [
                 row["rank"],
                 row["id"],
@@ -622,6 +993,11 @@ def main():
                     out.write("\t".join(COLUMNS) + "\n")
                 out.write("\t".join(values) + "\n")
             print(row["rank"], row["id"], result, probes, flush=True)
+            if probes == "infra" or hub_fetch_failed(folder):
+                release(claims, row["id"])
+                raise SystemExit(
+                    f"STOP: {row['id']} failed on the Magnetar hub fetch; check the snapshot"
+                )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Start N generic T2 workers on this host, each in its own test slot and run root, under the
+# workspace RAM guard, and wait for them. Workers on one RESULTS folder share its queue through
+# claims, so a host's parallelism is just N; give each host its own shares with --shard.
+#
+#   mod_t2_workers.sh N CORPUS RESULTS -- --queue ../Docs/ModCorpus/t2-queue.tsv --shard 0,1/3
+#
+# Environment: CLUSTER_PACKAGE (unpacked cluster release, default ../Build/dist/cluster-*),
+# MAGNETAR_HOME when the host's default Magnetar is not the one to test, SE_RAM_FLOOR_GIB (16)
+# and MOD_T2_MIN_FREE_DISK_GB (50), the floors checked before every mod. Logs go to
+# RESULTS/worker-<slot>.log; a worker that stops on a floor or a hub problem says why there.
+set -euo pipefail
+n=$1 corpus=$(realpath "$2") results=$(realpath -m "$3")
+shift 3
+[ "${1:-}" = "--" ] && shift
+test_dir=$(cd "$(dirname "$0")" && pwd)
+tools=${PARALLEL_TEST_WORK:-$HOME/ws/se/testing/parallel-test-work}
+package=${CLUSTER_PACKAGE:-$(ls -d "$test_dir"/../Build/dist/cluster-* | sort -V | tail -1)}
+export CLUSTER_PACKAGE=$package CLUSTER_TEST_PACKAGE=$package
+export SE_RAM_FLOOR_GIB=${SE_RAM_FLOOR_GIB:-16}
+export MOD_T2_MIN_FREE_DISK_GB=${MOD_T2_MIN_FREE_DISK_GB:-50}
+export CLUSTER_TEST_MIN_FREE_GB=$MOD_T2_MIN_FREE_DISK_GB
+export MOD_T2_RAM_GUARD="$tools/ram-guard.sh"
+export QUASAR_OPEN_BROWSER_ON_START=false
+export PATH=$HOME/.local/bin:$PATH
+mkdir -p "$results"
+name=$(basename "$results")
+for i in $(seq 1 "$n"); do
+    slot=$("$tools/slot.sh" claim "t2-$name-w$i")
+    (
+        export CLUSTER_TEST_ROOT=$HOME/.se-test/t2-$name-w$i
+        export CLUSTER_TEST_RESULTS=$results
+        export CLUSTER_TEST_PORT_BASE=$((3000 + 10 * slot))
+        cd "$test_dir"
+        status=0
+        "$tools/run-test.sh" se1 14 -- uv run python mod_t2_pilot.py "$corpus" "$results" \
+            --catalog ../Docs/ModCorpus/verdicts.tsv "$@" || status=$?
+        rm -rf "$CLUSTER_TEST_ROOT"
+        "$tools/slot.sh" release "$slot" >/dev/null
+        echo "worker $i (slot $slot) exited $status at $(date -u +%FT%TZ)"
+        exit $status
+    ) >"$results/worker-$slot.log" 2>&1 </dev/null &
+    # One server start at a time passes the RAM guard; the first worker also makes the baseline.
+    [ "$i" -lt "$n" ] && sleep "${MOD_T2_STAGGER:-90}"
+done
+wait

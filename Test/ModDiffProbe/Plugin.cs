@@ -8,8 +8,10 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using HarmonyLib;
 using Sandbox.Definitions;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.World;
 using Sandbox.ModAPI;
@@ -20,6 +22,7 @@ using VRage.Game;
 using VRage.Game.Components;
 using VRage.Game.Entity;
 using VRage.Game.ModAPI;
+using VRage.ModAPI;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
 using VRage.Plugins;
@@ -32,6 +35,10 @@ namespace ModDiffProbe;
 /// Records what any Workshop mod did to a dedicated server, with no knowledge of the mod: which
 /// scripts compiled, a hash of every definition, the entity census, mod message channels, and the
 /// terminal values, mod storage and game logic of probe grids built from the mod's own blocks.
+/// For the breakage classes of the clustering plan it also counts what mods do through the ModAPI:
+/// world scans and the entities they return (B1), entity lookups that miss (B3), chat and
+/// notifications (B5, B6), and it records the collections held by mod session components (B2),
+/// the in-memory fields of mod game logic (B4) and world storage files and variables (B7).
 /// The runner writes command files into <c>&lt;user data&gt;/ModDiffProbe/cmd</c> and reads the
 /// JSON answers from <c>.../out</c>; each command name is used once.
 /// </summary>
@@ -41,6 +48,12 @@ public sealed class Plugin : IPlugin
     private const int MaxProbeBlocks = 16;
     private static readonly ConcurrentDictionary<string, int> Sends = new();
     private static readonly ConcurrentDictionary<ushort, int> Handlers = new();
+    private static readonly ConcurrentDictionary<string, int> Calls = new();
+    private static long scans,
+        scanned,
+        lookups,
+        misses;
+    private const int MaxFields = 40;
     private readonly Harmony harmony = new("cometworks.cluster-test.mod-diff-probe");
     private readonly HashSet<string> done = new();
     private string root;
@@ -61,6 +74,101 @@ public sealed class Plugin : IPlugin
             AccessTools.Method(type, "RegisterSecureMessageHandler"),
             prefix: new HarmonyMethod(typeof(Plugin), nameof(CountHandler))
         );
+        Patch(
+            typeof(MyVisualScriptLogicProvider),
+            name =>
+                name
+                    is "ShowNotification"
+                        or "ShowNotificationToAll"
+                        or "SendChatMessage"
+                        or "SendChatMessageColored",
+            prefix: nameof(CountCall)
+        );
+        Patch(
+            typeof(MyAPIUtilities),
+            name => name.EndsWith("IMyUtilities.SendMessage") || name == "SendModMessage",
+            prefix: nameof(CountCall)
+        );
+        var entities = typeof(MyEntitiesHelper_ModAPI);
+        Patch(
+            entities,
+            name => name.EndsWith(".GetEntities"),
+            prefix: nameof(ScanBefore),
+            postfix: nameof(ScanSet)
+        );
+        var queries = new[]
+        {
+            ".GetEntitiesInAABB",
+            ".GetEntitiesInSphere",
+            ".GetTopMostEntitiesInSphere",
+            ".GetElementsInBox",
+            ".GetTopMostEntitiesInBox",
+        };
+        Patch(entities, name => queries.Any(name.EndsWith), postfix: nameof(ScanList));
+        Patch(entities, name => name.EndsWith(".GetEntityById"), postfix: nameof(Lookup));
+        Patch(entities, name => name.EndsWith(".TryGetEntityById"), postfix: nameof(TryLookup));
+    }
+
+    /// <summary>Patch every method of <paramref name="type"/> whose name matches; ModAPI
+    /// interfaces are implemented explicitly, so their names carry the interface prefix.</summary>
+    private void Patch(
+        Type type,
+        Func<string, bool> match,
+        string prefix = null,
+        string postfix = null
+    )
+    {
+        const BindingFlags all =
+            BindingFlags.Public
+            | BindingFlags.NonPublic
+            | BindingFlags.Instance
+            | BindingFlags.Static
+            | BindingFlags.DeclaredOnly;
+        foreach (var method in type.GetMethods(all).Where(m => match(m.Name)))
+            try
+            {
+                harmony.Patch(
+                    method,
+                    prefix == null ? null : new HarmonyMethod(typeof(Plugin), prefix),
+                    postfix == null ? null : new HarmonyMethod(typeof(Plugin), postfix)
+                );
+            }
+            catch (Exception e)
+            {
+                MyLog.Default.WriteLine($"mod_diff_probe cannot patch {method.Name}: {e.Message}");
+            }
+    }
+
+    private static void CountCall(MethodBase __originalMethod) =>
+        Calls.AddOrUpdate(__originalMethod.Name.Split('.').Last(), 1, (_, n) => n + 1);
+
+    private static void ScanBefore(HashSet<IMyEntity> entities, out int __state) =>
+        __state = entities?.Count ?? 0;
+
+    private static void ScanSet(HashSet<IMyEntity> entities, int __state)
+    {
+        Interlocked.Increment(ref scans);
+        Interlocked.Add(ref scanned, (entities?.Count ?? 0) - __state);
+    }
+
+    private static void ScanList(List<IMyEntity> __result)
+    {
+        Interlocked.Increment(ref scans);
+        Interlocked.Add(ref scanned, __result?.Count ?? 0);
+    }
+
+    private static void Lookup(IMyEntity __result)
+    {
+        Interlocked.Increment(ref lookups);
+        if (__result == null)
+            Interlocked.Increment(ref misses);
+    }
+
+    private static void TryLookup(bool __result)
+    {
+        Interlocked.Increment(ref lookups);
+        if (!__result)
+            Interlocked.Increment(ref misses);
     }
 
     private static void CountSend(MethodBase __originalMethod, ushort id) =>
@@ -154,13 +262,8 @@ public sealed class Plugin : IPlugin
             pair => Owner(pair.Key),
             pair => pair.Value.Count
         );
-        var mods = new HashSet<Type>(MyScriptManager.Static.TypeToModMap.Keys);
-        var field = AccessTools.Field(typeof(MySession), "m_sessionComponents");
-        var components = ((IEnumerable)field.GetValue(MySession.Static))
-            .Cast<object>()
-            .Select(item => item.GetType().GetProperty("Value")?.GetValue(item)?.GetType())
-            .Where(mods.Contains)
-            .Select(type => type.FullName)
+        var components = ModSessionComponents()
+            .Select(component => component.GetType().FullName)
             .OrderBy(name => name)
             .ToList();
         var errors = MyDefinitionErrors
@@ -181,8 +284,74 @@ public sealed class Plugin : IPlugin
         };
     }
 
+    /// <summary>The assemblies compiled from mod scripts.</summary>
+    private static HashSet<Assembly> ModAssemblies() => new(MyScriptManager.Static.Scripts.Values);
+
+    private static List<object> ModSessionComponents()
+    {
+        var mods = ModAssemblies();
+        var field = AccessTools.Field(typeof(MySession), "m_sessionComponents");
+        return ((IEnumerable)field.GetValue(MySession.Static))
+            .Cast<object>()
+            .Select(item => item.GetType().GetProperty("Value")?.GetValue(item))
+            .Where(component => component != null && mods.Contains(component.GetType().Assembly))
+            .ToList();
+    }
+
+    /// <summary>The instance fields a mod type declares, as comparable text: values of simple
+    /// types, the count of collections, and only presence for other references.</summary>
+    private static IEnumerable<(string name, object value)> ModFields(
+        object target,
+        HashSet<Assembly> mods
+    )
+    {
+        const BindingFlags flags =
+            BindingFlags.Instance
+            | BindingFlags.Public
+            | BindingFlags.NonPublic
+            | BindingFlags.DeclaredOnly;
+        for (
+            var type = target.GetType();
+            type != null && mods.Contains(type.Assembly);
+            type = type.BaseType
+        )
+            foreach (var field in type.GetFields(flags))
+                if (!typeof(Delegate).IsAssignableFrom(field.FieldType))
+                    yield return (type.Name + "." + field.Name, field.GetValue(target));
+    }
+
+    private static string Describe(object value)
+    {
+        var text = value switch
+        {
+            null => "null",
+            string s => Hash(EntityIds.Replace(s, "<id>")),
+            float f => f.ToString("R"),
+            double d => d.ToString("R"),
+            ICollection c => "n=" + c.Count,
+            ValueType => EntityIds.Replace(value.ToString() ?? "", "<id>"),
+            _ => "set",
+        };
+        return text.Length > 64 ? Hash(text) : text;
+    }
+
     private static object Census()
     {
+        var mods = ModAssemblies();
+        var registry = new SortedDictionary<string, int>();
+        foreach (var component in ModSessionComponents())
+        foreach (var (name, value) in ModFields(component, mods))
+            if (value is ICollection collection)
+                registry[name] = collection.Count;
+        var storageRoot = Path.Combine(MySession.Static.CurrentPath, "Storage");
+        var storage = Directory.Exists(storageRoot)
+            ? Directory
+                .GetFiles(storageRoot, "*", SearchOption.AllDirectories)
+                .Select(path => Path.GetRelativePath(storageRoot, path))
+                .OrderBy(path => path)
+                .Take(200)
+                .ToList()
+            : new List<string>();
         var types = new SortedDictionary<string, int>();
         var blocks = 0;
         foreach (var entity in MyEntities.GetEntities())
@@ -198,7 +367,14 @@ public sealed class Plugin : IPlugin
         {
             types,
             blocks,
+            frame = MySession.Static.GameplayFrameCounter,
             sends = new SortedDictionary<string, int>(Sends),
+            calls = new SortedDictionary<string, int>(Calls),
+            scans = new[] { Interlocked.Read(ref scans), Interlocked.Read(ref scanned) },
+            lookups = new[] { Interlocked.Read(ref lookups), Interlocked.Read(ref misses) },
+            registry,
+            storage,
+            variables = MyAPIUtilities.Static.Variables.Keys.OrderBy(key => key).Take(200).ToList(),
             handlers = Handlers.Keys.Select(id => (int)id).OrderBy(id => id).ToList(),
         };
     }
@@ -331,7 +507,7 @@ public sealed class Plugin : IPlugin
         return values;
     }
 
-    private static List<string> Logic(MyEntity entity)
+    private static List<object> LogicParts(MyEntity entity)
     {
         var logic = entity.GameLogic;
         IEnumerable<object> parts =
@@ -341,11 +517,22 @@ public sealed class Plugin : IPlugin
                         AccessTools.Field(logic.GetType(), "m_logicComponents").GetValue(logic)
                 ).Cast<object>()
                 : new object[] { logic };
-        return parts
-            .Where(part => part != null)
-            .Select(part => part.GetType().FullName)
-            .OrderBy(name => name)
-            .ToList();
+        return parts.Where(part => part != null).ToList();
+    }
+
+    /// <summary>Game logic component types, and under <c>f~</c> the in-memory fields of the mod's
+    /// components: the state a handover recreates the component without (B4).</summary>
+    private static void Logic(MyEntity entity, IDictionary<string, string> values)
+    {
+        var parts = LogicParts(entity);
+        values["logic"] = string.Join(
+            ",",
+            parts.Select(part => part.GetType().FullName).OrderBy(name => name)
+        );
+        var mods = ModAssemblies();
+        foreach (var part in parts.Where(part => mods.Contains(part.GetType().Assembly)))
+        foreach (var (name, value) in ModFields(part, mods).Take(MaxFields))
+            values["f~" + name] = Describe(value);
     }
 
     private static object State()
@@ -388,7 +575,7 @@ public sealed class Plugin : IPlugin
                         )
                     )
                         values["s:" + pair.Key] = pair.Value;
-                    values["logic"] = string.Join(",", Logic(fat));
+                    Logic(fat, values);
                 }
                 values["block"] = slim.BlockDefinition.Id.ToString();
                 values["integrity"] = slim.Integrity.ToString("R");
@@ -396,7 +583,7 @@ public sealed class Plugin : IPlugin
             }
             var gridValues = Storage(grid.Storage, previews, grid.DisplayName + ".grid.")
                 .ToDictionary(p => "s:" + p.Key, p => p.Value);
-            gridValues["logic"] = string.Join(",", Logic(grid));
+            Logic(grid, gridValues);
             gridValues["blocks"] = grid.BlocksCount.ToString();
             grids[grid.DisplayName] = new
             {
