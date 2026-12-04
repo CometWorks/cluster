@@ -47,6 +47,10 @@ one. With `CLUSTER_MR_REGIONS=1` it is region `west` with a direct region relay 
 `network.regionLink.rttMs`, the main host's round trip to the regions. P2-REGION-JOIN then runs
 three nodes and joins a client through each relay. Without the variables the rig runs two hosts
 exactly as before. The WireGuard tunnel (`CLUSTER_MR_TUNNEL`) supports two hosts only.
+In tunnel mode the rig adds the underlay network to `internalNetworks`. That is a test-only need:
+the region relay's client bind is a Direct Transport frontend on the LAN, and the Gateway refuses a
+Direct bind outside `internalNetworks`. Production keeps `internalNetworks` on the tunnel subnet,
+since its Steam binds may be public.
 
 `CLUSTER_TEST_ROOT` is the hosts file's `runRoot` on both hosts, so it must be a path both logins
 can create, such as `/var/tmp/<name>/runs`.

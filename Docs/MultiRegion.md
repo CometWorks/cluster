@@ -43,6 +43,10 @@ VPN that the operator provides. The cluster does not encrypt anything between ho
 link as trusted, and the per-start tokens (join, admin, executor) only authenticate. Run every
 cross-host port below on the VPN interface only.
 
+Keep `internalNetworks` on the VPN subnet. The Steam binds (`gateways[].steam`) are public addresses
+or `0.0.0.0` outside it, and the Gateway accepts that. Only a Direct Transport bind must be on
+loopback or inside `internalNetworks`.
+
 ### Round trip: `regionLink.rttMs`
 
 Set `network.regionLink.rttMs` in the hosts file to the round trip of the VPN path, rounded up
