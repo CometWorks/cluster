@@ -47,6 +47,9 @@ one. With `CLUSTER_MR_REGIONS=1` it is region `west` with a direct region relay 
 `network.regionLink.rttMs`, the main host's round trip to the regions. P2-REGION-JOIN then runs
 three nodes and joins a client through each relay. Without the variables the rig runs two hosts
 exactly as before. The WireGuard tunnel (`CLUSTER_MR_TUNNEL`) supports two hosts only.
+`CLUSTER_MR_CLIENT_REGION=far` (with `CLUSTER_MR_REGIONS=1`) makes that region's relay the default join of every
+client a scenario starts, so a scenario written for one host, such as P2-HND-DIES-MOVING, runs its player through
+the region relay while its partition moves between the hosts.
 In tunnel mode the rig adds the underlay network to `internalNetworks`. That is a test-only need:
 the region relay's client bind is a Direct Transport frontend on the LAN, and the Gateway refuses a
 Direct bind outside `internalNetworks`. Production keeps `internalNetworks` on the tunnel subnet,

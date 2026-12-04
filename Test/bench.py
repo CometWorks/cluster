@@ -214,13 +214,13 @@ class Bench:
         """Start a client process without waiting for anything. ``label`` keeps two processes that
         assert the SAME identity out of each other's data directory and log - the duplicate-join
         leg, and any rejoin after a kick. ``render=False`` runs it without a back-buffer. ``gateway`` is the
-        relay to join through (``ip:port``, default the main relay)."""
+        relay to join through (``ip:port``, default the main relay, or CLUSTER_MR_CLIENT_REGION's)."""
         key = label or client_id
         previous = self.clients.pop(key, None)
         if previous is not None:
             previous.stop()
         client = Client(self.run_root, client_id, self.remote_port(remote_port),
-                        gateway or self.cluster.config.gateway_listen, name=name, label=label, render=render)
+                        gateway or multiregion.client_gateway() or self.cluster.config.gateway_listen, name=name, label=label, render=render)
         client.start()
         self.clients[key] = client
         return client

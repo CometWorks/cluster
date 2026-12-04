@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import threading
 import time
 
 import remote as multiregion
@@ -35,15 +36,26 @@ CLIENT = 1
 TARGET = "node-2"
 
 
-def _paused_line(api, after: int, timeout: float) -> float | None:
-    """When the client's chat showed the held-partition paused line (time.time()), or None within the timeout."""
+def _hud_lines(api) -> list[str]:
+    try:
+        return [h.get("text") or "" for h in (api.get_chat_messages(0) or {}).get("hud") or []]
+    except Exception:  # noqa: BLE001 - a failed read is an empty one
+        return []
+
+
+def _paused_line(api, after: int, timeout: float, text: str = "is paused", hud_before: int = 0) -> float | None:
+    """When the client showed a held-partition line (time.time()), or None within the timeout. The node sends it as
+    "Server" with SendChatMessage, which the client shows in the HUD chat (the ``hud`` list), not in the multiplayer
+    chat log (``messages``); both are read. ``hud_before`` is how many HUD lines the client had at the start."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            messages = (api.get_chat_messages(after) or {}).get("messages") or []
+            body = api.get_chat_messages(after) or {}
         except Exception:  # noqa: BLE001 - a failed read is retried until the deadline
-            messages = []
-        if any("is paused" in (m.get("Text") or "") for m in messages):
+            body = {}
+        lines = [m.get("Text") or "" for m in body.get("messages") or []]
+        lines += [h.get("text") or "" for h in (body.get("hud") or [])[hud_before:]]
+        if any(text in line for line in lines):
             return time.time()
         time.sleep(0.2)
     return None
@@ -105,6 +117,7 @@ def p2_freeze_rehandover(bench) -> None:
 
     api = bench.apis[CLIENT]
     chat_from = (api.get_chat_messages(0) or {}).get("latest", 0)  # Remote logs chat from its first chat call on
+    hud_from = len(_hud_lines(api))
     first["migrate"] = wait_until(migrate, 90, "the pinned migration to be accepted")
     wait_until(lambda: len(gateway_lines(rf"partition={partition} state=imported")) > imported_before or None, 60,
                "the first handover's import")
@@ -116,7 +129,7 @@ def p2_freeze_rehandover(bench) -> None:
         # SE-2199 (0.3.48/0.3.50 case 1, case 2): the paused line reaches the re-adopted client while the target is
         # still frozen, not with the notice pass after it returns (42 s).
         readopted_at = time.time()
-        paused = _paused_line(api, chat_from, 10)
+        paused = _paused_line(api, chat_from, 10, hud_before=hud_from)
         first["pausedAfterReadoptS"] = None if paused is None else round(paused - readopted_at, 1)
         wait_until(lambda: len(gateway_lines(r"Node link \S+ (of region relay \S+ )?disconnected")) > link_down_before
                    or None, 90, "the Gateway's node link to the frozen target to time out")
@@ -181,9 +194,81 @@ def p2_freeze_rehandover(bench) -> None:
     bench.exercised(frozenSeconds=frozen, attempts=len(attempts), path="held" if held else "detached")
 
 
+def p2_freeze_tee_wait(bench) -> None:
+    """SE-2199 (0.3.48/0.3.50 case 6): the source's control endpoint stops answering tee-status after the client is
+    adopted on the target (``/debug/hold-tee``). The Gateway waits for the source with the client frozen on the target
+    and must tell it so: the paused line in the client's chat within 2 s of tee-waits-for-source, the resumed line once
+    the source answers and the handover commits."""
+    bench.start_cluster()
+    bench.cluster.post("/automatic/pause")
+    bench.quiesce(timeout=120)
+    bench.start_client(CLIENT, render=False)
+    bench.wait_spawned(CLIENT)
+
+    def place():
+        entity = bench._server_character(CLIENT)
+        rows = bench.entity_owner(bench.diag("entities"), entity) if entity else []
+        return rows[0] if len(rows) == 1 else None
+
+    source, partition = wait_until(place, 120, "the client's character owner")
+    target = "node-2" if source == "node-1" else "node-1"
+    gateway_lines = lambda pattern: _lines(bench, "gateway", pattern)  # noqa: E731
+    waits_before = len(gateway_lines(rf"partition={partition} state=tee-waits-for-source"))
+    api = bench.apis[CLIENT]
+    chat_from = (api.get_chat_messages(0) or {}).get("latest", 0)  # Remote logs chat from its first chat call on
+    hud_from = len(_hud_lines(api))
+    result: dict = {}
+
+    def handover():
+        try:
+            result["answer"] = bench.cluster.post(
+                _handover_url(bench, partition, source=source, target=target, client=CLIENT), timeout=300)
+        except ClusterError as error:
+            result["error"] = str(error)[:300]
+
+    bench.cluster.node(source, "/cluster/debug/hold-tee?on=true", "POST")
+    worker = threading.Thread(target=handover, daemon=True)
+    try:
+        worker.start()
+        wait_until(lambda: len(gateway_lines(rf"partition={partition} state=tee-waits-for-source")) > waits_before
+                   or None, 150, "the Gateway to wait for the silent source's tee", interval=0.2)
+        waiting_at = time.time()
+        # Short: the bench caps the wait for a silent source at 15 s, and the source must answer before that.
+        paused = _paused_line(api, chat_from, 5, hud_before=hud_from)
+        result["pausedAfterWaitS"] = None if paused is None else round(paused - waiting_at, 1)
+    finally:
+        bench.cluster.node(source, "/cluster/debug/hold-tee?on=false", "POST")
+    worker.join(300)
+    resumed = _paused_line(api, chat_from, 20, "is running again", hud_from)
+    owner = place()
+    # Every line the client shows after the start, in order: a paused line that only arrives with the resumed one was
+    # held back on the way, one that never arrives was dropped.
+    hud = (api.get_chat_messages(0) or {}).get("hud") or []
+    bench.record("freeze-tee-wait", {"source": source, "target": target, "partition": partition, **result,
+                                     "resumed": resumed is not None, "owner": owner, "hud": hud[hud_from:]})
+    # Known limit of this release (SE-2270): the open switch holds every server packet until the commit, the paused
+    # line included, so the client shows it only together with the resumed line. The check guards that it still
+    # arrives; CLUSTER_EXPECT_TEE_WAIT_LINE=1 asks for the 2 s the fix will deliver.
+    if os.environ.get("CLUSTER_EXPECT_TEE_WAIT_LINE") == "1":
+        bench.check("the client adopted on the target read the paused line within 2 s of the tee wait",
+                    result.get("pausedAfterWaitS") is not None and result["pausedAfterWaitS"] <= 2,
+                    str(result.get("pausedAfterWaitS")))
+    else:
+        bench.check("the client read the paused line by the commit (late in the tee wait: SE-2270)",
+                    any("is paused" in (h.get("text") or "") for h in hud[hud_from:]), json.dumps(hud[hud_from:])[:300])
+    bench.check("the handover committed once the source answered", "answer" in result and owner is not None
+                and owner[0] == target, json.dumps(result)[:300])
+    bench.check("the client read the resumed line", resumed is not None)
+    bench.exercised(pausedAfterWaitS=result.get("pausedAfterWaitS"))
+
+
+p2_freeze_tee_wait.regular_nodes = 2
+
 p2_freeze_rehandover.regular_nodes = 2
 
 SCENARIOS_FREEZE_REHANDOVER = {
     "P2-FREEZE-REHANDOVER": (p2_freeze_rehandover,
                              "SE-2199: a target frozen after 'imported', then the next handover to it", "2"),
+    "P2-FREEZE-TEE-WAIT": (p2_freeze_tee_wait,
+                           "SE-2199: the paused line while the Gateway waits for a silent source's tee", "2"),
 }

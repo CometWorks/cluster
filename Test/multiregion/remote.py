@@ -186,6 +186,13 @@ def region_listen(region: str = REMOTE_REGION) -> str | None:
     return _relay_endpoint(config, host) or f"{host.side.address}:{27116 + config.port_base}"
 
 
+def client_gateway() -> str | None:
+    """With CLUSTER_MR_CLIENT_REGION set, the relay of that region is where a scenario's clients join by default, so a
+    single-host scenario runs its player through a region relay (SE-2199). None: the bench's main relay."""
+    region = os.environ.get("CLUSTER_MR_CLIENT_REGION")
+    return region_listen(region) if region and enabled() else None
+
+
 class NodeToken(urllib.request.BaseHandler):
     """A multi-host start's nodes answer their LAN-bound control endpoints only with the admin token. Scenarios
     written for one host call them with plain urllib; this adds the token to exactly those endpoints."""
