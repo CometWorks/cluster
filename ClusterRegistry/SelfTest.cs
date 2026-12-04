@@ -359,6 +359,7 @@ internal static partial class SelfTest
         ("handover-balance-readiness-budget", TestHandoverBalanceReadinessBudget),
         ("handover-abort-readopts-on-source", TestHandoverAbortReadoptsOnSource),
         ("handover-adopt-on-ready", TestHandoverAdoptOnReady),
+        ("handover-import-failure-readopts", TestHandoverImportFailureReadopts),
         ("handover-switch-failure", TestHandoverSwitchFailure),
         ("handover-pass-skips-closed-node-item", TestHandoverPassSkipsClosedNodeItem),
         ("closed-node-placeholder-drains", TestClosedNodePlaceholderDrains),

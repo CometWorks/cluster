@@ -25,6 +25,15 @@ internal static partial class SelfTest
         public readonly ConcurrentQueue<string> Calls = new();
         public readonly ConcurrentQueue<string> SwitchFrames = new();
 
+        /// <summary>SE-2237: the routing state the Gateway pushed to gateway-rs, in order.</summary>
+        public readonly ConcurrentQueue<(
+            string? Link,
+            bool Switching,
+            bool FlushClient
+        )> SessionUpdates = new();
+        public string SourceEndpoint => _sourceEndpoint;
+        public string TargetEndpoint => _targetEndpoint;
+
         /// <summary>The same requests with their query string, for the assertions on what was asked.</summary>
         public readonly ConcurrentQueue<(
             string Call,
@@ -192,7 +201,19 @@ internal static partial class SelfTest
             _relay = new ScriptedRelay(path);
             _relay.OnMessage = message =>
             {
-                if (message.Type == RelayIpcType.NodeFrame)
+                if (message.Type == RelayIpcType.SessionUpdate)
+                {
+                    System.Text.Json.JsonElement update = message.Json;
+                    SessionUpdates.Enqueue(
+                        (
+                            update.GetProperty("link").GetString(),
+                            update.GetProperty("switching").GetBoolean(),
+                            update.TryGetProperty("flushClient", out var flush)
+                                && flush.GetBoolean()
+                        )
+                    );
+                }
+                else if (message.Type == RelayIpcType.NodeFrame)
                 {
                     System.Text.Json.JsonElement frame = message.Json;
                     string kind = frame.GetProperty("kind").GetString()!,
@@ -626,6 +647,86 @@ internal static partial class SelfTest
     /// request dies: the handover must still commit.
     /// </summary>
     /// <summary>
+    /// SE-2237 (mr-design's review, items 2 and 4): the client's binding now moves to the target while it imports, so a
+    /// failed import has a switched client to bring back. The import fails after the switch completed, on a slow link
+    /// (every source answer takes 300 ms). The client goes back to the source, which re-adopts it with the view captured
+    /// before the import (the record the rollback reads is the pre-import one), and its session is kept. The client's
+    /// own packets stay held for the whole handover (switching) and are flushed to the source only after the re-adopt.
+    /// </summary>
+    private static void TestHandoverImportFailureReadopts()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("handover-import-failure-readopts: " + what);
+        }
+        using var scripted = new ScriptedHandover(
+            (call, _) =>
+            {
+                if (call == "target import")
+                {
+                    // The switch finishes while the target imports.
+                    Thread.Sleep(500);
+                    return 500;
+                }
+                if (call.StartsWith("source ", StringComparison.Ordinal))
+                    Thread.Sleep(300);
+                return 200;
+            }
+        );
+        Exception? failure = scripted.Handover();
+        string[] frames = [.. scripted.SwitchFrames];
+        Console.WriteLine(
+            $"handover-import-failure-readopts: failure={failure?.GetType().Name ?? "none"} owner={scripted.Owner} "
+                + $"disconnected={scripted.ClientDisconnected} frames=[{string.Join(", ", frames)}] "
+                + $"calls=[{string.Join(", ", scripted.Calls)}]"
+        );
+        Check(failure != null, "the handover did not fail");
+        Check(scripted.Owner == "source", "the partition is owned by " + scripted.Owner);
+        Check(
+            Array.IndexOf(frames, "target attach") >= 0,
+            "the client was not switched to the target during the import (nothing to roll back)"
+        );
+        Check(!scripted.ClientDisconnected, "the client's session was ended");
+        Check(
+            scripted.Count("source adopt") == 1
+                && scripted.IndexOf("source adopt") < scripted.IndexOf("source thaw"),
+            "the source did not re-adopt the client before it thawed"
+        );
+        foreach (
+            var (call, query) in scripted.Requests.Where(x =>
+                x.Call is "source adopt-ready" or "source adopt"
+            )
+        )
+            Check(
+                query["state"] == ScriptedHandover.ClientState,
+                call + " did not carry the view captured before the import: " + query["state"]
+            );
+        // The client's packets were held while it switched (gateway-rs forwards only when not switching) and released
+        // towards the source after the re-adopt: never routable to the target.
+        var updates = scripted.SessionUpdates.ToArray();
+        Check(
+            updates.Where(x => x.Link == scripted.TargetEndpoint).All(x => x.Switching),
+            "the client's packets were routable to the target during the handover: "
+                + string.Join(
+                    " | ",
+                    updates.Select(x => $"{x.Link} sw={x.Switching} flush={x.FlushClient}")
+                )
+        );
+        int flush = Array.FindLastIndex(updates, x => x.FlushClient);
+        Check(
+            flush >= 0
+                && updates[flush].Link == scripted.SourceEndpoint
+                && !updates[flush].Switching,
+            "the held client packets were not flushed to the source: "
+                + string.Join(
+                    " | ",
+                    updates.Select(x => $"{x.Link} sw={x.Switching} flush={x.FlushClient}")
+                )
+        );
+    }
+
+    /// <summary>
     /// SE-2237: the Gateway asks the target once per client to adopt it when it is ready (adopt=true, waitMs), and a
     /// target that answers "adopted" gets no separate adopt: across a region link the poll and the adopt were about
     /// three round trips. The binding moves while the target imports, and the connect replay waits for the import.
@@ -653,7 +754,9 @@ internal static partial class SelfTest
         );
         var request = scripted.Requests.Single(x => x.Call == "target adopt-ready").Query;
         Check(
-            request["adopt"] == "true" && long.TryParse(request["waitMs"], out long wait) && wait > 0,
+            request["adopt"] == "true"
+                && long.TryParse(request["waitMs"], out long wait)
+                && wait > 0,
             "adopt-ready did not ask the target to adopt on readiness"
         );
         Check(
