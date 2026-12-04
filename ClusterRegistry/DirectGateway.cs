@@ -12841,13 +12841,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>
     /// SE-2199: the client is a player on the node of its current link, although the handover
     /// that took it there keeps its switch open until the commit or the rollback ends. A held-partition line can reach it
-    /// there now (the tee wait for a silent source, the re-adopt on a held source).
+    /// there now (the tee wait for a silent source, the re-adopt on a held source). The node's answer to the adopt is
+    /// the proof, not the relay's attach state (0.3.48: that lagged on every client linked to one of the nodes).
     /// </summary>
     private static void MarkAdopted(ClientSession session)
     {
         lock (session.RelayLock)
-            if (ReferenceEquals(session.AttachedLink, session.Link))
-                session.AdoptedLink = session.AttachedLink;
+            session.AdoptedLink = session.Link;
     }
 
     private async Task<bool> PostCleanup(string url)
