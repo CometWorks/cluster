@@ -13033,89 +13033,178 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30) + extraDeadline;
         int transportFailures = 0;
         bool heldForSource = false;
-        while (true)
+        DateTime heldSince = default;
+        try
         {
-            HttpResponseMessage response;
-            try
+            while (true)
             {
-                response = await _http.GetAsync(url);
-            }
-            catch (HttpRequestException error) when (TeeCatalogued(partition, sector) is SaveId tee)
-            {
-                // T-0161: the source died after its tee was catalogued. The registry's copy is the
-                // durability the tee-status answer would have confirmed, so the target may commit
-                // without the source instead of discarding the move and waiting for lease recovery.
-                LogTransfer(
-                    transferId,
-                    partition,
-                    "tee-durable-from-registry",
-                    $" save={tee.Generation}/{tee.Sequence} sourceError={error.Message}"
-                );
-                return;
-            }
-            catch (Exception error)
-                when (error is HttpRequestException or TaskCanceledException
-                    && (
-                        (++transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
-                        || SourceStillLive(transferId)
-                    )
-                )
-            {
-                // T-0369: a read, asked again. Here every client is already adopted on the target, so letting one
-                // failed GET through aborted the handover at its most expensive point.
-                // SE-2199 (mr-design's freeze case 3 on package s): a source that does not answer at all (frozen; the
-                // call times out) is asked again for as long as the Registry holds it live. Rolling back sent the
-                // adopted clients to that silent source and ended their sessions; waiting keeps them on the target,
-                // frozen, until the source answers (commit) or is declared dead (rollback as before).
-                if (transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
-                    Console.WriteLine(
-                        $"tee-status of partition {partition} on {source} failed in transport ({error.Message}); "
-                            + $"asking again ({transportFailures}/{TransportAttempts - 1})"
-                    );
-                else if (!heldForSource)
+                HttpResponseMessage response;
+                try
                 {
-                    heldForSource = true;
+                    response = await _http.GetAsync(url);
+                }
+                catch (HttpRequestException error)
+                    when (TeeCatalogued(partition, sector) is SaveId tee)
+                {
+                    // T-0161: the source died after its tee was catalogued. The registry's copy is the
+                    // durability the tee-status answer would have confirmed, so the target may commit
+                    // without the source instead of discarding the move and waiting for lease recovery.
                     LogTransfer(
                         transferId,
                         partition,
-                        "tee-waits-for-source",
-                        $" source={source} error={error.GetType().Name}"
+                        "tee-durable-from-registry",
+                        $" save={tee.Generation}/{tee.Sequence} sourceError={error.Message}"
                     );
-                }
-                await Task.Delay(100);
-                continue;
-            }
-            using var _ = response;
-            if (response.StatusCode == HttpStatusCode.NotFound)
-                return; // pre-§4 node without the route
-            response.EnsureSuccessStatusCode();
-            using JsonDocument status = JsonDocument.Parse(
-                await response.Content.ReadAsStringAsync()
-            );
-            JsonElement root = status.RootElement;
-            if (!root.GetProperty("known").GetBoolean())
-                return;
-            if (root.GetProperty("completed").GetBoolean())
-            {
-                if (root.GetProperty("succeeded").GetBoolean())
-                {
-                    LogTransfer(transferId, partition, "tee-durable");
                     return;
                 }
-                throw new InvalidOperationException(
-                    "Handover tee was not durably catalogued: "
-                        + (
-                            root.TryGetProperty("error", out JsonElement error)
-                                ? error.ToString()
-                                : "save failed"
+                catch (Exception error)
+                    when (error is HttpRequestException or TaskCanceledException
+                        && (
+                            (++transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
+                            || SourceStillLive(transferId)
                         )
+                    )
+                {
+                    // T-0369: a read, asked again. Here every client is already adopted on the target, so letting one
+                    // failed GET through aborted the handover at its most expensive point.
+                    // SE-2199 (mr-design's freeze case 3 on package s): a source that does not answer at all (frozen; the
+                    // call times out) is asked again for as long as the Registry holds it live. Rolling back sent the
+                    // adopted clients to that silent source and ended their sessions; waiting keeps them on the target,
+                    // frozen, until the source answers (commit) or is declared dead (rollback as before).
+                    if (transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
+                        Console.WriteLine(
+                            $"tee-status of partition {partition} on {source} failed in transport ({error.Message}); "
+                                + $"asking again ({transportFailures}/{TransportAttempts - 1})"
+                        );
+                    else if (!heldForSource)
+                    {
+                        heldForSource = true;
+                        heldSince = DateTime.UtcNow;
+                        LogTransfer(
+                            transferId,
+                            partition,
+                            "tee-waits-for-source",
+                            $" source={source} error={error.GetType().Name}"
+                        );
+                        // mr-design's join review: the players frozen on the target in this wait hear the paused line.
+                        RaiseTeeHeld(partition, true);
+                    }
+                    else if (DateTime.UtcNow - heldSince >= SilentSourceCap())
+                    {
+                        // mr-design's join review: a source whose heartbeats go on while its control endpoint hangs (the
+                        // hung-node shape) stays live, so the wait is capped like a held source. Its epoch is declared dead
+                        // (DeclareSilentSourceDead) and the handover rolls back: no commit happens without the source's
+                        // tee, the target's import is discarded, and the partition is recovered from its last catalogued
+                        // save on the dead-node path, as for any node that dies before its tee.
+                        TimeSpan cap = SilentSourceCap();
+                        string reason =
+                            $"its control endpoint did not answer tee-status for {cap.TotalSeconds:F0} s while handover "
+                            + $"{transferId} of partition {partition} waited with its clients adopted on the target";
+                        bool declared = DeclareSilentSourceDead(transferId, reason);
+                        LogTransfer(
+                            transferId,
+                            partition,
+                            "tee-source-capped",
+                            $" source={source} capS={cap.TotalSeconds:F0} declaredDead={declared}"
+                        );
+                        throw new TimeoutException(
+                            $"Source {source} did not answer the handover tee of partition {partition} within the cap ({cap.TotalSeconds:F0} s)"
+                        );
+                    }
+                    await Task.Delay(100);
+                    continue;
+                }
+                using var _ = response;
+                if (response.StatusCode == HttpStatusCode.NotFound)
+                    return; // pre-§4 node without the route
+                response.EnsureSuccessStatusCode();
+                using JsonDocument status = JsonDocument.Parse(
+                    await response.Content.ReadAsStringAsync()
                 );
+                JsonElement root = status.RootElement;
+                if (!root.GetProperty("known").GetBoolean())
+                    return;
+                if (root.GetProperty("completed").GetBoolean())
+                {
+                    if (root.GetProperty("succeeded").GetBoolean())
+                    {
+                        LogTransfer(transferId, partition, "tee-durable");
+                        return;
+                    }
+                    throw new InvalidOperationException(
+                        "Handover tee was not durably catalogued: "
+                            + (
+                                root.TryGetProperty("error", out JsonElement error)
+                                    ? error.ToString()
+                                    : "save failed"
+                            )
+                    );
+                }
+                if (DateTime.UtcNow >= deadline)
+                    throw new TimeoutException(
+                        "Handover tee of partition " + partition + " not durable within 30s"
+                    );
+                await Task.Delay(100);
             }
-            if (DateTime.UtcNow >= deadline)
-                throw new TimeoutException(
-                    "Handover tee of partition " + partition + " not durable within 30s"
-                );
-            await Task.Delay(100);
+        }
+        finally
+        {
+            if (heldForSource)
+                RaiseTeeHeld(partition, false);
+        }
+    }
+
+    /// <summary>
+    /// SE-2199: the longest the Gateway waits for a silent source's tee with the clients adopted on the target: the
+    /// larger of the lease TTL and CLUSTER_HELD_SOURCE_SECONDS. Joined with SE-2235 this is its held-source cap
+    /// (HeldSourceFloor, which a region link raises to its hold window).
+    /// </summary>
+    private TimeSpan SilentSourceCap()
+    {
+        if (SilentSourceCapOverride is { } cap)
+            return cap;
+        TimeSpan ttl = _registry?.LeaseTtl ?? TimeSpan.FromSeconds(10);
+        return SilentSourceFloor > ttl ? SilentSourceFloor : ttl;
+    }
+
+    internal static readonly TimeSpan SilentSourceFloor = TimeSpan.FromSeconds(
+        double.TryParse(
+            Environment.GetEnvironmentVariable("CLUSTER_HELD_SOURCE_SECONDS"),
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out double held
+        )
+        && held >= 0
+            ? held
+            : 0
+    );
+
+    /// <summary>SE-2199 self-test: replaces <see cref="SilentSourceCap"/>.</summary>
+    internal static TimeSpan? SilentSourceCapOverride;
+
+    /// <summary>
+    /// SE-2199: ends the silent source's epoch at the Registry, so the dead-node path recovers its partitions. On this
+    /// branch alone the Registry has no such call and the wait just ends (the rollback); joined with SE-2235 it is
+    /// <c>DeclareDead(record.SourceNode, record.SourceEpoch, reason)</c>.
+    /// </summary>
+    private bool DeclareSilentSourceDead(string transferId, string reason)
+    {
+        Console.WriteLine($"Handover {transferId}: source {reason}");
+        return false;
+    }
+
+    /// <summary>SE-2199: the held-partition seam (SE-2235's HeldPartitionChanged where joined).</summary>
+    internal Action<ulong, bool>? TeeHeldChanged;
+
+    private void RaiseTeeHeld(ulong partition, bool held)
+    {
+        try
+        {
+            TeeHeldChanged?.Invoke(partition, held);
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"Held partition notice for {partition} failed: {e.Message}");
         }
     }
 
