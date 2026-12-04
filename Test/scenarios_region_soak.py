@@ -89,8 +89,13 @@ def p2_region_soak(bench) -> None:
     bench.quiesce(timeout=180)
     nodes = {node.node_id: node for node in bench.cluster.config.nodes}
     regular = sorted(name for name in nodes if name.startswith("node-"))
-    remote_nodes = {name for name in regular if config.remote.address in str(nodes[name].control)}
-    bench.record("layout", {"regular": regular, "remote": sorted(remote_nodes)})
+    # Each node's side: "main" or "remote" with one remote host, its region name (home, far, west) with two.
+    sides = {host.side.address: (multiregion.REMOTE_REGIONS[i] if len(config.remotes) > 1 else "remote")
+             for i, host in enumerate(config.remotes)}
+    node_side = {name: next((label for address, label in sides.items() if address in str(nodes[name].control)),
+                            multiregion.MAIN_REGION if len(config.remotes) > 1 else "main") for name in regular}
+    remote_nodes = {name for name, label in node_side.items() if label not in ("main", multiregion.MAIN_REGION)}
+    bench.record("layout", {"regular": regular, "remote": sorted(remote_nodes), "sides": node_side})
 
     # Clients, while RAM allows. Client ids: CLIENT_ID for the first (the Counters fixture's client), then 2, 3, ...
     relays = [multiregion.region_listen(region) for region in multiregion.region_names()]
@@ -241,7 +246,7 @@ def p2_region_soak(bench) -> None:
     # Handovers during the soak, per direction.
     rows = [row for row in history() if row["TransferId"] not in seen_transfers]
     def side(name):
-        return "remote" if name in remote_nodes else "main"
+        return node_side.get(name, "main")
     directions: dict[str, list[float]] = {}
     failed, refused = [], []
     for row in rows:
@@ -286,7 +291,7 @@ def p2_region_soak(bench) -> None:
     bench.check("no partition lease expired", not expired, json.dumps(expired[:3]))
     bench.check("no node was fenced", not any(fenced.values()), json.dumps({k: v[:2] for k, v in fenced.items() if v}))
     bench.check("no handover failed after its capture", not failed, json.dumps(failed[:5]))
-    bench.check("handovers crossed between the regions", any(k in handovers for k in ("main-remote", "remote-main")),
+    bench.check("handovers crossed between the regions", any(a != b for a, b in (k.split("-") for k in handovers)),
                 json.dumps(handovers))
     bench.check("no game-thread waits on the WA", not any(waits.values()), json.dumps(waits))
     total = wait_until(lambda: (lambda b: b if None not in b else None)([_wa_balance(bench, o) for o in ACCOUNTS]),
