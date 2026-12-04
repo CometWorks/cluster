@@ -47,6 +47,36 @@ internal static partial class SelfTest
         public readonly ConcurrentDictionary<string, (string Token, string Transfer)> Grants =
             new();
 
+        /// <summary>SE-2237: the crew aboard the partition; <see cref="Client"/> is the first.</summary>
+        public readonly ulong[] Clients;
+
+        /// <summary>SE-2237: the clients whose session the Gateway ended.</summary>
+        public readonly ConcurrentDictionary<ulong, bool> Disconnected = new();
+
+        /// <summary>
+        /// SE-2237: the target's answer to one client's adopt-ready, by client and how often it was asked; null answers
+        /// with the scripted defaults.
+        /// </summary>
+        public volatile Func<ulong, int, (int Status, string Body)?>? AdoptReadyFor;
+
+        private static ulong SessionOf(ulong client) => RelaySession + (client - Client);
+
+        /// <summary>SE-2237: the client's game goes away (gateway-rs reports its connection closed).</summary>
+        public void Leave(ulong client) =>
+            _relay.Send(
+                RelayIpcType.ClientEvent,
+                0,
+                new
+                {
+                    clientId = client,
+                    session = SessionOf(client),
+                    @event = "disconnected",
+                }
+            );
+
+        public static string StateOf(ulong client) =>
+            client == Client ? ClientState : "view-of-" + client;
+
         /// <summary>T-0373: the source's /cluster/partitions answer (JSON); null answers like any other action.</summary>
         public volatile string? SourcePartitions;
 
@@ -64,14 +94,17 @@ internal static partial class SelfTest
             _sourceEndpoint,
             _targetEndpoint;
         private volatile bool _stop;
-        private volatile string _attachedTo = "";
+        private readonly ConcurrentDictionary<ulong, string> _attachedTo = new();
 
         public ScriptedHandover(
             Func<string, int, int?> respond,
             Func<string, bool>? acknowledge = null,
-            bool leaveDuringDetach = false
+            bool leaveDuringDetach = false,
+            int clients = 1
         )
         {
+            Clients = Enumerable.Range(0, clients).Select(i => Client + (ulong)i).ToArray();
+            var adoptReadySeen = new ConcurrentDictionary<ulong, int>();
             int sourcePort = FreeTcpPort(),
                 targetPort = FreeTcpPort();
             _sourceControl = "127.0.0.1:" + sourcePort;
@@ -115,6 +148,20 @@ internal static partial class SelfTest
                             call,
                             seen.AddOrUpdate(call, 1, (_, count) => count + 1)
                         );
+                        (int Status, string Body)? perClient =
+                            call == "target adopt-ready"
+                            && AdoptReadyFor is { } answer
+                            && ulong.TryParse(
+                                context.Request.QueryString["client"],
+                                out ulong asked
+                            )
+                                ? answer(
+                                    asked,
+                                    adoptReadySeen.AddOrUpdate(asked, 1, (_, count) => count + 1)
+                                )
+                                : null;
+                        if (perClient != null)
+                            status = perClient.Value.Status;
                         if (status == null)
                         {
                             // The connection dies inside the answer: the gateway's request fails with an HttpRequestException
@@ -130,8 +177,14 @@ internal static partial class SelfTest
                             continue;
                         }
                         byte[] body =
-                            action == "capture"
-                                ? CaptureBytes(context.Request.QueryString["clientless"] == "true")
+                            perClient != null
+                                ? System.Text.Encoding.UTF8.GetBytes(perClient.Value.Body)
+                            : action == "capture"
+                                ? CaptureBytes(
+                                    context.Request.QueryString["clientless"] == "true"
+                                        ? []
+                                        : Clients
+                                )
                             : action == "partitions"
                             && node == "source"
                             && SourcePartitions is { } partitions
@@ -240,6 +293,7 @@ internal static partial class SelfTest
                     if (kind is not ("attach" or "detach"))
                         return;
                     string action = (endpoint == _sourceEndpoint ? "source " : "target ") + kind;
+                    ulong frameClient = frame.GetProperty("clientId").GetUInt64();
                     SwitchFrames.Enqueue(action);
                     if (leaveDuringDetach && action == "source detach")
                     {
@@ -248,8 +302,8 @@ internal static partial class SelfTest
                             0,
                             new
                             {
-                                clientId = Client,
-                                session = RelaySession,
+                                clientId = frameClient,
+                                session = SessionOf(frameClient),
                                 @event = "disconnected",
                             }
                         );
@@ -258,14 +312,14 @@ internal static partial class SelfTest
                     if (acknowledge?.Invoke(action) == false)
                         return;
                     if (kind == "attach")
-                        _attachedTo = endpoint;
+                        _attachedTo[frameClient] = endpoint;
                     _relay!.Send(
                         RelayIpcType.NodeControl,
                         0,
                         new
                         {
-                            clientId = Client,
-                            session = RelaySession,
+                            clientId = frameClient,
+                            session = SessionOf(frameClient),
                             endpoint,
                             kind = kind + "Ack",
                         }
@@ -273,61 +327,74 @@ internal static partial class SelfTest
                 }
                 // gateway-rs replays the client's connect to the link it is now on; the node's first answer is the target traffic.
                 else if (message.Type == RelayIpcType.ReplayConnect)
+                {
+                    ulong replayed = message.Json.GetProperty("clientId").GetUInt64();
                     _relay!.Send(
                         RelayIpcType.ClientEvent,
                         0,
                         new
                         {
-                            clientId = Client,
-                            session = RelaySession,
+                            clientId = replayed,
+                            session = SessionOf(replayed),
                             @event = "targetReady",
-                            detail = _attachedTo,
+                            detail = _attachedTo.GetValueOrDefault(replayed, ""),
                         }
                     );
-                else if (
-                    message.Type == RelayIpcType.Disconnect
-                    && message.Json.GetProperty("clientId").GetUInt64() == Client
-                )
-                    ClientDisconnected = true;
+                }
+                else if (message.Type == RelayIpcType.Disconnect)
+                {
+                    ulong ended = message.Json.GetProperty("clientId").GetUInt64();
+                    Disconnected[ended] = true;
+                    if (ended == Client)
+                        ClientDisconnected = true;
+                }
             };
             _relay.Read(RelayIpcType.Config);
-            _relay.Send(
-                RelayIpcType.JoinRequest,
-                0x900,
-                new
-                {
-                    clientId = Client,
-                    session = RelaySession,
-                    service = "DirectTransport",
-                    name = "Pilot-023",
-                    remote = "127.0.0.1:1",
-                }
-            );
-            Assert(
-                _relay
-                    .Read(RelayIpcType.JoinAnswer, m => m.Correlation == 0x900)
-                    .Json.GetProperty("decision")
-                    .GetString() == "accept"
-            );
-            _relay.Send(
-                RelayIpcType.ClientMessage,
-                0,
-                new
-                {
-                    clientId = Client,
-                    session = RelaySession,
-                    messageId = 14,
-                    channel = 2,
-                    packet = Convert.ToBase64String(ClientConnectedFixture),
-                }
-            );
-            _relay.Read(
-                RelayIpcType.SessionUpdate,
-                m =>
-                    m.Json.GetProperty("clientId").GetUInt64() == Client
-                    && m.Json.TryGetProperty("attached", out System.Text.Json.JsonElement attached)
-                    && attached.ValueKind == System.Text.Json.JsonValueKind.True
-            );
+            foreach (ulong client in Clients)
+            {
+                ulong session = SessionOf(client);
+                uint correlation = 0x900 + (uint)(client - Client);
+                _relay.Send(
+                    RelayIpcType.JoinRequest,
+                    correlation,
+                    new
+                    {
+                        clientId = client,
+                        session,
+                        service = "DirectTransport",
+                        name = "Pilot-" + (client % 1000),
+                        remote = "127.0.0.1:" + (1 + client - Client),
+                    }
+                );
+                Assert(
+                    _relay
+                        .Read(RelayIpcType.JoinAnswer, m => m.Correlation == correlation)
+                        .Json.GetProperty("decision")
+                        .GetString() == "accept"
+                );
+                _relay.Send(
+                    RelayIpcType.ClientMessage,
+                    0,
+                    new
+                    {
+                        clientId = client,
+                        session,
+                        messageId = 14,
+                        channel = 2,
+                        packet = Convert.ToBase64String(ClientConnectedFixture),
+                    }
+                );
+                _relay.Read(
+                    RelayIpcType.SessionUpdate,
+                    m =>
+                        m.Json.GetProperty("clientId").GetUInt64() == client
+                        && m.Json.TryGetProperty(
+                            "attached",
+                            out System.Text.Json.JsonElement attached
+                        )
+                        && attached.ValueKind == System.Text.Json.JsonValueKind.True
+                );
+            }
             new Thread(() =>
             {
                 while (!_stop)
@@ -343,24 +410,27 @@ internal static partial class SelfTest
             }.Start();
         }
 
-        /// <param name="clientless">T-0354b: a clientless capture carries no client state.</param>
-        private static byte[] CaptureBytes(bool clientless = false)
+        /// <param name="clients">T-0354b: a clientless capture carries no client state.</param>
+        private static byte[] CaptureBytes(ulong[] clients)
         {
             using MemoryStream stream = new();
             using (BinaryWriter writer = new(stream, System.Text.Encoding.UTF8, leaveOpen: true))
             {
-                byte[] state = clientless ? [] : System.Text.Encoding.UTF8.GetBytes(ClientState);
+                byte[][] states = clients
+                    .Select(client => System.Text.Encoding.UTF8.GetBytes(StateOf(client)))
+                    .ToArray();
                 writer.Write(-1);
                 writer.Write(2);
-                writer.Write(clientless ? 0 : 1);
-                if (!clientless)
+                writer.Write(clients.Length);
+                for (int i = 0; i < clients.Length; i++)
                 {
-                    writer.Write(Client);
-                    writer.Write(state.Length);
+                    writer.Write(clients[i]);
+                    writer.Write(states[i].Length);
                 }
                 writer.Write(0);
                 writer.Write(2);
-                writer.Write(state);
+                foreach (byte[] state in states)
+                    writer.Write(state);
                 writer.Write(new byte[] { 4, 5 });
             }
             return stream.ToArray();
@@ -380,16 +450,19 @@ internal static partial class SelfTest
         )
         {
             const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
-            object session =
-                (
-                    (IDictionary)
-                        typeof(DirectGateway).GetField("_clients", Private)!.GetValue(_gateway)!
-                )[Client]
-                ?? throw new InvalidOperationException(
-                    "self-test: the client has no gateway session"
-                );
-            Array sessions = Array.CreateInstance(session.GetType(), 1);
-            sessions.SetValue(session, 0);
+            var all = (IDictionary)
+                typeof(DirectGateway).GetField("_clients", Private)!.GetValue(_gateway)!;
+            object[] crew = Clients
+                .Select(client =>
+                    all[client]
+                    ?? throw new InvalidOperationException(
+                        "self-test: client " + client + " has no gateway session"
+                    )
+                )
+                .ToArray();
+            Array sessions = Array.CreateInstance(crew[0].GetType(), crew.Length);
+            for (int i = 0; i < crew.Length; i++)
+                sessions.SetValue(crew[i], i);
             Task Once() =>
                 (Task)
                     typeof(DirectGateway)
@@ -1058,6 +1131,115 @@ internal static partial class SelfTest
             scripted.IndexOf("target import") < scripted.IndexOf("target adopt-ready"),
             "the adoption was asked for before the import"
         );
+    }
+
+    /// <summary>
+    /// SE-2237 (P3-HND-CREW): a crew of two and of four clients in one partition. Every client gets its own adopt-ready
+    /// call. When one of them is never ready on the target, the others, already adopted there, keep their sessions: the
+    /// handover commits with them and only the refused client is disconnected. When none is adopted, the handover rolls
+    /// back and every client is re-adopted on the source.
+    /// </summary>
+    private static void TestHandoverCrewAdopts()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("handover-crew-adopts: " + what);
+        }
+        foreach (int crew in new[] { 2, 4 })
+        foreach (string mode in new[] { "all", "one-refused", "one-leaves", "none" })
+        {
+            using var scripted = new ScriptedHandover((_, _) => 200, clients: crew)
+            {
+                AdoptReadyBody = "adopted 3 replicables\n",
+            };
+            ulong refused = scripted.Clients[1];
+            if (mode != "all")
+                scripted.AdoptReadyFor = (client, nth) =>
+                {
+                    if (mode != "none" && client != refused)
+                        return null;
+                    if (mode == "one-leaves" && nth == 1)
+                        scripted.Leave(client);
+                    return (503, "not ready: Transferred character entity is not ready\n");
+                };
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            Exception? failure = scripted.Handover(
+                ScriptedHandover.Partition,
+                null,
+                // A client that left is not waited for: the budget is long enough to tell.
+                TimeSpan.FromSeconds(mode == "one-leaves" ? 20 : 2)
+            );
+            elapsed.Stop();
+            string[] askedTarget = scripted
+                .Requests.Where(x => x.Call == "target adopt-ready")
+                .Select(x => x.Query["client"]!)
+                .Distinct()
+                .ToArray();
+            string[] readopted = scripted
+                .Requests.Where(x => x.Call == "source adopt-ready" || x.Call == "source adopt")
+                .Select(x => x.Query["client"]!)
+                .Distinct()
+                .ToArray();
+            string label = $"{crew} clients, {mode}";
+            if (mode == "one-leaves")
+                Check(
+                    elapsed.Elapsed < TimeSpan.FromSeconds(10),
+                    label + ": the Gateway waited for the client that left: " + elapsed.Elapsed
+                );
+            Console.WriteLine(
+                $"handover-crew-adopts: {label}: failure={failure?.GetType().Name ?? "none"} owner={scripted.Owner} "
+                    + $"disconnected=[{string.Join(", ", scripted.Disconnected.Keys)}] target=[{string.Join(", ", askedTarget)}] "
+                    + $"source=[{string.Join(", ", readopted)}] message={failure?.Message}"
+            );
+            Check(
+                askedTarget.Length == crew,
+                label + ": not every client was asked to adopt on the target"
+            );
+            foreach (ulong client in scripted.Clients)
+                Check(
+                    scripted.Requests.Any(x =>
+                        x.Call == "target adopt-ready"
+                        && x.Query["client"] == client.ToString()
+                        && x.Query["state"] == ScriptedHandover.StateOf(client)
+                        && x.Query["adopt"] == "true"
+                    ),
+                    label + ": client " + client + " was not asked with its own view"
+                );
+            if (mode == "none")
+            {
+                Check(failure is TimeoutException, label + ": the handover did not time out");
+                Check(
+                    failure!.Message.Contains("Transferred character entity is not ready"),
+                    label + ": the timeout does not say why: " + failure.Message
+                );
+                Check(scripted.Owner == "source", label + ": owner " + scripted.Owner);
+                Check(scripted.Disconnected.IsEmpty, label + ": a client's session was ended");
+                Check(
+                    readopted.Length == crew,
+                    label + ": not every client was re-adopted on the source"
+                );
+                continue;
+            }
+            Check(failure == null, label + ": the handover failed: " + failure?.Message);
+            Check(scripted.Owner == "target", label + ": owner " + scripted.Owner);
+            foreach (
+                ulong client in scripted.Clients.Where(x => mode != "one-leaves" || x != refused)
+            )
+                Check(
+                    scripted.Disconnected.ContainsKey(client)
+                        == (mode == "one-refused" && client == refused),
+                    label
+                        + ": client "
+                        + client
+                        + (scripted.Disconnected.ContainsKey(client) ? " was" : " was not")
+                        + " disconnected"
+                );
+            Check(
+                scripted.Count("target adopt") == 0,
+                label + ": a client adopted on readiness was asked to adopt again"
+            );
+        }
     }
 
     private static void TestHandoverAdoptReadyTransportFailure()
