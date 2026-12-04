@@ -38,6 +38,21 @@ internal static partial class SelfTest
         gateway.TestHeldRecipients = partition =>
             partition == 43 ? [("eu-0", 201UL), ("eu-0", 202UL)] : [("home-0", 101UL)];
 
+        // mr-design's join review of package t: a client adopted on a handover's target while the Gateway waits for a
+        // silent source's tee is still routed to the source. The line goes to the node its link is attached to.
+        IPEndPoint source = new(IPAddress.Loopback, 27101),
+            target = new(IPAddress.Loopback, 27102);
+        (string, IPEndPoint)[] served = [("eu-0", source), ("eu-1", target)];
+        Check(
+            DirectGateway.NoticeNode("eu-0", new IPEndPoint(IPAddress.Loopback, 27102), served)
+                == "eu-1"
+                && DirectGateway.NoticeNode("eu-0", source, served) == "eu-0"
+                && DirectGateway.NoticeNode("eu-0", null, served) == "eu-0"
+                && DirectGateway.NoticeNode("eu-0", new IPEndPoint(IPAddress.Loopback, 9), served)
+                    == "eu-0",
+            "the held line does not go to the node the client is attached to"
+        );
+
         gateway.HeldPartitionNotice(43, true);
         gateway.HeldPartitionNotice(43, false);
         Check(
