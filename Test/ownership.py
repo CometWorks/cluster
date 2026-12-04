@@ -31,17 +31,20 @@ def _at(line: str) -> datetime | None:
 def discard_vs_thaw(target_lines: list[str], source_lines: list[str]) -> list[dict]:
     """Per transfer that has both a ``phase=discard`` on the target and a ``phase=thaw`` on the source: the times and
     how many ms the discard came before the thaw (negative: after). Both hosts log local wall time in one time zone,
-    so the difference also carries their clock offset (NTP: a few ms on the LAN)."""
+    so the difference also carries their clock offset (NTP: a few ms on the LAN). ``noop`` marks a discard of a
+    transfer the target never created (``error=KeyNotFoundException``: the prepare-import never arrived), which has
+    nothing to discard and so no order to keep."""
     def phases(lines, phase):
         out = {}
         for line in lines:
             match = re.search(rf"handover_phase transferId=(\S+) .*phase={phase}\b", line)
             if match and (at := _at(line)) and match.group(1) not in out:
-                out[match.group(1)] = at
+                out[match.group(1)] = (at, "error=KeyNotFoundException" in line)
         return out
 
     discards, thaws = phases(target_lines, "discard"), phases(source_lines, "thaw")
-    return [{"transfer": transfer, "discardAt": discards[transfer].isoformat(timespec="milliseconds"),
-             "thawAt": thaws[transfer].isoformat(timespec="milliseconds"),
-             "discardBeforeThawMs": round((thaws[transfer] - discards[transfer]).total_seconds() * 1000)}
+    return [{"transfer": transfer, "discardAt": discards[transfer][0].isoformat(timespec="milliseconds"),
+             "thawAt": thaws[transfer][0].isoformat(timespec="milliseconds"),
+             "discardBeforeThawMs": round((thaws[transfer][0] - discards[transfer][0]).total_seconds() * 1000),
+             "noop": discards[transfer][1]}
             for transfer in sorted(set(discards) & set(thaws))]

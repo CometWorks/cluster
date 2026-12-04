@@ -58,6 +58,14 @@ class DiscardThaw(unittest.TestCase):
         source = ["2026-12-04 14:31:14.034: [ClusterPlugin] handover_phase transferId=t1 partition=5 phase=thaw"]
         self.assertEqual(discard_vs_thaw(self.TARGET, source)[0]["discardBeforeThawMs"], -100)
 
+    def test_noop_discard_after_thaw_is_marked(self):
+        target = ["2026-12-04 17:56:08.368: [ClusterPlugin] handover_phase transferId=t1 partition=5 phase=discard "
+                  "gameThreadMs=0.5 entities=0 bytes=0 error=KeyNotFoundException"]
+        source = ["2026-12-04 17:56:07.653: [ClusterPlugin] handover_phase transferId=t1 partition=5 phase=thaw"]
+        [row] = discard_vs_thaw(target, source)
+        self.assertEqual((row["discardBeforeThawMs"], row["noop"]), (-715, True))
+        self.assertFalse(discard_vs_thaw(self.TARGET, source)[0]["noop"])
+
     def test_unmatched_transfers_are_left_out(self):
         source = ["2026-12-04 14:31:14.268: [ClusterPlugin] handover_phase transferId=t2 partition=5 phase=thaw"]
         self.assertEqual(discard_vs_thaw(self.TARGET, source), [])

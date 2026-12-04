@@ -285,7 +285,8 @@ def p2_region_link_loss(bench) -> None:
     imported = sorted({transfer for transfer in thawed
                        if _lines(bench, "node-2", rf"handover_phase transferId={transfer} .*phase=import_activate")})
     # How long the frozen double was seen (poll every ~0.1 s plus a /diag round trip), and, per aborted transfer,
-    # the target's discard against the source's thaw: the discard must come first.
+    # the target's discard against the source's thaw: the discard must come first, unless it was a no-op (the
+    # prepare-import never reached the target, which the Gateway fenced before the thaw).
     frozen_span = (round(frozen_doubles[-1]["atS"] - frozen_doubles[0]["atS"], 2) if frozen_doubles else None)
     phase = rf"handover_phase transferId=\S+ partition={partition} .*phase="
     order = discard_vs_thaw(_lines(bench, "node-2", phase + "discard"), _lines(bench, "node-1", phase + "thaw"))
@@ -298,7 +299,7 @@ def p2_region_link_loss(bench) -> None:
     bench.check("cut during a cross-region handover: never two live owners while the link returned"
                 f" ({polls} polls over 40 s)", not doubled, json.dumps(doubled)[:400])
     bench.check("cut during a cross-region handover: every aborted import was discarded before the source thawed",
-                all(row["discardBeforeThawMs"] >= 0 for row in order), json.dumps(order))
+                all(row["discardBeforeThawMs"] >= 0 or row["noop"] for row in order), json.dumps(order))
     bench.check("cut during a cross-region handover: the target imported no transfer whose source was thawed",
                 not imported, json.dumps(imported))
 
