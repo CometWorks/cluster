@@ -247,12 +247,22 @@ def p2_region_link_loss(bench) -> None:
         cut(False)
     # SE-2235: a body still in flight lands when the link returns, so a snapshot at the end cannot see a second copy
     # that lived for 0.3 s. Ownership is polled from the return until 40 s after it, and the logs are checked below.
-    returned, polls, doubled = time.time(), 0, []
+    # Only live copies count as two owners: a target that holds a frozen, never-committed import copy until the
+    # abort discards it owns nothing yet. Those frozen doubles are kept as evidence.
+    def copies(snapshot):
+        return [(node, partition["partitionId"], bool(entity.get("frozen")))
+                for node, section in bench.sections(snapshot).items() for partition in section["partitions"]
+                for entity in partition["entities"] or [] if entity["entityId"] == big]
+
+    returned, polls, doubled, frozen_doubles = time.time(), 0, [], []
     while time.time() - returned < 40 or worker.is_alive():
-        seen = bench.entity_owner(bench.diag("entities"), big)
+        seen = copies(bench.diag("entities"))
         polls += 1
-        if len(seen) > 1:
-            doubled.append({"atS": round(time.time() - returned, 2), "places": seen})
+        live = [(node, partition) for node, partition, frozen in seen if not frozen]
+        if len(live) > 1:
+            doubled.append({"atS": round(time.time() - returned, 2), "places": live})
+        elif len(seen) > 1:
+            frozen_doubles.append({"atS": round(time.time() - returned, 2), "copies": seen})
         if time.time() - returned > 320:
             break
         time.sleep(0.1)
@@ -266,10 +276,11 @@ def p2_region_link_loss(bench) -> None:
     imported = sorted({transfer for transfer in thawed
                        if _lines(bench, "node-2", rf"handover_phase transferId={transfer} .*phase=import_activate")})
     bench.record("handover-cut", {"answers": answers, "places": big_places, "polls": polls, "doubled": doubled,
+                                  "frozenDoubles": frozen_doubles,
                                   "thawedTransfers": sorted(thawed), "importedAfterThaw": imported})
     bench.check("cut during a cross-region handover: the grid has exactly one owner afterwards", len(big_places) == 1,
                 json.dumps(big_places))
-    bench.check("cut during a cross-region handover: never two owners while the link returned"
+    bench.check("cut during a cross-region handover: never two live owners while the link returned"
                 f" ({polls} polls over 40 s)", not doubled, json.dumps(doubled)[:400])
     bench.check("cut during a cross-region handover: the target imported no transfer whose source was thawed",
                 not imported, json.dumps(imported))
