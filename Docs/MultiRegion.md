@@ -379,7 +379,18 @@ node, which drops its sim speed far below 1 at 220 ms.
   ([SE-2213](https://tasks.cometworks.se/tasks/SE-2213)), and stopping Quasar.Host leaves region
   relays to the system's kill ([SE-2206](https://tasks.cometworks.se/tasks/SE-2206)).
 - A refused join shows no reason on the client ([SE-2214](https://tasks.cometworks.se/tasks/SE-2214)).
-- Everything so far ran on one machine with delay added (`tc netem`, or two network namespaces
-  joined by a WireGuard tunnel with `CLUSTER_MR_TUNNEL=wg`). No run used two separate machines, a VPN
-  between two separate machines or a real Steam logon of a second relay. The Octahedron deployment,
-  its rehearsal on a test cluster with a second host, and the real remote host are [SE-2218](https://tasks.cometworks.se/tasks/SE-2218).
+- While a handover waits for a source that stopped answering, the client adopted on the target
+  sees the "paused" line only when the handover commits or rolls back, together with the "running
+  again" line: up to the 60 s cap late. The open switch holds every server packet until then, the
+  line included. Paused lines at a held or re-adopted source arrive on time
+  ([SE-2270](https://tasks.cometworks.se/tasks/SE-2270)).
+- A region player's handover inside their region freezes them for about 1.3 s (see "What a region
+  player feels"). Faster region handovers are follow-ups
+  ([SE-2265](https://tasks.cometworks.se/tasks/SE-2265),
+  [SE-2266](https://tasks.cometworks.se/tasks/SE-2266),
+  [SE-2267](https://tasks.cometworks.se/tasks/SE-2267)).
+- The acceptance runs used one machine with delay added (`tc netem`, or two network namespaces
+  joined by a WireGuard tunnel with `CLUSTER_MR_TUNNEL=wg`) and two separate machines joined by a
+  real WireGuard tunnel at 110 ± 10 ms each way. No run used a real Steam logon of a second relay.
+  The Octahedron deployment, its rehearsal on a test cluster with a second host, and the real
+  remote host are [SE-2218](https://tasks.cometworks.se/tasks/SE-2218).
