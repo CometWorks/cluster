@@ -253,6 +253,26 @@ internal sealed partial class ClusterControlServer
             || (candidate[whole] & (0xff << (8 - bits))) == (bytes[whole] & (0xff << (8 - bits)));
     }
 
+    /// <summary>SE-2237 diagnostics: TCP_NODELAY of the connection serving <paramref name="context"/> (managed HttpListener).</summary>
+    private static string SocketNoDelay(HttpListenerContext context)
+    {
+        try
+        {
+            const System.Reflection.BindingFlags Field =
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            object connection = context.GetType().GetField("_connection", Field)?.GetValue(context);
+            return
+                connection?.GetType().GetField("_socket", Field)?.GetValue(connection)
+                    is System.Net.Sockets.Socket socket
+                ? socket.NoDelay.ToString()
+                : "unknown";
+        }
+        catch (Exception e)
+        {
+            return e.GetType().Name;
+        }
+    }
+
     [ThreadStatic]
     private static long t_receivedAtMs;
 
@@ -2285,7 +2305,20 @@ internal sealed partial class ClusterControlServer
                 // SE-2192 §9: the target fetches the sector from here; the gateway gets the rest.
                 if (transferId.HasValue && context.Request.QueryString["keep"] == "true")
                     body = KeepCapture(context, transferId.Value, body);
+                string noDelay = SocketNoDelay(context);
                 Write(context, 200, "application/octet-stream", body);
+                // SE-2237: when the answer went to the socket. Against the gateway's capture_call it says whether a
+                // slow remote capture waited here or on the way back (on the delayed rig it costs a round trip more).
+                Log(
+                    "capture_response transferId="
+                        + transferId
+                        + " writtenAtMs="
+                        + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                        + " bytes="
+                        + body.Length
+                        + " noDelay="
+                        + noDelay
+                );
                 return;
             }
 
@@ -6882,15 +6915,34 @@ internal sealed partial class ClusterControlServer
         };
         // SE-2221: on the heartbeats' warm connection. A new client per call cost a TCP handshake on top of the request:
         // two round trips before every import to, and every save copy from, a node across the region link.
-        using StringContent content = new StringContent(
-            JsonSerializer.Serialize(validation),
-            System.Text.Encoding.UTF8,
-            "application/json"
-        );
-        using HttpResponseMessage response = ClusterRuntime
-            .RegistryClient.PostAsync(gateway + "/registry/grants/validate", content)
-            .GetAwaiter()
-            .GetResult();
+        string body = JsonSerializer.Serialize(validation);
+        HttpResponseMessage Validate()
+        {
+            using StringContent content = new StringContent(
+                body,
+                System.Text.Encoding.UTF8,
+                "application/json"
+            );
+            return ClusterRuntime
+                .RegistryClient.PostAsync(gateway + "/registry/grants/validate", content)
+                .GetAwaiter()
+                .GetResult();
+        }
+        HttpResponseMessage answer;
+        try
+        {
+            answer = Validate();
+        }
+        catch (HttpRequestException e) when (e.StatusCode == null)
+        {
+            // SE-2237: validating a grant changes nothing, so a transport failure is asked once more, on a new
+            // connection. The rig (1 % loss) found the pooled connection already reset by the Gateway's side
+            // ("Connection reset by peer" in the pool's usability check), and the import failed with it, rolling the
+            // handover back.
+            Log("grant validation failed on transport, asking again: " + e.Message);
+            answer = Validate();
+        }
+        using HttpResponseMessage response = answer;
         if (!response.IsSuccessStatusCode)
             throw new UnauthorizedAccessException("Registry rejected transfer grant");
     }
