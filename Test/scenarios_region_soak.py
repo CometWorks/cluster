@@ -139,13 +139,15 @@ def p2_region_soak(bench) -> None:
         where = character_place(client_id)
         if where is None:
             return None
-        state = bench.cluster.node(where[0], f"/inv-dupe-test-state?entity=0&client={client_id}")
+        entity = bench._server_character(client_id)
+        state = bench.cluster.node(where[0], f"/inv-dupe-test-state?entity={entity}&client={client_id}")
         return where[0], sum(i["amount"] for i in state.get("items") or [] if i.get("subtype") == "Iron")
 
     ore = {}
     for client_id in movers:
         node, before = wait_until(lambda: iron(client_id), 120, f"client {client_id}'s character")
-        _post(bench, node, f"/inv-dupe-test-add?entity=0&client={client_id}&type=Ore&subtype=Iron&amount=100")
+        _post(bench, node, f"/inv-dupe-test-add?entity={bench._server_character(client_id)}&client={client_id}"
+                           "&type=Ore&subtype=Iron&amount=100")
         ore[client_id] = before + 100
     bench.record("ore-start", ore)
 
