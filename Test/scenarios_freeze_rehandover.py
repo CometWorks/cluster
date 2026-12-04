@@ -77,7 +77,16 @@ def p2_freeze_rehandover(bench) -> None:
     first: dict = {}
     bench.cluster.node(TARGET, "/cluster/debug/hold-adopt?on=true", "POST")
     bench.cluster.post("/automatic/resume")
-    first["migrate"] = bench.cluster.post(f"/balance/migrate?partition={partition}&target={TARGET}")
+
+    def migrate():
+        try:
+            return bench.cluster.post(f"/balance/migrate?partition={partition}&target={TARGET}") or {"ok": True}
+        except ClusterError as error:  # 503 until the resumed loop has a fresh partition report
+            first.setdefault("refusals", []).append(str(error)[:160])
+            time.sleep(2)
+            return None
+
+    first["migrate"] = wait_until(migrate, 90, "the pinned migration to be accepted")
     wait_until(lambda: len(gateway_lines(rf"partition={partition} state=imported")) > imported_before or None, 60,
                "the first handover's import")
     pid = bench.cluster._node_pid(TARGET)
