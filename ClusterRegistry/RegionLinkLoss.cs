@@ -168,6 +168,9 @@ internal sealed partial class GatewayRegistry
     /// for its node: lapsed by then, the window decides; still heartbeating, the partition expires as before. Caller
     /// holds _lock.
     /// </summary>
+    /// SE-2199 (v-ll3): the same after a return. The window closes on the node's own heartbeat, and a partition that
+    /// lapsed inside the window waits one TTL from the return for the node's partition heartbeat, as the node itself does
+    /// (<see cref="LinkLossHeld"/>).
     private bool RegionPartitionGrace(
         NodeRegistration holder,
         PartitionOwnership owner,
@@ -176,7 +179,13 @@ internal sealed partial class GatewayRegistry
         IsRegionHost(holder.Host)
         && holder.State is NodeState.Active or NodeState.Closed
         && holder.LeaseExpires > now
-        && now < owner.LeaseExpires + _leaseTtl;
+        && (
+            now < owner.LeaseExpires + _leaseTtl
+            || _linkLoss.TryGetValue(holder.Host!, out LinkLossWindow? window)
+                && window is { Resumed: { } back, Expired: false }
+                && owner.LeaseExpires <= back
+                && now < back + _leaseTtl
+        );
 
     /// <summary>A heartbeat of a node on a region host was accepted: its window, if open, closes. Caller holds _lock.</summary>
     private void LinkLossHeard(NodeRegistration node, DateTimeOffset now)
