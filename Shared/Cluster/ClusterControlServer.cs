@@ -3055,6 +3055,8 @@ internal sealed partial class ClusterControlServer
                         ?? throw new ArgumentException("Missing client query parameter")
                 );
                 string state = context.Request.QueryString["state"] ?? string.Empty;
+                if (ClusterSeams.HoldAdoptReady?.Invoke() == true)
+                    throw new InvalidOperationException("held by the test seam hold-adopt");
                 Invoke(() =>
                 {
                     PrepareClientAdoption(client, state);
