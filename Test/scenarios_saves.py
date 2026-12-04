@@ -729,12 +729,35 @@ def p1_hnd_04(bench) -> None:
 p1_hnd_04.split_step = "to-counters"
 
 
+def _relay_session(bench) -> dict:
+    """SE-2237: gateway-rs's view of the counters client: its link, whether it is switching, its held packets."""
+    status = bench.cluster.get("/transport/status")
+    return next((row for row in status.get("relaySessions") or [] if row.get("clientId") == CLIENT_ID), {})
+
+
+def _chat_lines(bench, text: str) -> int:
+    page = bench.cluster.node("wa-1", "/chat-history?cursor=0&limit=500")
+    return sum(1 for message in page.get("messages") or [] if message.get("text") == text)
+
+
+#: SE-2237: how long node-2 keeps the corrupted import in flight (the Gateway gives an import 10 s).
+HND04R_IMPORT_HOLD_SECONDS = 7
+
+
 def p1_hnd_04r(bench) -> None:
     """SE-2228: a handover rolled back after its capture. The source held its sends to the client from the export on;
-    the rollback resumes them from the same packet ids, and the client's inventory view keeps up."""
+    the rollback resumes them from the same packet ids, and the client's inventory view keeps up.
+
+    SE-2237: the client's binding moves to the target while it imports. Node-2 holds the corrupted import in flight;
+    meanwhile the client sends a chat line and makes one inventory move. gateway-rs holds both (switching) instead of
+    sending them to the target, and after the rollback both land on the source exactly once."""
     (api, partition, _, _, grid, _, source_min, destination_min, item, amounts) = _counters(bench)
     ids = lambda: bench.cluster.node("node-1", f"/client-packet-ids?client={CLIENT_ID}")
+    home = _relay_session(bench)
+    bench.check("gateway-rs reports the client's session (relaySessions)", bool(home.get("link")), json.dumps(home))
+    marker = f"se2237-in-flight-{int(time.time())}"
     bench.cluster.node("node-2", "/cluster/debug/corrupt-import?field=DisplayName", "POST")
+    bench.cluster.node("node-2", f"/cluster/debug/hold-import?seconds={HND04R_IMPORT_HOLD_SECONDS}", "POST")
     handover = _PausedHandover(bench, partition)
     try:
         pause = handover.wait_pause(label="rollback handover")
@@ -746,11 +769,59 @@ def p1_hnd_04r(bench) -> None:
                     and all(in_pause.get(key) == at_pause.get(key) for key in ("stateSync", "streaming")),
                     f"{at_pause} -> {in_pause}")
         handover.release(pause["transferId"])
+
+        # The import is held on node-2 and the client's binding has moved there: the client acts now.
+        # The binding moves as the import starts (SE-2237), and node-2 then holds the import for the hold's seconds.
+        moved = None
+        deadline = time.time() + HND04R_IMPORT_HOLD_SECONDS
+        while moved is None and time.time() < deadline:
+            row = _relay_session(bench)
+            if row.get("link") and row.get("link") != home.get("link"):
+                moved = row
+            else:
+                time.sleep(0.1)
+        bench.check("the client's binding moved to the target while it imported", moved is not None,
+                    json.dumps(_relay_session(bench)))
+        in_flight = []
+        if moved is not None:
+            # Sampled alongside: the client's Remote calls return only once the rollback answers them.
+            def sample():
+                deadline = time.time() + HND04R_IMPORT_HOLD_SECONDS + 5
+                while time.time() < deadline:
+                    row = _relay_session(bench)
+                    if row.get("link") is None:  # no answer this time
+                        time.sleep(0.2)
+                        continue
+                    if row.get("link") != moved["link"]:
+                        return
+                    in_flight.append({"at": time.time(), **{key: row.get(key)
+                                                            for key in ("link", "switching", "clientBacklog")}})
+                    time.sleep(0.2)
+            sampler = threading.Thread(target=sample, daemon=True)
+            sampler.start()
+            api.send_chat(marker)
+            chat_sent = time.time()
+            _grid_ops(api, {"sets": [
+                {"type": "inventory_transfer", "gridId": grid, "min": source_min, "inventoryIndex": 0, "itemId": item,
+                 "destinationGridId": grid, "destinationMin": destination_min, "destinationInventoryIndex": 0,
+                 "amountRaw": COUNTERS_UNIT_RAW}]})
+            sampler.join(HND04R_IMPORT_HOLD_SECONDS + 10)
+        else:
+            chat_sent = None
+        bench.record("in-flight-relay", {"home": home.get("link"), "target": (moved or {}).get("link"),
+                                         "chatSent": chat_sent, "samples": in_flight})
+        # gateway-rs forwards a client packet only when the session is not switching (relay/src/lib.rs): a target-bound
+        # sample after the chat line was sent, and switching in every one, means it was held, not sent to the target.
+        bench.check("the chat line was sent while the client was bound to the target, and gateway-rs held it (switching)",
+                    chat_sent is not None and any(row["at"] > chat_sent for row in in_flight)
+                    and all(row["switching"] is True for row in in_flight),
+                    json.dumps({"chatSent": chat_sent, "samples": in_flight}))
         handover.finish()
         bench.check("the corrupted import rolled the handover back", handover.error is not None,
                     str(handover.result)[:200])
     finally:
         handover.release_all()
+        bench.cluster.node("node-2", "/cluster/debug/hold-import?seconds=0", "POST")
         bench.cluster.node("node-2", "/cluster/debug/corrupt-import?field=", "POST")
         bench.cluster.post("/registry/handover-blocked/clear?partition=" + str(partition))
     owner = next((row["Node"] for row in _owners(bench) if row["Partition"] == partition), None)
@@ -764,13 +835,24 @@ def p1_hnd_04r(bench) -> None:
         return after.get("connected") and after.get("suspended") is False and moved > 0
     bench.check("after the rollback the source sends to the client again, on from the held ids",
                 _poll(resumed, 30) is not None, f"at the pause {at_pause}, after {after}")
+    back = _poll(lambda: (lambda row: row if row.get("link") == home.get("link") and row.get("switching") is False
+                          and row.get("clientBacklog") == 0 else None)(_relay_session(bench)), 30)
+    bench.check("gateway-rs routes the client to the source again with nothing left held", back is not None,
+                json.dumps(_relay_session(bench)))
+    bench.check("the chat line sent during the import reached the World Authority",
+                _poll(lambda: _chat_lines(bench, marker) or None, 30) is not None, marker)
+    time.sleep(3)
+    bench.check("the chat line sent during the import landed exactly once", _chat_lines(bench, marker) == 1,
+                f"{_chat_lines(bench, marker)} lines '{marker}'")
 
     transfers = _grid_ops(api, {"sets": [
         {"type": "inventory_transfer", "gridId": grid, "min": source_min, "inventoryIndex": 0, "itemId": item,
          "destinationGridId": grid, "destinationMin": destination_min, "destinationInventoryIndex": 0,
          "amountRaw": COUNTERS_UNIT_RAW} for _ in range(COUNTERS_TRANSFERS)]})
     bench.record("rollback-transfers", transfers)
-    expected = (COUNTERS_TOTAL_RAW - COUNTERS_TRANSFERS * COUNTERS_UNIT_RAW, COUNTERS_TRANSFERS * COUNTERS_UNIT_RAW)
+    # SE-2237: plus the one move made during the import, applied on the source exactly once.
+    moved_raw = (COUNTERS_TRANSFERS + 1) * COUNTERS_UNIT_RAW
+    expected = (COUNTERS_TOTAL_RAW - moved_raw, moved_raw)
     final = (None, None)
 
     def converged():
@@ -780,7 +862,7 @@ def p1_hnd_04r(bench) -> None:
         except Exception:  # noqa: BLE001 - the client may briefly have no view of the grid
             return None
         return final == expected
-    bench.check("the client sees every inventory change made after the rollback",
+    bench.check("the client sees every inventory change made after the rollback, and the in-flight move once",
                 _poll(converged, HANDOVER_TIMEOUT) is not None, f"{final[0]}/{final[1]}")
     records = {name: bench.cluster.node("node-1", f"/inv-dupe-test-state?grid={grid}&cell="
                                                   + ",".join(str(axis) for axis in block_min) + f"&client={CLIENT_ID}")

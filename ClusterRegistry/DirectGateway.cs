@@ -11085,39 +11085,56 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// </summary>
     private async Task<HandoverCapture> FencedCapture(string url, ulong partition, bool keep)
     {
+        // SE-2237: the send time, against the node's capture_request receivedAtMs (both UTC).
+        long sentAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Stopwatch watch = Stopwatch.StartNew();
         try
         {
-            if (!keep)
-                return HandoverCapture.Parse(await _http.GetByteArrayAsync(url));
-            // SE-2192 §9: the source keeps the sector for the target and answers without it.
-            using HttpResponseMessage response = await _http.GetAsync(url + "&keep=true");
-            response.EnsureSuccessStatusCode();
-            HandoverCapture capture = HandoverCapture.Parse(
-                await response.Content.ReadAsByteArrayAsync()
-            );
-            if (!response.Headers.TryGetValues("X-Capture-Sector-Sha256", out var hash))
-                return capture; // a source without §9 answered the full capture
-            return capture with
-            {
-                Kept = new KeptSector(
-                    int.Parse(
-                        response.Headers.GetValues("X-Capture-Sector-Bytes").First(),
-                        CultureInfo.InvariantCulture
-                    ),
-                    long.Parse(
-                        response.Headers.GetValues("X-Capture-Sector-Body-Bytes").First(),
-                        CultureInfo.InvariantCulture
-                    ),
-                    hash.First()
-                ),
-            };
+            return await Fetch();
         }
-        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Conflict)
+        finally
         {
-            throw new RegistryApplyPendingRefusal(
-                $"Partition {partition} capture refused: a registry request about it is unanswered on the source",
-                e
+            Console.WriteLine(
+                $"capture_call partition={partition} sentAtMs={sentAtMs} ms={watch.ElapsedMilliseconds} url={url.Split('?')[0]}"
             );
+        }
+
+        async Task<HandoverCapture> Fetch()
+        {
+            try
+            {
+                if (!keep)
+                    return HandoverCapture.Parse(await _http.GetByteArrayAsync(url));
+                // SE-2192 §9: the source keeps the sector for the target and answers without it.
+                using HttpResponseMessage response = await _http.GetAsync(url + "&keep=true");
+                response.EnsureSuccessStatusCode();
+                HandoverCapture capture = HandoverCapture.Parse(
+                    await response.Content.ReadAsByteArrayAsync()
+                );
+                if (!response.Headers.TryGetValues("X-Capture-Sector-Sha256", out var hash))
+                    return capture; // a source without §9 answered the full capture
+                return capture with
+                {
+                    Kept = new KeptSector(
+                        int.Parse(
+                            response.Headers.GetValues("X-Capture-Sector-Bytes").First(),
+                            CultureInfo.InvariantCulture
+                        ),
+                        long.Parse(
+                            response.Headers.GetValues("X-Capture-Sector-Body-Bytes").First(),
+                            CultureInfo.InvariantCulture
+                        ),
+                        hash.First()
+                    ),
+                };
+            }
+            catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Conflict)
+            {
+                throw new RegistryApplyPendingRefusal(
+                    $"Partition {partition} capture refused: a registry request about it is unanswered on the source",
+                    e
+                );
+            }
         }
     }
 
@@ -13415,6 +13432,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             relayNodes = relay.Status is { } relayStatus
             && relayStatus.TryGetProperty("nodes", out JsonElement relayNodes)
                 ? relayNodes
+                : (JsonElement?)null,
+            // SE-2237: gateway-rs's own view of each session (link, switching, client backlog), which decides where a
+            // client packet goes. P1-HND-04R reads it to show a failed handover's client packets were held, not sent on.
+            relaySessions = relay.Status is { } relaySessionStatus
+            && relaySessionStatus.TryGetProperty("sessions", out JsonElement relaySessions)
+                ? relaySessions
                 : (JsonElement?)null,
             recentDisconnects = _disconnects.ToArray(),
         };
