@@ -34,6 +34,19 @@ internal sealed partial class GatewayRegistry
         StringComparer.OrdinalIgnoreCase
     );
 
+    /// <summary>SE-2235: node epochs whose lease lapsed because their region host's link-loss window ran out.</summary>
+    private readonly HashSet<(string Node, long Epoch)> _linkLossDead = [];
+
+    /// <summary>
+    /// SE-2235: whether this node epoch lost its lease to a link-loss window that ran out, not to a failure of its own.
+    /// A target lost that way did not die of the import it was running, so it does not count toward HandoverBlocked.
+    /// </summary>
+    public bool DiedOfLinkLoss(string node, long epoch)
+    {
+        lock (_lock)
+            return _linkLossDead.Contains((node, epoch));
+    }
+
     /// <summary><c>CLUSTER_REGION_LINK_HOSTS</c> = "host[=seconds],...": region hosts without a relay of their own.</summary>
     internal static Dictionary<string, double> RegionLinkHostsFrom(
         IEnumerable<RegionRelayOptions>? relays,
@@ -114,6 +127,7 @@ internal sealed partial class GatewayRegistry
                         + "its nodes' leases lapse now, they are declared Dead and the main host recovers their partitions from saves"
                 );
             }
+            _linkLossDead.Add((node.Node, node.Epoch));
             return false;
         }
         if (node.LeaseExpires > now)

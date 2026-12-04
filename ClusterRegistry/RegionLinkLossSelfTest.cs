@@ -122,6 +122,13 @@ internal static partial class SelfTest
                         "long cut: the region nodes are Dead after the window"
                     );
                     MultiHostCheck(
+                        registry.DiedOfLinkLoss(r1.Node, r1.Epoch)
+                            && registry.DiedOfLinkLoss(r2.Node, r2.Epoch)
+                            && !registry.DiedOfLinkLoss(m1.Node, m1.Epoch),
+                        S,
+                        "long cut: the region nodes are recorded as lost to the link, not as failed (SE-2235)"
+                    );
+                    MultiHostCheck(
                         Owner(registry, 7) != "r1" && Owner(registry, 8) != "r2",
                         S,
                         $"long cut: their partitions are released for recovery ({Owner(registry, 7)}, {Owner(registry, 8)})"
@@ -290,6 +297,11 @@ internal static partial class SelfTest
                             && registry.LinkLossStatus().Single().State == "up",
                         S,
                         "one silent node of a live host: Dead at its TTL, no window"
+                    );
+                    MultiHostCheck(
+                        !registry.DiedOfLinkLoss(r1.Node, r1.Epoch),
+                        S,
+                        "one silent node of a live host: its death is its own, not the link's (SE-2235)"
                     );
                 }
             );
