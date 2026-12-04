@@ -363,6 +363,7 @@ internal static partial class SelfTest
         ("capture-gzip", TestCaptureGzip),
         ("handover-import-failure-readopts", TestHandoverImportFailureReadopts),
         ("handover-silent-target-keeps-client", TestHandoverSilentTargetKeepsClient),
+        ("handover-silent-source-tee", TestHandoverSilentSourceTee),
         ("handover-switch-failure", TestHandoverSwitchFailure),
         ("handover-pass-skips-closed-node-item", TestHandoverPassSkipsClosedNodeItem),
         ("closed-node-placeholder-drains", TestClosedNodePlaceholderDrains),
