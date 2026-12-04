@@ -121,6 +121,11 @@ def regions() -> bool:
     return enabled() and os.environ.get("CLUSTER_MR_REGIONS") == "1"
 
 
+def host_count() -> int:
+    """Hosts of the run from the environment alone (usable at import time, before the rig's settings are complete)."""
+    return 3 if os.environ.get("CLUSTER_MR_REMOTE2_HOST", "").strip() else 2
+
+
 def region_names() -> list[str]:
     """The run's regions, the main one first."""
     return [MAIN_REGION, *REMOTE_REGIONS[: len(load().remotes)]]
