@@ -1437,7 +1437,9 @@ internal sealed partial class DirectGateway
                     attached = link != null && ReferenceEquals(session.AttachedLink, link),
                     routable,
                     switching = session.SwitchingBackend,
-                    attachPending = Volatile.Read(ref session.AttachRetryStarted) != 0,
+                    // SE-2199: gateway-rs holds the backlog's age for a pending attach; a link-loss hold is one too.
+                    attachPending = Volatile.Read(ref session.AttachRetryStarted) != 0
+                        || session.LinkLossHeld,
                     bufferServer = session.BufferServerPackets,
                     suppressJoin = session.SuppressJoinMessages,
                     validationLink = session.ValidationLink?.Endpoint.ToString(),
