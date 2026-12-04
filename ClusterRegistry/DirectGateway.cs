@@ -495,6 +495,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
             // SE-2197: link-loss windows for the region hosts (relay hosts, CLUSTER_REGION_LINK_HOSTS).
             _registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(options.RegionRelays);
+            // SE-2235: a source held for an unreachable target waits at least the longest region link hold.
+            if (_registry.RegionLinkHosts.Count != 0)
+                HeldSourceFloor = TimeSpan.FromSeconds(
+                    Math.Max(HeldSourceFloor.TotalSeconds, _registry.RegionLinkHosts.Values.Max())
+                );
+            HeldPartitionChanged = HeldPartitionNotice;
             if (_registry.RegionLinkHosts.Count != 0)
                 Console.WriteLine(
                     "Region link loss: "
@@ -12043,6 +12049,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         if (
             TargetDiedMidHandover(handover, action, targetNodeLive)
             && !_declaredDeadTargets.TryRemove(handover.Id, out _)
+            && !registry.DiedOfLinkLoss(handover.TargetNode, handover.TargetEpoch)
         )
             registry.RecordValidationAbort(
                 handover.Partition,
