@@ -1,0 +1,92 @@
+# Two-host delayed rig (multi-region)
+
+`rig.py` runs scenarios of the suite with each scenario's cluster spread over two hosts, with or
+without a netem delay on the cluster traffic between them, and prints a pass/fail line per
+scenario. It is the baseline tool of the multi-region work (SE-2189, SE-2190): it shows which
+scenarios a WAN latency between hosts breaks.
+
+| File | What it is |
+| --- | --- |
+| `rig.py` | one run: RAM check on both hosts, delay applied and measured (or measured clear), `run_suite.py` with `CLUSTER_MR=1`, delay measured and cleared, summary |
+| `netem.py` | `apply`, `clear`, `status`, `verify` of the delay on both hosts |
+| `remote.py` | the bench's two-host mode: the scenario's hosts file, the remote host's preparation, the log mirror |
+| `rigconfig.py` | the `CLUSTER_MR_*` settings (`host.env`, see `host.env.example`) |
+| `netns-bed.sh`, `uplink.py` | `--bed netns`: both "hosts" on this machine in unprivileged namespaces |
+
+## Topology
+
+The main host (the one running the suite) has the Gateway, the Registry, the World Authority, the
+spares and all regular nodes but `CLUSTER_MR_REMOTE_SERVING` (default 1), which run on the remote
+host. It is a hosts file v2 multi-host start (`Docs/Gateway/NodeControl.md`): one cluster-hostd per
+host, nodes started over ssh with the remote login's game install and Magnetar. The clients stay on
+the main host.
+
+The Registry plans hosts in name order and the first serving node recovers every seed partition,
+so two things keep the scenarios' layout (the fixture on `node-1`, `node-2` empty): the remote
+host's name (`CLUSTER_MR_REMOTE_HOST`, a label, not its hostname) must sort after the main host's,
+and the remote host starts with no serving node and is raised to its share once the main host's
+nodes serve. After that the bench lists both hosts' nodes (`multiregion-nodes.json` in the
+evidence), so scenarios find `node-2`'s endpoints on the remote address.
+
+Before each scenario's start, the bench (with `CLUSTER_MR=1`) writes the scenario's hosts file,
+copies the package, the test plugin and a seeded Magnetar plugin cache to `CLUSTER_MR_REMOTE_DIR`,
+writes the server env the hosts file names, and wipes the remote run root. During the scenario it
+copies the remote nodes' stdout and game logs into the local run root every 3 seconds, so checks that
+read `<node>.log` see remote nodes too, and at the end it takes the remote host's logs into the
+evidence (`remote-<host>/`).
+
+`CLUSTER_TEST_ROOT` is the hosts file's `runRoot` on both hosts, so it must be a path both logins
+can create, such as `/var/tmp/<name>/runs`.
+
+## Two beds
+
+`--bed hosts` (the default) uses the two machines of `host.env`. It needs ssh from this host's login
+to `CLUSTER_MR_REMOTE_SSH`, sudo for `tc` on both, and firewalls that let each host reach the other's
+node ports.
+
+`--bed netns` runs both sides on this machine and needs neither sudo nor firewall changes. The rig
+re-executes itself inside an unprivileged user namespace (`unshare --user --map-root-user`; the
+kernel must allow it) with a network and mount namespace of its own, the "main" side. A sibling
+network and mount namespace is the "remote" side. A veth pair joins them (10.219.0.1 and
+10.219.0.2), and the same filtered netem sits on it. The remote side sees its own directory at the
+run root's path, so the two hosts' run roots stay apart as on real hosts, and an `ssh` shim first
+on PATH turns `ssh mr-remote CMD` into `nsenter` into the remote namespaces. Both sides reach the
+internet (GitHub, for Magnetar and Pulsar) through `uplink.py`: a CONNECT proxy in the host's
+network on a Unix socket and a relay on 127.0.0.1:3128 in each namespace, with `NO_PROXY` for the
+cluster's addresses. When the run ends, every process left in either namespace is killed and the
+namespaces, the veth and its qdisc go with them. The bed shares the CPU and RAM of one machine,
+and the remote side shares the bench's plugin cache.
+
+## The delay
+
+On each host the interface towards the other gets a `prio` root qdisc with a fourth band that holds
+`netem delay <CLUSTER_MR_DELAY_MS>ms <CLUSTER_MR_JITTER_MS>ms` with a `pfifo` under it, so the jitter
+does not reorder packets. flower filters put a packet into that band only when it goes to the other
+host's address and its source or destination port is in the node port ranges (backend UDP
+`28416+base` and control TCP `29416+base`, `CLUSTER_MR_PORT_SLOTS` slots each, the Gateway control
+port included), or when it is an ICMP echo, so ping shows the delay. ssh, rsync and all other traffic
+between the two machines is not delayed.
+
+`verify` measures in both directions: ping, a TCP connect to an unused cluster port (a closed port
+answers with a RST on the same path, so no listener is needed) and a TCP connect to ssh, which must
+stay at LAN latency. A run refuses to start when the numbers do not match what it asked for. This
+also catches a firewall that drops the node ports: the cluster port connect then takes 5 s.
+
+The rig clears the delay in a `finally` and on SIGINT, SIGTERM and SIGHUP. If it dies harder, a
+watchdog on each host (a detached shell started with the delay) deletes the qdisc once the lease
+file `/var/tmp/cluster-netem-<address>.lease`, which the rig touches every minute, is 10 minutes
+old. `clear` only ever deletes the rig's own qdisc (handle `5190:`), and `apply` refuses to replace
+a root qdisc that is not a kernel default.
+
+sudo on both hosts is used for `tc` only (`CLUSTER_MR_MAIN_SUDO`, `CLUSTER_MR_REMOTE_SUDO`).
+
+## Reading a run
+
+`CLUSTER_TEST_RESULTS/mr-<on|off>-<UTC time>/` holds the suite's evidence, `netem-before.json` and
+`netem-after.json`, `multiregion-summary.json` and `Summary-multiregion.md`. A failed scenario gets
+a cause from its first failed check or error: `rig: staged start` and `rig: node id reuse` are
+scenarios the two-host mode cannot run (a multi-host start needs node control, so no start of
+named nodes and no node id reuse), the rest (`timeout`, `lease`, `handover`, `hitch`,
+`connection`, `other`) are worth reading in the scenario's evidence. Compare a `--delay on` run
+with a `--delay off` run of the same package: a scenario that fails only with the delay is a
+latency finding.

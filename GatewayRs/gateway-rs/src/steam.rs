@@ -101,6 +101,8 @@ pub trait SteamApi {
     fn request_group_status(&mut self, user: u64, group: u64);
     fn update_user_data(&mut self, user: u64, name: &str) -> bool;
     fn apply_settings(&mut self, publish: &SteamPublish, bots: i32);
+    /// SE-2194: in or out of the server list (SetAdvertiseServerActive).
+    fn advertise(&mut self, _active: bool) {}
     fn identity(&self) -> Identity;
     /// SE-1158: the `apps` the user has no licence for (UserHasLicenseForApp, during their auth session).
     fn missing_dlcs(&self, _user: u64, _apps: &[u32]) -> Vec<u32> {
@@ -291,6 +293,10 @@ impl SteamApi for RealSteam {
             self.server.set_key_value(&rule.key, &rule.value);
         }
         self.server.set_bot_player_count(bots);
+    }
+
+    fn advertise(&mut self, active: bool) {
+        self.server.set_advertise_server_active(active);
     }
 
     fn missing_dlcs(&self, user: u64, apps: &[u32]) -> Vec<u32> {
@@ -1015,6 +1021,10 @@ impl<A: SteamApi> SteamWorker<A> {
             WorkerCmd::Status(reply) => {
                 let sessions = self.clients.iter().map(|(&id, client)| self.status_of(id, client, now)).collect();
                 let _ = reply.send(sessions);
+            }
+            WorkerCmd::SteamAdvertise(active) => {
+                eprintln!("Steam: {} the server list", if active { "back on" } else { "off" });
+                self.api.advertise(active);
             }
             WorkerCmd::SteamAuth(auth) => self.auth(auth),
             WorkerCmd::SteamSkins { correlation, request } => self.start_skin_check(correlation, request, now),
