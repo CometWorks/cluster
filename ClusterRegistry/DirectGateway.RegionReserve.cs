@@ -171,7 +171,22 @@ internal sealed partial class DirectGateway
         public DateTime ResumedAt;
         public readonly HashSet<ulong> ToldPaused = [];
         public readonly HashSet<ulong> ToldResumed = [];
+
+        /// <summary>SE-2199: clients skipped while switching; they hear the current line when the switch ends.</summary>
+        public readonly HashSet<ulong> AfterSwitch = [];
     }
+
+    /// <summary>SE-2199: the last held line each client was sent: which partition and line, to which node, when.</summary>
+    private readonly Dictionary<
+        ulong,
+        (ulong Partition, bool Held, string Node, DateTime At)
+    > _lastHeldLine = [];
+
+    /// <summary>
+    /// SE-2199: a line sent this shortly before the client's switch to another node ended may have reached the node it
+    /// was leaving after its capture (mr-design's case 2: the resumed line and the next handover in the same second).
+    /// </summary>
+    internal static readonly TimeSpan HeldLineOvertaken = TimeSpan.FromSeconds(10);
 
     private readonly Dictionary<ulong, HeldNoticeState> _heldNotices = [];
 
@@ -196,6 +211,13 @@ internal sealed partial class DirectGateway
                     .ToArray()
             )
                 _heldNotices.Remove(done);
+            foreach (
+                ulong gone in _lastHeldLine
+                    .Where(x => !_heldNotices.ContainsKey(x.Value.Partition))
+                    .Select(x => x.Key)
+                    .ToArray()
+            )
+                _lastHeldLine.Remove(gone);
             foreach ((ServedNode node, PartitionReport report) in reports)
             foreach (PartitionInfo partition in report.Partitions)
             {
@@ -220,6 +242,8 @@ internal sealed partial class DirectGateway
     )
     {
         Interlocked.Increment(ref _regionNoticesSent);
+        lock (_heldNotices)
+            _lastHeldLine[client] = (partition, held, node.Node, DateTime.UtcNow);
         Console.WriteLine(
             $"Region notice: client {client} on {node.Node}: partition {partition} {(held ? "paused" : "resumed")}"
         );
@@ -300,7 +324,7 @@ internal sealed partial class DirectGateway
     ) =>
         attached == null
             ? routed
-            : served.Where(x => x.Backend.Equals(attached)).Select(x => x.Node).FirstOrDefault()
+            : served.Where(x => attached.Equals(x.Backend)).Select(x => x.Node).FirstOrDefault()
                 ?? routed;
 
     /// <summary>
@@ -356,7 +380,11 @@ internal sealed partial class DirectGateway
         foreach ((string nodeName, ulong client, bool onNode) in recipients)
         {
             if (!onNode)
+            {
+                lock (_heldNotices)
+                    state.AfterSwitch.Add(client);
                 continue;
+            }
             ServedNode node =
                 served.FirstOrDefault(x => x.Node == nodeName)
                 ?? new ServedNode(
@@ -368,9 +396,96 @@ internal sealed partial class DirectGateway
             if (string.IsNullOrEmpty(node.Control) && TestNoticeSink == null)
                 continue;
             lock (_heldNotices)
+            {
+                state.AfterSwitch.Remove(client);
                 if (!(held ? state.ToldPaused : state.ToldResumed).Add(client))
                     continue;
+            }
             SendHeldLine(node, client, partition, held, notice);
         }
     }
+
+    /// <summary>
+    /// SE-2199 (mr-design's cases 1 and 2 on package t): the end of a client's switch, on <paramref name="nodeName"/>.
+    /// A line the client was skipped for while switching goes out now, not at the next balance pass, which waits on a
+    /// frozen node's report (case 1: paused at 42 s instead of right after the re-adopt at 20 s). A line sent shortly
+    /// before the switch to the node the client has just left is sent again here (case 2: the resumed line went to the
+    /// source as the next handover captured the client).
+    /// </summary>
+    private void HeldLinesAfterSwitch(ulong client, string? nodeName, ServedNode[] served)
+    {
+        RegionNoticeOptions notice = Policy.Notice;
+        if (!notice.Enabled || nodeName == null)
+            return;
+        List<(ulong Partition, bool Held)> lines = [];
+        lock (_heldNotices)
+        {
+            if (_heldNotices.Count == 0)
+                return;
+            foreach ((ulong partition, HeldNoticeState state) in _heldNotices)
+                if (
+                    state.AfterSwitch.Remove(client)
+                    && (state.Held ? state.ToldPaused : state.ToldResumed).Add(client)
+                )
+                    lines.Add((partition, state.Held));
+            if (
+                lines.Count == 0
+                && _lastHeldLine.TryGetValue(client, out var last)
+                && last.Node != nodeName
+                && DateTime.UtcNow - last.At < HeldLineOvertaken
+                && _heldNotices.TryGetValue(last.Partition, out HeldNoticeState? current)
+                && current.Held == last.Held
+            )
+                lines.Add((last.Partition, last.Held));
+        }
+        ServedNode? node =
+            served.FirstOrDefault(x => x.Node == nodeName)
+            ?? (
+                TestNoticeSink != null
+                    ? new ServedNode(
+                        nodeName,
+                        0,
+                        "",
+                        new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0)
+                    )
+                    : null
+            );
+        if (node == null)
+            return;
+        foreach ((ulong partition, bool held) in lines)
+            SendHeldLine(node, client, partition, held, notice);
+    }
+
+    private void HeldLinesAfterSwitch(ClientSession session)
+    {
+        lock (_heldNotices)
+            if (_heldNotices.Count == 0)
+                return;
+        try
+        {
+            ServedNode[] served = ServedNodes();
+            string? routed = session.RegistryRoute?.Node;
+            System.Net.IPEndPoint? attached = session.Link?.Endpoint;
+            string? node =
+                routed != null
+                    ? NoticeNode(routed, attached, served.Select(n => (n.Node, n.Backend)))
+                : attached == null ? null
+                : served
+                    .Where(x => attached.Equals(x.Backend))
+                    .Select(x => x.Node)
+                    .FirstOrDefault();
+            HeldLinesAfterSwitch(session.ClientId, node, served);
+        }
+        catch (Exception e)
+        {
+            // A notice never fails the switch it follows.
+            Console.Error.WriteLine(
+                $"Held-partition lines after the switch of client {session.ClientId} failed: {e.Message}"
+            );
+        }
+    }
+
+    /// <summary>SE-2199 self-test: the end of a switch of <paramref name="client"/> on <paramref name="node"/>.</summary>
+    internal void HeldSwitchEndedForTest(ulong client, string node) =>
+        HeldLinesAfterSwitch(client, node, []);
 }

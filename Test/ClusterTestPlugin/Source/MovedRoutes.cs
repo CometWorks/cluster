@@ -3425,6 +3425,23 @@ internal static class MovedRoutes
                 );
             }
         );
+        // SE-2199: POST ?on=true leaves tee-status unanswered until ?on=false (P2-REGION-DEAD-HANDOVER).
+        TestRoutes.Add(
+            "POST",
+            "/debug/hold-tee",
+            (context, path) =>
+            {
+                bool on = context.Request.QueryString["on"] == "true";
+                ClusterSeams.HoldTeeStatus = on ? () => true : null;
+                Log("hold-tee " + (on ? "armed" : "cleared"));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"on\":" + (on ? "true" : "false") + "}")
+                );
+            }
+        );
         TestRoutes.Add(
             "*",
             "/debug/hold-import",
