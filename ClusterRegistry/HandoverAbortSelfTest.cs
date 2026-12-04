@@ -1046,11 +1046,15 @@ internal static partial class SelfTest
             DirectGateway.HeldSourceCapOverride = TimeSpan.FromSeconds(1);
             try
             {
-                silent.Reconcile();
-                Check(silent.Count("source thaw") == 0, "the source thawed before the cap");
+                // The cap counts from source-held, not from the first reconciliation pass: the first pass after it
+                // declares the target dead, and the next one aborts and thaws.
                 Thread.Sleep(1200);
-                for (int pass = 0; pass < 3 && silent.Count("source thaw") == 0; pass++)
-                    silent.Reconcile();
+                silent.Reconcile();
+                Check(
+                    silent.Registry.Nodes().Single(n => n.Node == "target").State == NodeState.Dead,
+                    "the cap was not counted from source-held: the first pass past it did not declare the target dead"
+                );
+                silent.Reconcile();
             }
             finally
             {
