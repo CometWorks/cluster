@@ -111,10 +111,20 @@ internal static partial class SelfTest
             Link(false);
             Thread.Sleep(3000);
             Check(!Ended(), "a cut inside the window holds the client (3 s, no reconnect)");
+            // SE-2199 (package v, case 4b): gateway-rs ended the hold 10 s in with client-backlog-overflow. The hold is a
+            // deliberate one, so the client's backlog does not age while it stands (attachPending to gateway-rs).
+            Check(
+                gateway.LinkLossHeldForSelfTest(client) == true,
+                "the held client's backlog is exempt from the age bound"
+            );
             Link(true);
             relay.Read(RelayIpcType.NodeFrame, Attach);
             Thread.Sleep(1500);
             Check(!Ended(), "the link's return re-attaches the held client and keeps it");
+            Check(
+                gateway.LinkLossHeldForSelfTest(client) == false,
+                "the backlog ages again once the hold ended"
+            );
 
             // A cut that outlasts the window: once the Registry no longer holds the node, the client is reconnected.
             relay.Seen.Clear();

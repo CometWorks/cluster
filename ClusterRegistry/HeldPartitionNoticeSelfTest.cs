@@ -5,7 +5,7 @@ namespace ClusterRegistry;
 internal static partial class SelfTest
 {
     /// <summary>
-    /// SE-2235 (mr-design GAP A): a failed cross-region handover whose target could not be fenced leaves the source
+    /// SE-2235 (gap A): a failed cross-region handover whose target could not be fenced leaves the source
     /// frozen. The players on that partition get one private line when it is held and one when it runs again, through
     /// the region notice's chat route, and nothing when <c>regionNotice.enabled</c> is off.
     /// </summary>
@@ -38,7 +38,7 @@ internal static partial class SelfTest
         gateway.TestHeldRecipients = partition =>
             partition == 43 ? [("eu-0", 201UL), ("eu-0", 202UL)] : [("home-0", 101UL)];
 
-        // mr-design's join review of package t: a client adopted on a handover's target while the Gateway waits for a
+        // The join review of package t: a client adopted on a handover's target while the Gateway waits for a
         // silent source's tee is still routed to the source. The line goes to the node its link is attached to.
         IPEndPoint source = new(IPAddress.Loopback, 27101),
             target = new(IPAddress.Loopback, 27102);
@@ -66,7 +66,7 @@ internal static partial class SelfTest
                 + string.Join(" | ", lines)
         );
 
-        // Mid-hold arrivals (mr-design's real-client run): a player whose session ended in the failed handover rejoins,
+        // Mid-hold arrivals (the real-client run): a player whose session ended in the failed handover rejoins,
         // held off at the join until the abort, and another joins meanwhile. Whoever reaches the held partition after
         // the paused line hears it then; whoever arrives after the release, within the window, hears the resumed line.
         // Nobody hears a line twice.
@@ -105,7 +105,7 @@ internal static partial class SelfTest
         );
         Check(lines.Count == 0, "a player arriving long after the release heard the resumed line");
 
-        // SE-2199 (mr-design's freeze case 1): a client on its way back to the source of a rolled-back handover is not
+        // SE-2199 (real-client freeze case 1): a client on its way back to the source of a rolled-back handover is not
         // a player there yet. It hears the paused line once the source reports it on the partition, not before, and
         // the resumed line the same way.
         lines.Clear();
@@ -136,7 +136,7 @@ internal static partial class SelfTest
         );
         gateway.TestHeldNotOnNode = null;
 
-        // SE-2199 (mr-design's case 1 on package t): the balance pass that would have found the re-adopted client
+        // SE-2199 (real-client case 1 on package t): the balance pass that would have found the re-adopted client
         // waited on the frozen target's report, so the paused line came 22 s late with the resumed one. The end of the
         // client's switch sends it at once, once; a later pass or switch end does not repeat it.
         lines.Clear();

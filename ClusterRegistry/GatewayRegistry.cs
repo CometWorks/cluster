@@ -1325,7 +1325,8 @@ internal sealed partial class GatewayRegistry : IDisposable
         bool configurationVerified = false,
         string? configurationFailure = null,
         bool liveness = false,
-        AccessLobbyReport? accessLobby = null
+        AccessLobbyReport? accessLobby = null,
+        ulong[]? recoveryClaimsLoading = null
     )
     {
         lock (_lock)
@@ -1469,7 +1470,13 @@ internal sealed partial class GatewayRegistry : IDisposable
                 {
                     owner.LeaseExpires = expires;
                     Touch(owner);
-                    if (owner.Recovering)
+                    // SE-2199: a granted claim rides the heartbeat before its save is loaded (T-0295). It stays
+                    // Recovering until it is loaded: a join routed there earlier finds no body and is offered a
+                    // respawn (a seated pilot rejoining after a dead-node recovery, real-client case 6).
+                    if (
+                        owner.Recovering
+                        && recoveryClaimsLoading?.Contains(version.Partition) != true
+                    )
                     {
                         owner.Recovering = false;
                         dirty = true;
@@ -2452,14 +2459,16 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// whole node's content. w23 2026-08-24 18:53-18:58 (-glb4): three balance pins each fired 1-4 s
     /// after a rotation began, one sending 80,379 PCU INTO the node the rotator had started
     /// draining 4 s earlier - it bounced back 110 s later, ~28 s of migration lag for a net zero.
-    /// Balance initiation waits the rotation out; co-location is unaffected.
+    /// Balance initiation waits the rotation out; co-location is unaffected. Returns the node that
+    /// keeps the rotation in flight, as "node-2 closed" or "node-3 settling" (SE-2199: the pause
+    /// line names it), or null when none does.
     /// </summary>
-    public bool RotationInFlight(TimeSpan settling)
+    public string? RotationCause(TimeSpan settling)
     {
         lock (_lock)
         {
             DateTimeOffset now = _clock();
-            return _state.Nodes.Values.Any(x =>
+            NodeRegistration? node = _state.Nodes.Values.FirstOrDefault(x =>
                 x.State == NodeState.Closed
                 || (
                     x.State == NodeState.Active
@@ -2468,6 +2477,9 @@ internal sealed partial class GatewayRegistry : IDisposable
                     && now - activated < settling
                 )
             );
+            return node == null
+                ? null
+                : $"{node.Node} {(node.State == NodeState.Closed ? "closed" : "settling")}";
         }
     }
 

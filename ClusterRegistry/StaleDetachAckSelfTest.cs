@@ -5,7 +5,7 @@ namespace ClusterRegistry;
 internal static partial class SelfTest
 {
     /// <summary>
-    /// SE-2199 (mr-design's freeze case 2 on package q): a handover rolled back without the target's detach ack, the target
+    /// SE-2199 (real-client freeze case 2 on package q): a handover rolled back without the target's detach ack, the target
     /// came back and was sent the client's detach again, and seconds later the next handover attached the same client
     /// there. The client lost its character. The scripted target models the node's binding: a detach it receives unbinds
     /// the client, an attach while it is still bound resumes the old binding (the lost character), one after starts a new

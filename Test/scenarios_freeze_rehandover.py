@@ -1,4 +1,4 @@
-"""SE-2199: mr-design's freeze case 2 on one host. A handover's target freezes after 'imported', and the next handover
+"""SE-2199: real-client freeze case 2 on one host. A handover's target freezes after 'imported', and the next handover
 to it must give the client a character there.
 
 ``P2-FREEZE-REHANDOVER``: node-2 is a region node (``CLUSTER_NODE_HOST=eu1``, a 60 s link-loss window) that holds its

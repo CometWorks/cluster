@@ -285,18 +285,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     // snapshot, the same class as the recovery pause.
     private const double RotationSettlingSeconds = 90;
 
-    /// <summary>
-    /// T-0235: nodes an operator /handover moved a partition OFF, with when. The rotator drains a
-    /// node partition by partition through /handover and closes it only at the end, and its paced
-    /// drain outlasts the 90 s spare-activation window of GatewayRegistry.RotationInFlight: on
-    /// 2026-09-24 14:42:17 (rotation 12, 92 s after node-4's activation) the balancer pinned
-    /// partition 65715 INTO node-3 while node-3 was being drained; it went unowned at the close
-    /// and was recovered from its Final save. Every drain move re-arms the entry, so balancing
-    /// stays paused, and pins into the node are dropped, for as long as the drain keeps moving.
-    /// </summary>
-    private readonly ConcurrentDictionary<string, DateTime> _drainSources = new(
-        StringComparer.Ordinal
+    /// <summary>T-0235: nodes a /handover?drain=true is emptying (see DrainMarks).</summary>
+    private readonly DrainMarks _drainSources = new(
+        () => DateTime.UtcNow,
+        TimeSpan.FromSeconds(RotationSettlingSeconds),
+        TimeSpan.FromMinutes(10),
+        Console.WriteLine
     );
+
+    // The balance pause of a node rotation; the log line and the regions view add its cause (SE-2199).
+    private const string RotationPause = "node rotation in flight";
+    private string? _balancePauseText;
 
     // A partition younger than this whose gap is under the invariant reads as the join/respawn
     // spawn-adjacency class (fresh character partition next to another node's grids, co-located
@@ -1197,8 +1196,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     // Balancing on half-loaded data plans garbage (t=0+2min on 2026-08-24 the excess
                     // read 20947.00 because the other nodes had not registered their content yet), so
                     // while any partition is still unowned or recovering the balancer waits. It also
-                    // waits out node rotations (see GatewayRegistry.RotationInFlight): the drain's
+                    // waits out node rotations (see GatewayRegistry.RotationCause): the drain's
                     // transient loads made the balancer pin 80k PCU into the node being drained.
+                    string? rotation = RotationCause();
                     string? pauseReason =
                         // SE-2197: cluster-wide while a region host's link is lost, and 30 s after it returns. First: the
                         // missing reports and the rotation it causes are its symptoms.
@@ -1208,19 +1208,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         : missingReports != null ? missingReports
                         : _registry?.RecoveryPending() == true
                             ? "partitions are still unowned or recovering"
-                        : _registry?.RotationInFlight(TimeSpan.FromSeconds(RotationSettlingSeconds))
-                            == true
-                        || DrainingNodes().Length != 0
-                            ? "node rotation in flight"
+                        : rotation != null ? RotationPause
                         : retiring.Count != 0 ? "scale-in drain in flight"
                         : _registry?.LeaseHoldActive() == true
                             ? "network window: remote node leases held"
                         : null;
-                    if (pauseReason != _balancePauseReason)
+                    string? pauseText =
+                        pauseReason == RotationPause
+                            ? $"{RotationPause} ({rotation})"
+                            : pauseReason;
+                    if (pauseText != _balancePauseText)
                     {
                         Console.WriteLine(
-                            pauseReason != null ? $"Balancing paused: {pauseReason}"
-                            : _balancePauseReason == "node rotation in flight"
+                            pauseText != null ? $"Balancing paused: {pauseText}"
+                            : _balancePauseReason == RotationPause
                                 ? "Balancing resumed: rotation settled"
                             : _balancePauseReason?.StartsWith(
                                 "link-loss ",
@@ -1231,12 +1232,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         );
                         // T-0312: BalancerIdle counts quiet time from the end of a rotation or scale-in pause.
                         if (
-                            _balancePauseReason
-                            is "node rotation in flight"
-                                or "scale-in drain in flight"
+                            pauseReason != _balancePauseReason
+                            && _balancePauseReason is RotationPause or "scale-in drain in flight"
                         )
                             _balanceResumedAt = DateTime.UtcNow;
                         _balancePauseReason = pauseReason;
+                        _balancePauseText = pauseText;
                     }
                     // SE-2196 §12.2: the cross-region chat notice follows the routes whether or not balancing may run.
                     RegionNoticePass(reports, model, DateTime.UtcNow);
@@ -3959,10 +3960,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 return null;
             }
             // T-0235: a pin made before a drain began must not keep carrying members into the node.
-            if (
-                _drainSources.TryGetValue(pin.Target, out DateTime drained)
-                && DateTime.UtcNow - drained < TimeSpan.FromSeconds(RotationSettlingSeconds)
-            )
+            if (_drainSources.Draining().Contains(pin.Target))
             {
                 _balanceMigrations.Remove(partition);
                 Console.WriteLine(
@@ -3988,8 +3986,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ? null
             : $"partition is in a balance migration to {pinTarget}; it stays with its group until that has arrived";
 
-    /// <summary>T-0235: record the node an operator /handover drains (its control endpoint, as the
-    /// rotator passes it, resolved to the registered node).</summary>
+    /// <summary>T-0235: record the node a /handover?drain=true drains (its control endpoint, as the
+    /// drain passes it, resolved to the registered node).</summary>
     private void NoteDrainSource(string sourceControl)
     {
         string wanted = StripScheme(sourceControl);
@@ -4007,27 +4005,27 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     )
                     ?.Node;
         if (node != null)
-            _drainSources[node] = DateTime.UtcNow;
+            _drainSources.Note(node);
     }
 
-    private string[] DrainingNodes() =>
-        RecentDrainSources(
-            _drainSources,
-            DateTime.UtcNow,
-            TimeSpan.FromSeconds(RotationSettlingSeconds)
-        );
+    /// <summary>SE-2199: whether a /handover is a drain (<c>drain=true</c>). Only a drain marks its source: every
+    /// plain move used to, and the region soak's move every 30 s paused balancing for good.</summary>
+    internal static bool DrainRequested(string? value) =>
+        value == null ? false
+        : bool.TryParse(value, out bool drain) ? drain
+        : throw new ArgumentException("Invalid query parameter 'drain'");
 
-    internal static string[] RecentDrainSources(
-        IEnumerable<KeyValuePair<string, DateTime>> sources,
-        DateTime now,
-        TimeSpan window
-    ) =>
-        [
-            .. sources
-                .Where(x => now - x.Value < window)
-                .Select(x => x.Key)
-                .Order(StringComparer.Ordinal),
-        ];
+    private string[] DrainingNodes() => _drainSources.Draining();
+
+    /// <summary>SE-2199: what keeps a node rotation in flight ("node-2 closed", "node-3 settling",
+    /// "drain source node-1"), or null when none is.</summary>
+    private string? RotationCause() =>
+        _registry?.RotationCause(TimeSpan.FromSeconds(RotationSettlingSeconds))
+        ?? (
+            DrainingNodes() is { Length: > 0 } draining
+                ? "drain source " + string.Join(", ", draining)
+                : null
+        );
 
     /// <summary>
     /// A member of a pinned migration completed a handover: renew every sibling pin bound for the same
@@ -4962,23 +4960,38 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 + $"{hold.TotalSeconds:0} s link-loss window (SE-2197)"
         );
         DateTimeOffset deadline = DateTimeOffset.UtcNow + hold + TimeSpan.FromMinutes(2);
+        // SE-2199 (real-client case 4b on package v): the hold is a deliberate one, so the client's backlog is exempt from
+        // its 10 s age bound, as in a switch; the hold's own deadline bounds it. Without this the relay ended the held
+        // session with client-backlog-overflow 10 s into a 60 s window.
+        int holdId = Interlocked.Increment(ref session.LinkLossHoldId);
+        session.LinkLossHeld = true;
         _ = Task.Run(async () =>
         {
-            while (true)
+            try
             {
-                await Task.Delay(TimeSpan.FromSeconds(1));
-                if (session.DisconnectReason != null || !ReferenceEquals(session.Link, link))
-                    return;
-                if (up())
+                while (true)
                 {
-                    Console.WriteLine($"Client {session.ClientId} kept: {what} is back (SE-2197)");
-                    return;
+                    await Task.Delay(TimeSpan.FromSeconds(1));
+                    if (session.DisconnectReason != null || !ReferenceEquals(session.Link, link))
+                        return;
+                    if (up())
+                    {
+                        Console.WriteLine(
+                            $"Client {session.ClientId} kept: {what} is back (SE-2197)"
+                        );
+                        return;
+                    }
+                    if (DateTimeOffset.UtcNow > deadline || !held())
+                    {
+                        ForceReconnect(session, reason);
+                        return;
+                    }
                 }
-                if (DateTimeOffset.UtcNow > deadline || !held())
-                {
-                    ForceReconnect(session, reason);
-                    return;
-                }
+            }
+            finally
+            {
+                if (Volatile.Read(ref session.LinkLossHoldId) == holdId)
+                    session.LinkLossHeld = false;
             }
         });
     }
@@ -6509,6 +6522,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 EnsureCurrentClientSession(session);
                 source = session.Link;
+                session.AdoptedLink = null;
             }
             routeChangeStarted = true;
             if (source != null && !ReferenceEquals(source, target))
@@ -7981,7 +7995,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.ConfigurationVerified,
                     request.ConfigurationFailure,
                     request.Liveness,
-                    request.AccessLobby
+                    request.AccessLobby,
+                    request.RecoveryClaimsLoading
                 );
                 if (!request.Liveness)
                     _registry.ReportRemoteUse(
@@ -9213,7 +9228,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 if (pauseValue != null && !bool.TryParse(pauseValue, out _))
                     throw new ArgumentException("Invalid query parameter 'pauseAfterCapture'");
                 // T-0235: before the move, so the balancer pass waiting on _rotation sees the drain.
-                NoteDrainSource(source);
+                if (DrainRequested(context.Request.QueryString["drain"]))
+                    NoteDrainSource(source);
                 WaitRotation("forced", partition, true);
                 try
                 {
@@ -10742,8 +10758,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // Restore acknowledged switches. A switch interrupted after it starts changing the route
         // cannot tell which node processed it, so that session rejoins after the rollback.
         List<ClientSession> switchedSessions = [];
-        ClientSession? incompleteSwitch = null;
-        bool routeChangeStarted = false;
+        // SE-2199: the sessions whose switch to the target has not finished, and whether its route change began. A
+        // crew switches in parallel, so more than one can be unfinished when the import fails. Under its own lock.
+        Dictionary<ClientSession, bool> incompleteSwitches = [];
+        bool IsIncomplete(ClientSession session)
+        {
+            lock (incompleteSwitches)
+                return incompleteSwitches.ContainsKey(session);
+        }
         // T-0369: the capture those sessions left the source with; an abort hands each its view back there.
         HandoverCapture? switchedWith = null;
         // T-0369: clients the TARGET adopted. Their replication view moved on there, so the captured view is stale:
@@ -10765,7 +10787,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     {
                         if (
                             (committed || safeRoute)
-                            && !ReferenceEquals(each, incompleteSwitch)
+                            && !IsIncomplete(each)
                             && each.BackendEndpoint.Equals(committed ? backend : sourceBackend)
                             && RouteHealthy(each)
                         )
@@ -10910,27 +10932,55 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // The pre-import capture: it carries every client's view (checked right after the capture), which a
             // rollback during the import hands back to the source (self-test handover-import-failure-readopts).
             switchedWith = handover;
-            Task switching = Task.Run(() =>
-            {
-                foreach (ClientSession each in sessions)
-                {
-                    each.SuppressJoinMessages = true;
-                    // Arm the target-readiness detector before the connect packet is relayed (see AttachBackend below).
-                    lock (each.RelayLock)
+            // SE-2199 (the 0.3.47 soak): each session's switch waits for the source's detach ack and the target's attach
+            // ack, two round trips over a delayed link for a relay-ingress client. One session after another, a crew of 7
+            // took 6.1 s at 220 ms; in parallel it takes about one switch. Each session keeps its own detach-before-attach
+            // order inside SwitchBackend.
+            Task switching = Task.WhenAll(
+                sessions.Select(each =>
+                    Task.Run(() =>
                     {
-                        each.TargetServerPacketSeen = false;
-                        each.TargetReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    }
-                    each.BufferServerPackets = true;
-                    incompleteSwitch = each;
-                    SwitchBackend(each, backend, out routeChangeStarted, abandonSwitch.Token);
-                    incompleteSwitch = null;
-                    lock (switchedSessions)
-                        switchedSessions.Add(each);
-                    lock (each.RelayLock)
-                        each.ValidationLink = each.Link;
-                }
-            });
+                        each.SuppressJoinMessages = true;
+                        // Arm the target-readiness detector before the connect packet is relayed (see AttachBackend below).
+                        lock (each.RelayLock)
+                        {
+                            each.TargetServerPacketSeen = false;
+                            each.TargetReady = new(
+                                TaskCreationOptions.RunContinuationsAsynchronously
+                            );
+                        }
+                        each.BufferServerPackets = true;
+                        lock (incompleteSwitches)
+                            incompleteSwitches[each] = false;
+                        // The out parameter is a reference: a switch that throws after its route change began still
+                        // says so here.
+                        bool routeChangeStarted = false;
+                        bool done = false;
+                        try
+                        {
+                            SwitchBackend(
+                                each,
+                                backend,
+                                out routeChangeStarted,
+                                abandonSwitch.Token
+                            );
+                            done = true;
+                        }
+                        finally
+                        {
+                            lock (incompleteSwitches)
+                                if (done)
+                                    incompleteSwitches.Remove(each);
+                                else
+                                    incompleteSwitches[each] = routeChangeStarted;
+                        }
+                        lock (switchedSessions)
+                            switchedSessions.Add(each);
+                        lock (each.RelayLock)
+                            each.ValidationLink = each.Link;
+                    })
+                )
+            );
             try
             {
                 handover = await ImportWithFallback(
@@ -11087,6 +11137,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         // As before: a client counts as adopted on the target once the node said so.
                         lock (adoptedOnTarget)
                             adoptedOnTarget.Add(each);
+                        MarkAdopted(each);
                         return;
                     }
                 }
@@ -11260,8 +11311,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ReportHandoverFailure(transferId, partition, failure);
             if (!committed)
             {
-                if (!routeChangeStarted)
-                    incompleteSwitch = null;
+                // A switch whose route change never began left the client where it was.
+                ClientSession[] unconfirmed;
+                lock (incompleteSwitches)
+                {
+                    foreach (
+                        ClientSession each in incompleteSwitches
+                            .Where(x => !x.Value)
+                            .Select(x => x.Key)
+                            .ToArray()
+                    )
+                        incompleteSwitches.Remove(each);
+                    unconfirmed = [.. incompleteSwitches.Keys];
+                }
                 List<Exception> cleanupFailures = [];
                 // Every session that made it onto the target goes back to the source, which is still
                 // holding the partition frozen; one that fails to come back is disconnected below.
@@ -11272,16 +11334,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // SE-2237: a switch still unconfirmed when the import failed or the target fell silent goes back like a
                 // confirmed one, and is re-adopted on the source with its captured view: the target never got its
                 // CLIENT_CONNECTED, so it cannot have adopted it. Only a session replayed to the target ends.
-                if (
-                    incompleteSwitch is { } unconfirmedSwitch
-                    && !ReferenceEquals(unconfirmedSwitch.ConnectReplayedOn, GetNodeLink(backend))
+                foreach (
+                    ClientSession unconfirmedSwitch in unconfirmed.Where(x =>
+                        !ReferenceEquals(x.ConnectReplayedOn, GetNodeLink(backend))
+                    )
                 )
                 {
                     Console.WriteLine(
                         $"Client {unconfirmedSwitch.ClientId}'s switch to {backend} was unconfirmed; taking it back to the source"
                     );
                     switchedSessions.Add(unconfirmedSwitch);
-                    incompleteSwitch = null;
+                    lock (incompleteSwitches)
+                        incompleteSwitches.Remove(unconfirmedSwitch);
                 }
                 foreach (ClientSession each in switchedSessions)
                 {
@@ -11435,7 +11499,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             $" clients={string.Join(",", returned.Except(unadopted).Select(x => x.ClientId))}"
                         );
                 }
-                // SE-2199 (mr-design's freeze case 1): the paused line went out 41 ms before the re-adopt, to a client
+                // SE-2199 (real-client freeze case 1): the paused line went out 41 ms before the re-adopt, to a client
                 // that was no player on the source yet, and was lost. It goes out once the clients are back.
                 if (!targetFenced && captured)
                     AnnounceHeld(transferId, partition);
@@ -11504,13 +11568,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
                 foreach (ClientSession each in sessions)
                     DiscardServerBacklog(each);
-                if (incompleteSwitch is { Client.Connected: true })
-                {
-                    Console.WriteLine(
-                        $"Ending client {incompleteSwitch.ClientId}'s session after an unconfirmed handover switch"
-                    );
-                    incompleteSwitch.Client?.Disconnect();
-                }
+                ClientSession[] stillIncomplete;
+                lock (incompleteSwitches)
+                    stillIncomplete = [.. incompleteSwitches.Keys];
+                foreach (ClientSession each in stillIncomplete)
+                    if (each is { Client.Connected: true })
+                    {
+                        Console.WriteLine(
+                            $"Ending client {each.ClientId}'s session after an unconfirmed handover switch"
+                        );
+                        each.Client?.Disconnect();
+                    }
                 foreach (ClientSession each in stranded)
                     each.Client?.Disconnect();
                 foreach (ClientSession each in unadopted)
@@ -12470,7 +12538,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     /// <summary>
     /// SE-2199: a node's ack about a client it may hold a stale binding of. A DetachAck while detaches of that binding are
-    /// owed is theirs: counted and swallowed, so it never reaches the session's current binding (mr-design's freeze case
+    /// owed is theirs: counted and swallowed, so it never reaches the session's current binding (real-client freeze case
     /// 2: the detach sent at the target's return, and the next handover attaching the client there seconds later). An
     /// AttachAck means the node handled every detach sent ahead of that attach: the entry is done. True when the ack was
     /// the stale binding's.
@@ -12496,7 +12564,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private void NoteHeld(string transferId, ulong partition, bool announce = true)
     {
-        // The cap counts from here, not from the first reconciliation pass (about 11 s later; mr-design, SE-2199).
+        // The cap counts from here, not from the first reconciliation pass (about 11 s later; SE-2199).
         _heldSources.TryAdd(transferId, DateTimeOffset.UtcNow);
         if (announce)
             AnnounceHeld(transferId, partition);
@@ -12761,11 +12829,24 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     $"source adopt answered HTTP {(int)adopt.StatusCode}: "
                         + HandoverImportException.FirstLine(await adopt.Content.ReadAsStringAsync())
                 );
+            MarkAdopted(session);
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
         {
             throw new TimeoutException("the source did not take the client back in time");
         }
+    }
+
+    /// <summary>
+    /// SE-2199: the client is a player on the node of its current link, although the handover
+    /// that took it there keeps its switch open until the commit or the rollback ends. A held-partition line can reach it
+    /// there now (the tee wait for a silent source, the re-adopt on a held source).
+    /// </summary>
+    private static void MarkAdopted(ClientSession session)
+    {
+        lock (session.RelayLock)
+            if (ReferenceEquals(session.AttachedLink, session.Link))
+                session.AdoptedLink = session.AttachedLink;
     }
 
     private async Task<bool> PostCleanup(string url)
@@ -13073,7 +13154,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 {
                     // T-0369: a read, asked again. Here every client is already adopted on the target, so letting one
                     // failed GET through aborted the handover at its most expensive point.
-                    // SE-2199 (mr-design's freeze case 3 on package s): a source that does not answer at all (frozen; the
+                    // SE-2199 (real-client freeze case 3 on package s): a source that does not answer at all (frozen; the
                     // call times out) is asked again for as long as the Registry holds it live. Rolling back sent the
                     // adopted clients to that silent source and ended their sessions; waiting keeps them on the target,
                     // frozen, until the source answers (commit) or is declared dead (rollback as before).
@@ -13092,12 +13173,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             "tee-waits-for-source",
                             $" source={source} error={error.GetType().Name}"
                         );
-                        // mr-design's join review: the players frozen on the target in this wait hear the paused line.
+                        // The join review: the players frozen on the target in this wait hear the paused line.
                         RaiseHeld(partition, true);
                     }
                     else if (DateTime.UtcNow - heldSince >= SilentSourceCap())
                     {
-                        // mr-design's join review: a source whose heartbeats go on while its control endpoint hangs (the
+                        // The join review: a source whose heartbeats go on while its control endpoint hangs (the
                         // hung-node shape) stays live, so the wait is capped like a held source. Its epoch is declared dead
                         // (DeclareSilentSourceDead) and the handover rolls back: no commit happens without the source's
                         // tee, the target's import is discarded, and the partition is recovered from its last catalogued
@@ -13813,7 +13894,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 // A deliberate hold (pause or backend switch) is exempt from the age bound;
                 // the byte cap still catches a wedged switch. Genuine unroutability ages.
-                if (RelayPaused || session.SwitchingBackend)
+                if (RelayPaused || session.SwitchingBackend || session.LinkLossHeld)
                     session.ClientBacklog.RefreshAge();
                 if (!session.ClientBacklog.TryEnqueue(packet))
                     ForceReconnect(
@@ -14549,7 +14630,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     session.AttachSkipped = null;
                     session.AttachCompleted.Reset();
                     byte[] binding = AttachBinding(session);
-                    // SE-2199 (mr-design's Gateway restart on package s): gateway-rs outlives the Gateway with its node
+                    // SE-2199 (real-client Gateway restart on package s): gateway-rs outlives the Gateway with its node
                     // links, so a node can still have this client bound through this link from a session the restart
                     // ended. An Attach on that binding is acked as already done and starts no session, and the
                     // client's world request went unanswered for its 40 s. A session's first Attach on each link
@@ -14694,6 +14775,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private static bool ClientSilent(ClientSession session, DateTimeOffset now) =>
         now - session.LastClientActivity
         >= (session.WorldReady ? ClientSilenceLimit : LoadingSilenceLimit);
+
+    /// <summary>SE-2199 self-test: whether the client's session stands in a link-loss hold.</summary>
+    internal bool? LinkLossHeldForSelfTest(ulong clientId) =>
+        _clients.TryGetValue(clientId, out ClientSession? session) ? session.LinkLossHeld : null;
 
     internal (bool WorldReady, string? DisconnectReason)? SessionForSelfTest(ulong clientId) =>
         _clients.TryGetValue(clientId, out ClientSession? session)
@@ -14988,6 +15073,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         if (
                             session.Credential != null
                             && Volatile.Read(ref session.PlayerAccessDeadline) == 0
+                            && !session.LinkLossHeld
                             && session.ClientBacklog.IsExpired(now)
                         )
                             ForceReconnect(session, "client-backlog-expired");
@@ -15161,6 +15247,27 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public readonly CancellationTokenSource SessionCancellation = new();
         public int AdmissionStarted;
         public int AttachRetryStarted;
+
+        /// <summary>SE-2199: the latest link-loss hold of this session (HoldForLinkLoss).</summary>
+        public int LinkLossHoldId;
+
+        /// <summary>
+        /// SE-2197/SE-2199: the session waits out a region host's link-loss window. A deliberate hold: the client's
+        /// backlog does not age while it stands.
+        /// </summary>
+        public bool LinkLossHeld
+        {
+            get => Volatile.Read(ref _linkLossHeld);
+            set
+            {
+                if (_linkLossHeld != value)
+                {
+                    Volatile.Write(ref _linkLossHeld, value);
+                    RoutingChanged?.Invoke(this);
+                }
+            }
+        }
+        private bool _linkLossHeld;
         public volatile string AdmissionState = "WaitingForClient";
         public volatile string? AdmissionError;
         public PlayerReady? PlayerReady;
@@ -15171,6 +15278,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public long AttachingIdentityId;
         public long AttachedAdmissionGeneration;
         public long AttachedIdentityId;
+
+        /// <summary>
+        /// SE-2199: the link of the node that adopted the client while its switch is still open; cleared by the next
+        /// switch. Guarded by RelayLock.
+        /// </summary>
+        public NodeLink? AdoptedLink;
         public bool SwitchingBackend
         {
             get => _switchingBackend;
@@ -15450,7 +15563,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         Dictionary<ulong, RemoteUseReport>? RemoteUsers = null,
         AccountingClockSample? AccountingClock = null,
         string? ServerData = null,
-        AccessLobbyReport? AccessLobby = null
+        AccessLobbyReport? AccessLobby = null,
+        ulong[]? RecoveryClaimsLoading = null
     );
 
     /// <summary>A game-thread frame over the node's hitch threshold, with the handover phase that held it (§3).</summary>

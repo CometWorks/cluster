@@ -184,7 +184,7 @@ internal sealed partial class DirectGateway
 
     /// <summary>
     /// SE-2199: a line sent this shortly before the client's switch to another node ended may have reached the node it
-    /// was leaving after its capture (mr-design's case 2: the resumed line and the next handover in the same second).
+    /// was leaving after its capture (real-client case 2: the resumed line and the next handover in the same second).
     /// </summary>
     internal static readonly TimeSpan HeldLineOvertaken = TimeSpan.FromSeconds(10);
 
@@ -308,8 +308,8 @@ internal sealed partial class DirectGateway
     private static bool OnItsNode(ClientSession session)
     {
         lock (session.RelayLock)
-            return !session.SwitchingBackend
-                && session.AttachedLink is { } attached
+            return session.AttachedLink is { } attached
+                && (!session.SwitchingBackend || ReferenceEquals(session.AdoptedLink, attached))
                 && ReferenceEquals(attached, session.Link);
     }
 
@@ -352,12 +352,14 @@ internal sealed partial class DirectGateway
             if (!held)
                 state.ResumedAt = DateTime.UtcNow;
         }
-        // SE-2199 (mr-design's freeze case 1): a client still switching, or not attached where it is routed (on its way
+        // SE-2199 (real-client freeze case 1): a client still switching, or not attached where it is routed (on its way
         // back to the source of a rolled-back handover, say), is not a player there yet and would not see the line. It
-        // hears it from the next pass that finds it on the partition (HeldNoticePass).
+        // hears it when the switch ends (HeldLinesAfterSwitch) or from the next pass that finds it on the partition
+        // (HeldNoticePass). A client the open handover already adopted where it is attached hears it now (package v: the
+        // re-adopt on a held source, the tee wait for a silent source).
         // The line goes to the node the client is attached to. Until the commit that can be a handover's target while
         // the routed node is its source: the clients adopted on the target while the Gateway waits for a silent
-        // source's tee (mr-design's join review of package t).
+        // source's tee (the join review of package t).
         ServedNode[] served = ServedNodes();
         IEnumerable<(string Node, ulong Client, bool OnNode)> recipients =
             TestHeldRecipients
@@ -406,7 +408,7 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>
-    /// SE-2199 (mr-design's cases 1 and 2 on package t): the end of a client's switch, on <paramref name="nodeName"/>.
+    /// SE-2199 (real-client cases 1 and 2 on package t): the end of a client's switch, on <paramref name="nodeName"/>.
     /// A line the client was skipped for while switching goes out now, not at the next balance pass, which waits on a
     /// frozen node's report (case 1: paused at 42 s instead of right after the re-adopt at 20 s). A line sent shortly
     /// before the switch to the node the client has just left is sent again here (case 2: the resumed line went to the
@@ -484,6 +486,10 @@ internal sealed partial class DirectGateway
             );
         }
     }
+
+    /// <summary>SE-2199 self-test: whether a held line raised now would reach the client.</summary>
+    internal bool HeldLineReachesForTest(ulong client) =>
+        _clients.Values.Any(x => x.ClientId == client && OnItsNode(x));
 
     /// <summary>SE-2199 self-test: the end of a switch of <paramref name="client"/> on <paramref name="node"/>.</summary>
     internal void HeldSwitchEndedForTest(ulong client, string node) =>

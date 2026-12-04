@@ -98,6 +98,13 @@ two hosts at 220 ± 20 ms (SE-2237, 472f674):
 With 1 % packet loss the medians hardly move, but a lost segment costs a retransmission timeout, so
 the 95th percentile of a remote target's handover reaches about 1.8 s.
 
+A player who joined through a region relay has that relay drive their node links, from the remote host.
+Their handover between two main-host nodes therefore crosses the region link for the client switch:
+about four round trips (the source's detach and its ack, then the target's attach and its ack, each
+relayed through the remote host). A home player's handover between two main-host nodes crosses it
+none. A crew switches in parallel, so a ship with seven players aboard costs about one switch, not
+seven.
+
 ### MTU: `regionLink.mtu`
 
 Set `network.regionLink.mtu` to the MTU of the VPN path (1380 is a common WireGuard value). The
@@ -286,6 +293,19 @@ before the cut (about a minute with the adaptive save clock), and whatever the r
 simulated during the window is lost. The relays end the held sessions; players reconnect and land on
 the recovered areas. When the region host comes back, its nodes are refused (409 on their
 heartbeat), stop, and `cluster-hostd` restarts them as spares.
+
+A hung source is handled the same way. When a handover's source stops answering its control
+endpoint while its heartbeats go on, so its lease stays live (a wedged process, a firewall dropping
+only its control port), the players already moved to the target wait for the source's durable tee
+with the paused line. The Gateway logs `tee-waits-for-source`. It waits up to the cap: the larger of
+the lease TTL and the held-source floor, which is the longest region `holdSeconds`, or
+`CLUSTER_HELD_SOURCE_SECONDS` when that is larger. Past the cap the Gateway declares the whole
+source node dead (`tee-source-capped`) and the handover rolls back. This is the designed trade-off:
+a node that cannot answer cannot be trusted with its partitions, so all of them are recovered from
+their last save on other nodes. Every other player on that node is reconnected too ("node-dead"),
+and what happened on its partitions since their last save is lost, such as a ship's last move. A
+player's rejoin waits until the recovering node has loaded the save, so it comes back to its own
+character, seated if it was seated in the save.
 
 What to do:
 
