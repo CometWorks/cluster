@@ -3,7 +3,7 @@
 ``P2-REGION-SOAK`` needs the rig with ``CLUSTER_MR_REGIONS=1`` (``CLUSTER_MR_REMOTE_SERVING=2`` for two region
 nodes). Every client runs on the main host as a bare-bones no-render client, about 3.7 GB each. They are started
 until ``SOAK_CLIENTS`` (20) are in, or until one more would leave less than ``CLUSTER_MR_MAIN_FLOOR_GB`` (16) GB
-available. Odd clients join through the main relay, even ones through the region relay. Half of them are movers:
+available. Clients join through the relays in turn, the main one first (with two regions: odd clients through the main relay, even ones through the region relay). Half of them are movers:
 every cycle (30 s) the partition of each mover's character is handed to the next regular node, so characters cross
 between the regions and the Gateway's affinity and region moves happen too (automatic balancing stays on). Each cycle
 also commits store payments between four test accounts and spawns a 60-block grid on a regular node. Each mover's
@@ -93,6 +93,7 @@ def p2_region_soak(bench) -> None:
     bench.record("layout", {"regular": regular, "remote": sorted(remote_nodes)})
 
     # Clients, while RAM allows. Client ids: CLIENT_ID for the first (the Counters fixture's client), then 2, 3, ...
+    relays = [multiregion.region_listen(region) for region in multiregion.region_names()]
     clients: dict[int, str | None] = {}
     ram_log = []
     for index in range(wanted):
@@ -101,7 +102,7 @@ def p2_region_soak(bench) -> None:
         if available - CLIENT_GB < floor_gb:
             break
         client_id = CLIENT_ID if index == 0 else index + 1
-        gateway = None if index % 2 == 0 else multiregion.region_listen()
+        gateway = relays[index % len(relays)]  # round robin over every relay, the main one first
         try:
             api = bench.start_client(client_id, remote_port=24158 + index, render=False, gateway=gateway)
             spawned_at = bench.wait_spawned(client_id)
