@@ -276,6 +276,17 @@ class ManagedPreparationTest(unittest.TestCase):
                 self.assertEqual({"1380"}, {node["environment"].get("CLUSTER_LINK_MTU")
                                             for bundle in (gateway_bundle, region_bundle) for node in bundle["nodes"]})
                 self.assertNotIn("CLUSTER_LINK_MTU", bundle["nodes"][0]["environment"])
+                # Quasar (CometWorks/quasar#500) always writes regionLink.mtu, 0 for the default: no cap, as before.
+                default_spec = json.loads(json.dumps(region_spec))
+                default_spec["regionLink"]["mtu"] = 0
+                default_path = base / "default-mtu-spec.json"
+                managed.write_json(default_path, default_spec)
+                default_bundle = managed.read_json(Path(managed.prepare(
+                    root, default_path, managed.digest(default_path), "host-1", world,
+                    base / "default-mtu-config")["manifest"]))
+                self.assertEqual([0], [r["linkMtu"] for r in managed.read_json(
+                    base / "default-mtu-config/region-relays.json")["relays"]])
+                self.assertFalse(any("CLUSTER_LINK_MTU" in node["environment"] for node in default_bundle["nodes"]))
                 self.assertNotIn("relay", managed.read_json(Path(results[0]["manifest"])))
                 bad = json.loads(json.dumps(region_spec))
                 bad["gateways"][1]["ipcListen"] = "127.0.0.1:29416"

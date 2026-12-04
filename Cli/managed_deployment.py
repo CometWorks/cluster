@@ -312,6 +312,8 @@ def region_layout(spec: dict, hosts: dict, ports: dict) -> dict | None:
     home = host_regions[gateway_host]
     link = spec.get("regionLink") or {}
     rtt, hold, mtu = link.get("rttMs", 0), link.get("holdSeconds", 180), link.get("mtu")
+    if mtu == 0 and not isinstance(mtu, bool):
+        mtu = None  # Quasar writes 0 for the cluster's default (CometWorks/quasar#500 ClusterRegionLink.Mtu)
     if not 0 <= rtt <= 2000 or not 10 <= hold <= 3600:
         raise ValueError("regionLink rttMs or holdSeconds out of range")
     # SE-2220: the VPN's path MTU, as the hosts file's network.regionLink.mtu; the node links cap at it when small.
