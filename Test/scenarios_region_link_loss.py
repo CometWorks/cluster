@@ -34,6 +34,7 @@ import urllib.request
 import netem
 import remote as multiregion
 from clients import REMOTE_PASSWORD, REMOTE_USER
+from ownership import copies, discard_vs_thaw, live_owners
 from rigconfig import load
 
 REGION_NODES = ("node-2", "node-3")
@@ -247,12 +248,18 @@ def p2_region_link_loss(bench) -> None:
         cut(False)
     # SE-2235: a body still in flight lands when the link returns, so a snapshot at the end cannot see a second copy
     # that lived for 0.3 s. Ownership is polled from the return until 40 s after it, and the logs are checked below.
-    returned, polls, doubled = time.time(), 0, []
+    # Only live copies count as two owners: a target that holds a frozen, never-committed import copy until the
+    # abort discards it owns nothing yet. Those frozen doubles are kept as evidence (test_ownership.py proves the
+    # check still fails on two live copies).
+    returned, polls, doubled, frozen_doubles = time.time(), 0, [], []
     while time.time() - returned < 40 or worker.is_alive():
-        seen = bench.entity_owner(bench.diag("entities"), big)
+        seen = copies(bench.diag("entities"), big)
         polls += 1
-        if len(seen) > 1:
-            doubled.append({"atS": round(time.time() - returned, 2), "places": seen})
+        live = live_owners(seen)
+        if len(live) > 1:
+            doubled.append({"atS": round(time.time() - returned, 2), "places": live})
+        elif len(seen) > 1:
+            frozen_doubles.append({"atS": round(time.time() - returned, 2), "copies": seen})
         if time.time() - returned > 320:
             break
         time.sleep(0.1)
@@ -265,12 +272,21 @@ def p2_region_link_loss(bench) -> None:
               for line in _lines(bench, "gateway", rf"partition={partition} state=source-thawed")}
     imported = sorted({transfer for transfer in thawed
                        if _lines(bench, "node-2", rf"handover_phase transferId={transfer} .*phase=import_activate")})
+    # How long the frozen double was seen (poll every ~0.1 s plus a /diag round trip), and, per aborted transfer,
+    # the target's discard against the source's thaw: the discard must come first.
+    frozen_span = (round(frozen_doubles[-1]["atS"] - frozen_doubles[0]["atS"], 2) if frozen_doubles else None)
+    phase = rf"handover_phase transferId=\S+ partition={partition} .*phase="
+    order = discard_vs_thaw(_lines(bench, "node-2", phase + "discard"), _lines(bench, "node-1", phase + "thaw"))
     bench.record("handover-cut", {"answers": answers, "places": big_places, "polls": polls, "doubled": doubled,
+                                  "frozenDoubles": frozen_doubles, "frozenDoubleSeenS": frozen_span,
+                                  "frozenDoublePolls": len(frozen_doubles), "discardVsThaw": order,
                                   "thawedTransfers": sorted(thawed), "importedAfterThaw": imported})
     bench.check("cut during a cross-region handover: the grid has exactly one owner afterwards", len(big_places) == 1,
                 json.dumps(big_places))
-    bench.check("cut during a cross-region handover: never two owners while the link returned"
+    bench.check("cut during a cross-region handover: never two live owners while the link returned"
                 f" ({polls} polls over 40 s)", not doubled, json.dumps(doubled)[:400])
+    bench.check("cut during a cross-region handover: every aborted import was discarded before the source thawed",
+                all(row["discardBeforeThawMs"] >= 0 for row in order), json.dumps(order))
     bench.check("cut during a cross-region handover: the target imported no transfer whose source was thawed",
                 not imported, json.dumps(imported))
 

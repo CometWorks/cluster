@@ -112,12 +112,6 @@ if [[ "${CLUSTER_MR_TUNNEL:-}" == wg ]]; then
         ip addr add 10.220.0.2/24 dev wg0 && ip link set dev wg0 mtu '$tmtu' up"
     export CLUSTER_MR_UNDERLAY_MAIN=10.219.0.1 CLUSTER_MR_UNDERLAY_REMOTE=10.219.0.2
     main_address=10.220.0.1 remote_address=10.220.0.2 network=10.220.0.0/24
-    # A region's players reach its relay on the relay host's public address, not through the cluster's VPN. The relay
-    # binds the tunnel address, so the client UDP ports to it (27116 + port base) take the veth instead of wg0; the
-    # remote namespace answers ARP for 10.220.0.2 on the veth, and its replies go back on the veth.
-    sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.mr0.rp_filter=0 2>/dev/null || true
-    ip route add 10.220.0.2/32 dev mr0 table 100
-    ip rule add to 10.220.0.2 ipproto udp dport 27116-27199 table 100 priority 100
 fi
 
 # Internet through the uplink, in both namespaces; the cluster's own addresses never use it.
