@@ -377,6 +377,7 @@ internal static partial class SelfTest
         ("handover-late-import", TestHandoverLateImportFenced),
         ("handover-adopt-on-ready", TestHandoverAdoptOnReady),
         ("handover-cut-keeps-client", TestHandoverCutKeepsClient),
+        ("handover-crew-adopts", TestHandoverCrewAdopts),
         ("handover-import-failure-readopts", TestHandoverImportFailureReadopts),
         ("handover-silent-target-keeps-client", TestHandoverSilentTargetKeepsClient),
         ("handover-switch-failure", TestHandoverSwitchFailure),

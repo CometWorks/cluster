@@ -47,7 +47,8 @@ import re
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios_core import CLIENT_ID, _character, _enter_nearest_cockpit, _handover_url, _lines, _partitions
+from scenarios_core import (CLIENT_ID, _character, _enter_nearest_cockpit, _handover_url, _lines, _partitions,
+                            _unadopted_clients)
 
 CLIENT2_ID = 1234567891
 CLIENT2_PORT = 24160
@@ -372,6 +373,7 @@ def p3_hnd_crew(bench) -> None:
     duplicate = r"duplicate replicable identity skipped in export: \d+/U2FuZGJveC5HYW1lLlJlcGxpY2F0aW9uLk15Q2hhcmFjdGVyUmVwbGljYWJsZ"
     mismatch = r"binding does not match source"
     before = {"duplicate": len(_lines(bench, source, duplicate)), "mismatch": len(_lines(bench, target, mismatch))}
+    unadopted_before = len(_unadopted_clients(bench))
     try:
         answer = bench.cluster.post(_handover_url(bench, partition, source=source, target=target, client=CLIENT_ID), timeout=300)
     except ClusterError as error:
@@ -388,6 +390,8 @@ def p3_hnd_crew(bench) -> None:
                 "error" not in answer and owner == target, json.dumps(answer)[:300] + f" owner={owner}")
     pilots = sorted(c["pilot"] for c in _try(lambda: bench.cluster.node(target, f"/rich-test-state?grid={grid}")["cockpits"], []))
     bench.check(f"both riders are still seated on {target}", pilots == sorted(riders), str(pilots))
+    unadopted = _unadopted_clients(bench, unadopted_before)
+    bench.check("both riders were adopted on the target", not unadopted, json.dumps(unadopted[:5]))
     bench.exercised(source=source, target=target, grid=grid, riders=riders, partition=partition,
                     duplicates=len(duplicates), mismatches=len(mismatches))
 
