@@ -990,10 +990,19 @@ def p1_hnd_05(bench) -> None:
                     steady=[after_count, after_far], generation=new_generation)
 
 
+def p1_sav_10(bench) -> None:
+    """SE-2226: a partition's save folder goes with its last save, a node sweeps the empty ones at start, and the
+    save writers never lose a folder to a removal (node sections retention-deletes and host-save-store)."""
+    from scenarios_ext import assert_node_sections
+    assert_node_sections(bench, "partition folders removed with their last save; writers keep theirs",
+                         "retention-deletes", "host-save-store")
+
+
 SCENARIOS_SAVES = {
     "P1-SAV-03": (p1_sav_03, "adaptive save clock, ladder caps and a bounded save queue", "5"),
     "P1-SAV-09": (p1_sav_09, "replica fetch, resume and holder quarantine", "4"),
     "P1-SAV-08": (p1_sav_08, "keep-N retention and tombstones", "3"),
+    "P1-SAV-10": (p1_sav_10, "SE-2226: empty partition folders removed with their last save", "1"),
     "P1-SAV-06": (p1_sav_06, "handover tee survives a source kill", "4"),
     "P1-HND-04": (p1_hnd_04, "counter continuity across a paused handover", "3"),
     "P1-HND-04R": (p1_hnd_04r, "a handover rolled back after capture resumes the client's sends", "3"),

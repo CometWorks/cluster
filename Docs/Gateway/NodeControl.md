@@ -86,6 +86,62 @@ carries the start's join and admin tokens and gets no `CLUSTER_SHARED_ROOT` (Env
 every agent first, then drains the cluster and waits for the node processes on every host; `cluster kill` covers
 every host.
 
+### Regions and gateways (SE-2194)
+
+Three optional keys put relays on more than one host (clustering-plan `Plan/MultiRegion.md` §3). A
+file without them is one region (`home`, or the gateway host's `region`) with one relay on the
+gateway host, as before.
+
+```json
+{"network": {"regionLink": {"rttMs": 220, "holdSeconds": 180}},
+ "regions": {"eu": {"reserve": 8}, "us": {"reserve": 8}},
+ "gateways": [{"host": "polaris", "steam": "0.0.0.0:27016", "publicAddress": "203.0.113.10"},
+              {"host": "us1", "steam": "0.0.0.0:27017", "publicAddress": "203.0.113.10", "serverName": "Octahedron US"}],
+ "hosts": {"polaris": {"region": "eu", "...": "..."}, "us1": {"region": "us", "...": "..."}}}
+```
+
+| Key | Meaning (default) |
+|---|---|
+| `hosts.<h>.region` | the host's region, `[a-z][a-z0-9-]{0,15}` (the gateway host's region, else `home`) |
+| `regions.<r>.reserve` | player slots reserved for players joining through the region's relay (0); see "Slot reserve" below |
+| `regions.<r>.displayName` | the region's name in UIs and in the cross-region notice (the region in capitals) |
+| `regionNotice` | the cross-region chat notice, see below: `enabled` (true), `delaySeconds` (30), `repeatSeconds` (600), `awayText`, `backText`, `reconnectGraceSeconds` (120) |
+| `gateways[].host` | the host that runs the relay. The gateway host's entry is the main relay; every other entry is a region relay that cluster-hostd starts on its host |
+| `gateways[].steam` | Steam bind `ip:port`, or none. On the main entry it replaces `CLUSTER_STEAM_LISTEN` when given |
+| `gateways[].direct` | Direct Transport bind `ip:port`, or `true` for `<address>:27116+B` (test builds only, `CLUSTER_ALLOW_TEST_ACCEPT_ALL`) |
+| `gateways[].publicAddress` | the public IP its Steam entry is reached on, for the SE-2088 check |
+| `gateways[].serverName` | its browser name (the admission name, plus ` <REGION>` for a region relay) |
+| `network.regionLink.rttMs` | round trip of the region link (0); the IPC dead time is `max(10, 3 + 4 x rttMs/1000)` s |
+| `network.regionLink.mtu` | MTU of the VPN path. Below 1072 the node links that cross the region link send at most `mtu - 48` bytes per datagram (the relays through `nodeLinkMtu`, the nodes through `CLUSTER_LINK_MTU`), and the start warns; at 1072 or more nothing changes, since the links already send at most 1024 bytes of payload |
+| `network.regionLink.holdSeconds` | how long a region relay and ClusterRegistry keep its sessions after losing each other (180) |
+
+Checks: one gateway per host and per region, an entry for the gateway host, a gateway in every region
+with serving nodes, distinct server names, and no two Steam entries on one public address and port
+(SE-2088: the second takes the first off the browser). Two entries without `publicAddress` count as one
+address. The Gateway gets `--region <gateway host's region>` and `--region-relays <root>/region-relays.json`;
+region relay k reaches it at `<gateway address>:27216+B+k`. cluster-hostd on a region relay's host runs
+`gateway_supervisor.py gateway-rs --ipc tcp://... --gateway-id <host> --region <region>` with the join token
+in `CLUSTER_RELAY_TOKEN`, logs to `<runRoot>/region-relay.log`, and stops it when the agent stops or on
+`hostd kill-nodes`.
+
+**Slot reserve** ([SE-2196](https://tasks.cometworks.se/tasks/SE-2196), Plan/MultiRegion.md §12.1). The cap stays
+cluster-wide (`memberLimit`), and every Steam row shows the cluster-wide count and cap. A player joining through
+region r's relay is admitted while `memberLimit − online − Σ (reserve(q) − online(q))` over the other regions q
+with unused reserve is above 0, so a region's reserve never holds slots against its own players and is free for
+anyone once that region's players use it. Admins, reserved ids and priority players bypass it as they bypass the
+cap. A player whose session ended within `reconnectGraceSeconds` keeps their slot. sebot bots count against the
+cap but have no region: every unused reserve holds against them. A refusal is `ServerFull` to the client, and the
+Gateway logs `All open slots are reserved for players of other regions`.
+
+**Cross-region notice** (§12.2). When a player's partition has been on a node of another region than their
+relay's for `delaySeconds`, the Gateway sends them one server chat line, `awayText` with `{region}` replaced by
+that region's display name; when it has been local again for as long, `backText`. At most one line per player
+and direction per `repeatSeconds`; a line the limit holds back is dropped. The line goes through the node's
+`POST /cluster/player-chat` and only that player sees it.
+
+The Gateway reads `regions` and `regionNotice` from its `--region-relays` file, which `cluster` writes from the
+hosts file.
+
 ## Node identity
 
 - Node ids are global and **never reused**: `node-9` follows `node-8`, whatever the host. A node that stopped or
