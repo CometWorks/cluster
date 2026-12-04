@@ -212,6 +212,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     private readonly string _walPath;
     private readonly Func<DateTimeOffset> _clock;
     private readonly TimeSpan _leaseTtl;
+    public TimeSpan LeaseTtl => _leaseTtl;
     private readonly NodeAdmission _admission;
 
     // T-0227: the durable store (registry.db). registry.json / registry.wal are read only to migrate.
