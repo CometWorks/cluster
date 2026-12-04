@@ -853,7 +853,7 @@ class RegionRelayStartTest(Fixture):
 
     def test_a_small_region_link_mtu_warns_what_it_costs(self):
         """SE-2220: 1072 and more fits LiteNetLib's 1024-byte payload with IPv6 and UDP headers."""
-        for mtu, expected in ((None, 0), (1380, 0), (1280, 0), (1072, 0), (1071, 1), (576, 1)):
+        for mtu, expected in ((None, 0), (0, 0), (1380, 0), (1280, 0), (1072, 0), (1071, 1), (576, 1)):
             data = two_regions()
             data["network"]["regionLink"]["mtu"] = mtu
             warnings = cluster.link_mtu_warnings(cluster.validate_hosts_file(data, "polaris", Path(ROOT_PATH)))

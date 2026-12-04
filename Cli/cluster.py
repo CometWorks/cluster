@@ -543,6 +543,8 @@ def _validate_region_link(link, problems: list[str]) -> dict:
     out = {}
     for key, default, low, high in (("rttMs", 0, 0, 5000), ("mtu", None, 576, 9000), ("holdSeconds", DEFAULT_HOLD_SECONDS, 0, 3600)):
         value = link.get(key, default)
+        if key == "mtu" and value == 0 and not isinstance(value, bool):
+            value = None  # 0 means unset, as Quasar writes it (CometWorks/quasar#500)
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high):
             problems.append(f"network.regionLink.{key} must be a number {low}..{high}, not {value!r}")
             value = default
