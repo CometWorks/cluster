@@ -225,12 +225,16 @@ def apply_script(config: RigConfig, dev: str, group: list[Leg]) -> str:
     return " && ".join(lines)
 
 def watchdog_script(side: Side, dev: str, lease: str) -> str:
-    """Detached: clear our qdisc once the lease is stale or gone; exit when the qdisc is gone."""
+    """Detached: clear our qdisc once this run's lease is stale; exit when the qdisc is gone, or when the lease is gone
+    or names another owner (a clear, or a newer run with its own watchdog). Without that last exit, a watchdog of the
+    previous run, whose lease the clear removed, would delete the next run's qdisc (SE-2199: the first run after a
+    switch between tunnel and plain mode, where the lease path changes with the address)."""
     q = shlex.quote
     loop = (
         f"while sleep 30; do"
         f" sudo -n tc qdisc show dev {q(dev)} root | grep -q 'prio {HANDLE}' || exit 0;"
-        f" age=$(( $(date +%s) - $(stat -c %Y {q(lease)} 2>/dev/null || echo 0) ));"
+        f" [ \"$(cat {q(lease)} 2>/dev/null)\" = {q(OWNER)} ] || exit 0;"
+        f" age=$(( $(date +%s) - $(stat -c %Y {q(lease)}) ));"
         f" if [ $age -gt {LEASE_STALE_SECONDS} ]; then sudo -n tc qdisc del dev {q(dev)} root; exit 0; fi;"
         f" done"
     )
