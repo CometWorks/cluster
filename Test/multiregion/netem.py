@@ -273,6 +273,7 @@ def summarize(values: list[float]) -> dict:
         "min": round(min(values), 1),
         "avg": round(statistics.mean(values), 1),
         "max": round(max(values), 1),
+        "med": round(statistics.median(values), 1),
         "mdev": round(statistics.pstdev(values), 1),
     }
 
@@ -293,7 +294,8 @@ def verify(config: RigConfig, delayed: bool) -> tuple[bool, dict]:
         for kind in ("ping", "tcp-cluster-port"):
             stats = measured[kind]
             good = (
-                (stats["n"] > 0 and low <= stats["avg"] <= high and stats["min"] >= low)
+                # The median: under a loss profile one lost SYN costs a 1 s retransmit and skews the mean.
+                (stats["n"] > 0 and low <= stats["med"] <= high and stats["min"] >= low)
                 if delayed
                 else (stats["n"] > 0 and stats["avg"] < 20)
             )
