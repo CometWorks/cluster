@@ -1,11 +1,12 @@
-"""Two-host mode of the bench (SE-2190): with ``CLUSTER_MR=1`` every scenario's cluster spans the
+"""Multi-host mode of the bench (SE-2190): with ``CLUSTER_MR=1`` every scenario's cluster spans the
 main host (this one: Gateway, Registry, World Authority, some nodes) and the remote host of
-``rigconfig`` (nodes only), through a hosts file v2 and cluster-hostd (Docs/Gateway/NodeControl.md).
+``rigconfig`` (nodes only), and its second remote host when CLUSTER_MR_REMOTE2_HOST is set, through
+a hosts file v2 and cluster-hostd (Docs/Gateway/NodeControl.md).
 
 The bench calls three things:
 
 * ``hosts_file`` before the cluster's Config is made: writes the scenario's hosts file;
-* ``prepare`` before each start: the package, the test plugin and the plugin cache on the remote
+* ``prepare`` before each start: the package, the test plugin and the plugin cache on each remote
   host, its server env, and a wiped remote run root;
 * ``LogMirror``: copies the remote nodes' stdout and game logs into the local run root every few
   seconds, so the checks that read ``<node>.log`` and ``<node>-data/SpaceEngineersDedicated_*.log``
@@ -25,29 +26,32 @@ import threading
 import urllib.request
 from pathlib import Path
 
-from rigconfig import RigConfig, load
+from rigconfig import Remote, RigConfig, load
 
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 MIRROR_SECONDS = 3.0
 
-_prepared_package: str | None = None
+#: The package each remote host (by login) has a copy of.
+_prepared_package: dict[str, str] = {}
 
 
 def enabled() -> bool:
     return os.environ.get("CLUSTER_MR", "") == "1"
 
 
-def ssh(config: RigConfig, script: str, timeout: float = 120, check: bool = True) -> str:
-    done = subprocess.run([*SSH, config.remote_ssh, script], capture_output=True, text=True, timeout=timeout)
+def ssh(config: RigConfig, script: str, timeout: float = 120, check: bool = True, host: Remote | None = None) -> str:
+    """Run a script as a remote host's node login (the first remote host by default)."""
+    login = (host or config.remotes[0]).ssh
+    done = subprocess.run([*SSH, login, script], capture_output=True, text=True, timeout=timeout)
     if check and done.returncode:
-        raise RuntimeError(
-            f"{config.remote_ssh}: {script[:120]} -> exit {done.returncode}: {done.stderr.strip()[-400:]}"
-        )
+        raise RuntimeError(f"{login}: {script[:120]} -> exit {done.returncode}: {done.stderr.strip()[-400:]}")
     return done.stdout
 
 
-def rsync(config: RigConfig, source: str, target: str, *options: str, pull: bool = False) -> None:
-    remote = f"{config.remote_ssh}:{source if pull else target}"
+def rsync(
+    config: RigConfig, source: str, target: str, *options: str, pull: bool = False, host: Remote | None = None
+) -> None:
+    remote = f"{(host or config.remotes[0]).ssh}:{source if pull else target}"
     argv = ["rsync", "-a", *options, "-e", " ".join(SSH), remote if pull else source, target if pull else remote]
     done = subprocess.run(argv, capture_output=True, text=True, timeout=1800)
     if done.returncode not in (0, 23, 24):  # 23/24: some files vanished or were partial, fine for logs
@@ -55,13 +59,13 @@ def rsync(config: RigConfig, source: str, target: str, *options: str, pull: bool
 
 
 def hosts_file(run_root: Path, regular_nodes: int, spare_nodes: int) -> Path:
-    """The scenario's hosts file: the remote host serves CLUSTER_MR_REMOTE_SERVING of the scenario's
-    regular nodes, the main host the rest plus the spares and the World Authority."""
+    """The scenario's hosts file: each remote host serves its CLUSTER_MR_REMOTE*_SERVING of the
+    scenario's regular nodes, the main host the rest plus the spares and the World Authority."""
     config = load()
-    # The remote host starts with no serving node and gets its share once the main host's nodes serve
+    # The remote hosts start with no serving node and get their share once the main host's nodes serve
     # (start_remote_nodes): the first serving node recovers every seed partition, so this keeps the
     # fixture on node-1 on the main host, as the scenarios expect, and node-2 empty on the remote.
-    main = max(regular_nodes - remote_share(regular_nodes), 1)
+    main = max(regular_nodes - sum(shares(regular_nodes)), 1)
     slots = config.port_slots
     data = {
         "version": 2,
@@ -77,23 +81,27 @@ def hosts_file(run_root: Path, regular_nodes: int, spare_nodes: int) -> Path:
                 "runRoot": str(run_root),
                 "portSlots": slots,
             },
-            config.remote.name: {
-                "serving": 0,
-                "spares": 0,
-                "address": config.remote.address,
-                "ssh": config.remote_ssh,
-                "runRoot": str(run_root),
-                "portSlots": slots,
-                "serverEnv": f"{config.remote_dir}/server-env.sh",
-            },
         },
     }
+    for host in config.remotes:
+        data["hosts"][host.side.name] = {
+            "serving": 0,
+            "spares": 0,
+            "address": host.side.address,
+            "ssh": host.ssh,
+            "runRoot": str(run_root),
+            "portSlots": slots,
+            "serverEnv": f"{host.dir}/server-env.sh",
+        }
     if regions():
-        # Two regions (SE-2194): the main host's relay is the main one, the remote host runs a region relay with a
-        # Direct Transport frontend on its own address (no Steam entry). The region link's round trip is netem's.
+        # A region per host (SE-2194): the main host's relay is the main one, each remote host runs a region relay
+        # with a Direct Transport frontend on its own address (no Steam entry). The region link's round trip is
+        # netem's main<->remote delay; the remote hosts' pair delay is no region link (relays talk to the Registry).
         data["hosts"][config.main.name]["region"] = MAIN_REGION
-        data["hosts"][config.remote.name]["region"] = REMOTE_REGION
-        data["gateways"] = [{"host": config.main.name}, {"host": config.remote.name, "direct": True}]
+        data["gateways"] = [{"host": config.main.name}]
+        for host, region in zip(config.remotes, REMOTE_REGIONS):
+            data["hosts"][host.side.name]["region"] = region
+            data["gateways"].append({"host": host.side.name, "direct": True})
         delayed = os.environ.get("CLUSTER_MR_DELAYED") == "1"
         data["network"]["regionLink"] = {"rttMs": 2 * (config.delay_ms + config.jitter_ms) if delayed else 0}
         if os.environ.get("CLUSTER_MR_HOLD_SECONDS"):
@@ -104,18 +112,28 @@ def hosts_file(run_root: Path, regular_nodes: int, spare_nodes: int) -> Path:
     return path
 
 
-MAIN_REGION, REMOTE_REGION = "home", "far"
+MAIN_REGION, REMOTE_REGION, REMOTE2_REGION = "home", "far", "west"
+REMOTE_REGIONS = (REMOTE_REGION, REMOTE2_REGION)
 
 
 def regions() -> bool:
-    """CLUSTER_MR_REGIONS=1: the remote host is a region of its own with a region relay."""
+    """CLUSTER_MR_REGIONS=1: each remote host is a region of its own with a region relay."""
     return enabled() and os.environ.get("CLUSTER_MR_REGIONS") == "1"
 
 
-def region_listen() -> str:
-    """The remote region relay's Direct Transport endpoint (hosts file "direct": true)."""
+def region_names() -> list[str]:
+    """The run's regions, the main one first."""
+    return [MAIN_REGION, *REMOTE_REGIONS[: len(load().remotes)]]
+
+
+def region_listen(region: str = REMOTE_REGION) -> str | None:
+    """A region relay's Direct Transport endpoint (hosts file "direct": true); None for the main region, whose
+    relay is the bench's default gateway."""
     config = load()
-    return f"{config.remote.address}:{27116 + config.port_base}"
+    if region == MAIN_REGION:
+        return None
+    host = config.remotes[REMOTE_REGIONS.index(region)]
+    return f"{host.side.address}:{27116 + config.port_base}"
 
 
 class NodeToken(urllib.request.BaseHandler):
@@ -138,101 +156,114 @@ def install_node_token(cluster) -> None:
     urllib.request.install_opener(urllib.request.build_opener(NodeToken(cluster)))
 
 
+def shares(regular_nodes: int) -> list[int]:
+    """Each remote host's serving nodes, in order; the main host keeps at least one."""
+    left, out = max(regular_nodes - 1, 0), []
+    for host in load().remotes:
+        out.append(min(host.serving, left))
+        left -= out[-1]
+    return out
+
+
 def remote_share(regular_nodes: int) -> int:
-    return min(load().remote_serving, max(regular_nodes - 1, 0))
+    return shares(regular_nodes)[0]
 
 
 def start_remote_nodes(cluster, regular_nodes: int, timeout: float = 600) -> None:
-    """Raise the remote host to its share of serving nodes and wait until they serve."""
-    share = remote_share(regular_nodes)
-    if share:
-        cluster.nodes_set(load().remote.name, serving=share)
-        cluster.wait_ready_multi_host(timeout)
+    """Raise each remote host to its share of serving nodes, one host after the other (so node-2 is on the first),
+    and wait until they serve."""
+    for host, share in zip(load().remotes, shares(regular_nodes)):
+        if share:
+            cluster.nodes_set(host.side.name, serving=share)
+            cluster.wait_ready_multi_host(timeout)
 
 
-def server_env(config: RigConfig, package: str, cache: str) -> str:
+def server_env(config: RigConfig, package: str, cache: str, host: Remote | None = None) -> str:
     """What the remote host sources before its cluster CLI runs: the same package and test plugin as
     here (at the remote paths), the remote's own game install and Magnetar."""
+    host = host or config.remotes[0]
     lines = [
         "# written by the SE-2190 rig (Test/multiregion/remote.py) for every run; do not edit",
         "export SPACE_ENGINEERS_SERVER=$HOME/.steam/steam/steamapps/common/SpaceEngineersDedicatedServer",
-        # Expanded here: the remote shell does not have CLUSTER_MR_REMOTE_MAGNETAR.
+        # Expanded here: the remote shell does not have CLUSTER_MR_REMOTE*_MAGNETAR.
         "export MAGNETAR_HOME="
-        + (shlex.quote(os.environ["CLUSTER_MR_REMOTE_MAGNETAR"]) if os.environ.get("CLUSTER_MR_REMOTE_MAGNETAR") else "$HOME/.config/Magnetar"),
+        + (shlex.quote(host.env("MAGNETAR")) if host.env("MAGNETAR") else "$HOME/.config/Magnetar"),
         f"export MAGNETAR_GITHUB_CACHE={shlex.quote(cache)}",
         f"export CLUSTER_ARCHIVE={shlex.quote(package)}",
         f"export DIRECT_TRANSPORT_SOURCE={shlex.quote(os.environ.get('DIRECT_TRANSPORT_SOURCE', 'hub'))}",
         "export DOTNET_CLI_TELEMETRY_OPTOUT=1",
         # The main host's hub snapshot, so both hosts run the same hub pins and a remote node needs
         # no hub fetch (cluster.seed_sources).
-        f"export CLUSTER_PREWARM_SOURCES={shlex.quote(config.remote_dir + '/hub-snapshot')}",
+        f"export CLUSTER_PREWARM_SOURCES={shlex.quote(host.dir + '/hub-snapshot')}",
     ]
     if os.environ.get("CLUSTER_EXTRA_PLUGINS"):
         lines.append(f"export CLUSTER_EXTRA_PLUGINS={shlex.quote(os.environ['CLUSTER_EXTRA_PLUGINS'])}")
-    dotnet = os.environ.get("CLUSTER_MR_REMOTE_DOTNET_ROOT", "")
+    dotnet = host.env("DOTNET_ROOT")
     if dotnet:
         lines += [f"export DOTNET_ROOT={shlex.quote(dotnet)}", f"export PATH={shlex.quote(dotnet)}:$PATH"]
     return "\n".join(lines) + "\n"
 
 
-def push_snapshot(config: RigConfig, sources: Path) -> None:
+def push_snapshot(config: RigConfig, sources: Path, host: Remote | None = None) -> None:
     """This run's World Authority hub snapshot (Magnetar Sources: sources.xml + Hubs/) to the remote's
     CLUSTER_PREWARM_SOURCES, so a remote node pins exactly what the main host's nodes pin. Never an
     older snapshot: a node whose pins are not in the plugin cache fetches them, and offline that fails."""
-    ssh(
-        config,
-        f"rm -rf {shlex.quote(config.remote_dir)}/hub-snapshot && mkdir -p {shlex.quote(config.remote_dir)}/hub-snapshot",
-    )
-    rsync(config, f"{sources}/", f"{config.remote_dir}/hub-snapshot", "--delete")
+    host = host or config.remotes[0]
+    snapshot = shlex.quote(f"{host.dir}/hub-snapshot")
+    ssh(config, f"rm -rf {snapshot} && mkdir -p {snapshot}", host=host)
+    rsync(config, f"{sources}/", f"{host.dir}/hub-snapshot", "--delete", host=host)
 
 
 def prepare(run_root: Path, package: Path, test_root: Path) -> None:
-    """Make the remote host ready for this scenario's start (idempotent, cheap after the first)."""
-    global _prepared_package
+    """Make the remote hosts ready for this scenario's start (idempotent, cheap after the first)."""
     config = load()
-    remote_package = f"{config.remote_dir}/package/{package.name}"
+    for host in config.remotes:
+        _prepare_host(config, host, run_root, package, test_root)
+
+
+def _prepare_host(config: RigConfig, host: Remote, run_root: Path, package: Path, test_root: Path) -> None:
+    remote_package = f"{host.dir}/package/{package.name}"
     # The netns bed is one machine: the remote shares the bench's cache, as nodes on one host do.
     shared = os.environ.get("CLUSTER_MR_BED") == "netns" and os.environ.get("MAGNETAR_GITHUB_CACHE")
-    cache = os.environ["MAGNETAR_GITHUB_CACHE"] if shared else f"{config.remote_dir}/magnetar-github"
-    if _prepared_package != str(package):
-        ssh(config, f"mkdir -p {shlex.quote(remote_package)} {shlex.quote(cache)}")
-        rsync(config, f"{package}/", remote_package, "--delete", "--checksum")
-        _prepared_package = str(package)
+    cache = os.environ["MAGNETAR_GITHUB_CACHE"] if shared else f"{host.dir}/magnetar-github"
+    if _prepared_package.get(host.ssh) != str(package):
+        ssh(config, f"mkdir -p {shlex.quote(remote_package)} {shlex.quote(cache)}", host=host)
+        rsync(config, f"{package}/", remote_package, "--delete", "--checksum", host=host)
+        _prepared_package[host.ssh] = str(package)
     # The bench's own plugin cache (hostenv._isolate_magnetar_cache), which the warm-up of this host
     # filled; the remote nodes then compile the same pins and need no network for them.
     local_cache = os.environ.get("MAGNETAR_GITHUB_CACHE", "")
     if local_cache and Path(local_cache).is_dir() and not shared:
-        rsync(config, f"{local_cache}/", cache)
+        rsync(config, f"{local_cache}/", cache, host=host)
     plugin = test_root / "test-plugin"
-    if plugin.is_dir():  # the same absolute path on both hosts, so CLUSTER_EXTRA_PLUGINS carries over
-        ssh(config, f"mkdir -p {shlex.quote(str(plugin))}")
-        rsync(config, f"{plugin}/", str(plugin), "--delete")
-    env = server_env(config, remote_package, cache)
+    if plugin.is_dir():  # the same absolute path on every host, so CLUSTER_EXTRA_PLUGINS carries over
+        ssh(config, f"mkdir -p {shlex.quote(str(plugin))}", host=host)
+        rsync(config, f"{plugin}/", str(plugin), "--delete", host=host)
+    env = server_env(config, remote_package, cache, host)
     ssh(
         config,
-        f"mkdir -p {shlex.quote(config.remote_dir)} && cat > {shlex.quote(config.remote_dir)}/server-env.sh"
-        f" <<'EOF'\n{env}EOF",
+        f"mkdir -p {shlex.quote(host.dir)} && cat > {shlex.quote(host.dir)}/server-env.sh <<'EOF'\n{env}EOF",
+        host=host,
     )
     # A stopped scenario leaves its node dirs behind; the start refuses a busy host, and a fresh start
     # must not see an earlier start's node data.
     root = shlex.quote(str(run_root))
     if not str(run_root).startswith(str(test_root) + "/"):
         raise RuntimeError(f"{run_root} is not under the test root {test_root}")
-    ssh(config, f"rm -rf {root} && mkdir -p {root}")
+    ssh(config, f"rm -rf {root} && mkdir -p {root}", host=host)
 
 
 def node_specs(cluster, run_root: Path) -> list:
-    """The cluster's live nodes on both hosts as the bench's NodeSpecs. A multi-host start leaves only the
+    """The cluster's live nodes on every host as the bench's NodeSpecs. A multi-host start leaves only the
     World Authority in the local Config (cluster-hostd plans the regular nodes), but the scenarios look
     nodes up by id for their endpoints."""
     from cluster import NodeSpec
 
     config = load()
-    remote_text = ssh(config, f"cat {shlex.quote(str(run_root))}/node-set.json 2>/dev/null || true")
-    sides = [
-        (json.loads((run_root / "node-set.json").read_text()), config.main.address),
-        (json.loads(remote_text) if remote_text.strip() else {"nodes": []}, config.remote.address),
-    ]
+    sides = [(json.loads((run_root / "node-set.json").read_text()), config.main.address)]
+    for host in config.remotes:
+        text = ssh(config, f"cat {shlex.quote(str(run_root))}/node-set.json 2>/dev/null || true", host=host)
+        sides.append((json.loads(text) if text.strip() else {"nodes": []}, host.side.address))
     specs = {}
     for data, address in sides:
         for entry in data.get("nodes", []):
@@ -271,10 +302,11 @@ class LogMirror:
         return self
 
     def sync(self) -> None:
-        try:
-            rsync(self.config, f"{self.run_root}/", str(self.run_root), *self.INCLUDE, pull=True)
-        except Exception as error:  # evidence only, never a gate
-            print(f"  (remote log mirror: {error})")
+        for host in self.config.remotes:
+            try:
+                rsync(self.config, f"{self.run_root}/", str(self.run_root), *self.INCLUDE, pull=True, host=host)
+            except Exception as error:  # evidence only, never a gate
+                print(f"  (remote log mirror {host.side.name}: {error})")
 
     def _loop(self) -> None:
         pushed = None
@@ -287,10 +319,11 @@ class LogMirror:
                 stamp = None
             if stamp is not None and stamp != pushed:
                 try:
-                    push_snapshot(self.config, sources)
+                    for host in self.config.remotes:
+                        push_snapshot(self.config, sources, host)
                     pushed = stamp
                 except Exception as error:
-                    print(f"  (hub snapshot to the remote host: {error})")
+                    print(f"  (hub snapshot to a remote host: {error})")
 
     def stop(self) -> None:
         self._stop.set()
@@ -299,22 +332,26 @@ class LogMirror:
 
 
 def collect(run_root: Path, evidence: Path) -> list[str]:
-    """The remote host's own files of the run into the evidence: hostd log, hosts and launch spec."""
+    """Each remote host's own files of the run into the evidence: hostd log, hosts and launch spec."""
     config = load()
-    target = evidence / f"remote-{config.remote.name}"
-    target.mkdir(parents=True, exist_ok=True)
-    try:
-        rsync(
-            config,
-            f"{run_root}/",
-            str(target),
-            "--include=*.log",
-            "--include=hostd/",
-            "--include=hostd/*.json",
-            "--include=hostd-status.json",
-            "--exclude=*",
-            pull=True,
-        )
-    except Exception as error:
-        print(f"  (collecting remote logs: {error})")
-    return [str(path.relative_to(evidence)) for path in sorted(target.rglob("*")) if path.is_file()]
+    files = []
+    for host in config.remotes:
+        target = evidence / f"remote-{host.side.name}"
+        target.mkdir(parents=True, exist_ok=True)
+        try:
+            rsync(
+                config,
+                f"{run_root}/",
+                str(target),
+                "--include=*.log",
+                "--include=hostd/",
+                "--include=hostd/*.json",
+                "--include=hostd-status.json",
+                "--exclude=*",
+                pull=True,
+                host=host,
+            )
+        except Exception as error:
+            print(f"  (collecting remote logs {host.side.name}: {error})")
+        files += [str(path.relative_to(evidence)) for path in sorted(target.rglob("*")) if path.is_file()]
+    return files
