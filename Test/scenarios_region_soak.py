@@ -12,8 +12,8 @@ character gets 100 iron ore at the start, so its inventory crosses every handove
 The soak lasts ``SOAK_MINUTES`` (60). Checks at the end: no client dropped, no lease expired, no handover failed, no
 node fenced, the four accounts still hold their total, every mover still carries its ore, and every spawned grid
 has exactly one owner. Recorded: sim speed per node (min, median), game-thread waits (``hitch ... wa_wait``
-lines), handover median and p95 per direction, the ``/admin/v1/regions`` counters (cross-region players, region moves,
-notices sent), the chat notice rate, and RAM per node on both hosts.
+lines), handover median and p95 per direction and per client ingress (home or a region relay), the
+``/admin/v1/regions`` counters (cross-region players, region moves, notices sent), the chat notice rate, and RAM per node on both hosts.
 """
 
 from __future__ import annotations
@@ -99,6 +99,7 @@ def p2_region_soak(bench) -> None:
 
     # Clients, while RAM allows. Client ids: CLIENT_ID for the first (the Counters fixture's client), then 2, 3, ...
     relays = [multiregion.region_listen(region) for region in multiregion.region_names()]
+    ingress_of = {relay: region for relay, region in zip(relays, multiregion.region_names())}
     clients: dict[int, str | None] = {}
     ram_log = []
     for index in range(wanted):
@@ -169,6 +170,7 @@ def p2_region_soak(bench) -> None:
     samples = {"sim": {name: [] for name in regular}, "regions": [], "ram": [], "drops": [], "moveErrors": [],
                "payments": {"approved": 0, "refused": 0, "errors": 0}, "grids": [], "gridsUnplaced": []}
     present = {c: True for c in clients}
+    partition_client: dict = {}  # partition -> the mover whose handover moved it, for the per-ingress buckets
     started = time.time()
     end = started + minutes * 60
     cycle = 0
@@ -181,6 +183,7 @@ def p2_region_soak(bench) -> None:
             if where is None:
                 continue
             target = regular[(regular.index(where[0]) + 1) % len(regular)] if where[0] in regular else regular[0]
+            partition_client[where[1]] = client_id
             try:
                 bench.cluster.post(_handover_url(bench, where[1], source=where[0], target=target, client=client_id),
                                    timeout=180)
@@ -248,6 +251,7 @@ def p2_region_soak(bench) -> None:
     def side(name):
         return node_side.get(name, "main")
     directions: dict[str, list[float]] = {}
+    by_ingress: dict[str, list[float]] = {}  # "<client's relay region>:<source side>-<target side>"
     failed, refused = [], []
     for row in rows:
         states = {s["State"]: s["AtMs"] for s in row.get("States") or []}
@@ -258,9 +262,16 @@ def p2_region_soak(bench) -> None:
             continue
         label = f"{side(row.get('SourceNode'))}-{side(row.get('TargetNode'))}"
         directions.setdefault(label, []).append(states["released"] - states["begun"])
+        client = partition_client.get(row.get("Partition"))
+        ingress = ingress_of.get(clients.get(client), "home") if client is not None else "none"
+        by_ingress.setdefault(f"{ingress}:{label}", []).append(states["released"] - states["begun"])
     handovers = {label: {"n": len(v), "median": round(statistics.median(v), 1), "p95": round(_percentile(v, 0.95), 1)}
                  for label, v in directions.items()}
-    bench.record("handovers", {"perDirection": handovers, "failed": failed, "refused": refused, "total": len(rows)})
+    per_ingress = {label: {"n": len(v), "median": round(statistics.median(v), 1), "p95": round(_percentile(v, 0.95), 1)}
+                   for label, v in sorted(by_ingress.items())}
+    bench.record("handovers", {"perDirection": handovers, "perIngress": per_ingress, "failed": failed,
+                               "refused": refused, "total": len(rows)})
+    print("soak handovers per client ingress:", json.dumps(per_ingress))
 
     expired = _lines(bench, "gateway", r"lease expired partition=")[expired_before:]
     fenced = {name: _lines(bench, name, FENCE)[fenced_before[name]:] for name in regular}
@@ -273,7 +284,7 @@ def p2_region_soak(bench) -> None:
     summary = {
         "minutes": round(elapsed_h * 60, 1), "clients": len(clients), "movers": len(movers),
         "throughRegionRelay": sum(1 for g in clients.values() if g),
-        "handovers": handovers, "handoversFailed": len(failed), "handoversRefusedBeforeCapture": len(refused), "moveErrors": len(samples["moveErrors"]),
+        "handovers": handovers, "handoversPerIngress": per_ingress, "handoversFailed": len(failed), "handoversRefusedBeforeCapture": len(refused), "moveErrors": len(samples["moveErrors"]),
         "leaseExpiries": len(expired), "fenced": {k: len(v) for k, v in fenced.items()},
         "drops": samples["drops"], "simSpeed": sim, "gameThreadWaits": waits,
         "regionMovesPerHour": round((moves(regions_end) - moves(regions_start)) / elapsed_h, 1),
