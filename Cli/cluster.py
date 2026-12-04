@@ -269,7 +269,7 @@ REGION_KEYS = frozenset({"reserve", "displayName"})
 REGION_LINK_KEYS = frozenset({"rttMs", "mtu", "holdSeconds"})
 #: SE-2196: the cross-region chat notice (ClusterRegistry RegionPolicy); the Gateway checks the values.
 REGION_NOTICE_KEYS = frozenset({"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText",
-                                "reconnectGraceSeconds"})
+                                "pausedText", "resumedText", "reconnectGraceSeconds"})
 #: The main relay's region when no host names one (GatewayOptions.HomeRegion).
 HOME_REGION = "home"
 REGION_NAME = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
