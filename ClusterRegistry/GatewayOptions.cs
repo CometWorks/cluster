@@ -553,11 +553,11 @@ internal sealed record RegionRelayOptions(
 /// <c>--region-relays</c> file's optional top-level keys:
 /// <c>"regions": {"eu": {"reserve": 8, "displayName": "EU"}}</c> and
 /// <c>"regionNotice": {"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText", "reconnectGraceSeconds"}</c>.
+/// <c>"regionLink": {"rttMs"}</c> is the round trip between the regions; the Gateway copies it into the handover config.
 /// <c>"hostRegions": {"host": "region"}</c> gives the node regions where no hosts file does (managed deployments).
 /// <c>{region}</c> in <c>awayText</c> is the display name of the region the player's area is hosted in.
 /// </summary>
 internal sealed record RegionPolicy(
-/// <c>"regionLink": {"rttMs"}</c> is the round trip between the regions; the Gateway copies it into the handover config.
     IReadOnlyDictionary<string, int> Reserve,
     IReadOnlyDictionary<string, string> DisplayNames,
     RegionNoticeOptions Notice,
