@@ -30,6 +30,12 @@ public static class ClusterSeams
     public static volatile Action<XDocument, List<string>> CorruptImportedDocument;
 
     /// <summary>
+    /// SE-2199 test seam: while true, adopt-ready answers "not ready", so a test can freeze a target after its import
+    /// answered and before it adopts the client (P2-FREEZE-REHANDOVER). Null or false in production.
+    /// </summary>
+    public static volatile Func<bool> HoldAdoptReady;
+
+    /// <summary>
     /// P1-CHR-03: answers true for a client whose controller rebinding must be suppressed, so the
     /// Partitioning.md §6.6 fallback can be proven to convert a would-be stuck character into a forced
     /// reconnect rather than a dead session. Read once per online player per repair sweep (1 Hz).
