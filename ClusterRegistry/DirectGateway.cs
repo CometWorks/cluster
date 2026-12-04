@@ -11502,7 +11502,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // SE-2199 (real-client freeze case 1): the paused line went out 41 ms before the re-adopt, to a client
                 // that was no player on the source yet, and was lost. It goes out once the clients are back.
                 if (!targetFenced && captured)
-                    AnnounceHeld(transferId, partition);
+                    AnnounceHeld(transferId, partition, switchedSessions.Select(x => x.ClientId));
                 bool sourceHadNoCapture = false;
                 if (captured && targetFenced)
                 {
@@ -12571,14 +12571,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     }
 
     /// <summary>The paused line of a held source, unless reconciliation released it meanwhile.</summary>
-    private void AnnounceHeld(string transferId, ulong partition)
+    private void AnnounceHeld(
+        string transferId,
+        ulong partition,
+        IEnumerable<ulong>? clients = null
+    )
     {
         lock (_heldPartitions)
             if (
                 _heldSources.ContainsKey(transferId)
                 && _heldPartitions.TryAdd(transferId, partition)
             )
-                RaiseHeld(partition, true);
+                RaiseHeld(partition, true, clients);
     }
 
     private void NoteReleased(string transferId)
@@ -12588,8 +12592,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 RaiseHeld(partition, false);
     }
 
-    private void RaiseHeld(ulong partition, bool held)
+    private void RaiseHeld(ulong partition, bool held, IEnumerable<ulong>? clients = null)
     {
+        if (clients != null)
+            NoteHeldClients(partition, clients);
         try
         {
             HeldPartitionChanged?.Invoke(partition, held);
@@ -13097,7 +13103,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     ? ImportTimeout(kept.BodyBytes + kept.Length)
                     : ImportTimeout(handover.Sector)
             )
-                + 4 * LinkRoundTrip()
+                + 4 * LinkRoundTrip(),
+            handover.ClientStates.Keys
         );
         tee.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
         return tee;
@@ -13110,7 +13117,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         string transferId,
         ulong partition,
         byte[]? sector,
-        TimeSpan extraDeadline = default
+        TimeSpan extraDeadline = default,
+        IEnumerable<ulong>? clients = null
     )
     {
         // SE-2221: waitMs = the source answers when its tee completes (or after that long), not at once; one answer
@@ -13174,7 +13182,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             $" source={source} error={error.GetType().Name}"
                         );
                         // The join review: the players frozen on the target in this wait hear the paused line.
-                        RaiseHeld(partition, true);
+                        // They are named: a session's registry route can name another partition (0.3.50 case 6/eu).
+                        RaiseHeld(partition, true, clients);
                     }
                     else if (DateTime.UtcNow - heldSince >= SilentSourceCap())
                     {
