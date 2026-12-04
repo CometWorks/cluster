@@ -24,7 +24,7 @@ import statistics
 import time
 
 from cluster import wait_until
-from scenarios_core import _handover_url
+from scenarios_core import _handover_url, _unadopted_clients
 
 ROUNDS = int(os.environ.get("CLIENT_HANDOVER_ROUNDS", "5"))
 RIG = bool(os.environ.get("CLUSTER_MR"))
@@ -125,6 +125,7 @@ def p2_remote_client_handover(bench) -> None:
             "deliveryPauses": observation.get("deliveryPauses"),
             "recreations": observation.get("entityRecreations"), "maxPositionError": observation.get("maxPositionError")})
 
+    unadopted_before = len(_unadopted_clients(bench))
     for round_ in range(1 + ROUNDS):
         measured = round_ > 0
         a, b = main
@@ -154,6 +155,9 @@ def p2_remote_client_handover(bench) -> None:
     print("client handover summary:", json.dumps(summary))
     bench.check("every client handover released", not failed, json.dumps(failed[:5]))
     bench.check("all four directions measured", len(summary) == 4, json.dumps(sorted(summary)))
+    unadopted = _unadopted_clients(bench, unadopted_before)
+    bench.check("every client aboard a handover was adopted where its partition went", not unadopted,
+                json.dumps(unadopted[:5]))
     bench.check("the client's character still lives", bench.living_character(CLIENT) is not None)
     bench.exercised(summary=summary)
 
