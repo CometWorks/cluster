@@ -295,7 +295,11 @@ internal static partial class SelfTest
                     string action = (endpoint == _sourceEndpoint ? "source " : "target ") + kind;
                     ulong frameClient = frame.GetProperty("clientId").GetUInt64();
                     SwitchFrames.Enqueue(action);
-                    if (leaveDuringDetach && action == "source detach")
+                    if (
+                        leaveDuringDetach
+                        && action == "source detach"
+                        && SwitchFrames.Contains("source attach")
+                    )
                     {
                         _relay!.Send(
                             RelayIpcType.ClientEvent,
@@ -579,6 +583,66 @@ internal static partial class SelfTest
 
         public int Count(string call) => Calls.Count(x => x == call);
 
+        /// <summary>SE-2199: sends the node's ack of a frame the acknowledge callback held back ("target attach", ...).</summary>
+        public void Acknowledge(string action)
+        {
+            string endpoint = action.StartsWith("source ", StringComparison.Ordinal)
+                ? _sourceEndpoint
+                : _targetEndpoint;
+            string kind = action[(action.IndexOf(' ') + 1)..];
+            if (kind == "attach")
+                _attachedTo = endpoint;
+            _relay.Send(
+                RelayIpcType.NodeControl,
+                0,
+                new
+                {
+                    clientId = Client,
+                    session = RelaySession,
+                    endpoint,
+                    kind = kind + "Ack",
+                }
+            );
+        }
+
+        /// <summary>SE-2199: where the Gateway has the client: its link, attached link and pending attach or detach.</summary>
+        public string Binding()
+        {
+            const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
+            object session = (
+                (IDictionary)
+                    typeof(DirectGateway).GetField("_clients", Private)!.GetValue(_gateway)!
+            )[Client]!;
+            string Of(string member) =>
+                (
+                    session.GetType().GetField(member)?.GetValue(session)
+                    ?? session.GetType().GetProperty(member)?.GetValue(session)
+                )
+                    is { } link
+                    ? link.GetType().GetField("Endpoint")!.GetValue(link)!.ToString()
+                    == _targetEndpoint
+                        ? "target"
+                        : "source"
+                    : "none";
+            return $"link={Of("Link")} attached={Of("AttachedLink")} attaching={Of("AttachingLink")} detaching={Of("DetachingLink")}";
+        }
+
+        /// <summary>SE-2199: the Gateway's stale target bindings still open, as client ids.</summary>
+        public int StaleTargetBindings()
+        {
+            var all = (IDictionary)
+                typeof(DirectGateway)
+                    .GetField(
+                        "_staleTargetClients",
+                        BindingFlags.NonPublic | BindingFlags.Instance
+                    )!
+                    .GetValue(_gateway)!;
+            int count = 0;
+            foreach (object perTarget in all.Values)
+                count += ((ICollection)perTarget).Count;
+            return count;
+        }
+
         /// <summary>SE-2235: gateway-rs reports the target's node link down or up again.</summary>
         public void TargetLink(bool connected) =>
             _relay.Send(
@@ -612,9 +676,13 @@ internal static partial class SelfTest
             {
                 lock (notices)
                     notices.Add((p, h));
+                SourceAdoptsAtNotice.Enqueue(Count("source adopt"));
             };
             return notices;
         }
+
+        /// <summary>SE-2199: how many re-adopts the source had been asked for when each held notice went out.</summary>
+        public readonly ConcurrentQueue<int> SourceAdoptsAtNotice = new();
 
         public void Reconcile() =>
             (
@@ -1250,6 +1318,45 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>
+    /// SE-2237: a remote source gzips its capture answer when the Gateway asks (encoding=gzip) and says so in
+    /// X-Capture-Encoding; the Gateway parses the same capture either way, and a plain answer (an older node) as is.
+    /// </summary>
+    private static void TestCaptureGzip()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("capture-gzip: " + what);
+        }
+        ulong[] crew = [ScriptedHandover.Client, ScriptedHandover.Client + 1];
+        byte[] plain = (byte[])
+            typeof(ScriptedHandover)
+                .GetMethod("CaptureBytes", BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, [crew])!;
+        using var buffer = new MemoryStream();
+        using (
+            var gzip = new System.IO.Compression.GZipStream(
+                buffer,
+                System.IO.Compression.CompressionLevel.Fastest,
+                leaveOpen: true
+            )
+        )
+            gzip.Write(plain);
+        using var zipped = new HttpResponseMessage(HttpStatusCode.OK);
+        zipped.Headers.Add("X-Capture-Encoding", "gzip");
+        using var raw = new HttpResponseMessage(HttpStatusCode.OK);
+        HandoverCapture a = HandoverCapture.Parse(
+                DirectGateway.CaptureBody(zipped, buffer.ToArray())
+            ),
+            b = HandoverCapture.Parse(DirectGateway.CaptureBody(raw, plain));
+        foreach (HandoverCapture capture in new[] { a, b })
+            Check(
+                crew.All(client => capture.StateFor(client) == ScriptedHandover.StateOf(client)),
+                "a client's view did not survive the round trip"
+            );
+    }
+
     private static void TestHandoverAdoptReadyTransportFailure()
     {
         static void Check(bool value, string what)
@@ -1393,7 +1500,12 @@ internal static partial class SelfTest
             Assert(scripted.Count("target discard") == 1 && scripted.Count("source thaw") == 1);
             Assert(scripted.Count("target adopt") == 0);
             Assert(scripted.Count("target commit") == 0 && scripted.Count("source release") == 0);
-            Assert(scripted.SwitchFrames.Count(action => action == "source detach") == 1);
+            // The join's Detach ahead of the session's first Attach (SE-2199) is not the switch's.
+            Assert(
+                scripted
+                    .SwitchFrames.SkipWhile(action => action != "source attach")
+                    .Count(action => action == "source detach") == 1
+            );
             Assert(
                 scripted.SwitchFrames.Count(action => action == "target attach")
                     == (interrupted == "target attach" ? 1 : 0)
@@ -1560,6 +1672,10 @@ internal static partial class SelfTest
                     notices.SequenceEqual([(partition, true)]),
                     "A: the hold was not reported (no paused line): " + string.Join(", ", notices)
                 );
+                Check(
+                    a.SourceAdoptsAtNotice.FirstOrDefault() == 1,
+                    "A: the paused line went out before the client was re-adopted on the source"
+                );
 
                 // The target's node link drops too. At the cap the target is declared dead and the source thaws.
                 a.TargetLink(false);
@@ -1600,7 +1716,8 @@ internal static partial class SelfTest
                 Thread.Sleep(1000);
                 Check(
                     Detaches() == acked,
-                    "A: the stale detach was sent again after the target acked it"
+                    "A: the stale detach was sent again after the target acked it: "
+                        + string.Join(", ", a.SwitchFrames)
                 );
 
                 // And the client moves again.

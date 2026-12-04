@@ -31,8 +31,8 @@ RIG = bool(os.environ.get("CLUSTER_MR"))
 LINK_DELAY_MS = int(os.environ.get("SE2192_LINK_DELAY_MS", "220"))
 JITTER_MS = int(os.environ.get("SE2192_JITTER_MS", "20"))
 # SE-2237, Docs/MultiRegion.md: the link round trips on each direction's critical path, per segment of a handover with
-# a client aboard. capture: begun -> captured (a remote source's capture call; to a main target its answer carries the
-# sector in one more slow-start round). import: captured -> imported (the call and the target's grant check; the client
+# a client aboard. capture: begun -> captured (a remote source's capture call: one crossing, its answer gzipped to about
+# 4.5 KB fits the initial window; before 472f674 the 28 KB answer took a second slow-start round). import: captured -> imported (the call and the target's grant check; the client
 # sessions' node-link binding moves meanwhile). client: imported -> adopted (one adopt-ready call per client that the
 # target answers once it adopted the client; to a main target, whose import is fast, the remote source's detach ack that
 # the binding move waits for). finish: adopted -> unfrozen (a remote target's commit; for a main target nothing crosses
@@ -40,7 +40,7 @@ JITTER_MS = int(os.environ.get("SE2192_JITTER_MS", "20"))
 LINK_ROUND_TRIPS = {
     "main-remote": {"capture": 0, "import": 2, "client": 1, "finish": 1},
     "remote-remote": {"capture": 1, "import": 2, "client": 1, "finish": 1},
-    "remote-main": {"capture": 2, "import": 0, "client": 1, "finish": 0},
+    "remote-main": {"capture": 1, "import": 0, "client": 1, "finish": 0},
 }
 # SE-2237's budget over main <-> main, in round trips: on total time for the remote targets, on the client's freeze
 # for remote -> main (whose source release comes after the client is back).
