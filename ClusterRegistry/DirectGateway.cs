@@ -797,6 +797,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         _automaticThread.Start();
     }
 
+    /// <summary>SE-2237: how long the target holds an adopt-ready request for a client that is not ready yet.</summary>
+    internal static readonly TimeSpan AdoptReadyWait = TimeSpan.FromSeconds(5);
+
     /// <summary>A node the automatic loop may move partitions between: registered active regular,
     /// or one side of the configured pair when running without a registry.</summary>
     private sealed record ServedNode(string Node, long Epoch, string Control, IPEndPoint Backend);
@@ -10552,7 +10555,37 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 $" with=import prepareBytes={prepareState.Length}"
             );
 
-            handover = await ImportWithFallback(
+            // SE-2237: the sessions' node-link binding moves to the target while it imports, so its round trips (the
+            // source's detach ack, the target's attach ack) cross the region link inside the import's. Only the binding:
+            // the replayed CLIENT_CONNECTED, which makes the client a player on the target, waits for the import (its
+            // prepare sets up the network state the player needs). The partition is frozen on the source since the
+            // capture, so the earlier detach changes nothing the player sees; an abort restores the source as before.
+            safeRoute = false;
+            switchedWith = handover;
+            Task switching = Task.Run(() =>
+            {
+                foreach (ClientSession each in sessions)
+                {
+                    each.SuppressJoinMessages = true;
+                    // Arm the target-readiness detector before the connect packet is relayed (see AttachBackend below).
+                    lock (each.RelayLock)
+                    {
+                        each.TargetServerPacketSeen = false;
+                        each.TargetReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    }
+                    each.BufferServerPackets = true;
+                    incompleteSwitch = each;
+                    SwitchBackend(each, backend, out routeChangeStarted);
+                    incompleteSwitch = null;
+                    lock (switchedSessions)
+                        switchedSessions.Add(each);
+                    lock (each.RelayLock)
+                        each.ValidationLink = each.Link;
+                }
+            });
+            try
+            {
+                handover = await ImportWithFallback(
                 source,
                 target,
                 partition,
@@ -10576,44 +10609,26 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     ),
                 prepareState
             );
+            }
+            catch
+            {
+                // The rollback below reads which sessions switched: let the switch finish first.
+                try
+                {
+                    await switching;
+                }
+                catch (Exception) { }
+                throw;
+            }
             LogTransfer(transferId, partition, "imported");
+            switchedWith = handover;
+            await switching;
 
             // From here to the commit the partition exists frozen on the source and imported on the
             // target, so no client can observe it simulating in two places. Every session is moved
             // inside that window; the move only becomes authoritative at the single Commit below.
-            safeRoute = false;
-            switchedWith = handover;
             foreach (ClientSession each in sessions)
-            {
-                each.SuppressJoinMessages = true;
-                // Arm the target-readiness detector BEFORE the connect packet is relayed, which is
-                // what the single-client path above has always done. This loop had the two halves
-                // inverted: it relayed (and slept 100 ms inside AttachBackend) and only THEN set
-                // ValidationLink and installed TargetReady. For that whole window a reply from the
-                // target was dropped twice over - the "targetMessage == 7" match cannot fire while
-                // ValidationLink is unset, and this block then reset TargetServerPacketSeen and
-                // installed a fresh TargetReady, discarding anything that had landed - so the wait
-                // on TargetReady later in this method blocked for the NEXT qualifying packet. The
-                // faster the target answered, the likelier its answer fell in the hole.
-                //
-                // CORRECTNESS ONLY - no performance claim. The window is almost never populated:
-                // adopted->target-traffic-ready over 98 transfers is p50 45-49 ms, p95 109-177 ms
-                // with a single 3596 ms outlier, so this is NOT expected to move any measurement.
-                // The 100 ms sleep in AttachBackend is a separate change, measured separately.
-                lock (each.RelayLock)
-                {
-                    each.TargetServerPacketSeen = false;
-                    each.TargetReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                }
-                each.BufferServerPackets = true;
-                incompleteSwitch = each;
-                SwitchBackend(each, backend, out routeChangeStarted);
-                incompleteSwitch = null;
-                switchedSessions.Add(each);
-                lock (each.RelayLock)
-                    each.ValidationLink = each.Link;
                 AttachBackend(each);
-            }
 
             // imported->adopt-ready is the largest per-transfer span in the handover (w22 baseline-0:
             // p50 148 ms, p95 3289 ms, max 4547 ms) and it is entirely inside the frozen window, so
@@ -10632,35 +10647,47 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // the crew, so a big platform partition does not spend the last client's share waiting
             // for the first. The per-client 30 s of the single-client path is the floor. An optional move
             // passes a shorter budget (BalanceReadinessBudget).
+            //
+            // SE-2237: one request per client, all clients at once. The target holds it until the client is ready
+            // there and adopts it in the same call (waitMs, adopt=true), where the Gateway used to poll readiness every
+            // 100 ms and then ask for the adoption in another round: across a region link that was about three round
+            // trips. A node without it answers "ready" to the first poll and the adopt goes separately, as before.
+            // T-0369: a transport failure is asked again like a "not ready" answer; readiness and the fenced adopt are
+            // both idempotent per client on the node.
             using (
                 CancellationTokenSource readinessTimeout = new(
                     readinessBudget ?? TimeSpan.FromSeconds(30 + 10 * (sessions.Count - 1))
                 )
             )
             {
-                foreach (ClientSession each in sessions)
+                async Task AdoptWhenReady(ClientSession each)
                 {
                     while (true)
                     {
+                        string answer;
                         try
                         {
-                            // T-0369: a transport failure of one poll is retried like a "not ready" answer. Only the
-                            // answer was retried, so one failed POST (2026-10-02 00:05:08, transfer 8b6dd7a7) aborted a
-                            // handover whose client was already on the target. adopt-ready is a poll by design: asking
-                            // again after an answer that was lost finds the player it created and re-validates.
                             using HttpResponseMessage ready = await SendThroughTransportFailures(
                                 token =>
                                     _http.PostAsync(
-                                        ClusterUrl(target, "adopt-ready") + Adoption(each),
+                                        ClusterUrl(target, "adopt-ready")
+                                            + Adoption(each)
+                                            + "&adopt=true&waitMs="
+                                            + (long)AdoptReadyWait.TotalMilliseconds,
                                         null,
                                         token
                                     ),
                                 $"adopt-ready of client {each.ClientId} on {target}",
                                 readinessTimeout.Token
                             );
-                            if (ready.IsSuccessStatusCode)
-                                break;
-                            await Task.Delay(100, readinessTimeout.Token);
+                            if (!ready.IsSuccessStatusCode)
+                            {
+                                await Task.Delay(100, readinessTimeout.Token);
+                                continue;
+                            }
+                            answer = await ready.Content.ReadAsStringAsync(
+                                readinessTimeout.Token
+                            );
                         }
                         catch (OperationCanceledException)
                             when (readinessTimeout.IsCancellationRequested)
@@ -10669,23 +10696,29 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 "Target client adoption readiness timed out"
                             );
                         }
+                        if (!answer.StartsWith("adopted", StringComparison.Ordinal))
+                        {
+                            using HttpResponseMessage adopt = await SendThroughTransportFailures(
+                                token =>
+                                    _http.PostAsync(
+                                        ClusterUrl(target, "adopt") + Adoption(each),
+                                        null,
+                                        token
+                                    ),
+                                $"adopt of client {each.ClientId} on {target}"
+                            );
+                            adopt.EnsureSuccessStatusCode();
+                        }
+                        // As before: a client counts as adopted on the target once the node said so.
+                        lock (adoptedOnTarget)
+                            adoptedOnTarget.Add(each);
+                        return;
                     }
                 }
+                await Task.WhenAll(sessions.Select(AdoptWhenReady));
             }
+            // The two stamps the rigs read, now one round: adopt-ready > adopted is 0.
             LogTransfer(transferId, partition, "adopt-ready");
-
-            foreach (ClientSession each in sessions)
-            {
-                // T-0369: a fenced adopt is idempotent per client on the node (the transfer keeps the count it
-                // answered and returns it again for the same view), so a transport failure is asked again.
-                using HttpResponseMessage adopt = await SendThroughTransportFailures(
-                    token =>
-                        _http.PostAsync(ClusterUrl(target, "adopt") + Adoption(each), null, token),
-                    $"adopt of client {each.ClientId} on {target}"
-                );
-                adopt.EnsureSuccessStatusCode();
-                adoptedOnTarget.Add(each);
-            }
             LogTransfer(transferId, partition, "adopted");
 
             // The clients answer the target in parallel, so this is one shared window rather than a

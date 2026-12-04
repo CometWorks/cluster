@@ -3024,12 +3024,39 @@ internal sealed partial class ClusterControlServer
                         ?? throw new ArgumentException("Missing client query parameter")
                 );
                 string state = context.Request.QueryString["state"] ?? string.Empty;
-                Invoke(() =>
+                bool adopt =
+                    bool.TryParse(context.Request.QueryString["adopt"], out bool adoptParsed)
+                    && adoptParsed;
+                int.TryParse(context.Request.QueryString["waitMs"], out int waitMs);
+                if (!adopt && waitMs <= 0)
                 {
-                    PrepareClientAdoption(client, state);
-                    return 0;
-                });
-                WriteText(context, 200, "ready\n");
+                    Invoke(() =>
+                    {
+                        PrepareClientAdoption(client, state);
+                        return 0;
+                    });
+                    WriteText(context, 200, "ready\n");
+                    return;
+                }
+                // SE-2237: held until the client is ready here (at most waitMs, then 503) and, with adopt, adopted in the
+                // same call: the Gateway sends one request per client instead of polling and asking again for the
+                // adoption, each a round trip across a region link. Off the listener thread, which serves the node's
+                // other control requests meanwhile.
+                Guid? adoptTransfer = OptionalTransferId(context);
+                ulong? adoptPartition = OptionalPartition(context, adoptTransfer);
+                uint? adoptGeneration = OptionalGeneration(context, adoptTransfer);
+                ThreadPool.QueueUserWorkItem(_ =>
+                    AdoptWhenReady(
+                        context,
+                        client,
+                        state,
+                        adopt,
+                        Math.Clamp(waitMs, 0, 20000),
+                        adoptTransfer,
+                        adoptPartition,
+                        adoptGeneration
+                    )
+                );
                 return;
             }
 
@@ -5455,6 +5482,65 @@ internal sealed partial class ClusterControlServer
             transfer.AdoptCounts[client] = count;
         }
         return count;
+    }
+
+    private static void AdoptWhenReady(
+        HttpListenerContext context,
+        ulong client,
+        string state,
+        bool adopt,
+        int waitMs,
+        Guid? transferId,
+        ulong? partition,
+        uint? generation
+    )
+    {
+        try
+        {
+            Stopwatch waited = Stopwatch.StartNew();
+            while (true)
+            {
+                try
+                {
+                    Invoke(() =>
+                    {
+                        PrepareClientAdoption(client, state);
+                        return 0;
+                    });
+                    break;
+                }
+                catch (InvalidOperationException notReady)
+                {
+                    if (waited.ElapsedMilliseconds >= waitMs)
+                    {
+                        WriteText(context, 503, "not ready: " + notReady.Message + "\n");
+                        return;
+                    }
+                    Thread.Sleep(20);
+                }
+            }
+            if (!adopt)
+            {
+                WriteText(context, 200, "ready\n");
+                return;
+            }
+            int count = InvokePhase(
+                "adopt",
+                transferId,
+                partition ?? 0,
+                () => AdoptClient(client, state, transferId, partition, generation)
+            );
+            WriteText(context, 200, "adopted " + count + " replicables\n");
+        }
+        catch (Exception e) when (e is not HttpListenerException)
+        {
+            Log("control request failed path=/cluster/adopt-ready client=" + client + " error=" + e);
+            try
+            {
+                WriteText(context, 500, e + "\n");
+            }
+            catch (Exception) { }
+        }
     }
 
     private static void PrepareClientAdoption(ulong client, string state)
