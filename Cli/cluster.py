@@ -2066,7 +2066,8 @@ class Cluster:
         link = topology["network"]["regionLink"]
         path = self.config.root / "region-relays.json"
         # SE-2196: the per-region reserve and the cross-region notice ride in the same file.
-        extra = {"regions": topology["regions"]}
+        # SE-2199: and the link's round trip, which the Gateway hands to every RTT-aware timeout.
+        extra = {"regions": topology["regions"], "regionLink": {"rttMs": round(link["rttMs"])}}
         if "regionNotice" in topology:
             extra["regionNotice"] = topology["regionNotice"]
         path.write_text(json.dumps({**extra, "relays": [
