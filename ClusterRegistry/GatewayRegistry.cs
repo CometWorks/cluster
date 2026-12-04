@@ -1472,7 +1472,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                     Touch(owner);
                     // SE-2199: a granted claim rides the heartbeat before its save is loaded (T-0295). It stays
                     // Recovering until it is loaded: a join routed there earlier finds no body and is offered a
-                    // respawn (a seated pilot rejoining after a dead-node recovery, mr-design's case 6).
+                    // respawn (a seated pilot rejoining after a dead-node recovery, real-client case 6).
                     if (
                         owner.Recovering
                         && recoveryClaimsLoading?.Contains(version.Partition) != true

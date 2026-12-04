@@ -4962,7 +4962,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 + $"{hold.TotalSeconds:0} s link-loss window (SE-2197)"
         );
         DateTimeOffset deadline = DateTimeOffset.UtcNow + hold + TimeSpan.FromMinutes(2);
-        // SE-2199 (mr-design's package v, case 4b): the hold is a deliberate one, so the client's backlog is exempt from
+        // SE-2199 (real-client case 4b on package v): the hold is a deliberate one, so the client's backlog is exempt from
         // its 10 s age bound, as in a switch; the hold's own deadline bounds it. Without this the relay ended the held
         // session with client-backlog-overflow 10 s into a 60 s window.
         int holdId = Interlocked.Increment(ref session.LinkLossHoldId);
@@ -11500,7 +11500,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             $" clients={string.Join(",", returned.Except(unadopted).Select(x => x.ClientId))}"
                         );
                 }
-                // SE-2199 (mr-design's freeze case 1): the paused line went out 41 ms before the re-adopt, to a client
+                // SE-2199 (real-client freeze case 1): the paused line went out 41 ms before the re-adopt, to a client
                 // that was no player on the source yet, and was lost. It goes out once the clients are back.
                 if (!targetFenced && captured)
                     AnnounceHeld(transferId, partition);
@@ -12539,7 +12539,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     /// <summary>
     /// SE-2199: a node's ack about a client it may hold a stale binding of. A DetachAck while detaches of that binding are
-    /// owed is theirs: counted and swallowed, so it never reaches the session's current binding (mr-design's freeze case
+    /// owed is theirs: counted and swallowed, so it never reaches the session's current binding (real-client freeze case
     /// 2: the detach sent at the target's return, and the next handover attaching the client there seconds later). An
     /// AttachAck means the node handled every detach sent ahead of that attach: the entry is done. True when the ack was
     /// the stale binding's.
@@ -12565,7 +12565,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private void NoteHeld(string transferId, ulong partition, bool announce = true)
     {
-        // The cap counts from here, not from the first reconciliation pass (about 11 s later; mr-design, SE-2199).
+        // The cap counts from here, not from the first reconciliation pass (about 11 s later; SE-2199).
         _heldSources.TryAdd(transferId, DateTimeOffset.UtcNow);
         if (announce)
             AnnounceHeld(transferId, partition);
@@ -13155,7 +13155,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 {
                     // T-0369: a read, asked again. Here every client is already adopted on the target, so letting one
                     // failed GET through aborted the handover at its most expensive point.
-                    // SE-2199 (mr-design's freeze case 3 on package s): a source that does not answer at all (frozen; the
+                    // SE-2199 (real-client freeze case 3 on package s): a source that does not answer at all (frozen; the
                     // call times out) is asked again for as long as the Registry holds it live. Rolling back sent the
                     // adopted clients to that silent source and ended their sessions; waiting keeps them on the target,
                     // frozen, until the source answers (commit) or is declared dead (rollback as before).
@@ -13174,12 +13174,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             "tee-waits-for-source",
                             $" source={source} error={error.GetType().Name}"
                         );
-                        // mr-design's join review: the players frozen on the target in this wait hear the paused line.
+                        // The join review: the players frozen on the target in this wait hear the paused line.
                         RaiseHeld(partition, true);
                     }
                     else if (DateTime.UtcNow - heldSince >= SilentSourceCap())
                     {
-                        // mr-design's join review: a source whose heartbeats go on while its control endpoint hangs (the
+                        // The join review: a source whose heartbeats go on while its control endpoint hangs (the
                         // hung-node shape) stays live, so the wait is capped like a held source. Its epoch is declared dead
                         // (DeclareSilentSourceDead) and the handover rolls back: no commit happens without the source's
                         // tee, the target's import is discarded, and the partition is recovered from its last catalogued
@@ -14631,7 +14631,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     session.AttachSkipped = null;
                     session.AttachCompleted.Reset();
                     byte[] binding = AttachBinding(session);
-                    // SE-2199 (mr-design's Gateway restart on package s): gateway-rs outlives the Gateway with its node
+                    // SE-2199 (real-client Gateway restart on package s): gateway-rs outlives the Gateway with its node
                     // links, so a node can still have this client bound through this link from a session the restart
                     // ended. An Attach on that binding is acked as already done and starts no session, and the
                     // client's world request went unanswered for its 40 s. A session's first Attach on each link

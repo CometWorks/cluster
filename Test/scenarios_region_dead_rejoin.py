@@ -1,4 +1,4 @@
-"""SE-2199: mr-design's case 4 on package t. A region host's only node freezes past the link-loss window with a player
+"""SE-2199: real-client case 4 on package t. A region host's only node freezes past the link-loss window with a player
 on it; the main host recovers its partitions from saves, and the player's rejoin must give it its character back and
 let it move within a normal join time.
 
@@ -11,7 +11,7 @@ node-1 is on the main host. One client plays on node-2.
    on the main host, without the respawn screen, the server reports it controlling that character, and it moves
    within a normal join time.
 
-``P2-REGION-DEAD-HANDOVER`` is mr-design's exact shape: the freeze comes in a handover of the client's partition from
+``P2-REGION-DEAD-HANDOVER`` is the real-client case's exact shape: the freeze comes in a handover of the client's partition from
 node-2 to node-1, after node-1 adopted the client and before node-2's tee is durable (``/debug/hold-tee`` leaves its
 tee-status unanswered until the freeze). The rollback cannot re-adopt the client on the frozen source and ends its
 session; the recovery loads the partition on node-1, the node that had adopted the client.

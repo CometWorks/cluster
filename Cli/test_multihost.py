@@ -861,7 +861,7 @@ class RegionRelayStartTest(Fixture):
         self.assertIn("at most 528-byte datagrams instead of 1024", warnings[0])
 
     def test_reserves_that_fill_the_cap_warn_for_the_region_left_without_a_slot(self):
-        """SE-2196: 8 + 8 of 16 slots reserved for two regions leaves the third none (mr-rig's three-region run)."""
+        """SE-2196: 8 + 8 of 16 slots reserved for two regions leaves the third none (the three-region run)."""
         data = two_regions()
         spec = cluster.validate_hosts_file(data, "polaris", Path(ROOT_PATH))
         self.assertEqual(cluster.region_reserve_warnings(spec, 16), [])
