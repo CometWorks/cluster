@@ -4847,6 +4847,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>A node link came up: re-attach its clients. Shared by the in-process and the external relay.</summary>
     private void OnLinkConnected(NodeLink link)
     {
+        SendStaleTargetDetaches(link);
         foreach (ClientSession session in link.Clients.Values)
         {
             SendAttach(link, session);
@@ -5025,6 +5026,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 }
                 if (!_clients.TryGetValue(envelope.ClientId, out ClientSession? target))
                     return;
+                if (envelope.Kind == NodeLinkMessage.DetachAck)
+                    ClearStaleTargetBinding(link, envelope.ClientId);
                 lock (target.RelayLock)
                 {
                     if (!ReferenceEquals(target.Link, link))
@@ -6403,10 +6406,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             session.Link = link;
             session.BackendEndpoint = link.Endpoint;
         }
+        // SE-2235: attached here again, the client's binding is current: no stale detach may follow it.
+        ClearStaleTargetBinding(link, session.ClientId);
         ConnectBackend(link);
         if (LinkUp(session, link))
             SendAttach(link, session);
     }
+
+    /// <summary>SE-2235: the link a client was switching away from did not ack its detach in time.</summary>
+    private sealed class DetachTimeoutException(string message) : TimeoutException(message);
 
     private sealed class ClientSessionEndedException()
         : IOException("Client session ended during backend switch");
@@ -6441,6 +6449,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         return signalled;
     }
 
+    /// <summary>Self-tests only: the switch's connect, detach and attach waits (10 s).</summary>
+    internal static TimeSpan? SwitchTimeoutOverride;
+
     private void SwitchBackend(ClientSession session, IPEndPoint backend) =>
         SwitchBackend(session, backend, out _);
 
@@ -6453,7 +6464,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         routeChangeStarted = false;
         bool ownsSwitch = !session.SwitchingBackend;
         bool completed = false;
-        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TimeSpan timeout = SwitchTimeoutOverride ?? TimeSpan.FromSeconds(10);
         try
         {
             EnsureCurrentClientSession(session);
@@ -6487,11 +6498,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             routeChangeStarted = true;
             if (source != null && !ReferenceEquals(source, target))
             {
+                // SE-2235: a timeout here is its own exception, so a handover rollback can tell a target cut off
+                // mid-detach from other failures (FencedHandover keeps such a client on its source).
                 if (
                     SendDetach(source, session)
                     && !WaitForSwitchSignal(session, session.DetachCompleted, timeout)
                 )
-                    throw new TimeoutException(
+                    throw new DetachTimeoutException(
                         "Timed out detaching source backend " + source.Endpoint
                     );
                 source.Clients.TryRemove(
@@ -11150,12 +11163,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // Every session that made it onto the target goes back to the source, which is still
                 // holding the partition frozen; one that fails to come back is disconnected below.
                 List<ClientSession> stranded = [];
+                // SE-2235: sessions whose way back timed out on the target's detach ack (the target cut off). They go
+                // back without it once the target is fenced or held below; only then may the ack be skipped.
+                List<ClientSession> awaitingFence = [];
                 foreach (ClientSession each in switchedSessions)
                 {
                     try
                     {
                         SwitchBackend(each, sourceBackend);
                         AttachBackend(each);
+                    }
+                    catch (DetachTimeoutException)
+                    {
+                        awaitingFence.Add(each);
                     }
                     catch (Exception e)
                     {
@@ -11164,7 +11184,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             cleanupFailures.Add(e);
                     }
                 }
-                if (switchedSessions.Count != 0 && stranded.Count == 0)
+                if (switchedSessions.Count != 0 && stranded.Count == 0 && awaitingFence.Count == 0)
                     LogTransfer(transferId, partition, "source-restored");
                 // SE-2235: the source thaws only once the target can no longer import this transfer: it answered the
                 // discard (an unknown transfer leaves a tombstone there), or the Registry fenced its grant before the target
@@ -11205,6 +11225,50 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     );
                     if (!targetFenced && captured)
                         NoteHeld(transferId, partition);
+                }
+                // SE-2235: the one exception to waiting for the detach ack. A target the client cannot reach and that
+                // the Registry fenced, or that holds a claimed import its source stays frozen for (source-held), cannot
+                // commit, so it is no live backend: the sessions cut off from it go back to the source without the ack
+                // that cannot cross the cut. Kept there (re-adopted below), a held source's clients wait frozen with the
+                // paused line until reconciliation settles the handover, instead of having their sessions ended. The
+                // target is sent their detach again until it acks (SendStaleTargetDetaches). Anywhere else, and before
+                // this point, a reachable target always acks first, so a client is never on two live backends.
+                List<ClientSession> withoutAck = [];
+                foreach (ClientSession each in awaitingFence)
+                {
+                    try
+                    {
+                        if (!targetFenced && !captured)
+                            throw new InvalidOperationException(
+                                "the cut-off target is neither fenced nor held"
+                            );
+                        // The timed-out detach already dropped the target binding: this switch sends no second one.
+                        lock (each.RelayLock)
+                            each.DetachingLink = null;
+                        SwitchBackend(each, sourceBackend);
+                        AttachBackend(each);
+                        withoutAck.Add(each);
+                    }
+                    catch (Exception e)
+                    {
+                        stranded.Add(each);
+                        if (e is not ClientSessionEndedException)
+                            cleanupFailures.Add(e);
+                    }
+                }
+                if (withoutAck.Count != 0)
+                {
+                    var stale = _staleTargetClients.GetOrAdd(backend, _ => new());
+                    foreach (ClientSession each in withoutAck)
+                        stale[each.ClientId] = 0;
+                    if (!targetFenced)
+                        _cutOffClients[transferId] = (backend, withoutAck.ToArray());
+                    LogTransfer(
+                        transferId,
+                        partition,
+                        "source-restored-without-target-ack",
+                        $" clients={string.Join(",", withoutAck.Select(x => x.ClientId))} target={(targetFenced ? "fenced" : "held")}"
+                    );
                 }
                 // T-0369: the switch DETACHED each of these clients from the source, which is a disconnect there
                 // (vanilla ClientLeft: the player is removed, the body stays), and the restore above attached them
@@ -12077,6 +12141,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
         _heldSources.TryRemove(handover.Id, out _);
         _heldSourcesLogged.TryRemove(handover.Id, out _);
+        SettleCutOffClients(handover.Id, action);
         NoteReleased(handover.Id);
         // SE-2235: a target this Gateway declared dead for being unreachable did not die of the import.
         if (
@@ -12154,6 +12219,73 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// </summary>
     internal Action<ulong, bool>? HeldPartitionChanged;
     private readonly ConcurrentDictionary<string, ulong> _heldPartitions = new();
+
+    /// <summary>
+    /// SE-2235: per failed handover, the clients that went back to the source without the cut-off target's detach ack,
+    /// and that target's backend.
+    /// </summary>
+    private readonly ConcurrentDictionary<
+        string,
+        (IPEndPoint Target, ClientSession[] Clients)
+    > _cutOffClients = new();
+
+    /// <summary>
+    /// SE-2235: per target backend, the clients that went back to their source without its detach ack, so it may still
+    /// think it has them. Each is sent the detach again when that node link comes up and when reconciliation settles the
+    /// handover, until the target acks it or the client attaches there again.
+    /// </summary>
+    private readonly ConcurrentDictionary<
+        IPEndPoint,
+        ConcurrentDictionary<ulong, byte>
+    > _staleTargetClients = new();
+
+    /// <summary>
+    /// SE-2235: reconciliation settled a handover whose source was held with clients kept on it. The target's stale
+    /// bindings are detached again (it may answer now). If the partition went to the target after all, those clients
+    /// are on a source that no longer has their area: their sessions end and they rejoin where it is.
+    /// </summary>
+    private void SettleCutOffClients(string transferId, ReconciliationAction action)
+    {
+        if (!_cutOffClients.TryRemove(transferId, out var cutOff))
+            return;
+        if (action == ReconciliationAction.Complete)
+            foreach (ClientSession each in cutOff.Clients)
+            {
+                Console.WriteLine(
+                    $"Client {each.ClientId} was kept on the source of handover {transferId}, which reconciliation completed "
+                        + "to the target; ending its session so it rejoins there"
+                );
+                each.Client?.Disconnect();
+            }
+        SendStaleTargetDetaches(GetNodeLink(cutOff.Target));
+    }
+
+    private void SendStaleTargetDetaches(NodeLink link)
+    {
+        if (!_staleTargetClients.TryGetValue(link.Endpoint, out var stale) || stale.IsEmpty)
+            return;
+        lock (link.Sync)
+        {
+            if (!link.IsConnected)
+                return;
+            foreach (ulong clientId in stale.Keys)
+            {
+                SendNodeLink(
+                    link,
+                    new(NodeLinkMessage.Detach, clientId, 0, [], DeliveryMethod.ReliableOrdered)
+                );
+                Console.WriteLine(
+                    $"Detaching client {clientId} from handover target {link.Endpoint} it was cut off from (stale binding)"
+                );
+            }
+        }
+    }
+
+    private void ClearStaleTargetBinding(NodeLink link, ulong clientId)
+    {
+        if (_staleTargetClients.TryGetValue(link.Endpoint, out var stale))
+            stale.TryRemove(clientId, out _);
+    }
 
     private void NoteHeld(string transferId, ulong partition)
     {

@@ -376,6 +376,7 @@ internal static partial class SelfTest
         ("handover-abort-readopts-on-source", TestHandoverAbortReadoptsOnSource),
         ("handover-late-import", TestHandoverLateImportFenced),
         ("handover-adopt-on-ready", TestHandoverAdoptOnReady),
+        ("handover-cut-keeps-client", TestHandoverCutKeepsClient),
         ("handover-switch-failure", TestHandoverSwitchFailure),
         ("handover-pass-skips-closed-node-item", TestHandoverPassSkipsClosedNodeItem),
         ("closed-node-placeholder-drains", TestClosedNodePlaceholderDrains),

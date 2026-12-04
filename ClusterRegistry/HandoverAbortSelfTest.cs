@@ -484,6 +484,28 @@ internal static partial class SelfTest
 
         public int Count(string call) => Calls.Count(x => x == call);
 
+        /// <summary>SE-2235: gateway-rs reports the target's node link down or up again.</summary>
+        public void TargetLink(bool connected) =>
+            _relay.Send(
+                RelayIpcType.LinkState,
+                0,
+                new
+                {
+                    endpoint = _targetEndpoint,
+                    connected,
+                    reason = "self-test cut",
+                }
+            );
+
+        /// <summary>SE-2235: the target node restarts and joins the Registry with a new epoch.</summary>
+        public void RejoinTarget() =>
+            Registry.RegisterNode(
+                Join("target", _targetEndpoint, Guid.NewGuid()) with
+                {
+                    ControlEndpoint = _targetControl,
+                }
+            );
+
         /// <summary>SE-2235: one reconciliation pass over every open handover record.</summary>
         public DirectGateway Gateway => _gateway;
 
@@ -958,6 +980,209 @@ internal static partial class SelfTest
                 scripted.Count("source thaw") == 1 && scripted.Registry.Incomplete().Length == 0,
                 "a failed re-adoption kept the cleanup from thawing and aborting"
             );
+        }
+    }
+
+    /// <summary>
+    /// SE-2235: the target is cut off after it imported, with a client aboard that was already switched to it. The client
+    /// cannot get the target's detach ack across the cut, and used to have its session ended for it. Once the target is
+    /// fenced or held it is no live backend, so the client goes back to the source without the ack and waits there, frozen
+    /// with the paused line, until reconciliation thaws the source. Earned red: before, the abort disconnected the client.
+    /// A: the target stays unreachable until the cap declares it dead; it restarts, gets the stale client's detach when
+    /// its link comes up, and the client then moves to it. B: the target answers again before reconciliation and still
+    /// has the client bound; reconciliation's discard (tombstone) goes with a fresh detach for it.
+    /// </summary>
+    private static void TestHandoverCutKeepsClient()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("handover-cut-keeps-client: " + what);
+        }
+        const ulong partition = ScriptedHandover.Partition;
+        // No source attach between the client's switch to the target and the first detach sent to it: the client is on
+        // one backend at every instant.
+        static void CheckOneBackend(string[] frames)
+        {
+            int toTarget = Array.LastIndexOf(frames, "target attach");
+            int back = Array.LastIndexOf(frames, "source attach");
+            int detached = toTarget < 0 ? -1 : Array.IndexOf(frames, "target detach", toTarget);
+            Check(
+                toTarget >= 0 && detached > toTarget && back > detached,
+                "the client was attached to the source before it was detached from the target: "
+                    + string.Join(", ", frames)
+            );
+        }
+        DirectGateway.SwitchTimeoutOverride = TimeSpan.FromSeconds(1);
+        try
+        {
+            bool cut = true;
+            ScriptedHandover? a = null;
+            using (
+                a = new ScriptedHandover(
+                    (call, _) =>
+                    {
+                        if (
+                            !Volatile.Read(ref cut)
+                            || !call.StartsWith("target ", StringComparison.Ordinal)
+                        )
+                            return 200;
+                        if (call != "target import")
+                            return null;
+                        a!.PresentImportGrant(partition);
+                        return 200;
+                    },
+                    acknowledge: action => !(Volatile.Read(ref cut) && action == "target detach")
+                )
+            )
+            {
+                var notices = a.HeldNotices();
+                Exception? failure = a.Handover();
+                string[] frames = [.. a.SwitchFrames];
+                Console.WriteLine(
+                    $"handover-cut-keeps-client: A: failure={failure?.GetType().Name ?? "none"} owner={a.Owner} "
+                        + $"disconnected={a.ClientDisconnected} frames=[{string.Join(", ", frames)}] calls=[{string.Join(", ", a.Calls)}]"
+                );
+                Check(failure != null, "A: the handover did not fail");
+                Check(!a.ClientDisconnected, "A: the client's session was ended");
+                CheckOneBackend(frames);
+                Check(a.Count("source adopt") == 1, "A: the source did not re-adopt the client");
+                Check(
+                    a.Count("source thaw") == 0,
+                    "A: the source thawed while the target could still import"
+                );
+                Check(
+                    notices.SequenceEqual([(partition, true)]),
+                    "A: the hold was not reported (no paused line): " + string.Join(", ", notices)
+                );
+
+                // The target's node link drops too. At the cap the target is declared dead and the source thaws.
+                a.TargetLink(false);
+                // Set only now: the Gateway's own reconciliation passes run during the handover's readiness wait.
+                DirectGateway.HeldSourceCapOverride = TimeSpan.FromSeconds(1);
+                Thread.Sleep(1200);
+                a.Reconcile();
+                a.Reconcile();
+                DirectGateway.HeldSourceCapOverride = null;
+                Check(!a.ClientDisconnected, "A: reconciliation ended the kept client's session");
+                Check(a.Count("source thaw") == 1, "A: the source did not thaw at the cap");
+                Check(a.Owner == "source", "A: the partition is owned by " + a.Owner);
+                Check(
+                    notices.SequenceEqual([(partition, true), (partition, false)]),
+                    "A: the release was not reported (no resumed line): "
+                        + string.Join(", ", notices)
+                );
+                Check(a.Registry.Incomplete().Length == 0, "A: the handover was left open");
+
+                // The target restarts. Its link comes up: it is told again to drop the client it may still have bound,
+                // as on every reconnect until it acks.
+                int Detaches() => a.SwitchFrames.Count(x => x == "target detach");
+                int detaches = Detaches();
+                Volatile.Write(ref cut, false);
+                a.RejoinTarget();
+                a.TargetLink(false);
+                a.TargetLink(true);
+                for (int waited = 0; waited < 50 && Detaches() == detaches; waited++)
+                    Thread.Sleep(100);
+                Check(
+                    Detaches() > detaches,
+                    "A: the returning target was not detached from the stale client"
+                );
+                Thread.Sleep(300);
+                int acked = Detaches();
+                a.TargetLink(false);
+                a.TargetLink(true);
+                Thread.Sleep(1000);
+                Check(
+                    Detaches() == acked,
+                    "A: the stale detach was sent again after the target acked it"
+                );
+
+                // And the client moves again.
+                int before = a.SwitchFrames.Count;
+                Exception? again = a.Handover();
+                string[] moved = [.. a.SwitchFrames.Skip(before)];
+                Console.WriteLine(
+                    $"handover-cut-keeps-client: A again: failure={again?.GetType().Name ?? "none"} owner={a.Owner} "
+                        + $"frames=[{string.Join(", ", moved)}]"
+                );
+                Check(again == null, "A: the client could not move again: " + again?.Message);
+                Check(
+                    a.Owner == "target",
+                    "A: the partition is owned by " + a.Owner + " after moving again"
+                );
+                Check(!a.ClientDisconnected, "A: the client's session ended on moving again");
+                Check(
+                    moved.Length >= 2 && moved[0] == "source detach" && moved[1] == "target attach",
+                    "A: moving again did not detach before attaching: " + string.Join(", ", moved)
+                );
+            }
+
+            Volatile.Write(ref cut, true);
+            ScriptedHandover? b = null;
+            using (
+                b = new ScriptedHandover(
+                    (call, _) =>
+                    {
+                        // Back, the target answers its status probe with an unknown transfer: reachable, so the abort
+                        // discards there.
+                        if (!Volatile.Read(ref cut))
+                            return call == "target status" ? 404 : 200;
+                        if (!call.StartsWith("target ", StringComparison.Ordinal))
+                            return 200;
+                        if (call != "target import")
+                            return null;
+                        b!.PresentImportGrant(partition);
+                        return 200;
+                    },
+                    acknowledge: action => !(Volatile.Read(ref cut) && action == "target detach")
+                )
+            )
+            {
+                var notices = b.HeldNotices();
+                Exception? failure = b.Handover();
+                Check(
+                    failure != null && !b.ClientDisconnected,
+                    "B: the client did not stay on the source"
+                );
+                CheckOneBackend([.. b.SwitchFrames]);
+                int discards = b.Count("target discard"),
+                    detaches = b.SwitchFrames.Count(x => x == "target detach");
+                // The target answers again and still has the client bound.
+                Volatile.Write(ref cut, false);
+                b.Reconcile();
+                for (
+                    int waited = 0;
+                    waited < 50 && b.SwitchFrames.Count(x => x == "target detach") == detaches;
+                    waited++
+                )
+                    Thread.Sleep(100);
+                Console.WriteLine(
+                    $"handover-cut-keeps-client: B: owner={b.Owner} disconnected={b.ClientDisconnected} "
+                        + $"frames=[{string.Join(", ", b.SwitchFrames)}] calls=[{string.Join(", ", b.Calls)}]"
+                );
+                Check(
+                    b.Count("target discard") == discards + 1,
+                    "B: reconciliation did not discard on the target"
+                );
+                Check(
+                    b.SwitchFrames.Count(x => x == "target detach") == detaches + 1,
+                    "B: the target's stale binding of the client was not detached"
+                );
+                Check(b.Count("source thaw") == 1, "B: the source did not thaw");
+                Check(!b.ClientDisconnected, "B: the kept client's session was ended");
+                Check(b.Owner == "source", "B: the partition is owned by " + b.Owner);
+                Check(
+                    notices.SequenceEqual([(partition, true), (partition, false)]),
+                    "B: the seam did not see the hold and its release: "
+                        + string.Join(", ", notices)
+                );
+            }
+        }
+        finally
+        {
+            DirectGateway.SwitchTimeoutOverride = null;
+            DirectGateway.HeldSourceCapOverride = null;
         }
     }
 
