@@ -6,7 +6,7 @@ until ``SOAK_CLIENTS`` (20) are in, or until one more would leave less than ``CL
 available. Odd clients join through the main relay, even ones through the region relay. Half of them are movers:
 every cycle (30 s) the partition of each mover's character is handed to the next regular node, so characters cross
 between the regions and the Gateway's affinity and region moves happen too (automatic balancing stays on). Each cycle
-also commits store payments between four test accounts and spawns a 20-block grid on a regular node. Each mover's
+also commits store payments between four test accounts and spawns a 60-block grid on a regular node. Each mover's
 character gets 100 iron ore at the start, so its inventory crosses every handover it makes.
 
 The soak lasts ``SOAK_MINUTES`` (60). Checks at the end: no client dropped, no lease expired, no handover failed, no
@@ -194,10 +194,11 @@ def p2_region_soak(bench) -> None:
         # Block placement: a small grid on a regular node.
         node = rng.choice(regular)
         try:
-            # Owned by client 1's identity: the cluster's wreck cleanup removes unowned small grids.
+            # 60 blocks, owned by client 1: vanilla trash removal (BlockCountThreshold 20, 500 m from players) and the
+            # cluster wreck cleanup take small or unowned grids.
             spawned = bench.cluster.node(node, f"/trash-test-spawn?x={300000 + cycle * 3000}&y=0&z=0"
                                                f"&builtBy={owner_identity}&owner={owner_identity}"
-                                               "&static=true&blocks=20", "POST")
+                                               "&static=true&blocks=60", "POST")
             samples["grids"].append(spawned["grid"])
             if not wait_until(lambda: bench.entity_owner(bench.diag("entities"), spawned["grid"]) or None, 30,
                               "the new grid's owner", ):
