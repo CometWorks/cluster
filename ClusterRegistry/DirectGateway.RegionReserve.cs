@@ -305,12 +305,24 @@ internal sealed partial class DirectGateway
     /// <summary>SE-2199 self-test seam: recipients that are not attached on their node yet.</summary>
     internal HashSet<ulong>? TestHeldNotOnNode;
 
+    // SE-2199 (0.3.48, cases 1/eu and 6/us): a node that answered the adopt has the client as a player, whatever the
+    // relay's attach state says. Every client of those runs linked to eu1-node-0 got its line only from the next pass.
     private static bool OnItsNode(ClientSession session)
     {
         lock (session.RelayLock)
-            return session.AttachedLink is { } attached
-                && (!session.SwitchingBackend || ReferenceEquals(session.AdoptedLink, attached))
-                && ReferenceEquals(attached, session.Link);
+            return session.Link is { } link
+                && (
+                    ReferenceEquals(session.AdoptedLink, link)
+                    || !session.SwitchingBackend && ReferenceEquals(session.AttachedLink, link)
+                );
+    }
+
+    private static string BindingNote(ClientSession session)
+    {
+        lock (session.RelayLock)
+            return $"link={session.Link?.Endpoint} attached={session.AttachedLink?.Endpoint} "
+                + $"attaching={session.AttachingLink?.Endpoint} adopted={session.AdoptedLink?.Endpoint} "
+                + $"switching={session.SwitchingBackend}";
     }
 
     /// <summary>
@@ -385,6 +397,11 @@ internal sealed partial class DirectGateway
             {
                 lock (_heldNotices)
                     state.AfterSwitch.Add(client);
+                ClientSession? waiting = _clients.Values.FirstOrDefault(x => x.ClientId == client);
+                Console.WriteLine(
+                    $"Region notice: client {client} on {nodeName}: partition {partition} {(held ? "paused" : "resumed")} "
+                        + $"waits for the end of its switch ({(waiting == null ? "no session" : BindingNote(waiting))})"
+                );
                 continue;
             }
             ServedNode node =
@@ -488,6 +505,14 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>SE-2199 self-test: whether a held line raised now would reach the client.</summary>
+    /// <summary>SE-2199 self-test: the relay has not seen the client's AttachAck on its current link (yet).</summary>
+    internal void LagAttachForTest(ulong client)
+    {
+        foreach (ClientSession session in _clients.Values.Where(x => x.ClientId == client))
+            lock (session.RelayLock)
+                session.AttachedLink = null;
+    }
+
     internal bool HeldLineReachesForTest(ulong client) =>
         _clients.Values.Any(x => x.ClientId == client && OnItsNode(x));
 
