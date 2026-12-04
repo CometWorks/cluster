@@ -10864,6 +10864,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // prepare sets up the network state the player needs). The partition is frozen on the source since the
             // capture, so the earlier detach changes nothing the player sees; an abort restores the source as before.
             safeRoute = false;
+            // The pre-import capture: it carries every client's view (checked right after the capture), which a
+            // rollback during the import hands back to the source (self-test handover-import-failure-readopts).
             switchedWith = handover;
             Task switching = Task.Run(() =>
             {
@@ -10889,29 +10891,29 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             try
             {
                 handover = await ImportWithFallback(
-                source,
-                target,
-                partition,
-                fence,
-                "&clients=" + clientList,
-                handover,
-                transferId,
-                presyncId != null,
-                () =>
-                    registry.IssueGrant(
-                        new(
-                            "handover",
-                            transferId,
-                            partition,
-                            owner.Generation,
-                            0,
-                            sourceNode.Node,
-                            sourceNode.Epoch,
-                            targetNode.Node
-                        )
-                    ),
-                prepareState
-            );
+                    source,
+                    target,
+                    partition,
+                    fence,
+                    "&clients=" + clientList,
+                    handover,
+                    transferId,
+                    presyncId != null,
+                    () =>
+                        registry.IssueGrant(
+                            new(
+                                "handover",
+                                transferId,
+                                partition,
+                                owner.Generation,
+                                0,
+                                sourceNode.Node,
+                                sourceNode.Epoch,
+                                targetNode.Node
+                            )
+                        ),
+                    prepareState
+                );
             }
             catch
             {
@@ -10988,9 +10990,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 await Task.Delay(100, readinessTimeout.Token);
                                 continue;
                             }
-                            answer = await ready.Content.ReadAsStringAsync(
-                                readinessTimeout.Token
-                            );
+                            answer = await ready.Content.ReadAsStringAsync(readinessTimeout.Token);
                         }
                         catch (OperationCanceledException)
                             when (readinessTimeout.IsCancellationRequested)
