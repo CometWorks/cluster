@@ -1175,19 +1175,24 @@ internal sealed partial class ClusterControlServer
                 string text =
                     context.Request.QueryString["text"]
                     ?? throw new ArgumentException("Missing text query parameter");
-                bool delivered = Invoke(() =>
+                // SE-2199: the line is a broadcast the client keeps by its identity, so it reaches only a client this
+                // node already serves; the answer says which part was missing (identity, member) for the Gateway's log.
+                (bool delivered, long identity, bool member, bool known, bool ready) = Invoke(() =>
                 {
                     long identity = MySession.Static.Players.TryGetIdentityId(steamId);
+                    bool member = MyMultiplayer.Static?.Members.Contains(steamId) == true;
+                    bool known = ReplicationServerPatch.HasClient(steamId);
+                    bool ready = ReplicationServerPatch.IsClientReady(steamId);
                     if (identity == 0)
-                        return false;
+                        return (false, identity, member, known, ready);
                     MyVisualScriptLogicProvider.SendChatMessage(text, "Server", identity, "Blue");
-                    return true;
+                    return (true, identity, member, known, ready);
                 });
                 Write(
                     context,
                     200,
                     "application/json",
-                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { delivered }))
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { delivered, identity, member, known, ready }))
                 );
                 return;
             }
