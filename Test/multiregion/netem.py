@@ -61,7 +61,7 @@ def profile() -> str:
 
 #: CLUSTER_MR_TUNNEL=wg (netns-bed.sh): the hosts talk over a WireGuard tunnel, so the cluster's addresses are the
 #: tunnel's and netem sits under it, on the link that carries WireGuard's UDP port.
-WG_PORT = 51820
+WG_PORT = int(os.environ.get("CLUSTER_MR_WG_PORT", "51820"))
 
 
 def tunnel() -> bool:

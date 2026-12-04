@@ -2,7 +2,7 @@
 """WireGuard for the netns bed without the `wg` tool: keys and peer configuration over netlink (pyroute2).
 
     wgtunnel.py keys                                   two key pairs: PRIV_A PUB_A PRIV_B PUB_B
-    wgtunnel.py conf IFACE PRIV PORT PEER_PUB ENDPOINT ALLOWED_IP
+    wgtunnel.py conf IFACE PRIV|@KEYFILE PORT PEER_PUB ENDPOINT ALLOWED_IP
 """
 
 from __future__ import annotations
@@ -27,6 +27,9 @@ def keys() -> list[str]:
 
 def conf(iface: str, private: str, port: str, peer_public: str, endpoint: str, allowed: str) -> None:
     from pyroute2 import WireGuard
+
+    if private.startswith("@"):  # a key file, so the key does not show in the process list
+        private = open(private[1:]).read().strip()
 
     host, _, peer_port = endpoint.rpartition(":")
     WireGuard().set(iface, private_key=private, listen_port=int(port),
