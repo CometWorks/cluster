@@ -110,7 +110,7 @@ if [[ "${CLUSTER_MR_TUNNEL:-}" == wg ]]; then
     nsenter -t "$remote" -n -- sh -c "ip link add name wg0 type wireguard && \
         '$py' '$here/wgtunnel.py' conf wg0 '$priv_b' 51820 '$pub_a' 10.219.0.1:51820 10.220.0.1/32 && \
         ip addr add 10.220.0.2/24 dev wg0 && ip link set dev wg0 mtu '$tmtu' up"
-    export CLUSTER_MR_UNDERLAY_MAIN=10.219.0.1 CLUSTER_MR_UNDERLAY_REMOTE=10.219.0.2
+    export CLUSTER_MR_UNDERLAY_MAIN=10.219.0.1 CLUSTER_MR_UNDERLAY_REMOTE=10.219.0.2 CLUSTER_MR_UNDERLAY_NETWORK=10.219.0.0/24
     main_address=10.220.0.1 remote_address=10.220.0.2 network=10.220.0.0/24
 fi
 

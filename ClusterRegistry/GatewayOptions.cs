@@ -503,7 +503,7 @@ internal sealed record RegionRelayOptions(
                     && !internalNetworks.Any(network => network.Contains(direct.Address))
                 )
                     throw new ArgumentException(
-                        $"region relay {id}: the Direct frontend refuses the publicly reachable interface {direct.Address}"
+                        $"region relay {id}: the Direct frontend refuses the publicly reachable interface {direct.Address}; bind it to loopback or a network in CLUSTER_INTERNAL_NETWORKS"
                     );
             }
             relays.Add(
