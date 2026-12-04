@@ -10846,7 +10846,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             HandoverCapture handover = await FencedCapture(
                 ClusterUrl(source, "capture") + fence + "&clients=" + clientList + presyncQuery,
                 partition,
-                DirectFetch(source, target)
+                DirectFetch(source, target),
+                !OnGatewayHost(source)
             );
             // Every client must have come back with a view. A missing one would only surface at its
             // own adopt, after other clients are already on the target - too late to abort cleanly.
@@ -11567,8 +11568,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// claim of a layout it made a frame ago, a topology apply - and nothing is frozen yet (ClusterControlServer.Capture);
     /// that becomes a <see cref="RegistryApplyPendingRefusal"/>, which a requested move retries.
     /// </summary>
-    private async Task<HandoverCapture> FencedCapture(string url, ulong partition, bool keep)
+    private async Task<HandoverCapture> FencedCapture(
+        string url,
+        ulong partition,
+        bool keep,
+        bool gzip = false
+    )
     {
+        // SE-2237: a source on another host gzips its answer. Its network state is text, and raw the answer (27-30 KB
+        // on the delayed rig) outgrew the initial TCP window: the second half waited for the first ACKs, a round trip
+        // more across the region link (rig: 330 ms back instead of 110). A node without it answers plain.
+        if (gzip)
+            url += "&encoding=gzip";
         // SE-2237: the send time, against the node's capture_request receivedAtMs (both UTC).
         long sentAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Stopwatch watch = Stopwatch.StartNew();
@@ -11587,14 +11598,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             try
             {
-                if (!keep)
-                    return HandoverCapture.Parse(await _http.GetByteArrayAsync(url));
-                // SE-2192 §9: the source keeps the sector for the target and answers without it.
-                using HttpResponseMessage response = await _http.GetAsync(url + "&keep=true");
+                // SE-2192 §9: with keep, the source keeps the sector for the target and answers without it.
+                using HttpResponseMessage response = await _http.GetAsync(
+                    keep ? url + "&keep=true" : url
+                );
                 response.EnsureSuccessStatusCode();
                 HandoverCapture capture = HandoverCapture.Parse(
-                    await response.Content.ReadAsByteArrayAsync()
+                    CaptureBody(response, await response.Content.ReadAsByteArrayAsync())
                 );
+                if (!keep)
+                    return capture;
                 if (!response.Headers.TryGetValues("X-Capture-Sector-Sha256", out var hash))
                     return capture; // a source without §9 answered the full capture
                 return capture with
@@ -11873,7 +11886,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     + (allowRemoteUse ? "&allowRemoteUse=true" : "")
                     + presyncQuery,
                 partition,
-                DirectFetch(source, target)
+                DirectFetch(source, target),
+                !OnGatewayHost(source)
             );
             if (handover.ClientStates.Count != 0)
                 throw new InvalidDataException("Clientless capture included client state");
@@ -12776,6 +12790,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// SE-2221: the network state that rides in the import, gzipped (the node reads prepareEncoding=gzip). It is text;
     /// raw it took the import body past the initial TCP window, a round trip more across a region link.
     /// </summary>
+    /// <summary>SE-2237: the capture answer as the node wrote it, gunzipped when it says it gzipped it.</summary>
+    internal static byte[] CaptureBody(HttpResponseMessage response, byte[] body)
+    {
+        if (
+            !response.Headers.TryGetValues("X-Capture-Encoding", out var encoding)
+            || encoding.FirstOrDefault() != "gzip"
+        )
+            return body;
+        using var gzip = new GZipStream(new MemoryStream(body), CompressionMode.Decompress);
+        using var plain = new MemoryStream();
+        gzip.CopyTo(plain);
+        return plain.ToArray();
+    }
+
     private static byte[] PrepareBody(string state)
     {
         using var buffer = new MemoryStream();
@@ -12928,6 +12956,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ClusterUrl(source, "tee-status") + "?transferId=" + transferId + "&waitMs=" + TeeWaitMs;
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30) + extraDeadline;
         int transportFailures = 0;
+        bool heldForSource = false;
         while (true)
         {
             HttpResponseMessage response;
@@ -12948,15 +12977,35 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 );
                 return;
             }
-            catch (HttpRequestException error)
-                when (++transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
+            catch (Exception error)
+                when (error is HttpRequestException or TaskCanceledException
+                    && (
+                        (++transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
+                        || SourceStillLive(transferId)
+                    )
+                )
             {
                 // T-0369: a read, asked again. Here every client is already adopted on the target, so letting one
                 // failed GET through aborted the handover at its most expensive point.
-                Console.WriteLine(
-                    $"tee-status of partition {partition} on {source} failed in transport ({error.Message}); "
-                        + $"asking again ({transportFailures}/{TransportAttempts - 1})"
-                );
+                // SE-2199 (mr-design's freeze case 3 on package s): a source that does not answer at all (frozen; the
+                // call times out) is asked again for as long as the Registry holds it live. Rolling back sent the
+                // adopted clients to that silent source and ended their sessions; waiting keeps them on the target,
+                // frozen, until the source answers (commit) or is declared dead (rollback as before).
+                if (transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
+                    Console.WriteLine(
+                        $"tee-status of partition {partition} on {source} failed in transport ({error.Message}); "
+                            + $"asking again ({transportFailures}/{TransportAttempts - 1})"
+                    );
+                else if (!heldForSource)
+                {
+                    heldForSource = true;
+                    LogTransfer(
+                        transferId,
+                        partition,
+                        "tee-waits-for-source",
+                        $" source={source} error={error.GetType().Name}"
+                    );
+                }
                 await Task.Delay(100);
                 continue;
             }
@@ -12993,6 +13042,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             await Task.Delay(100);
         }
     }
+
+    /// <summary>SE-2199: the handover's source is still registered and its lease live (or held), so it may answer yet.</summary>
+    private bool SourceStillLive(string transferId) =>
+        _registry?.Get(transferId) is { } record
+        && _registry.HasLiveNode(record.SourceNode, record.SourceEpoch);
 
     /// <summary>
     /// The handover tee of this capture, if the registry has catalogued it: the captured sector is the
@@ -14360,6 +14414,22 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     session.AttachSkipped = null;
                     session.AttachCompleted.Reset();
                     byte[] binding = AttachBinding(session);
+                    // SE-2199 (mr-design's Gateway restart on package s): gateway-rs outlives the Gateway with its node
+                    // links, so a node can still have this client bound through this link from a session the restart
+                    // ended. An Attach on that binding is acked as already done and starts no session, and the
+                    // client's world request went unanswered for its 40 s. A session's first Attach on each link
+                    // follows a Detach on the same ordered channel, which ends any such binding (a no-op otherwise).
+                    if (session.DetachedBeforeAttach.Add(link))
+                        SendNodeLink(
+                            link,
+                            new(
+                                NodeLinkMessage.Detach,
+                                session.ClientId,
+                                0,
+                                [],
+                                DeliveryMethod.ReliableOrdered
+                            )
+                        );
                     SendNodeLink(
                         link,
                         new(
@@ -14825,6 +14895,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private sealed class ClientSession
     {
+        /// <summary>SE-2199: the links this session sent its first Attach on, each after a Detach (SendAttach).</summary>
+        public readonly HashSet<NodeLink> DetachedBeforeAttach = [];
+
         /// <summary>T-0357: why the last Attach was not sent (null = sent or nothing to say); logged on change.</summary>
         public string? AttachSkipped;
 

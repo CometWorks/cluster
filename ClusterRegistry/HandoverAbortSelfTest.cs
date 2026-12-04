@@ -295,7 +295,11 @@ internal static partial class SelfTest
                     string action = (endpoint == _sourceEndpoint ? "source " : "target ") + kind;
                     ulong frameClient = frame.GetProperty("clientId").GetUInt64();
                     SwitchFrames.Enqueue(action);
-                    if (leaveDuringDetach && action == "source detach")
+                    if (
+                        leaveDuringDetach
+                        && action == "source detach"
+                        && SwitchFrames.Contains("source attach")
+                    )
                     {
                         _relay!.Send(
                             RelayIpcType.ClientEvent,
@@ -1250,6 +1254,45 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>
+    /// SE-2237: a remote source gzips its capture answer when the Gateway asks (encoding=gzip) and says so in
+    /// X-Capture-Encoding; the Gateway parses the same capture either way, and a plain answer (an older node) as is.
+    /// </summary>
+    private static void TestCaptureGzip()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("capture-gzip: " + what);
+        }
+        ulong[] crew = [ScriptedHandover.Client, ScriptedHandover.Client + 1];
+        byte[] plain = (byte[])
+            typeof(ScriptedHandover)
+                .GetMethod("CaptureBytes", BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, [crew])!;
+        using var buffer = new MemoryStream();
+        using (
+            var gzip = new System.IO.Compression.GZipStream(
+                buffer,
+                System.IO.Compression.CompressionLevel.Fastest,
+                leaveOpen: true
+            )
+        )
+            gzip.Write(plain);
+        using var zipped = new HttpResponseMessage(HttpStatusCode.OK);
+        zipped.Headers.Add("X-Capture-Encoding", "gzip");
+        using var raw = new HttpResponseMessage(HttpStatusCode.OK);
+        HandoverCapture a = HandoverCapture.Parse(
+                DirectGateway.CaptureBody(zipped, buffer.ToArray())
+            ),
+            b = HandoverCapture.Parse(DirectGateway.CaptureBody(raw, plain));
+        foreach (HandoverCapture capture in new[] { a, b })
+            Check(
+                crew.All(client => capture.StateFor(client) == ScriptedHandover.StateOf(client)),
+                "a client's view did not survive the round trip"
+            );
+    }
+
     private static void TestHandoverAdoptReadyTransportFailure()
     {
         static void Check(bool value, string what)
@@ -1393,7 +1436,12 @@ internal static partial class SelfTest
             Assert(scripted.Count("target discard") == 1 && scripted.Count("source thaw") == 1);
             Assert(scripted.Count("target adopt") == 0);
             Assert(scripted.Count("target commit") == 0 && scripted.Count("source release") == 0);
-            Assert(scripted.SwitchFrames.Count(action => action == "source detach") == 1);
+            // The join's Detach ahead of the session's first Attach (SE-2199) is not the switch's.
+            Assert(
+                scripted
+                    .SwitchFrames.SkipWhile(action => action != "source attach")
+                    .Count(action => action == "source detach") == 1
+            );
             Assert(
                 scripted.SwitchFrames.Count(action => action == "target attach")
                     == (interrupted == "target attach" ? 1 : 0)
