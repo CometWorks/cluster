@@ -29,7 +29,7 @@ namespace ClusterPlugin;
 /// exist because a moving entity keeps moving inside its own freeze window, the safe zone countdown
 /// one because those countdowns run on each node's own game clock.
 /// </summary>
-internal static class ImportRoundTrip
+internal static partial class ImportRoundTrip
 {
     private static readonly XName XsiType =
         XNamespace.Get("http://www.w3.org/2001/XMLSchema-instance") + "type";
