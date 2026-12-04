@@ -149,10 +149,16 @@ def print_summary(summary: dict, out=sys.stdout) -> None:
 
 
 def markdown(summary: dict, delay: bool, config, before: dict, after: dict) -> str:
+    remote2 = ""
+    if config.remote2:
+        remote2 = f", remote2 {config.remote2.name} {config.remote2.address}"
+        if delay:
+            remote2 += f" ({config.pair_delay_ms}±{config.pair_jitter_ms} ms each way between the remotes)"
     lines = [
         f"# Multi-region rig run ({'delay ' + str(config.delay_ms) + '±' + str(config.jitter_ms) + ' ms each way' if delay else 'no delay'})",
         "",
-        f"Main {config.main.name} {config.main.address}, remote {config.remote.name} {config.remote.address}. "
+        f"Main {config.main.name} {config.main.address}, remote {config.remote.name} {config.remote.address}"
+        f"{remote2}. "
         f"{summary['passed']}/{summary['total']} scenario runs passed.",
         "",
         "## Measured latency",
@@ -298,6 +304,7 @@ def main(argv: list[str]) -> int:
     if args.bed == "netns" and os.environ.get("CLUSTER_MR_BED") != "netns":
         state = hostenv.HOST.test_root.parent / "netns-bed"
         bed = Path(__file__).resolve().parent / "netns-bed.sh"
+        os.environ.setdefault("CLUSTER_MR_PYTHON", sys.executable)  # the venv's, with pyroute2 for the tunnel
         os.execvp(
             "bash",
             [
@@ -316,9 +323,16 @@ def main(argv: list[str]) -> int:
     selection = args.scenarios or (CORE if args.set == "core" else [])
 
     main_gb = available_gb(None)
-    remote_gb = available_gb(config.remote_ssh) if not netns else main_gb - NEED_MAIN_GB
-    print(f"[rig] available RAM: {config.main.name} {main_gb:.1f} GB, {config.remote.name} {remote_gb:.1f} GB")
-    if main_gb - NEED_MAIN_GB < FLOOR_MAIN_GB or remote_gb - NEED_REMOTE_GB < FLOOR_REMOTE_GB:
+    # In the netns bed every remote side shares this machine: each one gets what the sides before it left.
+    remote_gb = {
+        host.side.name: available_gb(host.ssh) if not netns else main_gb - NEED_MAIN_GB - index * NEED_REMOTE_GB
+        for index, host in enumerate(config.remotes)
+    }
+    print(
+        f"[rig] available RAM: {config.main.name} {main_gb:.1f} GB, "
+        + ", ".join(f"{name} {gb:.1f} GB" for name, gb in remote_gb.items())
+    )
+    if main_gb - NEED_MAIN_GB < FLOOR_MAIN_GB or min(remote_gb.values()) - NEED_REMOTE_GB < FLOOR_REMOTE_GB:
         print(
             f"[rig] not enough free RAM (need {NEED_MAIN_GB}+{FLOOR_MAIN_GB:.0f} / {NEED_REMOTE_GB}+{FLOOR_REMOTE_GB:.0f} GB)"
         )
@@ -326,6 +340,9 @@ def main(argv: list[str]) -> int:
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
     impair = os.environ.get("CLUSTER_MR_IMPAIR", "")
+    if os.environ.get("CLUSTER_MR_TUNNEL"):
+        impair = f"{os.environ['CLUSTER_MR_TUNNEL']}{os.environ.get('CLUSTER_MR_TUNNEL_MTU', '1420')}" + (
+            f"-{impair}" if impair else "")
     results = hostenv.HOST.results / f"mr-{args.bed if not netns else 'netns'}-{args.delay}{'-' + impair if impair else ''}-{stamp}"
     results.mkdir(parents=True, exist_ok=True)
     lease = Lease(config)
