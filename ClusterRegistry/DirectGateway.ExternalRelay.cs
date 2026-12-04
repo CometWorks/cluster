@@ -1273,6 +1273,8 @@ internal sealed partial class DirectGateway
         if (!_nodes.TryGetValue(endpoint, out NodeLink? link))
             return;
         link.LastActivity = DateTimeOffset.UtcNow;
+        if (kind == NodeLinkMessage.DetachAck)
+            ClearStaleTargetBinding(link, target.ClientId);
         lock (target.RelayLock)
         {
             if (!ReferenceEquals(target.Link, link))
