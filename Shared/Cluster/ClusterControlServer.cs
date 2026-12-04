@@ -253,6 +253,26 @@ internal sealed partial class ClusterControlServer
             || (candidate[whole] & (0xff << (8 - bits))) == (bytes[whole] & (0xff << (8 - bits)));
     }
 
+    /// <summary>SE-2237 diagnostics: TCP_NODELAY of the connection serving <paramref name="context"/> (managed HttpListener).</summary>
+    private static string SocketNoDelay(HttpListenerContext context)
+    {
+        try
+        {
+            const System.Reflection.BindingFlags Field =
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            object connection = context.GetType().GetField("_connection", Field)?.GetValue(context);
+            return
+                connection?.GetType().GetField("_socket", Field)?.GetValue(connection)
+                    is System.Net.Sockets.Socket socket
+                ? socket.NoDelay.ToString()
+                : "unknown";
+        }
+        catch (Exception e)
+        {
+            return e.GetType().Name;
+        }
+    }
+
     [ThreadStatic]
     private static long t_receivedAtMs;
 
@@ -2316,7 +2336,20 @@ internal sealed partial class ClusterControlServer
                 // SE-2192 §9: the target fetches the sector from here; the gateway gets the rest.
                 if (transferId.HasValue && context.Request.QueryString["keep"] == "true")
                     body = KeepCapture(context, transferId.Value, body);
+                string noDelay = SocketNoDelay(context);
                 Write(context, 200, "application/octet-stream", body);
+                // SE-2237: when the answer went to the socket. Against the gateway's capture_call it says whether a
+                // slow remote capture waited here or on the way back (on the delayed rig it costs a round trip more).
+                Log(
+                    "capture_response transferId="
+                        + transferId
+                        + " writtenAtMs="
+                        + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                        + " bytes="
+                        + body.Length
+                        + " noDelay="
+                        + noDelay
+                );
                 return;
             }
 
@@ -3255,13 +3288,15 @@ internal sealed partial class ClusterControlServer
                             "Missing committedGeneration query parameter"
                         )
                 );
+                // SE-2237: the clients the gateway dropped from the crew (never adopted here, disconnected).
+                ulong[] dropped = ParseClients(context.Request.QueryString["dropped"]);
                 InvokePhase(
                     "commit",
                     transferId,
                     partition,
                     () =>
                     {
-                        Commit(transferId, partition, generation, committedGeneration);
+                        Commit(transferId, partition, generation, committedGeneration, dropped);
                         return 0;
                     }
                 );
@@ -5439,6 +5474,10 @@ internal sealed partial class ClusterControlServer
             {
                 throw new InvalidOperationException("Client is not part of this transfer");
             }
+            if (transfer.Dropped.Contains(client) && !transfer.AdoptCounts.ContainsKey(client))
+            {
+                throw new InvalidOperationException("Client was dropped from this transfer");
+            }
             // Adoption is retried per client, so it must be idempotent per client rather than per
             // transfer: a retry for one client must not be answered with another client's count.
             if (transfer.AdoptCounts.TryGetValue(client, out int already))
@@ -5869,10 +5908,24 @@ internal sealed partial class ClusterControlServer
         Guid transferId,
         ulong partitionId,
         uint generation,
-        uint committedGeneration
+        uint committedGeneration,
+        ulong[] dropped = null
     )
     {
         Transfer transfer = GetTarget(transferId, partitionId, generation);
+        if (dropped != null && dropped.Length != 0 && !transfer.Discarded)
+        {
+            int settled = transfer.Drop(dropped);
+            if (settled != 0)
+                Log(
+                    "commit drops client(s) "
+                        + string.Join(",", transfer.Dropped)
+                        + " transferId="
+                        + transferId
+                        + " partition="
+                        + partitionId
+                );
+        }
         if (!transfer.Imported || (!transfer.Clientless && !transfer.Adopted) || transfer.Discarded)
         {
             throw new InvalidOperationException("Transfer is not ready to commit");
@@ -5992,7 +6045,13 @@ internal sealed partial class ClusterControlServer
                 .ToHashSet();
         long tEvaluate = Stopwatch.GetTimestamp();
         if (!transfer.Clientless)
-            foreach (ulong adoptedClient in transfer.Clients)
+            // SE-2237: not for a client the gateway dropped, nor for one that left after its adoption: its view is gone
+            // with it, and the commit must not fail over it.
+            foreach (
+                ulong adoptedClient in transfer.Clients.Where(x =>
+                    !transfer.Dropped.Contains(x) && ReplicationServerPatch.HasClient(x)
+                )
+            )
                 ReplicationServerPatch.AddEntities(adoptedClient, committedMembers);
         long tAddEntities = Stopwatch.GetTimestamp();
         string report = m_partitions.ReportJson();
@@ -6937,15 +6996,34 @@ internal sealed partial class ClusterControlServer
         };
         // SE-2221: on the heartbeats' warm connection. A new client per call cost a TCP handshake on top of the request:
         // two round trips before every import to, and every save copy from, a node across the region link.
-        using StringContent content = new StringContent(
-            JsonSerializer.Serialize(validation),
-            System.Text.Encoding.UTF8,
-            "application/json"
-        );
-        using HttpResponseMessage response = ClusterRuntime
-            .RegistryClient.PostAsync(gateway + "/registry/grants/validate", content)
-            .GetAwaiter()
-            .GetResult();
+        string body = JsonSerializer.Serialize(validation);
+        HttpResponseMessage Validate()
+        {
+            using StringContent content = new StringContent(
+                body,
+                System.Text.Encoding.UTF8,
+                "application/json"
+            );
+            return ClusterRuntime
+                .RegistryClient.PostAsync(gateway + "/registry/grants/validate", content)
+                .GetAwaiter()
+                .GetResult();
+        }
+        HttpResponseMessage answer;
+        try
+        {
+            answer = Validate();
+        }
+        catch (HttpRequestException e) when (e.StatusCode == null)
+        {
+            // SE-2237: validating a grant changes nothing, so a transport failure is asked once more, on a new
+            // connection. The rig (1 % loss) found the pooled connection already reset by the Gateway's side
+            // ("Connection reset by peer" in the pool's usability check), and the import failed with it, rolling the
+            // handover back.
+            Log("grant validation failed on transport, asking again: " + e.Message);
+            answer = Validate();
+        }
+        using HttpResponseMessage response = answer;
         if (!response.IsSuccessStatusCode)
             throw new UnauthorizedAccessException("Registry rejected transfer grant");
     }
@@ -7175,9 +7253,37 @@ internal sealed partial class ClusterControlServer
         /// <summary>Client id -> replicables adopted for it, one entry per client that has adopted.</summary>
         public Dictionary<ulong, int> AdoptCounts = new Dictionary<ulong, int>();
 
-        /// <summary>Every client this transfer carries has been adopted on the target.</summary>
+        /// <summary>
+        /// SE-2237: the clients the gateway dropped from this crew. It disconnected them (their binding here goes with
+        /// the disconnect), so the commit does not wait for them, and none is adopted afterwards.
+        /// </summary>
+        public HashSet<ulong> Dropped = new HashSet<ulong>();
+
+        /// <summary>
+        /// Every client this transfer carries has been adopted on the target or dropped by the gateway, and at least one
+        /// was adopted: a crew nobody of which was adopted is rolled back, not committed.
+        /// </summary>
         public bool Adopted =>
-            Clients.Length != 0 && Clients.All(client => AdoptCounts.ContainsKey(client));
+            Clients.Any(client => AdoptCounts.ContainsKey(client))
+            && Clients.All(client => AdoptCounts.ContainsKey(client) || Dropped.Contains(client));
+
+        /// <summary>
+        /// SE-2237: settles the named clients of this crew as dropped; a name the transfer does not carry is ignored.
+        /// Idempotent (a retried commit names them again). Returns how many were newly dropped.
+        /// </summary>
+        public int Drop(IEnumerable<ulong> clients)
+        {
+            int settled = 0;
+            foreach (ulong client in clients)
+                if (Clients.Contains(client) && Dropped.Add(client))
+                {
+                    settled++;
+                    if (!AdoptCounts.ContainsKey(client))
+                        ClientStates.Remove(client);
+                }
+            return settled;
+        }
+
         public int ReleaseCount;
         public int DiscardCount;
         public uint CommittedGeneration;

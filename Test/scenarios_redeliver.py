@@ -44,11 +44,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios_core import (CLIENT_ID, _character, _enter_nearest_cockpit, _handover_url, _lines, _partitions,
-                            _unadopted_clients)
+from scenarios_core import (CLIENT_ID, _character, _enter_nearest_cockpit, _grid_ops, _handover_url, _lines,
+                            _partitions, _unadopted_clients)
 
 CLIENT2_ID = 1234567891
 CLIENT2_PORT = 24160
@@ -347,7 +348,7 @@ def p3_hnd_crew(bench) -> None:
     bench.cluster.post("/automatic/pause")  # the only partition move is the forced handover
     api_a = bench.start_client(CLIENT_ID, render=False)
     bench.wait_spawned(CLIENT_ID)
-    bench.start_client(CLIENT2_ID, remote_port=CLIENT2_PORT, render=False)
+    api_b2 = bench.start_client(CLIENT2_ID, remote_port=CLIENT2_PORT, render=False)
     bench.wait_spawned(CLIENT2_ID)
 
     riders = [bench._server_character(CLIENT_ID), bench._server_character(CLIENT2_ID)]
@@ -358,6 +359,14 @@ def p3_hnd_crew(bench) -> None:
     x, y, z = _xyz((_character(api_a) or {}).get("position")) or (0.0, 0.0, 0.0)
     spawned = bench.cluster.node(home, f"/rich-test-spawn?kind=lounge&x={x + 30}&y={y}&z={z}", "POST")
     grid = spawned["grids"][0]["grid"]
+    # SE-2245: a seat lands on the client as a control change, and a client that does not hold the grid yet crashed
+    # in its HUD (MyStatControlledEntityEnergyEstimatedTimeRemaining: the grid has no resource distributor yet). A
+    # player can only sit in a grid its game has; the server-side seat here can sit it anywhere, so wait for both.
+    def has_grid(api) -> bool:
+        grids = _try(lambda: _grid_ops(api, {"gets": [{"type": "grid_list"}]})["gets"][0]["data"]["grids"], []) or []
+        return any(g.get("entityId") == grid for g in grids)
+    in_view = _poll(lambda: has_grid(api_a) and has_grid(api_b2), 60)
+    _require(bench, "both clients have the lounge before the riders sit down", in_view)
     for rider in riders:
         bench.cluster.node(home, f"/rich-test-act?grid={grid}&action=seat&target={rider}", "POST")
     seated = _poll(lambda: sorted(c["pilot"] for c in bench.cluster.node(home, f"/rich-test-state?grid={grid}")["cockpits"])
@@ -399,7 +408,96 @@ def p3_hnd_crew(bench) -> None:
 p3_hnd_crew.administrators = [CLIENT_ID, CLIENT2_ID]
 
 
+#: SE-2237: how long the target holds the crew's import while one rider's game is killed.
+CREW_DROP_HOLD_SECONDS = 5
+
+
+def p3_hnd_crew_drop(bench) -> None:
+    """SE-2237: one rider of a two-client crew quits (its game is killed) while the target imports their partition.
+
+    The gateway does not wait for the gone rider: the target adopts the other one, and the commit names the dropped
+    rider, so the target commits without it (it used to refuse "Transfer is not ready to commit" until the gateway gave
+    up, and the Registry recovered the partition 15 s later). Deterministic: the target holds the import, and the
+    scenario kills the rider's client inside the hold. No seating, so SE-2245's HUD crash cannot stand in for the kill.
+
+    Checks: the node rules (self-test crew-commit), the handover commits within the hold plus the normal handover time,
+    the gateway dropped exactly the killed rider and the target committed without it, and the other rider plays on
+    the target: its character lives there and its client still has a session routed to the target.
+    """
+    from scenarios import _node_of_entity
+    from scenarios_ext import node_self_test
+    bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
+    bench.cluster.post("/automatic/pause")
+    for node in NODES:
+        rules = node_self_test(bench, "crew-commit", node)
+        bench.check(f"{node}: crew-commit rules", rules.get("ok") is True and "crew-commit" in (rules.get("ran") or []),
+                    json.dumps(rules)[:300])
+    api_a = bench.start_client(CLIENT_ID, render=False)
+    bench.wait_spawned(CLIENT_ID)
+    api_b = bench.start_client(CLIENT2_ID, remote_port=CLIENT2_PORT, render=False)
+    bench.wait_spawned(CLIENT2_ID)
+    x, y, z = _xyz((_character(api_a) or {}).get("position")) or (0.0, 0.0, 0.0)
+    api_b.character_teleport(x + 4, y, z)
+    shared = _poll(lambda: _shared_partition(bench), 120, interval=3)
+    _require(bench, "A and B ride one partition", bool(shared), str(shared))
+    source, partition = shared
+    target = next(node for node in NODES if node != source)
+    rider_a = bench._server_character(CLIENT_ID)
+    unadopted_before = len(_unadopted_clients(bench))
+    bench.record("00-setup", {"source": source, "target": target, "partition": partition, "riderA": rider_a})
+
+    bench.cluster.node(target, f"/cluster/debug/hold-import?seconds={CREW_DROP_HOLD_SECONDS}&healthy=true", "POST")
+    answer: dict = {}
+
+    def handover() -> None:
+        try:
+            answer["result"] = bench.cluster.post(
+                _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID), timeout=300)
+        except ClusterError as error:
+            answer["error"] = str(error)[:500]
+
+    started = time.time()
+    thread = threading.Thread(target=handover, daemon=True)
+    try:
+        thread.start()
+        time.sleep(CREW_DROP_HOLD_SECONDS / 2)  # the target holds the import: the switch is done, nobody is adopted
+        # The rider quits. A killed game only goes silent (the gateway would notice it at the transport timeout), so
+        # the gateway is also told to end its session now, the way it ends a session whose client closed it.
+        bench.kill_client(CLIENT2_ID)
+        bench.cluster.post(f"/admission/kick?user={CLIENT2_ID}&reason=reconnect&cause=test-rider-quit")
+        thread.join(120)
+    finally:
+        bench.cluster.node(target, "/cluster/debug/hold-import?seconds=0", "POST")
+    seconds = round(time.time() - started, 1)
+    bench.record("10-handover", {**answer, "seconds": seconds})
+    bench.check("the crew handover committed without the killed rider", "error" not in answer, json.dumps(answer)[:300])
+    bench.check(f"it took the import hold plus a normal handover, not a readiness budget ({seconds} s)",
+                seconds < CREW_DROP_HOLD_SECONDS + 15, str(seconds))
+    dropped = _unadopted_clients(bench, unadopted_before)
+    bench.check("the gateway dropped exactly the killed rider",
+                len(dropped) == 1 and str(CLIENT2_ID) in dropped[0] and "committing partition" in dropped[0],
+                json.dumps(dropped[:3]))
+    commits = _lines(bench, target, rf"commit drops client\(s\) {CLIENT2_ID} ")
+    refusals = _lines(bench, target, "Transfer is not ready to commit")
+    bench.check(f"{target} committed with the killed rider named as dropped, and refused no commit",
+                len({re.search(r"transferId=(\S+)", line).group(1) for line in commits}) == 1 and not refusals, json.dumps({"commits": commits[:2], "refusals": refusals[:2]}))
+    status = bench.cluster.get("/transport/status")
+    row_a = next((row for row in status.get("relaySessions") or [] if row.get("clientId") == CLIENT_ID), {})
+    bench.check(f"rider A's character lives on {target} (the partition moved)", _node_of_entity(bench, rider_a) == target
+                and bench.living_character(CLIENT_ID) is not None, str(_node_of_entity(bench, rider_a)))
+    bench.check("rider A still has a session, not switching", bool(row_a.get("link")) and row_a.get("switching") is False,
+                json.dumps(row_a))
+    moved = _poll(lambda: (_character(api_a) or {}).get("position"), 30)
+    bench.check("rider A's client still answers with its character", bool(moved), str(moved))
+    bench.exercised(source=source, target=target, partition=partition, seconds=seconds)
+
+
+p3_hnd_crew_drop.administrators = [CLIENT_ID, CLIENT2_ID]
+
+
 SCENARIOS_REDELIVER = {
     "P3-HND-04": (p3_hnd_04, "redeliver of a grid with a seated character while it is still streaming (T-0396)", "3"),
     "P3-HND-CREW": (p3_hnd_crew, "two clients seated on one grid move in one handover (SE-1083)", "3"),
+    "P3-HND-CREW-DROP": (p3_hnd_crew_drop, "a crew handover commits without a rider whose game quit mid-import (SE-2237)",
+                         "3"),
 }

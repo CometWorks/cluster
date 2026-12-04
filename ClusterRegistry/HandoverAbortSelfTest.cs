@@ -1239,6 +1239,14 @@ internal static partial class SelfTest
                 scripted.Count("target adopt") == 0,
                 label + ": a client adopted on readiness was asked to adopt again"
             );
+            // The target's commit waits for every rider it adopted; the gateway names the one it dropped.
+            string? dropped = scripted.Requests.Single(x => x.Call == "target commit").Query[
+                "dropped"
+            ];
+            Check(
+                mode == "all" ? dropped == null : dropped == refused.ToString(),
+                label + ": the commit named dropped=" + (dropped ?? "(none)")
+            );
         }
     }
 
