@@ -82,7 +82,7 @@ def p2_freeze_rehandover(bench) -> None:
 
     # The target answers adopt-ready "not ready" until it is frozen: a real target takes about 80 ms from its import
     # answer to the adoption, faster than this scenario sees the 'imported' line.
-    bench.cluster.node(TARGET, "/debug/hold-adopt?on=true", "POST")
+    bench.cluster.node(TARGET, "/cluster/debug/hold-adopt?on=true", "POST")
     thread = threading.Thread(target=run_first, daemon=True)
     thread.start()
     wait_until(lambda: len(gateway_lines(rf"partition={partition} state=imported")) > imported_before or None, 60,
@@ -99,7 +99,7 @@ def p2_freeze_rehandover(bench) -> None:
     finally:
         os.kill(pid, signal.SIGCONT)
     frozen = round(time.time() - frozen_at, 1)
-    wait_until(lambda: bench.cluster.node(TARGET, "/debug/hold-adopt?on=false", "POST"), 60, "the target to answer")
+    wait_until(lambda: bench.cluster.node(TARGET, "/cluster/debug/hold-adopt?on=false", "POST"), 60, "the target to answer")
     thread.join(120)
     restored = len(gateway_lines(rf"partition={partition} state=source-restored-without-target-ack")) > restored_before
     wait_until(lambda: len(gateway_lines(rf"Detaching client {CLIENT} from handover target .* \(stale binding\)"))
