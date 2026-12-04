@@ -8,7 +8,8 @@ namespace ClusterRegistry;
 /// </summary>
 internal sealed partial class DirectGateway
 {
-    private RegionPolicy Policy => TestRegionPolicy ?? _options.RegionPolicy ?? RegionPolicy.Default;
+    private RegionPolicy Policy =>
+        TestRegionPolicy ?? _options.RegionPolicy ?? RegionPolicy.Default;
 
     /// <summary>region-notice self-test: switches the notice settings without a new Gateway.</summary>
     internal RegionPolicy? TestRegionPolicy;
@@ -131,7 +132,10 @@ internal sealed partial class DirectGateway
                     state.Cross = cross;
                     state.Since = now;
                 }
-                if (state.Cross == state.Announced || (now - state.Since).TotalSeconds < notice.DelaySeconds)
+                if (
+                    state.Cross == state.Announced
+                    || (now - state.Since).TotalSeconds < notice.DelaySeconds
+                )
                     continue;
                 state.Announced = state.Cross;
                 DateTime last = cross ? state.LastAway : state.LastBack;
@@ -185,7 +189,12 @@ internal sealed partial class DirectGateway
         RegionNoticeOptions notice = Policy.Notice;
         lock (_heldNotices)
         {
-            foreach (ulong done in _heldNotices.Where(x => !x.Value.Held && now - x.Value.ResumedAt > HeldResumeWindow).Select(x => x.Key).ToArray())
+            foreach (
+                ulong done in _heldNotices
+                    .Where(x => !x.Value.Held && now - x.Value.ResumedAt > HeldResumeWindow)
+                    .Select(x => x.Key)
+                    .ToArray()
+            )
                 _heldNotices.Remove(done);
             foreach ((ServedNode node, PartitionReport report) in reports)
             foreach (PartitionInfo partition in report.Partitions)
@@ -202,7 +211,13 @@ internal sealed partial class DirectGateway
         }
     }
 
-    private void SendHeldLine(ServedNode node, ulong client, ulong partition, bool held, RegionNoticeOptions notice)
+    private void SendHeldLine(
+        ServedNode node,
+        ulong client,
+        ulong partition,
+        bool held,
+        RegionNoticeOptions notice
+    )
     {
         Interlocked.Increment(ref _regionNoticesSent);
         Console.WriteLine(
@@ -263,6 +278,17 @@ internal sealed partial class DirectGateway
     /// <summary>held-partition-notice self-test: the (node, client) pairs on a partition instead of the live sessions.</summary>
     internal Func<ulong, IEnumerable<(string Node, ulong Client)>>? TestHeldRecipients;
 
+    /// <summary>SE-2199 self-test seam: recipients that are not attached on their node yet.</summary>
+    internal HashSet<ulong>? TestHeldNotOnNode;
+
+    private static bool OnItsNode(ClientSession session)
+    {
+        lock (session.RelayLock)
+            return !session.SwitchingBackend
+                && session.AttachedLink is { } attached
+                && ReferenceEquals(attached, session.Link);
+    }
+
     /// <summary>
     /// SE-2235: tells the players on <paramref name="partition"/> that their area is paused (<paramref name="held"/>)
     /// because a region link failed while it moved and its source stays frozen until the target is fenced, or that it
@@ -288,18 +314,30 @@ internal sealed partial class DirectGateway
             if (!held)
                 state.ResumedAt = DateTime.UtcNow;
         }
-        IEnumerable<(string Node, ulong Client)> recipients =
-            TestHeldRecipients?.Invoke(partition)
+        // SE-2199 (mr-design's freeze case 1): a client still switching, or not attached where it is routed (on its way
+        // back to the source of a rolled-back handover, say), is not a player there yet and would not see the line. It
+        // hears it from the next pass that finds it on the partition (HeldNoticePass).
+        IEnumerable<(string Node, ulong Client, bool OnNode)> recipients =
+            TestHeldRecipients
+                ?.Invoke(partition)
+                .Select(x => (x.Node, x.Client, TestHeldNotOnNode?.Contains(x.Client) != true))
             ?? _clients
-                .Values.Select(x => x.RegistryRoute)
-                .Where(x => x != null && x.Partition == partition)
-                .Select(x => (x!.Node, x.Client));
+                .Values.Select(x => (Session: x, Route: x.RegistryRoute))
+                .Where(x => x.Route != null && x.Route.Partition == partition)
+                .Select(x => (x.Route!.Node, x.Route.Client, OnItsNode(x.Session)));
         ServedNode[] served = ServedNodes();
-        foreach ((string nodeName, ulong client) in recipients)
+        foreach ((string nodeName, ulong client, bool onNode) in recipients)
         {
+            if (!onNode)
+                continue;
             ServedNode node =
                 served.FirstOrDefault(x => x.Node == nodeName)
-                ?? new ServedNode(nodeName, 0, "", new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                ?? new ServedNode(
+                    nodeName,
+                    0,
+                    "",
+                    new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0)
+                );
             if (string.IsNullOrEmpty(node.Control) && TestNoticeSink == null)
                 continue;
             lock (_heldNotices)

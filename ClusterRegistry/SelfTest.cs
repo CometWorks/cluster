@@ -383,6 +383,7 @@ internal static partial class SelfTest
         ("handover-silent-target-keeps-client", TestHandoverSilentTargetKeepsClient),
         ("handover-silent-source-tee", TestHandoverSilentSourceTee),
         ("first-attach-detaches-stale-binding", TestFirstAttachDetachesStaleBinding),
+        ("handover-stale-detach-ack", TestHandoverStaleDetachAck),
         ("handover-switch-failure", TestHandoverSwitchFailure),
         ("handover-pass-skips-closed-node-item", TestHandoverPassSkipsClosedNodeItem),
         ("closed-node-placeholder-drains", TestClosedNodePlaceholderDrains),
