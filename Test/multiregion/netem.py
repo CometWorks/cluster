@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Delay the cluster traffic between the rig's two hosts with tc netem, and only that traffic.
+"""Delay the cluster traffic between the rig's hosts with tc netem, and only that traffic.
 
 On each host the egress interface towards the other host gets a ``prio`` root qdisc with one extra
 band that holds ``netem delay <delay> <jitter>`` (and a ``pfifo`` under it, so jitter does not reorder
@@ -7,6 +7,10 @@ packets). flower filters send a packet into that band only when its destination 
 address and one of its ports is in the cluster's node port ranges (backend UDP and control TCP of
 every port slot, the Gateway control port included), or when it is an ICMP echo to the other host so
 that ping can prove the delay. Everything else, ssh and rsync among it, keeps its normal path.
+
+With a second remote host (CLUSTER_MR_REMOTE2_*) there are three pairs, each a "leg" per delayed
+direction, and a device gets a band per peer. A pair whose one side has no sudo (``sudo`` "none")
+gets its whole round trip on the other side's egress (see ``legs``).
 
 Each host also runs a watchdog that deletes the qdisc once the lease file the rig refreshes is older
 than ``LEASE_STALE_SECONDS``: a rig killed with SIGKILL leaves no delay behind for longer than that.
@@ -31,15 +35,15 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from rigconfig import RigConfig, Side, load  # noqa: E402
 
-#: Our root qdisc's handle and the delayed band.
+#: Our root qdisc's handle and the first delayed band's netem (more peers on one device: 5190:5 with 5192:, ...).
 HANDLE = "5190:"
-BAND = "5190:4"
 NETEM_HANDLE = "5191:"
 #: The watchdog clears the delay when the rig has not refreshed its lease for this long.
 LEASE_STALE_SECONDS = 600
@@ -75,10 +79,68 @@ def underlay(config: RigConfig, side: Side) -> str:
     return os.environ["CLUSTER_MR_UNDERLAY_MAIN" if side is config.main else "CLUSTER_MR_UNDERLAY_REMOTE"]
 
 
-def netem_args(config: RigConfig, extra_ms: int = 0, lost: bool = False) -> str:
-    """The delayed band's netem settings: the delay, the profile's loss, and a spike or a cut on top."""
+@dataclass
+class Leg:
+    """One delayed direction: netem on ``side``'s egress to ``peer``. ``factor`` 2 puts the pair's whole round trip
+    on this one side because ``peer`` has no sudo (its egress stays undelayed)."""
+
+    side: Side
+    peer: Side
+    delay_ms: int
+    jitter_ms: int
+    factor: int = 1
+
+
+def has_tc(side: Side) -> bool:
+    return side.sudo != "none"
+
+
+def pairs(config: RigConfig) -> list[tuple[Side, Side, int, int]]:
+    """Every pair of hosts with its one way delay and jitter: main-remote, and with a second remote host
+    main-remote2 at the same delay and remote-remote2 at the pair delay."""
+    out = [(config.main, config.remote, config.delay_ms, config.jitter_ms)]
+    if config.remote2:
+        out.append((config.main, config.remote2, config.delay_ms, config.jitter_ms))
+        out.append((config.remote, config.remote2, config.pair_delay_ms, config.pair_jitter_ms))
+    return out
+
+
+def legs(config: RigConfig) -> list[Leg]:
+    """Half the round trip on each side's egress when both have sudo, else all of it on the side that has."""
+    out = []
+    for a, b, delay, jitter in pairs(config):
+        if not has_tc(a) and not has_tc(b):
+            raise SystemExit(f"netem: neither {a.name} nor {b.name} has sudo for tc")
+        if has_tc(a) and has_tc(b):
+            out += [Leg(a, b, delay, jitter), Leg(b, a, delay, jitter)]
+        else:
+            side, peer = (a, b) if has_tc(a) else (b, a)
+            out.append(Leg(side, peer, delay, jitter, factor=2))
+    return out
+
+
+def groups(config: RigConfig) -> list[tuple[Side, str, list[Leg]]]:
+    """The legs by host and egress device: one root qdisc each, with a netem band per leg."""
+    out: dict[tuple[str, str], tuple[Side, str, list[Leg]]] = {}
+    for leg in legs(config):
+        dev = interface(leg.side, underlay(config, leg.peer))
+        out.setdefault((leg.side.name, dev), (leg.side, dev, []))[2].append(leg)
+    return list(out.values())
+
+
+def band(index: int) -> str:
+    """The prio band of a device's index-th leg (the first one is the two-host rig's 5190:4)."""
+    return f"{HANDLE}{4 + index}"
+
+
+def netem_handle(index: int) -> str:
+    return f"{int(NETEM_HANDLE[:-1]) + index}:"
+
+
+def netem_args(leg: Leg, extra_ms: int = 0, lost: bool = False) -> str:
+    """The leg's netem settings: the delay, the profile's loss, and a spike or a cut on top."""
     loss = " loss 100%" if lost else (" " + LOSS[profile()] if profile() in LOSS else "")
-    return f"delay {config.delay_ms + extra_ms}ms {config.jitter_ms}ms limit 100000{loss}"
+    return f"delay {leg.factor * (leg.delay_ms + extra_ms)}ms {leg.factor * leg.jitter_ms}ms limit 100000{loss}"
 
 
 def namespaced(side: Side) -> bool:
@@ -88,10 +150,15 @@ def namespaced(side: Side) -> bool:
 
 def run(side: Side, script: str, check: bool = True, timeout: float = 60) -> str:
     """A shell script as the host's sudo login (locally when it is ``local``; in the netns bed, in
-    this namespace or through nsenter). ``sudo -n tc`` drops its sudo in the bed."""
+    this namespace or through nsenter; as its plain login when it has none). ``sudo -n tc`` drops
+    its sudo in the bed."""
     if namespaced(side):
         script = script.replace("sudo -n tc ", "tc ")
-    if side.sudo in ("local", "ns"):
+    if side.sudo == "none":
+        if "sudo -n tc " in script:
+            raise RuntimeError(f"{side.name}: has no sudo for tc (sudo none)")
+        argv = [*SSH_BASE, side.login, script]
+    elif side.sudo in ("local", "ns"):
         argv = ["bash", "-c", script]
     elif side.sudo.startswith("nsenter:"):
         argv = ["nsenter", "-t", side.sudo.split(":", 1)[1], "-n", "-m", "--", "bash", "-c", script]
@@ -127,29 +194,32 @@ def port_ranges(config: RigConfig) -> list[tuple[int, int]]:
     return [(28416 + base, 28416 + base + slots), (29416 + base, 29416 + base + slots), (27216 + base, 27216 + base + slots)]
 
 
-def apply_script(config: RigConfig, side: Side, peer: Side, dev: str) -> str:
+def apply_script(config: RigConfig, dev: str, group: list[Leg]) -> str:
     q = shlex.quote
     lines = [
-        f"sudo -n tc qdisc replace dev {q(dev)} root handle {HANDLE} prio bands 4"
+        f"sudo -n tc qdisc replace dev {q(dev)} root handle {HANDLE} prio bands {3 + len(group)}"
         " priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1",
-        f"sudo -n tc qdisc add dev {q(dev)} parent {BAND} handle {NETEM_HANDLE} netem {netem_args(config)}",
-        f"sudo -n tc qdisc add dev {q(dev)} parent {NETEM_HANDLE}1 pfifo limit 100000",
     ]
-    filters = ["ip_proto icmp type 8", "ip_proto icmp type 0"]
-    if tunnel():  # everything between the hosts is WireGuard's UDP; ICMP to the underlay proves the delay too
-        filters += [f"ip_proto udp dst_port {WG_PORT}", f"ip_proto udp src_port {WG_PORT}"]
-    else:
-        for low, high in port_ranges(config):
-            for proto in ("tcp", "udp"):
-                filters.append(f"ip_proto {proto} dst_port {low}-{high}")
-                filters.append(f"ip_proto {proto} src_port {low}-{high}")
-    for spec in filters:
-        lines.append(
-            f"sudo -n tc filter add dev {q(dev)} parent {HANDLE} protocol ip prio 1 flower"
-            f" dst_ip {underlay(config, peer)} {spec} classid {BAND}"
-        )
+    for index, leg in enumerate(group):
+        lines += [
+            f"sudo -n tc qdisc add dev {q(dev)} parent {band(index)} handle {netem_handle(index)}"
+            f" netem {netem_args(leg)}",
+            f"sudo -n tc qdisc add dev {q(dev)} parent {netem_handle(index)}1 pfifo limit 100000",
+        ]
+        filters = ["ip_proto icmp type 8", "ip_proto icmp type 0"]
+        if tunnel():  # everything between the hosts is WireGuard's UDP; ICMP to the underlay proves the delay too
+            filters += [f"ip_proto udp dst_port {WG_PORT}", f"ip_proto udp src_port {WG_PORT}"]
+        else:
+            for low, high in port_ranges(config):
+                for proto in ("tcp", "udp"):
+                    filters.append(f"ip_proto {proto} dst_port {low}-{high}")
+                    filters.append(f"ip_proto {proto} src_port {low}-{high}")
+        for spec in filters:
+            lines.append(
+                f"sudo -n tc filter add dev {q(dev)} parent {HANDLE} protocol ip prio 1 flower"
+                f" dst_ip {underlay(config, leg.peer)} {spec} classid {band(index)}"
+            )
     return " && ".join(lines)
-
 
 def watchdog_script(side: Side, dev: str, lease: str) -> str:
     """Detached: clear our qdisc once the lease is stale or gone; exit when the qdisc is gone."""
@@ -169,14 +239,13 @@ def lease_path(side: Side) -> str:
 
 
 def touch_lease(config: RigConfig) -> None:
-    for side in (config.main, config.remote):
-        if not namespaced(side):
+    for side in config.sides():
+        if not namespaced(side) and has_tc(side):
             run(side, f"touch {shlex.quote(lease_path(side))}", check=False)
 
 
 def apply(config: RigConfig) -> None:
-    for side, peer in ((config.main, config.remote), (config.remote, config.main)):
-        dev = interface(side, underlay(config, peer))
+    for side, dev, group in groups(config):
         current = root_qdisc(side, dev)
         if current and not ours(current) and current.split()[1] not in DEFAULT_ROOTS:
             raise RuntimeError(f"{side.name} {dev}: root qdisc is not a default one, refusing to replace it: {current}")
@@ -184,19 +253,21 @@ def apply(config: RigConfig) -> None:
             run(side, f"sudo -n tc qdisc del dev {shlex.quote(dev)} root")
         run(side, f"touch {shlex.quote(lease_path(side))}")
         try:
-            run(side, apply_script(config, side, peer, dev))
+            run(side, apply_script(config, dev, group))
         except Exception:
             run(side, f"sudo -n tc qdisc del dev {shlex.quote(dev)} root", check=False)
             raise
         if not namespaced(side):  # a namespace dies with the rig, its qdisc with it
             run(side, watchdog_script(side, dev, lease_path(side)))
-        print(
-            f"[netem] {side.name} {dev}: delay {config.delay_ms}±{config.jitter_ms} ms"
-            + (f" profile {profile()}" if profile() else "")
-            + f" to {peer.address}, ports "
-            + ", ".join(f"{low}-{high}" for low, high in port_ranges(config))
-            + " and ICMP echo"
-        )
+        for leg in group:
+            print(
+                f"[netem] {side.name} {dev}: delay {leg.factor * leg.delay_ms}±{leg.factor * leg.jitter_ms} ms"
+                + (f" (the whole round trip, {leg.peer.name} has no sudo)" if leg.factor > 1 else "")
+                + (f" profile {profile()}" if profile() else "")
+                + f" to {leg.peer.address}, ports "
+                + ", ".join(f"{low}-{high}" for low, high in port_ranges(config))
+                + " and ICMP echo"
+            )
 
 
 def cut_marker() -> Path:
@@ -204,13 +275,26 @@ def cut_marker() -> Path:
     return Path(os.environ.get("CLUSTER_TEST_ROOT", "/var/tmp")) / "netem-cut"
 
 
-def cut(config: RigConfig, lost: bool) -> None:
-    """Cut the delayed traffic between the hosts (netem loss 100 % in both directions) or restore it. Only what the
-    delay covers is cut: the cluster's node, control and region link ports and ICMP echo, never ssh or the clients'
-    own links to their relays. Needs the delay applied."""
-    for side, peer in ((config.main, config.remote), (config.remote, config.main)):
-        dev = shlex.quote(interface(side, underlay(config, peer)))
-        run(side, f"sudo -n tc qdisc change dev {dev} parent {BAND} handle {NETEM_HANDLE} netem {netem_args(config, lost=lost)}")
+def located(config: RigConfig) -> list[tuple[Leg, str, int]]:
+    """Every leg with its device and its index on that device."""
+    return [(leg, dev, index) for _side, dev, group in groups(config) for index, leg in enumerate(group)]
+
+
+def change_script(leg: Leg, dev: str, index: int, extra_ms: int = 0, lost: bool = False) -> str:
+    return (
+        f"sudo -n tc qdisc change dev {shlex.quote(dev)} parent {band(index)} handle {netem_handle(index)}"
+        f" netem {netem_args(leg, extra_ms, lost)}"
+    )
+
+
+def cut(config: RigConfig, lost: bool, host: Side | None = None) -> None:
+    """Cut the delayed traffic between ``host`` (the remote host by default) and every other host (netem loss 100 %
+    on each leg that touches it) or restore it. Only what the delay covers is cut: the cluster's node, control and
+    region link ports and ICMP echo, never ssh or the clients' own links to their relays. Needs the delay applied."""
+    host = host or config.remote
+    for leg, dev, index in located(config):
+        if host.name in (leg.side.name, leg.peer.name):
+            run(leg.side, change_script(leg, dev, index, lost=lost))
     if lost:
         cut_marker().touch()
     else:
@@ -218,31 +302,43 @@ def cut(config: RigConfig, lost: bool) -> None:
 
 
 def impair(config: RigConfig, extra_ms: int = 0, lost: bool = False) -> None:
-    """Change the delayed band in both directions at once (a spike, a stall, or back to the profile)."""
-    threads = []
-    for side, peer in ((config.main, config.remote), (config.remote, config.main)):
-        dev = shlex.quote(interface(side, underlay(config, peer)))
-        script = f"sudo -n tc qdisc change dev {dev} parent {BAND} handle {NETEM_HANDLE} netem {netem_args(config, extra_ms, lost)}"
-        threads.append(threading.Thread(target=run, args=(side, script)))
+    """Change every leg at once (a spike, a stall, or back to the profile)."""
+    threads = [
+        threading.Thread(target=run, args=(leg.side, change_script(leg, dev, index, extra_ms, lost)))
+        for leg, dev, index in located(config)
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
 
 
-def clear(config: RigConfig) -> bool:
-    """Delete our qdisc on both hosts (never another root qdisc). True when both are clear."""
-    clean = True
-    for side, peer in ((config.main, config.remote), (config.remote, config.main)):
-        try:
+def devices(config: RigConfig, side: Side) -> list[str]:
+    """The side's egress devices towards every other host (one on a LAN host, one per veth in the bed)."""
+    found = []
+    for peer in config.sides():
+        if peer is not side:
             dev = interface(side, underlay(config, peer))
-            if ours(root_qdisc(side, dev)):
-                run(side, f"sudo -n tc qdisc del dev {shlex.quote(dev)} root")
-            still = ours(root_qdisc(side, dev))
+            if dev not in found:
+                found.append(dev)
+    return found
+
+
+def clear(config: RigConfig) -> bool:
+    """Delete our qdisc on every host with sudo (never another root qdisc). True when all are clear."""
+    clean = True
+    for side in config.sides():
+        if not has_tc(side):
+            continue
+        try:
+            for dev in devices(config, side):
+                if ours(root_qdisc(side, dev)):
+                    run(side, f"sudo -n tc qdisc del dev {shlex.quote(dev)} root")
+                still = ours(root_qdisc(side, dev))
+                print(f"[netem] {side.name} {dev}: " + ("STILL DELAYED" if still else "clear"))
+                clean &= not still
             run(side, f"rm -f {shlex.quote(lease_path(side))}", check=False)
-            print(f"[netem] {side.name} {dev}: " + ("STILL DELAYED" if still else "clear"))
-            clean &= not still
-        except Exception as error:  # keep clearing the other host
+        except Exception as error:  # keep clearing the other hosts
             print(f"[netem] {side.name}: clearing failed: {error}")
             clean = False
     return clean
@@ -250,10 +346,14 @@ def clear(config: RigConfig) -> bool:
 
 def status(config: RigConfig) -> dict:
     out = {}
-    for side, peer in ((config.main, config.remote), (config.remote, config.main)):
-        dev = interface(side, underlay(config, peer))
-        root = root_qdisc(side, dev)
-        out[side.name] = {"dev": dev, "root": root, "delayed": ours(root)}
+    for side in config.sides():
+        if not has_tc(side):
+            continue
+        devs = devices(config, side)
+        for dev in devs:
+            root = root_qdisc(side, dev)
+            key = side.name if len(devs) == 1 else f"{side.name} {dev}"
+            out[key] = {"dev": dev, "root": root, "delayed": ours(root)}
     return out
 
 
@@ -298,33 +398,39 @@ def summarize(values: list[float]) -> dict:
 
 
 def verify(config: RigConfig, delayed: bool) -> tuple[bool, dict]:
-    """Measure what the filter delays and what it must not: ICMP and a cluster port both ways, and ssh
-    (port 22), which must stay at LAN latency. With ``delayed`` False everything must be LAN latency."""
-    rtt = 2 * config.delay_ms
-    low, high = rtt - 2 * config.jitter_ms - 5, rtt + 2 * config.jitter_ms + 25
+    """Measure what the filter delays and what it must not, for every pair of hosts: ICMP and a cluster port both
+    ways, and ssh (port 22), which must stay at LAN latency. With ``delayed`` False everything must be LAN latency.
+    A host without sudo measures through its own login."""
     cluster_port = port_ranges(config)[1][0] + config.port_slots - 1  # a control slot nobody uses
     result, ok = {}, True
-    for side, peer in ((config.main, config.remote), (config.remote, config.main)):
-        measured = {
-            "ping": summarize(ping(side, peer.address)),
-            "tcp-cluster-port": summarize(tcp_rtt(side, peer.address, cluster_port)),
-            # ssh goes to the underlay in tunnel mode: through the tunnel it is delayed like everything else.
-            "tcp-ssh": summarize(tcp_rtt(side, underlay(config, peer), 22)),
-        }
-        for kind in ("ping", "tcp-cluster-port"):
-            stats = measured[kind]
-            good = (
-                # The median: under a loss profile one lost SYN costs a 1 s retransmit and skews the mean.
-                (stats["n"] > 0 and low <= stats["med"] <= high and stats["min"] >= low)
-                if delayed
-                else (stats["n"] > 0 and stats["avg"] < 20)
-            )
-            measured[kind]["pass"] = good
-            ok &= good
-        ssh_good = measured["tcp-ssh"]["n"] > 0 and measured["tcp-ssh"]["avg"] < 20
-        measured["tcp-ssh"]["pass"] = ssh_good
-        ok &= ssh_good
-        result[f"{side.name}->{peer.name}"] = measured
+    for index, (a, b, delay, jitter) in enumerate(pairs(config)):
+        rtt = 2 * delay
+        low, high = rtt - 2 * jitter - 5, rtt + 2 * jitter + 25
+        expected = [low, high] if delayed else [0, 20]
+        for side, peer in ((a, b), (b, a)):
+            measured = {
+                "ping": summarize(ping(side, peer.address)),
+                "tcp-cluster-port": summarize(tcp_rtt(side, peer.address, cluster_port)),
+                # ssh goes to the underlay in tunnel mode: through the tunnel it is delayed like everything else.
+                "tcp-ssh": summarize(tcp_rtt(side, underlay(config, peer), 22)),
+            }
+            for kind in ("ping", "tcp-cluster-port"):
+                stats = measured[kind]
+                good = (
+                    # The median: under a loss profile one lost SYN costs a 1 s retransmit and skews the mean.
+                    (stats["n"] > 0 and low <= stats["med"] <= high and stats["min"] >= low)
+                    if delayed
+                    else (stats["n"] > 0 and stats["avg"] < 20)
+                )
+                measured[kind]["pass"] = good
+                ok &= good
+            ssh_good = measured["tcp-ssh"]["n"] > 0 and measured["tcp-ssh"]["avg"] < 20
+            measured["tcp-ssh"]["pass"] = ssh_good
+            ok &= ssh_good
+            if index:  # the first pair's range is "expected", as with two hosts
+                measured["rttRange"] = expected
+            result[f"{side.name}->{peer.name}"] = measured
+    low, high = 2 * config.delay_ms - 2 * config.jitter_ms - 5, 2 * config.delay_ms + 2 * config.jitter_ms + 25
     result["expected"] = {"delayed": delayed, "rttRange": [low, high] if delayed else [0, 20]}
     return ok, result
 
