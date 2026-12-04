@@ -202,6 +202,7 @@ class Bench:
         if multiregion.enabled() and nodes is None:
             multiregion.start_remote_nodes(self.cluster, self.regular_nodes)
             self.cluster.config.nodes = multiregion.node_specs(self.cluster, self.run_root)
+            multiregion.install_node_token(self.cluster)
             self.record("multiregion-nodes.json", [vars(spec) for spec in self.cluster.config.nodes])
 
     def remote_port(self, port: int) -> int:

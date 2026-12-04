@@ -22,6 +22,7 @@ import os
 import shlex
 import subprocess
 import threading
+import urllib.request
 from pathlib import Path
 
 from rigconfig import RigConfig, load
@@ -93,6 +94,26 @@ def hosts_file(run_root: Path, regular_nodes: int, spare_nodes: int) -> Path:
     return path
 
 
+class NodeToken(urllib.request.BaseHandler):
+    """A multi-host start's nodes answer their LAN-bound control endpoints only with the admin token. Scenarios
+    written for one host call them with plain urllib; this adds the token to exactly those endpoints."""
+
+    def __init__(self, cluster) -> None:
+        self.cluster = cluster
+
+    def http_request(self, request):
+        token = self.cluster.config.admin_token()
+        if token and not request.has_header("Authorization") and request.host in {
+            node.control for node in self.cluster.config.nodes
+        }:
+            request.add_unredirected_header("Authorization", "Bearer " + token)
+        return request
+
+
+def install_node_token(cluster) -> None:
+    urllib.request.install_opener(urllib.request.build_opener(NodeToken(cluster)))
+
+
 def remote_share(regular_nodes: int) -> int:
     return min(load().remote_serving, max(regular_nodes - 1, 0))
 
@@ -111,7 +132,9 @@ def server_env(config: RigConfig, package: str, cache: str) -> str:
     lines = [
         "# written by the SE-2190 rig (Test/multiregion/remote.py) for every run; do not edit",
         "export SPACE_ENGINEERS_SERVER=$HOME/.steam/steam/steamapps/common/SpaceEngineersDedicatedServer",
-        "export MAGNETAR_HOME=${CLUSTER_MR_REMOTE_MAGNETAR:-$HOME/.config/Magnetar}",
+        # Expanded here: the remote shell does not have CLUSTER_MR_REMOTE_MAGNETAR.
+        "export MAGNETAR_HOME="
+        + (shlex.quote(os.environ["CLUSTER_MR_REMOTE_MAGNETAR"]) if os.environ.get("CLUSTER_MR_REMOTE_MAGNETAR") else "$HOME/.config/Magnetar"),
         f"export MAGNETAR_GITHUB_CACHE={shlex.quote(cache)}",
         f"export CLUSTER_ARCHIVE={shlex.quote(package)}",
         f"export DIRECT_TRANSPORT_SOURCE={shlex.quote(os.environ.get('DIRECT_TRANSPORT_SOURCE', 'hub'))}",
