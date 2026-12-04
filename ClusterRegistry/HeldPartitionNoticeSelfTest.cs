@@ -136,6 +136,41 @@ internal static partial class SelfTest
         );
         gateway.TestHeldNotOnNode = null;
 
+        // SE-2199 (mr-design's case 1 on package t): the balance pass that would have found the re-adopted client
+        // waited on the frozen target's report, so the paused line came 22 s late with the resumed one. The end of the
+        // client's switch sends it at once, once; a later pass or switch end does not repeat it.
+        lines.Clear();
+        gateway.TestHeldRecipients = _ => [("eu-0", 201UL), ("eu-0", 207UL)];
+        gateway.TestHeldNotOnNode = [207];
+        gateway.HeldPartitionNotice(45, true);
+        gateway.HeldSwitchEndedForTest(207, "eu-0");
+        (PartitionReport, string)[] On45(params ulong[] clients) =>
+            [(new PartitionReport(3000, 1000, [RegionPart(45, 0, 1000, clients)], 0, 50), "eu-0")];
+        gateway.RegionNoticePassForTest(On45(201, 207), model, DateTime.UtcNow);
+        gateway.HeldSwitchEndedForTest(207, "eu-0");
+        Check(
+            lines.SequenceEqual([("eu-0", 201UL, "paused"), ("eu-0", 207UL, "paused")]),
+            "the re-adopted client did not hear the paused line at the end of its switch, once: "
+                + string.Join(" | ", lines)
+        );
+        // Case 2: the resumed line went to the node the client was leaving as the next handover captured it. The end
+        // of that switch on another node sends it again there; a switch that stays on the same node does not.
+        lines.Clear();
+        gateway.TestHeldNotOnNode = null;
+        gateway.HeldPartitionNotice(45, false);
+        gateway.HeldSwitchEndedForTest(201, "eu-0");
+        gateway.HeldSwitchEndedForTest(207, "eu-1");
+        gateway.HeldSwitchEndedForTest(207, "eu-1");
+        Check(
+            lines.SequenceEqual([
+                ("eu-0", 201UL, "resumed"),
+                ("eu-0", 207UL, "resumed"),
+                ("eu-1", 207UL, "resumed"),
+            ]),
+            "the resumed line overtaken by a move was not sent again on the new node, once: "
+                + string.Join(" | ", lines)
+        );
+
         lines.Clear();
         gateway.TestHeldRecipients = partition =>
             partition == 43 ? [("eu-0", 201UL), ("eu-0", 202UL)] : [("home-0", 101UL)];
