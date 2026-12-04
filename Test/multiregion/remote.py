@@ -101,7 +101,7 @@ def hosts_file(run_root: Path, regular_nodes: int, spare_nodes: int) -> Path:
         data["gateways"] = [{"host": config.main.name}]
         for host, region in zip(config.remotes, REMOTE_REGIONS):
             data["hosts"][host.side.name]["region"] = region
-            data["gateways"].append({"host": host.side.name, "direct": True})
+            data["gateways"].append({"host": host.side.name, "direct": _relay_endpoint(config, host) or True})
         delayed = os.environ.get("CLUSTER_MR_DELAYED") == "1"
         data["network"]["regionLink"] = {"rttMs": 2 * (config.delay_ms + config.jitter_ms) if delayed else 0}
         # CLUSTER_MR_RESERVE="far=8,west=7": per-region slot reserves at admission (SE-2196, hosts file "regions").
@@ -135,6 +135,14 @@ def region_names() -> list[str]:
     return [MAIN_REGION, *REMOTE_REGIONS[: len(load().remotes)]]
 
 
+def _relay_endpoint(config, host) -> str | None:
+    """Tunnel mode (two hosts): the region relay binds the remote host's underlay address, so the region's players
+    reach it outside the VPN, as they would on the relay host's public address, and a cut of the tunnel cuts the
+    region link and not their link to their relay. None otherwise ("direct": true, the host's own address)."""
+    underlay = os.environ.get("CLUSTER_MR_UNDERLAY_REMOTE") if os.environ.get("CLUSTER_MR_TUNNEL") == "wg" else None
+    return f"{underlay}:{27116 + config.port_base}" if underlay and host is config.remotes[0] else None
+
+
 def region_listen(region: str = REMOTE_REGION) -> str | None:
     """A region relay's Direct Transport endpoint (hosts file "direct": true); None for the main region, whose
     relay is the bench's default gateway."""
@@ -142,9 +150,7 @@ def region_listen(region: str = REMOTE_REGION) -> str | None:
     if region == MAIN_REGION:
         return None
     host = config.remotes[REMOTE_REGIONS.index(region)]
-    # Tunnel mode: the netns bed routes this port on the underlay (netns-bed.sh), so a cut of the tunnel cuts the
-    # region link and not the region's players' link to their relay.
-    return f"{host.side.address}:{27116 + config.port_base}"
+    return _relay_endpoint(config, host) or f"{host.side.address}:{27116 + config.port_base}"
 
 
 class NodeToken(urllib.request.BaseHandler):
