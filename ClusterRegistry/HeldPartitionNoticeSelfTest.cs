@@ -66,7 +66,8 @@ internal static partial class SelfTest
         gateway.RegionNoticePassForTest(On(201, 203), model, start.AddSeconds(1));
         Check(
             lines.SequenceEqual([("eu-0", 201UL, "paused"), ("eu-0", 203UL, "paused")]),
-            "a player who joined the held partition did not hear the paused line once: " + string.Join(" | ", lines)
+            "a player who joined the held partition did not hear the paused line once: "
+                + string.Join(" | ", lines)
         );
         lines.Clear();
         gateway.HeldPartitionNotice(43, false);
@@ -89,20 +90,59 @@ internal static partial class SelfTest
         );
         Check(lines.Count == 0, "a player arriving long after the release heard the resumed line");
 
+        // SE-2199 (mr-design's freeze case 1): a client on its way back to the source of a rolled-back handover is not
+        // a player there yet. It hears the paused line once the source reports it on the partition, not before, and
+        // the resumed line the same way.
+        lines.Clear();
+        gateway.TestHeldRecipients = _ => [("eu-0", 201UL), ("eu-0", 206UL)];
+        gateway.TestHeldNotOnNode = [206];
+        gateway.HeldPartitionNotice(44, true);
+        Check(
+            lines.SequenceEqual([("eu-0", 201UL, "paused")]),
+            "a client not back on the source yet was sent the paused line: "
+                + string.Join(" | ", lines)
+        );
+        (PartitionReport, string)[] On44(params ulong[] clients) =>
+            [(new PartitionReport(3000, 1000, [RegionPart(44, 0, 1000, clients)], 0, 50), "eu-0")];
+        gateway.RegionNoticePassForTest(On44(201), model, start.AddSeconds(40));
+        gateway.RegionNoticePassForTest(On44(201, 206), model, start.AddSeconds(41));
+        gateway.RegionNoticePassForTest(On44(201, 206), model, start.AddSeconds(42));
+        Check(
+            lines.SequenceEqual([("eu-0", 201UL, "paused"), ("eu-0", 206UL, "paused")]),
+            "the re-adopted client did not hear the paused line once it was back: "
+                + string.Join(" | ", lines)
+        );
+        lines.Clear();
+        gateway.HeldPartitionNotice(44, false);
+        gateway.RegionNoticePassForTest(On44(201, 206), model, DateTime.UtcNow);
+        Check(
+            lines.SequenceEqual([("eu-0", 201UL, "resumed"), ("eu-0", 206UL, "resumed")]),
+            "both clients did not hear the resumed line once: " + string.Join(" | ", lines)
+        );
+        gateway.TestHeldNotOnNode = null;
+
         lines.Clear();
         gateway.TestHeldRecipients = partition =>
             partition == 43 ? [("eu-0", 201UL), ("eu-0", 202UL)] : [("home-0", 101UL)];
-        gateway.TestRegionPolicy = RegionPolicy.Default with { Notice = notice with { Enabled = false } };
+        gateway.TestRegionPolicy = RegionPolicy.Default with
+        {
+            Notice = notice with { Enabled = false },
+        };
         gateway.HeldPartitionNotice(43, true);
         Check(lines.Count == 0, "a line was sent with regionNotice.enabled off");
 
-        string file = Path.Combine(Directory.CreateTempSubdirectory("held-notice-").FullName, "relays.json");
+        string file = Path.Combine(
+            Directory.CreateTempSubdirectory("held-notice-").FullName,
+            "relays.json"
+        );
         File.WriteAllText(file, """{"regionNotice": {"pausedText": "P", "resumedText": "R"}}""");
         RegionNoticeOptions loaded = RegionPolicy.Load(file).Notice;
         Check(
             loaded is { PausedText: "P", ResumedText: "R", Enabled: true },
             "the region-relays file's pausedText and resumedText keys were not read"
         );
-        Console.WriteLine("held-partition-notice: paused and resumed lines to the held partition's players");
+        Console.WriteLine(
+            "held-partition-notice: paused and resumed lines to the held partition's players"
+        );
     }
 }
