@@ -90,7 +90,7 @@ def run(side: Side, script: str, check: bool = True, timeout: float = 60) -> str
     """A shell script as the host's sudo login (locally when it is ``local``; in the netns bed, in
     this namespace or through nsenter). ``sudo -n tc`` drops its sudo in the bed."""
     if namespaced(side):
-        script = script.replace("sudo -n tc ", "tc ")
+        script = script.replace("sudo -n tc ", "tc ").replace("sudo -n ip ", "ip ")
     if side.sudo in ("local", "ns"):
         argv = ["bash", "-c", script]
     elif side.sudo.startswith("nsenter:"):
@@ -207,7 +207,18 @@ def cut_marker() -> Path:
 def cut(config: RigConfig, lost: bool) -> None:
     """Cut the delayed traffic between the hosts (netem loss 100 % in both directions) or restore it. Only what the
     delay covers is cut: the cluster's node, control and region link ports and ICMP echo, never ssh or the clients'
-    own links to their relays. Needs the delay applied."""
+    own links to their relays. Needs the delay applied.
+
+    CLUSTER_MR_CUT=peer-down in tunnel mode: the remote host's WireGuard interface goes down instead (a dead tunnel
+    peer), and comes back up with its keys and addresses, so the handshake and the keepalive have to recover it."""
+    if tunnel() and os.environ.get("CLUSTER_MR_CUT") == "peer-down":
+        run(config.remote, f"sudo -n ip link set dev {shlex.quote(os.environ.get('CLUSTER_MR_WG_IF', 'wg0'))} "
+                           + ("down" if lost else "up"))
+        if lost:
+            cut_marker().touch()
+        else:
+            cut_marker().unlink(missing_ok=True)
+        return
     for side, peer in ((config.main, config.remote), (config.remote, config.main)):
         dev = shlex.quote(interface(side, underlay(config, peer)))
         run(side, f"sudo -n tc qdisc change dev {dev} parent {BAND} handle {NETEM_HANDLE} netem {netem_args(config, lost=lost)}")
