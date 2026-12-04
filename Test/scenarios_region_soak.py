@@ -13,7 +13,8 @@ The soak lasts ``SOAK_MINUTES`` (60). Checks at the end: no client dropped, no l
 node fenced, the four accounts still hold their total, every mover still carries its ore, and every spawned grid
 has exactly one owner. Recorded: sim speed per node (min, median), game-thread waits (``hitch ... wa_wait``
 lines), handover median and p95 per direction and per client ingress (home or a region relay), the
-``/admin/v1/regions`` counters (cross-region players, region moves, notices sent), the chat notice rate, and RAM per node on both hosts.
+``/admin/v1/regions`` counters (cross-region players, region moves, notices sent), the chat notice rate, and RAM
+per node on both hosts.
 """
 
 from __future__ import annotations
@@ -284,7 +285,8 @@ def p2_region_soak(bench) -> None:
     summary = {
         "minutes": round(elapsed_h * 60, 1), "clients": len(clients), "movers": len(movers),
         "throughRegionRelay": sum(1 for g in clients.values() if g),
-        "handovers": handovers, "handoversPerIngress": per_ingress, "handoversFailed": len(failed), "handoversRefusedBeforeCapture": len(refused), "moveErrors": len(samples["moveErrors"]),
+        "handovers": handovers, "handoversPerIngress": per_ingress,
+        "handoversFailed": len(failed), "handoversRefusedBeforeCapture": len(refused), "moveErrors": len(samples["moveErrors"]),
         "leaseExpiries": len(expired), "fenced": {k: len(v) for k, v in fenced.items()},
         "drops": samples["drops"], "simSpeed": sim, "gameThreadWaits": waits,
         "regionMovesPerHour": round((moves(regions_end) - moves(regions_start)) / elapsed_h, 1),
