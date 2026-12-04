@@ -11138,6 +11138,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         // As before: a client counts as adopted on the target once the node said so.
                         lock (adoptedOnTarget)
                             adoptedOnTarget.Add(each);
+                        MarkAdopted(each);
                         return;
                     }
                 }
@@ -12838,7 +12839,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     }
 
     /// <summary>
-    /// SE-2199 (mr-design's package v): the client is a player on the node of its current link, although the handover
+    /// SE-2199: the client is a player on the node of its current link, although the handover
     /// that took it there keeps its switch open until the commit or the rollback ends. A held-partition line can reach it
     /// there now (the tee wait for a silent source, the re-adopt on a held source).
     /// </summary>
