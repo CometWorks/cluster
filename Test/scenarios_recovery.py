@@ -953,6 +953,12 @@ def p2_war_02(bench) -> None:
                 bench, "wa-1", r"global save failed; retry=true"
             )
 
+        # SE-2236: a stop with the World Authority out of reach ends in its budget and journals the outbox's commands,
+        # which the next start sends again under their operation ids.
+        selftest = _try(lambda: cluster.node("node-1", "/self-test?section=wa-outbox-stop")) or {}
+        bench.check("node self-test wa-outbox-stop (SE-2236: bounded stop, journal, replay applied once)",
+                    selftest.get("ok") is True and selftest.get("ran") == ["wa-outbox-stop"], json.dumps(selftest)[:300])
+
         # Leg 1: a plain SIGKILL after the next World Authority heartbeat.
         capture_both()
         time.sleep(3)
