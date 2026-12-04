@@ -142,6 +142,18 @@ def p2_region_link_loss(bench) -> None:
 
     expired = lambda: len(_lines(bench, "gateway", r"lease expired partition="))  # noqa: E731
     before = owners()
+    if not all(before.values()):
+        # SE-2199: place() folds a stale node section, no row and two rows into None. Say which, with the Gateway's
+        # per-node query outcome and how long the /diag call took, so an unplaced probe can be told from a node query
+        # that failed or ran slow (NodeCallTimeout is 10 s).
+        started = time.time()
+        snapshot = bench.diag("entities")
+        bench.record("probes-unplaced-before", {
+            "diagSeconds": round(time.time() - started, 2),
+            "nodes": [{k: node.get(k) for k in ("nodeId", "state", "stale", "sectionError", "lastHeartbeatAgeMs")}
+                      for node in snapshot.get("nodes", [])],
+            "rows": {name: entity_copies(snapshot, grid) for name, grid in probes.items()},
+            "ownersAgain": owners()})
     bench.check("every probe has one owner before the cuts", all(before.values()), json.dumps(before))
     bench.assert_move_probe(1, "client 1 before the cuts")
     bench.assert_move_probe(2, "client 2 before the cuts")
