@@ -54,9 +54,18 @@ public static class CharacterHomeService
 
     // T-0350: the report is a synchronous request per online player on the game thread; 3 s bounds the one attempt
     // that finds the registry gone (it then sets the hold and the pass stops).
-    private static readonly HttpClient ReportClient = AuthorizedClient(TimeSpan.FromSeconds(3));
+    // SE-2192: no client timeout; each post gets 3 s plus four round trips to the main host (LinkRtt).
+    private static readonly HttpClient ReportClient = AuthorizedClient(
+        System.Threading.Timeout.InfiniteTimeSpan
+    );
     private static double m_nextReport;
-    private static readonly Dictionary<ulong, (long Version, long Revision)> HomeVersions = new();
+    private static readonly ConcurrentDictionary<
+        ulong,
+        (long Version, long Revision)
+    > HomeVersions = new();
+
+    // SE-2193: the game thread only builds the pass; a worker sends it, one pass at a time.
+    private static Task m_reportPass = Task.CompletedTask;
 
     // /registry/character-homes is a Registry route: on a token-protected cluster (every managed
     // deployment) it answers 401 without the join token, so no home was ever recorded there and a
@@ -127,7 +136,7 @@ public static class CharacterHomeService
         // registry answers again reports them all.
         if (ClusterRuntime.RegistryUnreachable)
             return;
-        if (ClusterRuntime.LocalMilliseconds < m_nextReport)
+        if (ClusterRuntime.LocalMilliseconds < m_nextReport || !m_reportPass.IsCompleted)
             return;
         m_nextReport = ClusterRuntime.LocalMilliseconds + 5000;
         string registry = Environment
@@ -140,28 +149,36 @@ public static class CharacterHomeService
         foreach (
             ulong gone in HomeVersions.Keys.Where(client => !clients.Contains(client)).ToArray()
         )
-            HomeVersions.Remove(gone);
-        foreach (MyPlayer player in online)
+            HomeVersions.TryRemove(gone, out _);
+        var pass = online.Select(Prepare).Where(report => report != null).ToArray();
+        if (pass.Length == 0)
+            return;
+        m_reportPass = Task.Run(() =>
         {
-            try
+            foreach (HomeReport report in pass)
             {
-                Report(registry, player);
+                try
+                {
+                    Send(registry, report);
+                }
+                catch (Exception exception)
+                {
+                    Console.WriteLine(
+                        "[ClusterPlugin] character home report failed client="
+                            + report.Client
+                            + " error="
+                            + SecretRedactor.Redact(exception.Message)
+                    );
+                    // T-0350: no answer - set the hold and stop; every further player would wait out the same timeout.
+                    ClusterRuntime.NoteRegistryFailure(exception);
+                    if (ClusterRuntime.RegistryUnreachable)
+                        break;
+                }
             }
-            catch (Exception exception)
-            {
-                Console.WriteLine(
-                    "[ClusterPlugin] character home report failed client="
-                        + player?.Id.SteamId
-                        + " error="
-                        + SecretRedactor.Redact(exception.Message)
-                );
-                // T-0350: no answer - set the hold and stop; every further player would wait out the same timeout.
-                ClusterRuntime.NoteRegistryFailure(exception);
-                if (ClusterRuntime.RegistryUnreachable)
-                    break;
-            }
-        }
+        });
     }
+
+    private sealed record HomeReport(ulong Client, long Entity, ulong Partition, string Query);
 
     /// <summary>T-0305: an asynchronous home answer is an observation, never permission to close.</summary>
     private static void ReapStaleBodies()
@@ -519,16 +536,17 @@ public static class CharacterHomeService
         return true;
     }
 
-    private static void Report(string registry, MyPlayer player)
+    /// <summary>Game thread: the report of one player's home, or null when there is none to make.</summary>
+    private static HomeReport Prepare(MyPlayer player)
     {
         if (player?.Identity == null || player.Id.SteamId == 0)
-            return;
+            return null;
         if (
             player.Character is not MyCharacter character
             || character.MarkedForClose
             || character.IsDead
         )
-            return;
+            return null;
         // A seated body is nested in its cockpit and is no standing-layout member of its own: the
         // holder is the grid it sits in. Asking for the character alone answered 0 for the whole
         // flight, so the home froze at the pre-boarding partition, the boarding merge retired that
@@ -540,7 +558,7 @@ public static class CharacterHomeService
         uint generation = ClusterControlServer.OwnedGeneration(partition);
         long epoch = ClusterRuntime.RegistryNodeEpoch;
         if (partition == 0 || generation == 0 || epoch == 0)
-            return;
+            return null;
         // Bootstrap with zero; a conflict returns the current version. Capture a fresh body
         // on the next update rather than retrying this snapshot with a newly learned token.
         HomeVersions.TryGetValue(player.Id.SteamId, out var expected);
@@ -548,9 +566,19 @@ public static class CharacterHomeService
             $"?client={player.Id.SteamId}&identity={player.Identity.IdentityId}"
             + $"&entity={character.EntityId}&partition={partition}&node={Uri.EscapeDataString(Node)}"
             + $"&epoch={epoch}&generation={generation}&expectedVersion={expected.Version}&expectedWriteRevision={expected.Revision}";
+        return new HomeReport(player.Id.SteamId, character.EntityId, partition, query);
+    }
+
+    /// <summary>Worker: posts one report and keeps the version the registry answers.</summary>
+    private static void Send(string registry, HomeReport report)
+    {
+        string query = report.Query;
         using StringContent empty = new StringContent(string.Empty);
+        using var deadline = new System.Threading.CancellationTokenSource(
+            LinkRtt.Scaled(TimeSpan.FromSeconds(3), 4)
+        );
         using HttpResponseMessage response = ReportClient
-            .PostAsync(registry + "/registry/character-homes" + query, empty)
+            .PostAsync(registry + "/registry/character-homes" + query, empty, deadline.Token)
             .GetAwaiter()
             .GetResult();
         if (response.StatusCode == HttpStatusCode.Conflict)
@@ -558,7 +586,7 @@ public static class CharacterHomeService
             using JsonDocument conflict = JsonDocument.Parse(
                 response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
             );
-            HomeVersions[player.Id.SteamId] = (
+            HomeVersions[report.Client] = (
                 conflict.RootElement.GetProperty("version").GetInt64(),
                 conflict.RootElement.GetProperty("writeRevision").GetInt64()
             );
@@ -573,11 +601,11 @@ public static class CharacterHomeService
             && version.GetInt64() > 0
         )
         {
-            HomeVersions[player.Id.SteamId] = (
+            HomeVersions[report.Client] = (
                 version.GetInt64(),
                 stored.RootElement.GetProperty("writeRevision").GetInt64()
             );
-            ReportedHomes[character.EntityId] = (version.GetInt64(), partition);
+            ReportedHomes[report.Entity] = (version.GetInt64(), report.Partition);
         }
     }
 }

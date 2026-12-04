@@ -85,6 +85,13 @@ public static class MyPlayerCollectionPatch
     private static bool m_applySendToClients;
     private static double m_nextRefresh;
 
+    /// <summary>
+    /// SE-2193, regular node: identities this node created and sent to the World Authority in the background, with the
+    /// time they were queued. A snapshot that does not hold one yet keeps it; a refused one leaves with the next snapshot.
+    /// </summary>
+    private static readonly ConcurrentDictionary<long, double> PendingIdentities = new();
+    private const double PendingIdentityStaleMilliseconds = 60000;
+
     public static void Install()
     {
         MyPlayerCollectionSeams.ClusterCreateIdentity = SeamCreateIdentity;
@@ -186,6 +193,11 @@ public static class MyPlayerCollectionPatch
             initialPlayer,
             addToNpcs
         );
+        if (WaOutbox.Enabled)
+        {
+            __result = CreateAsync(__instance, request, !initialPlayer);
+            return false;
+        }
         IdentityAuthorityEntry entry = IdentityAuthorityCodec.ReadEntry(
             GlobalStateChannel.SendCommand(Subsystem, IdentityAuthorityCodec.WriteRequest(request))
         );
@@ -209,11 +221,54 @@ public static class MyPlayerCollectionPatch
         )
             return true;
         var request = new IdentityAuthorityRequest("Npc", name, null, false, 0, 0, 0, false, true);
+        if (WaOutbox.Enabled)
+        {
+            __result = CreateAsync(__instance, request, true);
+            return false;
+        }
         IdentityAuthorityEntry entry = IdentityAuthorityCodec.ReadEntry(
             GlobalStateChannel.SendCommand(Subsystem, IdentityAuthorityCodec.WriteRequest(request))
         );
         __result = ApplyEntry(__instance, entry, true);
         return false;
+    }
+
+    /// <summary>
+    /// SE-2193: an identity created on a regular node without waiting for the World Authority. Its id comes from the
+    /// node's registry-issued entity id range, unique cluster-wide like the WA's own, so the node uses it at once and the
+    /// WA creates the same identity, and its account, from the outbox in order before any later command of this node.
+    /// </summary>
+    private static MyIdentity CreateAsync(
+        MyPlayerCollection players,
+        IdentityAuthorityRequest request,
+        bool sendToClients
+    )
+    {
+        long identityId = VRage.MyEntityIdentifier.AllocateId(
+            VRage.MyEntityIdentifier.ID_OBJECT_TYPE.IDENTITY
+        );
+        request = request with { IdentityId = identityId };
+        PendingIdentities[identityId] = ClusterRuntime.LocalMilliseconds;
+        MyIdentity identity = ApplyEntry(
+            players,
+            new IdentityAuthorityEntry(
+                identityId,
+                request.Name,
+                request.Model,
+                request.HasColor,
+                request.ColorX,
+                request.ColorY,
+                request.ColorZ,
+                request.Kind == "Npc" || request.AddToNpcs
+            ),
+            sendToClients
+        );
+        WaOutbox.Command(
+            Subsystem,
+            IdentityAuthorityCodec.WriteRequest(request),
+            refused: _ => PendingIdentities.TryRemove(identityId, out double _)
+        );
+        return identity;
     }
 
     public static void AfterCreateIdentityPrefix(
@@ -393,17 +448,21 @@ public static class MyPlayerCollectionPatch
                     "Player identity changed from a non-canonical binding"
                 );
         if (!ClusterRuntime.IsWorldAuthority)
-            GlobalStateChannel.SendCommand(
-                PlayerRebindSubsystem,
-                IdentityAuthorityCodec.WriteRebindRequest(
-                    new PlayerRebindRequest(
-                        playerId.SteamId,
-                        playerId.SerialId,
-                        previousIdentityId,
-                        identityId
-                    )
+        {
+            string rebind = IdentityAuthorityCodec.WriteRebindRequest(
+                new PlayerRebindRequest(
+                    playerId.SteamId,
+                    playerId.SerialId,
+                    previousIdentityId,
+                    identityId
                 )
             );
+            // SE-2193: in order after the new identity's own creation; the binding below holds until the WA has it.
+            if (WaOutbox.Enabled)
+                WaOutbox.Command(PlayerRebindSubsystem, rebind);
+            else
+                GlobalStateChannel.SendCommand(PlayerRebindSubsystem, rebind);
+        }
         lock (SnapshotSync)
         {
             ReplaceBinding(playerId, previousIdentityId, identityId);
@@ -630,17 +689,33 @@ public static class MyPlayerCollectionPatch
             try
             {
                 MyIdentity identity =
-                    request.Kind == "Npc"
+                    request.IdentityId != 0
+                        ? MySession.Static.Players.TryGetIdentity(request.IdentityId)
+                            ?? ApplyEntry(
+                                MySession.Static.Players,
+                                new IdentityAuthorityEntry(
+                                    request.IdentityId,
+                                    request.Name,
+                                    request.Model,
+                                    request.HasColor,
+                                    request.ColorX,
+                                    request.ColorY,
+                                    request.ColorZ,
+                                    request.Kind == "Npc" || request.AddToNpcs
+                                ),
+                                sendToClients: request.Kind == "Npc" || !request.InitialPlayer
+                            )
+                    : request.Kind == "Npc"
                         ? MySession.Static.Players.CreateNewNpcIdentity(request.Name)
-                        : MySession.Static.Players.CreateNewIdentity(
-                            request.Name,
-                            request.Model,
-                            request.HasColor
-                                ? new Vector3(request.ColorX, request.ColorY, request.ColorZ)
-                                : null,
-                            request.InitialPlayer,
-                            request.AddToNpcs
-                        );
+                    : MySession.Static.Players.CreateNewIdentity(
+                        request.Name,
+                        request.Model,
+                        request.HasColor
+                            ? new Vector3(request.ColorX, request.ColorY, request.ColorZ)
+                            : null,
+                        request.InitialPlayer,
+                        request.AddToNpcs
+                    );
                 if (
                     MyBankingSystem.Static != null
                     && !MyBankingSystem.Static.TryGetAccountInfo(identity.IdentityId, out var _)
@@ -877,6 +952,9 @@ public static class MyPlayerCollectionPatch
         IdentityAuthoritySnapshot snapshot = IdentityAuthorityCodec.ReadSnapshot(payload);
         MyPlayerCollection players = MySession.Static.Players;
         var wanted = snapshot.Identities.ToDictionary(x => x.IdentityId);
+        foreach (long pending in PendingIdentities.Keys)
+            if (wanted.ContainsKey(pending))
+                PendingIdentities.TryRemove(pending, out double _);
         lock (SnapshotSync)
         {
             Bindings.Clear();
@@ -905,6 +983,9 @@ public static class MyPlayerCollectionPatch
                 if (
                     wanted.ContainsKey(identity.IdentityId)
                     || players.TryGetPlayerId(identity.IdentityId, out _)
+                    || PendingIdentities.TryGetValue(identity.IdentityId, out double queued)
+                        && ClusterRuntime.LocalMilliseconds - queued
+                            < PendingIdentityStaleMilliseconds
                 )
                     continue;
                 MyBankingSystemPatch.ApplyLocally(() =>

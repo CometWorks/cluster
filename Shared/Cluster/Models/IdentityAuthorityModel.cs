@@ -14,7 +14,9 @@ public sealed record IdentityAuthorityRequest(
     float ColorY,
     float ColorZ,
     bool InitialPlayer,
-    bool AddToNpcs
+    bool AddToNpcs,
+    // SE-2193: the id the node allocated from its own range and already uses; 0: the WA allocates one.
+    long IdentityId = 0
 );
 
 public sealed record IdentityAuthorityEntry(
