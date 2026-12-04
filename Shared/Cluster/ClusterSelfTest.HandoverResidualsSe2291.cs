@@ -104,16 +104,26 @@ internal static partial class ClusterSelfTest
         const long drone = 72057618599975385;
         List<string> residuals = BlockResiduals(
             Waypoint(drone, "864.89929", "16406.816837180708"),
-            Waypoint(drone, "0", "16406.81926")
+            Waypoint(drone, "864.89929", "16406.81926")
         );
         Assert(
             residuals.Count == 0,
-            "an entity-relative waypoint's offset and its target's live matrix must not be compared: "
+            "an entity-relative waypoint's target's live matrix must not be compared: "
+                + DriftReport(residuals)
+        );
+        // SE-2248: MyAutopilotWaypointPatch makes the load restore the offset, so a lost one fails the gate again.
+        residuals = BlockResiduals(
+            Waypoint(drone, "864.89929", "16406.816837180708"),
+            Waypoint(drone, "0", "16406.81926")
+        );
+        Assert(
+            residuals.Count == 1 && residuals[0].Contains("/RelatedEntityWorldOffset/X"),
+            "an entity-relative waypoint's world offset must stay compared, got: "
                 + DriftReport(residuals)
         );
         residuals = BlockResiduals(
             Waypoint(drone, "864.89929", "16406.816837180708", "5"),
-            Waypoint(drone, "0", "16406.81926")
+            Waypoint(drone, "864.89929", "16406.81926")
         );
         Assert(
             residuals.Count == 1 && residuals[0].Contains("/Coords/X"),
