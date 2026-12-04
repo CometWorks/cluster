@@ -282,6 +282,90 @@ def convert(root: Path, source: Path, destination: Path) -> dict:
         shutil.rmtree(staging)
 
 
+REGION_NOTICE_KEYS = frozenset({"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText",
+                                "reconnectGraceSeconds"})
+REGION_NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")
+
+
+def region_layout(spec: dict, hosts: dict, ports: dict) -> dict | None:
+    """SE-2205: the multi-region keys Quasar writes (SE-2198): hosts[].region, regions, gateways and regionLink.
+    None for a single-region specification. Quasar validates the layout; this re-checks what the bundle relies on
+    and reserves the relay ports. The Gateway gets the region relays file (ClusterRegistry RegionRelayOptions and
+    RegionPolicy), the gateway host a "relay" entry for the main gateway-rs, each region relay host one for its
+    region's."""
+    gateways = spec.get("gateways")
+    if gateways is None and spec.get("regions") is None:
+        return None
+    regions = spec.get("regions")
+    if not isinstance(regions, dict) or not regions or not isinstance(gateways, list):
+        raise ValueError("a region layout needs regions and gateways")
+    for region, entry in regions.items():
+        reserve = entry.get("reserve", 0) if isinstance(entry, dict) else None
+        if not REGION_NAME.fullmatch(region) or not isinstance(reserve, int) or isinstance(reserve, bool) or reserve < 0:
+            raise ValueError(f"invalid region {region!r}")
+    host_regions = {}
+    for host_id, host in hosts.items():
+        if host.get("region") not in regions:
+            raise ValueError(f"host {host_id} is in no known region")
+        host_regions[host_id] = host["region"]
+    gateway_host = spec["gatewayHost"]
+    home = host_regions[gateway_host]
+    link = spec.get("regionLink") or {}
+    rtt, hold, mtu = link.get("rttMs", 0), link.get("holdSeconds", 180), link.get("mtu")
+    if mtu == 0 and not isinstance(mtu, bool):
+        mtu = None  # Quasar writes 0 for the cluster's default (CometWorks/quasar#500 ClusterRegionLink.Mtu)
+    if not 0 <= rtt <= 2000 or not 10 <= hold <= 3600:
+        raise ValueError("regionLink rttMs or holdSeconds out of range")
+    # SE-2220: the VPN's path MTU, as the hosts file's network.regionLink.mtu; the node links cap at it when small.
+    if mtu is not None and (isinstance(mtu, bool) or not isinstance(mtu, int) or not 576 <= mtu <= 9000):
+        raise ValueError("regionLink mtu must be an integer 576..9000")
+    dead = max(10.0, 3 + 4 * rtt / 1000)  # Plan/MultiRegion.md §4.2, as cluster.py's hosts file
+    # SE-2196 §12.2: the cross-region chat notice, the same keys as the hosts file's regionNotice.
+    notice = spec.get("regionNotice")
+    if notice is not None and (not isinstance(notice, dict) or set(notice) - REGION_NOTICE_KEYS):
+        raise ValueError(f"regionNotice takes only {sorted(REGION_NOTICE_KEYS)}")
+    relays, seen, ipc_ports = {}, set(), []
+    for entry in gateways:
+        host_id, region = entry.get("host"), entry.get("region")
+        if host_id not in hosts or region != host_regions[host_id] or region in seen or host_id in relays:
+            raise ValueError(f"invalid gateways entry {entry!r}")
+        seen.add(region)
+        if host_id == gateway_host:
+            continue
+        steam, direct, ipc = entry.get("steam"), entry.get("direct"), entry.get("ipcListen")
+        if not ipc or not (steam or direct):
+            raise ValueError(f"region relay {host_id} needs ipcListen and steam or direct")
+        for address in (steam, direct):
+            if address:
+                port = endpoint(address)
+                if port in ports[host_id]:
+                    raise ValueError(f"region relay {host_id}: port {port} collides")
+                ports[host_id].add(port)
+        port = endpoint(ipc)
+        if port in ports[gateway_host]:
+            raise ValueError(f"region relay {host_id}: ipcListen port {port} collides on the gateway host")
+        ports[gateway_host].add(port)
+        ipc_ports.append(port)
+        relays[host_id] = {"region": region, "steam": steam, "direct": direct, "ipcListen": ipc,
+                           "serverName": entry.get("serverName")}
+    if gateway_host not in {entry.get("host") for entry in gateways}:
+        raise ValueError("gateways has no entry for the gateway host")
+    if not relays:
+        return None
+    # <runRoot>/gateway-relay.sock, named relative to the working directories: Quasar.Host runs the Gateway in
+    # <runRoot>/gateway and the main relay in <runRoot>/relay. A Unix socket path holds at most 107 bytes, and a
+    # Quasar Host's runRoot (<state>/conversions/<32 hex>/runtime) alone can take 100.
+    socket_path = "../gateway-relay.sock"
+    return {"home": home, "relays": relays, "deadSeconds": dead, "ipcPorts": ipc_ports, "socket": socket_path,
+            "linkMtu": mtu or 0,
+            "file": {"regions": regions, "hostRegions": host_regions,
+                     **({"regionNotice": notice} if notice is not None else {}), "relays": [
+                {"id": host_id, "region": r["region"], "ipcListen": r["ipcListen"], "steam": r["steam"],
+                 "direct": r["direct"], "serverName": r["serverName"], "holdSeconds": hold, "deadSeconds": dead,
+                 "linkMtu": mtu or 0}
+                for host_id, r in sorted(relays.items())]}}
+
+
 def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world: Path, destination: Path,
             mod_payload: Path | None = None) -> dict:
     root, destination, world = plain_path(root), plain_path(destination), plain_path(world)
@@ -338,6 +422,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
         if port in ports[spec["gatewayHost"]]:
             raise ValueError("gateway port collision")
         ports[spec["gatewayHost"]].add(port)
+    layout = region_layout(spec, hosts, ports)
     node_gc = NODE_GC_ENVIRONMENT.get(spec.get("nodeGarbageCollector", "server"))
     if node_gc is None:
         raise ValueError("nodeGarbageCollector must be 'server' or 'workstation'")
@@ -406,6 +491,8 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                 raise ValueError("sharedStorageRoot must be an absolute path")
             plain_path(shared)
             environment["CLUSTER_SHARED_ROOT"] = str(shared)
+        if layout and layout["linkMtu"]:
+            environment["CLUSTER_LINK_MTU"] = str(layout["linkMtu"])
         for network in spec["internalNetworks"]:
             ipaddress.ip_network(network)
         descriptions = []
@@ -504,6 +591,13 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                     "CLUSTER_BINARY_VERSION": spec["binaryVersion"], "CLUSTER_REPLICATION_TABLE_HASH": replication_hash},
                 "secretEnvironment": {"CLUSTER_JOIN_TOKEN_CURRENT": join_ref, "CLUSTER_ADMIN_TOKEN": admin_ref,
                     "CLUSTER_ADMIN_TOKENS": tokens_ref}}
+            if layout:
+                # SE-2205: with region relays the Gateway runs its main relay as gateway-rs beside it (the "relay"
+                # entry below), and takes the region relays' TCP connections on their ipcListen ports.
+                write_json(staging / "region-relays.json", layout["file"])
+                gateway["arguments"] += ["--relay", "external", "--relay-socket", layout["socket"],
+                    "--region", layout["home"], "--region-relays", str(destination / "region-relays.json")]
+                gateway["reservedPorts"] = [endpoint(spec["gatewayControl"]), *layout["ipcPorts"]]
             export_roots = spec.get("exportDataRoots")
             if export_roots is None and len(hosts) == 1:
                 export_roots = [str(run / "nodes" / hashlib.sha256(n["slotKey"].encode()).hexdigest()[:24] / "data") for n in nodes]
@@ -512,6 +606,17 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                     raise ValueError("exportDataRoots must contain absolute Gateway-visible paths")
                 gateway["arguments"] += ["--world", str(run / "world"), "--export-data-roots", ",".join(export_roots)]
                 gateway["environment"]["MAGNETAR_WORLD_TOOL"] = str(root / "Package/tools/MagnetarWorld/MagnetarWorld.dll")
+        relay = None
+        if layout and host_id == spec["gatewayHost"]:
+            relay = {"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",
+                "arguments": ["--socket", layout["socket"]], "environment": {},
+                "reservedPorts": [endpoint(a) for a in (steam_listen, direct_listen) if a]}
+        elif layout and (entry := layout["relays"].get(host_id)):
+            relay = {"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",
+                "arguments": ["--ipc", "tcp://" + entry["ipcListen"], "--gateway-id", host_id,
+                    "--region", entry["region"], "--ipc-dead-seconds", str(layout["deadSeconds"])],
+                "environment": {}, "secretEnvironment": {"CLUSTER_RELAY_TOKEN": join_ref},
+                "reservedPorts": [endpoint(a) for a in (entry["steam"], entry["direct"]) if a]}
         # Local manifests contain absolute asset paths; publish their final location before hashing.
         # The copies keep the installation's read-only mode, so write a new file instead.
         for path in (staging / "config").rglob("*.xml"):
@@ -527,7 +632,8 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
             "storageFormats": read_json(Path(__file__).with_name("deployment-capabilities.json"))["storageFormats"],
             "files": [{"path": file, "sha256": pin["sha256"]} for file, pin in pins["files"].items()],
             "configFiles": [{"path": file, "sha256": sha} for file, sha in inventory(staging).items()],
-            "nodes": descriptions, "gateway": gateway, "requiredHosts": sorted(hosts)}
+            "nodes": descriptions, "gateway": gateway, "requiredHosts": sorted(hosts),
+            **({"relay": relay} if relay else {})}
         write_json(staging / "bundle.json", bundle)
         if destination.exists():
             if inventory(staging) != inventory(destination):

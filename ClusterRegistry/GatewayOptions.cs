@@ -30,7 +30,10 @@ internal sealed record GatewayOptions(
     string? WorldTool = null,
     bool ExternalRelay = false,
     string? RelaySocket = null,
-    [property: JsonIgnore] string[]? ExtraAdminTokens = null
+    [property: JsonIgnore] string[]? ExtraAdminTokens = null,
+    string Region = GatewayOptions.HomeRegion,
+    RegionRelayOptions[]? RegionRelays = null,
+    RegionPolicy? RegionPolicy = null
 )
 {
     private enum Arity
@@ -71,7 +74,14 @@ internal sealed record GatewayOptions(
         // the relay IPC (Docs/Gateway/RelayIpc.md); "internal" is the in-process relay.
         new("--relay", Arity.Value, "internal"),
         new("--relay-socket", Arity.Value),
+        // SE-2194: the region of the main relay, and the region relays on other hosts (a JSON file
+        // the CLI writes from the hosts file's `gateways`).
+        new("--region", Arity.Value, HomeRegion),
+        new("--region-relays", Arity.Value),
     ];
+
+    /// <summary>The main relay's region when the hosts file names none.</summary>
+    public const string HomeRegion = "home";
 
     /// <param name="environment">The environment to read, for a self-test that must not depend on
     /// the ambient one. Defaults to the process environment.</param>
@@ -256,6 +266,25 @@ internal sealed record GatewayOptions(
                 );
         }
 
+        string region = values["--region"] ?? HomeRegion;
+        RegionRelayOptions[]? regionRelays = values["--region-relays"] is { } relaysPath
+            ? RegionRelayOptions.Load(relaysPath, internalNetworks, read)
+            : null;
+        if (regionRelays is { Length: > 0 } && !externalRelay)
+            throw new ArgumentException("--region-relays needs --relay external");
+        // A region relay authenticates its TCP Hello with the join token (Security.md §4).
+        if (
+            regionRelays is { Length: > 0 }
+            && string.IsNullOrEmpty(
+                read("CLUSTER_JOIN_TOKEN_CURRENT") ?? read("CLUSTER_JOIN_TOKEN")
+            )
+        )
+            throw new ArgumentException("--region-relays needs CLUSTER_JOIN_TOKEN_CURRENT");
+        if (regionRelays?.Any(relay => relay.Region == region) == true)
+            throw new ArgumentException(
+                $"region '{region}' has the main relay already; a region has one relay"
+            );
+
         return new GatewayOptions(
             listenEndpoint,
             backendEndpoint,
@@ -289,7 +318,11 @@ internal sealed record GatewayOptions(
                             Path.GetDirectoryName(Path.GetFullPath(registryDirectory)) ?? ".",
                             "gateway-relay.sock"
                         )
-                )
+                ),
+            null,
+            region,
+            regionRelays,
+            values["--region-relays"] is { } policyPath ? RegionPolicy.Load(policyPath) : null
         );
     }
 
@@ -394,3 +427,240 @@ internal readonly record struct IpNetwork(IPAddress Address, int PrefixLength)
             || (network[bytes] & (0xff << (8 - bits))) == (candidate[bytes] & (0xff << (8 - bits)));
     }
 }
+
+/// <summary>
+/// SE-2194: one region relay (gateway-rs on another host, Plan/MultiRegion.md §3-§4), from the JSON
+/// file named by <c>--region-relays</c>: <c>{"relays": [{"id", "region", "ipcListen", "steam",
+/// "direct", "serverName", "holdSeconds", "deadSeconds"}]}</c>.
+/// </summary>
+internal sealed record RegionRelayOptions(
+    string Id,
+    string Region,
+    IPEndPoint IpcListen,
+    IPEndPoint? Steam,
+    IPEndPoint? Direct,
+    string? ServerName,
+    double HoldSeconds,
+    double DeadSeconds,
+    int LinkMtu = 0
+)
+{
+    /// <summary>Plan/MultiRegion.md §11: the link-loss hold window (decided on SE-2191).</summary>
+    public const double DefaultHoldSeconds = 180;
+
+    /// <summary>Plan/MultiRegion.md §4.2: silence after which the TCP IPC counts as lost.</summary>
+    public const double DefaultDeadSeconds = 10;
+
+    public static RegionRelayOptions[] Load(
+        string path,
+        IpNetwork[] internalNetworks,
+        Func<string, string?> environment
+    )
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        var relays = new List<RegionRelayOptions>();
+        foreach (
+            System.Text.Json.JsonElement entry in document
+                .RootElement.GetProperty("relays")
+                .EnumerateArray()
+        )
+        {
+            string id = Required(entry, "id");
+            string region = Required(entry, "region");
+            IPEndPoint ipc = EndpointParser.Parse(Required(entry, "ipcListen"), 27216);
+            if (
+                !IPAddress.IsLoopback(ipc.Address)
+                && !internalNetworks.Any(network => network.Contains(ipc.Address))
+            )
+                throw new ArgumentException(
+                    $"region relay {id}: the IPC address {ipc} is outside CLUSTER_INTERNAL_NETWORKS"
+                );
+            IPEndPoint? steam = Optional(entry, "steam") is { } steamText
+                ? EndpointParser.Parse(steamText, DirectTransportConstants.DefaultPort)
+                : null;
+            IPEndPoint? direct = Optional(entry, "direct") is { } directText
+                ? EndpointParser.Parse(directText, DirectTransportConstants.DefaultClientPort)
+                : null;
+            if (steam == null && direct == null)
+                throw new ArgumentException($"region relay {id} has no client frontend");
+            // Security.md §3.6, as for the main relay's --direct: accept-all is test-only and never public.
+            if (direct != null)
+            {
+                if (
+                    !string.Equals(
+                        environment("CLUSTER_ALLOW_TEST_ACCEPT_ALL"),
+                        "true",
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+                    throw new ArgumentException(
+                        $"region relay {id}: a Direct frontend enables accept-all admission and requires CLUSTER_ALLOW_TEST_ACCEPT_ALL=true"
+                    );
+                if (
+                    !IPAddress.IsLoopback(direct.Address)
+                    && !direct.Address.Equals(IPAddress.Any)
+                    && !internalNetworks.Any(network => network.Contains(direct.Address))
+                )
+                    throw new ArgumentException(
+                        $"region relay {id}: the Direct frontend refuses the publicly reachable interface {direct.Address}"
+                    );
+            }
+            relays.Add(
+                new RegionRelayOptions(
+                    id,
+                    region,
+                    ipc,
+                    steam,
+                    direct,
+                    Optional(entry, "serverName"),
+                    Number(entry, "holdSeconds", DefaultHoldSeconds),
+                    Number(entry, "deadSeconds", DefaultDeadSeconds),
+                    // SE-2220: the region link's path MTU (network.regionLink.mtu), 0 when not set.
+                    (int)Number(entry, "linkMtu", 0)
+                )
+            );
+        }
+        if (relays.Select(relay => relay.Id).Distinct().Count() != relays.Count)
+            throw new ArgumentException("region relays: two relays share an id");
+        if (relays.Select(relay => relay.Region).Distinct().Count() != relays.Count)
+            throw new ArgumentException("region relays: a region has one relay");
+        if (relays.Select(relay => relay.IpcListen).Distinct().Count() != relays.Count)
+            throw new ArgumentException("region relays: two relays share an IPC address");
+        return relays.ToArray();
+    }
+
+    private static string Required(System.Text.Json.JsonElement entry, string name) =>
+        Optional(entry, name)
+        ?? throw new ArgumentException($"region relay entry without '{name}'");
+
+    private static string? Optional(System.Text.Json.JsonElement entry, string name) =>
+        entry.TryGetProperty(name, out System.Text.Json.JsonElement value)
+        && value.ValueKind == System.Text.Json.JsonValueKind.String
+        && value.GetString() is { Length: > 0 } text
+            ? text
+            : null;
+
+    private static double Number(
+        System.Text.Json.JsonElement entry,
+        string name,
+        double fallback
+    ) =>
+        entry.TryGetProperty(name, out System.Text.Json.JsonElement value)
+        && value.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? value.GetDouble()
+            : fallback;
+}
+
+/// <summary>
+/// SE-2196 (Plan/MultiRegion.md §12): the per-region slot reserve and the cross-region chat notice, from the
+/// <c>--region-relays</c> file's optional top-level keys:
+/// <c>"regions": {"eu": {"reserve": 8, "displayName": "EU"}}</c> and
+/// <c>"regionNotice": {"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText", "pausedText", "resumedText",
+/// "reconnectGraceSeconds"}</c>.
+/// <c>"hostRegions": {"host": "region"}</c> gives the node regions where no hosts file does (managed deployments).
+/// <c>{region}</c> in <c>awayText</c> is the display name of the region the player's area is hosted in.
+/// </summary>
+internal sealed record RegionPolicy(
+    IReadOnlyDictionary<string, int> Reserve,
+    IReadOnlyDictionary<string, string> DisplayNames,
+    RegionNoticeOptions Notice,
+    double ReconnectGraceSeconds = RegionPolicy.DefaultReconnectGraceSeconds,
+    IReadOnlyDictionary<string, string>? HostRegions = null
+)
+{
+    /// <summary>A player back within this long after leaving keeps their slot against the reserves.</summary>
+    public const double DefaultReconnectGraceSeconds = 120;
+
+    public static readonly RegionPolicy Default = new(
+        new Dictionary<string, int>(),
+        new Dictionary<string, string>(),
+        new RegionNoticeOptions()
+    );
+
+    public string DisplayName(string region) =>
+        DisplayNames.TryGetValue(region, out string? name) ? name : region.ToUpperInvariant();
+
+    public static RegionPolicy Load(string path)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        System.Text.Json.JsonElement root = document.RootElement;
+        Dictionary<string, int> reserve = [];
+        Dictionary<string, string> names = [];
+        if (root.TryGetProperty("regions", out System.Text.Json.JsonElement regions))
+            foreach (System.Text.Json.JsonProperty region in regions.EnumerateObject())
+            {
+                if (region.Value.TryGetProperty("reserve", out var value))
+                {
+                    if (!value.TryGetInt32(out int slots) || slots < 0)
+                        throw new ArgumentException(
+                            $"regions.{region.Name}.reserve must be a non-negative integer"
+                        );
+                    reserve[region.Name] = slots;
+                }
+                if (
+                    region.Value.TryGetProperty("displayName", out var display)
+                    && display.GetString() is { Length: > 0 } text
+                )
+                    names[region.Name] = text;
+            }
+        var notice = new RegionNoticeOptions();
+        double grace = DefaultReconnectGraceSeconds;
+        if (root.TryGetProperty("regionNotice", out System.Text.Json.JsonElement n))
+        {
+            notice = new RegionNoticeOptions(
+                n.TryGetProperty("enabled", out var enabled)
+                    ? enabled.GetBoolean()
+                    : notice.Enabled,
+                Seconds(n, "delaySeconds", notice.DelaySeconds),
+                Seconds(n, "repeatSeconds", notice.RepeatSeconds),
+                n.TryGetProperty("awayText", out var away) && away.GetString() is { Length: > 0 } a
+                    ? a
+                    : notice.AwayText,
+                n.TryGetProperty("backText", out var back) && back.GetString() is { Length: > 0 } b
+                    ? b
+                    : notice.BackText,
+                n.TryGetProperty("pausedText", out var paused) && paused.GetString() is { Length: > 0 } p
+                    ? p
+                    : notice.PausedText,
+                n.TryGetProperty("resumedText", out var resumed)
+                && resumed.GetString() is { Length: > 0 } r
+                    ? r
+                    : notice.ResumedText
+            );
+            grace = Seconds(n, "reconnectGraceSeconds", grace);
+        }
+        // SE-2205: managed deployments have no hosts file; the bundle names each host's region here.
+        Dictionary<string, string> hostRegions = [];
+        if (root.TryGetProperty("hostRegions", out System.Text.Json.JsonElement hosts))
+            foreach (System.Text.Json.JsonProperty host in hosts.EnumerateObject())
+                if (host.Value.GetString() is { Length: > 0 } region)
+                    hostRegions[host.Name] = region;
+        return new RegionPolicy(reserve, names, notice, grace, hostRegions);
+    }
+
+    private static double Seconds(System.Text.Json.JsonElement entry, string name, double fallback)
+    {
+        if (!entry.TryGetProperty(name, out System.Text.Json.JsonElement value))
+            return fallback;
+        double seconds = value.GetDouble();
+        if (seconds < 0 || !double.IsFinite(seconds))
+            throw new ArgumentException($"regionNotice.{name} must not be negative");
+        return seconds;
+    }
+}
+
+/// <summary>
+/// SE-2196 §12.2: the chat line when a player's area is hosted in another region, and when it is back. SE-2235: the
+/// line when their area is paused because a region link failed during its move, and when it runs again.
+/// </summary>
+internal sealed record RegionNoticeOptions(
+    bool Enabled = true,
+    double DelaySeconds = 30,
+    double RepeatSeconds = 600,
+    string AwayText =
+        "You are in an area hosted in {region}. Your latency is higher until it moves to your region.",
+    string BackText = "Your area is hosted in your region again.",
+    string PausedText =
+        "Your area is paused while the server recovers from a network problem between regions.",
+    string ResumedText = "Your area is running again."
+);

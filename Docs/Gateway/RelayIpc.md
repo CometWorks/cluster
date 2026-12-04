@@ -1,6 +1,7 @@
 # Relay IPC: ClusterRegistry (C#) and gateway-rs (Rust)
 
-Status: **specification, v2 (Fragment), primitive model** (T-0229, 2026-09-24). Design context:
+Status: **specification, v3 (region relays over TCP), primitive model** (T-0229, 2026-09-24; v3 SE-2194,
+2026-12-03). Design context:
 clustering-plan `Plan/RustGateway.md`. This file is the contract both sides implement; a change here
 bumps `version` in `Hello`.
 
@@ -21,6 +22,25 @@ bumps `version` in `Hello`.
     256 KiB failed with EMSGSIZE. The first two gateway-rs deploys (2026-09-24) lost wa-1's
     snapshots this way. The nodes re-requested them every second, and wa-1 queued a new
     multi-MB snapshot for each request until its guard stopped the cluster at 4.5 GB.
+
+### TCP for a region relay (v3, SE-2194)
+
+A region relay is gateway-rs on another host (clustering-plan `Plan/MultiRegion.md` §4). It reaches
+ClusterRegistry over TCP on the trusted link instead of the Unix socket:
+
+- ClusterRegistry listens on one TCP port per region relay (`ipcListen` in `--region-relays`, by
+  default `<gateway address>:27216+B+k` for the k-th region relay). The address must lie inside
+  `CLUSTER_INTERNAL_NETWORKS`. The main relay keeps the Unix socket.
+- Each message is `[u32 length LE]` followed by the frame. A frame is written whole under the send
+  lock, so `Fragment` is not used over TCP. The 64 MiB cap stays.
+- Both ends set `TCP_NODELAY` and 8 MiB buffers. gateway-rs also sets keepalive (1 s) and
+  `TCP_USER_TIMEOUT` to its dead time.
+- The `Hello` of a region relay carries `gatewayId`, `region` and `token` (the cluster join token).
+  ClusterRegistry closes the connection when the id is not the one this port expects or the token
+  does not match.
+- The dead time is `deadSeconds` of the relay (`--ipc-dead-seconds` on gateway-rs, default 10)
+  instead of three missed heartbeats, so a 220 ms round trip with jitter never counts as a loss.
+- A region relay never carries `NodeGlobal` or `NodePlugin`: those ride the main relay's node links.
 
 ## Framing
 
@@ -119,9 +139,9 @@ correlation.
 
 | Type | Name | Body |
 |---|---|---|
-| 1 | `Hello` (both, first message) | `{version:1, role:"relay"/"registry", pid, build}` |
+| 1 | `Hello` (both, first message) | `{version:3, role:"relay"/"registry", pid, build}`; a region relay adds `gatewayId, region, token` |
 | 2 | `Heartbeat` (both, every 1 s) | `{seq, sessions?, load?}`. Three missed means the peer is down |
-| 3 | `Config` | `{direct:{enabled,bind,port,dualStack}, steam:{enabled,bind,port,version}, backlog:{clientBytes,clientAgeMs,serverBytes}, credit:{joinWindow,withholdAbove,releaseBelow}, timeouts:{clientDisconnectMs,nodeDisconnectMs}, joinHoldSeconds, joinToken, acceptAll, nodeLinkChannels}`. The browser-row settings come in `SteamPublish` |
+| 3 | `Config` | `{direct:{enabled,bind,port,dualStack}, steam:{enabled,bind,port,version}, backlog:{clientBytes,clientAgeMs,serverBytes}, credit:{joinWindow,withholdAbove,releaseBelow}, timeouts:{clientDisconnectMs,nodeDisconnectMs}, joinHoldSeconds, joinToken, acceptAll, nodeLinkChannels, holdSeconds}`. `holdSeconds` (region relays only, else 0) is how long gateway-rs keeps forwarding after losing ClusterRegistry. The browser-row settings come in `SteamPublish` |
 | 5 | `Paused` | `{paused}`. Global relay pause: `/pause`, and `PersistenceFailed` |
 
 ### Joins and clients
@@ -136,6 +156,7 @@ correlation.
 | 17 | `ForceReconnect` | `{clientId, session, reason}`. The channel-0 control message, then a disconnect after 25 ms |
 | 18 | `SessionUpdate` (corr optional) | `{clientId, session, link?, attached?, routable?, switching?, attachPending?, bufferServer?, suppressJoin?, validationLink?, flushClient?, flushServer?, discardServer?, resetTypeTable?}`. Fields that are present are applied in one step on the owning worker. The flushes run after the fields are applied and forward only if the new state allows it, which keeps today's `FlushClientBacklog` and `FinishSwitching` semantics. Answered `{ok, clientBacklog, serverBacklog}` when a correlation is given |
 | 19 | `ReplayConnect` (corr) | `{clientId, session}`. Sends the captured CLIENT_CONNECTED to `link` (`AttachBackend`) |
+| 24 | `SessionsSnapshot` (Rust→C#) | `{sessions:[{clientId, session}]}`. Sent after every reconnect. ClusterRegistry ends a session it does not know on the relay, removes a session of that relay that the relay no longer has, and restates the routing of the rest |
 
 ### Steam
 
@@ -178,11 +199,17 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
 
 | Type | Name | Body |
 |---|---|---|
-| 40 | `EnsureLink` | `{endpoint}`. Connect if not connected or connecting (`ConnectBackend`). Idempotent |
+| 40 | `EnsureLink` | `{endpoint}`. Connect if not connected or connecting (`ConnectBackend`). Idempotent. A link that is already up is reported again with `LinkState`, so a ClusterRegistry that reconnected learns the links a region relay kept |
 | 41 | `DropLink` | `{endpoint}`. Close the link |
 | 42 | `LinkState` (Rust→C#) | `{endpoint, connected, reason?}`. Mirrors `OnPeerConnected` and `OnPeerDisconnected`. On a disconnect, C# runs its existing per-client handling |
 | 43 | `NodeControl` (Rust→C#) | `{endpoint, kind:"attachAck"/"detachAck"/"detach", clientId, session}`. Control frames from a node about a client; C# runs today's handler bodies |
 | 44 | `NodeFrame` | `{endpoint, kind:"attach"/"detach"/"credit", clientId, body?:base64, credit?}`. A control frame toward a node |
+
+Every relay keeps a link to every node, so a region relay's client can be routed to any node. The
+node-link handshake (`SE-DirectTransport-v1`, `u64::MAX`, `SE-ClusterNodeLink-v2`, join token) gets
+the relay id appended as one more LiteNetLib string. The main relay sends none. A node keeps one peer
+per relay id, attaches a client to the peer its attach arrived on, sends that client's frames there
+only, and ignores a detach from another peer. Global and Plugin frames use the main relay's peer.
 
 ### Tunnel
 
@@ -214,3 +241,11 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
   - A transfer in flight fails and rolls back.
   - It waits for the reconnect. gateway-rs sessions do not survive a gateway-rs restart; their
     clients reconnect.
+- **A region relay loses ClusterRegistry** (v3): it holds instead of ending its sessions.
+  - It keeps forwarding on the last routing state for `holdSeconds`. Joins are refused meanwhile.
+  - If ClusterRegistry is back in time, the relay sends `SessionsSnapshot` and play goes on.
+  - When the hold ends, it force-reconnects every client and takes its Steam entry off the server
+    list (`set_advertise_server_active(false)`) until the next `SteamPublish`.
+  - ClusterRegistry keeps that relay's sessions for the same hold (`held` in
+    `/transport/status`), then removes them.
+  - The main relay keeps the behavior above: it shares the host with ClusterRegistry.
