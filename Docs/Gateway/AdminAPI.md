@@ -44,6 +44,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `GET /admin/v1/snapshots` | snapshot manifests, newest first: kind, cluster time, partition/global/voxel coverage, dirty set |
 | `GET /admin/v1/recovery-readiness` | newest reconstructible snapshot, partition/global/voxel coverage, rollback exposure, replica-host floor, missing artifacts, Registry store durability (registry.db checkpoint time, commits, WAL bytes) |
 | `GET /admin/v1/events?cursor=N&limit=M` | ordered event/audit tail: phase changes, node lifecycle transitions, alarms, admin audit records. Resume with the returned `nextCursor`; a gap between the cursor and the first event means bounded retention truncated the tail |
+| `GET /admin/v1/regions` | multi-region view ([SE-2195](https://tasks.cometworks.se/tasks/SE-2195), `features.regions == "v1"`): `homeRegion`; per region `name`, `playersOnline` (by ingress region), `crossRegionPlayers`, `regionMovesPerHour`, `reserve` (its slot reserve, 0 without one) and `relay` {`host`, `main`, `ipc` up/held/lost, `holdSecondsLeft`, `steamLoggedOn`, `steamServerId`, `clients`}; per region relay a `links[]` row {`hostA`, `hostB`, `rttP50Ms`, `rttP99Ms` (null, not measured yet), `state`, `holdSecondsLeft`}; `balancingPaused`, `regionMoves`, `regionMovesWithPlayers`, `crossRegionPairs`, `regionNotices` {`sent`, `held`}. See GlobalLoadBalancing.md, "Region affinity" |
 | `GET /admin/v1/operations?limit=M` | durable admin operations, newest first |
 | `GET`/`PUT /admin/v1/handover-config` | HandoverImprovements.md §2: the durable runtime handover-config document `{revision, values}`. PUT (manage scope, `Idempotency-Key`) merges `{key: value}` (`null` removes the key), bumps the revision on change, fans the document out to every Active node's `/cluster/config` and reports per-node `applied`/`refused`/`unreachable` in the operation detail; nodes that missed the fan-out pull it on the next heartbeat, and a registering node receives it in its registration response. Keys are validated by the nodes |
 | `GET /admin/v1/operations/{id}` | one durable operation: kind, state, actor, idempotency key, result or error |
@@ -372,8 +373,15 @@ The response is `PlayerAccessStatus` in the normal v1 envelope.
 The Gateway persists the admission policy in Registry storage before publication
 and checks it both on ticket validation and final admission. Stale enabled
 whitelists refuse new joins. Priority bypasses only the player cap; bans,
-cooldowns and whitelist remain authoritative. Fresh confirmed removals force a
-non-punitive reconnect; an infrastructure outage alone does not eject sessions.
+cooldowns and whitelist remain authoritative. Gateways advertising
+`playerAccessGrace: v1` accept an optional `kickDelaySeconds` from 1 to 300,
+defaulting to 30. With `playerAccessLobby: v1`, a player waiting for authorization
+enters the configured lobby whenever its station, zone and game node are ready.
+Guests can walk, chat and interact inside the zone. Authorization releases them
+during the same session. If the lobby is unavailable, a new player waits at the
+Gateway until the lobby becomes available, access is granted, or the delay
+expires. Confirmed revocations use the same lobby and delay. An infrastructure
+outage alone does not revoke a playing member's grant.
 
 The Gateway sends role grants to the World Authority through the fenced,
 journaled `promotion-access` command. Baselines, entitlements and expiry persist

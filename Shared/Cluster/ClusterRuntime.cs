@@ -62,6 +62,12 @@ public static class ClusterRuntime
     private static readonly HttpClient m_registryClient = ClusterHttp.Client(
         TimeSpan.FromSeconds(10)
     );
+
+    /// <summary>
+    /// SE-2221: the registry client the heartbeats keep warm. A call that waits on the registry inside a handover uses it, so
+    /// a node across the region link pays one round trip, not a TCP handshake as well.
+    /// </summary>
+    internal static HttpClient RegistryClient => m_registryClient;
     internal static readonly Guid ProcessInstance = Guid.NewGuid();
     internal static long RegistryNodeEpoch;
 
@@ -688,6 +694,7 @@ public static class ClusterRuntime
         MyBankingSystemPatch.Install();
         MyStoreBlockPatch.Install();
         StorePaymentJournal.Install();
+        WaOutbox.Install(); // SE-2236: commands a stop journaled go out again
         MyContractPatch.Install();
         MyFactionCollectionPatch.Install();
         ReplicationServerPatch.ClusterAuthorityGeneration = () => AuthorityGeneration;
@@ -1094,6 +1101,7 @@ public static class ClusterRuntime
                             Liveness = true,
                             LocalSendMilliseconds = clockSend,
                             Serving = IsServing,
+                            AccessLobby = AdminSafeZones.AccessLobby,
                             DeploymentRevision = NodeProcessIdentity.Revision,
                             ConfigurationVerified = NodeProcessIdentity.Verified,
                             ConfigurationFailure = NodeProcessIdentity.Failure,
@@ -1182,6 +1190,15 @@ public static class ClusterRuntime
                         heartbeat.RootElement.TryGetProperty("GlobalFreeze", out JsonElement frozen)
                             && frozen.ValueKind == JsonValueKind.True
                     );
+                // SE-2197: the Registry's link-loss window for this node; its node links hold clients that long.
+                DirectTransportNodeLinkPatch.LinkLossHoldSeconds =
+                    heartbeat.RootElement.TryGetProperty(
+                        "LinkLossHoldSeconds",
+                        out JsonElement linkLoss
+                    )
+                    && linkLoss.ValueKind == JsonValueKind.Number
+                        ? linkLoss.GetDouble()
+                        : 0;
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AuthorityMilliseconds",

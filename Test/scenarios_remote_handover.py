@@ -6,10 +6,14 @@ them and the main host (the Gateway, the Registry, the WA, node-3 and node-4) ta
 calls between the two of them none. A grid then moves clientless between every kind of pair, several times:
 
 * main <-> main (node-3, node-4) with ``handover.fetch=via-gateway``, the path from before SE-2192: the baseline;
-* remote <-> remote (node-1, node-2) and across (node-1 <-> node-3) with ``handover.fetch=direct``.
+* remote <-> remote (node-1, node-2) and across (node-1 <-> node-3) with ``handover.fetch=auto``: direct between the
+  two remote nodes, through the Gateway across the link (SE-2221).
 
-The design's budget: a cross-host or region-internal handover of a unit under 5 MB takes at most 1.5 s longer than
-main <-> main. A remote <-> remote handover must move the sector node to node (the target's ``capture_fetch`` from its
+SE-2221's budget: a handover with a remote node costs at most four link round trips more than main <-> main (about
+1.2 s in all at 220 ± 20 ms). On top of that, each direction may cross the link only as often as
+Docs/MultiRegion.md counts (LINK_ROUND_TRIPS), counted from the transfer's state times, so a new serial call fails
+the test even inside the budget. remote <-> remote pays one round trip more than main -> remote: the capture on the remote source. A remote <->
+remote handover must move the sector node to node (the target's ``capture_fetch`` from its
 peer, the Gateway's capture answer without it). Then the cluster soaks with 500 ms spikes on top of the delay, and no
 lease may lapse and no node may be fenced or declared dead.
 """
@@ -30,8 +34,22 @@ JITTER_MS = int(os.environ.get("SE2192_JITTER_MS", "20"))
 SPIKE_MS = int(os.environ.get("SE2192_SPIKE_MS", "500"))
 SOAK_SECONDS = int(os.environ.get("SE2192_SOAK_S", "300"))
 ROUNDS = int(os.environ.get("SE2192_ROUNDS", "3"))
+WARMUP_ROUNDS = int(os.environ.get("SE2192_WARMUP_ROUNDS", "2"))
 BLOCKS = int(os.environ.get("SE2192_BLOCKS", "3000"))
-BUDGET_MS = 1500
+BUDGET_ROUND_TRIPS = 4
+# remote <-> remote crosses the link exactly four times on its critical path, so each round trip may take its jitter.
+BUDGET_MS = BUDGET_ROUND_TRIPS * (LINK_DELAY_MS + JITTER_MS)
+# SE-2221, Docs/MultiRegion.md: the link round trips on each direction's critical path, per segment of the transfer.
+# capture: the Gateway's capture call to a remote source; to a main target one more, the capture answer carries the
+# sector (about 100 KB) across the link in one slow-start round. ready: the import to a remote target (the call and
+# the target's grant check with the registry), or a remote source's answer that its tee is durable on the main host
+# (a round trip; the import on a main target runs meanwhile), whichever ends later. finish: the target's commit or the
+# source's release, whichever is remote (they go out together).
+LINK_ROUND_TRIPS = {
+    "main-remote": {"capture": 0, "ready": 2, "finish": 1},
+    "remote-remote": {"capture": 1, "ready": 2, "finish": 1},
+    "remote-main": {"capture": 2, "ready": 1, "finish": 1},
+}
 REMOTE = ("node-1", "node-2")
 
 
@@ -41,6 +59,17 @@ def _released(row: dict) -> float | None:
 
 def _begun(row: dict) -> float | None:
     return next((s["AtMs"] for s in row["States"] if s["State"] == "begun"), None)
+
+
+def _at(row: dict) -> dict[str, float]:
+    return {s["State"]: s["AtMs"] for s in row["States"]}
+
+
+def _segments(states: dict[str, float]) -> dict[str, float]:
+    """A transfer's time in each segment of LINK_ROUND_TRIPS, from its state times."""
+    ready = max(states["imported"], states.get("tee-durable", 0))
+    return {"capture": states["captured"] - states["begun"], "ready": ready - states["captured"],
+            "finish": states["released"] - ready}
 
 
 def p2_remote_handover(bench) -> None:
@@ -73,7 +102,7 @@ def p2_remote_handover(bench) -> None:
     wait_until(lambda: place(grid), 120, "the probe grid's partition")
     rows: dict[str, list[dict]] = {}
 
-    def move(label: str, target: str, fetch: str) -> None:
+    def move(label: str | None, target: str, fetch: str) -> None:
         bench.cluster.handover_config({"handover.fetch": fetch})
         bench.quiesce(timeout=120)
         source, partition = wait_until(lambda: place(grid), 120, "a single owner for the probe")
@@ -84,25 +113,64 @@ def p2_remote_handover(bench) -> None:
                                        if int(r["Partition"]) == partition and r["SourceNode"] == source
                                        and r["TargetNode"] == target and _released(r) is not None), None),
                          60, "the released transfer row")
+        if label is None:
+            return
         rows.setdefault(label, []).append({"transfer": row["TransferId"], "source": source, "target": target,
-                                           "ms": round(_released(row) - _begun(row), 1), "fetch": fetch})
+                                           "ms": round(_released(row) - _begun(row), 1), "fetch": fetch,
+                                           "states": _at(row)})
 
-    # The probe starts on node-3 (main). Every leg runs ROUNDS times.
-    for _ in range(ROUNDS):
-        move("main-main", "node-4", "via-gateway")
-        move("main-main", "node-3", "via-gateway")
-    for _ in range(ROUNDS):
-        move("main-remote", "node-1", "direct")
-        move("remote-remote", "node-2", "direct")
-        move("remote-remote", "node-1", "direct")
-        move("remote-main", "node-3", "direct")
+    # handover.fetch=auto tells hosts apart by address. On one host (the knob bench, every node on loopback) it cannot,
+    # so the legs ask for what auto picks between real hosts: direct between the remote nodes, via-gateway across.
+    one_host = len({node.control.rpartition(":")[0] for node in nodes.values()}) == 1
+    across, within = ("via-gateway", "direct") if one_host else ("auto", "auto")
+    if os.environ.get("SE2192_FETCH"):  # e.g. direct, what auto picked across hosts before SE-2221
+        across = within = os.environ["SE2192_FETCH"]
+    # Warm-up, not measured: a node's first few imports stage the grid in ~235 ms instead of ~45 (JIT), with or without
+    # the delay. WARMUP_ROUNDS of every leg run first, or the cold samples land in whichever leg first reaches a node
+    # (remote-remote, both of whose nodes are new to the probe). The probe starts on node-3 (main).
+    for round_ in range(WARMUP_ROUNDS + ROUNDS):
+        def leg(label: str) -> str | None:
+            return None if round_ < WARMUP_ROUNDS else label
+        move(leg("main-main"), "node-4", "via-gateway")
+        move(leg("main-main"), "node-3", "via-gateway")
+    for round_ in range(WARMUP_ROUNDS + ROUNDS):
+        def leg(label: str) -> str | None:
+            return None if round_ < WARMUP_ROUNDS else label
+        move(leg("main-remote"), "node-1", across)
+        move(leg("remote-remote"), "node-2", within)
+        move(leg("remote-remote"), "node-1", within)
+        move(leg("remote-main"), "node-3", across)
     bench.record("handovers", rows)
     medians = {label: statistics.median(r["ms"] for r in legs) for label, legs in rows.items()}
     bench.record("medians", medians)
     print(json.dumps(medians, indent=1))
+    round_trips = {label: round((ms - medians["main-main"]) / LINK_DELAY_MS, 1) for label, ms in medians.items()}
+    bench.record("round-trips-over-local", round_trips)
+    print("link round trips over main-main:", json.dumps(round_trips))
     for label in ("remote-remote", "main-remote", "remote-main"):
-        bench.check(f"{label}: a handover takes at most {BUDGET_MS} ms longer than main-main (median)",
-                    medians[label] <= medians["main-main"] + BUDGET_MS, json.dumps(medians))
+        bench.check(f"{label}: a handover takes at most {BUDGET_ROUND_TRIPS} round trips ({BUDGET_MS} ms) longer than "
+                    "main-main (median)", medians[label] <= medians["main-main"] + BUDGET_MS, json.dumps(medians))
+    # The round trips each segment pays over the same segment of main-main, rounded to whole ones (a round trip is
+    # 220 ± 20 ms; staging differs by tens of ms). One more than LINK_ROUND_TRIPS is a new serial call across the link.
+    segments = {label: {name: statistics.median(_segments(leg["states"])[name] for leg in legs)
+                        for name in ("capture", "ready", "finish")} for label, legs in rows.items()}
+    counted = {label: {name: round((ms - segments["main-main"][name]) / LINK_DELAY_MS)
+                       for name, ms in segments[label].items()} for label in LINK_ROUND_TRIPS}
+    bench.record("segments", {"ms": segments, "round-trips": counted, "expected": LINK_ROUND_TRIPS})
+    print("link round trips per segment:", json.dumps(counted))
+    for label, expected in LINK_ROUND_TRIPS.items():
+        bench.check(f"{label}: crosses the link no more often than Docs/MultiRegion.md counts {expected}",
+                    all(counted[label][name] <= n for name, n in expected.items()),
+                    json.dumps({"counted": counted[label], "ms": segments[label]}))
+
+    # SE-2221: a node checks each import's (and save copy's) grant and registers each save, the handover tee among
+    # them, on the registry connection its heartbeats keep warm. A new HttpClient per call cost a TCP handshake as
+    # well: two round trips before every import to a remote node, and two before a remote source's tee was durable.
+    # The knob logs every outgoing call it charges a new connection.
+    for what, path in (("grant check", "/registry/grants/validate"), ("save registration", "/registry/saves")):
+        cold = {name: _lines(bench, name, rf"test_link_new_connection to=.* path={path}( |$)") for name in REMOTE}
+        bench.check(f"remote nodes: no {what} opened a new connection to the registry",
+                    not any(cold.values()), json.dumps({k: len(v) for k, v in cold.items()}))
 
     # remote <-> remote: the sector went node to node. The Gateway logged the capture as kept (fetch=direct), the
     # target fetched exactly that many bytes from its peer, and no fallback carried it through the Gateway.

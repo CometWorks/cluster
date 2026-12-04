@@ -235,7 +235,9 @@ internal sealed class AdmissionBook
         ulong ownerId,
         int clusterPlayers,
         bool alreadyJoined,
-        bool isProfiling
+        bool isProfiling,
+        bool lobbyGuest = false,
+        int reservedForOthers = 0
     )
     {
         if (alreadyJoined)
@@ -246,16 +248,45 @@ internal sealed class AdmissionBook
             return JoinResult.KickedRecently;
         if (!Settings.FamilySharing && ownerId != 0 && ownerId != userId)
             return JoinResult.FamilySharing;
-        if (!PlayerAccess.CheckAdmission(userId, DateTimeOffset.UtcNow, out bool hasPriority))
+        if (
+            !PlayerAccess.CheckAdmission(userId, DateTimeOffset.UtcNow, out bool hasPriority)
+            && !lobbyGuest
+        )
             return JoinResult.NotInGroup;
         // Admins and reserved ids bypass the cap - reserved slots are not a separate pool (§3.1).
         if (_administrators.Contains(userId) || _reserved.Contains(userId) || hasPriority)
             return null;
         if (Settings.MemberLimit > 0 && clusterPlayers >= Settings.MemberLimit)
             return JoinResult.ServerFull;
+        // SE-2196 §12.1: free(r) = C - N - sum over other regions of their unused reserve.
+        if (ReserveRefuses(clusterPlayers, reservedForOthers))
+            return JoinResult.ServerFull;
         if (isProfiling && !Settings.Profiling)
             return JoinResult.ProfilingNotAllowed;
         return null;
+    }
+
+    /// <summary>SE-2196: the cap has room, but only in slots other regions hold in reserve.</summary>
+    public bool ReserveRefuses(int clusterPlayers, int reservedForOthers) =>
+        Settings.MemberLimit > 0
+        && reservedForOthers > 0
+        && clusterPlayers + reservedForOthers >= Settings.MemberLimit;
+
+    /// <summary>
+    /// SE-2196 §12.1: the slots the other regions' reserves still hold: for every region q but the joiner's,
+    /// max(0, reserve(q) - online(q)). <paramref name="region"/> null (a bot) is held off every reserve.
+    /// </summary>
+    public static int ReservedForOthers(
+        string? region,
+        IReadOnlyDictionary<string, int> reserve,
+        IReadOnlyDictionary<string, int> online
+    )
+    {
+        int held = 0;
+        foreach ((string q, int slots) in reserve)
+            if (q != region)
+                held += Math.Max(0, slots - online.GetValueOrDefault(q));
+        return held;
     }
 
     /// <summary>MyDedicatedServer.SendGameTagsToSteam, with the cluster's accept-all state tagged on.</summary>
