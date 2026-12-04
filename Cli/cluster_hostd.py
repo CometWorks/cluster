@@ -344,6 +344,55 @@ def build_cluster(root: Path, host: str, launch: dict) -> cl.Cluster:
     return cl.Cluster(config)
 
 
+REGION_RELAY_PID = "region-relay.pid"
+
+
+def region_relay_entry(cluster: cl.Cluster, host: str) -> dict | None:
+    """SE-2194: this host's gateways[] entry when it runs a region relay (any gateway but the Registry host's)."""
+    topology = cluster.config.topology() or {}
+    return next((g for g in topology.get("gateways", []) if g["host"] == host and not g["main"]), None)
+
+
+def start_region_relay(cluster: cl.Cluster, root: Path, host: str, log=print) -> int | None:
+    """Start this host's region relay (gateway-rs under gateway_supervisor.py) when the hosts file names one.
+    It dials the Registry at its ipcListen over TCP and proves itself with this start's join token, which goes
+    in the environment, never on the command line. Returns the process group, None when there is no relay."""
+    entry = region_relay_entry(cluster, host)
+    if entry is None:
+        return None
+    stop_region_relay(root)
+    token = (root / "secrets" / "join.token").read_text().strip()
+    link = cluster.config.topology()["network"]["regionLink"]
+    argv = [sys.executable, str(Path(cl.__file__).with_name("gateway_supervisor.py")), str(cluster.gateway_rs_binary()),
+            "--ipc", f"tcp://{entry['ipcListen']}", "--gateway-id", host, "--region", entry["region"],
+            "--ipc-dead-seconds", f"{link['deadSeconds']:g}"]
+    env = {**os.environ, "CLUSTER_RELAY_TOKEN": token}
+    env.setdefault("ERROR_REPORTING_DIRECTORY", str(root / "diagnostics/runs/region-relay"))
+    process = cluster._spawn("region-relay", argv, env)
+    (root / REGION_RELAY_PID).write_text(f"{process.pid}\n")
+    log(f"[hostd] {host}: region relay ({entry['region']}) started, pid {process.pid}, Registry tcp://{entry['ipcListen']}")
+    return process.pid
+
+
+def stop_region_relay(root: Path, timeout: float = 10) -> int | None:
+    """SIGTERM the region relay's process group (the supervisor stops gateway-rs), SIGKILL after timeout."""
+    try:
+        pid = int((root / REGION_RELAY_PID).read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    try:
+        os.killpg(pid, signal.SIGTERM)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            os.killpg(pid, 0)
+            time.sleep(0.2)
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    (root / REGION_RELAY_PID).unlink(missing_ok=True)
+    return pid
+
+
 def pid_alive(pid: int, root: Path) -> bool:
     try:
         cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
@@ -389,7 +438,12 @@ def run(root: Path, host: str, fresh: bool = False, log=print) -> int:
     signal.signal(signal.SIGINT, lambda *_: agent.stop.set())
     log(f"[hostd] {host}: pid {os.getpid()}, run root {root}, registry {gateway}, address {cluster.config.node_address},"
         f" port base {cluster.config.node_port_base}")
+    relay = start_region_relay(cluster, root, host, log)
     code = agent.run()
+    # The region relay lives with its agent (SE-2194); the nodes outlive it, as before.
+    if relay is not None:
+        stop_region_relay(root)
+        log(f"[hostd] {host}: region relay stopped")
     log(f"[hostd] {host}: stopping (code {code}); node processes are left running")
     try:
         if read_pid(root) == os.getpid():
@@ -457,9 +511,11 @@ def status(root: Path) -> dict:
 
 
 def kill_nodes(root: Path) -> list[int]:
-    """Every node process of this run root on this host (discovery by command line, kill by pid)."""
+    """Every node process of this run root on this host (discovery by command line, kill by pid), and its region
+    relay, so a forced stop leaves no relay holding a Steam entry."""
     found = subprocess.run(["pgrep", "-f", f"MagnetarInterim.*{re.escape(str(root))}/"], capture_output=True, text=True)
     pids = sorted({int(pid) for pid in found.stdout.split()})
+    stop_region_relay(root, timeout=2)
     for pid in pids:
         try:
             os.kill(pid, signal.SIGKILL)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using LiteNetLib;
+using LiteNetLib.Utils;
 using VRage.GameServices;
 
 namespace ClusterPlugin;
@@ -9,6 +10,14 @@ namespace ClusterPlugin;
 public static class DirectTransportNodeLinkPatch
 {
     private const byte Channels = 16;
+
+    /// <summary>SE-2220: <see cref="LinkMtu.Cap"/> of CLUSTER_LINK_MTU, the region link's path MTU; 0 without one.</summary>
+    internal static readonly int LinkMtuCap = int.TryParse(
+        Environment.GetEnvironmentVariable("CLUSTER_LINK_MTU"),
+        out int mtu
+    )
+        ? LinkMtu.Cap(mtu)
+        : 0;
     private static readonly ConditionalWeakTable<object, NodeLinkState<NetPeer>> States =
         new ConditionalWeakTable<object, NodeLinkState<NetPeer>>();
     private static readonly object GlobalSync = new object();
@@ -61,6 +70,80 @@ public static class DirectTransportNodeLinkPatch
     public static Action<bool> GlobalLinkChanged;
     public static Func<ulong, byte[], bool> AttachBindingAccepted;
     public static Action<ulong> AttachBindingRemoved;
+
+    /// <summary>
+    /// SE-2197: how long the clients of a lost link to a relay on another host are kept (the Registry's link-loss window
+    /// for this node, from the heartbeat answer); 0 lets them go at once, as before. The relay re-attaches a kept client
+    /// when its link is back and the client goes on where it was; the window run out lets it go as a lost link did.
+    /// </summary>
+    public static double LinkLossHoldSeconds;
+
+    private static readonly ConcurrentDictionary<ulong, System.Threading.Timer> HeldClients =
+        new ConcurrentDictionary<ulong, System.Threading.Timer>();
+
+    private static readonly Lazy<System.Collections.Generic.HashSet<System.Net.IPAddress>> LocalAddresses =
+        new Lazy<System.Collections.Generic.HashSet<System.Net.IPAddress>>(() =>
+        {
+            var addresses = new System.Collections.Generic.HashSet<System.Net.IPAddress>();
+            foreach (
+                System.Net.NetworkInformation.NetworkInterface nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            )
+            foreach (
+                System.Net.NetworkInformation.UnicastIPAddressInformation address in nic.GetIPProperties().UnicastAddresses
+            )
+                addresses.Add(address.Address);
+            return addresses;
+        });
+
+    /// <summary>Whether a relay at <paramref name="address"/> runs on another host, across a link that can be cut.</summary>
+    internal static bool OnAnotherHost(System.Net.IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+            address = address.MapToIPv4();
+        return !System.Net.IPAddress.IsLoopback(address) && !LocalAddresses.Value.Contains(address);
+    }
+
+    private static void HoldClient(
+        NodeLinkState<NetPeer> nodeLink,
+        ulong client,
+        string link,
+        string reason,
+        TimeSpan hold,
+        Action<ulong, string> connectionFailed
+    )
+    {
+        Console.WriteLine(
+            $"[ClusterPlugin] holding client {client} for {hold.TotalSeconds:0} s: node link {link} lost ({reason}), "
+                + "a link across hosts may come back inside its link-loss window (SE-2197)"
+        );
+        var timer = new System.Threading.Timer(
+            _ =>
+            {
+                if (HeldClients.TryRemove(client, out System.Threading.Timer own))
+                    own.Dispose();
+                if (!nodeLink.Release(client))
+                    return;
+                Console.WriteLine(
+                    $"[ClusterPlugin] client {client} let go: node link {link} not back within {hold.TotalSeconds:0} s (SE-2197)"
+                );
+                AttachBindingRemoved?.Invoke(client);
+                connectionFailed(client, reason);
+            },
+            null,
+            System.Threading.Timeout.Infinite,
+            System.Threading.Timeout.Infinite
+        );
+        if (HeldClients.TryRemove(client, out System.Threading.Timer previous))
+            previous.Dispose();
+        HeldClients[client] = timer;
+        timer.Change(hold, System.Threading.Timeout.InfiniteTimeSpan);
+    }
+
+    private static void EndHold(ulong client)
+    {
+        if (HeldClients.TryRemove(client, out System.Threading.Timer timer))
+            timer.Dispose();
+    }
 
     // SE-1156: the server-side transport and its physical peer lookup, set when the node link connects.
     private static object m_server;
@@ -264,6 +347,13 @@ public static class DirectTransportNodeLinkPatch
     public static bool CloseSessionPrefix(object __instance, ulong remotePeerId, ref bool result)
     {
         NodeLinkState<NetPeer> nodeLink = State(__instance);
+        if (nodeLink.Release(remotePeerId))
+        {
+            EndHold(remotePeerId);
+            AttachBindingRemoved?.Invoke(remotePeerId);
+            result = true;
+            return false;
+        }
         if (!nodeLink.TryGetPeer(remotePeerId, out NetPeer peer))
             return true;
         if (remotePeerId == KeepSession)
@@ -292,7 +382,9 @@ public static class DirectTransportNodeLinkPatch
         NodeLinkState<NetPeer> nodeLink = State(__instance);
         if (!nodeLink.TryGetPeer(remoteUser, out NetPeer peer))
             return true;
-        bool connected = peer.ConnectionState == ConnectionState.Connected;
+        // SE-2197: a held client stays connected for the game; its link is only away.
+        bool connected =
+            peer.ConnectionState == ConnectionState.Connected || nodeLink.IsHeld(remoteUser);
         state = default(MyP2PSessionState);
         state.ConnectionActive = connected;
         state.UsingRelay = false;
@@ -330,12 +422,14 @@ public static class DirectTransportNodeLinkPatch
             }
             return true;
         }
+        // SE-2194: a region relay appends its gateway id after the token; the main relay sends none.
+        string relayId = "";
         if (
             request.Data.AvailableBytes == 0
             || request.Data.GetString() != NodeLinkCodec.ProtocolKey
             || request.Data.AvailableBytes == 0
             || !NodeLinkAuth.Accepts(request.Data.GetString())
-            || request.Data.AvailableBytes != 0
+            || (request.Data.AvailableBytes != 0 && !TryReadRelayId(request.Data, out relayId))
         )
         {
             // Security.md §4.1/§4.3: the node⇄Gateway data link carries the registry-issued join
@@ -349,20 +443,55 @@ public static class DirectTransportNodeLinkPatch
             return false;
         }
         manager.ChannelsCount = Channels;
+        // SE-2220: a peer takes its MTU at Accept; the region link's path MTU caps it when it is small.
+        if (LinkMtuCap > 0)
+            manager.MtuOverride = LinkMtuCap;
         NetPeer peer = request.Accept();
         peer.Tag = 0uL;
-        if (!nodeLink.TryConnect(peer))
+        if (!nodeLink.TryConnect(peer, relayId))
+        {
+            log(
+                "Refused a second cluster node link of relay '"
+                    + relayId
+                    + "' from "
+                    + request.RemoteEndPoint
+            );
             peer.Disconnect();
+        }
         else
         {
             m_physicalPeerExists = physicalPeerExists;
             m_server = __instance;
-            lock (GlobalSync)
-                m_globalPeer = peer;
-            GlobalLinkChanged?.Invoke(true);
-            log("Accepted cluster node link from " + request.RemoteEndPoint);
+            // Global and Plugin frames travel on the main relay's link only (SE-2194).
+            if (relayId.Length == 0)
+            {
+                lock (GlobalSync)
+                    m_globalPeer = peer;
+                GlobalLinkChanged?.Invoke(true);
+            }
+            log(
+                "Accepted cluster node link from "
+                    + request.RemoteEndPoint
+                    + (relayId.Length == 0 ? "" : " (region relay " + relayId + ")")
+            );
         }
         return false;
+    }
+
+    /// <summary>The optional relay id after the join token: one LiteNetLib string, 1..64 printable
+    /// characters, and nothing after it.</summary>
+    private static bool TryReadRelayId(NetDataReader data, out string relayId)
+    {
+        relayId = "";
+        if (!data.TryGetString(out string id) || data.AvailableBytes != 0)
+            return false;
+        if (id == null || id.Length == 0 || id.Length > 64)
+            return false;
+        foreach (char c in id)
+            if (c < 0x21 || c > 0x7E)
+                return false;
+        relayId = id;
+        return true;
     }
 
     public static void DisconnectedPostfix(
@@ -382,6 +511,20 @@ public static class DirectTransportNodeLinkPatch
         }
         if (globalDisconnected)
             GlobalLinkChanged?.Invoke(false);
+        double holdSeconds = LinkLossHoldSeconds;
+        if (holdSeconds > 0 && OnAnotherHost(peer.Address))
+        {
+            foreach (ulong client in nodeLink.Hold(peer))
+                HoldClient(
+                    nodeLink,
+                    client,
+                    peer.Address + ":" + peer.Port,
+                    reason,
+                    TimeSpan.FromSeconds(holdSeconds),
+                    connectionFailed
+                );
+            return;
+        }
         foreach (ulong client in nodeLink.Disconnect(peer))
         {
             AttachBindingRemoved?.Invoke(client);
@@ -442,14 +585,47 @@ public static class DirectTransportNodeLinkPatch
                 );
                 return false;
             }
-            bool attached = nodeLink.Attach(packet.ClientId);
+            // SE-2197: a client held through a link loss goes on through the link it came back on, with what queued.
+            if (nodeLink.Resume(packet.ClientId, peer, out bool overflowed))
+            {
+                EndHold(packet.ClientId);
+                if (overflowed)
+                {
+                    log(
+                        "Client "
+                            + packet.ClientId
+                            + " came back after link loss with more queued than a link holds; letting it go"
+                    );
+                    nodeLink.Detach(packet.ClientId, peer);
+                    AttachBindingRemoved?.Invoke(packet.ClientId);
+                    connectionFailed(packet.ClientId, "link-loss queue overflowed");
+                    peer.Send(
+                        NodeLinkCodec.Write(NodeLinkMessage.Detach, packet.ClientId),
+                        LinkChannel(packet.ClientId),
+                        DeliveryMethod.ReliableOrdered
+                    );
+                    return false;
+                }
+                log(
+                    "Resumed client "
+                        + packet.ClientId
+                        + " through cluster node link after link loss (SE-2197)"
+                );
+                peer.Send(
+                    NodeLinkCodec.Write(NodeLinkMessage.AttachAck, packet.ClientId),
+                    LinkChannel(packet.ClientId),
+                    DeliveryMethod.ReliableOrdered
+                );
+                return false;
+            }
+            bool attached = nodeLink.Attach(packet.ClientId, peer);
             if (attached)
             {
                 log("Accepted client " + packet.ClientId + " through cluster node link");
                 SessionRequestQueued[packet.ClientId] = false;
                 sessionRequest(packet.ClientId);
             }
-            if (attached || nodeLink.Contains(packet.ClientId))
+            if (attached || nodeLink.Contains(packet.ClientId, peer))
                 peer.Send(
                     NodeLinkCodec.Write(NodeLinkMessage.AttachAck, packet.ClientId),
                     LinkChannel(packet.ClientId),
@@ -458,7 +634,7 @@ public static class DirectTransportNodeLinkPatch
         }
         else if (packet.Kind == NodeLinkMessage.Detach)
         {
-            if (nodeLink.Detach(packet.ClientId))
+            if (nodeLink.Detach(packet.ClientId, peer))
             {
                 AttachBindingRemoved?.Invoke(packet.ClientId);
                 connectionFailed(packet.ClientId, "Gateway detached client");
@@ -471,7 +647,9 @@ public static class DirectTransportNodeLinkPatch
         }
         else if (packet.Kind == NodeLinkMessage.Credit)
         {
-            foreach (PendingRelay pending in nodeLink.GrantCredit(packet.ClientId, packet.Credit))
+            foreach (
+                PendingRelay pending in nodeLink.GrantCredit(packet.ClientId, packet.Credit, peer)
+            )
                 peer.Send(pending.Data, pending.Channel, pending.Delivery);
         }
         else if (packet.Kind is NodeLinkMessage.AttachAck or NodeLinkMessage.DetachAck)
@@ -483,7 +661,7 @@ public static class DirectTransportNodeLinkPatch
             PluginMessageReceived?.Invoke(packet.Payload);
         else if (packet.Kind == NodeLinkMessage.Global)
             TestLinkDelay.Defer(() => GlobalMessageReceived?.Invoke(packet.Payload)); // SE-2193
-        else if (nodeLink.Contains(packet.ClientId))
+        else if (nodeLink.Contains(packet.ClientId, peer))
             enqueue(packet.Channel, packet.ClientId, packet.Payload);
         else
         {

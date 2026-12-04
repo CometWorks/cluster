@@ -730,8 +730,16 @@ def p1_rec_16(bench) -> None:
 
 def _raw(bench, node_id: str, path: str) -> str:
     control = _nodes(bench)[node_id].control
-    with urllib.request.urlopen(f"http://{control}/cluster{path}", timeout=120) as response:
+    with urllib.request.urlopen(_node_request(bench, f"http://{control}/cluster{path}"), timeout=120) as response:
         return response.read().decode()
+
+
+def _node_request(bench, url: str) -> urllib.request.Request:
+    """A raw request to a node's control endpoint, with the admin token a multi-host start's nodes require."""
+    request = urllib.request.Request(url)
+    if bench.cluster.config.multi_host and bench.cluster.config.admin_token():
+        request.add_header("Authorization", "Bearer " + bench.cluster.config.admin_token())
+    return request
 
 
 def p1_rec_01(bench) -> None:
