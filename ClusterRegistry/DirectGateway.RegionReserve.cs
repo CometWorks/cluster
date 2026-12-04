@@ -1,0 +1,210 @@
+using System.Collections.Concurrent;
+
+namespace ClusterRegistry;
+
+/// <summary>
+/// SE-2196 (Plan/MultiRegion.md §12): the per-region slot reserve at admission, and the chat line a player gets when
+/// their area is hosted in another region and when it is back in theirs.
+/// </summary>
+internal sealed partial class DirectGateway
+{
+    private RegionPolicy Policy => TestRegionPolicy ?? _options.RegionPolicy ?? RegionPolicy.Default;
+
+    /// <summary>region-notice self-test: switches the notice settings without a new Gateway.</summary>
+    internal RegionPolicy? TestRegionPolicy;
+
+    /// <summary>When each player's last admitted session ended, for the reconnect grace of the reserve.</summary>
+    private readonly ConcurrentDictionary<ulong, DateTime> _leftAt = new();
+
+    /// <summary>
+    /// The slots other regions' reserves still hold against a player joining through <paramref name="region"/>.
+    /// Bots have no region and no reserve: their own region holds nothing for them, and they count only in the
+    /// cluster total. A player whose session ended within the reconnect grace keeps their slot.
+    /// </summary>
+    private int ReservedForOthers(ulong clientId, string region)
+    {
+        RegionPolicy policy = Policy;
+        if (policy.Reserve.Count == 0)
+            return 0;
+        if (
+            _leftAt.TryGetValue(clientId, out DateTime left)
+            && (DateTime.UtcNow - left).TotalSeconds <= policy.ReconnectGraceSeconds
+        )
+            return 0;
+        CostModel model = _costModel;
+        Dictionary<string, int> online = [];
+        foreach (ClientSession session in _clients.Values)
+            if (
+                session.Credential != null
+                && session.ClientId != clientId
+                && !IgnoredForRegion(session.ClientId, model)
+            )
+                online[session.IngressRegion] = online.GetValueOrDefault(session.IngressRegion) + 1;
+        return AdmissionBook.ReservedForOthers(
+            IgnoredForRegion(clientId, model) ? null : region,
+            policy.Reserve,
+            online
+        );
+    }
+
+    private void LogReserveRefusal(ulong clientId, string region, int players, int held)
+    {
+        if (_admission.ReserveRefuses(players, held) && players < _admission.Settings.MemberLimit)
+            Console.Error.WriteLine(
+                $"Rejected client {clientId} through region {region}: All open slots are reserved for players of other regions"
+                    + $" ({players} online, {held} held for other regions, cap {_admission.Settings.MemberLimit})"
+            );
+    }
+
+    private void RecordLeft(ClientSession session)
+    {
+        if (session.Credential == null)
+            return;
+        DateTime now = DateTime.UtcNow;
+        _leftAt[session.ClientId] = now;
+        if (_leftAt.Count > 4096)
+            foreach ((ulong id, DateTime at) in _leftAt)
+                if ((now - at).TotalSeconds > Policy.ReconnectGraceSeconds)
+                    _leftAt.TryRemove(id, out _);
+    }
+
+    private sealed class RegionNoticeState
+    {
+        public bool Cross;
+        public DateTime Since;
+        public bool Announced;
+        public DateTime LastAway = DateTime.MinValue;
+        public DateTime LastBack = DateTime.MinValue;
+    }
+
+    /// <summary>Per player: where their route stands for the notice. Balance loop thread only.</summary>
+    private readonly Dictionary<ulong, RegionNoticeState> _regionNotices = [];
+
+    /// <summary>Notice lines sent, and lines the repeat limit held back.</summary>
+    private long _regionNoticesSent,
+        _regionNoticesHeld;
+
+    /// <summary>region-notice self-test: receives (node, client, text) instead of the node's player-chat route.</summary>
+    internal Action<string, ulong, string>? TestNoticeSink;
+
+    /// <summary>
+    /// §12.2, once per balance pass: a player whose partition sits on a node of another region than the relay they
+    /// joined through gets one line once that has held for <c>delaySeconds</c>, and one when it is local again for
+    /// as long. At most one line per player and direction per <c>repeatSeconds</c>; a line the limit holds back is
+    /// not sent later.
+    /// </summary>
+    private void RegionNoticePass(
+        (ServedNode Node, PartitionReport Report)[] reports,
+        CostModel model,
+        DateTime now
+    )
+    {
+        RegionPolicy policy = Policy;
+        RegionNoticeOptions notice = policy.Notice;
+        if (!notice.Enabled)
+        {
+            _regionNotices.Clear();
+            return;
+        }
+        HashSet<ulong> seen = [];
+        foreach ((ServedNode node, PartitionReport report) in reports)
+        {
+            string nodeRegion = RegionOfNode(node.Node);
+            foreach (PartitionInfo partition in report.Partitions)
+            foreach (ulong client in partition.Clients)
+            {
+                if (
+                    IgnoredForRegion(client, model)
+                    || IngressRegionOf(client) is not { } ingress
+                    || !seen.Add(client)
+                )
+                    continue;
+                bool cross = ingress != nodeRegion;
+                if (!_regionNotices.TryGetValue(client, out RegionNoticeState? state))
+                    _regionNotices[client] = state = new RegionNoticeState
+                    {
+                        Cross = cross,
+                        Since = now,
+                    };
+                else if (state.Cross != cross)
+                {
+                    state.Cross = cross;
+                    state.Since = now;
+                }
+                if (state.Cross == state.Announced || (now - state.Since).TotalSeconds < notice.DelaySeconds)
+                    continue;
+                state.Announced = state.Cross;
+                DateTime last = cross ? state.LastAway : state.LastBack;
+                if ((now - last).TotalSeconds < notice.RepeatSeconds)
+                {
+                    _regionNoticesHeld++;
+                    continue;
+                }
+                if (cross)
+                    state.LastAway = now;
+                else
+                    state.LastBack = now;
+                _regionNoticesSent++;
+                string text = cross
+                    ? notice.AwayText.Replace("{region}", policy.DisplayName(nodeRegion))
+                    : notice.BackText;
+                Console.WriteLine(
+                    $"Region notice: client {client} ({ingress}) on {node.Node} ({nodeRegion}): {(cross ? "away" : "back")}"
+                );
+                SendPlayerChat(node, client, text);
+            }
+        }
+        foreach (ulong gone in _regionNotices.Keys.Where(id => !seen.Contains(id)).ToArray())
+            if (!_clients.ContainsKey(gone))
+                _regionNotices.Remove(gone);
+    }
+
+    private void SendPlayerChat(ServedNode node, ulong client, string text)
+    {
+        if (TestNoticeSink is { } sink)
+        {
+            sink(node.Node, client, text);
+            return;
+        }
+        string url =
+            ClusterUrl(node.Control, "player-chat")
+            + $"?steamId={client}&text={Uri.EscapeDataString(text)}";
+        _ = _http
+            .PostAsync(url, null)
+            .ContinueWith(task =>
+            {
+                if (task.IsFaulted)
+                    Console.Error.WriteLine(
+                        $"Region notice to {client} on {node.Node} failed: {task.Exception?.GetBaseException().Message}"
+                    );
+                else
+                    task.Result.Dispose();
+            });
+    }
+
+    /// <summary>region-notice self-test: one notice pass on the given reports and clock.</summary>
+    internal void RegionNoticePassForTest(
+        (PartitionReport Report, string Node)[] nodes,
+        CostModel model,
+        DateTime now
+    ) =>
+        RegionNoticePass(
+            [
+                .. nodes.Select(x =>
+                    (
+                        new ServedNode(
+                            x.Node,
+                            1,
+                            "",
+                            new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0)
+                        ),
+                        x.Report
+                    )
+                ),
+            ],
+            model,
+            now
+        );
+
+    internal (long Sent, long Held) RegionNoticeCounts => (_regionNoticesSent, _regionNoticesHeld);
+}

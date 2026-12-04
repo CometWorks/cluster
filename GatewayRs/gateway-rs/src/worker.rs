@@ -48,6 +48,8 @@ pub enum WorkerCmd {
     Flush,
     /// ClusterRegistry is gone and has forgotten every session: send every client to reconnect.
     IpcLost,
+    /// SE-2194: list the Steam server (true) or take it off the list (false). Steam worker only.
+    SteamAdvertise(bool),
     Status(crossbeam_channel::Sender<Vec<serde_json::Value>>),
     /// Steam worker only: the auth-session primitives, the browser row and its status.
     SteamAuth(crate::ipc::SteamAuth),
@@ -560,7 +562,7 @@ impl Worker {
                 let sessions = self.clients.iter().map(|(&id, client)| self.status_of(id, client, now)).collect();
                 let _ = reply.send(sessions);
             }
-            WorkerCmd::SteamAuth(_) | WorkerCmd::SteamSkins { .. } | WorkerCmd::SteamPublish(_) | WorkerCmd::SteamStatus(_) => {}
+            WorkerCmd::SteamAuth(_) | WorkerCmd::SteamSkins { .. } | WorkerCmd::SteamPublish(_) | WorkerCmd::SteamStatus(_) | WorkerCmd::SteamAdvertise(_) => {}
         }
     }
 

@@ -1321,13 +1321,19 @@ internal sealed partial class GatewayRegistry : IDisposable
         string? deploymentRevision = null,
         bool configurationVerified = false,
         string? configurationFailure = null,
-        bool liveness = false
+        bool liveness = false,
+        AccessLobbyReport? accessLobby = null
     )
     {
         lock (_lock)
         {
             RequireNotTestRejected(node);
             NodeRegistration current = RequireNode(node, epoch);
+            if (liveness)
+            {
+                current.AccessLobby = accessLobby;
+                current.AccessLobbyReportedAt = _clock();
+            }
             if (current.State == NodeState.Dead)
                 throw new RegistryConflictException($"Node '{node}' epoch {epoch} is dead");
             RecordManagedHeartbeat(
@@ -1449,6 +1455,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 );
             if (!finalizing || current.LeaseExpires < expires)
                 current.LeaseExpires = expires;
+            LinkLossHeard(current, now);
             foreach (PartitionVersion version in ownerships)
                 if (
                     _state.Partitions.TryGetValue(version.Partition, out PartitionOwnership? owner)
@@ -2319,7 +2326,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                             && !(
                                 _state.Nodes.TryGetValue(x.Node, out NodeRegistration? holder)
                                 && holder.Epoch == x.Epoch
-                                && LeaseHeld(holder, now)
+                                && (LeaseHeld(holder, now) || RegionPartitionGrace(holder, x, now))
                             )
                     )
                 )
@@ -5037,7 +5044,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             foreach (NodeRegistration end in new[] { source, target })
                 if (LapsedHeld(end, now))
                     throw new RegistryConflictException(
-                        $"Node '{end.Node}' epoch {end.Epoch} has a lapsed lease held by a network window; "
+                        $"Node '{end.Node}' epoch {end.Epoch} has a lapsed lease held by a network or link-loss window; "
                             + "no handover into or out of it until it heartbeats again"
                     );
             if (_state.Handovers.TryGetValue(id, out HandoverRecord? old))
@@ -9624,6 +9631,12 @@ internal sealed record NodeRegistration(
     /// (T-0053/T-0059). Reported by each heartbeat; a heartbeat that omits it counts as serving.</summary>
     public bool Serving { get; set; }
 
+    [JsonIgnore]
+    public AccessLobbyReport? AccessLobby { get; set; }
+
+    [JsonIgnore]
+    public DateTimeOffset AccessLobbyReportedAt { get; set; }
+
     /// <summary>When this incarnation started SERVING - registration for a normal node, the
     /// SetNodeSpare(false) activation for a spare, null while still a spare. The rotator counts
     /// lifetime from this, not from Registered: a spare idles first, and counting the idle time
@@ -9642,6 +9655,13 @@ internal sealed record NodeRegistration(
     /// store (GatewayRegistry.NodeUsesHostStore). False: the node keeps them in its own data dir.</summary>
     public bool HostStore { get; set; }
 }
+
+internal sealed record AccessLobbyReport(
+    long GridId,
+    long Generation,
+    Admin.LobbyPosition? Landing,
+    long MoveRevision = 0
+);
 
 internal sealed record WorldAuthority(
     string? Node,

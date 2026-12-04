@@ -5197,7 +5197,24 @@ internal sealed partial class PartitionPersistence
 
     private readonly HashSet<string> m_foreignDeleteDirectives = new(StringComparer.Ordinal);
 
-    private void ApplyDeletes(HttpClient client) =>
+    private bool m_emptyFoldersSwept;
+
+    private void ApplyDeletes(HttpClient client)
+    {
+        // SE-2226: once per start, the empty partition folders earlier builds left behind (they never removed one).
+        if (!m_emptyFoldersSwept && m_root != null)
+        {
+            m_emptyFoldersSwept = true;
+            System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+            int removed = PartitionSaveFile.RemoveEmptyFolders(Path.Combine(m_root, "saves"));
+            MyLog.Default?.WriteLineAndConsole(
+                "[ClusterPlugin] retention removed "
+                    + removed
+                    + " empty partition folder(s) at start in "
+                    + watch.ElapsedMilliseconds
+                    + " ms"
+            );
+        }
         // T-0340: with the host store the save root is the host's store root - the registry hands this node its host's
         // deletes - and the node's own data dir stays a root: an unmoved save is still catalogued there, held by this node.
         ApplyRetentionDeletes(
@@ -5209,6 +5226,7 @@ internal sealed partial class PartitionPersistence
             m_root,
             m_foreignDeleteDirectives
         );
+    }
 
     /// <summary>
     /// The node side of retention: GET /registry/deletions for <paramref name="node"/>, delete each named file under
@@ -5260,6 +5278,9 @@ internal sealed partial class PartitionPersistence
                 continue;
             }
             File.Delete(location);
+            // SE-2226: the partition's folder goes with its last save; the host store's folders stay (other processes).
+            if (location.StartsWith(legacyRoot, StringComparison.Ordinal))
+                PartitionSaveFile.RemoveIfEmpty(Path.GetDirectoryName(location));
             string tombstone =
                 JsonSerializer.Serialize(
                     new
@@ -6093,15 +6114,19 @@ internal sealed partial class PartitionPersistence
             if (!m_hostStore)
                 File.Delete(final);
         }
-        Directory.CreateDirectory(Path.GetDirectoryName(final));
         string partial = m_hostStore
             ? ClusterProtocol.HostSaveStore.Partial(final, m_node)
             : final + ".part";
-        long offset = File.Exists(partial) ? new FileInfo(partial).Length : 0;
-        if (offset > size)
+        // SE-2226: the partial file holds the folder from here on, so retention cannot remove it under the download.
+        long offset;
+        using (FileStream held = PartitionSaveFile.CreateInFolder(partial, FileMode.OpenOrCreate))
         {
-            File.Delete(partial);
-            offset = 0;
+            offset = held.Length;
+            if (offset > size)
+            {
+                held.SetLength(0);
+                offset = 0;
+            }
         }
         if (offset != 0)
             MyLog.Default?.WriteLineAndConsole(
@@ -8096,10 +8121,11 @@ internal sealed partial class PartitionPersistence
             {
                 if (!File.Exists(stored))
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(stored));
                     string temporary = m_hostStore
                         ? ClusterProtocol.HostSaveStore.Temporary(stored, m_node)
                         : stored + ".tmp";
+                    // SE-2226: the temporary holds the folder until the copy replaces it.
+                    PartitionSaveFile.CreateInFolder(temporary, FileMode.Create).Dispose();
                     File.Copy(location, temporary, true);
                     // T-0340: in the host store a file another node installed meanwhile is the same assigned save.
                     if (m_hostStore)

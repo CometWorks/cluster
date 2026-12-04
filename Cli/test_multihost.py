@@ -36,15 +36,21 @@ class HostsFileV2Test(unittest.TestCase):
         spec = cluster.validate_hosts_file(v2(), "polaris", Path(ROOT_PATH))
         self.assertTrue(cluster.is_multi_host(spec))
         self.assertEqual(spec["network"], {"internalNetworks": ["192.168.1.0/24"], "portBase": 0,
-                                           "networkWindows": ["03:50-04:08"]})
+                                           "networkWindows": ["03:50-04:08"],
+                                           "regionLink": {"rttMs": 0, "mtu": None, "holdSeconds": 180.0,
+                                                          "deadSeconds": 10.0}})
+        # SE-2194: a file without regions is one region with one implicit gateway on the gateway host.
+        self.assertEqual({h["region"] for h in spec["hosts"].values()}, {"home"})
+        self.assertEqual(spec["regions"], {"home": {"reserve": 0, "displayName": "HOME"}})
+        self.assertEqual([(g["host"], g["main"], g["steamSet"]) for g in spec["gateways"]], [("polaris", True, False)])
         polaris, ai = spec["hosts"]["polaris"], spec["hosts"]["ai"]
         self.assertEqual((polaris["ssh"], polaris["serverEnv"], polaris["runRoot"]), ("local", None, ROOT_PATH))
         self.assertEqual((ai["ssh"], ai["serverEnv"], ai["executorTokenFile"]),
                          ("factory@ai", "~/cluster-server/env.sh", "secrets/executor-ai.token"))
         self.assertEqual((ai["portSlots"], ai["portBase"]), (16, 0))
-        # The registry still receives only counts and floors (the v1 body), whatever the file adds.
+        # The registry receives the counts, floors and (SE-2195) the host's region, nothing else the file adds.
         self.assertEqual(set(cluster.hosts_file_request(spec, "x")["hosts"]["ai"]),
-                         {"serving", "spares", "ramFloorMb", "diskFloorMb"})
+                         {"serving", "spares", "ramFloorMb", "diskFloorMb", "region"})
 
     def test_the_committed_sample_validates(self):
         sample = Path.home() / "cluster-runs/regression/tools/t0321/hosts.sample.json"
@@ -100,6 +106,96 @@ class HostsFileV2Test(unittest.TestCase):
         self.assertFalse(cluster.is_multi_host(one))
         single = cluster.validate_hosts_file({"version": 2, "hosts": {"polaris": {"serving": 4}}}, "polaris")
         self.assertFalse(cluster.is_multi_host(single))
+
+
+def two_regions(**overrides):
+    """v2() with ai in region us and a relay on each host (Plan/MultiRegion.md §3)."""
+    data = v2()
+    data["hosts"]["polaris"]["region"] = "eu"
+    data["hosts"]["ai"]["region"] = "us"
+    data["network"]["regionLink"] = {"rttMs": 250, "holdSeconds": 120}
+    data["regions"] = {"eu": {"reserve": 4}, "us": {"reserve": 2, "displayName": "US East"}}
+    data["gateways"] = [{"host": "polaris", "steam": "0.0.0.0:27016", "publicAddress": "203.0.113.10"},
+                        {"host": "ai", "steam": "0.0.0.0:27017", "publicAddress": "203.0.113.10",
+                         "serverName": "Octahedron US"}]
+    data.update(overrides)
+    return data
+
+
+class RegionsTest(unittest.TestCase):
+    """SE-2194: regions, gateways and network.regionLink in a v2 hosts file."""
+
+    def problems(self, data) -> str:
+        with self.assertRaises(cluster.ClusterError) as caught:
+            cluster.validate_hosts_file(data, "polaris", Path(ROOT_PATH))
+        return str(caught.exception)
+
+    def test_two_regions_normalize(self):
+        spec = cluster.validate_hosts_file(two_regions(), "polaris", Path(ROOT_PATH))
+        self.assertEqual((spec["hosts"]["polaris"]["region"], spec["hosts"]["ai"]["region"]), ("eu", "us"))
+        self.assertEqual(spec["regions"], {"eu": {"reserve": 4, "displayName": "EU"},
+                                           "us": {"reserve": 2, "displayName": "US East"}})
+        self.assertEqual(spec["network"]["regionLink"], {"rttMs": 250, "mtu": None, "holdSeconds": 120,
+                                                         "deadSeconds": 10.0})
+        main, us = spec["gateways"]
+        self.assertEqual((main["main"], main["steam"], main["steamSet"], "ipcListen" in main),
+                         (True, "0.0.0.0:27016", True, False))
+        self.assertEqual((us["host"], us["region"], us["main"], us["steam"], us["serverName"], us["ipcListen"]),
+                         ("ai", "us", False, "0.0.0.0:27017", "Octahedron US", "192.168.1.20:27216"))
+
+    def test_a_host_without_region_takes_the_gateway_hosts(self):
+        data = two_regions()
+        del data["hosts"]["ai"]["region"]
+        data["gateways"] = [{"host": "polaris"}]
+        spec = cluster.validate_hosts_file(data, "polaris", Path(ROOT_PATH))
+        self.assertEqual(spec["hosts"]["ai"]["region"], "eu")
+
+    def test_a_long_rtt_lengthens_the_dead_time(self):
+        data = two_regions()
+        data["network"]["regionLink"]["rttMs"] = 2000
+        spec = cluster.validate_hosts_file(data, "polaris", Path(ROOT_PATH))
+        self.assertEqual(spec["network"]["regionLink"]["deadSeconds"], 11.0)
+
+    def test_se2088_one_public_address_and_steam_port_once(self):
+        data = two_regions()
+        data["gateways"][1]["steam"] = "0.0.0.0:27016"
+        self.assertIn("share Steam port 27016 on one public address (SE-2088)", self.problems(data))
+        # Unknown public addresses could be the same NAT: refused too.
+        for entry in data["gateways"]:
+            del entry["publicAddress"]
+        self.assertIn("SE-2088", self.problems(data))
+        # Distinct public addresses may share the port.
+        data["gateways"][0]["publicAddress"], data["gateways"][1]["publicAddress"] = "203.0.113.10", "198.51.100.7"
+        cluster.validate_hosts_file(data, "polaris", Path(ROOT_PATH))
+
+    def test_validation(self):
+        cases = [
+            (lambda d: d["gateways"].pop(1), "region us has serving nodes but no gateway"),
+            (lambda d: d["gateways"].pop(0), "the gateway host polaris needs an entry"),
+            (lambda d: d["gateways"].append({"host": "ai"}), "host ai has more than one gateway"),
+            (lambda d: d["hosts"]["ai"].update(region="eu"), "region eu has more than one gateway"),
+            (lambda d: d["hosts"]["ai"].update(region="US!"), "ai: region must match"),
+            (lambda d: d["gateways"][1].update(steam="ai:27017"), "gateways[1].steam must be \"ip:port\""),
+            (lambda d: d["gateways"][1].update(port=1), "gateways[1]: unknown key 'port'"),
+            (lambda d: d["gateways"][1].update(host="sdx0"), "gateways[1]: host 'sdx0' is not one of the hosts"),
+            (lambda d: d["gateways"][0].update(serverName="Octahedron US"), "serverName 'Octahedron US' is used twice"),
+            (lambda d: d["regions"].update(eu={"reserve": -1}), "regions.eu.reserve must be an integer"),
+            (lambda d: d["network"]["regionLink"].update(mtu=100), "network.regionLink.mtu must be a number"),
+            (lambda d: d["network"]["regionLink"].update(jitter=20), "network.regionLink: unknown key 'jitter'"),
+            (lambda d: d.update(gateways=[]), "gateways must be a non-empty list"),
+        ]
+        for change, expected in cases:
+            data = two_regions()
+            change(data)
+            self.assertIn(expected, self.problems(data))
+
+    def test_direct_true_is_the_hosts_direct_port(self):
+        data = two_regions()
+        data["hosts"]["ai"]["portBase"] = 100
+        data["hosts"]["ai"]["portSlots"] = 4
+        data["gateways"][1]["direct"] = True
+        spec = cluster.validate_hosts_file(data, "polaris", Path(ROOT_PATH))
+        self.assertEqual(spec["gateways"][1]["direct"], "192.168.1.80:27216")
 
 
 class Fixture(unittest.TestCase):
@@ -726,6 +822,102 @@ class MultiHostStartTest(Fixture):
         self.assertTrue(script.startswith('. "$HOME"/cluster-server/env.sh && CLUSTER_NODE_HOST=ai exec "$CLUSTER_ARCHIVE/cli/cluster"'))
         self.assertIn(f"--root {self.root} hostd start --host ai --fresh", script)
         self.assertIsNone(stdin)
+
+
+class RegionRelayStartTest(Fixture):
+    """SE-2194: the Gateway's --region/--region-relays and cluster-hostd's region relay."""
+
+    def test_the_gateway_gets_the_region_relays_file(self):
+        self.write_hosts(two_regions())
+        instance = self.make("polaris")
+        args = instance.region_relay_args(instance.config.topology())
+        self.assertEqual(args, ["--region", "eu", "--region-relays", str(self.root / "region-relays.json")])
+        relays = json.loads((self.root / "region-relays.json").read_text())["relays"]
+        self.assertEqual(relays, [{"id": "ai", "region": "us", "ipcListen": "192.168.1.20:27216",
+                                   "steam": "0.0.0.0:27017", "direct": None, "serverName": "Octahedron US",
+                                   "holdSeconds": 120, "deadSeconds": 10.0, "linkMtu": 0}])
+
+    def test_the_region_link_mtu_rides_in_the_relays_file_and_reaches_every_node(self):
+        """SE-2220: the Registry hands the path MTU to the relays (nodeLinkMtu) and the nodes cap their ends."""
+        data = two_regions()
+        data["network"]["regionLink"]["mtu"] = 900
+        self.write_hosts(data)
+        self.secrets()
+        instance = self.make("polaris")
+        instance.region_relay_args(instance.config.topology())
+        relays = json.loads((self.root / "region-relays.json").read_text())["relays"]
+        self.assertEqual([relay["linkMtu"] for relay in relays], [900])
+        region = self.make("ai")
+        region.config.nodes, region.config.retired_nodes = [], []
+        self.assertEqual(NodeEnvironmentTest.env_of(self, region)["CLUSTER_LINK_MTU"], "900")
+
+    def test_a_small_region_link_mtu_warns_what_it_costs(self):
+        """SE-2220: 1072 and more fits LiteNetLib's 1024-byte payload with IPv6 and UDP headers."""
+        for mtu, expected in ((None, 0), (0, 0), (1380, 0), (1280, 0), (1072, 0), (1071, 1), (576, 1)):
+            data = two_regions()
+            data["network"]["regionLink"]["mtu"] = mtu
+            warnings = cluster.link_mtu_warnings(cluster.validate_hosts_file(data, "polaris", Path(ROOT_PATH)))
+            self.assertEqual(len(warnings), expected, (mtu, warnings))
+        self.assertIn("at most 528-byte datagrams instead of 1024", warnings[0])
+
+    def test_the_reserve_and_the_notice_ride_in_the_relays_file(self):
+        """SE-2196: regions (reserve, displayName) and regionNotice go to the Gateway in the same file."""
+        notice = {"enabled": False, "delaySeconds": 10, "awayText": "Hosted in {region}"}
+        self.write_hosts(two_regions(regionNotice=notice))
+        instance = self.make("polaris")
+        instance.region_relay_args(instance.config.topology())
+        written = json.loads((self.root / "region-relays.json").read_text())
+        self.assertEqual(written["regions"], {"eu": {"reserve": 4, "displayName": "EU"},
+                                              "us": {"reserve": 2, "displayName": "US East"}})
+        self.assertEqual(written["regionNotice"], notice)
+        self.write_hosts(two_regions())
+        instance = self.make("polaris")
+        instance.region_relay_args(instance.config.topology())
+        self.assertNotIn("regionNotice", json.loads((self.root / "region-relays.json").read_text()))
+
+    def test_an_unknown_notice_key_is_refused(self):
+        with self.assertRaises(cluster.ClusterError) as caught:
+            cluster.validate_hosts_file(two_regions(regionNotice={"enable": True}), "polaris", Path(ROOT_PATH))
+        self.assertIn("regionNotice takes only", str(caught.exception))
+
+    def test_a_single_region_file_adds_only_the_region(self):
+        self.write_hosts()
+        instance = self.make("polaris")
+        self.assertEqual(instance.region_relay_args(instance.config.topology()), ["--region", "home"])
+        self.assertEqual(instance.region_relay_args(None), [])
+        self.assertFalse((self.root / "region-relays.json").exists())
+
+    def test_hostd_starts_the_relay_only_on_a_region_host_with_the_token_in_env(self):
+        self.write_hosts(two_regions())
+        self.secrets(join="J" * 44)
+        spawned = []
+
+        def fake_spawn(name, argv, env, cwd=None):
+            spawned.append((name, argv, env))
+            return type("P", (), {"pid": 4242})()
+        for host, expected in (("polaris", 0), ("ai", 1)):
+            instance = self.make(host)
+            with patch.object(instance, "_spawn", fake_spawn), \
+                    patch.object(instance, "gateway_rs_binary", lambda: Path("/opt/gateway-rs")), \
+                    patch.object(cluster_hostd, "stop_region_relay", lambda root, timeout=10: None):
+                cluster_hostd.start_region_relay(instance, self.root, host, log=lambda *_: None)
+            self.assertEqual(len(spawned), expected, host)
+        name, argv, env = spawned[0]
+        self.assertEqual(name, "region-relay")
+        self.assertEqual(argv[2:], ["/opt/gateway-rs", "--ipc", "tcp://192.168.1.20:27216", "--gateway-id", "ai",
+                                    "--region", "us", "--ipc-dead-seconds", "10"])
+        self.assertEqual(env["CLUSTER_RELAY_TOKEN"], "J" * 44)
+        self.assertNotIn("J" * 44, " ".join(argv))
+        self.assertEqual((self.root / cluster_hostd.REGION_RELAY_PID).read_text().strip(), "4242")
+
+    def test_stop_ends_the_relay_process_group(self):
+        process = cluster.subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(process.kill)
+        (self.root / cluster_hostd.REGION_RELAY_PID).write_text(f"{process.pid}\n")
+        self.assertEqual(cluster_hostd.stop_region_relay(self.root, timeout=5), process.pid)
+        self.assertIsNotNone(process.wait(5))
+        self.assertFalse((self.root / cluster_hostd.REGION_RELAY_PID).exists())
+        self.assertIsNone(cluster_hostd.stop_region_relay(self.root))
 
 
 class HostdProcessTest(Fixture):

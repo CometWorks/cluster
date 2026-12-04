@@ -39,6 +39,9 @@ from cluster import Cluster, ClusterError, Config, wait_until  # noqa: E402  (th
 from se_remote import RemoteAPI  # noqa: E402
 import testplugin  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "multiregion"))
+import remote as multiregion  # noqa: E402  (SE-2190 two-host mode, CLUSTER_MR=1)
+
 HOST = hostenv.HOST
 #: The test utility plugin's role folders, once built (None: disabled or not yet built).
 TEST_PLUGIN: dict | None = None
@@ -124,10 +127,20 @@ class Bench:
         # which the registry refuses once node control is active (node_id_retired / node_not_planned).
         # Off, the registry never activates it (no hosts file, no runtime target) and accepts nodes
         # outside a plan exactly as before.
+        # SE-2190: the two-host rig runs every scenario across two hosts. A multi-host start needs node
+        # control, so a scenario that starts nodes by name or reuses a node id fails there; the rig's
+        # summary reports that apart from what the delay breaks.
+        hosts_file = None
+        if multiregion.enabled():
+            hosts_file = multiregion.hosts_file(self.run_root, regular_nodes, spare_nodes)
+            node_control = True
         self.cluster = Cluster(Config(root=self.run_root, regular_nodes=regular_nodes, spare_nodes=spare_nodes,
                                       world_template=world_template, split_step=split_step,
                                       steam_listen=None, administrators=list(administrators or []),
-                                      node_control=node_control, kick_timeout_seconds=kick_timeout_seconds))
+                                      node_control=node_control, kick_timeout_seconds=kick_timeout_seconds,
+                                      **({"hosts_file": hosts_file} if hosts_file else {})))
+        self.log_mirror = None
+        self.regular_nodes = regular_nodes
         self.apis: dict[int, RemoteAPI] = {}
         self.clients: dict[object, Client] = {}
         self._positive_control: set[str] = set()
@@ -176,9 +189,21 @@ class Bench:
         should not pay for three."""
         self.cluster.kill()
         self.cluster.prepare(wipe=True)   # a bench run root is always reset
+        if multiregion.enabled():
+            # A selection that names every process is a full start, which a multi-host start can do.
+            if nodes is not None and set(nodes) == {node.node_id for node in self.cluster.config.nodes}:
+                nodes = None
+            multiregion.prepare(self.run_root, HOST.package, HOST.test_root)
+            if self.log_mirror is None:
+                self.log_mirror = multiregion.LogMirror(self.run_root).start()
         self.cluster.start(nodes)
         # Serving, not just "Game ready": lanes spawn fixtures right after this returns (SE-1804).
         self.cluster.wait_ready(nodes=nodes, serving=True)
+        if multiregion.enabled() and nodes is None:
+            multiregion.start_remote_nodes(self.cluster, self.regular_nodes)
+            self.cluster.config.nodes = multiregion.node_specs(self.cluster, self.run_root)
+            multiregion.install_node_token(self.cluster)
+            self.record("multiregion-nodes.json", [vars(spec) for spec in self.cluster.config.nodes])
 
     def remote_port(self, port: int) -> int:
         """The scenarios name ports as 24158 + n; the bench runs them at the host's base + n."""
@@ -356,6 +381,10 @@ class Bench:
             client.stop()
         self.clients.clear()
         self.cluster.kill()
+        if self.log_mirror is not None:
+            self.log_mirror.stop()
+            self.log_mirror = None
+            self.result.artifacts += multiregion.collect(self.run_root, self.dir)
         # Logs are evidence: copy them before the run root is reused. The game logs of every
         # client and the Magnetar log of every node live one level down.
         logs = sorted(self.run_root.glob("*.log")) + sorted(self.run_root.glob("client-*/home/.config/SpaceEngineers/SpaceEngineers_*.log")) \
