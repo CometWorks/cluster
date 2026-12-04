@@ -107,6 +107,50 @@ internal static partial class SelfTest
             Scenario(
                 (registry, advance, m1, r1, r2, beat) =>
                 {
+                    // SE-2199 (v-ll3 on the two-machine bed): the window closed on the region node's own heartbeat,
+                    // which carries no partitions, and the lease sweep ran in the same second, before the node's
+                    // partition heartbeat. Its partitions had lapsed 17 s before, inside the window, and expired: the
+                    // player's partition went to another node while the player stayed on the first.
+                    advance(25);
+                    beat(m1);
+                    registry.ExpireLeases();
+                    registry.Heartbeat(r1.Node, r1.Epoch, []);
+                    registry.Heartbeat(r2.Node, r2.Epoch, []);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Owner(registry, 7) == "r1" && Owner(registry, 8) == "r2",
+                        S,
+                        "return: partitions that lapsed in the window wait a TTL for their node's partition heartbeat"
+                    );
+                    advance(1);
+                    beat(r1);
+                    beat(r2);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Owner(registry, 7) == "r1" && Owner(registry, 8) == "r2",
+                        S,
+                        "return: the partition heartbeat renews them"
+                    );
+                    // A partition its node stops reporting expires as before: its lease plus one TTL of grace.
+                    for (int i = 0; i < 5; i++)
+                    {
+                        advance(5);
+                        beat(m1);
+                        registry.Heartbeat(r1.Node, r1.Epoch, []);
+                        beat(r2);
+                    }
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Owner(registry, 7) != "r1",
+                        S,
+                        "return: a partition its node no longer reports expires after the grace"
+                    );
+                }
+            );
+
+            Scenario(
+                (registry, advance, m1, r1, r2, beat) =>
+                {
                     for (int i = 0; i < 4; i++) // 40 s silent: lapsed at 10 s, the 30 s window runs out at 40 s
                     {
                         advance(10);
