@@ -95,15 +95,21 @@ internal static partial class SelfTest
                 $"handover-silent-source-tee: hung: failure={capped?.Message ?? "none"} after {waited.Elapsed.TotalSeconds:F1}s "
                     + $"owner={hung.Owner} notices=[{string.Join(", ", hungNotices)}]"
             );
+            // Joined with SE-2235 the cap declares the source's epoch dead, so the rollback's thaw of it fails too
+            // (ownership fenced) and the failure is an AggregateException around the cap's TimeoutException.
             Check(
-                capped is TimeoutException && capped.Message.Contains("within the cap"),
+                (capped is AggregateException all ? all.Flatten().InnerExceptions : [capped]).Any(e =>
+                    e is TimeoutException && e.Message.Contains("within the cap")
+                ),
                 "the wait for a hung source did not end at the cap: " + capped
             );
             Check(
                 waited.Elapsed < TimeSpan.FromSeconds(9),
                 $"the capped wait took {waited.Elapsed.TotalSeconds:F1}s"
             );
-            Check(hung.Owner == "source", "the partition is owned by " + hung.Owner);
+            // The source is declared dead, so its partition is not thawed there: the dead-node path recovers it from its
+            // last catalogued save (not scripted here). It never goes to the target.
+            Check(hung.Owner != "target", "the partition is owned by " + hung.Owner);
             Check(
                 hung.Count("target commit") == 0,
                 "the target committed without the source's tee"
