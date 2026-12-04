@@ -10742,8 +10742,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // Restore acknowledged switches. A switch interrupted after it starts changing the route
         // cannot tell which node processed it, so that session rejoins after the rollback.
         List<ClientSession> switchedSessions = [];
-        ClientSession? incompleteSwitch = null;
-        bool routeChangeStarted = false;
+        // SE-2199: the sessions whose switch to the target has not finished, and whether its route change began. A
+        // crew switches in parallel, so more than one can be unfinished when the import fails. Under its own lock.
+        Dictionary<ClientSession, bool> incompleteSwitches = [];
+        bool IsIncomplete(ClientSession session)
+        {
+            lock (incompleteSwitches)
+                return incompleteSwitches.ContainsKey(session);
+        }
         // T-0369: the capture those sessions left the source with; an abort hands each its view back there.
         HandoverCapture? switchedWith = null;
         // T-0369: clients the TARGET adopted. Their replication view moved on there, so the captured view is stale:
@@ -10765,7 +10771,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     {
                         if (
                             (committed || safeRoute)
-                            && !ReferenceEquals(each, incompleteSwitch)
+                            && !IsIncomplete(each)
                             && each.BackendEndpoint.Equals(committed ? backend : sourceBackend)
                             && RouteHealthy(each)
                         )
@@ -10910,27 +10916,55 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // The pre-import capture: it carries every client's view (checked right after the capture), which a
             // rollback during the import hands back to the source (self-test handover-import-failure-readopts).
             switchedWith = handover;
-            Task switching = Task.Run(() =>
-            {
-                foreach (ClientSession each in sessions)
-                {
-                    each.SuppressJoinMessages = true;
-                    // Arm the target-readiness detector before the connect packet is relayed (see AttachBackend below).
-                    lock (each.RelayLock)
+            // SE-2199 (the 0.3.47 soak): each session's switch waits for the source's detach ack and the target's attach
+            // ack, two round trips over a delayed link for a relay-ingress client. One session after another, a crew of 7
+            // took 6.1 s at 220 ms; in parallel it takes about one switch. Each session keeps its own detach-before-attach
+            // order inside SwitchBackend.
+            Task switching = Task.WhenAll(
+                sessions.Select(each =>
+                    Task.Run(() =>
                     {
-                        each.TargetServerPacketSeen = false;
-                        each.TargetReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    }
-                    each.BufferServerPackets = true;
-                    incompleteSwitch = each;
-                    SwitchBackend(each, backend, out routeChangeStarted, abandonSwitch.Token);
-                    incompleteSwitch = null;
-                    lock (switchedSessions)
-                        switchedSessions.Add(each);
-                    lock (each.RelayLock)
-                        each.ValidationLink = each.Link;
-                }
-            });
+                        each.SuppressJoinMessages = true;
+                        // Arm the target-readiness detector before the connect packet is relayed (see AttachBackend below).
+                        lock (each.RelayLock)
+                        {
+                            each.TargetServerPacketSeen = false;
+                            each.TargetReady = new(
+                                TaskCreationOptions.RunContinuationsAsynchronously
+                            );
+                        }
+                        each.BufferServerPackets = true;
+                        lock (incompleteSwitches)
+                            incompleteSwitches[each] = false;
+                        // The out parameter is a reference: a switch that throws after its route change began still
+                        // says so here.
+                        bool routeChangeStarted = false;
+                        bool done = false;
+                        try
+                        {
+                            SwitchBackend(
+                                each,
+                                backend,
+                                out routeChangeStarted,
+                                abandonSwitch.Token
+                            );
+                            done = true;
+                        }
+                        finally
+                        {
+                            lock (incompleteSwitches)
+                                if (done)
+                                    incompleteSwitches.Remove(each);
+                                else
+                                    incompleteSwitches[each] = routeChangeStarted;
+                        }
+                        lock (switchedSessions)
+                            switchedSessions.Add(each);
+                        lock (each.RelayLock)
+                            each.ValidationLink = each.Link;
+                    })
+                )
+            );
             try
             {
                 handover = await ImportWithFallback(
@@ -11260,8 +11294,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ReportHandoverFailure(transferId, partition, failure);
             if (!committed)
             {
-                if (!routeChangeStarted)
-                    incompleteSwitch = null;
+                // A switch whose route change never began left the client where it was.
+                ClientSession[] unconfirmed;
+                lock (incompleteSwitches)
+                {
+                    foreach (
+                        ClientSession each in incompleteSwitches
+                            .Where(x => !x.Value)
+                            .Select(x => x.Key)
+                            .ToArray()
+                    )
+                        incompleteSwitches.Remove(each);
+                    unconfirmed = [.. incompleteSwitches.Keys];
+                }
                 List<Exception> cleanupFailures = [];
                 // Every session that made it onto the target goes back to the source, which is still
                 // holding the partition frozen; one that fails to come back is disconnected below.
@@ -11272,16 +11317,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // SE-2237: a switch still unconfirmed when the import failed or the target fell silent goes back like a
                 // confirmed one, and is re-adopted on the source with its captured view: the target never got its
                 // CLIENT_CONNECTED, so it cannot have adopted it. Only a session replayed to the target ends.
-                if (
-                    incompleteSwitch is { } unconfirmedSwitch
-                    && !ReferenceEquals(unconfirmedSwitch.ConnectReplayedOn, GetNodeLink(backend))
+                foreach (
+                    ClientSession unconfirmedSwitch in unconfirmed.Where(x =>
+                        !ReferenceEquals(x.ConnectReplayedOn, GetNodeLink(backend))
+                    )
                 )
                 {
                     Console.WriteLine(
                         $"Client {unconfirmedSwitch.ClientId}'s switch to {backend} was unconfirmed; taking it back to the source"
                     );
                     switchedSessions.Add(unconfirmedSwitch);
-                    incompleteSwitch = null;
+                    lock (incompleteSwitches)
+                        incompleteSwitches.Remove(unconfirmedSwitch);
                 }
                 foreach (ClientSession each in switchedSessions)
                 {
@@ -11504,13 +11551,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
                 foreach (ClientSession each in sessions)
                     DiscardServerBacklog(each);
-                if (incompleteSwitch is { Client.Connected: true })
-                {
-                    Console.WriteLine(
-                        $"Ending client {incompleteSwitch.ClientId}'s session after an unconfirmed handover switch"
-                    );
-                    incompleteSwitch.Client?.Disconnect();
-                }
+                ClientSession[] stillIncomplete;
+                lock (incompleteSwitches)
+                    stillIncomplete = [.. incompleteSwitches.Keys];
+                foreach (ClientSession each in stillIncomplete)
+                    if (each is { Client.Connected: true })
+                    {
+                        Console.WriteLine(
+                            $"Ending client {each.ClientId}'s session after an unconfirmed handover switch"
+                        );
+                        each.Client?.Disconnect();
+                    }
                 foreach (ClientSession each in stranded)
                     each.Client?.Disconnect();
                 foreach (ClientSession each in unadopted)

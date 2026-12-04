@@ -100,7 +100,8 @@ internal static partial class SelfTest
             Func<string, int, int?> respond,
             Func<string, bool>? acknowledge = null,
             bool leaveDuringDetach = false,
-            int clients = 1
+            int clients = 1,
+            int ackDelayMs = 0
         )
         {
             Clients = Enumerable.Range(0, clients).Select(i => Client + (ulong)i).ToArray();
@@ -317,17 +318,23 @@ internal static partial class SelfTest
                         return;
                     if (kind == "attach")
                         _attachedTo[frameClient] = endpoint;
-                    _relay!.Send(
-                        RelayIpcType.NodeControl,
-                        0,
-                        new
-                        {
-                            clientId = frameClient,
-                            session = SessionOf(frameClient),
-                            endpoint,
-                            kind = kind + "Ack",
-                        }
-                    );
+                    void SendAck() =>
+                        _relay!.Send(
+                            RelayIpcType.NodeControl,
+                            0,
+                            new
+                            {
+                                clientId = frameClient,
+                                session = SessionOf(frameClient),
+                                endpoint,
+                                kind = kind + "Ack",
+                            }
+                        );
+                    // SE-2199: a node link with a round trip (a relay-ingress client over a delayed region link).
+                    if (ackDelayMs > 0)
+                        _ = Task.Delay(ackDelayMs).ContinueWith(_ => SendAck());
+                    else
+                        SendAck();
                 }
                 // gateway-rs replays the client's connect to the link it is now on; the node's first answer is the target traffic.
                 else if (message.Type == RelayIpcType.ReplayConnect)
