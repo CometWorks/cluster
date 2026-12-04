@@ -11316,7 +11316,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // SE-2199 (mr-design's freeze case 1): the paused line went out 41 ms before the re-adopt, to a client
                 // that was no player on the source yet, and was lost. It goes out once the clients are back.
                 if (!targetFenced && captured)
-                    AnnounceHeld(transferId, partition);
+                    AnnounceHeld(transferId, partition, switchedSessions.Select(x => x.ClientId));
                 bool sourceHadNoCapture = false;
                 if (captured && targetFenced)
                 {
@@ -12351,14 +12351,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     }
 
     /// <summary>The paused line of a held source, unless reconciliation released it meanwhile.</summary>
-    private void AnnounceHeld(string transferId, ulong partition)
+    private void AnnounceHeld(
+        string transferId,
+        ulong partition,
+        IEnumerable<ulong>? clients = null
+    )
     {
         lock (_heldPartitions)
             if (
                 _heldSources.ContainsKey(transferId)
                 && _heldPartitions.TryAdd(transferId, partition)
             )
-                RaiseHeld(partition, true);
+                RaiseHeld(partition, true, clients);
     }
 
     private void NoteReleased(string transferId)
@@ -12368,8 +12372,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 RaiseHeld(partition, false);
     }
 
-    private void RaiseHeld(ulong partition, bool held)
+    private void RaiseHeld(ulong partition, bool held, IEnumerable<ulong>? clients = null)
     {
+        if (clients != null)
+            NoteHeldClients(partition, clients);
         try
         {
             HeldPartitionChanged?.Invoke(partition, held);
