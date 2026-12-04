@@ -34,17 +34,22 @@ JITTER_MS = int(os.environ.get("SE2192_JITTER_MS", "20"))
 # a client aboard. capture: begun -> captured (a remote source's capture call; to a main target its answer carries the
 # sector in one more slow-start round). import: captured -> imported (the call and the target's grant check; the client
 # sessions' node-link binding moves meanwhile). client: imported -> adopted (one adopt-ready call per client that the
-# target answers once it adopted the client). finish: adopted -> unfrozen (the target's commit, or for a main target the
-# remote source's tee becoming durable).
+# target answers once it adopted the client; to a main target, whose import is fast, the remote source's detach ack that
+# the binding move waits for). finish: adopted -> unfrozen (a remote target's commit; for a main target nothing crosses
+# the link: the remote source's tee and release complete after the client is unfrozen).
 LINK_ROUND_TRIPS = {
     "main-remote": {"capture": 0, "import": 2, "client": 1, "finish": 1},
     "remote-remote": {"capture": 1, "import": 2, "client": 1, "finish": 1},
-    "remote-main": {"capture": 2, "import": 0, "client": 0, "finish": 1},
+    "remote-main": {"capture": 2, "import": 0, "client": 1, "finish": 0},
 }
 # SE-2237's budget over main <-> main, in round trips: on total time for the remote targets, on the client's freeze
 # for remote -> main (whose source release comes after the client is back).
 BUDGET_ROUND_TRIPS = {"main-remote": 4, "remote-remote": 5}
 FREEZE_BUDGET_ROUND_TRIPS = {"remote-main": 2}
+# With CLUSTER_MR_IMPAIR=loss1 a lost segment costs a TCP retransmission timeout (200 ms minimum on Linux, about one
+# round trip here) in a few handovers, so a median moves by chance. Under loss the budgets bound the p95 instead, with
+# one round trip more for that retransmission.
+LOSS = os.environ.get("CLUSTER_MR_IMPAIR", "").startswith("loss")
 CLIENT = 1
 
 
@@ -141,6 +146,7 @@ def p2_remote_client_handover(bench) -> None:
             "stateGapsMedianMs": {k: round(statistics.median(v)) for k, v in gaps.items()},
             "clientMaxStateSyncGapMedianMs": round(statistics.median(syncs), 1) if syncs else None,
             "clientMaxStateSyncGapMaxMs": round(max(syncs), 1) if syncs else None,
+            "clientMaxStateSyncGapP95Ms": round(_percentile(syncs, 0.95), 1) if syncs else None,
             "clientDeliveryPauses": sum(leg["deliveryPauses"] or 0 for leg in legs),
         }
     bench.record("client-handover-summary", summary)
@@ -171,18 +177,19 @@ def _check_round_trips(bench, rows: dict[str, list[dict]], summary: dict) -> Non
                for label, parts in segments.items() if label != "main-main"}
     bench.record("segments", {"ms": segments, "round-trips": counted, "expected": LINK_ROUND_TRIPS})
     print("link round trips per segment:", json.dumps(counted))
+    total, freeze = ("p95Ms", "clientMaxStateSyncGapP95Ms") if LOSS else ("medianMs", "clientMaxStateSyncGapMedianMs")
+    extra = 1 if LOSS else 0
     for label, n in BUDGET_ROUND_TRIPS.items():
         if label in summary:
-            bench.check(f"{label}: a client handover takes at most {n} round trips ({n * rtt} ms) longer than main-main",
-                        summary[label]["medianMs"] <= local["medianMs"] + n * rtt,
-                        json.dumps({label: summary[label]["medianMs"], "main-main": local["medianMs"]}))
+            bench.check(f"{label}: a client handover takes at most {n + extra} round trips ({(n + extra) * rtt} ms) longer "
+                        f"than main-main ({total})",
+                        summary[label][total] <= local[total] + (n + extra) * rtt,
+                        json.dumps({label: summary[label][total], "main-main": local[total]}))
     for label, n in FREEZE_BUDGET_ROUND_TRIPS.items():
-        if label in summary and summary[label]["clientMaxStateSyncGapMedianMs"] is not None:
-            bench.check(f"{label}: the client is frozen at most {n} round trips longer than main-main",
-                        summary[label]["clientMaxStateSyncGapMedianMs"]
-                        <= (local["clientMaxStateSyncGapMedianMs"] or 0) + n * rtt,
-                        json.dumps({label: summary[label]["clientMaxStateSyncGapMedianMs"],
-                                    "main-main": local["clientMaxStateSyncGapMedianMs"]}))
+        if label in summary and summary[label][freeze] is not None:
+            bench.check(f"{label}: the client is frozen at most {n + extra} round trips longer than main-main ({freeze})",
+                        summary[label][freeze] <= (local[freeze] or 0) + (n + extra) * rtt,
+                        json.dumps({label: summary[label][freeze], "main-main": local[freeze]}))
     for label, expected in LINK_ROUND_TRIPS.items():
         if label in counted:
             bench.check(f"{label}: crosses the link no more often than MultiRegion.md counts {expected}",

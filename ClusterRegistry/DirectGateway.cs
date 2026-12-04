@@ -6403,6 +6403,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             EnsureCurrentClientSession(session);
             link.Clients[session.ClientId] = session;
+            if (!ReferenceEquals(session.ConnectReplayedOn, link))
+                session.ConnectReplayedOn = null;
             session.Link = link;
             session.BackendEndpoint = link.Endpoint;
         }
@@ -6431,14 +6433,22 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private bool WaitForSwitchSignal(
         ClientSession session,
         ManualResetEventSlim signal,
-        TimeSpan timeout
+        TimeSpan timeout,
+        CancellationToken abandon = default
     )
     {
         bool signalled;
         try
         {
+            using CancellationTokenSource? linked = abandon.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(
+                    session.SessionCancellation.Token,
+                    abandon
+                )
+                : null;
             signalled =
-                timeout > TimeSpan.Zero && signal.Wait(timeout, session.SessionCancellation.Token);
+                timeout > TimeSpan.Zero
+                && signal.Wait(timeout, linked?.Token ?? session.SessionCancellation.Token);
         }
         catch (OperationCanceledException)
         {
@@ -6458,7 +6468,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private void SwitchBackend(
         ClientSession session,
         IPEndPoint backend,
-        out bool routeChangeStarted
+        out bool routeChangeStarted,
+        CancellationToken abandon = default
     )
     {
         routeChangeStarted = false;
@@ -6482,7 +6493,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             NodeLink target = GetNodeLink(backend);
             ConnectBackend(target);
-            if (!WaitForSwitchSignal(session, LinkSignal(session, target), timeout))
+            if (!WaitForSwitchSignal(session, LinkSignal(session, target), timeout, abandon))
                 throw new TimeoutException("Timed out connecting backend " + backend);
             lock (target.Sync)
             {
@@ -6500,9 +6511,27 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 // SE-2235: a timeout here is its own exception, so a handover rollback can tell a target cut off
                 // mid-detach from other failures (FencedHandover keeps such a client on its source).
-                if (
+                // SE-2237: a link that only got an attach it never acknowledged, and no CLIENT_CONNECTED, never had the
+                // client as a player and was never sent its packets (switching holds them). Its detach follows the
+                // attach on the same reliable ordered link, so the node drops the binding in order, and a late attach
+                // ack finds no attaching link and is ignored: the switch does not wait for an ack a silent node cannot
+                // send. Any other link acks first, so the client is never bound to two backends.
+                bool unconfirmed;
+                lock (session.RelayLock)
+                    unconfirmed =
+                        ReferenceEquals(session.AttachingLink, source)
+                        && !ReferenceEquals(session.AttachedLink, source)
+                        && !ReferenceEquals(session.ConnectReplayedOn, source);
+                if (unconfirmed)
+                {
+                    SendDetach(source, session);
+                    lock (session.RelayLock)
+                        if (ReferenceEquals(session.DetachingLink, source))
+                            session.DetachingLink = null;
+                }
+                else if (
                     SendDetach(source, session)
-                    && !WaitForSwitchSignal(session, session.DetachCompleted, timeout)
+                    && !WaitForSwitchSignal(session, session.DetachCompleted, timeout, abandon)
                 )
                     throw new DetachTimeoutException(
                         "Timed out detaching source backend " + source.Endpoint
@@ -6521,7 +6550,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 Attach(session, target);
                 TimeSpan remaining = attachDeadline - DateTimeOffset.UtcNow;
-                if (!WaitForSwitchSignal(session, session.AttachCompleted, remaining))
+                if (!WaitForSwitchSignal(session, session.AttachCompleted, remaining, abandon))
                     throw new IOException(
                         "Backend failed to attach client during switch " + backend
                     );
@@ -10864,6 +10893,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // prepare sets up the network state the player needs). The partition is frozen on the source since the
             // capture, so the earlier detach changes nothing the player sees; an abort restores the source as before.
             safeRoute = false;
+            // SE-2237: an import that fails stops a switch still waiting on the target (a silent target never acks the
+            // attach), which the rollback then takes back to the source.
+            using CancellationTokenSource abandonSwitch = new();
             // The pre-import capture: it carries every client's view (checked right after the capture), which a
             // rollback during the import hands back to the source (self-test handover-import-failure-readopts).
             switchedWith = handover;
@@ -10880,7 +10912,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     }
                     each.BufferServerPackets = true;
                     incompleteSwitch = each;
-                    SwitchBackend(each, backend, out routeChangeStarted);
+                    SwitchBackend(each, backend, out routeChangeStarted, abandonSwitch.Token);
                     incompleteSwitch = null;
                     lock (switchedSessions)
                         switchedSessions.Add(each);
@@ -10918,6 +10950,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             catch
             {
                 // The rollback below reads which sessions switched: let the switch finish first.
+                abandonSwitch.Cancel();
                 try
                 {
                     await switching;
@@ -11166,6 +11199,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // SE-2235: sessions whose way back timed out on the target's detach ack (the target cut off). They go
                 // back without it once the target is fenced or held below; only then may the ack be skipped.
                 List<ClientSession> awaitingFence = [];
+                // SE-2237: a switch still unconfirmed when the import failed or the target fell silent goes back like a
+                // confirmed one, and is re-adopted on the source with its captured view: the target never got its
+                // CLIENT_CONNECTED, so it cannot have adopted it. Only a session replayed to the target ends.
+                if (
+                    incompleteSwitch is { } unconfirmedSwitch
+                    && !ReferenceEquals(unconfirmedSwitch.ConnectReplayedOn, GetNodeLink(backend))
+                )
+                {
+                    Console.WriteLine(
+                        $"Client {unconfirmedSwitch.ClientId}'s switch to {backend} was unconfirmed; taking it back to the source"
+                    );
+                    switchedSessions.Add(unconfirmedSwitch);
+                    incompleteSwitch = null;
+                }
                 foreach (ClientSession each in switchedSessions)
                 {
                     try
@@ -11463,39 +11510,56 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// </summary>
     private async Task<HandoverCapture> FencedCapture(string url, ulong partition, bool keep)
     {
+        // SE-2237: the send time, against the node's capture_request receivedAtMs (both UTC).
+        long sentAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Stopwatch watch = Stopwatch.StartNew();
         try
         {
-            if (!keep)
-                return HandoverCapture.Parse(await _http.GetByteArrayAsync(url));
-            // SE-2192 §9: the source keeps the sector for the target and answers without it.
-            using HttpResponseMessage response = await _http.GetAsync(url + "&keep=true");
-            response.EnsureSuccessStatusCode();
-            HandoverCapture capture = HandoverCapture.Parse(
-                await response.Content.ReadAsByteArrayAsync()
-            );
-            if (!response.Headers.TryGetValues("X-Capture-Sector-Sha256", out var hash))
-                return capture; // a source without §9 answered the full capture
-            return capture with
-            {
-                Kept = new KeptSector(
-                    int.Parse(
-                        response.Headers.GetValues("X-Capture-Sector-Bytes").First(),
-                        CultureInfo.InvariantCulture
-                    ),
-                    long.Parse(
-                        response.Headers.GetValues("X-Capture-Sector-Body-Bytes").First(),
-                        CultureInfo.InvariantCulture
-                    ),
-                    hash.First()
-                ),
-            };
+            return await Fetch();
         }
-        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Conflict)
+        finally
         {
-            throw new RegistryApplyPendingRefusal(
-                $"Partition {partition} capture refused: a registry request about it is unanswered on the source",
-                e
+            Console.WriteLine(
+                $"capture_call partition={partition} sentAtMs={sentAtMs} ms={watch.ElapsedMilliseconds} url={url.Split('?')[0]}"
             );
+        }
+
+        async Task<HandoverCapture> Fetch()
+        {
+            try
+            {
+                if (!keep)
+                    return HandoverCapture.Parse(await _http.GetByteArrayAsync(url));
+                // SE-2192 §9: the source keeps the sector for the target and answers without it.
+                using HttpResponseMessage response = await _http.GetAsync(url + "&keep=true");
+                response.EnsureSuccessStatusCode();
+                HandoverCapture capture = HandoverCapture.Parse(
+                    await response.Content.ReadAsByteArrayAsync()
+                );
+                if (!response.Headers.TryGetValues("X-Capture-Sector-Sha256", out var hash))
+                    return capture; // a source without §9 answered the full capture
+                return capture with
+                {
+                    Kept = new KeptSector(
+                        int.Parse(
+                            response.Headers.GetValues("X-Capture-Sector-Bytes").First(),
+                            CultureInfo.InvariantCulture
+                        ),
+                        long.Parse(
+                            response.Headers.GetValues("X-Capture-Sector-Body-Bytes").First(),
+                            CultureInfo.InvariantCulture
+                        ),
+                        hash.First()
+                    ),
+                };
+            }
+            catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Conflict)
+            {
+                throw new RegistryApplyPendingRefusal(
+                    $"Partition {partition} capture refused: a registry request about it is unanswered on the source",
+                    e
+                );
+            }
         }
     }
 
@@ -13000,6 +13064,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             throw new InvalidOperationException(
                 "Cannot attach backend without the original CLIENT_CONNECTED packet"
             );
+        lock (session.RelayLock)
+            session.ConnectReplayedOn = session.Link;
         if (_relay != null)
         {
             // gateway-rs captured the same packet and replays it to the session's current link.
@@ -14018,6 +14084,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             && relayStatus.TryGetProperty("nodes", out JsonElement relayNodes)
                 ? relayNodes
                 : (JsonElement?)null,
+            // SE-2237: gateway-rs's own view of each session (link, switching, client backlog), which decides where a
+            // client packet goes. P1-HND-04R reads it to show a failed handover's client packets were held, not sent on.
+            relaySessions = relay.Status is { } relaySessionStatus
+            && relaySessionStatus.TryGetProperty("sessions", out JsonElement relaySessions)
+                ? relaySessions
+                : (JsonElement?)null,
             recentDisconnects = _disconnects.ToArray(),
         };
     }
@@ -14792,6 +14864,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
         public NodeLink? AttachingLink;
         public NodeLink? DetachingLink;
+
+        /// <summary>SE-2237: the link this session's CLIENT_CONNECTED was last replayed to (AttachBackend), which
+        /// makes it a player there; null after an attach to another link.</summary>
+        public NodeLink? ConnectReplayedOn;
         public GatewayPacket? ClientConnectedPacket;
         public long PlayerAccessDeadline;
         public volatile PlayerAccessLobby? AccessLobby;
