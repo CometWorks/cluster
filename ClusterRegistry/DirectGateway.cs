@@ -13813,6 +13813,22 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     session.AttachSkipped = null;
                     session.AttachCompleted.Reset();
                     byte[] binding = AttachBinding(session);
+                    // SE-2199 (mr-design's Gateway restart on package s): gateway-rs outlives the Gateway with its node
+                    // links, so a node can still have this client bound through this link from a session the restart
+                    // ended. An Attach on that binding is acked as already done and starts no session, and the
+                    // client's world request went unanswered for its 40 s. A session's first Attach on each link
+                    // follows a Detach on the same ordered channel, which ends any such binding (a no-op otherwise).
+                    if (session.DetachedBeforeAttach.Add(link))
+                        SendNodeLink(
+                            link,
+                            new(
+                                NodeLinkMessage.Detach,
+                                session.ClientId,
+                                0,
+                                [],
+                                DeliveryMethod.ReliableOrdered
+                            )
+                        );
                     SendNodeLink(
                         link,
                         new(
@@ -14266,6 +14282,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private sealed class ClientSession
     {
+        /// <summary>SE-2199: the links this session sent its first Attach on, each after a Detach (SendAttach).</summary>
+        public readonly HashSet<NodeLink> DetachedBeforeAttach = [];
+
         /// <summary>T-0357: why the last Attach was not sent (null = sent or nothing to say); logged on change.</summary>
         public string? AttachSkipped;
 

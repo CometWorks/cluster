@@ -277,7 +277,11 @@ internal static partial class SelfTest
                     string action = (endpoint == _sourceEndpoint ? "source " : "target ") + kind;
                     ulong frameClient = frame.GetProperty("clientId").GetUInt64();
                     SwitchFrames.Enqueue(action);
-                    if (leaveDuringDetach && action == "source detach")
+                    if (
+                        leaveDuringDetach
+                        && action == "source detach"
+                        && SwitchFrames.Contains("source attach")
+                    )
                     {
                         _relay!.Send(
                             RelayIpcType.ClientEvent,
@@ -1344,7 +1348,12 @@ internal static partial class SelfTest
             Assert(scripted.Count("target discard") == 1 && scripted.Count("source thaw") == 1);
             Assert(scripted.Count("target adopt") == 0);
             Assert(scripted.Count("target commit") == 0 && scripted.Count("source release") == 0);
-            Assert(scripted.SwitchFrames.Count(action => action == "source detach") == 1);
+            // The join's Detach ahead of the session's first Attach (SE-2199) is not the switch's.
+            Assert(
+                scripted
+                    .SwitchFrames.SkipWhile(action => action != "source attach")
+                    .Count(action => action == "source detach") == 1
+            );
             Assert(
                 scripted.SwitchFrames.Count(action => action == "target attach")
                     == (interrupted == "target attach" ? 1 : 0)
