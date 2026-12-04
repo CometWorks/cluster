@@ -87,9 +87,18 @@ public static class DirectTransportNodeLinkPatch
             return addresses;
         });
 
+    /// <summary>
+    /// SE-2199 test knob: CLUSTER_TEST_LINK_HOLD_LOCAL=1 treats a relay on this host as on another one, so a one-host
+    /// bench node holds its clients through a link loss as a region node does (P2-FREEZE-REHANDOVER).
+    /// </summary>
+    private static readonly bool HoldLocalLinks =
+        Environment.GetEnvironmentVariable("CLUSTER_TEST_LINK_HOLD_LOCAL") == "1";
+
     /// <summary>Whether a relay at <paramref name="address"/> runs on another host, across a link that can be cut.</summary>
     internal static bool OnAnotherHost(System.Net.IPAddress address)
     {
+        if (HoldLocalLinks)
+            return true;
         if (address.IsIPv4MappedToIPv6)
             address = address.MapToIPv4();
         return !System.Net.IPAddress.IsLoopback(address) && !LocalAddresses.Value.Contains(address);
@@ -623,8 +632,18 @@ public static class DirectTransportNodeLinkPatch
         }
         else if (packet.Kind == NodeLinkMessage.Detach)
         {
+            bool wasHeld = nodeLink.IsHeld(packet.ClientId);
             if (nodeLink.Detach(packet.ClientId, peer))
             {
+                if (wasHeld)
+                {
+                    EndHold(packet.ClientId);
+                    log(
+                        "Client "
+                            + packet.ClientId
+                            + " held after link loss was detached by the Gateway; its next attach starts a new session"
+                    );
+                }
                 AttachBindingRemoved?.Invoke(packet.ClientId);
                 connectionFailed(packet.ClientId, "Gateway detached client");
             }
