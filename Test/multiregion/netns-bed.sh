@@ -64,7 +64,7 @@ sweep() {
     disown -a 2>/dev/null
     for pid in /proc/[0-9]*; do
         pid=${pid#/proc/}
-        [[ $pid == "$$" ]] && continue
+        [[ $pid == "$$" || $pid == "$PPID" ]] && continue  # this shell and its unshare, which return the exit code
         ns=$(readlink "/proc/$pid/ns/net" 2>/dev/null) || continue
         [[ $namespaces == *" $ns "* ]] && kill -9 "$pid" 2>/dev/null
     done
