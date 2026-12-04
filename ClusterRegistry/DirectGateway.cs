@@ -285,18 +285,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     // snapshot, the same class as the recovery pause.
     private const double RotationSettlingSeconds = 90;
 
-    /// <summary>
-    /// T-0235: nodes an operator /handover moved a partition OFF, with when. The rotator drains a
-    /// node partition by partition through /handover and closes it only at the end, and its paced
-    /// drain outlasts the 90 s spare-activation window of GatewayRegistry.RotationInFlight: on
-    /// 2026-09-24 14:42:17 (rotation 12, 92 s after node-4's activation) the balancer pinned
-    /// partition 65715 INTO node-3 while node-3 was being drained; it went unowned at the close
-    /// and was recovered from its Final save. Every drain move re-arms the entry, so balancing
-    /// stays paused, and pins into the node are dropped, for as long as the drain keeps moving.
-    /// </summary>
-    private readonly ConcurrentDictionary<string, DateTime> _drainSources = new(
-        StringComparer.Ordinal
+    /// <summary>T-0235: nodes a /handover?drain=true is emptying (see DrainMarks).</summary>
+    private readonly DrainMarks _drainSources = new(
+        () => DateTime.UtcNow,
+        TimeSpan.FromSeconds(RotationSettlingSeconds),
+        TimeSpan.FromMinutes(10),
+        Console.WriteLine
     );
+
+    // The balance pause of a node rotation; the log line and the regions view add its cause (SE-2199).
+    private const string RotationPause = "node rotation in flight";
+    private string? _balancePauseText;
 
     // A partition younger than this whose gap is under the invariant reads as the join/respawn
     // spawn-adjacency class (fresh character partition next to another node's grids, co-located
@@ -1197,8 +1196,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     // Balancing on half-loaded data plans garbage (t=0+2min on 2026-08-24 the excess
                     // read 20947.00 because the other nodes had not registered their content yet), so
                     // while any partition is still unowned or recovering the balancer waits. It also
-                    // waits out node rotations (see GatewayRegistry.RotationInFlight): the drain's
+                    // waits out node rotations (see GatewayRegistry.RotationCause): the drain's
                     // transient loads made the balancer pin 80k PCU into the node being drained.
+                    string? rotation = RotationCause();
                     string? pauseReason =
                         // SE-2197: cluster-wide while a region host's link is lost, and 30 s after it returns. First: the
                         // missing reports and the rotation it causes are its symptoms.
@@ -1208,19 +1208,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         : missingReports != null ? missingReports
                         : _registry?.RecoveryPending() == true
                             ? "partitions are still unowned or recovering"
-                        : _registry?.RotationInFlight(TimeSpan.FromSeconds(RotationSettlingSeconds))
-                            == true
-                        || DrainingNodes().Length != 0
-                            ? "node rotation in flight"
+                        : rotation != null ? RotationPause
                         : retiring.Count != 0 ? "scale-in drain in flight"
                         : _registry?.LeaseHoldActive() == true
                             ? "network window: remote node leases held"
                         : null;
-                    if (pauseReason != _balancePauseReason)
+                    string? pauseText =
+                        pauseReason == RotationPause
+                            ? $"{RotationPause} ({rotation})"
+                            : pauseReason;
+                    if (pauseText != _balancePauseText)
                     {
                         Console.WriteLine(
-                            pauseReason != null ? $"Balancing paused: {pauseReason}"
-                            : _balancePauseReason == "node rotation in flight"
+                            pauseText != null ? $"Balancing paused: {pauseText}"
+                            : _balancePauseReason == RotationPause
                                 ? "Balancing resumed: rotation settled"
                             : _balancePauseReason?.StartsWith(
                                 "link-loss ",
@@ -1231,12 +1232,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         );
                         // T-0312: BalancerIdle counts quiet time from the end of a rotation or scale-in pause.
                         if (
-                            _balancePauseReason
-                            is "node rotation in flight"
-                                or "scale-in drain in flight"
+                            pauseReason != _balancePauseReason
+                            && _balancePauseReason is RotationPause or "scale-in drain in flight"
                         )
                             _balanceResumedAt = DateTime.UtcNow;
                         _balancePauseReason = pauseReason;
+                        _balancePauseText = pauseText;
                     }
                     // SE-2196 §12.2: the cross-region chat notice follows the routes whether or not balancing may run.
                     RegionNoticePass(reports, model, DateTime.UtcNow);
@@ -3959,10 +3960,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 return null;
             }
             // T-0235: a pin made before a drain began must not keep carrying members into the node.
-            if (
-                _drainSources.TryGetValue(pin.Target, out DateTime drained)
-                && DateTime.UtcNow - drained < TimeSpan.FromSeconds(RotationSettlingSeconds)
-            )
+            if (_drainSources.Draining().Contains(pin.Target))
             {
                 _balanceMigrations.Remove(partition);
                 Console.WriteLine(
@@ -3988,8 +3986,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ? null
             : $"partition is in a balance migration to {pinTarget}; it stays with its group until that has arrived";
 
-    /// <summary>T-0235: record the node an operator /handover drains (its control endpoint, as the
-    /// rotator passes it, resolved to the registered node).</summary>
+    /// <summary>T-0235: record the node a /handover?drain=true drains (its control endpoint, as the
+    /// drain passes it, resolved to the registered node).</summary>
     private void NoteDrainSource(string sourceControl)
     {
         string wanted = StripScheme(sourceControl);
@@ -4007,27 +4005,27 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     )
                     ?.Node;
         if (node != null)
-            _drainSources[node] = DateTime.UtcNow;
+            _drainSources.Note(node);
     }
 
-    private string[] DrainingNodes() =>
-        RecentDrainSources(
-            _drainSources,
-            DateTime.UtcNow,
-            TimeSpan.FromSeconds(RotationSettlingSeconds)
-        );
+    /// <summary>SE-2199: whether a /handover is a drain (<c>drain=true</c>). Only a drain marks its source: every
+    /// plain move used to, and the region soak's move every 30 s paused balancing for good.</summary>
+    internal static bool DrainRequested(string? value) =>
+        value == null ? false
+        : bool.TryParse(value, out bool drain) ? drain
+        : throw new ArgumentException("Invalid query parameter 'drain'");
 
-    internal static string[] RecentDrainSources(
-        IEnumerable<KeyValuePair<string, DateTime>> sources,
-        DateTime now,
-        TimeSpan window
-    ) =>
-        [
-            .. sources
-                .Where(x => now - x.Value < window)
-                .Select(x => x.Key)
-                .Order(StringComparer.Ordinal),
-        ];
+    private string[] DrainingNodes() => _drainSources.Draining();
+
+    /// <summary>SE-2199: what keeps a node rotation in flight ("node-2 closed", "node-3 settling",
+    /// "drain source node-1"), or null when none is.</summary>
+    private string? RotationCause() =>
+        _registry?.RotationCause(TimeSpan.FromSeconds(RotationSettlingSeconds))
+        ?? (
+            DrainingNodes() is { Length: > 0 } draining
+                ? "drain source " + string.Join(", ", draining)
+                : null
+        );
 
     /// <summary>
     /// A member of a pinned migration completed a handover: renew every sibling pin bound for the same
@@ -9230,7 +9228,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 if (pauseValue != null && !bool.TryParse(pauseValue, out _))
                     throw new ArgumentException("Invalid query parameter 'pauseAfterCapture'");
                 // T-0235: before the move, so the balancer pass waiting on _rotation sees the drain.
-                NoteDrainSource(source);
+                if (DrainRequested(context.Request.QueryString["drain"]))
+                    NoteDrainSource(source);
                 WaitRotation("forced", partition, true);
                 try
                 {

@@ -328,7 +328,7 @@ internal sealed partial class DirectGateway
                     resumedAt = x.Resumed,
                 })
                 .ToArray(),
-            balancingPaused = _balancePauseReason,
+            balancingPaused = _balancePauseText,
             regionMoves = _regionState.RegionMoves,
             regionMovesWithPlayers = _regionState.RegionMovesWithPlayers,
             crossRegionPairs = snapshot?.CrossRegionPairs,
