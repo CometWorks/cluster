@@ -614,8 +614,18 @@ public static class DirectTransportNodeLinkPatch
         }
         else if (packet.Kind == NodeLinkMessage.Detach)
         {
+            bool wasHeld = nodeLink.IsHeld(packet.ClientId);
             if (nodeLink.Detach(packet.ClientId, peer))
             {
+                if (wasHeld)
+                {
+                    EndHold(packet.ClientId);
+                    log(
+                        "Client "
+                            + packet.ClientId
+                            + " held after link loss was detached by the Gateway; its next attach starts a new session"
+                    );
+                }
                 AttachBindingRemoved?.Invoke(packet.ClientId);
                 connectionFailed(packet.ClientId, "Gateway detached client");
             }
