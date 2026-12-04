@@ -41,7 +41,7 @@ internal static partial class SelfTest
             }
         );
         var notices = new List<(ulong Partition, bool Held, int TeeCalls)>();
-        GatewayOf(scripted).TeeHeldChanged = (p, h) =>
+        GatewayOf(scripted).HeldPartitionChanged = (p, h) =>
         {
             lock (notices)
                 notices.Add((p, h, scripted.Count("source tee-status")));
@@ -76,14 +76,14 @@ internal static partial class SelfTest
         );
 
         // The cap: a source whose control endpoint never answers while its lease stays live (the hung-node shape).
-        DirectGateway.SilentSourceCapOverride = TimeSpan.FromSeconds(2);
+        DirectGateway.HeldSourceCapOverride = TimeSpan.FromSeconds(2);
         try
         {
             using var hung = new ScriptedHandover(
                 (call, _) => call == "source tee-status" ? null : 200
             );
             var hungNotices = new List<bool>();
-            GatewayOf(hung).TeeHeldChanged = (_, h) =>
+            GatewayOf(hung).HeldPartitionChanged = (_, h) =>
             {
                 lock (hungNotices)
                     hungNotices.Add(h);
@@ -116,7 +116,7 @@ internal static partial class SelfTest
         }
         finally
         {
-            DirectGateway.SilentSourceCapOverride = null;
+            DirectGateway.HeldSourceCapOverride = null;
         }
     }
 }

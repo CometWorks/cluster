@@ -13087,7 +13087,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             $" source={source} error={error.GetType().Name}"
                         );
                         // mr-design's join review: the players frozen on the target in this wait hear the paused line.
-                        RaiseTeeHeld(partition, true);
+                        RaiseHeld(partition, true);
                     }
                     else if (DateTime.UtcNow - heldSince >= SilentSourceCap())
                     {
@@ -13150,62 +13150,26 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         finally
         {
             if (heldForSource)
-                RaiseTeeHeld(partition, false);
+                RaiseHeld(partition, false);
         }
     }
 
     /// <summary>
-    /// SE-2199: the longest the Gateway waits for a silent source's tee with the clients adopted on the target: the
-    /// larger of the lease TTL and CLUSTER_HELD_SOURCE_SECONDS. Joined with SE-2235 this is its held-source cap
-    /// (HeldSourceFloor, which a region link raises to its hold window).
+    /// SE-2199: the longest the Gateway waits for a silent source's tee with the clients adopted on the target: SE-2235's
+    /// held-source cap, the larger of the lease TTL and HeldSourceFloor (which a region link raises to its hold window).
     /// </summary>
     private TimeSpan SilentSourceCap()
     {
-        if (SilentSourceCapOverride is { } cap)
-            return cap;
         TimeSpan ttl = _registry?.LeaseTtl ?? TimeSpan.FromSeconds(10);
-        return SilentSourceFloor > ttl ? SilentSourceFloor : ttl;
+        return HeldSourceCapOverride ?? (HeldSourceFloor > ttl ? HeldSourceFloor : ttl);
     }
 
-    internal static readonly TimeSpan SilentSourceFloor = TimeSpan.FromSeconds(
-        double.TryParse(
-            Environment.GetEnvironmentVariable("CLUSTER_HELD_SOURCE_SECONDS"),
-            System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture,
-            out double held
-        )
-        && held >= 0
-            ? held
-            : 0
-    );
-
-    /// <summary>SE-2199 self-test: replaces <see cref="SilentSourceCap"/>.</summary>
-    internal static TimeSpan? SilentSourceCapOverride;
-
-    /// <summary>
-    /// SE-2199: ends the silent source's epoch at the Registry, so the dead-node path recovers its partitions. On this
-    /// branch alone the Registry has no such call and the wait just ends (the rollback); joined with SE-2235 it is
-    /// <c>DeclareDead(record.SourceNode, record.SourceEpoch, reason)</c>.
-    /// </summary>
+    /// <summary>SE-2199: ends the silent source's epoch at the Registry, so the dead-node path recovers its partitions.</summary>
     private bool DeclareSilentSourceDead(string transferId, string reason)
     {
         Console.WriteLine($"Handover {transferId}: source {reason}");
-        return false;
-    }
-
-    /// <summary>SE-2199: the held-partition seam (SE-2235's HeldPartitionChanged where joined).</summary>
-    internal Action<ulong, bool>? TeeHeldChanged;
-
-    private void RaiseTeeHeld(ulong partition, bool held)
-    {
-        try
-        {
-            TeeHeldChanged?.Invoke(partition, held);
-        }
-        catch (Exception e)
-        {
-            Console.Error.WriteLine($"Held partition notice for {partition} failed: {e.Message}");
-        }
+        return _registry?.Get(transferId) is { } record
+            && _registry.DeclareDead(record.SourceNode, record.SourceEpoch, reason);
     }
 
     /// <summary>SE-2199: the handover's source is still registered and its lease live (or held), so it may answer yet.</summary>
