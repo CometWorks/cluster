@@ -495,6 +495,7 @@ class Bench:
         entity_id = self._server_character(client_id)
         if entity_id is None:
             report["reason"] = "the server reports no character for this client"
+            report["diag"] = self._probe_diag
             return report
         if character.get("state") == "dead":
             report["reason"] = "character is dead"
@@ -599,7 +600,14 @@ class Bench:
         return report
 
     def _server_character(self, client_id: int) -> int | None:
-        for section in self.sections(self.diag("partitions")).values():
+        snapshot = self.diag("partitions")
+        # What /diag said per node, kept for a probe that finds no character: a stale section (sectionError) hides
+        # the client's node, which is not the same as the client having no character (SE-2199).
+        self._probe_diag = [{key: node.get(key) for key in ("nodeId", "state", "stale", "sectionError",
+                                                             "lastHeartbeatAgeMs")}
+                            | {"clients": [client["clientId"] for client in (node.get("section") or {}).get("clients", [])]}
+                            for node in snapshot["nodes"]]
+        for section in self.sections(snapshot).values():
             for client in section["clients"]:
                 if client["clientId"] == client_id:
                     return client["characterEntityId"] or client["controlledEntityId"] or None
