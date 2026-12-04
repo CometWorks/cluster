@@ -4962,23 +4962,38 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 + $"{hold.TotalSeconds:0} s link-loss window (SE-2197)"
         );
         DateTimeOffset deadline = DateTimeOffset.UtcNow + hold + TimeSpan.FromMinutes(2);
+        // SE-2199 (mr-design's package v, case 4b): the hold is a deliberate one, so the client's backlog is exempt from
+        // its 10 s age bound, as in a switch; the hold's own deadline bounds it. Without this the relay ended the held
+        // session with client-backlog-overflow 10 s into a 60 s window.
+        int holdId = Interlocked.Increment(ref session.LinkLossHoldId);
+        session.LinkLossHeld = true;
         _ = Task.Run(async () =>
         {
-            while (true)
+            try
             {
-                await Task.Delay(TimeSpan.FromSeconds(1));
-                if (session.DisconnectReason != null || !ReferenceEquals(session.Link, link))
-                    return;
-                if (up())
+                while (true)
                 {
-                    Console.WriteLine($"Client {session.ClientId} kept: {what} is back (SE-2197)");
-                    return;
+                    await Task.Delay(TimeSpan.FromSeconds(1));
+                    if (session.DisconnectReason != null || !ReferenceEquals(session.Link, link))
+                        return;
+                    if (up())
+                    {
+                        Console.WriteLine(
+                            $"Client {session.ClientId} kept: {what} is back (SE-2197)"
+                        );
+                        return;
+                    }
+                    if (DateTimeOffset.UtcNow > deadline || !held())
+                    {
+                        ForceReconnect(session, reason);
+                        return;
+                    }
                 }
-                if (DateTimeOffset.UtcNow > deadline || !held())
-                {
-                    ForceReconnect(session, reason);
-                    return;
-                }
+            }
+            finally
+            {
+                if (Volatile.Read(ref session.LinkLossHoldId) == holdId)
+                    session.LinkLossHeld = false;
             }
         });
     }
@@ -6509,6 +6524,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 EnsureCurrentClientSession(session);
                 source = session.Link;
+                session.AdoptedLink = null;
             }
             routeChangeStarted = true;
             if (source != null && !ReferenceEquals(source, target))
@@ -7981,7 +7997,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.ConfigurationVerified,
                     request.ConfigurationFailure,
                     request.Liveness,
-                    request.AccessLobby
+                    request.AccessLobby,
+                    request.RecoveryClaimsLoading
                 );
                 if (!request.Liveness)
                     _registry.ReportRemoteUse(
@@ -10742,8 +10759,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // Restore acknowledged switches. A switch interrupted after it starts changing the route
         // cannot tell which node processed it, so that session rejoins after the rollback.
         List<ClientSession> switchedSessions = [];
-        ClientSession? incompleteSwitch = null;
-        bool routeChangeStarted = false;
+        // SE-2199: the sessions whose switch to the target has not finished, and whether its route change began. A
+        // crew switches in parallel, so more than one can be unfinished when the import fails. Under its own lock.
+        Dictionary<ClientSession, bool> incompleteSwitches = [];
+        bool IsIncomplete(ClientSession session)
+        {
+            lock (incompleteSwitches)
+                return incompleteSwitches.ContainsKey(session);
+        }
         // T-0369: the capture those sessions left the source with; an abort hands each its view back there.
         HandoverCapture? switchedWith = null;
         // T-0369: clients the TARGET adopted. Their replication view moved on there, so the captured view is stale:
@@ -10765,7 +10788,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     {
                         if (
                             (committed || safeRoute)
-                            && !ReferenceEquals(each, incompleteSwitch)
+                            && !IsIncomplete(each)
                             && each.BackendEndpoint.Equals(committed ? backend : sourceBackend)
                             && RouteHealthy(each)
                         )
@@ -10910,27 +10933,55 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // The pre-import capture: it carries every client's view (checked right after the capture), which a
             // rollback during the import hands back to the source (self-test handover-import-failure-readopts).
             switchedWith = handover;
-            Task switching = Task.Run(() =>
-            {
-                foreach (ClientSession each in sessions)
-                {
-                    each.SuppressJoinMessages = true;
-                    // Arm the target-readiness detector before the connect packet is relayed (see AttachBackend below).
-                    lock (each.RelayLock)
+            // SE-2199 (the 0.3.47 soak): each session's switch waits for the source's detach ack and the target's attach
+            // ack, two round trips over a delayed link for a relay-ingress client. One session after another, a crew of 7
+            // took 6.1 s at 220 ms; in parallel it takes about one switch. Each session keeps its own detach-before-attach
+            // order inside SwitchBackend.
+            Task switching = Task.WhenAll(
+                sessions.Select(each =>
+                    Task.Run(() =>
                     {
-                        each.TargetServerPacketSeen = false;
-                        each.TargetReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    }
-                    each.BufferServerPackets = true;
-                    incompleteSwitch = each;
-                    SwitchBackend(each, backend, out routeChangeStarted, abandonSwitch.Token);
-                    incompleteSwitch = null;
-                    lock (switchedSessions)
-                        switchedSessions.Add(each);
-                    lock (each.RelayLock)
-                        each.ValidationLink = each.Link;
-                }
-            });
+                        each.SuppressJoinMessages = true;
+                        // Arm the target-readiness detector before the connect packet is relayed (see AttachBackend below).
+                        lock (each.RelayLock)
+                        {
+                            each.TargetServerPacketSeen = false;
+                            each.TargetReady = new(
+                                TaskCreationOptions.RunContinuationsAsynchronously
+                            );
+                        }
+                        each.BufferServerPackets = true;
+                        lock (incompleteSwitches)
+                            incompleteSwitches[each] = false;
+                        // The out parameter is a reference: a switch that throws after its route change began still
+                        // says so here.
+                        bool routeChangeStarted = false;
+                        bool done = false;
+                        try
+                        {
+                            SwitchBackend(
+                                each,
+                                backend,
+                                out routeChangeStarted,
+                                abandonSwitch.Token
+                            );
+                            done = true;
+                        }
+                        finally
+                        {
+                            lock (incompleteSwitches)
+                                if (done)
+                                    incompleteSwitches.Remove(each);
+                                else
+                                    incompleteSwitches[each] = routeChangeStarted;
+                        }
+                        lock (switchedSessions)
+                            switchedSessions.Add(each);
+                        lock (each.RelayLock)
+                            each.ValidationLink = each.Link;
+                    })
+                )
+            );
             try
             {
                 handover = await ImportWithFallback(
@@ -11087,6 +11138,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         // As before: a client counts as adopted on the target once the node said so.
                         lock (adoptedOnTarget)
                             adoptedOnTarget.Add(each);
+                        MarkAdopted(each);
                         return;
                     }
                 }
@@ -11260,8 +11312,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ReportHandoverFailure(transferId, partition, failure);
             if (!committed)
             {
-                if (!routeChangeStarted)
-                    incompleteSwitch = null;
+                // A switch whose route change never began left the client where it was.
+                ClientSession[] unconfirmed;
+                lock (incompleteSwitches)
+                {
+                    foreach (
+                        ClientSession each in incompleteSwitches
+                            .Where(x => !x.Value)
+                            .Select(x => x.Key)
+                            .ToArray()
+                    )
+                        incompleteSwitches.Remove(each);
+                    unconfirmed = [.. incompleteSwitches.Keys];
+                }
                 List<Exception> cleanupFailures = [];
                 // Every session that made it onto the target goes back to the source, which is still
                 // holding the partition frozen; one that fails to come back is disconnected below.
@@ -11272,16 +11335,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // SE-2237: a switch still unconfirmed when the import failed or the target fell silent goes back like a
                 // confirmed one, and is re-adopted on the source with its captured view: the target never got its
                 // CLIENT_CONNECTED, so it cannot have adopted it. Only a session replayed to the target ends.
-                if (
-                    incompleteSwitch is { } unconfirmedSwitch
-                    && !ReferenceEquals(unconfirmedSwitch.ConnectReplayedOn, GetNodeLink(backend))
+                foreach (
+                    ClientSession unconfirmedSwitch in unconfirmed.Where(x =>
+                        !ReferenceEquals(x.ConnectReplayedOn, GetNodeLink(backend))
+                    )
                 )
                 {
                     Console.WriteLine(
                         $"Client {unconfirmedSwitch.ClientId}'s switch to {backend} was unconfirmed; taking it back to the source"
                     );
                     switchedSessions.Add(unconfirmedSwitch);
-                    incompleteSwitch = null;
+                    lock (incompleteSwitches)
+                        incompleteSwitches.Remove(unconfirmedSwitch);
                 }
                 foreach (ClientSession each in switchedSessions)
                 {
@@ -11504,13 +11569,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
                 foreach (ClientSession each in sessions)
                     DiscardServerBacklog(each);
-                if (incompleteSwitch is { Client.Connected: true })
-                {
-                    Console.WriteLine(
-                        $"Ending client {incompleteSwitch.ClientId}'s session after an unconfirmed handover switch"
-                    );
-                    incompleteSwitch.Client?.Disconnect();
-                }
+                ClientSession[] stillIncomplete;
+                lock (incompleteSwitches)
+                    stillIncomplete = [.. incompleteSwitches.Keys];
+                foreach (ClientSession each in stillIncomplete)
+                    if (each is { Client.Connected: true })
+                    {
+                        Console.WriteLine(
+                            $"Ending client {each.ClientId}'s session after an unconfirmed handover switch"
+                        );
+                        each.Client?.Disconnect();
+                    }
                 foreach (ClientSession each in stranded)
                     each.Client?.Disconnect();
                 foreach (ClientSession each in unadopted)
@@ -12761,11 +12830,24 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     $"source adopt answered HTTP {(int)adopt.StatusCode}: "
                         + HandoverImportException.FirstLine(await adopt.Content.ReadAsStringAsync())
                 );
+            MarkAdopted(session);
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
         {
             throw new TimeoutException("the source did not take the client back in time");
         }
+    }
+
+    /// <summary>
+    /// SE-2199: the client is a player on the node of its current link, although the handover
+    /// that took it there keeps its switch open until the commit or the rollback ends. A held-partition line can reach it
+    /// there now (the tee wait for a silent source, the re-adopt on a held source).
+    /// </summary>
+    private static void MarkAdopted(ClientSession session)
+    {
+        lock (session.RelayLock)
+            if (ReferenceEquals(session.AttachedLink, session.Link))
+                session.AdoptedLink = session.AttachedLink;
     }
 
     private async Task<bool> PostCleanup(string url)
@@ -13813,7 +13895,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 // A deliberate hold (pause or backend switch) is exempt from the age bound;
                 // the byte cap still catches a wedged switch. Genuine unroutability ages.
-                if (RelayPaused || session.SwitchingBackend)
+                if (RelayPaused || session.SwitchingBackend || session.LinkLossHeld)
                     session.ClientBacklog.RefreshAge();
                 if (!session.ClientBacklog.TryEnqueue(packet))
                     ForceReconnect(
@@ -14695,6 +14777,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         now - session.LastClientActivity
         >= (session.WorldReady ? ClientSilenceLimit : LoadingSilenceLimit);
 
+    /// <summary>SE-2199 self-test: whether the client's session stands in a link-loss hold.</summary>
+    internal bool? LinkLossHeldForSelfTest(ulong clientId) =>
+        _clients.TryGetValue(clientId, out ClientSession? session) ? session.LinkLossHeld : null;
+
     internal (bool WorldReady, string? DisconnectReason)? SessionForSelfTest(ulong clientId) =>
         _clients.TryGetValue(clientId, out ClientSession? session)
             ? (session.WorldReady, session.DisconnectReason)
@@ -14988,6 +15074,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         if (
                             session.Credential != null
                             && Volatile.Read(ref session.PlayerAccessDeadline) == 0
+                            && !session.LinkLossHeld
                             && session.ClientBacklog.IsExpired(now)
                         )
                             ForceReconnect(session, "client-backlog-expired");
@@ -15161,6 +15248,27 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public readonly CancellationTokenSource SessionCancellation = new();
         public int AdmissionStarted;
         public int AttachRetryStarted;
+
+        /// <summary>SE-2199: the latest link-loss hold of this session (HoldForLinkLoss).</summary>
+        public int LinkLossHoldId;
+
+        /// <summary>
+        /// SE-2197/SE-2199: the session waits out a region host's link-loss window. A deliberate hold: the client's
+        /// backlog does not age while it stands.
+        /// </summary>
+        public bool LinkLossHeld
+        {
+            get => Volatile.Read(ref _linkLossHeld);
+            set
+            {
+                if (_linkLossHeld != value)
+                {
+                    Volatile.Write(ref _linkLossHeld, value);
+                    RoutingChanged?.Invoke(this);
+                }
+            }
+        }
+        private bool _linkLossHeld;
         public volatile string AdmissionState = "WaitingForClient";
         public volatile string? AdmissionError;
         public PlayerReady? PlayerReady;
@@ -15171,6 +15279,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public long AttachingIdentityId;
         public long AttachedAdmissionGeneration;
         public long AttachedIdentityId;
+
+        /// <summary>
+        /// SE-2199: the link of the node that adopted the client while its switch is still open; cleared by the next
+        /// switch. Guarded by RelayLock.
+        /// </summary>
+        public NodeLink? AdoptedLink;
         public bool SwitchingBackend
         {
             get => _switchingBackend;
@@ -15450,7 +15564,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         Dictionary<ulong, RemoteUseReport>? RemoteUsers = null,
         AccountingClockSample? AccountingClock = null,
         string? ServerData = null,
-        AccessLobbyReport? AccessLobby = null
+        AccessLobbyReport? AccessLobby = null,
+        ulong[]? RecoveryClaimsLoading = null
     );
 
     /// <summary>A game-thread frame over the node's hitch threshold, with the handover phase that held it (§3).</summary>
