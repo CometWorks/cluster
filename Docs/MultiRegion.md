@@ -226,6 +226,9 @@ players joining through its relay while fewer of them are online. A join that wo
 reserved for another region is refused as server full, and the Gateway logs "All open slots are
 reserved for players of other regions". Admins, reserved ids and priority players skip the reserve
 as they skip the cap. A player who reconnects within `reconnectGraceSeconds` keeps their slot.
+Reserves that add up to the cap leave nothing for a region without one: with `memberLimit` 16 and
+two regions reserving 8 each, the first player of a third region is refused while those reserves are
+not filled. This works as designed; `cluster start` and Quasar's region check warn about it.
 Bots (the sebot client id range) have no region. The client does not show the reason for a refused
 join and retries every 5 s ([SE-2214](https://tasks.cometworks.se/tasks/SE-2214)).
 
