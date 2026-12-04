@@ -78,5 +78,27 @@ internal static class NodeLinkHoldChecks
         state.Attach(5, again);
         state.Hold(again);
         check(state.Detach(5) && !state.IsHeld(5), "a detach ends a hold");
+
+        // SE-2199 freeze case 2: the relay's link came back and its first frame for a held client is the Gateway's
+        // stale Detach. It must end the hold, or the next Attach resumes a session the Gateway gave up.
+        object relinked = new object();
+        state.TryConnect(relinked);
+        state.Attach(6, relinked);
+        state.Hold(relinked);
+        object fresh = new object();
+        state.TryConnect(fresh);
+        check(
+            state.Detach(6, fresh) && !state.IsHeld(6) && !state.Contains(6),
+            "a detach through the relay's new link ends the hold"
+        );
+        check(
+            !state.Resume(6, fresh, out _) && state.Attach(6, fresh),
+            "the next attach is a new one, not a resume"
+        );
+        state.Attach(7, again);
+        check(
+            !state.Detach(7, fresh) && state.Contains(7, again),
+            "a detach through another link still leaves a live binding alone"
+        );
     }
 }
