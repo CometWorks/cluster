@@ -5,7 +5,8 @@ to it must give the client a character there.
 clients through a lost relay link, as a node on another host does (``CLUSTER_TEST_LINK_HOLD_LOCAL=1``). One client
 plays on node-1; automatic balancing is paused.
 
-1. Handover node-1 -> node-2 with the client. When the Gateway logs 'imported', node-2 is SIGSTOPped. It stays frozen
+1. Handover node-1 -> node-2 with the client, node-2 answering adopt-ready "not ready" (``/debug/hold-adopt``). When
+   the Gateway logs 'imported', node-2 is SIGSTOPped. It stays frozen
    until the handover rolled back with the client re-adopted on node-1, and the Gateway's node link to node-2 timed
    out. Then SIGCONT: node-2 finds its link lost and holds the client; the link comes back and the Gateway sends it the
    client's stale detach.
@@ -79,6 +80,9 @@ def p2_freeze_rehandover(bench) -> None:
         except ClusterError as error:
             first["result"] = str(error)[:300]
 
+    # The target answers adopt-ready "not ready" until it is frozen: a real target takes about 80 ms from its import
+    # answer to the adoption, faster than this scenario sees the 'imported' line.
+    bench.cluster.node(TARGET, "/debug/hold-adopt?on=true", "POST")
     thread = threading.Thread(target=run_first, daemon=True)
     thread.start()
     wait_until(lambda: len(gateway_lines(rf"partition={partition} state=imported")) > imported_before or None, 60,
@@ -95,6 +99,7 @@ def p2_freeze_rehandover(bench) -> None:
     finally:
         os.kill(pid, signal.SIGCONT)
     frozen = round(time.time() - frozen_at, 1)
+    wait_until(lambda: bench.cluster.node(TARGET, "/debug/hold-adopt?on=false", "POST"), 60, "the target to answer")
     thread.join(120)
     restored = len(gateway_lines(rf"partition={partition} state=source-restored-without-target-ack")) > restored_before
     wait_until(lambda: len(gateway_lines(rf"Detaching client {CLIENT} from handover target .* \(stale binding\)"))
