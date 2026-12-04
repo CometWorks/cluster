@@ -240,7 +240,7 @@ class ManagedPreparationTest(unittest.TestCase):
                     {"host": "host-2", "region": "us", "steam": "0.0.0.0:28000", "direct": "127.0.0.2:27116",
                      "ipcListen": "127.0.0.1:29616", "serverName": "Test US East"}]
                 region_spec["regionLink"] = {"rttMs": 250, "mtu": 1380, "holdSeconds": 120}
-                region_spec["regionNotice"] = {"delaySeconds": 5, "repeatSeconds": 60}
+                region_spec["regionNotice"] = {"delaySeconds": 5, "repeatSeconds": 60, "pausedText": "Paused.", "resumedText": "Running."}
                 region_path = base / "region-spec.json"
                 managed.write_json(region_path, region_spec)
                 region_sha = managed.digest(region_path)
@@ -266,6 +266,7 @@ class ManagedPreparationTest(unittest.TestCase):
                 self.assertEqual({"eu": "eu", "us": "us"}.items(), {
                     "eu": relays_file["hostRegions"]["host-1"], "us": relays_file["hostRegions"]["host-2"]}.items())
                 self.assertEqual(region_spec["regions"], relays_file["regions"])
+                self.assertEqual({"rttMs": 250}, relays_file["regionLink"])  # SE-2199
                 self.assertEqual(region_spec["regionNotice"], relays_file["regionNotice"])
                 self.assertEqual([{"id": "host-2", "region": "us", "ipcListen": "127.0.0.1:29616",
                                    "steam": "0.0.0.0:28000", "direct": "127.0.0.2:27116",
