@@ -307,6 +307,19 @@ internal sealed partial class DirectGateway
 
     // SE-2199 (0.3.48, cases 1/eu and 6/us): a node that answered the adopt has the client as a player, whatever the
     // relay's attach state says. Every client of those runs linked to eu1-node-0 got its line only from the next pass.
+    /// <summary>
+    /// SE-2199 (0.3.50 cases 1/eu, 2/us, 6/eu): the clients the handover that raised a held line carries. A session's
+    /// registry route is the one it joined with and can name another partition by now; those clients then got their
+    /// line only from the next notice pass, which waits for the frozen node's report (42 s instead of 20 s).
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        ulong,
+        ulong[]
+    > _heldHandoverClients = new();
+
+    private void NoteHeldClients(ulong partition, IEnumerable<ulong> clients) =>
+        _heldHandoverClients[partition] = clients.ToArray();
+
     private static bool OnItsNode(ClientSession session)
     {
         lock (session.RelayLock)
@@ -373,21 +386,28 @@ internal sealed partial class DirectGateway
         // the routed node is its source: the clients adopted on the target while the Gateway waits for a silent
         // source's tee (mr-design's join review of package t).
         ServedNode[] served = ServedNodes();
+        ulong[] carried = held
+            ? _heldHandoverClients.TryGetValue(partition, out ulong[]? named)
+                ? named
+                : []
+            : _heldHandoverClients.TryRemove(partition, out ulong[]? released)
+                ? released
+                : [];
         IEnumerable<(string Node, ulong Client, bool OnNode)> recipients =
             TestHeldRecipients
                 ?.Invoke(partition)
                 .Select(x => (x.Node, x.Client, TestHeldNotOnNode?.Contains(x.Client) != true))
             ?? _clients
                 .Values.Select(x => (Session: x, Route: x.RegistryRoute))
-                .Where(x => x.Route != null && x.Route.Partition == partition)
+                .Where(x => x.Route?.Partition == partition || carried.Contains(x.Session.ClientId))
                 .Select(x =>
                     (
                         NoticeNode(
-                            x.Route!.Node,
+                            x.Route?.Node ?? "",
                             x.Session.Link?.Endpoint,
                             served.Select(n => (n.Node, n.Backend))
                         ),
-                        x.Route!.Client,
+                        x.Session.ClientId,
                         OnItsNode(x.Session)
                     )
                 );
@@ -413,7 +433,13 @@ internal sealed partial class DirectGateway
                     new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0)
                 );
             if (string.IsNullOrEmpty(node.Control) && TestNoticeSink == null)
+            {
+                Console.WriteLine(
+                    $"Region notice: client {client}: partition {partition} {(held ? "paused" : "resumed")} has no served "
+                        + $"node to go to ('{nodeName}')"
+                );
                 continue;
+            }
             lock (_heldNotices)
             {
                 state.AfterSwitch.Remove(client);
@@ -511,6 +537,19 @@ internal sealed partial class DirectGateway
         foreach (ClientSession session in _clients.Values.Where(x => x.ClientId == client))
             lock (session.RelayLock)
                 session.AttachedLink = null;
+    }
+
+    /// <summary>SE-2199 self-test: the client's registry route names another partition, as a join-time route can.</summary>
+    internal void RouteElsewhereForTest(ulong client, ulong partition)
+    {
+        foreach (ClientSession session in _clients.Values.Where(x => x.ClientId == client))
+            lock (session.RelayLock)
+                session.RegistryRoute = session.RegistryRoute is { } route
+                    ? route with
+                    {
+                        Partition = partition,
+                    }
+                    : new ClientRoute(client, partition, "elsewhere", 1, 1, "127.0.0.1:1");
     }
 
     internal bool HeldLineReachesForTest(ulong client) =>
