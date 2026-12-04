@@ -365,7 +365,8 @@ node, which drops its sim speed far below 1 at 220 ms.
 ## Known limits and follow-ups
 
 - The relay IPC round trip (p50, p99) is not measured; `links[].rttP50Ms` and `rttP99Ms` in
-  `/admin/v1/regions` are null. Timeouts use `rttMs` and the node links' own measurements.
+  `/admin/v1/regions` are null, so Quasar's RTT alert cannot fire. Timeouts use `rttMs` and the
+  node links' own measurements ([SE-2273](https://tasks.cometworks.se/tasks/SE-2273)).
 - The World Authority outbox settles about 4 commands per second at 220 ms, in order. Normal play
   (about 0.2 store trades per second on the live cluster) is far below that
   ([SE-2204](https://tasks.cometworks.se/tasks/SE-2204)).
@@ -373,11 +374,15 @@ node, which drops its sim speed far below 1 at 220 ms.
   before the World Authority refuses them; only the payments and the reputation change are skipped.
 - `regionLink.rttMs` is cluster-wide. With a region host set up, main-host nodes also scale their
   cross-host timeouts by it and take the asynchronous handover save tee, as in the acceptance runs.
-  A per-node value is a follow-up ([SE-2216](https://tasks.cometworks.se/tasks/SE-2216)).
+  A per-node value is a follow-up ([SE-2274](https://tasks.cometworks.se/tasks/SE-2274)).
 - Offline loads are not region aware ([SE-2207](https://tasks.cometworks.se/tasks/SE-2207)).
-- Quasar has no field for `regionNotice`, so Quasar deployments use its defaults
-  ([SE-2213](https://tasks.cometworks.se/tasks/SE-2213)), and stopping Quasar.Host leaves region
-  relays to the system's kill ([SE-2206](https://tasks.cometworks.se/tasks/SE-2206)).
+- Quasar's `regionNotice` fields come with its region follow-ups
+  ([SE-2213](https://tasks.cometworks.se/tasks/SE-2213)); until then Quasar deployments use the
+  defaults. Stopping Quasar.Host leaves region relays to the system's kill
+  ([SE-2206](https://tasks.cometworks.se/tasks/SE-2206)).
+- In a managed deployment, every region host should run a region relay. A region host without one
+  gets no link-loss window, so a cut recovers its partitions instead of holding them
+  ([SE-2272](https://tasks.cometworks.se/tasks/SE-2272)).
 - A refused join shows no reason on the client ([SE-2214](https://tasks.cometworks.se/tasks/SE-2214)).
 - While a handover waits for a source that stopped answering, the client adopted on the target
   sees the "paused" line only when the handover commits or rolls back, together with the "running
