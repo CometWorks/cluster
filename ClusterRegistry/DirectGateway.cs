@@ -13032,6 +13032,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ClusterUrl(source, "tee-status") + "?transferId=" + transferId + "&waitMs=" + TeeWaitMs;
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30) + extraDeadline;
         int transportFailures = 0;
+        bool heldForSource = false;
         while (true)
         {
             HttpResponseMessage response;
@@ -13052,15 +13053,35 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 );
                 return;
             }
-            catch (HttpRequestException error)
-                when (++transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
+            catch (Exception error)
+                when (error is HttpRequestException or TaskCanceledException
+                    && (
+                        (++transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
+                        || SourceStillLive(transferId)
+                    )
+                )
             {
                 // T-0369: a read, asked again. Here every client is already adopted on the target, so letting one
                 // failed GET through aborted the handover at its most expensive point.
-                Console.WriteLine(
-                    $"tee-status of partition {partition} on {source} failed in transport ({error.Message}); "
-                        + $"asking again ({transportFailures}/{TransportAttempts - 1})"
-                );
+                // SE-2199 (mr-design's freeze case 3 on package s): a source that does not answer at all (frozen; the
+                // call times out) is asked again for as long as the Registry holds it live. Rolling back sent the
+                // adopted clients to that silent source and ended their sessions; waiting keeps them on the target,
+                // frozen, until the source answers (commit) or is declared dead (rollback as before).
+                if (transportFailures < TransportAttempts && DateTime.UtcNow < deadline)
+                    Console.WriteLine(
+                        $"tee-status of partition {partition} on {source} failed in transport ({error.Message}); "
+                            + $"asking again ({transportFailures}/{TransportAttempts - 1})"
+                    );
+                else if (!heldForSource)
+                {
+                    heldForSource = true;
+                    LogTransfer(
+                        transferId,
+                        partition,
+                        "tee-waits-for-source",
+                        $" source={source} error={error.GetType().Name}"
+                    );
+                }
                 await Task.Delay(100);
                 continue;
             }
@@ -13097,6 +13118,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             await Task.Delay(100);
         }
     }
+
+    /// <summary>SE-2199: the handover's source is still registered and its lease live (or held), so it may answer yet.</summary>
+    private bool SourceStillLive(string transferId) =>
+        _registry?.Get(transferId) is { } record
+        && _registry.HasLiveNode(record.SourceNode, record.SourceEpoch);
 
     /// <summary>
     /// The handover tee of this capture, if the registry has catalogued it: the captured sector is the
@@ -14464,6 +14490,22 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     session.AttachSkipped = null;
                     session.AttachCompleted.Reset();
                     byte[] binding = AttachBinding(session);
+                    // SE-2199 (mr-design's Gateway restart on package s): gateway-rs outlives the Gateway with its node
+                    // links, so a node can still have this client bound through this link from a session the restart
+                    // ended. An Attach on that binding is acked as already done and starts no session, and the
+                    // client's world request went unanswered for its 40 s. A session's first Attach on each link
+                    // follows a Detach on the same ordered channel, which ends any such binding (a no-op otherwise).
+                    if (session.DetachedBeforeAttach.Add(link))
+                        SendNodeLink(
+                            link,
+                            new(
+                                NodeLinkMessage.Detach,
+                                session.ClientId,
+                                0,
+                                [],
+                                DeliveryMethod.ReliableOrdered
+                            )
+                        );
                     SendNodeLink(
                         link,
                         new(
@@ -14929,6 +14971,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private sealed class ClientSession
     {
+        /// <summary>SE-2199: the links this session sent its first Attach on, each after a Detach (SendAttach).</summary>
+        public readonly HashSet<NodeLink> DetachedBeforeAttach = [];
+
         /// <summary>T-0357: why the last Attach was not sent (null = sent or nothing to say); logged on change.</summary>
         public string? AttachSkipped;
 
