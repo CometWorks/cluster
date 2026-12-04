@@ -355,6 +355,18 @@ def p2_region_soak(bench) -> None:
     bench.check("handovers crossed between the regions", any(a != b for a, b in (k.split("-") for k in handovers)),
                 json.dumps(handovers))
     bench.check("no game-thread waits on the WA", not any(waits.values()), json.dumps(waits))
+    # SE-2199: handover times under load, so a regression shows. Cross-region near the single-client figures
+    # (about 1.0-1.25 s at 220 ms), the tail under 3 s at 1 % loss; a main-main move of a home client pays no
+    # region link round trip, so it stays near its no-delay value (188-193 ms).
+    median_ms = float(os.environ.get("SOAK_HANDOVER_MEDIAN_MS", "1250"))
+    p95_ms = float(os.environ.get("SOAK_HANDOVER_P95_MS", "3000"))
+    local_ms = float(os.environ.get("SOAK_LOCAL_HANDOVER_MEDIAN_MS", "400"))
+    slow = {k: v for k, v in handovers.items() if v["median"] > median_ms or v["p95"] > p95_ms}
+    bench.check(f"handovers per direction: median <= {median_ms:.0f} ms and p95 <= {p95_ms:.0f} ms", not slow,
+                json.dumps(slow or handovers))
+    local = per_ingress.get("home:main-main")
+    bench.check(f"a home client's main-main handover median <= {local_ms:.0f} ms",
+                local is not None and local["median"] <= local_ms, json.dumps(local))
     total = wait_until(lambda: (lambda b: b if None not in b else None)([_wa_balance(bench, o) for o in ACCOUNTS]),
                        120, "the soak accounts' balances")
     bench.check("the soak accounts still hold their total", sum(total) == ACCOUNT_BALANCE * len(ACCOUNTS),
