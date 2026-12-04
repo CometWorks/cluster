@@ -5220,8 +5220,40 @@ internal sealed partial class ClusterControlServer
             character.LinearVelocity = frozen.LinearVelocity;
     }
 
+    /// <summary>
+    /// SE-2250: a player whose character died less than 5 s before the capture. Vanilla starts the respawn from the
+    /// dead body's countdown (MyCharacter.UpdateRespawnAndLooting: KillPlayer tells the client it is dead, the client
+    /// asks to respawn, the node answers with the medical screen). The body stays here, in no partition (SE-1876), and
+    /// the client moves on without it, so the countdown ran out where the client no longer was and the player sat
+    /// without a character and without a medical screen (SE-2199 0.3.48 case 2/eu, 3+ minutes). The countdown ends
+    /// here instead, while the client is still on this node; its respawn request follows it to the node it ends on.
+    /// Game thread.
+    /// </summary>
+    internal static bool FinishPendingDeath(ulong client)
+    {
+        if (
+            !MySession.Static.Players.TryGetPlayerBySteamId(client, out MyPlayer player)
+            || player.Character is not { IsDead: true } body
+            || body.CurrentRespawnCounter <= 0
+        )
+            return false;
+        float left = body.CurrentRespawnCounter;
+        body.DeactivateRespawn();
+        MySession.Static.Players.KillPlayer(player);
+        Log(
+            "client-view export finished a pending death client="
+                + client
+                + " body="
+                + body.EntityId
+                + " countdownLeft="
+                + left.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)
+        );
+        return true;
+    }
+
     private static string ExportClientState(ulong client, HashSet<long> members)
     {
+        FinishPendingDeath(client);
         ClientHandoverState snapshot = ReplicationServerPatch.Export(client, members);
         snapshot.MirrorHeld = RemotePlayerMirrorService.HeldBy(client); // SE-1192
         AdminPlayerMarkers.Withdraw(client); // SE-1596
