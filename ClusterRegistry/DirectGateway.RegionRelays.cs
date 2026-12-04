@@ -323,6 +323,8 @@ internal sealed partial class DirectGateway
             if (_nodes.TryGetValue(endpoint, out NodeLink? connectedLink))
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
+                    // SE-2199: a stale target binding's detach goes out first, through each client's relay.
+                    SendStaleTargetDetaches(connectedLink);
                     foreach (ClientSession session in connectedLink.Clients.Values)
                         if (ReferenceEquals(session.Relay, relay))
                         {
