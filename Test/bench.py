@@ -265,16 +265,19 @@ class Bench:
         last = {}
         attempt = 0
         while time.time() < deadline:
-            character = self.living_character(client_id)
-            if character:
-                return character
             try:
                 screens = api.list_screens()
             except Exception:
                 time.sleep(1)
                 continue
             medicals = [screen for screen in screens if screen.get("type") == "MyGuiScreenMedicals"]
+            # The medical screen first: a client with no local character (on the screen after a bodyless move, or
+            # before its first spawn) answers GET /v1/character with 503, which se_remote waits out for 63 s
+            # (3+6+...+18 s), so asking for the character first held every respawn here for a minute.
             if not medicals:
+                character = self.living_character(client_id)
+                if character:
+                    return character
                 time.sleep(1)
                 continue
             index = medicals[0]["index"]
