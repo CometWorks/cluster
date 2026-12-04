@@ -11208,7 +11208,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ClusterUrl(source, "release") + fence,
                 "source release"
             );
-            release.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            _ = release.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
             await PostCommittedWithRetry(
                 ClusterUrl(target, "commit")
                     + fence
@@ -11978,7 +11978,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ClusterUrl(source, "release") + fence,
                 "source release"
             );
-            release.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            _ = release.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
             await PostCommittedWithRetry(
                 ClusterUrl(target, "commit")
                     + fence

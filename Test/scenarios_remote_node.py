@@ -159,7 +159,6 @@ def _path_phase(bench, label: str, asynchronous: bool, fx: dict, part: str) -> d
     offline and woken. Each must end as the blocking path ends it; the game-thread waits are counted per WA subsystem."""
     from scenarios_blocks import _request_result
     from scenarios_contracts import COLLATERAL, REWARD, _Ledger
-    from scenarios_offline import _offline_row, _put_config
 
     bench.record(f"config-{label}", bench.cluster.handover_config({"wa.asyncCommands": "true" if asynchronous else "false"}))
     time.sleep(3)
@@ -363,7 +362,6 @@ def p2_remote_wait_paths(bench) -> None:
     the WA: blocking before, no game-thread wait after, the same outcomes."""
     from scenarios_blocks import TERMINAL, _identity, _storage_fixtures
     from scenarios_contracts import _block_grid, _Ledger
-    from scenarios_ext import _wait_partition
 
     bench.cluster.config.node_env_by_id["node-1"] = {
         **bench.cluster.config.node_env_by_id.get("node-1", {}),

@@ -98,7 +98,7 @@ internal static partial class SelfTest
             // Joined with SE-2235 the cap declares the source's epoch dead, so the rollback's thaw of it fails too
             // (ownership fenced) and the failure is an AggregateException around the cap's TimeoutException.
             Check(
-                (capped is AggregateException all ? all.Flatten().InnerExceptions : [capped]).Any(e =>
+                (capped is AggregateException all ? all.Flatten().InnerExceptions : [capped!]).Any(e =>
                     e is TimeoutException && e.Message.Contains("within the cap")
                 ),
                 "the wait for a hung source did not end at the cap: " + capped
