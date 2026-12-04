@@ -22,12 +22,14 @@ Usage::
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import socket
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -44,6 +46,23 @@ LEASE_STALE_SECONDS = 600
 SSH_BASE = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 #: Root qdiscs a host may have before we replace it (the kernel defaults); anything else is someone's.
 DEFAULT_ROOTS = ("fq_codel", "mq", "pfifo_fast", "noqueue", "fq")
+
+
+#: WAN impairments on top of the delay (CLUSTER_MR_IMPAIR, SE-2199). "loss1": 1 % random loss. "burst3": about 3 % loss
+#: in bursts (Gilbert-Elliott: 1 % chance to enter the bad state, 30 % to leave it, every packet lost while in it).
+#: "spikes": the rig's Impairer adds 500 ms for 2 s every 30 s and stalls the link (100 % loss) for 2 s every minute.
+#: MTU profiles ("mtu1380", "mtu1280") set the netns bed's veth MTU (netns-bed.sh) and leave netem alone.
+LOSS = {"loss1": "loss 1%", "burst3": "loss gemodel 1% 30% 100% 0%"}
+
+
+def profile() -> str:
+    return os.environ.get("CLUSTER_MR_IMPAIR", "")
+
+
+def netem_args(config: RigConfig, extra_ms: int = 0, lost: bool = False) -> str:
+    """The delayed band's netem settings: the delay, the profile's loss, and a spike or a cut on top."""
+    loss = " loss 100%" if lost else (" " + LOSS[profile()] if profile() in LOSS else "")
+    return f"delay {config.delay_ms + extra_ms}ms {config.jitter_ms}ms limit 100000{loss}"
 
 
 def namespaced(side: Side) -> bool:
@@ -97,8 +116,7 @@ def apply_script(config: RigConfig, side: Side, peer: Side, dev: str) -> str:
     lines = [
         f"sudo -n tc qdisc replace dev {q(dev)} root handle {HANDLE} prio bands 4"
         " priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1",
-        f"sudo -n tc qdisc add dev {q(dev)} parent {BAND} handle {NETEM_HANDLE} netem"
-        f" delay {config.delay_ms}ms {config.jitter_ms}ms limit 100000",
+        f"sudo -n tc qdisc add dev {q(dev)} parent {BAND} handle {NETEM_HANDLE} netem {netem_args(config)}",
         f"sudo -n tc qdisc add dev {q(dev)} parent {NETEM_HANDLE}1 pfifo limit 100000",
     ]
     filters = ["ip_proto icmp type 8", "ip_proto icmp type 0"]
@@ -154,10 +172,17 @@ def apply(config: RigConfig) -> None:
         if not namespaced(side):  # a namespace dies with the rig, its qdisc with it
             run(side, watchdog_script(side, dev, lease_path(side)))
         print(
-            f"[netem] {side.name} {dev}: delay {config.delay_ms}±{config.jitter_ms} ms to {peer.address}, ports "
+            f"[netem] {side.name} {dev}: delay {config.delay_ms}±{config.jitter_ms} ms"
+            + (f" profile {profile()}" if profile() else "")
+            + f" to {peer.address}, ports "
             + ", ".join(f"{low}-{high}" for low, high in port_ranges(config))
             + " and ICMP echo"
         )
+
+
+def cut_marker() -> Path:
+    """Present while a scenario holds the link cut, so the spike profile does not undo the cut."""
+    return Path(os.environ.get("CLUSTER_TEST_ROOT", "/var/tmp")) / "netem-cut"
 
 
 def cut(config: RigConfig, lost: bool) -> None:
@@ -166,8 +191,24 @@ def cut(config: RigConfig, lost: bool) -> None:
     own links to their relays. Needs the delay applied."""
     for side, peer in ((config.main, config.remote), (config.remote, config.main)):
         dev = shlex.quote(interface(side, peer.address))
-        run(side, f"sudo -n tc qdisc change dev {dev} parent {BAND} handle {NETEM_HANDLE} netem"
-                  f" delay {config.delay_ms}ms {config.jitter_ms}ms limit 100000" + (" loss 100%" if lost else ""))
+        run(side, f"sudo -n tc qdisc change dev {dev} parent {BAND} handle {NETEM_HANDLE} netem {netem_args(config, lost=lost)}")
+    if lost:
+        cut_marker().touch()
+    else:
+        cut_marker().unlink(missing_ok=True)
+
+
+def impair(config: RigConfig, extra_ms: int = 0, lost: bool = False) -> None:
+    """Change the delayed band in both directions at once (a spike, a stall, or back to the profile)."""
+    threads = []
+    for side, peer in ((config.main, config.remote), (config.remote, config.main)):
+        dev = shlex.quote(interface(side, peer.address))
+        script = f"sudo -n tc qdisc change dev {dev} parent {BAND} handle {NETEM_HANDLE} netem {netem_args(config, extra_ms, lost)}"
+        threads.append(threading.Thread(target=run, args=(side, script)))
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
 
 
 def clear(config: RigConfig) -> bool:

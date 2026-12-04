@@ -58,6 +58,11 @@ ip link add name mr0 type veth peer name mr1
 ip link set mr1 netns "$remote"
 ip addr add 10.219.0.1/24 dev mr0 && ip link set mr0 up
 nsenter -t "$remote" -n -- sh -c 'ip addr add 10.219.0.2/24 dev mr1 && ip link set mr1 up'
+# SE-2199 MTU profiles: the link between the "hosts" at a VPN's MTU (both ends of the veth).
+case "${CLUSTER_MR_IMPAIR:-}" in mtu[0-9]*)
+    mtu=${CLUSTER_MR_IMPAIR#mtu}
+    ip link set mr0 mtu "$mtu" && nsenter -t "$remote" -n -- ip link set mr1 mtu "$mtu" ;;
+esac
 
 # Internet through the uplink, in both namespaces; the cluster's own addresses never use it.
 python3 "$here/uplink.py" relay 3128 "$state/uplink.sock" </dev/null >/dev/null 2>&1 &
