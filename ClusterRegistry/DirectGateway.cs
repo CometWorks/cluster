@@ -6495,6 +6495,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 EnsureCurrentClientSession(session);
                 source = session.Link;
+                session.AdoptedLink = null;
             }
             routeChangeStarted = true;
             if (source != null && !ReferenceEquals(source, target))
@@ -10998,6 +10999,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 );
                 adopt.EnsureSuccessStatusCode();
                 adoptedOnTarget.Add(each);
+                MarkAdopted(each);
             }
             LogTransfer(transferId, partition, "adopted");
 
@@ -12591,11 +12593,24 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     $"source adopt answered HTTP {(int)adopt.StatusCode}: "
                         + HandoverImportException.FirstLine(await adopt.Content.ReadAsStringAsync())
                 );
+            MarkAdopted(session);
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
         {
             throw new TimeoutException("the source did not take the client back in time");
         }
+    }
+
+    /// <summary>
+    /// SE-2199 (mr-design's package v): the client is a player on the node of its current link, although the handover
+    /// that took it there keeps its switch open until the commit or the rollback ends. A held-partition line can reach it
+    /// there now (the tee wait for a silent source, the re-adopt on a held source).
+    /// </summary>
+    private static void MarkAdopted(ClientSession session)
+    {
+        lock (session.RelayLock)
+            if (ReferenceEquals(session.AttachedLink, session.Link))
+                session.AdoptedLink = session.AttachedLink;
     }
 
     private async Task<bool> PostCleanup(string url)
@@ -14877,6 +14892,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public long AttachingIdentityId;
         public long AttachedAdmissionGeneration;
         public long AttachedIdentityId;
+
+        /// <summary>
+        /// SE-2199: the link of the node that adopted the client while its switch is still open; cleared by the next
+        /// switch. Guarded by RelayLock.
+        /// </summary>
+        public NodeLink? AdoptedLink;
         public bool SwitchingBackend
         {
             get => _switchingBackend;
