@@ -237,6 +237,7 @@ internal static partial class SelfTest
         ("ban-overrides-restart", TestBanOverridesRestart),
         ("player-moderation", TestPlayerModeration),
         ("player-access", TestPlayerAccess),
+        ("player-access-grace", TestPlayerAccessGrace),
         ("node-moderation", TestNodeModeration),
         ("admin-artifacts", TestAdminArtifacts),
         ("registry-copy", TestRegistryCopy),
@@ -245,6 +246,20 @@ internal static partial class SelfTest
         ("packet-queue", TestPacketQueue),
         ("multiplexing", TestMultiplexing),
         ("multiplexing-external", TestMultiplexingExternal),
+        ("multi-region-external", TestMultiRegionExternal),
+        ("region-link-loss", TestRegionLinkLoss),
+        ("region-link-loss-gateway", TestRegionLinkLossGateway),
+        ("region-relay-rejoin", TestRegionRelayRejoin),
+        ("region-relay-steam", TestRegionRelaySteam),
+        ("region-want", TestRegionWant),
+        ("region-tier", TestRegionTier),
+        ("region-overload", TestRegionOverload),
+        ("player-regions", TestPlayerRegions),
+        ("region-scenario", TestRegionScenario),
+        ("region-reserve", TestRegionReserveMath),
+        ("region-reserve-scenario", TestRegionReserveScenario),
+        ("held-partition-notice", TestHeldPartitionNotice),
+        ("region-replay", TestRegionReplay),
         ("steam-external", TestSteamExternal),
         ("steam-reopen-without-login", TestSteamReopenWithoutLogin),
         ("steam-node-dead", TestSteamNodeDead),
@@ -339,6 +354,7 @@ internal static partial class SelfTest
         ("voxel-reset", TestVoxelReset),
         ("voxel-compaction", TestVoxelCompaction),
         ("redeliver-policy", TestRedeliverPolicy),
+        ("link-mtu", TestLinkMtu),
         ("save-sequence-after-rollback", TestSaveSequenceAfterRollback),
         ("global-save-stale", TestGlobalSaveStale),
         ("sigterm-flush", TestSigtermFlush),
@@ -358,7 +374,9 @@ internal static partial class SelfTest
         ("handover-adopt-ready-transport-failure", TestHandoverAdoptReadyTransportFailure),
         ("handover-balance-readiness-budget", TestHandoverBalanceReadinessBudget),
         ("handover-abort-readopts-on-source", TestHandoverAbortReadoptsOnSource),
+        ("handover-late-import", TestHandoverLateImportFenced),
         ("handover-adopt-on-ready", TestHandoverAdoptOnReady),
+        ("handover-cut-keeps-client", TestHandoverCutKeepsClient),
         ("handover-import-failure-readopts", TestHandoverImportFailureReadopts),
         ("handover-switch-failure", TestHandoverSwitchFailure),
         ("handover-pass-skips-closed-node-item", TestHandoverPassSkipsClosedNodeItem),
@@ -8801,6 +8819,79 @@ internal static partial class SelfTest
         RunMultiplexing(binary);
     }
 
+    private static void AnswerPlayerBinding(
+        ScriptedRelay relay,
+        string waEndpoint,
+        long generation,
+        ulong clientId,
+        ulong session
+    )
+    {
+        ReadOnlySpan<byte> command = relay.Read(RelayIpcType.NodeGlobal).Body.Span;
+        int endpointLength = BinaryPrimitives.ReadUInt16LittleEndian(command[1..]);
+        Assert(System.Text.Encoding.UTF8.GetString(command.Slice(3, endpointLength)) == waEndpoint);
+        using var envelope = System.Text.Json.JsonDocument.Parse(
+            command[(3 + endpointLength)..].ToArray()
+        );
+        System.Text.Json.JsonElement root = envelope.RootElement;
+        Assert(
+            root.GetProperty("Kind").GetString() == "Command"
+                && root.GetProperty("Subsystem").GetString() == "players"
+        );
+        using var request = System.Text.Json.JsonDocument.Parse(
+            root.GetProperty("Payload").GetString()!
+        );
+        System.Text.Json.JsonElement asked = request.RootElement;
+        string ready = System.Text.Json.JsonSerializer.Serialize(
+            new
+            {
+                AuthorityGeneration = generation,
+                ServiceName = asked.GetProperty("ServiceName").GetString(),
+                UserId = clientId,
+                OwnerId = asked.GetProperty("OwnerId").GetUInt64(),
+                SerialId = 0,
+                IsAdmin = asked.GetProperty("IsAdmin").GetBoolean(),
+                Identity = new
+                {
+                    IdentityId = 4242L + (long)session,
+                    Name = "Viktor",
+                    Model = "Default_Astronaut",
+                    HasColor = false,
+                    ColorX = 0f,
+                    ColorY = 0f,
+                    ColorZ = 0f,
+                    IsNpc = false,
+                },
+            }
+        );
+        byte[] response = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            new
+            {
+                Kind = "Response",
+                Generation = generation,
+                Subsystem = "players",
+                Sequence = root.GetProperty("Sequence").GetInt64(),
+                Origin = "wa",
+                Target = "$gateway",
+                Payload = System.Text.Json.JsonSerializer.Serialize(
+                    new
+                    {
+                        Success = true,
+                        Payload = ready,
+                        Error = "",
+                    }
+                ),
+                OperationId = root.GetProperty("OperationId").GetGuid(),
+            }
+        );
+        byte[] endpoint = System.Text.Encoding.UTF8.GetBytes(waEndpoint);
+        byte[] tunnel = new byte[3 + endpoint.Length + response.Length];
+        BinaryPrimitives.WriteUInt16LittleEndian(tunnel.AsSpan(1), (ushort)endpoint.Length);
+        endpoint.CopyTo(tunnel, 3);
+        response.CopyTo(tunnel, 3 + endpoint.Length);
+        relay.Send(RelayIpcType.NodeGlobal, 0, tunnel);
+    }
+
     /// <summary>
     /// gateway-rs's end of the relay socket, scripted: says Hello, heartbeats, answers EnsureLink with
     /// a connected LinkState, and reads the messages the Gateway sends.
@@ -9707,72 +9798,7 @@ internal static partial class SelfTest
                         owner = clientId,
                     }
                 );
-                ReadOnlySpan<byte> command = relay.Read(RelayIpcType.NodeGlobal).Body.Span;
-                int endpointLength = BinaryPrimitives.ReadUInt16LittleEndian(command[1..]);
-                Assert(
-                    System.Text.Encoding.UTF8.GetString(command.Slice(3, endpointLength))
-                        == waEndpoint
-                );
-                using var envelope = System.Text.Json.JsonDocument.Parse(
-                    command[(3 + endpointLength)..].ToArray()
-                );
-                System.Text.Json.JsonElement root = envelope.RootElement;
-                Assert(
-                    root.GetProperty("Kind").GetString() == "Command"
-                        && root.GetProperty("Subsystem").GetString() == "players"
-                );
-                using var request = System.Text.Json.JsonDocument.Parse(
-                    root.GetProperty("Payload").GetString()!
-                );
-                System.Text.Json.JsonElement asked = request.RootElement;
-                string ready = System.Text.Json.JsonSerializer.Serialize(
-                    new
-                    {
-                        AuthorityGeneration = generation,
-                        ServiceName = asked.GetProperty("ServiceName").GetString(),
-                        UserId = clientId,
-                        OwnerId = asked.GetProperty("OwnerId").GetUInt64(),
-                        SerialId = 0,
-                        IsAdmin = asked.GetProperty("IsAdmin").GetBoolean(),
-                        Identity = new
-                        {
-                            IdentityId = 4242L + (long)session,
-                            Name = "Viktor",
-                            Model = "Default_Astronaut",
-                            HasColor = false,
-                            ColorX = 0f,
-                            ColorY = 0f,
-                            ColorZ = 0f,
-                            IsNpc = false,
-                        },
-                    }
-                );
-                byte[] response = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
-                    new
-                    {
-                        Kind = "Response",
-                        Generation = generation,
-                        Subsystem = "players",
-                        Sequence = root.GetProperty("Sequence").GetInt64(),
-                        Origin = "wa",
-                        Target = "$gateway",
-                        Payload = System.Text.Json.JsonSerializer.Serialize(
-                            new
-                            {
-                                Success = true,
-                                Payload = ready,
-                                Error = "",
-                            }
-                        ),
-                        OperationId = root.GetProperty("OperationId").GetGuid(),
-                    }
-                );
-                byte[] endpoint = System.Text.Encoding.UTF8.GetBytes(waEndpoint);
-                byte[] tunnel = new byte[3 + endpoint.Length + response.Length];
-                BinaryPrimitives.WriteUInt16LittleEndian(tunnel.AsSpan(1), (ushort)endpoint.Length);
-                endpoint.CopyTo(tunnel, 3);
-                response.CopyTo(tunnel, 3 + endpoint.Length);
-                relay.Send(RelayIpcType.NodeGlobal, 0, tunnel);
+                AnswerPlayerBinding(relay, waEndpoint, generation, clientId, session);
             }
             bool Attach(RelayIpcMessage message, ulong clientId) =>
                 message.Json.GetProperty("kind").GetString() == "attach" && For(message, clientId);

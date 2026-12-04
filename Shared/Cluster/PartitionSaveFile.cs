@@ -235,7 +235,6 @@ internal static class PartitionSaveFile
         string directory =
             Path.GetDirectoryName(fullPath)
             ?? throw new ArgumentException("Partition save path has no directory", nameof(path));
-        Directory.CreateDirectory(directory);
         string temporaryPath =
             storeOwner != null
                 ? ClusterProtocol.HostSaveStore.Temporary(fullPath, storeOwner)
@@ -245,14 +244,7 @@ internal static class PartitionSaveFile
                 );
         try
         {
-            using (
-                FileStream stream = new FileStream(
-                    temporaryPath,
-                    FileMode.CreateNew,
-                    FileAccess.Write,
-                    FileShare.None
-                )
-            )
+            using (FileStream stream = CreateInFolder(temporaryPath, FileMode.CreateNew))
             {
                 stream.Write(file);
                 stream.Flush(flushToDisk: durable || FsyncEverySave);
@@ -272,6 +264,67 @@ internal static class PartitionSaveFile
         {
             File.Delete(temporaryPath);
         }
+    }
+
+    // SE-2226: retention removes a partition's folder when it deletes the folder's last save (RemoveIfEmpty), and a
+    // node removes the empty ones it finds at start. This process's writers create the folder and their first file
+    // in it under this gate, so a removal never lands between the two. Only a node's own folders are removed, never
+    // the host store's, which other processes write.
+    private static readonly object s_folderGate = new();
+
+    /// <summary>SE-2226: opens <paramref name="path"/> for writing, creating its folder, under the folder gate.</summary>
+    internal static FileStream CreateInFolder(string path, FileMode mode)
+    {
+        lock (s_folderGate)
+        {
+            Directory.CreateDirectory(
+                Path.GetDirectoryName(Path.GetFullPath(path))
+                    ?? throw new ArgumentException("Save path has no directory", nameof(path))
+            );
+            return new FileStream(path, mode, FileAccess.Write, FileShare.None);
+        }
+    }
+
+    /// <summary>SE-2226: removes <paramref name="folder"/> when it is an empty partition folder (named P-...).
+    /// False when it holds anything, is gone or is not a partition folder.</summary>
+    internal static bool RemoveIfEmpty(string folder)
+    {
+        if (
+            !Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar))
+                .StartsWith("P-", StringComparison.Ordinal)
+        )
+            return false;
+        lock (s_folderGate)
+        {
+            try
+            {
+                using (
+                    IEnumerator<string> entries = Directory
+                        .EnumerateFileSystemEntries(folder)
+                        .GetEnumerator()
+                )
+                    if (entries.MoveNext())
+                        return false;
+                Directory.Delete(folder);
+                return true;
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>SE-2226: removes the empty partition folders under <paramref name="savesRoot"/>; the number removed.</summary>
+    internal static int RemoveEmptyFolders(string savesRoot)
+    {
+        if (!Directory.Exists(savesRoot))
+            return 0;
+        int removed = 0;
+        foreach (string folder in Directory.EnumerateDirectories(savesRoot, "P-*"))
+            if (RemoveIfEmpty(folder))
+                removed++;
+        return removed;
     }
 
     /// <summary>T-0340: what a file already in the host store is, for an install: true - the save with this body

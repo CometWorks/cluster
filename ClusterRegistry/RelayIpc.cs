@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 
 namespace ClusterRegistry;
@@ -20,6 +22,9 @@ internal static class RelayIpcType
         ForceReconnect = 17,
         SessionUpdate = 18,
         ReplayConnect = 19;
+
+    /// <summary>SE-2194, relay to Registry after a (re)connect: <c>{sessions: [{clientId, session}]}</c>.</summary>
+    public const ushort SessionsSnapshot = 24;
     public const ushort SteamAuth = 20,
         SteamEvent = 21,
         SteamPublish = 22,
@@ -64,9 +69,11 @@ internal readonly record struct RelayIpcMessage(
 /// </summary>
 internal sealed class RelayIpcServer : IDisposable
 {
-    /// <summary>2: <see cref="RelayIpcType.Fragment"/> (2026-09-24). Version 1 dropped every frame above 256 KiB,
+    /// <summary>3 (SE-2194): Hello names a region relay (gateway id, region, join token), <see
+    /// cref="RelayIpcType.SessionsSnapshot"/>, and a TCP transport for a relay on another host.
+    /// 2: <see cref="RelayIpcType.Fragment"/> (2026-09-24). Version 1 dropped every frame above 256 KiB,
     /// which is where a live world's full global-state snapshots are (0.5-4 MB).</summary>
-    public const int Version = 2;
+    public const int Version = 3;
     public const int MaximumMessage = 256 * 1024;
 
     /// <summary>The largest frame either side sends or reassembles.</summary>
@@ -83,7 +90,12 @@ internal sealed class RelayIpcServer : IDisposable
     /// <summary>.NET names no constant for it; SOCK_SEQPACKET is 5 on Linux.</summary>
     private const SocketType SeqPacket = (SocketType)5;
 
-    private readonly string _path;
+    private readonly string? _path;
+
+    /// <summary>SE-2194: a region relay's TCP listen address on the trusted link; null for the Unix socket.</summary>
+    private readonly IPEndPoint? _tcpListen;
+    private readonly string? _expectedRelayId;
+    private readonly string? _expectedToken;
     private readonly TimeSpan _heartbeat;
     private readonly int _missedLimit;
     private readonly object _sendLock = new();
@@ -107,6 +119,14 @@ internal sealed class RelayIpcServer : IDisposable
     private long _lastReceivedTicks;
 
     public string? PeerBuild { get; private set; }
+
+    /// <summary>The relay id and region its Hello named (SE-2194); empty for the main relay.</summary>
+    public string PeerRelayId { get; private set; } = "";
+    public string PeerRegion { get; private set; } = "";
+    public bool Tcp => _tcpListen != null;
+
+    /// <summary>Where this server listens, for logs and status.</summary>
+    public string Address => _tcpListen?.ToString() ?? _path ?? "";
     public int? PeerPid { get; private set; }
     public bool Connected => _peer != null && PeerBuild != null;
     public DateTimeOffset? LastReceived =>
@@ -139,14 +159,46 @@ internal sealed class RelayIpcServer : IDisposable
         _missedLimit = missedLimit;
     }
 
+    /// <summary>
+    /// SE-2194: the IPC of a region relay on another host: TCP on the trusted link, frames prefixed with
+    /// their u32 length and never fragmented. The relay must name <paramref name="relayId"/> and present
+    /// <paramref name="token"/> (the cluster join token) in its Hello. Lost after <paramref name="deadAfter"/>
+    /// of silence instead of three heartbeats: a 220 ms link retransmits.
+    /// </summary>
+    public RelayIpcServer(IPEndPoint listen, string relayId, string token, TimeSpan deadAfter)
+    {
+        _tcpListen = listen;
+        _expectedRelayId = relayId;
+        _expectedToken = token;
+        _heartbeat = TimeSpan.FromSeconds(1);
+        _missedLimit = Math.Max(3, (int)Math.Ceiling(deadAfter.TotalSeconds));
+    }
+
+    /// <summary>Socket buffers of a TCP relay link: about the bandwidth-delay product of 100 Mbit/s at 250 ms.</summary>
+    private const int TcpBuffer = 8 * 1024 * 1024;
+
     public void Start()
     {
-        if (File.Exists(_path))
-            File.Delete(_path); // a stale socket from a previous gateway
-        _listener = new Socket(AddressFamily.Unix, SeqPacket, ProtocolType.Unspecified);
-        _listener.Bind(new UnixDomainSocketEndPoint(_path));
-        File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        _listener.Listen(1);
+        if (_tcpListen != null)
+        {
+            _listener = new Socket(_tcpListen.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+            _listener.SetSocketOption(
+                SocketOptionLevel.Socket,
+                SocketOptionName.ReuseAddress,
+                true
+            );
+            _listener.Bind(_tcpListen);
+            _listener.Listen(4);
+        }
+        else
+        {
+            if (File.Exists(_path))
+                File.Delete(_path!); // a stale socket from a previous gateway
+            _listener = new Socket(AddressFamily.Unix, SeqPacket, ProtocolType.Unspecified);
+            _listener.Bind(new UnixDomainSocketEndPoint(_path!));
+            File.SetUnixFileMode(_path!, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            _listener.Listen(1);
+        }
         _running = true;
         _acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "Gateway-Relay-IPC" };
         _acceptThread.Start();
@@ -173,6 +225,14 @@ internal sealed class RelayIpcServer : IDisposable
                 Thread.Sleep(250);
                 continue;
             }
+            if (_tcpListen != null)
+            {
+                peer.NoDelay = true;
+                peer.SendBufferSize = TcpBuffer;
+                peer.ReceiveBufferSize = TcpBuffer;
+                // One connection at a time: a restarted relay waits in the backlog until the old
+                // connection is dropped, at the latest after the dead time.
+            }
             int connection = Interlocked.Increment(ref _connection);
             _peer = peer;
             PeerBuild = null;
@@ -194,6 +254,26 @@ internal sealed class RelayIpcServer : IDisposable
                 );
                 while (_running)
                 {
+                    if (_tcpListen != null)
+                    {
+                        byte[]? tcpFrame = ReceiveTcpFrame(peer);
+                        if (tcpFrame == null)
+                            break;
+                        Interlocked.Exchange(
+                            ref _lastReceivedTicks,
+                            DateTimeOffset.UtcNow.UtcTicks
+                        );
+                        Interlocked.Increment(ref MessagesReceived);
+                        Dispatch(
+                            new RelayIpcMessage(
+                                BinaryPrimitives.ReadUInt16LittleEndian(tcpFrame),
+                                BinaryPrimitives.ReadUInt32LittleEndian(tcpFrame.AsSpan(2)),
+                                tcpFrame.AsMemory(HeaderSize),
+                                connection
+                            )
+                        );
+                        continue;
+                    }
                     int read = peer.Receive(buffer);
                     if (read == 0)
                         break;
@@ -243,6 +323,31 @@ internal sealed class RelayIpcServer : IDisposable
         }
     }
 
+    /// <summary>One length-prefixed frame off a TCP relay link; null when the peer closed it.</summary>
+    private static byte[]? ReceiveTcpFrame(Socket peer)
+    {
+        Span<byte> prefix = stackalloc byte[4];
+        if (!ReceiveExactly(peer, prefix))
+            return null;
+        int length = BinaryPrimitives.ReadInt32LittleEndian(prefix);
+        if (length < HeaderSize || length > MaximumReassembled)
+            throw new InvalidDataException($"TCP frame of {length} bytes");
+        byte[] frame = new byte[length];
+        return ReceiveExactly(peer, frame) ? frame : null;
+    }
+
+    private static bool ReceiveExactly(Socket peer, Span<byte> destination)
+    {
+        while (!destination.IsEmpty)
+        {
+            int read = peer.Receive(destination);
+            if (read == 0)
+                return false;
+            destination = destination[read..];
+        }
+        return true;
+    }
+
     private void Dispatch(RelayIpcMessage message)
     {
         switch (message.Type)
@@ -254,6 +359,32 @@ internal sealed class RelayIpcServer : IDisposable
                     throw new InvalidDataException(
                         $"relay speaks IPC version {version}, this gateway {Version}"
                     );
+                string relayId = hello.TryGetProperty("gatewayId", out JsonElement gid)
+                    ? gid.GetString() ?? ""
+                    : "";
+                if (_tcpListen != null)
+                {
+                    string token = hello.TryGetProperty("token", out JsonElement t)
+                        ? t.GetString() ?? ""
+                        : "";
+                    if (relayId != _expectedRelayId)
+                        throw new InvalidDataException(
+                            $"relay '{relayId}' connected to the IPC of region relay '{_expectedRelayId}'"
+                        );
+                    if (
+                        !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                            Encoding.UTF8.GetBytes(token),
+                            Encoding.UTF8.GetBytes(_expectedToken ?? "")
+                        )
+                    )
+                        throw new InvalidDataException(
+                            $"region relay '{relayId}' did not present the cluster join token"
+                        );
+                }
+                PeerRelayId = relayId;
+                PeerRegion = hello.TryGetProperty("region", out JsonElement region)
+                    ? region.GetString() ?? ""
+                    : "";
                 PeerPid = hello.TryGetProperty("pid", out JsonElement pid) ? pid.GetInt32() : null;
                 PeerBuild = hello.TryGetProperty("build", out JsonElement build)
                     ? build.GetString() ?? ""
@@ -361,6 +492,30 @@ internal sealed class RelayIpcServer : IDisposable
                 $"relay IPC message of {prefix.Length + payload.Length} bytes exceeds {MaximumReassembled}"
             );
         Socket peer = _peer ?? throw new IOException("relay IPC: no gateway-rs connected");
+        if (_tcpListen != null)
+        {
+            // TCP: one length-prefixed frame, whole; the send lock keeps frames from interleaving.
+            byte[] frame = new byte[4 + total];
+            BinaryPrimitives.WriteInt32LittleEndian(frame, total);
+            BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(4), type);
+            BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(6), correlation);
+            prefix.CopyTo(frame.AsSpan(4 + HeaderSize));
+            payload.CopyTo(frame.AsSpan(4 + HeaderSize + prefix.Length));
+            lock (_sendLock)
+                try
+                {
+                    peer.Send(frame);
+                }
+                catch (Exception error) when (error is SocketException or ObjectDisposedException)
+                {
+                    throw new IOException(
+                        "relay IPC: region relay connection lost while sending: " + error.Message,
+                        error
+                    );
+                }
+            Interlocked.Increment(ref MessagesSent);
+            return;
+        }
         Span<byte> header = stackalloc byte[HeaderSize];
         BinaryPrimitives.WriteUInt16LittleEndian(header, type);
         BinaryPrimitives.WriteUInt32LittleEndian(header[2..], correlation);
@@ -529,7 +684,7 @@ internal sealed class RelayIpcServer : IDisposable
             DropPeer(peer, "gateway stopping");
         try
         {
-            if (File.Exists(_path))
+            if (_path != null && File.Exists(_path))
                 File.Delete(_path);
         }
         catch (Exception) { }

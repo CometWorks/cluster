@@ -1109,6 +1109,37 @@ internal sealed partial class ClusterControlServer
                 );
                 return;
             }
+            // SE-2196 (Plan/MultiRegion.md §12.2): one server chat line to one player on this node, the Gateway's
+            // cross-region notice. Unlike chat-send it is private and not in the chat history.
+            if (
+                context.Request.HttpMethod == "POST"
+                && path.EndsWith("/player-chat", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                ulong steamId = ulong.Parse(
+                    context.Request.QueryString["steamId"]
+                        ?? throw new ArgumentException("Missing steamId query parameter"),
+                    CultureInfo.InvariantCulture
+                );
+                string text =
+                    context.Request.QueryString["text"]
+                    ?? throw new ArgumentException("Missing text query parameter");
+                bool delivered = Invoke(() =>
+                {
+                    long identity = MySession.Static.Players.TryGetIdentityId(steamId);
+                    if (identity == 0)
+                        return false;
+                    MyVisualScriptLogicProvider.SendChatMessage(text, "Server", identity, "Blue");
+                    return true;
+                });
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { delivered }))
+                );
+                return;
+            }
             // #1316: the World Authority's held ship storage takes and the admin settle of a stranded one, for the
             // Gateway's /admin/v1/ship-storage routes. A refused settle is a 409 with the reason.
             if (
@@ -3173,6 +3204,9 @@ internal sealed partial class ClusterControlServer
                             + generation
                             + " (prepare-import never created it)"
                     );
+                    // SE-2235: and it never will. The Gateway may thaw the source on this answer, so an import body of this
+                    // transfer still in flight (a cut region link delivered one 34 s late) must be refused when it lands.
+                    Invoke(() => Tombstone(transferId, partition, generation));
                     WriteText(context, 200, "discarded 0 entities (unknown transfer)\n");
                     return;
                 }
@@ -4195,6 +4229,8 @@ internal sealed partial class ClusterControlServer
         }
         if (m_targetTransfers.TryGetValue(transferId.Value, out Transfer existing))
         {
+            if (existing.Discarded)
+                throw new InvalidOperationException("Transfer was discarded");
             prepareTimer?.Step("prepare_revalidate");
             Validate(existing, partitionId.Value, generation.Value);
             if (
@@ -5723,6 +5759,25 @@ internal sealed partial class ClusterControlServer
         IgcDeliveryService.HandoverReleased(transfer.Members);
         PluginHandoverService.Left(transfer.PluginGrids);
         return transfer.ReleaseCount;
+    }
+
+    /// <summary>
+    /// SE-2235: records a discard of a transfer this node never prepared, so its import is refused if it arrives later
+    /// (ImportBegin and PrepareImport refuse a discarded transfer). The transfer sweep drops it with the other finished
+    /// records. Game thread.
+    /// </summary>
+    private static int Tombstone(Guid transferId, ulong partitionId, uint generation)
+    {
+        if (!m_targetTransfers.ContainsKey(transferId))
+            m_targetTransfers.Add(
+                transferId,
+                new Transfer(transferId, partitionId, generation)
+                {
+                    Discarded = true,
+                    FinishedTimestamp = Stopwatch.GetTimestamp(),
+                }
+            );
+        return 0;
     }
 
     private static int Discard(Guid transferId, ulong partitionId, uint generation)
