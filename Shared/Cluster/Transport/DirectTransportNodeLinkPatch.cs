@@ -24,6 +24,15 @@ public static class DirectTransportNodeLinkPatch
         }
     }
 
+    /// <summary>SE-2192: the gateway link's measured round trip in ms; 0 without a link.</summary>
+    public static int GlobalRoundTripMilliseconds()
+    {
+        lock (GlobalSync)
+            return m_globalPeer?.ConnectionState == ConnectionState.Connected
+                ? m_globalPeer.RoundTripTime
+                : 0;
+    }
+
     public static bool SendPlugin(byte[] payload)
     {
         if (payload == null || payload.Length == 0 || payload.Length > 128 * 1024)
@@ -510,7 +519,7 @@ public static class DirectTransportNodeLinkPatch
         else if (packet.Kind == NodeLinkMessage.Plugin)
             PluginMessageReceived?.Invoke(packet.Payload);
         else if (packet.Kind == NodeLinkMessage.Global)
-            GlobalMessageReceived?.Invoke(packet.Payload);
+            TestLinkDelay.Defer(() => GlobalMessageReceived?.Invoke(packet.Payload)); // SE-2193
         else if (nodeLink.Contains(packet.ClientId, peer))
             enqueue(packet.Channel, packet.ClientId, packet.Payload);
         else
