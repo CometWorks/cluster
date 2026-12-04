@@ -835,7 +835,30 @@ class RegionRelayStartTest(Fixture):
         relays = json.loads((self.root / "region-relays.json").read_text())["relays"]
         self.assertEqual(relays, [{"id": "ai", "region": "us", "ipcListen": "192.168.1.20:27216",
                                    "steam": "0.0.0.0:27017", "direct": None, "serverName": "Octahedron US",
-                                   "holdSeconds": 120, "deadSeconds": 10.0}])
+                                   "holdSeconds": 120, "deadSeconds": 10.0, "linkMtu": 0}])
+
+    def test_the_region_link_mtu_rides_in_the_relays_file_and_reaches_every_node(self):
+        """SE-2220: the Registry hands the path MTU to the relays (nodeLinkMtu) and the nodes cap their ends."""
+        data = two_regions()
+        data["network"]["regionLink"]["mtu"] = 900
+        self.write_hosts(data)
+        self.secrets()
+        instance = self.make("polaris")
+        instance.region_relay_args(instance.config.topology())
+        relays = json.loads((self.root / "region-relays.json").read_text())["relays"]
+        self.assertEqual([relay["linkMtu"] for relay in relays], [900])
+        region = self.make("ai")
+        region.config.nodes, region.config.retired_nodes = [], []
+        self.assertEqual(NodeEnvironmentTest.env_of(self, region)["CLUSTER_LINK_MTU"], "900")
+
+    def test_a_small_region_link_mtu_warns_what_it_costs(self):
+        """SE-2220: 1072 and more fits LiteNetLib's 1024-byte payload with IPv6 and UDP headers."""
+        for mtu, expected in ((None, 0), (0, 0), (1380, 0), (1280, 0), (1072, 0), (1071, 1), (576, 1)):
+            data = two_regions()
+            data["network"]["regionLink"]["mtu"] = mtu
+            warnings = cluster.link_mtu_warnings(cluster.validate_hosts_file(data, "polaris", Path(ROOT_PATH)))
+            self.assertEqual(len(warnings), expected, (mtu, warnings))
+        self.assertIn("at most 528-byte datagrams instead of 1024", warnings[0])
 
     def test_the_reserve_and_the_notice_ride_in_the_relays_file(self):
         """SE-2196: regions (reserve, displayName) and regionNotice go to the Gateway in the same file."""

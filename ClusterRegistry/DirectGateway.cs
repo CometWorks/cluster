@@ -495,6 +495,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
             // SE-2197: link-loss windows for the region hosts (relay hosts, CLUSTER_REGION_LINK_HOSTS).
             _registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(options.RegionRelays);
+            // SE-2235: a source held for an unreachable target waits at least the longest region link hold.
+            if (_registry.RegionLinkHosts.Count != 0)
+                HeldSourceFloor = TimeSpan.FromSeconds(
+                    Math.Max(HeldSourceFloor.TotalSeconds, _registry.RegionLinkHosts.Values.Max())
+                );
+            HeldPartitionChanged = HeldPartitionNotice;
             if (_registry.RegionLinkHosts.Count != 0)
                 Console.WriteLine(
                     "Region link loss: "
@@ -827,6 +833,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         };
         _automaticThread.Start();
     }
+
+    /// <summary>SE-2237: how long the target holds an adopt-ready request for a client that is not ready yet.</summary>
+    internal static readonly TimeSpan AdoptReadyWait = TimeSpan.FromSeconds(5);
 
     /// <summary>A node the automatic loop may move partitions between: registered active regular,
     /// or one side of the configured pair when running without a registry.</summary>
@@ -4838,6 +4847,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>A node link came up: re-attach its clients. Shared by the in-process and the external relay.</summary>
     private void OnLinkConnected(NodeLink link)
     {
+        SendStaleTargetDetaches(link);
         foreach (ClientSession session in link.Clients.Values)
         {
             SendAttach(link, session);
@@ -5016,6 +5026,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 }
                 if (!_clients.TryGetValue(envelope.ClientId, out ClientSession? target))
                     return;
+                if (envelope.Kind == NodeLinkMessage.DetachAck)
+                    ClearStaleTargetBinding(link, envelope.ClientId);
                 lock (target.RelayLock)
                 {
                     if (!ReferenceEquals(target.Link, link))
@@ -6394,10 +6406,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             session.Link = link;
             session.BackendEndpoint = link.Endpoint;
         }
+        // SE-2235: attached here again, the client's binding is current: no stale detach may follow it.
+        ClearStaleTargetBinding(link, session.ClientId);
         ConnectBackend(link);
         if (LinkUp(session, link))
             SendAttach(link, session);
     }
+
+    /// <summary>SE-2235: the link a client was switching away from did not ack its detach in time.</summary>
+    private sealed class DetachTimeoutException(string message) : TimeoutException(message);
 
     private sealed class ClientSessionEndedException()
         : IOException("Client session ended during backend switch");
@@ -6432,6 +6449,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         return signalled;
     }
 
+    /// <summary>Self-tests only: the switch's connect, detach and attach waits (10 s).</summary>
+    internal static TimeSpan? SwitchTimeoutOverride;
+
     private void SwitchBackend(ClientSession session, IPEndPoint backend) =>
         SwitchBackend(session, backend, out _);
 
@@ -6444,7 +6464,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         routeChangeStarted = false;
         bool ownsSwitch = !session.SwitchingBackend;
         bool completed = false;
-        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TimeSpan timeout = SwitchTimeoutOverride ?? TimeSpan.FromSeconds(10);
         try
         {
             EnsureCurrentClientSession(session);
@@ -6478,11 +6498,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             routeChangeStarted = true;
             if (source != null && !ReferenceEquals(source, target))
             {
+                // SE-2235: a timeout here is its own exception, so a handover rollback can tell a target cut off
+                // mid-detach from other failures (FencedHandover keeps such a client on its source).
                 if (
                     SendDetach(source, session)
                     && !WaitForSwitchSignal(session, session.DetachCompleted, timeout)
                 )
-                    throw new TimeoutException(
+                    throw new DetachTimeoutException(
                         "Timed out detaching source backend " + source.Endpoint
                     );
                 source.Clients.TryRemove(
@@ -10836,68 +10858,82 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 $" with=import prepareBytes={prepareState.Length}"
             );
 
-            handover = await ImportWithFallback(
-                source,
-                target,
-                partition,
-                fence,
-                "&clients=" + clientList,
-                handover,
-                transferId,
-                presyncId != null,
-                () =>
-                    registry.IssueGrant(
-                        new(
-                            "handover",
-                            transferId,
-                            partition,
-                            owner.Generation,
-                            0,
-                            sourceNode.Node,
-                            sourceNode.Epoch,
-                            targetNode.Node
-                        )
-                    ),
-                prepareState
-            );
+            // SE-2237: the sessions' node-link binding moves to the target while it imports, so its round trips (the
+            // source's detach ack, the target's attach ack) cross the region link inside the import's. Only the binding:
+            // the replayed CLIENT_CONNECTED, which makes the client a player on the target, waits for the import (its
+            // prepare sets up the network state the player needs). The partition is frozen on the source since the
+            // capture, so the earlier detach changes nothing the player sees; an abort restores the source as before.
+            safeRoute = false;
+            // The pre-import capture: it carries every client's view (checked right after the capture), which a
+            // rollback during the import hands back to the source (self-test handover-import-failure-readopts).
+            switchedWith = handover;
+            Task switching = Task.Run(() =>
+            {
+                foreach (ClientSession each in sessions)
+                {
+                    each.SuppressJoinMessages = true;
+                    // Arm the target-readiness detector before the connect packet is relayed (see AttachBackend below).
+                    lock (each.RelayLock)
+                    {
+                        each.TargetServerPacketSeen = false;
+                        each.TargetReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    }
+                    each.BufferServerPackets = true;
+                    incompleteSwitch = each;
+                    SwitchBackend(each, backend, out routeChangeStarted);
+                    incompleteSwitch = null;
+                    lock (switchedSessions)
+                        switchedSessions.Add(each);
+                    lock (each.RelayLock)
+                        each.ValidationLink = each.Link;
+                }
+            });
+            try
+            {
+                handover = await ImportWithFallback(
+                    source,
+                    target,
+                    partition,
+                    fence,
+                    "&clients=" + clientList,
+                    handover,
+                    transferId,
+                    presyncId != null,
+                    () =>
+                        registry.IssueGrant(
+                            new(
+                                "handover",
+                                transferId,
+                                partition,
+                                owner.Generation,
+                                0,
+                                sourceNode.Node,
+                                sourceNode.Epoch,
+                                targetNode.Node
+                            )
+                        ),
+                    prepareState
+                );
+            }
+            catch
+            {
+                // The rollback below reads which sessions switched: let the switch finish first.
+                try
+                {
+                    await switching;
+                }
+                catch (Exception) { }
+                throw;
+            }
             LogTransfer(transferId, partition, "imported");
+            switchedWith = handover;
+            await switching;
 
             // From here to the commit the partition exists frozen on the source and imported on the
             // target, so no client can observe it simulating in two places. Every session is moved
             // inside that window; the move only becomes authoritative at the single Commit below.
-            safeRoute = false;
-            switchedWith = handover;
             foreach (ClientSession each in sessions)
-            {
-                each.SuppressJoinMessages = true;
-                // Arm the target-readiness detector BEFORE the connect packet is relayed, which is
-                // what the single-client path above has always done. This loop had the two halves
-                // inverted: it relayed (and slept 100 ms inside AttachBackend) and only THEN set
-                // ValidationLink and installed TargetReady. For that whole window a reply from the
-                // target was dropped twice over - the "targetMessage == 7" match cannot fire while
-                // ValidationLink is unset, and this block then reset TargetServerPacketSeen and
-                // installed a fresh TargetReady, discarding anything that had landed - so the wait
-                // on TargetReady later in this method blocked for the NEXT qualifying packet. The
-                // faster the target answered, the likelier its answer fell in the hole.
-                //
-                // CORRECTNESS ONLY - no performance claim. The window is almost never populated:
-                // adopted->target-traffic-ready over 98 transfers is p50 45-49 ms, p95 109-177 ms
-                // with a single 3596 ms outlier, so this is NOT expected to move any measurement.
-                // The 100 ms sleep in AttachBackend is a separate change, measured separately.
-                lock (each.RelayLock)
-                {
-                    each.TargetServerPacketSeen = false;
-                    each.TargetReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                }
-                each.BufferServerPackets = true;
-                incompleteSwitch = each;
-                SwitchBackend(each, backend, out routeChangeStarted);
-                incompleteSwitch = null;
-                switchedSessions.Add(each);
-                lock (each.RelayLock)
-                    each.ValidationLink = each.Link;
                 AttachBackend(each);
-            }
 
             // imported->adopt-ready is the largest per-transfer span in the handover (w22 baseline-0:
             // p50 148 ms, p95 3289 ms, max 4547 ms) and it is entirely inside the frozen window, so
@@ -10916,35 +10952,45 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // the crew, so a big platform partition does not spend the last client's share waiting
             // for the first. The per-client 30 s of the single-client path is the floor. An optional move
             // passes a shorter budget (BalanceReadinessBudget).
+            //
+            // SE-2237: one request per client, all clients at once. The target holds it until the client is ready
+            // there and adopts it in the same call (waitMs, adopt=true), where the Gateway used to poll readiness every
+            // 100 ms and then ask for the adoption in another round: across a region link that was about three round
+            // trips. A node without it answers "ready" to the first poll and the adopt goes separately, as before.
+            // T-0369: a transport failure is asked again like a "not ready" answer; readiness and the fenced adopt are
+            // both idempotent per client on the node.
             using (
                 CancellationTokenSource readinessTimeout = new(
                     readinessBudget ?? TimeSpan.FromSeconds(30 + 10 * (sessions.Count - 1))
                 )
             )
             {
-                foreach (ClientSession each in sessions)
+                async Task AdoptWhenReady(ClientSession each)
                 {
                     while (true)
                     {
+                        string answer;
                         try
                         {
-                            // T-0369: a transport failure of one poll is retried like a "not ready" answer. Only the
-                            // answer was retried, so one failed POST (2026-10-02 00:05:08, transfer 8b6dd7a7) aborted a
-                            // handover whose client was already on the target. adopt-ready is a poll by design: asking
-                            // again after an answer that was lost finds the player it created and re-validates.
                             using HttpResponseMessage ready = await SendThroughTransportFailures(
                                 token =>
                                     _http.PostAsync(
-                                        ClusterUrl(target, "adopt-ready") + Adoption(each),
+                                        ClusterUrl(target, "adopt-ready")
+                                            + Adoption(each)
+                                            + "&adopt=true&waitMs="
+                                            + (long)AdoptReadyWait.TotalMilliseconds,
                                         null,
                                         token
                                     ),
                                 $"adopt-ready of client {each.ClientId} on {target}",
                                 readinessTimeout.Token
                             );
-                            if (ready.IsSuccessStatusCode)
-                                break;
-                            await Task.Delay(100, readinessTimeout.Token);
+                            if (!ready.IsSuccessStatusCode)
+                            {
+                                await Task.Delay(100, readinessTimeout.Token);
+                                continue;
+                            }
+                            answer = await ready.Content.ReadAsStringAsync(readinessTimeout.Token);
                         }
                         catch (OperationCanceledException)
                             when (readinessTimeout.IsCancellationRequested)
@@ -10953,23 +10999,29 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 "Target client adoption readiness timed out"
                             );
                         }
+                        if (!answer.StartsWith("adopted", StringComparison.Ordinal))
+                        {
+                            using HttpResponseMessage adopt = await SendThroughTransportFailures(
+                                token =>
+                                    _http.PostAsync(
+                                        ClusterUrl(target, "adopt") + Adoption(each),
+                                        null,
+                                        token
+                                    ),
+                                $"adopt of client {each.ClientId} on {target}"
+                            );
+                            adopt.EnsureSuccessStatusCode();
+                        }
+                        // As before: a client counts as adopted on the target once the node said so.
+                        lock (adoptedOnTarget)
+                            adoptedOnTarget.Add(each);
+                        return;
                     }
                 }
+                await Task.WhenAll(sessions.Select(AdoptWhenReady));
             }
+            // The two stamps the rigs read, now one round: adopt-ready > adopted is 0.
             LogTransfer(transferId, partition, "adopt-ready");
-
-            foreach (ClientSession each in sessions)
-            {
-                // T-0369: a fenced adopt is idempotent per client on the node (the transfer keeps the count it
-                // answered and returns it again for the same view), so a transport failure is asked again.
-                using HttpResponseMessage adopt = await SendThroughTransportFailures(
-                    token =>
-                        _http.PostAsync(ClusterUrl(target, "adopt") + Adoption(each), null, token),
-                    $"adopt of client {each.ClientId} on {target}"
-                );
-                adopt.EnsureSuccessStatusCode();
-                adoptedOnTarget.Add(each);
-            }
             LogTransfer(transferId, partition, "adopted");
 
             // The clients answer the target in parallel, so this is one shared window rather than a
@@ -11111,12 +11163,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // Every session that made it onto the target goes back to the source, which is still
                 // holding the partition frozen; one that fails to come back is disconnected below.
                 List<ClientSession> stranded = [];
+                // SE-2235: sessions whose way back timed out on the target's detach ack (the target cut off). They go
+                // back without it once the target is fenced or held below; only then may the ack be skipped.
+                List<ClientSession> awaitingFence = [];
                 foreach (ClientSession each in switchedSessions)
                 {
                     try
                     {
                         SwitchBackend(each, sourceBackend);
                         AttachBackend(each);
+                    }
+                    catch (DetachTimeoutException)
+                    {
+                        awaitingFence.Add(each);
                     }
                     catch (Exception e)
                     {
@@ -11125,13 +11184,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             cleanupFailures.Add(e);
                     }
                 }
-                if (switchedSessions.Count != 0 && stranded.Count == 0)
+                if (switchedSessions.Count != 0 && stranded.Count == 0 && awaitingFence.Count == 0)
                     LogTransfer(transferId, partition, "source-restored");
+                // SE-2235: the source thaws only once the target can no longer import this transfer: it answered the
+                // discard (an unknown transfer leaves a tombstone there), or the Registry fenced its grant before the target
+                // presented it. Otherwise a body still in flight, across a cut region link for one, could be imported after
+                // the thaw (SE-2199: 34 s later). Then the source stays frozen and reconciliation settles the handover.
+                bool targetFenced = !prepared;
                 if (prepared)
                 {
                     try
                     {
                         bool found = await PostCleanup(ClusterUrl(target, "discard") + fence);
+                        targetFenced = true;
                         LogTransfer(
                             transferId,
                             partition,
@@ -11142,6 +11207,68 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     {
                         cleanupFailures.Add(e);
                     }
+                }
+                if (!targetFenced)
+                {
+                    try
+                    {
+                        targetFenced = registry.FenceTarget(transferId);
+                    }
+                    catch (Exception e)
+                    {
+                        cleanupFailures.Add(e);
+                    }
+                    LogTransfer(
+                        transferId,
+                        partition,
+                        targetFenced ? "target-fenced" : "source-held"
+                    );
+                    if (!targetFenced && captured)
+                        NoteHeld(transferId, partition);
+                }
+                // SE-2235: the one exception to waiting for the detach ack. A target the client cannot reach and that
+                // the Registry fenced, or that holds a claimed import its source stays frozen for (source-held), cannot
+                // commit, so it is no live backend: the sessions cut off from it go back to the source without the ack
+                // that cannot cross the cut. Kept there (re-adopted below), a held source's clients wait frozen with the
+                // paused line until reconciliation settles the handover, instead of having their sessions ended. The
+                // target is sent their detach again until it acks (SendStaleTargetDetaches). Anywhere else, and before
+                // this point, a reachable target always acks first, so a client is never on two live backends.
+                List<ClientSession> withoutAck = [];
+                foreach (ClientSession each in awaitingFence)
+                {
+                    try
+                    {
+                        if (!targetFenced && !captured)
+                            throw new InvalidOperationException(
+                                "the cut-off target is neither fenced nor held"
+                            );
+                        // The timed-out detach already dropped the target binding: this switch sends no second one.
+                        lock (each.RelayLock)
+                            each.DetachingLink = null;
+                        SwitchBackend(each, sourceBackend);
+                        AttachBackend(each);
+                        withoutAck.Add(each);
+                    }
+                    catch (Exception e)
+                    {
+                        stranded.Add(each);
+                        if (e is not ClientSessionEndedException)
+                            cleanupFailures.Add(e);
+                    }
+                }
+                if (withoutAck.Count != 0)
+                {
+                    var stale = _staleTargetClients.GetOrAdd(backend, _ => new());
+                    foreach (ClientSession each in withoutAck)
+                        stale[each.ClientId] = 0;
+                    if (!targetFenced)
+                        _cutOffClients[transferId] = (backend, withoutAck.ToArray());
+                    LogTransfer(
+                        transferId,
+                        partition,
+                        "source-restored-without-target-ack",
+                        $" clients={string.Join(",", withoutAck.Select(x => x.ClientId))} target={(targetFenced ? "fenced" : "held")}"
+                    );
                 }
                 // T-0369: the switch DETACHED each of these clients from the source, which is a disconnect there
                 // (vanilla ClientLeft: the player is removed, the body stays), and the restore above attached them
@@ -11191,7 +11318,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         );
                 }
                 bool sourceHadNoCapture = false;
-                if (captured)
+                if (captured && targetFenced)
                 {
                     try
                     {
@@ -11723,11 +11850,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             if (!committed)
             {
                 List<Exception> cleanupFailures = [];
+                // SE-2235: the source thaws only once the target can no longer import this transfer: it answered the
+                // discard (an unknown transfer leaves a tombstone there), or the Registry fenced its grant before the target
+                // presented it. Otherwise a body still in flight, across a cut region link for one, could be imported after
+                // the thaw (SE-2199: 34 s later). Then the source stays frozen and reconciliation settles the handover.
+                bool targetFenced = !prepared;
                 if (prepared)
                 {
                     try
                     {
                         bool found = await PostCleanup(ClusterUrl(target, "discard") + fence);
+                        targetFenced = true;
                         LogTransfer(
                             transferId,
                             partition,
@@ -11739,8 +11872,26 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         cleanupFailures.Add(e);
                     }
                 }
+                if (!targetFenced)
+                {
+                    try
+                    {
+                        targetFenced = registry.FenceTarget(transferId);
+                    }
+                    catch (Exception e)
+                    {
+                        cleanupFailures.Add(e);
+                    }
+                    LogTransfer(
+                        transferId,
+                        partition,
+                        targetFenced ? "target-fenced" : "source-held"
+                    );
+                    if (!targetFenced && captured)
+                        NoteHeld(transferId, partition);
+                }
                 bool sourceHadNoCapture = false;
-                if (captured)
+                if (captured && targetFenced)
                 {
                     try
                     {
@@ -11983,17 +12134,32 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             sourceGenerationCurrent
         );
         if (action == ReconciliationAction.Wait)
+        {
+            if (!target.Reachable && targetNodeLive)
+                CapHeldSource(registry, handover);
             return;
-        if (TargetDiedMidHandover(handover, action, targetNodeLive))
+        }
+        _heldSources.TryRemove(handover.Id, out _);
+        _heldSourcesLogged.TryRemove(handover.Id, out _);
+        SettleCutOffClients(handover.Id, action);
+        NoteReleased(handover.Id);
+        // SE-2235: a target this Gateway declared dead for being unreachable did not die of the import.
+        if (
+            TargetDiedMidHandover(handover, action, targetNodeLive)
+            && !_declaredDeadTargets.TryRemove(handover.Id, out _)
+            && !registry.DiedOfLinkLoss(handover.TargetNode, handover.TargetEpoch)
+        )
             registry.RecordValidationAbort(
                 handover.Partition,
                 TargetDiedSignature,
                 $"target {handover.TargetNode} died during the uncommitted handover {handover.Id}"
             );
 
+        // SE-2235: a reachable target that does not know the transfer is sent the discard too. It leaves a tombstone there,
+        // so an import body still in flight is refused when it arrives after the source thawed.
         if (action == ReconciliationAction.Abort)
         {
-            if (target.Status is { Discarded: false })
+            if (target.Reachable && target.Status is null or { Discarded: false })
                 await PostCleanup(ClusterUrl(targetControl!, "discard") + fence);
             if (source.Status is { Released: false, Thawed: false })
                 await PostCleanup(ClusterUrl(sourceControl!, "thaw") + fence);
@@ -12025,7 +12191,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
         else
         {
-            if (target.Status is { Discarded: false, CommittedGeneration: 0 })
+            if (
+                target.Reachable
+                && target.Status is null or { Discarded: false, CommittedGeneration: 0 }
+            )
                 await PostCleanup(ClusterUrl(targetControl!, "discard") + fence);
             if (source.Status is { Released: false, Thawed: false })
                 await PostCleanup(ClusterUrl(sourceControl!, "thaw") + fence);
@@ -12036,6 +12205,181 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             handover.Partition,
             "restart-" + action.ToString().ToLowerInvariant()
         );
+    }
+
+    /// <summary>SE-2235: since when reconciliation has waited on an unreachable live target, per handover id.</summary>
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _heldSources = new();
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _heldSourcesLogged = new();
+    private readonly ConcurrentDictionary<string, byte> _declaredDeadTargets = new();
+
+    /// <summary>
+    /// SE-2235: raised with true when a failed handover leaves its source frozen because the target could not be
+    /// fenced, and with false once reconciliation settles that handover. No-op by default; the region notice
+    /// (SE-2196) registers here where the two stacks meet.
+    /// </summary>
+    internal Action<ulong, bool>? HeldPartitionChanged;
+    private readonly ConcurrentDictionary<string, ulong> _heldPartitions = new();
+
+    /// <summary>
+    /// SE-2235: per failed handover, the clients that went back to the source without the cut-off target's detach ack,
+    /// and that target's backend.
+    /// </summary>
+    private readonly ConcurrentDictionary<
+        string,
+        (IPEndPoint Target, ClientSession[] Clients)
+    > _cutOffClients = new();
+
+    /// <summary>
+    /// SE-2235: per target backend, the clients that went back to their source without its detach ack, so it may still
+    /// think it has them. Each is sent the detach again when that node link comes up and when reconciliation settles the
+    /// handover, until the target acks it or the client attaches there again.
+    /// </summary>
+    private readonly ConcurrentDictionary<
+        IPEndPoint,
+        ConcurrentDictionary<ulong, byte>
+    > _staleTargetClients = new();
+
+    /// <summary>
+    /// SE-2235: reconciliation settled a handover whose source was held with clients kept on it. The target's stale
+    /// bindings are detached again (it may answer now). If the partition went to the target after all, those clients
+    /// are on a source that no longer has their area: their sessions end and they rejoin where it is.
+    /// </summary>
+    private void SettleCutOffClients(string transferId, ReconciliationAction action)
+    {
+        if (!_cutOffClients.TryRemove(transferId, out var cutOff))
+            return;
+        if (action == ReconciliationAction.Complete)
+            foreach (ClientSession each in cutOff.Clients)
+            {
+                Console.WriteLine(
+                    $"Client {each.ClientId} was kept on the source of handover {transferId}, which reconciliation completed "
+                        + "to the target; ending its session so it rejoins there"
+                );
+                each.Client?.Disconnect();
+            }
+        SendStaleTargetDetaches(GetNodeLink(cutOff.Target));
+    }
+
+    private void SendStaleTargetDetaches(NodeLink link)
+    {
+        if (!_staleTargetClients.TryGetValue(link.Endpoint, out var stale) || stale.IsEmpty)
+            return;
+        lock (link.Sync)
+        {
+            if (!link.IsConnected)
+                return;
+            foreach (ulong clientId in stale.Keys)
+            {
+                SendNodeLink(
+                    link,
+                    new(NodeLinkMessage.Detach, clientId, 0, [], DeliveryMethod.ReliableOrdered)
+                );
+                Console.WriteLine(
+                    $"Detaching client {clientId} from handover target {link.Endpoint} it was cut off from (stale binding)"
+                );
+            }
+        }
+    }
+
+    private void ClearStaleTargetBinding(NodeLink link, ulong clientId)
+    {
+        if (_staleTargetClients.TryGetValue(link.Endpoint, out var stale))
+            stale.TryRemove(clientId, out _);
+    }
+
+    private void NoteHeld(string transferId, ulong partition)
+    {
+        // The cap counts from here, not from the first reconciliation pass (about 11 s later; mr-design, SE-2199).
+        _heldSources.TryAdd(transferId, DateTimeOffset.UtcNow);
+        if (_heldPartitions.TryAdd(transferId, partition))
+            RaiseHeld(partition, true);
+    }
+
+    private void NoteReleased(string transferId)
+    {
+        if (_heldPartitions.TryRemove(transferId, out ulong partition))
+            RaiseHeld(partition, false);
+    }
+
+    private void RaiseHeld(ulong partition, bool held)
+    {
+        try
+        {
+            HeldPartitionChanged?.Invoke(partition, held);
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"Held partition notice for {partition} failed: {e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// SE-2235: the longest a source stays frozen for a target that claimed its import but cannot be reached while it
+    /// keeps its lease: the larger of this and the lease TTL. 0 by default; a region link sets it to its hold window.
+    /// </summary>
+    internal static TimeSpan HeldSourceFloor = TimeSpan.FromSeconds(
+        double.TryParse(
+            Environment.GetEnvironmentVariable("CLUSTER_HELD_SOURCE_SECONDS"),
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out double held
+        )
+        && held >= 0
+            ? held
+            : 0
+    );
+
+    /// <summary>SE-2235 self-test: replaces the cap.</summary>
+    internal static TimeSpan? HeldSourceCapOverride;
+
+    /// <summary>
+    /// SE-2235: a target that presented its import grant may still import, so its source stays frozen until the target
+    /// answers (FencedHandover's source-held). A target that keeps its Registry lease but never answers would hold the
+    /// source forever, and the players in that area with it. Past the cap its epoch is declared dead: its grant
+    /// validation and any commit then fail, and the next pass aborts the handover and thaws the source.
+    /// </summary>
+    private void CapHeldSource(GatewayRegistry registry, HandoverRecord handover)
+    {
+        if (
+            handover.State == HandoverState.Committed
+            || !handover.TargetClaimed
+            || handover.TargetFenced
+        )
+            return;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        DateTimeOffset since = _heldSources.GetOrAdd(handover.Id, now);
+        TimeSpan cap =
+            HeldSourceCapOverride
+            ?? (HeldSourceFloor > registry.LeaseTtl ? HeldSourceFloor : registry.LeaseTtl);
+        TimeSpan held = now - since;
+        if (held >= cap)
+        {
+            if (
+                registry.DeclareDead(
+                    handover.TargetNode,
+                    handover.TargetEpoch,
+                    $"unreachable for {held.TotalSeconds:F0} s while partition {handover.Partition}'s source "
+                        + $"{handover.SourceNode} is frozen for its claimed import (handover {handover.Id}, cap {cap.TotalSeconds:F0} s)"
+                )
+            )
+            {
+                _declaredDeadTargets[handover.Id] = 0;
+                LogTransfer(handover.Id, handover.Partition, "target-declared-dead");
+            }
+            return;
+        }
+        if (
+            !_heldSourcesLogged.TryGetValue(handover.Id, out DateTimeOffset logged)
+            || now - logged >= TimeSpan.FromSeconds(10)
+        )
+        {
+            _heldSourcesLogged[handover.Id] = now;
+            Console.WriteLine(
+                $"Partition {handover.Partition} stays frozen on {handover.SourceNode}: the target {handover.TargetNode} epoch "
+                    + $"{handover.TargetEpoch} claimed handover {handover.Id} and cannot be reached; held {held.TotalSeconds:F0} s of "
+                    + $"{cap.TotalSeconds:F0} s, then the target is declared dead and the source thaws"
+            );
+        }
     }
 
     /// <summary>SE-1583: the HandoverBlocked signature of a target that died while it held the partition's uncommitted import.</summary>

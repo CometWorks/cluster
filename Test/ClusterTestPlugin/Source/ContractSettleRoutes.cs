@@ -83,7 +83,11 @@ internal static class ContractSettleRoutes
             {
                 int ms = int.Parse(TestRoutes.Query(context, "ms", "5000"));
                 AccessTools
-                    .Method(AccessTools.TypeByName("ClusterPlugin.WaOutbox"), "Enqueue")
+                    .Method(
+                        AccessTools.TypeByName("ClusterPlugin.WaOutbox"),
+                        "Enqueue",
+                        new[] { typeof(string), typeof(Action) }
+                    )
                     .Invoke(null, new object[] { "test-hold", (Action)(() => Thread.Sleep(ms)) });
                 TestRoutes.Json(context, 200, new { ms });
             }

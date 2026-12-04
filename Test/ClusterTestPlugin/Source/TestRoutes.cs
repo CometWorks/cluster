@@ -101,6 +101,7 @@ internal static class TestRoutes
         CommandResponseDropRoutes.Register(); // #1271 World Authority answers lost on the way back
         EarlyMirrorPassHarness.Register(); // SE-732 a member message sent before the world request
         GlobalSaveHoldRoutes.Register(); // #1270 a global save held before its registration
+        AccountingClockHoldRoutes.Register(); // SE-2231 no accounting clock commits for a while
         NpcCensusRoutes.Register(); // #1354 the NPC census slot as mod-mes calls it, and a stand-in gap band
         MeteorRoutes.Register(); // #1381 a meteor probe and its carried lifetime
         BagTestRoutes.Register(); // SE-1313 inventory bags for the parallel staged build

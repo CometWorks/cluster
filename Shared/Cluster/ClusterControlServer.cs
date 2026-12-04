@@ -3055,12 +3055,39 @@ internal sealed partial class ClusterControlServer
                         ?? throw new ArgumentException("Missing client query parameter")
                 );
                 string state = context.Request.QueryString["state"] ?? string.Empty;
-                Invoke(() =>
+                bool adopt =
+                    bool.TryParse(context.Request.QueryString["adopt"], out bool adoptParsed)
+                    && adoptParsed;
+                int.TryParse(context.Request.QueryString["waitMs"], out int waitMs);
+                if (!adopt && waitMs <= 0)
                 {
-                    PrepareClientAdoption(client, state);
-                    return 0;
-                });
-                WriteText(context, 200, "ready\n");
+                    Invoke(() =>
+                    {
+                        PrepareClientAdoption(client, state);
+                        return 0;
+                    });
+                    WriteText(context, 200, "ready\n");
+                    return;
+                }
+                // SE-2237: held until the client is ready here (at most waitMs, then 503) and, with adopt, adopted in the
+                // same call: the Gateway sends one request per client instead of polling and asking again for the
+                // adoption, each a round trip across a region link. Off the listener thread, which serves the node's
+                // other control requests meanwhile.
+                Guid? adoptTransfer = OptionalTransferId(context);
+                ulong? adoptPartition = OptionalPartition(context, adoptTransfer);
+                uint? adoptGeneration = OptionalGeneration(context, adoptTransfer);
+                ThreadPool.QueueUserWorkItem(_ =>
+                    AdoptWhenReady(
+                        context,
+                        client,
+                        state,
+                        adopt,
+                        Math.Clamp(waitMs, 0, 20000),
+                        adoptTransfer,
+                        adoptPartition,
+                        adoptGeneration
+                    )
+                );
                 return;
             }
 
@@ -3177,6 +3204,9 @@ internal sealed partial class ClusterControlServer
                             + generation
                             + " (prepare-import never created it)"
                     );
+                    // SE-2235: and it never will. The Gateway may thaw the source on this answer, so an import body of this
+                    // transfer still in flight (a cut region link delivered one 34 s late) must be refused when it lands.
+                    Invoke(() => Tombstone(transferId, partition, generation));
                     WriteText(context, 200, "discarded 0 entities (unknown transfer)\n");
                     return;
                 }
@@ -4199,6 +4229,8 @@ internal sealed partial class ClusterControlServer
         }
         if (m_targetTransfers.TryGetValue(transferId.Value, out Transfer existing))
         {
+            if (existing.Discarded)
+                throw new InvalidOperationException("Transfer was discarded");
             prepareTimer?.Step("prepare_revalidate");
             Validate(existing, partitionId.Value, generation.Value);
             if (
@@ -5488,6 +5520,65 @@ internal sealed partial class ClusterControlServer
         return count;
     }
 
+    private static void AdoptWhenReady(
+        HttpListenerContext context,
+        ulong client,
+        string state,
+        bool adopt,
+        int waitMs,
+        Guid? transferId,
+        ulong? partition,
+        uint? generation
+    )
+    {
+        try
+        {
+            Stopwatch waited = Stopwatch.StartNew();
+            while (true)
+            {
+                try
+                {
+                    Invoke(() =>
+                    {
+                        PrepareClientAdoption(client, state);
+                        return 0;
+                    });
+                    break;
+                }
+                catch (InvalidOperationException notReady)
+                {
+                    if (waited.ElapsedMilliseconds >= waitMs)
+                    {
+                        WriteText(context, 503, "not ready: " + notReady.Message + "\n");
+                        return;
+                    }
+                    Thread.Sleep(20);
+                }
+            }
+            if (!adopt)
+            {
+                WriteText(context, 200, "ready\n");
+                return;
+            }
+            int count = InvokePhase(
+                "adopt",
+                transferId,
+                partition ?? 0,
+                () => AdoptClient(client, state, transferId, partition, generation)
+            );
+            WriteText(context, 200, "adopted " + count + " replicables\n");
+        }
+        catch (Exception e) when (e is not HttpListenerException)
+        {
+            Log("control request failed path=/cluster/adopt-ready client=" + client + " error=" + e);
+            try
+            {
+                WriteText(context, 500, e + "\n");
+            }
+            catch (Exception) { }
+        }
+    }
+
     private static void PrepareClientAdoption(ulong client, string state)
     {
         ReplicationServerPatch.PrepareAdoption(client, ClientHandoverCodec.Read(state));
@@ -5668,6 +5759,25 @@ internal sealed partial class ClusterControlServer
         IgcDeliveryService.HandoverReleased(transfer.Members);
         PluginHandoverService.Left(transfer.PluginGrids);
         return transfer.ReleaseCount;
+    }
+
+    /// <summary>
+    /// SE-2235: records a discard of a transfer this node never prepared, so its import is refused if it arrives later
+    /// (ImportBegin and PrepareImport refuse a discarded transfer). The transfer sweep drops it with the other finished
+    /// records. Game thread.
+    /// </summary>
+    private static int Tombstone(Guid transferId, ulong partitionId, uint generation)
+    {
+        if (!m_targetTransfers.ContainsKey(transferId))
+            m_targetTransfers.Add(
+                transferId,
+                new Transfer(transferId, partitionId, generation)
+                {
+                    Discarded = true,
+                    FinishedTimestamp = Stopwatch.GetTimestamp(),
+                }
+            );
+        return 0;
     }
 
     private static int Discard(Guid transferId, ulong partitionId, uint generation)

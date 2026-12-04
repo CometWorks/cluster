@@ -125,6 +125,7 @@ internal static partial class ClusterSelfTest
         ("character-without-identity", CharacterWithoutIdentity),
         ("store-payment-settle", StorePaymentSettle),
         ("store-payment-async", StorePaymentAsync), // SE-1525
+        ("wa-outbox-stop", WaOutboxStop), // SE-2236
         ("admin-player-markers", AdminPlayerMarkerRules),
         ("admin-menu", AdminMenuRules),
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036

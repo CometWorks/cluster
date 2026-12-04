@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
 using System.Threading;
 
 namespace ClusterPlugin;
@@ -13,7 +16,19 @@ namespace ClusterPlugin;
 /// </summary>
 internal static class WaOutbox
 {
-    private static readonly BlockingCollection<(string Name, Action Work)> Queue = new();
+    private static readonly BlockingCollection<(string Name, Action Work, Journaled Command)> Queue =
+        new();
+
+    /// <summary>SE-2236: a command the outbox can write down at a stop and send again at the next start.</summary>
+    internal sealed record Journaled(string Subsystem, string Payload, Guid OperationId);
+
+    /// <summary>SE-2236: <see cref="Answer{T}"/> gave up because the node is stopping.</summary>
+    internal sealed class StoppedException(string what)
+        : Exception("World Authority command " + what + " unanswered at the stop deadline");
+
+    // SE-2236: DateTime.UtcNow ticks after which an unanswered command is written to the journal instead of sent again.
+    private static long m_stopTicks = long.MaxValue;
+    private static string m_journal;
     private static readonly object Sync = new object();
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
     private static Thread m_worker;
@@ -29,7 +44,9 @@ internal static class WaOutbox
         && !ClusterRuntime.IsWorldAuthority
         && ClusterConfig.GetBool("wa.asyncCommands");
 
-    internal static void Enqueue(string name, Action work)
+    internal static void Enqueue(string name, Action work) => Enqueue(name, work, null);
+
+    private static void Enqueue(string name, Action work, Journaled command)
     {
         // SE-2209: what a contract Finish or Fail sends besides its payments (reputation) waits for its settlement.
         if (
@@ -45,7 +62,7 @@ internal static class WaOutbox
                 m_worker.Start();
             }
         Interlocked.Increment(ref m_queued);
-        Queue.Add((name, work));
+        Queue.Add((name, work, command));
     }
 
     /// <summary>
@@ -62,6 +79,7 @@ internal static class WaOutbox
     )
     {
         Guid operation = operationId == Guid.Empty ? Guid.NewGuid() : operationId;
+        var journaled = new Journaled(subsystem, payload, operation);
         Enqueue(
             subsystem,
             () =>
@@ -71,8 +89,16 @@ internal static class WaOutbox
                 {
                     answer = Answer(
                         subsystem,
-                        () => GlobalStateChannel.SendCommand(subsystem, payload, operation)
+                        () =>
+                            TestSend != null
+                                ? TestSend(subsystem, payload, operation)
+                                : GlobalStateChannel.SendCommand(subsystem, payload, operation)
                     );
+                }
+                catch (StoppedException)
+                {
+                    Journal(journaled);
+                    return;
                 }
                 catch (Exception exception)
                 {
@@ -88,7 +114,8 @@ internal static class WaOutbox
                     return;
                 }
                 answered?.Invoke(answer);
-            }
+            },
+            journaled
         );
     }
 
@@ -104,7 +131,10 @@ internal static class WaOutbox
                 or "World Authority is unavailable"
                 or "Global-state authority queue is full";
 
-    /// <summary>Repeats <paramref name="send"/> until the WA answers yes or no.</summary>
+    /// <summary>
+    /// Repeats <paramref name="send"/> until the WA answers yes or no. Past the stop deadline (SE-2236) an unanswered
+    /// attempt throws <see cref="StoppedException"/> instead: nothing on a node's stop waits without limit on the WA.
+    /// </summary>
     internal static T Answer<T>(string what, Func<T> send)
     {
         TimeSpan backoff = TimeSpan.FromSeconds(1);
@@ -127,18 +157,24 @@ internal static class WaOutbox
                         + SecretRedactor.Redact(exception.Message)
                 );
             }
-            Thread.Sleep(backoff);
+            long left = Interlocked.Read(ref m_stopTicks) - DateTime.UtcNow.Ticks;
+            if (left <= 0)
+                throw new StoppedException(what);
+            Thread.Sleep(left < backoff.Ticks ? TimeSpan.FromTicks(left) : backoff);
             backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, MaxBackoff.Ticks));
         }
     }
 
     private static void Loop()
     {
-        foreach ((string name, Action work) in Queue.GetConsumingEnumerable())
+        foreach ((string name, Action work, Journaled command) in Queue.GetConsumingEnumerable())
         {
             try
             {
-                work();
+                if (command != null && Stopping)
+                    Journal(command);
+                else
+                    work();
             }
             catch (Exception exception)
             {
@@ -153,6 +189,121 @@ internal static class WaOutbox
             {
                 Interlocked.Increment(ref m_done);
             }
+        }
+    }
+
+    private static bool Stopping => DateTime.UtcNow.Ticks >= Interlocked.Read(ref m_stopTicks);
+
+    /// <summary>
+    /// SE-2236: the node stops by <paramref name="deadlineUtc"/>. Until then the outbox sends as before; after it a
+    /// command still unanswered or still queued goes to the journal, and the next start sends it again with its
+    /// operation id, which the WA's command ledger applies once. The earliest deadline wins.
+    /// </summary>
+    internal static void StopBy(DateTime deadlineUtc)
+    {
+        long ticks = deadlineUtc.Ticks;
+        long current;
+        while (
+            ticks < (current = Interlocked.Read(ref m_stopTicks))
+            && Interlocked.CompareExchange(ref m_stopTicks, ticks, current) != current
+        ) { }
+    }
+
+    /// <summary>
+    /// SE-2236, at the node's exit: stops now and waits at most <paramref name="budget"/> for the outbox to send or
+    /// journal what it holds. False when work was still running at the budget (it is lost, and logged).
+    /// </summary>
+    internal static bool Flush(TimeSpan budget)
+    {
+        StopBy(DateTime.UtcNow);
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (Depth > 0 && waited.Elapsed < budget)
+            Thread.Sleep(50);
+        if (Depth == 0)
+            return true;
+        Console.WriteLine(
+            "[ClusterPlugin] wa_outbox exit with "
+                + Depth
+                + " item(s) still running after "
+                + (long)budget.TotalMilliseconds
+                + " ms"
+        );
+        return false;
+    }
+
+    /// <summary>SE-2236: the journal beside the store payments, and the commands a stop left in it sent again.</summary>
+    internal static void Install(string path = null)
+    {
+        if (path == null)
+        {
+            string data = Environment.GetEnvironmentVariable("CLUSTER_DATA_ROOT");
+            if (string.IsNullOrWhiteSpace(data))
+                return;
+            path = Path.Combine(Path.GetFullPath(data), "cluster", "wa-outbox.jsonl");
+        }
+        Journaled[] replay;
+        lock (Sync)
+        {
+            m_journal = path;
+            if (!File.Exists(path))
+                return;
+            var commands = new List<Journaled>();
+            foreach (string line in File.ReadAllLines(path))
+                if (line.Length != 0)
+                    commands.Add(JsonSerializer.Deserialize<Journaled>(line));
+            replay = commands.ToArray();
+            // Back in the queue now: a stop before they are answered writes them again.
+            File.Delete(path);
+        }
+        Console.WriteLine("[ClusterPlugin] wa_outbox replays " + replay.Length + " journaled command(s)");
+        foreach (Journaled command in replay)
+            Command(command.Subsystem, command.Payload, operationId: command.OperationId);
+    }
+
+    private static void Journal(Journaled command)
+    {
+        lock (Sync)
+        {
+            if (m_journal == null)
+            {
+                Console.WriteLine(
+                    "[ClusterPlugin] wa_outbox lost subsystem="
+                        + command.Subsystem
+                        + " operation="
+                        + command.OperationId
+                        + " (no journal)"
+                );
+                return;
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(m_journal));
+            using (var stream = new FileStream(m_journal, FileMode.Append, FileAccess.Write))
+            using (var writer = new StreamWriter(stream))
+            {
+                writer.WriteLine(JsonSerializer.Serialize(command));
+                writer.Flush();
+                stream.Flush(true);
+            }
+        }
+        Console.WriteLine(
+            "[ClusterPlugin] wa_outbox journaled subsystem="
+                + command.Subsystem
+                + " operation="
+                + command.OperationId
+        );
+    }
+
+    /// <summary>wa-outbox-stop self-test: sends <see cref="Command"/>'s commands instead of the global-state channel.</summary>
+    internal static Func<string, string, Guid, string> TestSend;
+
+    /// <summary>wa-outbox-stop self-test: running again, with this journal.</summary>
+    internal static string ResetForTest(string journal)
+    {
+        Interlocked.Exchange(ref m_stopTicks, long.MaxValue);
+        lock (Sync)
+        {
+            string previous = m_journal;
+            m_journal = journal;
+            return previous;
         }
     }
 }

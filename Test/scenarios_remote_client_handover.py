@@ -5,6 +5,10 @@ node-3 and node-4 on the remote host. One bare-bones client joins through the ma
 paused. Its character's partition is handed node-1 -> node-2 -> node-1 (main-main), then node-1 -> node-3 (main-remote),
 node-3 -> node-4 -> node-3 (remote-remote) and node-3 -> node-1 (remote-main), ``ROUNDS`` times after one warm-up round.
 
+Without the rig (no ``CLUSTER_MR``) it runs on one host with the link-delay knob, as P2-REMOTE-HANDOVER does: node-1
+and node-2 are the remote pair (``CLUSTER_TEST_LINK_DELAY_MS``, the same ``CLUSTER_TEST_LINK_PEER_PORTS``), node-3 and
+node-4 the main host.
+
 It is a measurement, run with and without the delay and with ``CLUSTER_MR_IMPAIR=loss1``. Recorded per direction: the
 median total (begun -> released) and p95, the median time between consecutive transfer states from the Gateway's
 records, and what the client saw: the longest gap between state-sync packets for its character (Remote's handover
@@ -23,6 +27,24 @@ from cluster import wait_until
 from scenarios_core import _handover_url
 
 ROUNDS = int(os.environ.get("CLIENT_HANDOVER_ROUNDS", "5"))
+RIG = bool(os.environ.get("CLUSTER_MR"))
+LINK_DELAY_MS = int(os.environ.get("SE2192_LINK_DELAY_MS", "220"))
+JITTER_MS = int(os.environ.get("SE2192_JITTER_MS", "20"))
+# SE-2237, Docs/MultiRegion.md: the link round trips on each direction's critical path, per segment of a handover with
+# a client aboard. capture: begun -> captured (a remote source's capture call; to a main target its answer carries the
+# sector in one more slow-start round). import: captured -> imported (the call and the target's grant check; the client
+# sessions' node-link binding moves meanwhile). client: imported -> adopted (one adopt-ready call per client that the
+# target answers once it adopted the client). finish: adopted -> unfrozen (the target's commit, or for a main target the
+# remote source's tee becoming durable).
+LINK_ROUND_TRIPS = {
+    "main-remote": {"capture": 0, "import": 2, "client": 1, "finish": 1},
+    "remote-remote": {"capture": 1, "import": 2, "client": 1, "finish": 1},
+    "remote-main": {"capture": 2, "import": 0, "client": 0, "finish": 1},
+}
+# SE-2237's budget over main <-> main, in round trips: on total time for the remote targets, on the client's freeze
+# for remote -> main (whose source release comes after the client is back).
+BUDGET_ROUND_TRIPS = {"main-remote": 4, "remote-remote": 5}
+FREEZE_BUDGET_ROUND_TRIPS = {"remote-main": 2}
 CLIENT = 1
 
 
@@ -33,7 +55,20 @@ def _percentile(values: list[float], q: float) -> float:
 
 def p2_remote_client_handover(bench) -> None:
     """SE-2199, see the module docstring."""
+    main, remote = (("node-1", "node-2"), ("node-3", "node-4")) if RIG else (("node-3", "node-4"), ("node-1", "node-2"))
+    if not RIG:
+        nodes = {node.node_id: node for node in bench.cluster.config.nodes}
+        ports = ",".join(nodes[name].control.rpartition(":")[2] for name in remote)
+        for name in remote:
+            bench.cluster.config.node_env_by_id[name] = {
+                **bench.cluster.config.node_env_by_id.get(name, {}),
+                "CLUSTER_TEST_LINK_DELAY_MS": str(LINK_DELAY_MS),
+                "CLUSTER_TEST_LINK_JITTER_MS": str(JITTER_MS),
+                "CLUSTER_TEST_LINK_PEER_PORTS": ports,
+            }
     bench.start_cluster()
+    if not RIG:
+        bench.record("config", bench.cluster.handover_config({"regionLink.rttMs": str(LINK_DELAY_MS + JITTER_MS)}))
     bench.cluster.post("/automatic/pause")
     bench.quiesce(timeout=120)
     nodes = {node.node_id: node for node in bench.cluster.config.nodes}
@@ -41,7 +76,6 @@ def p2_remote_client_handover(bench) -> None:
     bench.check("four regular nodes (two per host)", len(regular) == 4, json.dumps(regular))
     if len(regular) != 4:
         return
-    main, remote = ("node-1", "node-2"), ("node-3", "node-4")
     api = bench.start_client(CLIENT, render=False)
     bench.wait_spawned(CLIENT)
 
@@ -88,7 +122,9 @@ def p2_remote_client_handover(bench) -> None:
 
     for round_ in range(1 + ROUNDS):
         measured = round_ > 0
-        for target in ("node-2", "node-1", "node-3", "node-4", "node-3", "node-1"):
+        a, b = main
+        c, d = remote
+        for target in (b, a, c, d, c, a):
             move(target, measured)
     bench.record("client-handovers", rows)
 
@@ -108,11 +144,50 @@ def p2_remote_client_handover(bench) -> None:
             "clientDeliveryPauses": sum(leg["deliveryPauses"] or 0 for leg in legs),
         }
     bench.record("client-handover-summary", summary)
+    _check_round_trips(bench, rows, summary)
     print("client handover summary:", json.dumps(summary))
     bench.check("every client handover released", not failed, json.dumps(failed[:5]))
     bench.check("all four directions measured", len(summary) == 4, json.dumps(sorted(summary)))
     bench.check("the client's character still lives", bench.living_character(CLIENT) is not None)
     bench.exercised(summary=summary)
+
+
+def _segments(states: dict[str, float]) -> dict[str, float]:
+    """A transfer's time in each segment of LINK_ROUND_TRIPS, from its state times."""
+    return {"capture": states["captured"] - states["begun"], "import": states["imported"] - states["captured"],
+            "client": states["adopted"] - states["imported"], "finish": states["unfrozen"] - states["adopted"]}
+
+
+def _check_round_trips(bench, rows: dict[str, list[dict]], summary: dict) -> None:
+    """SE-2237: each direction within its budget over main <-> main, and each segment within its round trips."""
+    if "main-main" not in summary:
+        return
+    rtt = LINK_DELAY_MS + JITTER_MS
+    local = summary["main-main"]
+    segments = {label: {name: statistics.median(_segments(dict(leg["states"]))[name] for leg in legs)
+                        for name in ("capture", "import", "client", "finish")}
+                for label, legs in rows.items()}
+    counted = {label: {name: round((ms - segments["main-main"][name]) / LINK_DELAY_MS) for name, ms in parts.items()}
+               for label, parts in segments.items() if label != "main-main"}
+    bench.record("segments", {"ms": segments, "round-trips": counted, "expected": LINK_ROUND_TRIPS})
+    print("link round trips per segment:", json.dumps(counted))
+    for label, n in BUDGET_ROUND_TRIPS.items():
+        if label in summary:
+            bench.check(f"{label}: a client handover takes at most {n} round trips ({n * rtt} ms) longer than main-main",
+                        summary[label]["medianMs"] <= local["medianMs"] + n * rtt,
+                        json.dumps({label: summary[label]["medianMs"], "main-main": local["medianMs"]}))
+    for label, n in FREEZE_BUDGET_ROUND_TRIPS.items():
+        if label in summary and summary[label]["clientMaxStateSyncGapMedianMs"] is not None:
+            bench.check(f"{label}: the client is frozen at most {n} round trips longer than main-main",
+                        summary[label]["clientMaxStateSyncGapMedianMs"]
+                        <= (local["clientMaxStateSyncGapMedianMs"] or 0) + n * rtt,
+                        json.dumps({label: summary[label]["clientMaxStateSyncGapMedianMs"],
+                                    "main-main": local["clientMaxStateSyncGapMedianMs"]}))
+    for label, expected in LINK_ROUND_TRIPS.items():
+        if label in counted:
+            bench.check(f"{label}: crosses the link no more often than MultiRegion.md counts {expected}",
+                        all(counted[label][name] <= n for name, n in expected.items()),
+                        json.dumps({"counted": counted[label], "ms": segments[label]}))
 
 
 p2_remote_client_handover.regular_nodes = 4

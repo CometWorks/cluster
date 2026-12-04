@@ -441,7 +441,8 @@ internal sealed record RegionRelayOptions(
     IPEndPoint? Direct,
     string? ServerName,
     double HoldSeconds,
-    double DeadSeconds
+    double DeadSeconds,
+    int LinkMtu = 0
 )
 {
     /// <summary>Plan/MultiRegion.md §11: the link-loss hold window (decided on SE-2191).</summary>
@@ -513,7 +514,9 @@ internal sealed record RegionRelayOptions(
                     direct,
                     Optional(entry, "serverName"),
                     Number(entry, "holdSeconds", DefaultHoldSeconds),
-                    Number(entry, "deadSeconds", DefaultDeadSeconds)
+                    Number(entry, "deadSeconds", DefaultDeadSeconds),
+                    // SE-2220: the region link's path MTU (network.regionLink.mtu), 0 when not set.
+                    (int)Number(entry, "linkMtu", 0)
                 )
             );
         }
@@ -552,7 +555,8 @@ internal sealed record RegionRelayOptions(
 /// SE-2196 (Plan/MultiRegion.md §12): the per-region slot reserve and the cross-region chat notice, from the
 /// <c>--region-relays</c> file's optional top-level keys:
 /// <c>"regions": {"eu": {"reserve": 8, "displayName": "EU"}}</c> and
-/// <c>"regionNotice": {"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText", "reconnectGraceSeconds"}</c>.
+/// <c>"regionNotice": {"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText", "pausedText", "resumedText",
+/// "reconnectGraceSeconds"}</c>.
 /// <c>"regionLink": {"rttMs"}</c> is the round trip between the regions; the Gateway copies it into the handover config.
 /// <c>"hostRegions": {"host": "region"}</c> gives the node regions where no hosts file does (managed deployments).
 /// <c>{region}</c> in <c>awayText</c> is the display name of the region the player's area is hosted in.
@@ -606,7 +610,9 @@ internal sealed record RegionPolicy(
         if (root.TryGetProperty("regionNotice", out System.Text.Json.JsonElement n))
         {
             notice = new RegionNoticeOptions(
-                n.TryGetProperty("enabled", out var enabled) ? enabled.GetBoolean() : notice.Enabled,
+                n.TryGetProperty("enabled", out var enabled)
+                    ? enabled.GetBoolean()
+                    : notice.Enabled,
                 Seconds(n, "delaySeconds", notice.DelaySeconds),
                 Seconds(n, "repeatSeconds", notice.RepeatSeconds),
                 n.TryGetProperty("awayText", out var away) && away.GetString() is { Length: > 0 } a
@@ -614,7 +620,14 @@ internal sealed record RegionPolicy(
                     : notice.AwayText,
                 n.TryGetProperty("backText", out var back) && back.GetString() is { Length: > 0 } b
                     ? b
-                    : notice.BackText
+                    : notice.BackText,
+                n.TryGetProperty("pausedText", out var paused) && paused.GetString() is { Length: > 0 } p
+                    ? p
+                    : notice.PausedText,
+                n.TryGetProperty("resumedText", out var resumed)
+                && resumed.GetString() is { Length: > 0 } r
+                    ? r
+                    : notice.ResumedText
             );
             grace = Seconds(n, "reconnectGraceSeconds", grace);
         }
@@ -650,11 +663,18 @@ internal sealed record RegionPolicy(
     }
 }
 
-/// <summary>SE-2196 §12.2: the chat line when a player's area is hosted in another region, and when it is back.</summary>
+/// <summary>
+/// SE-2196 §12.2: the chat line when a player's area is hosted in another region, and when it is back. SE-2235: the
+/// line when their area is paused because a region link failed during its move, and when it runs again.
+/// </summary>
 internal sealed record RegionNoticeOptions(
     bool Enabled = true,
     double DelaySeconds = 30,
     double RepeatSeconds = 600,
-    string AwayText = "You are in an area hosted in {region}. Your latency is higher until it moves to your region.",
-    string BackText = "Your area is hosted in your region again."
+    string AwayText =
+        "You are in an area hosted in {region}. Your latency is higher until it moves to your region.",
+    string BackText = "Your area is hosted in your region again.",
+    string PausedText =
+        "Your area is paused while the server recovers from a network problem between regions.",
+    string ResumedText = "Your area is running again."
 );
