@@ -71,7 +71,9 @@ def hosts_file(run_root: Path, regular_nodes: int, spare_nodes: int) -> Path:
         "version": 2,
         "gateway": config.main.name,
         "worldAuthority": config.main.name,
-        "network": {"internalNetworks": [config.network], "portBase": config.port_base},
+        # Tunnel mode: the region relay's Direct frontend binds the underlay (_relay_endpoint), and the Gateway
+        # refuses a Direct bind outside the internal networks, so the underlay's network is one of them too.
+        "network": {"internalNetworks": [config.network, *_underlay_network()], "portBase": config.port_base},
         "hosts": {
             config.main.name: {
                 "serving": main,
@@ -133,6 +135,16 @@ def host_count() -> int:
 def region_names() -> list[str]:
     """The run's regions, the main one first."""
     return [MAIN_REGION, *REMOTE_REGIONS[: len(load().remotes)]]
+
+
+def _underlay_network() -> list[str]:
+    """Tunnel mode: CLUSTER_MR_UNDERLAY_NETWORK, the network the tunnel runs over (the hosts' LAN), by default just
+    the two underlay addresses."""
+    if os.environ.get("CLUSTER_MR_TUNNEL") != "wg":
+        return []
+    if os.environ.get("CLUSTER_MR_UNDERLAY_NETWORK"):
+        return [os.environ["CLUSTER_MR_UNDERLAY_NETWORK"]]
+    return [f"{os.environ[k]}/32" for k in ("CLUSTER_MR_UNDERLAY_MAIN", "CLUSTER_MR_UNDERLAY_REMOTE") if os.environ.get(k)]
 
 
 def _relay_endpoint(config, host) -> str | None:
