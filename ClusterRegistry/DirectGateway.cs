@@ -12124,6 +12124,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private void NoteHeld(string transferId, ulong partition)
     {
+        // The cap counts from here, not from the first reconciliation pass (about 11 s later; mr-design, SE-2199).
+        _heldSources.TryAdd(transferId, DateTimeOffset.UtcNow);
         if (_heldPartitions.TryAdd(transferId, partition))
             RaiseHeld(partition, true);
     }
