@@ -128,25 +128,31 @@ def p2_freeze_rehandover(bench) -> None:
     held = node_lines(rf"holding client {CLIENT} ")
     let_go = node_lines(rf"Client {CLIENT} held after link loss was detached by the Gateway")
     resumed = node_lines(rf"Resumed client {CLIENT} through cluster node link after link loss")
+    detached = node_lines(r"Gateway detached client")
     ended = gateway_lines(rf"Ending client {CLIENT}\b|Client {CLIENT} disconnected")[ended_before:]
     unadopted = _unadopted_clients(bench, unadopted_before)
     bench.record("freeze-rehandover", {
         "partition": partition, "frozenSeconds": frozen, "first": first, "restoredWithoutAck": restored,
-        "attempts": attempts, "placed": placed, "character": character, "held": held[-3:], "letGo": let_go[-3:],
+        "attempts": attempts, "placed": placed, "character": character, "path": "held" if held else "detached",
+        "held": held[-3:], "letGo": let_go[-3:], "detached": detached[-3:],
         "resumed": resumed[-3:], "ended": ended[-5:], "unadopted": unadopted[-5:]})
     bench.check("the first handover rolled back with the client re-adopted on the source",
                 len(gateway_lines(rf"partition={partition} state=source-readopted")) > readopted_before,
                 json.dumps(first)[:300])
     bench.check("the client went back without the frozen target's detach ack", restored)
-    bench.check("the target held the client through its lost link", bool(held))
+    # Two paths, by a race on one host: after SIGCONT the node either times its old link out first and holds the
+    # client (the rig's case, which lost the character before the fix), or reads the rollback's detach queued on that
+    # link first and lets the client go at once.
+    bench.check("the target held the client through its lost link, or took the rollback's detach first",
+                bool(held) or bool(detached), json.dumps(detached[-3:]))
     bench.check("the next handover to the same target committed", attempts[-1] == "committed", json.dumps(attempts))
     bench.check("the client's character is on the target", placed is not None and placed[0] == TARGET, str(placed))
     bench.check("the client has a living character", character is not None, json.dumps(character))
-    bench.check("the stale detach ended the target's hold of the client", bool(let_go))
+    bench.check("the stale detach ended the target's hold of the client", bool(let_go) or not held)
     bench.check("the target resumed no stale binding of the client", not resumed, json.dumps(resumed[-3:]))
     bench.check("the client's session was never ended", not ended, json.dumps(ended[-5:]))
     bench.check("the client was adopted wherever a handover took it", not unadopted, json.dumps(unadopted[-5:]))
-    bench.exercised(frozenSeconds=frozen, attempts=len(attempts))
+    bench.exercised(frozenSeconds=frozen, attempts=len(attempts), path="held" if held else "detached")
 
 
 p2_freeze_rehandover.regular_nodes = 2
