@@ -147,8 +147,9 @@ error-reporting plugin and stopped. Now only the baseline run fetches the hub; t
 pins what it got and seeds every later server from it, so a mod run makes no GitHub request.
 
 At the pilot's pace (155 s of worker time per mod, six workers) the run takes about 17
-worker hours, 2.5 to 3 hours of wall clock, and under 1 GB of results; run roots are deleted
-after each mod.
+worker hours and about 3.3 hours of wall clock with the pilot's split (four workers and
+two-thirds of the queue on one host, two workers and a third on the other), and under 1 GB
+of results; run roots are deleted after each mod.
 
 ## Cost
 
