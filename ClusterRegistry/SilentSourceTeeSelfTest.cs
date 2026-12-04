@@ -12,6 +12,17 @@ internal static partial class SelfTest
     /// (past the 20 quick retries) and then answers, and the handover commits with the client on the target, never sent
     /// back to the source.
     /// </summary>
+    // The harness's gateway (SE-2235 joined adds a Gateway property; reflection works on both).
+    private static DirectGateway GatewayOf(ScriptedHandover scripted) =>
+        (DirectGateway)
+            typeof(ScriptedHandover)
+                .GetField(
+                    "_gateway",
+                    System.Reflection.BindingFlags.NonPublic
+                        | System.Reflection.BindingFlags.Instance
+                )!
+                .GetValue(scripted)!;
+
     private static void TestHandoverSilentSourceTee()
     {
         static void Check(bool value, string what)
@@ -29,6 +40,12 @@ internal static partial class SelfTest
                 return silentSince.Elapsed < TimeSpan.FromSeconds(4) ? null : 200;
             }
         );
+        var notices = new List<(ulong Partition, bool Held, int TeeCalls)>();
+        GatewayOf(scripted).HeldPartitionChanged = (p, h) =>
+        {
+            lock (notices)
+                notices.Add((p, h, scripted.Count("source tee-status")));
+        };
         Exception? failure = scripted.Handover();
         string[] frames = [.. scripted.SwitchFrames];
         int attach = Array.IndexOf(frames, "target attach");
@@ -48,6 +65,59 @@ internal static partial class SelfTest
             attach >= 0 && Array.IndexOf(frames, "source attach", attach) < 0,
             "the client was sent back to the silent source: " + string.Join(", ", frames)
         );
+        // mr-design's join review: the paused line once the quick retries are spent, the resumed line when the source
+        // answered, before the commit.
+        Check(
+            notices.Count == 2
+                && notices[0] is { Held: true, TeeCalls: >= DirectGateway.TransportAttempts }
+                && notices[1] is { Held: false }
+                && notices.All(x => x.Partition == ScriptedHandover.Partition),
+            "the held notice was not raised and cleared once: " + string.Join(", ", notices)
+        );
+
+        // The cap: a source whose control endpoint never answers while its lease stays live (the hung-node shape).
+        DirectGateway.HeldSourceCapOverride = TimeSpan.FromSeconds(2);
+        try
+        {
+            using var hung = new ScriptedHandover(
+                (call, _) => call == "source tee-status" ? null : 200
+            );
+            var hungNotices = new List<bool>();
+            GatewayOf(hung).HeldPartitionChanged = (_, h) =>
+            {
+                lock (hungNotices)
+                    hungNotices.Add(h);
+            };
+            Stopwatch waited = Stopwatch.StartNew();
+            Exception? capped = hung.Handover();
+            waited.Stop();
+            Console.WriteLine(
+                $"handover-silent-source-tee: hung: failure={capped?.Message ?? "none"} after {waited.Elapsed.TotalSeconds:F1}s "
+                    + $"owner={hung.Owner} notices=[{string.Join(", ", hungNotices)}]"
+            );
+            Check(
+                capped is TimeoutException && capped.Message.Contains("within the cap"),
+                "the wait for a hung source did not end at the cap: " + capped
+            );
+            Check(
+                waited.Elapsed < TimeSpan.FromSeconds(9),
+                $"the capped wait took {waited.Elapsed.TotalSeconds:F1}s"
+            );
+            Check(hung.Owner == "source", "the partition is owned by " + hung.Owner);
+            Check(
+                hung.Count("target commit") == 0,
+                "the target committed without the source's tee"
+            );
+            Check(
+                hungNotices.SequenceEqual([true, false]),
+                "the capped wait did not raise and clear the held notice: "
+                    + string.Join(", ", hungNotices)
+            );
+        }
+        finally
+        {
+            DirectGateway.HeldSourceCapOverride = null;
+        }
     }
 }
 
