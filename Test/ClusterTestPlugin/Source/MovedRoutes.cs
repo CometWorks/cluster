@@ -3406,7 +3406,7 @@ internal static class MovedRoutes
         );
         // SE-1167: keep a failing import's entities in the world for N seconds before the discard, so a test sees
         // what plugins do with them. Acts only while /debug/corrupt-import is armed, inside its perturbation, so
-        // a passing import is never delayed. POST ?seconds=N arms it (0 clears), GET reads it. The import answers
+        // a passing import is not delayed unless ?healthy=true asks for that too (SE-2237). POST ?seconds=N arms it (0 clears), GET reads it. The import answers
         // the gateway only after the hold, and the gateway gives it 10 s (DirectGateway._http.Timeout).
         TestRoutes.Add(
             "*",
@@ -3422,9 +3422,20 @@ internal static class MovedRoutes
                     if (seconds is < 0 or > 600)
                         throw new ArgumentOutOfRangeException(nameof(seconds));
                     m_holdImportMs = (int)(seconds * 1000);
+                    // SE-2237: ?healthy=true holds a passing import as well (cleared with seconds=0).
+                    m_holdHealthyImport =
+                        m_holdImportMs != 0 && context.Request.QueryString["healthy"] == "true";
+                    ArmImportGate();
                     Log(
                         "hold-import "
-                            + (m_holdImportMs == 0 ? "cleared" : "armed ms=" + m_holdImportMs)
+                            + (
+                                m_holdImportMs == 0
+                                    ? "cleared"
+                                    : "armed ms="
+                                        + m_holdImportMs
+                                        + " healthy="
+                                        + m_holdHealthyImport
+                            )
                     );
                 }
                 Write(

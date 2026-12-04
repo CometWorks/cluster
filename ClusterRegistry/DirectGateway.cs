@@ -10902,7 +10902,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ClusterUrl(target, "commit")
                     + fence
                     + "&committedGeneration="
-                    + committedHandover.CommittedGeneration,
+                    + committedHandover.CommittedGeneration
+                    // SE-2237: the riders dropped above; the target's commit waits for every other one's adoption.
+                    + (
+                        notAdopted.Count == 0
+                            ? ""
+                            : "&dropped=" + string.Join(",", notAdopted.Select(x => x.ClientId))
+                    ),
                 "target commit"
             );
             LogTransfer(transferId, partition, "target-committed");

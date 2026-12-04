@@ -3254,13 +3254,15 @@ internal sealed partial class ClusterControlServer
                             "Missing committedGeneration query parameter"
                         )
                 );
+                // SE-2237: the clients the gateway dropped from the crew (never adopted here, disconnected).
+                ulong[] dropped = ParseClients(context.Request.QueryString["dropped"]);
                 InvokePhase(
                     "commit",
                     transferId,
                     partition,
                     () =>
                     {
-                        Commit(transferId, partition, generation, committedGeneration);
+                        Commit(transferId, partition, generation, committedGeneration, dropped);
                         return 0;
                     }
                 );
@@ -5436,6 +5438,10 @@ internal sealed partial class ClusterControlServer
             {
                 throw new InvalidOperationException("Client is not part of this transfer");
             }
+            if (transfer.Dropped.Contains(client) && !transfer.AdoptCounts.ContainsKey(client))
+            {
+                throw new InvalidOperationException("Client was dropped from this transfer");
+            }
             // Adoption is retried per client, so it must be idempotent per client rather than per
             // transfer: a retry for one client must not be answered with another client's count.
             if (transfer.AdoptCounts.TryGetValue(client, out int already))
@@ -5847,10 +5853,24 @@ internal sealed partial class ClusterControlServer
         Guid transferId,
         ulong partitionId,
         uint generation,
-        uint committedGeneration
+        uint committedGeneration,
+        ulong[] dropped = null
     )
     {
         Transfer transfer = GetTarget(transferId, partitionId, generation);
+        if (dropped != null && dropped.Length != 0 && !transfer.Discarded)
+        {
+            int settled = transfer.Drop(dropped);
+            if (settled != 0)
+                Log(
+                    "commit drops client(s) "
+                        + string.Join(",", transfer.Dropped)
+                        + " transferId="
+                        + transferId
+                        + " partition="
+                        + partitionId
+                );
+        }
         if (!transfer.Imported || (!transfer.Clientless && !transfer.Adopted) || transfer.Discarded)
         {
             throw new InvalidOperationException("Transfer is not ready to commit");
@@ -5970,7 +5990,13 @@ internal sealed partial class ClusterControlServer
                 .ToHashSet();
         long tEvaluate = Stopwatch.GetTimestamp();
         if (!transfer.Clientless)
-            foreach (ulong adoptedClient in transfer.Clients)
+            // SE-2237: not for a client the gateway dropped, nor for one that left after its adoption: its view is gone
+            // with it, and the commit must not fail over it.
+            foreach (
+                ulong adoptedClient in transfer.Clients.Where(x =>
+                    !transfer.Dropped.Contains(x) && ReplicationServerPatch.HasClient(x)
+                )
+            )
                 ReplicationServerPatch.AddEntities(adoptedClient, committedMembers);
         long tAddEntities = Stopwatch.GetTimestamp();
         string report = m_partitions.ReportJson();
@@ -7172,9 +7198,37 @@ internal sealed partial class ClusterControlServer
         /// <summary>Client id -> replicables adopted for it, one entry per client that has adopted.</summary>
         public Dictionary<ulong, int> AdoptCounts = new Dictionary<ulong, int>();
 
-        /// <summary>Every client this transfer carries has been adopted on the target.</summary>
+        /// <summary>
+        /// SE-2237: the clients the gateway dropped from this crew. It disconnected them (their binding here goes with
+        /// the disconnect), so the commit does not wait for them, and none is adopted afterwards.
+        /// </summary>
+        public HashSet<ulong> Dropped = new HashSet<ulong>();
+
+        /// <summary>
+        /// Every client this transfer carries has been adopted on the target or dropped by the gateway, and at least one
+        /// was adopted: a crew nobody of which was adopted is rolled back, not committed.
+        /// </summary>
         public bool Adopted =>
-            Clients.Length != 0 && Clients.All(client => AdoptCounts.ContainsKey(client));
+            Clients.Any(client => AdoptCounts.ContainsKey(client))
+            && Clients.All(client => AdoptCounts.ContainsKey(client) || Dropped.Contains(client));
+
+        /// <summary>
+        /// SE-2237: settles the named clients of this crew as dropped; a name the transfer does not carry is ignored.
+        /// Idempotent (a retried commit names them again). Returns how many were newly dropped.
+        /// </summary>
+        public int Drop(IEnumerable<ulong> clients)
+        {
+            int settled = 0;
+            foreach (ulong client in clients)
+                if (Clients.Contains(client) && Dropped.Add(client))
+                {
+                    settled++;
+                    if (!AdoptCounts.ContainsKey(client))
+                        ClientStates.Remove(client);
+                }
+            return settled;
+        }
+
         public int ReleaseCount;
         public int DiscardCount;
         public uint CommittedGeneration;
