@@ -360,6 +360,7 @@ internal static partial class SelfTest
         ("handover-abort-readopts-on-source", TestHandoverAbortReadoptsOnSource),
         ("handover-adopt-on-ready", TestHandoverAdoptOnReady),
         ("handover-crew-adopts", TestHandoverCrewAdopts),
+        ("capture-gzip", TestCaptureGzip),
         ("handover-import-failure-readopts", TestHandoverImportFailureReadopts),
         ("handover-silent-target-keeps-client", TestHandoverSilentTargetKeepsClient),
         ("handover-switch-failure", TestHandoverSwitchFailure),

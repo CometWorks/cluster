@@ -1162,6 +1162,45 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>
+    /// SE-2237: a remote source gzips its capture answer when the Gateway asks (encoding=gzip) and says so in
+    /// X-Capture-Encoding; the Gateway parses the same capture either way, and a plain answer (an older node) as is.
+    /// </summary>
+    private static void TestCaptureGzip()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("capture-gzip: " + what);
+        }
+        ulong[] crew = [ScriptedHandover.Client, ScriptedHandover.Client + 1];
+        byte[] plain = (byte[])
+            typeof(ScriptedHandover)
+                .GetMethod("CaptureBytes", BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, [crew])!;
+        using var buffer = new MemoryStream();
+        using (
+            var gzip = new System.IO.Compression.GZipStream(
+                buffer,
+                System.IO.Compression.CompressionLevel.Fastest,
+                leaveOpen: true
+            )
+        )
+            gzip.Write(plain);
+        using var zipped = new HttpResponseMessage(HttpStatusCode.OK);
+        zipped.Headers.Add("X-Capture-Encoding", "gzip");
+        using var raw = new HttpResponseMessage(HttpStatusCode.OK);
+        HandoverCapture a = HandoverCapture.Parse(
+                DirectGateway.CaptureBody(zipped, buffer.ToArray())
+            ),
+            b = HandoverCapture.Parse(DirectGateway.CaptureBody(raw, plain));
+        foreach (HandoverCapture capture in new[] { a, b })
+            Check(
+                crew.All(client => capture.StateFor(client) == ScriptedHandover.StateOf(client)),
+                "a client's view did not survive the round trip"
+            );
+    }
+
     private static void TestHandoverAdoptReadyTransportFailure()
     {
         static void Check(bool value, string what)

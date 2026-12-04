@@ -10546,7 +10546,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             HandoverCapture handover = await FencedCapture(
                 ClusterUrl(source, "capture") + fence + "&clients=" + clientList + presyncQuery,
                 partition,
-                DirectFetch(source, target)
+                DirectFetch(source, target),
+                !OnGatewayHost(source)
             );
             // Every client must have come back with a view. A missing one would only surface at its
             // own adopt, after other clients are already on the target - too late to abort cleanly.
@@ -11192,8 +11193,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// claim of a layout it made a frame ago, a topology apply - and nothing is frozen yet (ClusterControlServer.Capture);
     /// that becomes a <see cref="RegistryApplyPendingRefusal"/>, which a requested move retries.
     /// </summary>
-    private async Task<HandoverCapture> FencedCapture(string url, ulong partition, bool keep)
+    private async Task<HandoverCapture> FencedCapture(
+        string url,
+        ulong partition,
+        bool keep,
+        bool gzip = false
+    )
     {
+        // SE-2237: a source on another host gzips its answer. Its network state is text, and raw the answer (27-30 KB
+        // on the delayed rig) outgrew the initial TCP window: the second half waited for the first ACKs, a round trip
+        // more across the region link (rig: 330 ms back instead of 110). A node without it answers plain.
+        if (gzip)
+            url += "&encoding=gzip";
         // SE-2237: the send time, against the node's capture_request receivedAtMs (both UTC).
         long sentAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Stopwatch watch = Stopwatch.StartNew();
@@ -11212,14 +11223,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             try
             {
-                if (!keep)
-                    return HandoverCapture.Parse(await _http.GetByteArrayAsync(url));
-                // SE-2192 §9: the source keeps the sector for the target and answers without it.
-                using HttpResponseMessage response = await _http.GetAsync(url + "&keep=true");
+                // SE-2192 §9: with keep, the source keeps the sector for the target and answers without it.
+                using HttpResponseMessage response = await _http.GetAsync(
+                    keep ? url + "&keep=true" : url
+                );
                 response.EnsureSuccessStatusCode();
                 HandoverCapture capture = HandoverCapture.Parse(
-                    await response.Content.ReadAsByteArrayAsync()
+                    CaptureBody(response, await response.Content.ReadAsByteArrayAsync())
                 );
+                if (!keep)
+                    return capture;
                 if (!response.Headers.TryGetValues("X-Capture-Sector-Sha256", out var hash))
                     return capture; // a source without §9 answered the full capture
                 return capture with
@@ -11498,7 +11511,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     + (allowRemoteUse ? "&allowRemoteUse=true" : "")
                     + presyncQuery,
                 partition,
-                DirectFetch(source, target)
+                DirectFetch(source, target),
+                !OnGatewayHost(source)
             );
             if (handover.ClientStates.Count != 0)
                 throw new InvalidDataException("Clientless capture included client state");
@@ -12184,6 +12198,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// SE-2221: the network state that rides in the import, gzipped (the node reads prepareEncoding=gzip). It is text;
     /// raw it took the import body past the initial TCP window, a round trip more across a region link.
     /// </summary>
+    /// <summary>SE-2237: the capture answer as the node wrote it, gunzipped when it says it gzipped it.</summary>
+    internal static byte[] CaptureBody(HttpResponseMessage response, byte[] body)
+    {
+        if (
+            !response.Headers.TryGetValues("X-Capture-Encoding", out var encoding)
+            || encoding.FirstOrDefault() != "gzip"
+        )
+            return body;
+        using var gzip = new GZipStream(new MemoryStream(body), CompressionMode.Decompress);
+        using var plain = new MemoryStream();
+        gzip.CopyTo(plain);
+        return plain.ToArray();
+    }
+
     private static byte[] PrepareBody(string state)
     {
         using var buffer = new MemoryStream();

@@ -253,6 +253,20 @@ internal sealed partial class ClusterControlServer
             || (candidate[whole] & (0xff << (8 - bits))) == (bytes[whole] & (0xff << (8 - bits)));
     }
 
+    private static byte[] Gzip(byte[] body)
+    {
+        using var buffer = new MemoryStream();
+        using (
+            var gzip = new System.IO.Compression.GZipStream(
+                buffer,
+                System.IO.Compression.CompressionLevel.Fastest,
+                leaveOpen: true
+            )
+        )
+            gzip.Write(body, 0, body.Length);
+        return buffer.ToArray();
+    }
+
     /// <summary>SE-2237 diagnostics: TCP_NODELAY of the connection serving <paramref name="context"/> (managed HttpListener).</summary>
     private static string SocketNoDelay(HttpListenerContext context)
     {
@@ -2305,6 +2319,13 @@ internal sealed partial class ClusterControlServer
                 // SE-2192 §9: the target fetches the sector from here; the gateway gets the rest.
                 if (transferId.HasValue && context.Request.QueryString["keep"] == "true")
                     body = KeepCapture(context, transferId.Value, body);
+                // SE-2237: a gateway on another host asks for it gzipped (see DirectGateway.FencedCapture).
+                int plainBytes = body.Length;
+                if (context.Request.QueryString["encoding"] == "gzip")
+                {
+                    body = Gzip(body);
+                    context.Response.Headers["X-Capture-Encoding"] = "gzip";
+                }
                 string noDelay = SocketNoDelay(context);
                 Write(context, 200, "application/octet-stream", body);
                 // SE-2237: when the answer went to the socket. Against the gateway's capture_call it says whether a
@@ -2316,6 +2337,8 @@ internal sealed partial class ClusterControlServer
                         + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
                         + " bytes="
                         + body.Length
+                        + " plainBytes="
+                        + plainBytes
                         + " noDelay="
                         + noDelay
                 );
