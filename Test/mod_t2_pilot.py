@@ -899,6 +899,11 @@ def main():
         help="recompute RESULTS/t2.tsv from the saved facts without running anything",
     )
     ap.add_argument(
+        "--print-items",
+        action="store_true",
+        help="print the corpus paths the selected mods need (rsync --files-from) and exit",
+    )
+    ap.add_argument(
         "--make-queue", type=Path, metavar="QUEUE", help="write the full-run queue"
     )
     ap.add_argument("--pilot", type=Path, help="with --make-queue: the pilot's t2.tsv")
@@ -941,6 +946,11 @@ def main():
     mods = [r for i, r in enumerate(listed) if i % n in shares]
     if args.only:
         mods = [r for r in mods if r["id"] in args.only]
+    if args.print_items:
+        # The corpus folders this shard needs, for copying only them to a host.
+        items = {i for r in mods for i in requirements(requires, r["id"])}
+        print("catalogue.tsv", *sorted(f"244850/{i}" for i in items), sep="\n")
+        return
     missing = [r["id"] for r in mods if not (args.corpus / "244850" / r["id"]).is_dir()]
     if missing:
         raise SystemExit(

@@ -273,7 +273,9 @@ unusable, or when there is none and GitHub has fewer than 10 API requests left
 (`PULSAR_GITHUB_TOKEN`, if set, is used for that check and by Magnetar).
 
 `--make-queue QUEUE --pilot t2-pilot.tsv --mods TopSubscribedMods.tsv` writes
-the full-run queue and, next to it, the catalogue to sync the corpus from. See
+the full-run queue and, next to it, the catalogue to sync the corpus from.
+`--print-items` lists the corpus folders a shard needs, to copy only those to a
+host. See
 [the pilot results and the full run](../Docs/ModT2Pilot.md).
 
 ### Workshop definition comparisons
