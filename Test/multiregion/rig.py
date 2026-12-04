@@ -298,6 +298,7 @@ def main(argv: list[str]) -> int:
     if args.bed == "netns" and os.environ.get("CLUSTER_MR_BED") != "netns":
         state = hostenv.HOST.test_root.parent / "netns-bed"
         bed = Path(__file__).resolve().parent / "netns-bed.sh"
+        os.environ.setdefault("CLUSTER_MR_PYTHON", sys.executable)  # the venv's, with pyroute2 for the tunnel
         os.execvp(
             "bash",
             [
@@ -326,6 +327,9 @@ def main(argv: list[str]) -> int:
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
     impair = os.environ.get("CLUSTER_MR_IMPAIR", "")
+    if os.environ.get("CLUSTER_MR_TUNNEL"):
+        impair = f"{os.environ['CLUSTER_MR_TUNNEL']}{os.environ.get('CLUSTER_MR_TUNNEL_MTU', '1420')}" + (
+            f"-{impair}" if impair else "")
     results = hostenv.HOST.results / f"mr-{args.bed if not netns else 'netns'}-{args.delay}{'-' + impair if impair else ''}-{stamp}"
     results.mkdir(parents=True, exist_ok=True)
     lease = Lease(config)

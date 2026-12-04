@@ -59,6 +59,22 @@ def profile() -> str:
     return os.environ.get("CLUSTER_MR_IMPAIR", "")
 
 
+#: CLUSTER_MR_TUNNEL=wg (netns-bed.sh): the hosts talk over a WireGuard tunnel, so the cluster's addresses are the
+#: tunnel's and netem sits under it, on the link that carries WireGuard's UDP port.
+WG_PORT = 51820
+
+
+def tunnel() -> bool:
+    return os.environ.get("CLUSTER_MR_TUNNEL") == "wg"
+
+
+def underlay(config: RigConfig, side: Side) -> str:
+    """The address a side's traffic to it travels on: the tunnel's underlay in tunnel mode, else its own."""
+    if not tunnel():
+        return side.address
+    return os.environ["CLUSTER_MR_UNDERLAY_MAIN" if side is config.main else "CLUSTER_MR_UNDERLAY_REMOTE"]
+
+
 def netem_args(config: RigConfig, extra_ms: int = 0, lost: bool = False) -> str:
     """The delayed band's netem settings: the delay, the profile's loss, and a spike or a cut on top."""
     loss = " loss 100%" if lost else (" " + LOSS[profile()] if profile() in LOSS else "")
@@ -120,14 +136,17 @@ def apply_script(config: RigConfig, side: Side, peer: Side, dev: str) -> str:
         f"sudo -n tc qdisc add dev {q(dev)} parent {NETEM_HANDLE}1 pfifo limit 100000",
     ]
     filters = ["ip_proto icmp type 8", "ip_proto icmp type 0"]
-    for low, high in port_ranges(config):
-        for proto in ("tcp", "udp"):
-            filters.append(f"ip_proto {proto} dst_port {low}-{high}")
-            filters.append(f"ip_proto {proto} src_port {low}-{high}")
+    if tunnel():  # everything between the hosts is WireGuard's UDP; ICMP to the underlay proves the delay too
+        filters += [f"ip_proto udp dst_port {WG_PORT}", f"ip_proto udp src_port {WG_PORT}"]
+    else:
+        for low, high in port_ranges(config):
+            for proto in ("tcp", "udp"):
+                filters.append(f"ip_proto {proto} dst_port {low}-{high}")
+                filters.append(f"ip_proto {proto} src_port {low}-{high}")
     for spec in filters:
         lines.append(
             f"sudo -n tc filter add dev {q(dev)} parent {HANDLE} protocol ip prio 1 flower"
-            f" dst_ip {peer.address} {spec} classid {BAND}"
+            f" dst_ip {underlay(config, peer)} {spec} classid {BAND}"
         )
     return " && ".join(lines)
 
@@ -157,7 +176,7 @@ def touch_lease(config: RigConfig) -> None:
 
 def apply(config: RigConfig) -> None:
     for side, peer in ((config.main, config.remote), (config.remote, config.main)):
-        dev = interface(side, peer.address)
+        dev = interface(side, underlay(config, peer))
         current = root_qdisc(side, dev)
         if current and not ours(current) and current.split()[1] not in DEFAULT_ROOTS:
             raise RuntimeError(f"{side.name} {dev}: root qdisc is not a default one, refusing to replace it: {current}")
@@ -190,7 +209,7 @@ def cut(config: RigConfig, lost: bool) -> None:
     delay covers is cut: the cluster's node, control and region link ports and ICMP echo, never ssh or the clients'
     own links to their relays. Needs the delay applied."""
     for side, peer in ((config.main, config.remote), (config.remote, config.main)):
-        dev = shlex.quote(interface(side, peer.address))
+        dev = shlex.quote(interface(side, underlay(config, peer)))
         run(side, f"sudo -n tc qdisc change dev {dev} parent {BAND} handle {NETEM_HANDLE} netem {netem_args(config, lost=lost)}")
     if lost:
         cut_marker().touch()
@@ -202,7 +221,7 @@ def impair(config: RigConfig, extra_ms: int = 0, lost: bool = False) -> None:
     """Change the delayed band in both directions at once (a spike, a stall, or back to the profile)."""
     threads = []
     for side, peer in ((config.main, config.remote), (config.remote, config.main)):
-        dev = shlex.quote(interface(side, peer.address))
+        dev = shlex.quote(interface(side, underlay(config, peer)))
         script = f"sudo -n tc qdisc change dev {dev} parent {BAND} handle {NETEM_HANDLE} netem {netem_args(config, extra_ms, lost)}"
         threads.append(threading.Thread(target=run, args=(side, script)))
     for thread in threads:
@@ -216,7 +235,7 @@ def clear(config: RigConfig) -> bool:
     clean = True
     for side, peer in ((config.main, config.remote), (config.remote, config.main)):
         try:
-            dev = interface(side, peer.address)
+            dev = interface(side, underlay(config, peer))
             if ours(root_qdisc(side, dev)):
                 run(side, f"sudo -n tc qdisc del dev {shlex.quote(dev)} root")
             still = ours(root_qdisc(side, dev))
@@ -232,7 +251,7 @@ def clear(config: RigConfig) -> bool:
 def status(config: RigConfig) -> dict:
     out = {}
     for side, peer in ((config.main, config.remote), (config.remote, config.main)):
-        dev = interface(side, peer.address)
+        dev = interface(side, underlay(config, peer))
         root = root_qdisc(side, dev)
         out[side.name] = {"dev": dev, "root": root, "delayed": ours(root)}
     return out
@@ -289,7 +308,8 @@ def verify(config: RigConfig, delayed: bool) -> tuple[bool, dict]:
         measured = {
             "ping": summarize(ping(side, peer.address)),
             "tcp-cluster-port": summarize(tcp_rtt(side, peer.address, cluster_port)),
-            "tcp-ssh": summarize(tcp_rtt(side, peer.address, 22)),
+            # ssh goes to the underlay in tunnel mode: through the tunnel it is delayed like everything else.
+            "tcp-ssh": summarize(tcp_rtt(side, underlay(config, peer), 22)),
         }
         for kind in ("ping", "tcp-cluster-port"):
             stats = measured[kind]

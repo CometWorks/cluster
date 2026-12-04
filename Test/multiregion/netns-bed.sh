@@ -64,12 +64,30 @@ case "${CLUSTER_MR_IMPAIR:-}" in mtu[0-9]*)
     ip link set mr0 mtu "$mtu" && nsenter -t "$remote" -n -- ip link set mr1 mtu "$mtu" ;;
 esac
 
+# SE-2199 CLUSTER_MR_TUNNEL=wg: a WireGuard tunnel over the veth (MTU CLUSTER_MR_TUNNEL_MTU, 1420 by default), and
+# the cluster uses the tunnel's addresses; netem stays on the veth, under the tunnel.
+main_address=10.219.0.1 remote_address=10.219.0.2 network=10.219.0.0/24
+if [[ "${CLUSTER_MR_TUNNEL:-}" == wg ]]; then
+    py="${CLUSTER_MR_PYTHON:-python3}"
+    read -r priv_a pub_a priv_b pub_b < <("$py" "$here/wgtunnel.py" keys)
+    tmtu="${CLUSTER_MR_TUNNEL_MTU:-1420}"
+    ip link add name wg0 type wireguard
+    "$py" "$here/wgtunnel.py" conf wg0 "$priv_a" 51820 "$pub_b" 10.219.0.2:51820 10.220.0.2/32
+    ip addr add 10.220.0.1/24 dev wg0 && ip link set dev wg0 mtu "$tmtu" up
+    nsenter -t "$remote" -n -- sh -c "ip link add name wg0 type wireguard && \
+        '$py' '$here/wgtunnel.py' conf wg0 '$priv_b' 51820 '$pub_a' 10.219.0.1:51820 10.220.0.1/32 && \
+        ip addr add 10.220.0.2/24 dev wg0 && ip link set dev wg0 mtu '$tmtu' up"
+    export CLUSTER_MR_UNDERLAY_MAIN=10.219.0.1 CLUSTER_MR_UNDERLAY_REMOTE=10.219.0.2
+    main_address=10.220.0.1 remote_address=10.220.0.2 network=10.220.0.0/24
+fi
+
 # Internet through the uplink, in both namespaces; the cluster's own addresses never use it.
 python3 "$here/uplink.py" relay 3128 "$state/uplink.sock" </dev/null >/dev/null 2>&1 &
 nsenter -t "$remote" -n -- python3 "$here/uplink.py" relay 3128 "$state/uplink.sock" </dev/null >/dev/null 2>&1 &
 export HTTPS_PROXY=http://127.0.0.1:3128 HTTP_PROXY=http://127.0.0.1:3128
 export https_proxy=$HTTPS_PROXY http_proxy=$HTTP_PROXY
-export NO_PROXY=localhost,127.0.0.1,10.219.0.1,10.219.0.2 no_proxy=localhost,127.0.0.1,10.219.0.1,10.219.0.2
+export NO_PROXY=localhost,127.0.0.1,10.219.0.1,10.219.0.2,10.220.0.1,10.220.0.2
+export no_proxy=$NO_PROXY
 
 cat > "$state/bin/ssh" <<EOF
 #!/usr/bin/env bash
@@ -90,9 +108,9 @@ EOF
 chmod +x "$state/bin/ssh"
 
 export PATH="$state/bin:$PATH"
-export CLUSTER_MR_MAIN_ADDRESS=10.219.0.1 CLUSTER_MR_MAIN_SUDO=ns
-export CLUSTER_MR_REMOTE_HOST=us-remote CLUSTER_MR_REMOTE_ADDRESS=10.219.0.2 CLUSTER_MR_REMOTE_SUDO="nsenter:$remote"
-export CLUSTER_MR_REMOTE_SSH=mr-remote CLUSTER_MR_REMOTE_DIR="$state/remote-home" CLUSTER_MR_NETWORK=10.219.0.0/24
+export CLUSTER_MR_MAIN_ADDRESS=$main_address CLUSTER_MR_MAIN_SUDO=ns
+export CLUSTER_MR_REMOTE_HOST=us-remote CLUSTER_MR_REMOTE_ADDRESS=$remote_address CLUSTER_MR_REMOTE_SUDO="nsenter:$remote"
+export CLUSTER_MR_REMOTE_SSH=mr-remote CLUSTER_MR_REMOTE_DIR="$state/remote-home" CLUSTER_MR_NETWORK=$network
 export CLUSTER_MR_BED=netns
 # One machine, one Magnetar install for both sides.
 export CLUSTER_MR_REMOTE_MAGNETAR="${MAGNETAR_HOME:-$HOME/.config/Magnetar}"
