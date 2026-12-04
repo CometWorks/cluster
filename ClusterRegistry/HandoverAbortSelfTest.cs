@@ -39,6 +39,9 @@ internal static partial class SelfTest
 
         /// <summary>T-0373: the source's /cluster/partitions answer (JSON); null answers like any other action.</summary>
         public volatile string? SourcePartitions;
+
+        /// <summary>SE-2237: the target's answer to adopt-ready; a node that adopts on readiness says "adopted N".</summary>
+        public volatile string? AdoptReadyBody;
         public volatile string? ImportFailureBody;
         private readonly string _directory = Directory
             .CreateTempSubdirectory("handover-abort-selftest-")
@@ -125,6 +128,8 @@ internal static partial class SelfTest
                                 ? System.Text.Encoding.UTF8.GetBytes(partitions)
                             : call == "target import" && ImportFailureBody is { } refusal
                                 ? System.Text.Encoding.UTF8.GetBytes(refusal)
+                            : call == "target adopt-ready" && AdoptReadyBody is { } adopted
+                                ? System.Text.Encoding.UTF8.GetBytes(adopted)
                             : action == "tee-status" ? "{\"known\":false}"u8.ToArray()
                             : action == "status" && node == "source"
                                 ? System.Text.Encoding.UTF8.GetBytes(
@@ -686,6 +691,43 @@ internal static partial class SelfTest
     /// to the target. Here the connection of the first adopt-ready, of the first adopt and of the first tee-status
     /// request dies: the handover must still commit.
     /// </summary>
+    /// <summary>
+    /// SE-2237: the Gateway asks the target once per client to adopt it when it is ready (adopt=true, waitMs), and a
+    /// target that answers "adopted" gets no separate adopt: across a region link the poll and the adopt were about
+    /// three round trips. The binding moves while the target imports, and the connect replay waits for the import.
+    /// </summary>
+    private static void TestHandoverAdoptOnReady()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("handover-adopt-on-ready: " + what);
+        }
+        using var scripted = new ScriptedHandover((_, _) => 200)
+        {
+            AdoptReadyBody = "adopted 3 replicables\n",
+        };
+        Exception? failure = scripted.Handover();
+        Console.WriteLine(
+            $"handover-adopt-on-ready: failure={failure?.GetType().Name ?? "none"} calls=[{string.Join(", ", scripted.Calls)}]"
+        );
+        Check(failure == null, "the handover failed: " + failure?.Message);
+        Check(scripted.Owner == "target", "the partition is owned by " + scripted.Owner);
+        Check(
+            scripted.Count("target adopt-ready") == 1 && scripted.Count("target adopt") == 0,
+            "the target was asked again or separately to adopt"
+        );
+        var request = scripted.Requests.Single(x => x.Call == "target adopt-ready").Query;
+        Check(
+            request["adopt"] == "true" && long.TryParse(request["waitMs"], out long wait) && wait > 0,
+            "adopt-ready did not ask the target to adopt on readiness"
+        );
+        Check(
+            scripted.IndexOf("target import") < scripted.IndexOf("target adopt-ready"),
+            "the adoption was asked for before the import"
+        );
+    }
+
     private static void TestHandoverAdoptReadyTransportFailure()
     {
         static void Check(bool value, string what)
