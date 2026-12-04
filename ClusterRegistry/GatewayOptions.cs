@@ -561,11 +561,13 @@ internal sealed record RegionRelayOptions(
 /// <c>{region}</c> in <c>awayText</c> is the display name of the region the player's area is hosted in.
 /// </summary>
 internal sealed record RegionPolicy(
+/// <c>"regionLink": {"rttMs"}</c> is the round trip between the regions; the Gateway copies it into the handover config.
     IReadOnlyDictionary<string, int> Reserve,
     IReadOnlyDictionary<string, string> DisplayNames,
     RegionNoticeOptions Notice,
     double ReconnectGraceSeconds = RegionPolicy.DefaultReconnectGraceSeconds,
-    IReadOnlyDictionary<string, string>? HostRegions = null
+    IReadOnlyDictionary<string, string>? HostRegions = null,
+    int? RegionLinkRttMs = null
 )
 {
     /// <summary>A player back within this long after leaving keeps their slot against the reserves.</summary>
@@ -635,7 +637,19 @@ internal sealed record RegionPolicy(
             foreach (System.Text.Json.JsonProperty host in hosts.EnumerateObject())
                 if (host.Value.GetString() is { Length: > 0 } region)
                     hostRegions[host.Name] = region;
-        return new RegionPolicy(reserve, names, notice, grace, hostRegions);
+        // SE-2199: the hosts file's or managed spec's regionLink.rttMs, the one round trip setting. The Gateway puts it
+        // into the handover config, which the nodes' and its own RTT-aware timeouts (SE-2192) read.
+        int? rttMs = null;
+        if (
+            root.TryGetProperty("regionLink", out System.Text.Json.JsonElement link)
+            && link.TryGetProperty("rttMs", out System.Text.Json.JsonElement rtt)
+        )
+        {
+            if (!rtt.TryGetInt32(out int ms) || ms < 0)
+                throw new ArgumentException("regionLink.rttMs must be a non-negative integer");
+            rttMs = ms;
+        }
+        return new RegionPolicy(reserve, names, notice, grace, hostRegions, rttMs);
     }
 
     private static double Seconds(System.Text.Json.JsonElement entry, string name, double fallback)

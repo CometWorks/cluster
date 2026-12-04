@@ -283,7 +283,7 @@ def convert(root: Path, source: Path, destination: Path) -> dict:
 
 
 REGION_NOTICE_KEYS = frozenset({"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText",
-                                "reconnectGraceSeconds"})
+                                "pausedText", "resumedText", "reconnectGraceSeconds"})
 REGION_NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")
 
 
@@ -358,7 +358,7 @@ def region_layout(spec: dict, hosts: dict, ports: dict) -> dict | None:
     socket_path = "../gateway-relay.sock"
     return {"home": home, "relays": relays, "deadSeconds": dead, "ipcPorts": ipc_ports, "socket": socket_path,
             "linkMtu": mtu or 0,
-            "file": {"regions": regions, "hostRegions": host_regions,
+            "file": {"regions": regions, "hostRegions": host_regions, "regionLink": {"rttMs": round(rtt)},
                      **({"regionNotice": notice} if notice is not None else {}), "relays": [
                 {"id": host_id, "region": r["region"], "ipcListen": r["ipcListen"], "steam": r["steam"],
                  "direct": r["direct"], "serverName": r["serverName"], "holdSeconds": hold, "deadSeconds": dead,
