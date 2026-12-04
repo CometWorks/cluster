@@ -57,6 +57,8 @@ internal static class AccountingClock
             Subsystem,
             (_, _) =>
             {
+                // The sample is taken on the game thread; the Registry commit runs here, on the link thread, so
+                // the WA's game thread does not wait for the Registry (SE-2193 audit).
                 var done = new TaskCompletionSource<Sample>(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
@@ -65,7 +67,7 @@ internal static class AccountingClock
                     {
                         try
                         {
-                            done.TrySetResult(Commit());
+                            done.TrySetResult(Sampled());
                         }
                         catch (Exception e)
                         {
@@ -75,18 +77,22 @@ internal static class AccountingClock
                     "Cluster native accounting snapshot"
                 );
                 return JsonSerializer.Serialize(
-                    done.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
+                    Commit(done.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult())
                 );
             }
         );
     }
 
-    private static Sample Commit()
+    /// <summary>Game thread: the WA's current sample, as committed next.</summary>
+    private static Sample Sampled()
     {
         Update();
-        var sample =
-            Proposal()
+        return Proposal()
             ?? throw new InvalidOperationException("WA simulation clock has not initialized");
+    }
+
+    private static Sample Commit(Sample sample)
+    {
         var body = new
         {
             Node = Environment.GetEnvironmentVariable("CLUSTER_NODE_ID"),
@@ -111,12 +117,98 @@ internal static class AccountingClock
         return result;
     }
 
+    // SE-2202: a fresh sample asked for on a worker before a freeze or wake, so the game thread does not wait for it.
+    private static DateTime s_freshUntil;
+    private static DateTime s_freshAskedAt;
+    private static Task s_freshRequest;
+    private static readonly List<Action> s_freshArrived = new();
+    private static readonly TimeSpan FreshLife = TimeSpan.FromSeconds(2);
+
+    /// <summary>True when the last fresh request got no sample (the WA unreachable).</summary>
+    internal static bool FreshFailed { get; private set; }
+
+    private static bool AsyncFresh =>
+        ClusterRuntime.IsClustered && !ClusterRuntime.IsWorldAuthority && WaOutbox.Enabled;
+
+    /// <summary>
+    /// SE-2202, game thread, before a freeze or a wake: true when a sample the WA committed after this node asked for it
+    /// arrived in the last 2 s (and is at least <paramref name="minFrame"/>), so <see cref="ReadFresh"/> answers without
+    /// a round trip. Otherwise asks for one on a worker and answers false; the caller tries again, and
+    /// <paramref name="arrived"/> runs on the game thread once the answer is in. The order stays that of the blocking
+    /// read: decision, WA commit, transition. Always true where the blocking read is in use. A sample asked for before
+    /// <paramref name="askedAfter"/> does not count (a wake needs one newer than the freezes it ends).
+    /// </summary>
+    internal static bool EnsureFresh(DateTime askedAfter = default, Action arrived = null)
+    {
+        if (!AsyncFresh)
+            return true;
+        lock (Sync)
+            if (
+                DateTime.UtcNow < s_freshUntil
+                && committed != null
+                && s_freshAskedAt >= askedAfter
+                && Ready
+            )
+                return true;
+        if (arrived != null)
+            s_freshArrived.Add(arrived);
+        if (s_freshRequest != null)
+            return false;
+        DateTime asked = DateTime.UtcNow;
+        s_freshRequest = Task.Run(() =>
+        {
+            bool ok = false;
+            try
+            {
+                Sample sample = WaOutbox.Answer(
+                    Subsystem,
+                    () =>
+                        JsonSerializer.Deserialize<Sample>(
+                            GlobalStateChannel.SendCommand(Subsystem, "")
+                        )
+                );
+                Receive(sample, ClusterRuntime.AuthorityGeneration);
+                lock (Sync)
+                {
+                    s_freshUntil = DateTime.UtcNow + FreshLife;
+                    s_freshAskedAt = asked;
+                }
+                ok = true;
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine(
+                    "[ClusterPlugin] accounting clock fresh read failed: "
+                        + SecretRedactor.Redact(e.Message)
+                );
+            }
+            Sandbox.MySandboxGame.Static?.Invoke(
+                () =>
+                {
+                    FreshFailed = !ok;
+                    s_freshRequest = null;
+                    Action[] waiting = s_freshArrived.ToArray();
+                    s_freshArrived.Clear();
+                    foreach (Action each in waiting)
+                        each();
+                },
+                "ClusterPlugin accounting clock fresh"
+            );
+        });
+        return false;
+    }
+
     // Freeze and wake linearize at an actual WA native-work sample, not at a
     // possibly old heartbeat. Replies are published only after the durable commit.
     internal static (string Epoch, long Frame, long Generation, long SunTicks) ReadFresh()
     {
+        // SE-2202: the transition's caller had the sample fetched off the game thread (EnsureFresh).
+        if (AsyncFresh)
+            lock (Sync)
+                if (DateTime.UtcNow < s_freshUntil && Ready)
+                    return Read();
         var sample = ClusterRuntime.IsWorldAuthority
-            ? Commit()
+            ? Commit(Sampled())
             : JsonSerializer.Deserialize<Sample>(GlobalStateChannel.SendCommand(Subsystem, ""));
         Receive(sample, ClusterRuntime.AuthorityGeneration);
         return Read();
@@ -380,13 +472,18 @@ internal static class AccountingClock
                 && (
                     value.World != committed.World
                     || value.Epoch != committed.Epoch
-                    || value.Frame < committed.Frame
+                    || value.Frame < committed.Frame && value.Generation > committed.Generation
                 )
             )
                 throw new InvalidDataException(
                     "Durable accounting clock changed epoch or moved backwards"
                 );
-            if (committed != null && value.Generation < committed.Generation)
+            // SE-2211: a sample of this or an older generation below the committed frame is a late reply: the
+            // Registry's heartbeat brought a newer one first (both are durable). Keep the newer one.
+            if (
+                committed != null
+                && (value.Generation < committed.Generation || value.Frame < committed.Frame)
+            )
                 return;
             committed = value;
             foreach (long key in pendingSun.Keys.TakeWhile(k => k < value.Frame).ToArray())

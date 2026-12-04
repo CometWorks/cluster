@@ -261,6 +261,9 @@ internal sealed partial class ClusterControlServer
             {
                 HttpListenerContext context = m_listener.GetContext();
                 long started = Stopwatch.GetTimestamp();
+                // SE-2192 test knob: a request from beyond the simulated region link is served a round trip later.
+                if (TestLinkDelay.DeferRequest(context, () => Serve(context, started)))
+                    continue;
                 // T-0340 step 5: a save file read (grant validation and the copy to the requester) runs on the save-file
                 // worker; this thread goes back to accepting, so the node's other control requests do not wait behind it.
                 if (
@@ -287,6 +290,24 @@ internal sealed partial class ClusterControlServer
                 Log("ERROR: Cluster control failed: " + e);
             }
         }
+    }
+
+    private void Serve(HttpListenerContext context, long started)
+    {
+        if (
+            m_saveFiles.Dispatch(
+                context.Request.HttpMethod,
+                context.Request.Url.AbsolutePath,
+                () =>
+                {
+                    Handle(context);
+                    CountServed(context, started);
+                }
+            )
+        )
+            return;
+        Handle(context);
+        CountServed(context, started);
     }
 
     private static Func<HttpListenerContext, string, bool>[] m_routeExtensions = Array.Empty<
@@ -2268,7 +2289,19 @@ internal sealed partial class ClusterControlServer
                                 + " has no baseline on this node; answering with the full capture"
                         );
                 }
+                // SE-2192 §9: the target fetches the sector from here; the gateway gets the rest.
+                if (transferId.HasValue && context.Request.QueryString["keep"] == "true")
+                    body = KeepCapture(context, transferId.Value, body);
                 Write(context, 200, "application/octet-stream", body);
+                return;
+            }
+
+            if (
+                context.Request.HttpMethod == "GET"
+                && path.EndsWith("/capture-result", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                ServeKeptCapture(context);
                 return;
             }
 
@@ -2978,6 +3011,15 @@ internal sealed partial class ClusterControlServer
                 );
                 Guid? transferId = OptionalTransferId(context);
                 uint? generation = OptionalGeneration(context, transferId);
+                // SE-2192 §9: an empty body with fetchFrom = the sector is kept on the source node.
+                string fetchFrom = context.Request.QueryString["fetchFrom"];
+                if (fetchFrom != null && body.Length == 0)
+                    body = FetchKeptCapture(
+                        fetchFrom,
+                        transferId ?? throw new ArgumentException("fetchFrom needs a transferId"),
+                        context.Request.QueryString["sha256"]
+                            ?? throw new ArgumentException("fetchFrom needs a sha256")
+                    );
                 int count = Import(body, partition, transferId, generation);
                 WriteText(context, 200, "imported " + count + " entities\n");
                 return;
@@ -3254,6 +3296,7 @@ internal sealed partial class ClusterControlServer
                     context,
                     e is UnauthorizedAccessException ? 401
                         : e is PresyncMissingException ? 424
+                        : e is CaptureFetchException ? 502
                         : IsNotFound(e) ? 404
                         : 500,
                     e + "\n"
@@ -3801,6 +3844,9 @@ internal sealed partial class ClusterControlServer
     /// that all of them leave the source at the same instant: their replication views are exported
     /// from a single frozen state, never one freeze per client. Empty means a clientless capture.
     /// </param>
+    /// <summary>SE-2203: the round trip to the main host from which a capture always tees asynchronously.</summary>
+    private const int AsyncTeeRttMs = 50;
+
     private static byte[] Capture(
         ulong[] clients,
         ulong partitionId,
@@ -3982,7 +4028,9 @@ internal sealed partial class ClusterControlServer
                     ClusterRuntime.CatalogClusterMilliseconds()
                 );
             }
-            else if (ClusterConfig.GetBool("tee.async"))
+            // SE-2203, SE-2192: a node far from the main host takes the async tee whatever tee.async says. The sync
+            // tee's RegisterSave POST to the Gateway would hold the capture frame for at least one round trip.
+            else if (ClusterConfig.GetBool("tee.async") || LinkRtt.Milliseconds >= AsyncTeeRttMs)
             {
                 // §4 tee.async: serialise here, hand the bytes to the write worker and return without
                 // waiting for the previous save or this write. Durability becomes a post-condition the

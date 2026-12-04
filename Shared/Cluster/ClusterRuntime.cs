@@ -1033,7 +1033,8 @@ public static class ClusterRuntime
                                 false
                             )
                         ),
-                    () => RegistryUnreachable
+                    () => RegistryUnreachable,
+                    backgroundPrefetch: true // SE-2193
                 );
                 ReplicationNetworkIdGeneratorPatch.Factory = () => generator;
                 NetworkIds = generator;
@@ -1182,6 +1183,15 @@ public static class ClusterRuntime
                         heartbeat.RootElement.TryGetProperty("GlobalFreeze", out JsonElement frozen)
                             && frozen.ValueKind == JsonValueKind.True
                     );
+                // SE-2197: the Registry's link-loss window for this node; its node links hold clients that long.
+                DirectTransportNodeLinkPatch.LinkLossHoldSeconds =
+                    heartbeat.RootElement.TryGetProperty(
+                        "LinkLossHoldSeconds",
+                        out JsonElement linkLoss
+                    )
+                    && linkLoss.ValueKind == JsonValueKind.Number
+                        ? linkLoss.GetDouble()
+                        : 0;
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AuthorityMilliseconds",
@@ -1223,7 +1233,8 @@ public static class ClusterRuntime
                 );
             }
             // SE-2096: a late heartbeat is a late lease renewal and, during a swap, a node that does not hold its commands.
-            if (beat.ElapsedMilliseconds >= 2000)
+            // SE-2192: a remote node's heartbeat takes a round trip more.
+            if (beat.ElapsedMilliseconds >= 2000 + LinkRtt.Milliseconds)
                 Console.WriteLine(
                     "[ClusterPlugin] heartbeat_slow ms="
                         + beat.ElapsedMilliseconds

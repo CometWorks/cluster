@@ -84,10 +84,7 @@ internal sealed partial class DirectGateway
         lock (_balanceMigrations)
             foreach ((PartitionReport report, string node) in nodes)
             foreach (PartitionInfo partition in report.Partitions)
-                if (
-                    _balanceMigrations.TryGetValue(partition.Id, out var pin)
-                    && pin.Target == node
-                )
+                if (_balanceMigrations.TryGetValue(partition.Id, out var pin) && pin.Target == node)
                     _balanceMigrations.Remove(partition.Id);
         List<RegionPlan> made = [];
         RegionInputs? inputs = RegionPass(
@@ -300,6 +297,18 @@ internal sealed partial class DirectGateway
                     : Interlocked.Read(ref relay.LostAtTicks) != 0 ? "hold"
                     : "lost",
                     holdSecondsLeft = HoldSecondsLeft(relay, now),
+                })
+                .ToArray(),
+            // SE-2197 (§11): the Registry's side of each region host's link, from its nodes' heartbeats.
+            linkLoss = (_registry?.LinkLossStatus() ?? [])
+                .Select(x => new
+                {
+                    host = x.Host,
+                    state = x.State,
+                    holdSeconds = x.HoldSeconds,
+                    holdSecondsLeft = x.HoldSecondsLeft,
+                    openedAt = x.Opened,
+                    resumedAt = x.Resumed,
                 })
                 .ToArray(),
             balancingPaused = _balancePauseReason,
