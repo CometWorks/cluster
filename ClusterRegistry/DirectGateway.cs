@@ -13104,7 +13104,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     ? ImportTimeout(kept.BodyBytes + kept.Length)
                     : ImportTimeout(handover.Sector)
             )
-                + 4 * LinkRoundTrip()
+                + 4 * LinkRoundTrip(),
+            handover.ClientStates.Keys
         );
         tee.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
         return tee;
@@ -13117,7 +13118,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         string transferId,
         ulong partition,
         byte[]? sector,
-        TimeSpan extraDeadline = default
+        TimeSpan extraDeadline = default,
+        IEnumerable<ulong>? clients = null
     )
     {
         // SE-2221: waitMs = the source answers when its tee completes (or after that long), not at once; one answer
@@ -13181,7 +13183,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             $" source={source} error={error.GetType().Name}"
                         );
                         // mr-design's join review: the players frozen on the target in this wait hear the paused line.
-                        RaiseHeld(partition, true);
+                        // They are named: a session's registry route can name another partition (0.3.50 case 6/eu).
+                        RaiseHeld(partition, true, clients);
                     }
                     else if (DateTime.UtcNow - heldSince >= SilentSourceCap())
                     {

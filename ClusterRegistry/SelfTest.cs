@@ -386,6 +386,7 @@ internal static partial class SelfTest
         ("first-attach-detaches-stale-binding", TestFirstAttachDetachesStaleBinding),
         ("held-line-lagging-attach", TestHeldLineLaggingAttach),
         ("held-line-joined-elsewhere", TestHeldLineJoinedElsewhere),
+        ("held-line-tee-wait", TestHeldLineTeeWait),
         ("handover-stale-detach-ack", TestHandoverStaleDetachAck),
         ("handover-switch-failure", TestHandoverSwitchFailure),
         ("handover-pass-skips-closed-node-item", TestHandoverPassSkipsClosedNodeItem),
