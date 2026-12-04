@@ -68,7 +68,7 @@ stays.
 | Direction | Round trips on the critical path | netem, 220 ± 20 ms (median) |
 |---|---|---|
 | main → remote | import 2 (the call, the target's grant check with the Registry), commit 1 | 812 ms |
-| remote → main | capture 2 (the call, and the sector in its answer takes one slow-start round), the source's answer that its tee is durable 1 (the import on the main node runs meanwhile), source release 1 | 901 ms |
+| remote → main | capture 1 (the call; a remote source gzips its answer, about 4.5 KB, so it fits the first TCP window), the source's answer that its tee is durable 1 (the import on the main node runs meanwhile), source release 1 | 901 ms (before the gzip, when the capture took 2) |
 | remote ↔ remote | capture 1, import 2, commit 1 | 997.5 ms |
 
 remote ↔ remote pays one round trip more than main → remote, because the Gateway asks the remote
@@ -81,6 +81,20 @@ saves on the Registry connection its heartbeats keep open, because a new connect
 handshake, one round trip more ([SE-2221](https://tasks.cometworks.se/tasks/SE-2221)).
 The netem medians are from before saves were registered on that connection; until then a remote
 source's tee took two round trips and could end after the import.
+
+With a player aboard, the Gateway also moves the client's binding to the target and waits for the
+target to adopt the client before it commits. That adds one round trip for a remote target, and for
+a main target it is the remote source's detach ack. Medians from `P2-REMOTE-CLIENT-HANDOVER` with
+two hosts at 220 ± 20 ms (SE-2237, 472f674):
+
+| Direction | Round trips on the critical path | Total | Client frozen |
+|---|---|---|---|
+| main → remote | import 2, client 1, commit 1 | 1048 ms | 1067 ms |
+| remote ↔ remote | capture 1, import 2, client 1, commit 1 | 1268.5 ms | 1034 ms |
+| remote → main | capture 1, client 1 (the remote source's tee and release finish after the client is unfrozen) | 758 ms | 334 ms |
+
+With 1 % packet loss the medians hardly move, but a lost segment costs a retransmission timeout, so
+the 95th percentile of a remote target's handover reaches about 1.8 s.
 
 ### MTU: `regionLink.mtu`
 
