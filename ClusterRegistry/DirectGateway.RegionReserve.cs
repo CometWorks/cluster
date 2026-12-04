@@ -290,6 +290,20 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>
+    /// SE-2199: the node a held-partition line goes to: the served node whose backend is the client's link, else the
+    /// node the client is routed to.
+    /// </summary>
+    internal static string NoticeNode(
+        string routed,
+        System.Net.IPEndPoint? attached,
+        IEnumerable<(string Node, System.Net.IPEndPoint Backend)> served
+    ) =>
+        attached == null
+            ? routed
+            : served.Where(x => x.Backend.Equals(attached)).Select(x => x.Node).FirstOrDefault()
+                ?? routed;
+
+    /// <summary>
     /// SE-2235: tells the players on <paramref name="partition"/> that their area is paused (<paramref name="held"/>)
     /// because a region link failed while it moved and its source stays frozen until the target is fenced, or that it
     /// runs again. Same private chat route and <c>regionNotice.enabled</c> switch as the cross-region line. The
@@ -317,6 +331,10 @@ internal sealed partial class DirectGateway
         // SE-2199 (mr-design's freeze case 1): a client still switching, or not attached where it is routed (on its way
         // back to the source of a rolled-back handover, say), is not a player there yet and would not see the line. It
         // hears it from the next pass that finds it on the partition (HeldNoticePass).
+        // The line goes to the node the client is attached to. Until the commit that can be a handover's target while
+        // the routed node is its source: the clients adopted on the target while the Gateway waits for a silent
+        // source's tee (mr-design's join review of package t).
+        ServedNode[] served = ServedNodes();
         IEnumerable<(string Node, ulong Client, bool OnNode)> recipients =
             TestHeldRecipients
                 ?.Invoke(partition)
@@ -324,8 +342,17 @@ internal sealed partial class DirectGateway
             ?? _clients
                 .Values.Select(x => (Session: x, Route: x.RegistryRoute))
                 .Where(x => x.Route != null && x.Route.Partition == partition)
-                .Select(x => (x.Route!.Node, x.Route.Client, OnItsNode(x.Session)));
-        ServedNode[] served = ServedNodes();
+                .Select(x =>
+                    (
+                        NoticeNode(
+                            x.Route!.Node,
+                            x.Session.Link?.Endpoint,
+                            served.Select(n => (n.Node, n.Backend))
+                        ),
+                        x.Route!.Client,
+                        OnItsNode(x.Session)
+                    )
+                );
         foreach ((string nodeName, ulong client, bool onNode) in recipients)
         {
             if (!onNode)
