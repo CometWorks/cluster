@@ -1322,7 +1322,8 @@ internal sealed partial class GatewayRegistry : IDisposable
         bool configurationVerified = false,
         string? configurationFailure = null,
         bool liveness = false,
-        AccessLobbyReport? accessLobby = null
+        AccessLobbyReport? accessLobby = null,
+        ulong[]? recoveryClaimsLoading = null
     )
     {
         lock (_lock)
@@ -1466,7 +1467,13 @@ internal sealed partial class GatewayRegistry : IDisposable
                 {
                     owner.LeaseExpires = expires;
                     Touch(owner);
-                    if (owner.Recovering)
+                    // SE-2199: a granted claim rides the heartbeat before its save is loaded (T-0295). It stays
+                    // Recovering until it is loaded: a join routed there earlier finds no body and is offered a
+                    // respawn (a seated pilot rejoining after a dead-node recovery, mr-design's case 6).
+                    if (
+                        owner.Recovering
+                        && recoveryClaimsLoading?.Contains(version.Partition) != true
+                    )
                     {
                         owner.Recovering = false;
                         dirty = true;

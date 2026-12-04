@@ -4532,6 +4532,9 @@ internal sealed partial class PartitionPersistence
                         Quarantined = QuarantinedPartitionIds(),
                         // SE-2013: a journal catch-up holds the game thread like a recovery load does, so the
                         // registry gives it the same long stall budget.
+                        // SE-2199: the claims above renew their leases from the grant (T-0295), but the bodies are not
+                        // loaded yet; the registry keeps them Recovering, and joins wait, until they are.
+                        RecoveryClaimsLoading = pendingClaims.Select(x => x.Key).ToArray(),
                         RecoveryLoadsPending = m_recoveries.Count
                             + m_censusChecks.Count
                             + Volatile.Read(ref m_recoveryLoadInFlight)
