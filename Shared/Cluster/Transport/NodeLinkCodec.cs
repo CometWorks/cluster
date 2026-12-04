@@ -248,13 +248,16 @@ internal sealed class NodeLinkState<TPeer>
     }
 
     /// <summary>Detaches a client. With <paramref name="peer"/>, only when it is attached through that
-    /// link: a late Detach from the relay the client left does not detach it from the new one.</summary>
+    /// link: a late Detach from the relay the client left does not detach it from the new one. A held
+    /// client has no live link, so a Detach from any link ends its hold: the Gateway gave that binding
+    /// up, and a later Attach must start a new session, not resume the old one (SE-2199 freeze case 2).</summary>
     public bool Detach(ulong clientId, TPeer peer = null)
     {
         lock (m_sync)
         {
             if (
                 peer != null
+                && !m_held.ContainsKey(clientId)
                 && m_clients.TryGetValue(clientId, out TPeer current)
                 && !ReferenceEquals(current, peer)
             )
