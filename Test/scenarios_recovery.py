@@ -937,8 +937,8 @@ def p2_war_02(bench) -> None:
 
             wait_until(lambda: stable() or None, 120, "node-1's partitions to settle")
 
-        settle()
-        partition, newest_global, newest_save, capture_both = _save_writers(bench)
+        def owned() -> list[int]:
+            return sorted(row["Partition"] for row in _owners(bench) if row["Node"] == "node-1")
 
         def unregistered() -> list[str]:
             return _lines(bench, "node-1", r"partition save written but not registered") + _lines(
@@ -951,55 +951,77 @@ def p2_war_02(bench) -> None:
         bench.check("node self-test wa-outbox-stop (SE-2236: bounded stop, journal, replay applied once)",
                     selftest.get("ok") is True and selftest.get("ran") == ["wa-outbox-stop"], json.dumps(selftest)[:300])
 
+        def stable_leg(name: str, leg) -> dict:
+            # SE-2231: a topology merge can still fold node-1's partition into another mid-leg (bench round 13: 1 into
+            # 3, then every save capture answered "Unknown partition 1"). The sequences of a replaced partition compare
+            # with nothing, so such an attempt is thrown away and the leg runs again on the settled partition.
+            for attempt in range(3):
+                settle()
+                before = owned()
+                writers = _save_writers(bench)
+                try:
+                    result = leg(*writers)
+                except ClusterError as error:
+                    if owned() == before:
+                        raise
+                    result = {"error": str(error)[:300]}
+                if owned() == before:
+                    result["partition"] = writers[0]
+                    return result
+                record.setdefault("replaced", []).append({"leg": name, "attempt": attempt, "before": before,
+                                                          "after": owned(), "result": result})
+            raise ClusterError(f"{name}: node-1's partitions changed during three attempts: {record['replaced']}")
+
         # Leg 1: a plain SIGKILL after the next World Authority heartbeat.
-        capture_both()
-        time.sleep(3)
-        reached = newest_global(), newest_save()
-        _kill_gateway(bench)
-        survived = newest_global(), newest_save()
-        record.update(crash={"reached": reached, "survived": survived})
+        def crash_leg(partition, newest_global, newest_save, capture_both) -> dict:
+            capture_both()
+            time.sleep(3)
+            reached = newest_global(), newest_save()
+            _kill_gateway(bench)
+            survived = newest_global(), newest_save()
+            missed = len(unregistered())
+            capture_both()
+            return {"reached": reached, "survived": survived, "after": (newest_global(), newest_save()),
+                    "unregistered": len(unregistered()) - missed}
+
+        crash = stable_leg("crash", crash_leg)
+        record["crash"] = crash
         bench.check(
             "a SIGKILL keeps the saves registered before the World Authority's last heartbeat",
-            survived == reached,
+            crash["survived"] == crash["reached"],
             json.dumps(record),
         )
-        missed = len(unregistered())
-        capture_both()
-        after = newest_global(), newest_save()
-        record["crash"]["after"] = after
         bench.check(
             "the writers register their next saves on their reconnected registry connections",
-            after[0] > reached[0] and after[1] > reached[1] and len(unregistered()) == missed,
+            crash["after"][0] > crash["reached"][0] and crash["after"][1] > crash["reached"][1]
+            and crash["unregistered"] == 0,
             json.dumps(record),
         )
 
-        # Leg 2: the restart released the topology the outage held, and a merge may have replaced node-1's
-        # partition: settle, then look again.
-        settle()
-        partition, newest_global, newest_save, capture_both = _save_writers(bench)
-        record["partition"] = partition
-        cluster.node("wa-1", "/accounting-clock-hold?ms=300000", "POST")
-        time.sleep(2)  # a heartbeat already on its way may still carry a sample
-        cluster.post("/registry/checkpoint")
-        kept = newest_global(), newest_save()
-        capture_both()
-        capture_both()
-        reached = newest_global(), newest_save()
-        record.update(kept=kept, reached=reached)
-        _kill_gateway(bench)
-        cluster.node("wa-1", "/accounting-clock-hold?ms=0", "POST")
-        rewound = newest_global(), newest_save()
-        record["rewound"] = rewound
+        # Leg 2: the restart released the topology the outage held; the leg settles and looks again.
+        def held_leg(partition, newest_global, newest_save, capture_both) -> dict:
+            cluster.node("wa-1", "/accounting-clock-hold?ms=300000", "POST")
+            time.sleep(2)  # a heartbeat already on its way may still carry a sample
+            cluster.post("/registry/checkpoint")
+            kept = newest_global(), newest_save()
+            capture_both()
+            capture_both()
+            reached = newest_global(), newest_save()
+            _kill_gateway(bench)
+            cluster.node("wa-1", "/accounting-clock-hold?ms=0", "POST")
+            rewound = newest_global(), newest_save()
+            capture_both()
+            return {"kept": kept, "reached": reached, "rewound": rewound, "after": (newest_global(), newest_save())}
+
+        held = stable_leg("held", held_leg)
+        record.update(held)
+        reached, rewound, after = held["reached"], held["rewound"], held["after"]
         # PRECONDITION, NOT THE RESULT: without the rewind this would prove nothing.
         bench.check(
             "the restarted Registry lost the saves registered while the clock was held (precondition)",
             rewound[0] < reached[0] and rewound[1] < reached[1],
             json.dumps(record),
         )
-
-        capture_both()
-        after = newest_global(), newest_save()
-        record["after"] = after
         bench.check(
             "the World Authority's next save registers past the lost rows", after[0] > reached[0], json.dumps(record)
         )
