@@ -5242,7 +5242,51 @@ internal sealed partial class GatewayRegistry : IDisposable
                 throw new RegistryConflictException(
                     $"Grant receiver '{request.Receiver}' is {receiver.State}"
                 );
+            // SE-2235: presenting a handover grant claims the transfer for its target. From then on the Gateway may thaw
+            // the source only once the target answered its discard; before it, FenceTarget makes every later
+            // presentation fail, so a body that arrives after an abort is never imported.
+            if (
+                request.Operation == "handover"
+                && _state.Handovers.TryGetValue(request.TransferId, out HandoverRecord? handover)
+            )
+            {
+                if (
+                    handover.TargetFenced
+                    || handover.State is not (HandoverState.Begun or HandoverState.Active)
+                )
+                    throw new RegistryConflictException(
+                        $"Handover '{handover.Id}' is {(handover.TargetFenced ? "fenced against its target" : handover.State)}"
+                    );
+                if (!handover.TargetClaimed)
+                {
+                    handover.TargetClaimed = true;
+                    Touch(handover);
+                    Persist();
+                }
+            }
             _grants.Remove(request.Token);
+        }
+    }
+
+    /// <summary>
+    /// SE-2235: makes sure the target of an uncommitted handover can no longer import it, without reaching the
+    /// target: true when its grant validation now fails (it had not presented one yet, or the record is already
+    /// fenced or aborted), false when the target has claimed the transfer and may still import it. On false the
+    /// source must stay frozen until the target answers a discard or reconciliation settles the handover.
+    /// </summary>
+    public bool FenceTarget(string id)
+    {
+        lock (_lock)
+        {
+            HandoverRecord handover = GetRequiredHandover(id);
+            if (handover.TargetFenced || handover.State == HandoverState.Aborted)
+                return true;
+            if (handover.TargetClaimed || handover.State == HandoverState.Committed)
+                return false;
+            handover.TargetFenced = true;
+            Touch(handover);
+            Persist();
+            return true;
         }
     }
 
@@ -9718,6 +9762,12 @@ internal sealed record HandoverRecord(
     public HandoverState State { get; set; } = State;
     public long? CommittedGeneration { get; set; } = CommittedGeneration;
     public bool Reconciled { get; set; }
+
+    /// <summary>SE-2235: the target presented its handover grant (see GatewayRegistry.FenceTarget).</summary>
+    public bool TargetClaimed { get; set; }
+
+    /// <summary>SE-2235: the target's grant validation fails from now on; the source may thaw without reaching it.</summary>
+    public bool TargetFenced { get; set; }
 }
 
 /// <summary>
