@@ -4389,6 +4389,15 @@ internal static partial class SelfTest
             // heartbeat the ownership that clears Recovering.
             RecoveryClaim[] again = registry.ClaimRecoveries(two.Node, two.Epoch, []);
             Assert(again.Length == 1 && again[0].Ownership.Partition == 6);
+            // SE-2199: the claim rides the heartbeat from its grant, before its save is loaded. Until the node stops
+            // naming it as loading it stays Recovering, so a join is held instead of routed to a node with no body.
+            registry.Heartbeat(
+                two.Node,
+                two.Epoch,
+                [new(6, registry.GetPartitionOwner(6).Generation)],
+                recoveryClaimsLoading: [6]
+            );
+            Assert(registry.GetPartitionOwner(6).Recovering);
             registry.Heartbeat(
                 two.Node,
                 two.Epoch,

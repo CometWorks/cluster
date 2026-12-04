@@ -308,8 +308,8 @@ internal sealed partial class DirectGateway
     private static bool OnItsNode(ClientSession session)
     {
         lock (session.RelayLock)
-            return !session.SwitchingBackend
-                && session.AttachedLink is { } attached
+            return session.AttachedLink is { } attached
+                && (!session.SwitchingBackend || ReferenceEquals(session.AdoptedLink, attached))
                 && ReferenceEquals(attached, session.Link);
     }
 
@@ -354,7 +354,9 @@ internal sealed partial class DirectGateway
         }
         // SE-2199 (mr-design's freeze case 1): a client still switching, or not attached where it is routed (on its way
         // back to the source of a rolled-back handover, say), is not a player there yet and would not see the line. It
-        // hears it from the next pass that finds it on the partition (HeldNoticePass).
+        // hears it when the switch ends (HeldLinesAfterSwitch) or from the next pass that finds it on the partition
+        // (HeldNoticePass). A client the open handover already adopted where it is attached hears it now (package v: the
+        // re-adopt on a held source, the tee wait for a silent source).
         // The line goes to the node the client is attached to. Until the commit that can be a handover's target while
         // the routed node is its source: the clients adopted on the target while the Gateway waits for a silent
         // source's tee (mr-design's join review of package t).
@@ -484,6 +486,10 @@ internal sealed partial class DirectGateway
             );
         }
     }
+
+    /// <summary>SE-2199 self-test: whether a held line raised now would reach the client.</summary>
+    internal bool HeldLineReachesForTest(ulong client) =>
+        _clients.Values.Any(x => x.ClientId == client && OnItsNode(x));
 
     /// <summary>SE-2199 self-test: the end of a switch of <paramref name="client"/> on <paramref name="node"/>.</summary>
     internal void HeldSwitchEndedForTest(ulong client, string node) =>
