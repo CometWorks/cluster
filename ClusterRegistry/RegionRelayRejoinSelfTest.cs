@@ -56,7 +56,16 @@ internal static partial class SelfTest
                 ),
             ]
         );
+        TimeSpan heldFloorBefore = DirectGateway.HeldSourceFloor;
         using var gateway = new DirectGateway(options);
+        // SE-2235 (joined with SE-2197): the relays' holdSeconds is the floor of the held-source cap, so a source held for
+        // an unreachable region target waits out the link-loss window before its target is declared dead.
+        TimeSpan heldFloor = DirectGateway.HeldSourceFloor;
+        DirectGateway.HeldSourceFloor = heldFloorBefore;
+        if (heldFloor < TimeSpan.FromSeconds(30))
+            throw new InvalidOperationException(
+                $"region-relay-rejoin: the held-source cap floor is {heldFloor.TotalSeconds:F0} s, not the relays' holdSeconds 30"
+            );
         var gatewayThread = new Thread(() =>
         {
             try

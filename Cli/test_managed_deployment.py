@@ -240,7 +240,7 @@ class ManagedPreparationTest(unittest.TestCase):
                     {"host": "host-2", "region": "us", "steam": "0.0.0.0:28000", "direct": "127.0.0.2:27116",
                      "ipcListen": "127.0.0.1:29616", "serverName": "Test US East"}]
                 region_spec["regionLink"] = {"rttMs": 250, "mtu": 1380, "holdSeconds": 120}
-                region_spec["regionNotice"] = {"delaySeconds": 5, "repeatSeconds": 60}
+                region_spec["regionNotice"] = {"delaySeconds": 5, "repeatSeconds": 60, "pausedText": "Paused.", "resumedText": "Running."}
                 region_path = base / "region-spec.json"
                 managed.write_json(region_path, region_spec)
                 region_sha = managed.digest(region_path)
