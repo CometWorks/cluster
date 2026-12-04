@@ -82,6 +82,7 @@ internal static partial class AdminSafeZones
             ReconcileLobbyZone();
             return;
         }
+        UpdateAccessLobby();
         UpdateLobbyEntry();
         Set newest;
         lock (Gate)
@@ -427,6 +428,7 @@ internal static partial class AdminSafeZones
     {
         lock (Gate)
         {
+            s_installed = null;
             if (string.IsNullOrEmpty(record))
             {
                 s_zones = null;
