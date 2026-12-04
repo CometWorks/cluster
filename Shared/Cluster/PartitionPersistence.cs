@@ -2252,7 +2252,8 @@ internal sealed partial class PartitionPersistence
     // T-0350: the registry requests of the membership pass (partition ids, claims, topology apply) ask with a short
     // timeout, so the first unanswered attempt returns in 3 s and sets the registry hold, and log their retry line once
     // per 10 s. T-0354: sent by the ClusterRegistryApply worker; on the game thread only with CLUSTER_REGISTRY_APPLY_ASYNC=0.
-    private static readonly TimeSpan RetryLoopTimeout = TimeSpan.FromSeconds(3);
+    // SE-2192: plus four round trips to the main host (LinkRtt), so a remote node's request is not cut at 3 s of queueing.
+    private static TimeSpan RetryLoopTimeout => LinkRtt.Scaled(TimeSpan.FromSeconds(3), 4);
     private static readonly long RetryLogTicks = TimeSpan.FromSeconds(10).Ticks;
     private long m_allocationRetryLoggedTicks;
     private long m_topologyRetryLoggedTicks;
@@ -3536,7 +3537,7 @@ internal sealed partial class PartitionPersistence
             );
             return live;
         }
-        using HttpClient peer = ClusterHttp.Client(TimeSpan.FromSeconds(5));
+        using HttpClient peer = ClusterHttp.Client(LinkRtt.Scaled(TimeSpan.FromSeconds(5), 4)); // SE-2192
         // T-0321: N7 is a peer route; over a LAN prefix it needs the join token, which this census never sent.
         ClusterRuntime.AuthorizeRegistryClient(peer);
         // All peers at once: the census is as slow as the slowest peer, not the sum (a wake has a 16 s lead).
@@ -5196,7 +5197,24 @@ internal sealed partial class PartitionPersistence
 
     private readonly HashSet<string> m_foreignDeleteDirectives = new(StringComparer.Ordinal);
 
-    private void ApplyDeletes(HttpClient client) =>
+    private bool m_emptyFoldersSwept;
+
+    private void ApplyDeletes(HttpClient client)
+    {
+        // SE-2226: once per start, the empty partition folders earlier builds left behind (they never removed one).
+        if (!m_emptyFoldersSwept && m_root != null)
+        {
+            m_emptyFoldersSwept = true;
+            System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+            int removed = PartitionSaveFile.RemoveEmptyFolders(Path.Combine(m_root, "saves"));
+            MyLog.Default?.WriteLineAndConsole(
+                "[ClusterPlugin] retention removed "
+                    + removed
+                    + " empty partition folder(s) at start in "
+                    + watch.ElapsedMilliseconds
+                    + " ms"
+            );
+        }
         // T-0340: with the host store the save root is the host's store root - the registry hands this node its host's
         // deletes - and the node's own data dir stays a root: an unmoved save is still catalogued there, held by this node.
         ApplyRetentionDeletes(
@@ -5208,6 +5226,7 @@ internal sealed partial class PartitionPersistence
             m_root,
             m_foreignDeleteDirectives
         );
+    }
 
     /// <summary>
     /// The node side of retention: GET /registry/deletions for <paramref name="node"/>, delete each named file under
@@ -5259,6 +5278,9 @@ internal sealed partial class PartitionPersistence
                 continue;
             }
             File.Delete(location);
+            // SE-2226: the partition's folder goes with its last save; the host store's folders stay (other processes).
+            if (location.StartsWith(legacyRoot, StringComparison.Ordinal))
+                PartitionSaveFile.RemoveIfEmpty(Path.GetDirectoryName(location));
             string tombstone =
                 JsonSerializer.Serialize(
                     new
@@ -6092,15 +6114,19 @@ internal sealed partial class PartitionPersistence
             if (!m_hostStore)
                 File.Delete(final);
         }
-        Directory.CreateDirectory(Path.GetDirectoryName(final));
         string partial = m_hostStore
             ? ClusterProtocol.HostSaveStore.Partial(final, m_node)
             : final + ".part";
-        long offset = File.Exists(partial) ? new FileInfo(partial).Length : 0;
-        if (offset > size)
+        // SE-2226: the partial file holds the folder from here on, so retention cannot remove it under the download.
+        long offset;
+        using (FileStream held = PartitionSaveFile.CreateInFolder(partial, FileMode.OpenOrCreate))
         {
-            File.Delete(partial);
-            offset = 0;
+            offset = held.Length;
+            if (offset > size)
+            {
+                held.SetLength(0);
+                offset = 0;
+            }
         }
         if (offset != 0)
             MyLog.Default?.WriteLineAndConsole(
@@ -6450,6 +6476,21 @@ internal sealed partial class PartitionPersistence
         // registry fenced the node. The wake needs only the profile sections, so it starts on a worker thread before any
         // entity is deserialized, and the claim waits in the queue until the models are ready. Its next load reads the
         // saves again, screens and commits. The models' wake frame is this one.
+        // SE-2202: the wake's WA clock sample, at least as new as every freeze it ends, comes first, off the game thread.
+        if (
+            recovery.OfflineWake == null
+            && saves.Any(x => x.Save.Profiles != null)
+            && !AccountingClock.EnsureFresh(
+                m_wakeClockAsked.TryGetValue(recovery.Partition, out DateTime asked)
+                    ? asked
+                    : m_wakeClockAsked[recovery.Partition] = DateTime.UtcNow
+            )
+        )
+        {
+            m_recoveries.Enqueue(recovery);
+            return DeferredLoad;
+        }
+        m_wakeClockAsked.Remove(recovery.Partition);
         if (
             recovery.OfflineWake == null
             && saves.Any(x => x.Save.Profiles != null)
@@ -7060,6 +7101,10 @@ internal sealed partial class PartitionPersistence
         ClusterRuntime.ExitProcess(complete ? 0 : 5, "local stop");
     }
 
+    // SE-2202: when each waiting wake first asked for its fresh WA clock sample, by partition.
+    private readonly Dictionary<ulong, DateTime> m_wakeClockAsked =
+        new Dictionary<ulong, DateTime>();
+
     private void UpdateDrain()
     {
         DrainSave[] saves;
@@ -7185,6 +7230,18 @@ internal sealed partial class PartitionPersistence
         HashSet<long> members = next.Members.ToHashSet();
         // T-0237: decided BEFORE the freeze below, which disables physics and would read every body as at rest.
         Func<PendingSave, object> offlineOffer = DrainOfflineOffer(next, clients);
+        // SE-2202: the freeze's WA clock sample comes first, off the game thread; the drain tries again next update. With
+        // the WA unreachable the drain capture takes the last durable clock, as a failed blocking read did.
+        if (
+            offlineOffer != null
+            && !OfflineCompensation.DrainClockLost
+            && !AccountingClock.EnsureFresh()
+        )
+        {
+            if (!AccountingClock.FreshFailed)
+                return;
+            OfflineCompensation.DrainClockLost = true;
+        }
         byte[] profiles = offlineOffer == null ? null : OfflineCompensation.CaptureForDrain(next);
         Dictionary<long, DrainFrozenState> frozen = new Dictionary<long, DrainFrozenState>();
         foreach (
@@ -8064,10 +8121,11 @@ internal sealed partial class PartitionPersistence
             {
                 if (!File.Exists(stored))
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(stored));
                     string temporary = m_hostStore
                         ? ClusterProtocol.HostSaveStore.Temporary(stored, m_node)
                         : stored + ".tmp";
+                    // SE-2226: the temporary holds the folder until the copy replaces it.
+                    PartitionSaveFile.CreateInFolder(temporary, FileMode.Create).Dispose();
                     File.Copy(location, temporary, true);
                     // T-0340: in the host store a file another node installed meanwhile is the same assigned save.
                     if (m_hostStore)
@@ -8545,10 +8603,10 @@ internal sealed partial class PartitionPersistence
     {
         try
         {
-            using HttpClient client = ClusterHttp.Client(TimeSpan.FromSeconds(10));
-            ClusterRuntime.AuthorizeRegistryClient(client);
+            // SE-2221: on the connection the heartbeats keep warm. A new HttpClient per save paid a TCP handshake as well,
+            // and a handover tee registers here: a remote source's tee became durable two round trips after the capture.
             using JsonDocument registration = Post(
-                client,
+                ClusterRuntime.RegistryClient,
                 "/registry/saves?partition="
                     + save.PartitionId.ToString(CultureInfo.InvariantCulture)
                     + "&node="

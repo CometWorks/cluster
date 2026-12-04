@@ -545,6 +545,13 @@ internal sealed partial class GatewayRegistry
             return HostOfNode(node) is { } host ? Control.Hosts.GetValueOrDefault(host)?.Region : null;
     }
 
+    /// <summary>SE-2205: the host a node runs on, as registered or planned; null when unknown.</summary>
+    internal string? HostOf(string node)
+    {
+        lock (_lock)
+            return HostOfNode(node);
+    }
+
     /// <summary>Tells the launcher to stop the slot's process (never to restart it). Caller holds _lock.</summary>
     private bool KillSlot(NodeSlotPlan? slot, DateTimeOffset now)
     {

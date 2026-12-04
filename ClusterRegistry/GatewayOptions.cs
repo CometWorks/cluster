@@ -441,7 +441,8 @@ internal sealed record RegionRelayOptions(
     IPEndPoint? Direct,
     string? ServerName,
     double HoldSeconds,
-    double DeadSeconds
+    double DeadSeconds,
+    int LinkMtu = 0
 )
 {
     /// <summary>Plan/MultiRegion.md §11: the link-loss hold window (decided on SE-2191).</summary>
@@ -513,7 +514,9 @@ internal sealed record RegionRelayOptions(
                     direct,
                     Optional(entry, "serverName"),
                     Number(entry, "holdSeconds", DefaultHoldSeconds),
-                    Number(entry, "deadSeconds", DefaultDeadSeconds)
+                    Number(entry, "deadSeconds", DefaultDeadSeconds),
+                    // SE-2220: the region link's path MTU (network.regionLink.mtu), 0 when not set.
+                    (int)Number(entry, "linkMtu", 0)
                 )
             );
         }
@@ -554,13 +557,15 @@ internal sealed record RegionRelayOptions(
 /// <c>"regions": {"eu": {"reserve": 8, "displayName": "EU"}}</c> and
 /// <c>"regionNotice": {"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText", "pausedText", "resumedText",
 /// "reconnectGraceSeconds"}</c>.
+/// <c>"hostRegions": {"host": "region"}</c> gives the node regions where no hosts file does (managed deployments).
 /// <c>{region}</c> in <c>awayText</c> is the display name of the region the player's area is hosted in.
 /// </summary>
 internal sealed record RegionPolicy(
     IReadOnlyDictionary<string, int> Reserve,
     IReadOnlyDictionary<string, string> DisplayNames,
     RegionNoticeOptions Notice,
-    double ReconnectGraceSeconds = RegionPolicy.DefaultReconnectGraceSeconds
+    double ReconnectGraceSeconds = RegionPolicy.DefaultReconnectGraceSeconds,
+    IReadOnlyDictionary<string, string>? HostRegions = null
 )
 {
     /// <summary>A player back within this long after leaving keeps their slot against the reserves.</summary>
@@ -603,7 +608,9 @@ internal sealed record RegionPolicy(
         if (root.TryGetProperty("regionNotice", out System.Text.Json.JsonElement n))
         {
             notice = new RegionNoticeOptions(
-                n.TryGetProperty("enabled", out var enabled) ? enabled.GetBoolean() : notice.Enabled,
+                n.TryGetProperty("enabled", out var enabled)
+                    ? enabled.GetBoolean()
+                    : notice.Enabled,
                 Seconds(n, "delaySeconds", notice.DelaySeconds),
                 Seconds(n, "repeatSeconds", notice.RepeatSeconds),
                 n.TryGetProperty("awayText", out var away) && away.GetString() is { Length: > 0 } a
@@ -622,7 +629,13 @@ internal sealed record RegionPolicy(
             );
             grace = Seconds(n, "reconnectGraceSeconds", grace);
         }
-        return new RegionPolicy(reserve, names, notice, grace);
+        // SE-2205: managed deployments have no hosts file; the bundle names each host's region here.
+        Dictionary<string, string> hostRegions = [];
+        if (root.TryGetProperty("hostRegions", out System.Text.Json.JsonElement hosts))
+            foreach (System.Text.Json.JsonProperty host in hosts.EnumerateObject())
+                if (host.Value.GetString() is { Length: > 0 } region)
+                    hostRegions[host.Name] = region;
+        return new RegionPolicy(reserve, names, notice, grace, hostRegions);
     }
 
     private static double Seconds(System.Text.Json.JsonElement entry, string name, double fallback)
@@ -644,8 +657,10 @@ internal sealed record RegionNoticeOptions(
     bool Enabled = true,
     double DelaySeconds = 30,
     double RepeatSeconds = 600,
-    string AwayText = "You are in an area hosted in {region}. Your latency is higher until it moves to your region.",
+    string AwayText =
+        "You are in an area hosted in {region}. Your latency is higher until it moves to your region.",
     string BackText = "Your area is hosted in your region again.",
-    string PausedText = "Your area is paused while the server recovers from a network problem between regions.",
+    string PausedText =
+        "Your area is paused while the server recovers from a network problem between regions.",
     string ResumedText = "Your area is running again."
 );

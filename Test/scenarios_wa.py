@@ -20,7 +20,7 @@ both stay in one scenario.
 | 1136-1219 | rival faction; neutral seed; UI war and peace | P2-WA-01 |
 | 1220-1288 | corrective faction snapshot reaches the client-visible table | P2-WA-01 |
 | 1289-1305 | respawn execution idempotent by operation id | P2-WA-01 |
-| 1307-1319 | session clock converges to the WA (< 250 ms) | P2-WA-00 |
+| 1307-1319 | session clock converges to the WA (< 50 ms, offsets by request midpoint) | P2-WA-00 |
 | 1321-1344 | ordered global-state fan-out and gap resync | P2-WA-00 |
 | 1346-1361 | node-forwarded chat validated and published by the WA | P2-WA-01 |
 | 1363-1386 | WA identity allocation replicated to every player collection | P2-WA-00 |
@@ -504,13 +504,28 @@ def _found_faction(bench, ctx: SimpleNamespace) -> None:
              json.dumps(seen)[:300])
 
 
+CLOCK_SPREAD_MS = 50
+
+
 def _clock_spread(bench, generation: int, wa: str) -> tuple[float, dict]:
-    clocks = {node_id: _try(bench, node_id, f"/authority-state?generation={generation}")
-              for node_id in ("node-1", "node-2", wa)}
-    if not all(isinstance(c, dict) and c.get("accepts") is True for c in clocks.values()):
-        return 1e9, clocks
-    values = [c["clockMilliseconds"] for c in clocks.values()]
-    return max(values) - min(values), clocks
+    """Each node's cluster clock minus the bench's clock at the midpoint of the request that read it, best of three
+    reads by round trip, so a node behind a slow link (the rig's 220 ms region link) is not read as late by the time
+    its answer takes. The spread is the largest difference between those offsets."""
+    clocks, offsets = {}, {}
+    for node_id in ("node-1", "node-2", wa):
+        best = None
+        for _ in range(3):
+            sent = time.monotonic()
+            state = _try(bench, node_id, f"/authority-state?generation={generation}")
+            received = time.monotonic()
+            if not (isinstance(state, dict) and state.get("accepts") is True):
+                return 1e9, {**clocks, node_id: state}
+            rtt = (received - sent) * 1000
+            if best is None or rtt < best[0]:
+                best = (rtt, state["clockMilliseconds"] - (sent + received) / 2 * 1000, state)
+        clocks[node_id] = {**best[2], "readRttMs": round(best[0], 1), "offsetMs": round(best[1], 1)}
+        offsets[node_id] = best[1]
+    return round(max(offsets.values()) - min(offsets.values()), 1), clocks
 
 
 def _wait_clock(bench, generation: int, wa: str) -> tuple[bool, float, dict]:
@@ -518,7 +533,7 @@ def _wait_clock(bench, generation: int, wa: str) -> tuple[bool, float, dict]:
 
     def converged():
         last["spread"], last["clocks"] = _clock_spread(bench, generation, wa)
-        return last["spread"] < 250
+        return last["spread"] < CLOCK_SPREAD_MS
     ok = bool(_poll(converged, HANDOVER_TIMEOUT))
     return ok, last["spread"], last["clocks"]
 
@@ -1001,16 +1016,51 @@ def _bank_race(bench, ctx) -> None:
     results = _parallel(lambda: _post(bench, "node-1", path), lambda: _post(bench, "node-2", path))
     bench.record("bank-race-results", [str(r) if isinstance(r, Exception) else r for r in results])
     winners = sum(1 for r in results if isinstance(r, dict) and r.get("success"))
-    _require(bench, "concurrent cross-node debits produced exactly one winner", winners == 1, str(results)[:300])
-    _require(bench, "the WA balance converged after the concurrent debits",
-             _poll(lambda: _balances(bench, ctx.bank_owner, 40), HANDOVER_TIMEOUT))
+    owner = ctx.bank_owner
+
+    def debt() -> int:
+        return int((_node(bench, "wa-1", f"/test-store-debt?ownerId={owner}") or {}).get("debt") or 0)
+    if winners == 2:
+        # SE-2193 (wa.asyncCommands): each node approves the debit against its replica and settles it with the WA
+        # afterwards. The WA admits one; the other finds the money spent, so the WA takes what is left (40) and books
+        # the rest (20) as debt that the owner's next income pays off, and the paying node tells the owner. No money
+        # is created: the account is charged 120 for the two debits that went through.
+        settled = rf"store payment banking .* payer={owner} amount=60 "
+
+        def legs() -> list[str] | None:
+            # One line per reserve: a node logs it to its console and to its DS log.
+            by_reserve = {re.search(r"reserve=(\S+)", line).group(1): line
+                          for node in ("node-1", "node-2") for line in _lines(bench, node, settled)}
+            lines = list(by_reserve.values())
+            return lines if len(lines) >= 2 else None
+        seen = _poll(legs, HANDOVER_TIMEOUT) or []
+        _require(bench, "concurrent cross-node debits: the WA admitted exactly one, the other was clawed back",
+                 sum("reserved=True" in line for line in seen) == 1
+                 and sum("reserved=False" in line and "clawback=True collected=40 debt=20" in line for line in seen) == 1,
+                 json.dumps(seen)[:600])
+        _require(bench, "the WA balance converged after the concurrent debits (40 taken back, 20 owed)",
+                 _poll(lambda: _balances(bench, owner, 0) and debt() == 20 or None, HANDOVER_TIMEOUT),
+                 json.dumps({"wa": _balance(bench, "wa-1", owner), "debt": debt()}))
+        bench.check("the paying node told the owner about the debt",
+                    any(_lines(bench, node, rf"store debt notice payer={owner} collected=40 debt=20")
+                        for node in ("node-1", "node-2")))
+        after_credit, debt_after = 0, 15
+    else:
+        _require(bench, "concurrent cross-node debits produced exactly one winner", winners == 1, str(results)[:300])
+        _require(bench, "the WA balance converged after the concurrent debits",
+                 _poll(lambda: _balances(bench, owner, 40), HANDOVER_TIMEOUT))
+        after_credit, debt_after = 45, 0
     ctx.bank_operation = f"00000000-0000-4000-8000-{random.randrange(32768):012d}"
     dedup = f"/banking-test-change?ownerId={ctx.bank_owner}&amount=5&operationId={ctx.bank_operation}"
     ctx.bank_dedup = [_post(bench, "node-1", dedup), _post(bench, "node-1", dedup)]
     _require(bench, "a duplicate banking operation returned its original success",
              all(r.get("success") and r.get("operationId") == ctx.bank_operation for r in ctx.bank_dedup), json.dumps(ctx.bank_dedup))
+    # With a debt the credit pays it off first (5 of the 20).
     _require(bench, "the duplicate banking operation applied exactly once",
-             _poll(lambda: _balances(bench, ctx.bank_owner, 45, ("wa-1",)), HANDOVER_TIMEOUT))
+             _poll(lambda: _balances(bench, owner, after_credit, ("wa-1",)) and debt() == debt_after or None,
+                   HANDOVER_TIMEOUT),
+             json.dumps({"wa": _balance(bench, "wa-1", owner), "debt": debt()}))
+    ctx.bank_balance, ctx.bank_debt = after_credit, debt_after
     bench.record("world-authority-banking", {"create": create, "race": results, "dedup": ctx.bank_dedup})
 
 
@@ -1113,7 +1163,7 @@ def _failover(bench, ctx) -> None:
              replacement.get("Node") == "wa-2" and replacement_generation > generation
              and replacement.get("ControlEndpoint") == f"http://{replacement_spec.control}", json.dumps(replacement))
     ok, spread, clocks = _wait_clock(bench, replacement_generation, "wa-2")
-    _require(bench, "the nodes resynced to the replacement WA clock (< 250 ms)", ok, f"spread={spread} ms")
+    _require(bench, f"the nodes resynced to the replacement WA clock (< {CLOCK_SPREAD_MS} ms)", ok, f"spread={spread} ms")
     binding_state = {"state": "disconnected"}
 
     def refreshed():
@@ -1149,7 +1199,11 @@ def _failover(bench, ctx) -> None:
                 restored_identity.get("exists") and restored_identity.get("name") == ctx.identity_name, json.dumps(restored_identity))
     bench.check("the replacement WA restored the Gateway player binding identity", bool(restored_binding.get("exists")))
     bench.check("the replacement WA restored the catalogued bank balance",
-                restored_bank.get("exists") and restored_bank.get("balance") == 45, json.dumps(restored_bank))
+                restored_bank.get("exists") and restored_bank.get("balance") == ctx.bank_balance, json.dumps(restored_bank))
+    if ctx.bank_debt:
+        restored_debt = (_try(bench, "wa-2", f"/test-store-debt?ownerId={ctx.bank_owner}") or {}).get("debt")
+        bench.check("the replacement WA kept the store debt", restored_debt == ctx.bank_debt,
+                    json.dumps({"debt": restored_debt, "expected": ctx.bank_debt}))
     rep, accept = restored_faction.get("reputation"), restored_faction.get("acceptHumans")
     same_faction = restored_faction.get("exists") and restored_faction.get("factionId") == fid
     # #1318: the post-save 999/true mutations were answered, so the WA journaled them before it answered, and the
@@ -1169,7 +1223,7 @@ def _failover(bench, ctx) -> None:
                 "bank": _balance(bench, node_id, ctx.bank_owner) or {},
                 "faction": _faction(bench, node_id, tag=ctx.faction_tag, identityId=founder) or {}}
         return all(r["identity"].get("exists") and r["identity"].get("name") == ctx.identity_name
-                   and r["bank"].get("exists") and r["bank"].get("balance") == 45
+                   and r["bank"].get("exists") and r["bank"].get("balance") == ctx.bank_balance
                    and r["faction"].get("exists") and r["faction"].get("factionId") == fid
                    and r["faction"].get("reputation") == rep and r["faction"].get("acceptHumans") == accept
                    for r in replicas.values())
@@ -1409,6 +1463,19 @@ def _contract_activation(bench, ctx) -> None:
     bench.record("world-authority-contract", {"activate": activate, "overdraw": overdraw, "final": _balance(bench, "wa-1", payer)})
 
 
+def _late_refusals(bench, contract: int, settled_here: int) -> int:
+    """SE-2209: with wa.asyncCommands a node answers its Finish or Fail at once and sends the settlement on its outbox;
+    the World Authority's refusal of a lost race arrives a round trip later and skips that node's payments. Waits until
+    each async answer of `contract` is in and returns how many were refusals (0 on the blocking path, which answers
+    with the WA's decision)."""
+    pattern = rf"contract_settle_answered id={contract} kind=\w+ success=(True|False) async=true"
+
+    def answers() -> list[str]:
+        return [line for node in ("node-1", "node-2") for line in dict.fromkeys(_lines(bench, node, pattern))]
+    _poll(lambda: len(answers()) >= settled_here or None, 30)
+    return sum(1 for line in answers() if "success=False" in line)
+
+
 def _contract_settlement(bench, ctx) -> None:
     """WA-2: terminal-state arbitration. Every node holds its own copy of a contract, and each copy can
     reach a terminal state independently - a player finishing on one node while another node (or the WA
@@ -1421,15 +1488,21 @@ def _contract_settlement(bench, ctx) -> None:
     base = f"/contract-test-settle?contractId={contract}&payerId={payer}&deposit=40&kind="
     finish, failed = _parallel(lambda: _post(bench, "node-1", base + "Finish"), lambda: _post(bench, "node-2", base + "Fail"))
     both = [finish, failed]
+    settled_here = sum(1 for r in both if isinstance(r, dict) and r.get("settled"))
+    late = _late_refusals(bench, contract, settled_here)
     _require(bench, "the contract terminal arbitration admitted exactly one settlement",
-             all(isinstance(r, dict) for r in both) and sum(1 for r in both if r.get("settled")) == 1, str(both)[:300])
-    # The loser must have moved nothing and stayed Active; a Finish loser reports vanilla's refusal code.
+             all(isinstance(r, dict) for r in both) and settled_here - late == 1,
+             f"{str(both)[:300]} late refusals {late}")
+    # The loser must have moved nothing and stayed Active; a Finish loser reports vanilla's refusal code. A loser the
+    # WA refused late (SE-2209) ran its transition here; its payments were skipped (the balance checks below).
     bench.check("the losing settlement moved no state and no money",
                 all(r.get("state") == "Active" and r.get("credited") == 0 for r in both if not r.get("settled")), json.dumps(both))
-    # A replayed settlement of the same contract must be refused no matter which node retries it.
+    # A replayed settlement of the same contract must be refused no matter which node retries it: at once, or by the WA
+    # a round trip later with its payments skipped.
     retry = _post(bench, "node-2", base + "Finish")
-    bench.check("a replayed contract settlement was refused", retry.get("settled") is False and retry.get("state") == "Active",
-                json.dumps(retry))
+    refused = retry.get("settled") is False and retry.get("state") == "Active" or \
+        retry.get("settled") and _late_refusals(bench, contract, settled_here + 1) == late + 1
+    bench.check("a replayed contract settlement was refused", bool(refused), json.dumps(retry))
     # If Finish won, the deposit came back to the payer at the WA; if Fail won (punishOwner false, NPC
     # contract), nothing moved. Either way the balance must converge and then hold.
     expected = 90 if finish.get("settled") else 50
@@ -1461,7 +1534,10 @@ def _contract_split(bench, ctx) -> None:
                       and ((_balance(bench, "node-2", b) or {}).get("balance") or 0) == before_b + 150, HANDOVER_TIMEOUT),
                 f"a={_wa_balance(bench, a)} want {before_a + 150}, b={(_balance(bench, 'node-2', b) or {}).get('balance')} want {before_b + 150}")
     replay = _post(bench, "node-2", path)
-    bench.check("a replayed split settlement was refused", replay.get("settled") is False, json.dumps(replay))
+    # Refused at once, or (SE-2209) by the WA a round trip later with its payments skipped.
+    bench.check("a replayed split settlement was refused",
+                replay.get("settled") is False or replay.get("settled") and _late_refusals(bench, contract, 2) == 1,
+                json.dumps(replay))
     time.sleep(3)  # a late replay would land inside this window
     hold_a, hold_b = _wa_balance(bench, a), _wa_balance(bench, b)
     bench.check("no late split replay leaked money", hold_a == before_a + 150 and hold_b == before_b + 150, f"a={hold_a} b={hold_b}")
@@ -2173,7 +2249,7 @@ def p2_wa_00(bench) -> None:
     _found_faction(bench, ctx)
     ok, spread, clocks = _wait_clock(bench, ctx.generation, "wa-1")
     bench.record("world-authority-clock-before", {**clocks, "spreadMilliseconds": spread})
-    bench.check("the regular nodes converged to the WA clock (< 250 ms)", ok, f"spread={spread} ms")
+    bench.check(f"the regular nodes converged to the WA clock (< {CLOCK_SPREAD_MS} ms)", ok, f"spread={spread} ms")
     _leg(bench, "global-state", _global_state_order, bench, ctx)
     _identity_allocation(bench, ctx)
     _bank_race(bench, ctx)
