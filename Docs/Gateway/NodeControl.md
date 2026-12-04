@@ -112,7 +112,7 @@ gateway host, as before.
 | `gateways[].publicAddress` | the public IP its Steam entry is reached on, for the SE-2088 check |
 | `gateways[].serverName` | its browser name (the admission name, plus ` <REGION>` for a region relay) |
 | `network.regionLink.rttMs` | round trip of the region link (0); the IPC dead time is `max(10, 3 + 4 x rttMs/1000)` s |
-| `network.regionLink.mtu` | MTU of the VPN path, recorded for later use |
+| `network.regionLink.mtu` | MTU of the VPN path. Below 1072 the node links that cross the region link send at most `mtu - 48` bytes per datagram (the relays through `nodeLinkMtu`, the nodes through `CLUSTER_LINK_MTU`), and the start warns; at 1072 or more nothing changes, since the links already send at most 1024 bytes of payload |
 | `network.regionLink.holdSeconds` | how long a region relay and ClusterRegistry keep its sessions after losing each other (180) |
 
 Checks: one gateway per host and per region, an entry for the gateway host, a gateway in every region

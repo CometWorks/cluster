@@ -179,6 +179,8 @@ internal sealed partial class DirectGateway
                 joinToken = _options.JoinToken ?? string.Empty,
                 acceptAll = options.Direct != null,
                 nodeLinkChannels = NodeLinkChannels,
+                // SE-2220: this relay's node links to main-host nodes cross the region link.
+                nodeLinkMtu = ClusterPlugin.LinkMtu.Cap(options.LinkMtu),
                 holdSeconds = options.HoldSeconds,
             }
         );

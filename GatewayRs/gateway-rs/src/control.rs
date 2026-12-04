@@ -247,6 +247,7 @@ fn front_config(config: &Config) -> lnl::Config {
 fn node_config(config: &Config) -> lnl::Config {
     lnl::Config {
         disconnect_timeout_ms: if config.timeouts.node_disconnect_ms > 0 { config.timeouts.node_disconnect_ms as u32 } else { 30_000 },
+        mtu_override: config.node_link_mtu,
         ..front_config(config)
     }
 }
@@ -315,4 +316,19 @@ fn start(shared: &Arc<Shared>, config: &Config, options: &Options) -> std::io::R
         None => eprintln!("gateway-rs: Direct frontend disabled"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SE-2220: the Registry's `nodeLinkMtu` caps the node links' MTU; absent, the links keep LiteNetLib's default.
+    #[test]
+    fn node_link_mtu_reaches_the_node_links() {
+        let capped: Config = serde_json::from_str(r#"{"nodeLinkMtu": 528, "nodeLinkChannels": 16}"#).unwrap();
+        assert_eq!(node_config(&capped).mtu_override, 528);
+        assert_eq!(front_config(&capped).mtu_override, 0, "clients do not cross the region link");
+        let plain: Config = serde_json::from_str(r#"{"nodeLinkChannels": 16}"#).unwrap();
+        assert_eq!(node_config(&plain).mtu_override, 0);
+    }
 }

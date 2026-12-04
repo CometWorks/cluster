@@ -269,8 +269,13 @@ class ManagedPreparationTest(unittest.TestCase):
                 self.assertEqual(region_spec["regionNotice"], relays_file["regionNotice"])
                 self.assertEqual([{"id": "host-2", "region": "us", "ipcListen": "127.0.0.1:29616",
                                    "steam": "0.0.0.0:28000", "direct": "127.0.0.2:27116",
-                                   "serverName": "Test US East", "holdSeconds": 120, "deadSeconds": 10.0}],
+                                   "serverName": "Test US East", "holdSeconds": 120, "deadSeconds": 10.0,
+                                   "linkMtu": 1380}],
                                  relays_file["relays"])
+                # SE-2220: every node caps its node links at the path MTU when it is small (LinkMtu.Cap).
+                self.assertEqual({"1380"}, {node["environment"].get("CLUSTER_LINK_MTU")
+                                            for bundle in (gateway_bundle, region_bundle) for node in bundle["nodes"]})
+                self.assertNotIn("CLUSTER_LINK_MTU", bundle["nodes"][0]["environment"])
                 self.assertNotIn("relay", managed.read_json(Path(results[0]["manifest"])))
                 bad = json.loads(json.dumps(region_spec))
                 bad["gateways"][1]["ipcListen"] = "127.0.0.1:29416"
