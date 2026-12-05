@@ -539,10 +539,19 @@ public sealed class Plugin : IPlugin
     {
         var grids = new SortedDictionary<string, object>();
         var previews = new SortedDictionary<string, string>();
-        foreach (var grid in MyEntities.GetEntities().OfType<MyCubeGrid>())
+        var probes = MyEntities
+            .GetEntities()
+            .OfType<MyCubeGrid>()
+            .Where(grid => grid.DisplayName?.StartsWith(GridPrefix) == true)
+            .ToList();
+        // Serialize the probe grids first, as a save would: components' IsSerialized hooks let
+        // mods write their storage then. A cluster node saves its partitions periodically, a
+        // standalone server only every few minutes, so without this the two sides are sampled
+        // in different save states (SE-1846: NPC Defense Shields added storage keys on save).
+        foreach (var grid in probes)
+            grid.GetObjectBuilder();
+        foreach (var grid in probes)
         {
-            if (grid.DisplayName?.StartsWith(GridPrefix) != true)
-                continue;
             var blocks = new List<object>();
             foreach (var slim in grid.GetBlocks())
             {

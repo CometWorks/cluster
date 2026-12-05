@@ -1059,6 +1059,10 @@ def main():
         for row in mods:
             if row["id"] in done:
                 continue
+            if (args.results / "drain").exists():
+                raise SystemExit(
+                    "drained: RESULTS/drain exists; remove it and relaunch"
+                )
             hold_for_multiregion(args.results)
             disk_guard(args.results, HOST.test_root.parent)
             if not claim(claims, row["id"]):
