@@ -406,6 +406,7 @@ internal sealed partial class GatewayRegistry
     private bool HostSatisfied(SaveRegistration save)
     {
         int copies = 0;
+        var hosts = new List<string?>();
         foreach (string holder in save.LocationHolders.Values)
             if (
                 IsHostHolder(holder)
@@ -413,8 +414,12 @@ internal sealed partial class GatewayRegistry
                 && _replicaHolderMap.TryGetValue(holder, out HolderState state)
                 && state.Store is not (null or HostStoreState.Lost)
             )
+            {
                 copies++;
-        return copies >= _replicaCopyTarget;
+                hosts.Add(HostOfHolder(holder));
+            }
+        // SE-2197: with region hosts, one copy is on a main host.
+        return copies >= _replicaCopyTarget && !MainCopyMissing(hosts);
     }
 
     /// <summary>
@@ -426,6 +431,7 @@ internal sealed partial class GatewayRegistry
         if (PlanHostOf(node) is not { } host || !HostAboveDiskFloor(host))
             return false;
         int copies = 0;
+        var hosts = new List<string?>();
         foreach (string holder in save.LocationHolders.Values)
         {
             if (!IsHostHolder(holder) || save.CorruptHolders.Contains(holder))
@@ -434,9 +440,18 @@ internal sealed partial class GatewayRegistry
             if (string.Equals(holding, host, StringComparison.OrdinalIgnoreCase))
                 return false;
             if (StoreState(holding) != HostStoreState.Lost)
+            {
                 copies++;
+                hosts.Add(holding);
+            }
         }
-        if (copies >= HostCopyTarget())
+        // SE-2197: while no main host holds a copy, only a main host's copy counts toward the target.
+        bool mainMissing = copies != 0 && MainCopyMissing(hosts);
+        if (
+            mainMissing
+                ? IsRegionHost(host) && copies >= HostCopyTarget() - 1
+                : copies >= HostCopyTarget()
+        )
             return false;
         if (
             _replicaReservations.TryGetValue(

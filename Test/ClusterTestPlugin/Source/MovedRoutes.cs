@@ -3408,6 +3408,40 @@ internal static class MovedRoutes
         // what plugins do with them. Acts only while /debug/corrupt-import is armed, inside its perturbation, so
         // a passing import is never delayed. POST ?seconds=N arms it (0 clears), GET reads it. The import answers
         // the gateway only after the hold, and the gateway gives it 10 s (DirectGateway._http.Timeout).
+        // SE-2199: POST ?on=true makes adopt-ready answer "not ready" until ?on=false (P2-FREEZE-REHANDOVER).
+        TestRoutes.Add(
+            "POST",
+            "/debug/hold-adopt",
+            (context, path) =>
+            {
+                bool on = context.Request.QueryString["on"] == "true";
+                ClusterSeams.HoldAdoptReady = on ? () => true : null;
+                Log("hold-adopt " + (on ? "armed" : "cleared"));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"on\":" + (on ? "true" : "false") + "}")
+                );
+            }
+        );
+        // SE-2199: POST ?on=true leaves tee-status unanswered until ?on=false (P2-REGION-DEAD-HANDOVER).
+        TestRoutes.Add(
+            "POST",
+            "/debug/hold-tee",
+            (context, path) =>
+            {
+                bool on = context.Request.QueryString["on"] == "true";
+                ClusterSeams.HoldTeeStatus = on ? () => true : null;
+                Log("hold-tee " + (on ? "armed" : "cleared"));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"on\":" + (on ? "true" : "false") + "}")
+                );
+            }
+        );
         TestRoutes.Add(
             "*",
             "/debug/hold-import",

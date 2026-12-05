@@ -184,6 +184,9 @@ internal sealed class NodeLinkState<TPeer>
     private readonly Dictionary<ulong, int> m_pendingBytes = new Dictionary<ulong, int>();
     private readonly Dictionary<TPeer, string> m_peers = new Dictionary<TPeer, string>();
 
+    /// <summary>SE-2197: clients of a lost link held for the link-loss window; true once their queue overflowed.</summary>
+    private readonly Dictionary<ulong, bool> m_held = new Dictionary<ulong, bool>();
+
     /// <summary>Connects a relay link. <paramref name="relayId"/> is empty for the main relay; a second
     /// link of the same relay id replaces nothing and is refused, as the single link was.</summary>
     public bool TryConnect(TPeer peer, string relayId = "")
@@ -245,13 +248,16 @@ internal sealed class NodeLinkState<TPeer>
     }
 
     /// <summary>Detaches a client. With <paramref name="peer"/>, only when it is attached through that
-    /// link: a late Detach from the relay the client left does not detach it from the new one.</summary>
+    /// link: a late Detach from the relay the client left does not detach it from the new one. A held
+    /// client has no live link, so a Detach from any link ends its hold: the Gateway gave that binding
+    /// up, and a later Attach must start a new session, not resume the old one (SE-2199 freeze case 2).</summary>
     public bool Detach(ulong clientId, TPeer peer = null)
     {
         lock (m_sync)
         {
             if (
                 peer != null
+                && !m_held.ContainsKey(clientId)
                 && m_clients.TryGetValue(clientId, out TPeer current)
                 && !ReferenceEquals(current, peer)
             )
@@ -259,6 +265,7 @@ internal sealed class NodeLinkState<TPeer>
             m_credits.Remove(clientId);
             m_pending.Remove(clientId);
             m_pendingBytes.Remove(clientId);
+            m_held.Remove(clientId);
             return m_clients.Remove(clientId);
         }
     }
@@ -281,7 +288,13 @@ internal sealed class NodeLinkState<TPeer>
                 m_pending[clientId] = queue = new Queue<PendingRelay>();
             int pendingBytes = m_pendingBytes.GetValueOrDefault(clientId);
             if (pendingBytes > 4 * 1024 * 1024 - relay.Data.Length)
-                return false;
+            {
+                // A held client cannot take more: it is let go when it comes back (Resume says overflowed).
+                if (!m_held.ContainsKey(clientId))
+                    return false;
+                m_held[clientId] = true;
+                return true;
+            }
             queue.Enqueue(relay);
             m_pendingBytes[clientId] = pendingBytes + relay.Data.Length;
             return true;
@@ -342,6 +355,63 @@ internal sealed class NodeLinkState<TPeer>
     {
         lock (m_sync)
             return m_clients.TryGetValue(clientId, out peer) && peer != null;
+    }
+
+    /// <summary>
+    /// SE-2197: drops a link but keeps its clients, held: what is sent to them queues (no credit) until <see cref="Resume"/>
+    /// moves them to a new link or <see cref="Release"/> lets them go. Returns the clients held.
+    /// </summary>
+    public ulong[] Hold(TPeer peer)
+    {
+        lock (m_sync)
+        {
+            if (!m_peers.Remove(peer))
+                return Array.Empty<ulong>();
+            List<ulong> clients = new List<ulong>();
+            foreach (KeyValuePair<ulong, TPeer> entry in m_clients)
+                if (ReferenceEquals(entry.Value, peer))
+                    clients.Add(entry.Key);
+            foreach (ulong client in clients)
+            {
+                m_credits.Remove(client);
+                m_held[client] = false;
+            }
+            return clients.ToArray();
+        }
+    }
+
+    public bool IsHeld(ulong clientId)
+    {
+        lock (m_sync)
+            return m_held.ContainsKey(clientId);
+    }
+
+    /// <summary>A held client attached again through <paramref name="peer"/>: it keeps its queue. False: it was not held.</summary>
+    public bool Resume(ulong clientId, TPeer peer, out bool overflowed)
+    {
+        lock (m_sync)
+        {
+            if (!m_held.TryGetValue(clientId, out overflowed))
+                return false;
+            m_held.Remove(clientId);
+            m_clients[clientId] = peer;
+            return true;
+        }
+    }
+
+    /// <summary>Lets a held client go. False: it was not held (resumed or gone already).</summary>
+    public bool Release(ulong clientId)
+    {
+        lock (m_sync)
+        {
+            if (!m_held.Remove(clientId))
+                return false;
+            m_clients.Remove(clientId);
+            m_credits.Remove(clientId);
+            m_pending.Remove(clientId);
+            m_pendingBytes.Remove(clientId);
+            return true;
+        }
     }
 
     /// <summary>Drops a link; returns the clients that were attached through it.</summary>

@@ -526,6 +526,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     : null;
             // T-0321 P4: lease hold for remote nodes inside the configured network windows (off unless configured).
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
+            // SE-2197: link-loss windows for the region hosts (relay hosts, CLUSTER_REGION_LINK_HOSTS).
+            _registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(options.RegionRelays);
+            if (_registry.RegionLinkHosts.Count != 0)
+                Console.WriteLine(
+                    "Region link loss: "
+                        + string.Join(
+                            ", ",
+                            _registry.RegionLinkHosts.Select(x => $"{x.Key} holds {x.Value:0.#} s")
+                        )
+                );
             if (_registry.LeaseHold is { } hold)
                 Console.WriteLine(
                     $"Network windows: {string.Join(", ", hold.Windows.Select(w => w.Start.ToString(@"hh\:mm") + "-" + w.End.ToString(@"hh\:mm")))} (+{hold.Grace.TotalSeconds:0} s); "
@@ -1175,7 +1185,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     // waits out node rotations (see GatewayRegistry.RotationInFlight): the drain's
                     // transient loads made the balancer pin 80k PCU into the node being drained.
                     string? pauseReason =
-                        missingReports != null ? missingReports
+                        // SE-2197: cluster-wide while a region host's link is lost, and 30 s after it returns. First: the
+                        // missing reports and the rotation it causes are its symptoms.
+                        _registry?.LinkLossPause()
+                            is { } linkLoss
+                            ? linkLoss
+                        : missingReports != null ? missingReports
                         : _registry?.RecoveryPending() == true
                             ? "partitions are still unowned or recovering"
                         : _registry?.RotationInFlight(TimeSpan.FromSeconds(RotationSettlingSeconds))
@@ -1192,6 +1207,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             pauseReason != null ? $"Balancing paused: {pauseReason}"
                             : _balancePauseReason == "node rotation in flight"
                                 ? "Balancing resumed: rotation settled"
+                            : _balancePauseReason?.StartsWith(
+                                "link-loss ",
+                                StringComparison.Ordinal
+                            ) == true
+                                ? "Balancing resumed: region link quiet"
                             : "Balancing resumed: recovery drained"
                         );
                         // T-0312: BalancerIdle counts quiet time from the end of a rotation or scale-in pause.
@@ -1212,7 +1232,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     )
                     {
                         // SE-2195: the region tier runs first, without the cooldown; its nodes sit out the load pass.
-                        RegionInputs? regions = RegionPass(reports, model, routed, out HashSet<string> regionEngaged);
+                        RegionInputs? regions = RegionPass(
+                            reports,
+                            model,
+                            routed,
+                            out HashSet<string> regionEngaged
+                        );
                         // Viktor 2026-08-24: with ZERO clients connected - startup before the fleet
                         // joins, the nightly idle window - migration lag has no audience, so the whole
                         // optimizer plan pins at once and the cluster converges in one train instead
@@ -1344,9 +1369,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             )
                         )
                         {
-                            IReadOnlySet<string> busy = regionEngaged.Count == 0
-                                ? BusyMigrationNodes(reports)
-                                : new HashSet<string>([.. BusyMigrationNodes(reports), .. regionEngaged]);
+                            IReadOnlySet<string> busy =
+                                regionEngaged.Count == 0
+                                    ? BusyMigrationNodes(reports)
+                                    : new HashSet<string>([
+                                        .. BusyMigrationNodes(reports),
+                                        .. regionEngaged,
+                                    ]);
                             IReadOnlySet<string>? overBudget = _balancePace.OverBudget(
                                 model,
                                 paceNow
@@ -4652,6 +4681,30 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // attaching is still in the map, so the same check covers the in-flight case.
             if (_clients.TryGetValue(clientId, out ClientSession? existing))
             {
+                // SE-2197: a player who joins through another relay has left the old one: after a long region link
+                // cut the old relay's session lived on until its own peer timeout (2 min) and refused every join
+                // through the main relay. It ends now and this join is accepted. A move between nodes
+                // (SwitchingBackend) is left alone, and a second join through the same relay is refused as before.
+                if (
+                    request.Relay is { } through
+                    && (existing.Relay ?? _mainRelay) is { } previous
+                    && !ReferenceEquals(through, previous)
+                    && !existing.SwitchingBackend
+                    && existing.DisconnectReason == null
+                )
+                {
+                    Console.WriteLine(
+                        $"Ending client {clientId}'s session through relay {RelayName(previous)}: the player joins again "
+                            + $"through relay {RelayName(through)} (SE-2197)"
+                    );
+                    ForceReconnect(existing, "rejoined-through-another-relay");
+                    // Its relay may never answer for a client that left it: the session goes now, and this join
+                    // goes on.
+                    RemoveDeadSession(existing, "the player joined again through another relay");
+                }
+            }
+            if (_clients.TryGetValue(clientId, out existing))
+            {
                 Interlocked.Increment(ref _singleFlightRefusals);
                 Console.Error.WriteLine(
                     $"Refused second join for identity {clientId} from {request.RemoteEndPoint}: "
@@ -4842,8 +4895,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         Console.WriteLine($"Node link {link.Endpoint} disconnected: {reason}");
         link.DisconnectedAt = DateTimeOffset.UtcNow;
         link.LastDisconnectReason = reason;
+        // SE-2197: a node of a region host may come back inside its link-loss window; its clients wait for it.
+        TimeSpan? hold = LinkLossHoldAt(link.Endpoint);
         foreach (ClientSession attached in link.Clients.Values)
         {
+            // SE-2194: a region relay's client rides that relay's own link to the node, not this one.
+            if (attached.Relay is { IsMain: false })
+                continue;
             lock (attached.RelayLock)
             {
                 bool attachChanged =
@@ -4862,8 +4920,89 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     attached.DetachCompleted.Set();
             }
             if (ReferenceEquals(attached.Link, link) && !attached.SwitchingBackend)
-                ForceReconnect(attached, "node-link-lost");
+            {
+                if (hold is { } window)
+                    HoldForLinkLoss(attached, link, window);
+                else
+                    ForceReconnect(attached, "node-link-lost");
+            }
         }
+    }
+
+    /// <summary>Self-test hook: stands in for the Registry's link-loss hold of a node endpoint.</summary>
+    internal static Func<string, TimeSpan?>? LinkLossHoldForTest;
+
+    private TimeSpan? LinkLossHoldAt(IPEndPoint endpoint) =>
+        LinkLossHoldForTest != null
+            ? LinkLossHoldForTest(endpoint.ToString())
+            : _registry?.LinkLossHoldAt(endpoint.ToString());
+
+    private void HoldForLinkLoss(ClientSession session, NodeLink link, TimeSpan hold) =>
+        HoldForLinkLoss(
+            session,
+            link,
+            hold,
+            "node link " + link.Endpoint,
+            () => link.IsConnected,
+            () => LinkLossHoldAt(link.Endpoint) != null,
+            "node-link-lost"
+        );
+
+    /// <summary>
+    /// SE-2197: the client of a link that crossed a cut to a region host stalls instead of reconnecting. The link's
+    /// return re-attaches it (<see cref="OnLinkConnected"/>, or the region relay's link-up); the window run out (the
+    /// node declared Dead, the host lost) or the hold plus two minutes gone without the link reconnects it as a lost
+    /// link does.
+    /// </summary>
+    private void HoldForLinkLoss(
+        ClientSession session,
+        NodeLink link,
+        TimeSpan hold,
+        string what,
+        Func<bool> up,
+        Func<bool> held,
+        string reason
+    )
+    {
+        Console.WriteLine(
+            $"Holding client {session.ClientId} for {what}: a region host link, up to its "
+                + $"{hold.TotalSeconds:0} s link-loss window (SE-2197)"
+        );
+        DateTimeOffset deadline = DateTimeOffset.UtcNow + hold + TimeSpan.FromMinutes(2);
+        // SE-2199 (mr-design's package v, case 4b): the hold is a deliberate one, so the client's backlog is exempt from
+        // its 10 s age bound, as in a switch; the hold's own deadline bounds it. Without this the relay ended the held
+        // session with client-backlog-overflow 10 s into a 60 s window.
+        int holdId = Interlocked.Increment(ref session.LinkLossHoldId);
+        session.LinkLossHeld = true;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1));
+                    if (session.DisconnectReason != null || !ReferenceEquals(session.Link, link))
+                        return;
+                    if (up())
+                    {
+                        Console.WriteLine(
+                            $"Client {session.ClientId} kept: {what} is back (SE-2197)"
+                        );
+                        return;
+                    }
+                    if (DateTimeOffset.UtcNow > deadline || !held())
+                    {
+                        ForceReconnect(session, reason);
+                        return;
+                    }
+                }
+            }
+            finally
+            {
+                if (Volatile.Read(ref session.LinkLossHoldId) == holdId)
+                    session.LinkLossHeld = false;
+            }
+        });
     }
 
     public void OnNetworkReceive(
@@ -7814,7 +7953,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.ConfigurationFailure,
                     request.Liveness,
                     request.AccessLobby,
-                    request.LobbySpawn
+                    request.LobbySpawn,
+                    request.RecoveryClaimsLoading
                 );
                 if (!request.Liveness)
                     _registry.ReportRemoteUse(
@@ -7899,7 +8039,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         ServerDataWanted: _admission.ServerData == null,
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
                         GlobalFreeze: _globalFrozen,
-                        WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing
+                        WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
+                        LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(node.Host)
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -13018,7 +13159,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 // A deliberate hold (pause or backend switch) is exempt from the age bound;
                 // the byte cap still catches a wedged switch. Genuine unroutability ages.
-                if (RelayPaused || session.SwitchingBackend)
+                if (RelayPaused || session.SwitchingBackend || session.LinkLossHeld)
                     session.ClientBacklog.RefreshAge();
                 if (!session.ClientBacklog.TryEnqueue(packet))
                     ForceReconnect(
@@ -13574,6 +13715,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         return new GatewayPacket(clientId, 0, payload, DeliveryMethod.ReliableOrdered);
     }
 
+    private static string RelayName(RelayContext relay) => relay.IsMain ? "main" : relay.Id;
+
     private void ForceReconnect(ClientSession session, string reason)
     {
         lock (session.RelayLock)
@@ -13876,6 +14019,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         now - session.LastClientActivity
         >= (session.WorldReady ? ClientSilenceLimit : LoadingSilenceLimit);
 
+    /// <summary>SE-2199 self-test: whether the client's session stands in a link-loss hold.</summary>
+    internal bool? LinkLossHeldForSelfTest(ulong clientId) =>
+        _clients.TryGetValue(clientId, out ClientSession? session) ? session.LinkLossHeld : null;
+
     internal (bool WorldReady, string? DisconnectReason)? SessionForSelfTest(ulong clientId) =>
         _clients.TryGetValue(clientId, out ClientSession? session)
             ? (session.WorldReady, session.DisconnectReason)
@@ -14169,6 +14316,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         if (
                             session.Credential != null
                             && Volatile.Read(ref session.PlayerAccessDeadline) == 0
+                            && !session.LinkLossHeld
                             && session.ClientBacklog.IsExpired(now)
                         )
                             ForceReconnect(session, "client-backlog-expired");
@@ -14335,6 +14483,27 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public readonly CancellationTokenSource SessionCancellation = new();
         public int AdmissionStarted;
         public int AttachRetryStarted;
+
+        /// <summary>SE-2199: the latest link-loss hold of this session (HoldForLinkLoss).</summary>
+        public int LinkLossHoldId;
+
+        /// <summary>
+        /// SE-2197/SE-2199: the session waits out a region host's link-loss window. A deliberate hold: the client's
+        /// backlog does not age while it stands.
+        /// </summary>
+        public bool LinkLossHeld
+        {
+            get => Volatile.Read(ref _linkLossHeld);
+            set
+            {
+                if (_linkLossHeld != value)
+                {
+                    Volatile.Write(ref _linkLossHeld, value);
+                    RoutingChanged?.Invoke(this);
+                }
+            }
+        }
+        private bool _linkLossHeld;
         public volatile string AdmissionState = "WaitingForClient";
         public volatile string? AdmissionError;
         public PlayerReady? PlayerReady;
@@ -14625,7 +14794,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         AccountingClockSample? AccountingClock = null,
         string? ServerData = null,
         AccessLobbyReport? AccessLobby = null,
-        LobbySpawnReport? LobbySpawn = null
+        LobbySpawnReport? LobbySpawn = null,
+        ulong[]? RecoveryClaimsLoading = null
     );
 
     /// <summary>A game-thread frame over the node's hitch threshold, with the handover phase that held it (§3).</summary>
@@ -14668,7 +14838,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // SE-2096: a World Authority swap freezes the global commands: a node holds its pending ones. WaSwap tells
         // the World Authority a swap closed it, so it exits once its Final is registered.
         bool GlobalFreeze = false,
-        bool WaSwap = false
+        bool WaSwap = false,
+        // SE-2197: how long the node keeps the clients of a lost link to another host (0: not at all).
+        double LinkLossHoldSeconds = 0
     );
 
     // SE-1076: ServerDataWanted asks the node for MyCachedServerItem.GetServerData() in its next heartbeat's ServerData

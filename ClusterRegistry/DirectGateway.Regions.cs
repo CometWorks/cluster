@@ -62,7 +62,9 @@ internal sealed partial class DirectGateway
 
     /// <summary>A node's region: its host's region from the hosts file, else the main relay's.</summary>
     private string RegionOfNode(string node) =>
-        TestNodeRegions?.GetValueOrDefault(node) ?? _registry?.RegionOfNode(node) ?? _options.Region;
+        TestNodeRegions?.GetValueOrDefault(node)
+        ?? _registry?.RegionOfNode(node)
+        ?? _options.Region;
 
     /// <summary>
     /// region-scenario: the region part of one balance pass on the given reports and clock, as the loop runs it.
@@ -78,10 +80,7 @@ internal sealed partial class DirectGateway
         lock (_balanceMigrations)
             foreach ((PartitionReport report, string node) in nodes)
             foreach (PartitionInfo partition in report.Partitions)
-                if (
-                    _balanceMigrations.TryGetValue(partition.Id, out var pin)
-                    && pin.Target == node
-                )
+                if (_balanceMigrations.TryGetValue(partition.Id, out var pin) && pin.Target == node)
                     _balanceMigrations.Remove(partition.Id);
         List<RegionPlan> made = [];
         RegionInputs? inputs = RegionPass(
@@ -258,6 +257,7 @@ internal sealed partial class DirectGateway
                     main ? s.Relay is null or { IsMain: true } : ReferenceEquals(s.Relay, relay)
                 ),
             };
+        IReadOnlyList<RegionLinkState> linkLoss = _registry?.LinkLossStatus() ?? [];
         string[] names =
         [
             .. new[] { _options.Region }
@@ -283,17 +283,45 @@ internal sealed partial class DirectGateway
                     : null,
                 })
                 .ToArray(),
+            // SE-2199: a link is down when the relay's IPC is or when the Registry's link-loss window (SE-2197) for the
+            // region host is open, whichever saw it; both run on regionLink.holdSeconds.
             links = _regionRelays
-                .Select(relay => new
+                .Select(relay =>
                 {
-                    hostA = gatewayHost,
-                    hostB = relay.Id,
-                    rttP50Ms = (double?)null,
-                    rttP99Ms = (double?)null,
-                    state = relay.Server.Connected ? "up"
-                    : Interlocked.Read(ref relay.LostAtTicks) != 0 ? "hold"
-                    : "lost",
-                    holdSecondsLeft = HoldSecondsLeft(relay, now),
+                    RegionLinkState? window = linkLoss.FirstOrDefault(x =>
+                        string.Equals(x.Host, relay.Id, StringComparison.OrdinalIgnoreCase)
+                    );
+                    string relayState = relay.Server.Connected ? "up"
+                        : Interlocked.Read(ref relay.LostAtTicks) != 0 ? "hold"
+                        : "lost";
+                    string state =
+                        window?.State == "lost" || relayState == "lost" ? "lost"
+                        : window?.State == "held" || relayState == "hold" ? "hold"
+                        : "up";
+                    int? left = state != "hold" ? null
+                        : window?.State == "held" ? WholeSeconds(window.HoldSecondsLeft)
+                        : HoldSecondsLeft(relay, now);
+                    return new
+                    {
+                        hostA = gatewayHost,
+                        hostB = relay.Id,
+                        rttP50Ms = (double?)null,
+                        rttP99Ms = (double?)null,
+                        state,
+                        holdSecondsLeft = left,
+                    };
+                })
+                .ToArray(),
+            // SE-2197 (§11): the Registry's side of each region host's link, from its nodes' heartbeats.
+            linkLoss = linkLoss
+                .Select(x => new
+                {
+                    host = x.Host,
+                    state = x.State,
+                    holdSeconds = x.HoldSeconds,
+                    holdSecondsLeft = WholeSeconds(x.HoldSecondsLeft),
+                    openedAt = x.Opened,
+                    resumedAt = x.Resumed,
                 })
                 .ToArray(),
             balancingPaused = _balancePauseReason,
@@ -304,13 +332,17 @@ internal sealed partial class DirectGateway
         };
     }
 
-    private static double? HoldSecondsLeft(RelayContext? relay, DateTime now)
+    /// <summary>Whole seconds, rounded up: Quasar (SE-2198) reads <c>holdSecondsLeft</c> as an integer.</summary>
+    private static int? WholeSeconds(double? seconds) =>
+        seconds is double value ? (int)Math.Ceiling(Math.Max(0, value)) : null;
+
+    private static int? HoldSecondsLeft(RelayContext? relay, DateTime now)
     {
         long lost = relay == null ? 0 : Interlocked.Read(ref relay.LostAtTicks);
         if (lost == 0)
             return null;
-        double left =
-            relay!.Options!.HoldSeconds - (now - new DateTime(lost, DateTimeKind.Utc)).TotalSeconds;
-        return Math.Max(0, Math.Round(left, 1));
+        return WholeSeconds(
+            relay!.Options!.HoldSeconds - (now - new DateTime(lost, DateTimeKind.Utc)).TotalSeconds
+        );
     }
 }

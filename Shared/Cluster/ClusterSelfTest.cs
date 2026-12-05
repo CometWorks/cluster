@@ -26,6 +26,10 @@ internal static partial class ClusterSelfTest
     public static readonly (string Name, Action Body)[] Sections = new (string, Action)[]
     {
         ("membership-determinism", MembershipDeterminism),
+        (
+            "node-link-hold",
+            () => NodeLinkHoldChecks.Run((ok, what) => Assert(ok, "node-link-hold: " + what))
+        ),
         ("offline-save-sections", OfflineSaveSections),
         ("offline-solar-pivots", OfflineSolarPivots),
         ("drain-clock-fallback", DrainClockFallback),

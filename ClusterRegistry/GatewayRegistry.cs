@@ -1323,7 +1323,8 @@ internal sealed partial class GatewayRegistry : IDisposable
         string? configurationFailure = null,
         bool liveness = false,
         AccessLobbyReport? accessLobby = null,
-        LobbySpawnReport? lobbySpawn = null
+        LobbySpawnReport? lobbySpawn = null,
+        ulong[]? recoveryClaimsLoading = null
     )
     {
         lock (_lock)
@@ -1457,6 +1458,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 );
             if (!finalizing || current.LeaseExpires < expires)
                 current.LeaseExpires = expires;
+            LinkLossHeard(current, now);
             foreach (PartitionVersion version in ownerships)
                 if (
                     _state.Partitions.TryGetValue(version.Partition, out PartitionOwnership? owner)
@@ -1467,7 +1469,13 @@ internal sealed partial class GatewayRegistry : IDisposable
                 {
                     owner.LeaseExpires = expires;
                     Touch(owner);
-                    if (owner.Recovering)
+                    // SE-2199: a granted claim rides the heartbeat before its save is loaded (T-0295). It stays
+                    // Recovering until it is loaded: a join routed there earlier finds no body and is offered a
+                    // respawn (a seated pilot rejoining after a dead-node recovery, mr-design's case 6).
+                    if (
+                        owner.Recovering
+                        && recoveryClaimsLoading?.Contains(version.Partition) != true
+                    )
                     {
                         owner.Recovering = false;
                         dirty = true;
@@ -2327,7 +2335,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                             && !(
                                 _state.Nodes.TryGetValue(x.Node, out NodeRegistration? holder)
                                 && holder.Epoch == x.Epoch
-                                && LeaseHeld(holder, now)
+                                && (LeaseHeld(holder, now) || RegionPartitionGrace(holder, x, now))
                             )
                     )
                 )
@@ -5045,7 +5053,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             foreach (NodeRegistration end in new[] { source, target })
                 if (LapsedHeld(end, now))
                     throw new RegistryConflictException(
-                        $"Node '{end.Node}' epoch {end.Epoch} has a lapsed lease held by a network window; "
+                        $"Node '{end.Node}' epoch {end.Epoch} has a lapsed lease held by a network or link-loss window; "
                             + "no handover into or out of it until it heartbeats again"
                     );
             if (_state.Handovers.TryGetValue(id, out HandoverRecord? old))

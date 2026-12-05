@@ -554,6 +554,12 @@ internal sealed partial class PartitionPersistence
                 m_recoveries.Enqueue(recovery);
                 continue;
             }
+            // SE-2199: this node may hold the partition's uncommitted handover import (it was the target of a handover
+            // whose source died before its tee). The recovery's generation supersedes it, so it goes first.
+            ClusterControlServer.DiscardLiveInboundTransfers(
+                recovery.Partition,
+                recovery.Generation
+            );
             Volatile.Write(ref m_recoveryLoadInFlight, 1);
             // SE-1096: one load per update. A recovery start claims many partitions at once, and each load reads,
             // deserializes and creates its grids on the game thread: all of them in one frame held it for seconds.
@@ -4551,6 +4557,9 @@ internal sealed partial class PartitionPersistence
                         Quarantined = QuarantinedPartitionIds(),
                         // SE-2013: a journal catch-up holds the game thread like a recovery load does, so the
                         // registry gives it the same long stall budget.
+                        // SE-2199: the claims above renew their leases from the grant (T-0295), but the bodies are not
+                        // loaded yet; the registry keeps them Recovering, and joins wait, until they are.
+                        RecoveryClaimsLoading = pendingClaims.Select(x => x.Key).ToArray(),
                         RecoveryLoadsPending = m_recoveries.Count
                             + m_censusChecks.Count
                             + Volatile.Read(ref m_recoveryLoadInFlight)
