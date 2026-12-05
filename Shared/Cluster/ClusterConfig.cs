@@ -290,6 +290,10 @@ public static class ClusterConfig
         ["antenna.proxyScanDistantMultiplier"] = "60",
         ["antenna.proxyScanNearBandSyncDistances"] = "10",
         ["antenna.proxyScanFarBandSyncDistances"] = "100",
+        // SE-2294: a remote antenna's proxy closes once it has been this long within SyncDistance of a partition this
+        // node holds, where its grid should be co-located here but is not (co-location blocked), and comes back when it
+        // leaves. Without it the HUD marks a grid the client cannot see. 0 = off.
+        ["antenna.proxyColocationHideSeconds"] = "30",
         // T-0193 OFFLINE PARTITIONS (Plan/Partitioning.md §3.6). A partition this node owns goes offline -
         // Final save, registry row unowned, entities closed, no node hosting it -
         // once, for graceSeconds without a break, it has had no member that is awake or moving, no
