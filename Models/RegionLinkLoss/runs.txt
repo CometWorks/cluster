@@ -1,0 +1,9 @@
+# <configuration> <module> <pass|violates:Property> <ci|manual>     (see ../README.md)
+Fixed.cfg                       RegionLinkLoss.tla pass                        manual
+Integration.cfg                 RegionLinkLoss.tla pass                        manual
+MainLateImport.cfg              RegionLinkLoss.tla violates:NoCopyAfterThaw    ci
+IntegrationFlapZombie.cfg       RegionLinkLoss.tla violates:NoClientOnZombie   ci
+IntegrationReaper.cfg           RegionLinkLoss.tla violates:KeptInsideHold     ci
+IntegrationCapInWindow.cfg      RegionLinkLoss.tla violates:NoDeadInsideWindow ci
+IntegrationZombieCommand.cfg    RegionLinkLoss.tla violates:NoZombieWrite      ci
+IntegrationRestartRollback.cfg  RegionLinkLoss.tla violates:RollbackBound      ci
