@@ -823,6 +823,7 @@ INFRA = re.compile(
     # Loader start failures seen before any mod loads (SE-1846 reruns, 2026-12-05): the Linux
     # compatibility plugin not finding its native libraries, and Harmony's patch sorter failing.
     r"|Missing native dependencies|PatchSortingWrapper\.GetHashCode"
+    r"|Unable to load shared library '(?:lib)?Havok"
     # A port of this worker still held by a process an earlier crashed run left behind.
     r"|Address already in use|a cluster is already up on"
 )
@@ -832,14 +833,19 @@ def infrastructure(folder):
     """A Magnetar start that failed on the host, not on the mod: the hub's GitHub fetch hit the
     anonymous rate limit, the sources config it then wrote was broken, or the loader failed
     before loading any mod."""
-    return any(
-        INFRA.search(log.read_text(errors="replace")) for log in folder.glob("*.log")
+    logs = list(folder.glob("*.log"))
+    # No log at all: the run was cut off before a server wrote one.
+    return not logs or any(
+        INFRA.search(log.read_text(errors="replace")) for log in logs
     )
 
 
 def verdict(facts, baseline, folder=None):
     failed = "error" in facts or "cluster_error" in facts
-    if failed and folder is not None and infrastructure(folder):
+    message = facts.get("error", "") + facts.get("cluster_error", "")
+    if failed and (
+        INFRA.search(message) or (folder is not None and infrastructure(folder))
+    ):
         return "ERROR", "infra", "Magnetar start failed on the host; rerun", ""
     if "error" in facts:
         return "ERROR", "", facts["error"][:200], ""
