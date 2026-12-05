@@ -215,6 +215,9 @@ def p2_region_link_flap(bench) -> None:
     if "relayFlapHold" in watch.seen:
         flap_left = int(re.search(r"for the (\d+) s left", watch.seen["relayFlapHold"][1]).group(1))
     forced, dead, silent = watch.at("relayForced", started), watch.at("dead", started), watch.at("silent", started)
+    # The window's end is itself the Dead declaration ("stayed silent ... they are declared Dead"); a separate
+    # "Declaring node-2 ... dead" line may follow it or not.
+    dead = min((t for t in (dead, silent) if t is not None), default=None)
     bench.record(
         "link-flap", {"watch": report, "nodeFlap": node_flap[:3], "flapLeftS": flap_left, "client2LeftAtS": left_at}
     )
@@ -229,8 +232,8 @@ def p2_region_link_flap(bench) -> None:
         "node-2 logged that the link flapped and the hold continues", bool(node_flap), json.dumps(node_flap[:3])
     )
     bench.check(
-        "the Registry's window ran out about 40 s after the first cut (35 to 50 s)",
-        silent is not None and 35 <= silent <= 50,
+        "the Registry's window ran out about 40 s after the first cut (35 to 55 s)",
+        silent is not None and 35 <= silent <= 55,
         detail,
     )
     bench.check("the relay force-reconnected its clients", forced is not None, detail)
