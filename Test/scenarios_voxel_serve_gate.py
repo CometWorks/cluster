@@ -63,14 +63,25 @@ def _applied(bench, name: str, storage: str) -> int:
     return int((status.get("applied") or {}).get(storage, -1))
 
 
-def _serving(bench, name: str) -> bool:
+def _row(bench, name: str) -> dict:
     rows = _try(lambda: bench.cluster.get("/registry/nodes"), []) or []
-    return any(row.get("Node") == name and row.get("Serving") for row in rows if isinstance(row, dict))
+    return next((row for row in rows if isinstance(row, dict) and row.get("Node") == name), {})
 
 
 def p2_vox_serve_gate(bench) -> None:
     """SE-2326, see the module docstring."""
+    previous = os.environ.get("CLUSTER_VOXEL_CATCHUP_SECONDS")
     os.environ["CLUSTER_VOXEL_CATCHUP_SECONDS"] = str(CATCHUP_S)
+    try:
+        _run(bench)
+    finally:
+        if previous is None:
+            os.environ.pop("CLUSTER_VOXEL_CATCHUP_SECONDS", None)
+        else:
+            os.environ["CLUSTER_VOXEL_CATCHUP_SECONDS"] = previous
+
+
+def _run(bench) -> None:
     bench.start_cluster(nodes=["wa-1", WRITER, REPLAY])
     bench.cluster.post("/automatic/pause")
     # Awake while node-1 writes: a dormant node runs one frame per 250 ms, and each write waits for one.
@@ -138,15 +149,20 @@ def p2_vox_serve_gate(bench) -> None:
         )
     )
 
-    # node-2 on an empty data root; the default dormant 4 Hz loop, as on a fresh spare.
-    bench.cluster.handover_config({"dormant.enabled": "true"})
+    # node-2 on an empty data root; the default dormant 4 Hz loop, as on a fresh spare. One entry per frame, so the
+    # replay of a few hundred entries takes about a minute: well past the 3 s wait.
+    bench.cluster.handover_config({"dormant.enabled": "true", "voxel.applyMs": "1", "voxel.applyCatchUpMs": "1"})
+    old_epoch = _row(bench, REPLAY).get("Epoch")
     started = time.time()
     bench.cluster.restart_node(REPLAY, fresh=True)
     samples: list[dict] = []
 
     def sample() -> bool:
         applied = _applied(bench, REPLAY, storage)
-        samples.append({"t": round(time.time() - started, 1), "serving": _serving(bench, REPLAY), "applied": applied})
+        # Only the new incarnation's row: right after the restart the registry still lists the old one as Serving.
+        row = _row(bench, REPLAY)
+        serving = bool(row.get("Serving")) and row.get("Epoch") != old_epoch
+        samples.append({"t": round(time.time() - started, 1), "serving": serving, "applied": applied})
         return applied >= tail and samples[-1]["serving"]
 
     done = _try(lambda: wait_until(sample, 1200, f"{REPLAY} applied {tail} and serves", interval=0.5), False)
