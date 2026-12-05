@@ -40,6 +40,7 @@ internal sealed partial class GatewayRegistry
     /// <summary>A released claim whose load failed on its node. Caller holds _lock.</summary>
     private void NoteFailedRecovery(ulong partition, string node)
     {
+        _recoveryFailures++;
         int failures = _failedRecoveries.GetValueOrDefault(partition).Failures + 1;
         int baseSeconds = ConfigSeconds(FailedBackoffKey, 5),
             maxSeconds = ConfigSeconds(FailedBackoffMaxKey, 300);

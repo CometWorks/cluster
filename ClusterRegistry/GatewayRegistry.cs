@@ -11,8 +11,11 @@ namespace ClusterRegistry;
 internal sealed partial class GatewayRegistry : IDisposable
 {
     internal static readonly TimeSpan HandoverFinalizationLease = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan SimulationStallDrain = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan SimulationStallKill = TimeSpan.FromSeconds(60);
+
+    // SE-2013: 45 s, was 15 s. A World Authority's startup frames reached 11 s on live and passed 15 s on a slower
+    // host (journal catch-up plus a heap dump), and the Closed WA took the whole cluster down with it.
+    private static readonly TimeSpan SimulationStallDrain = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan SimulationStallKill = TimeSpan.FromSeconds(90);
 
     // The stall budget while a node reports recovery loads in flight - loading a partition freezes
     // its game thread legitimately. Drain must stay well above the largest single-partition load;
@@ -919,27 +922,146 @@ internal sealed partial class GatewayRegistry : IDisposable
             );
     }
 
+    /// <summary>The checks a join request passes before it may register, also as a standby World Authority:
+    /// the managed inventory, an open admission, the token, hashes and contract, and a reachable endpoint.</summary>
+    private void RequireAdmissible(NodeJoinRequest request)
+    {
+        if (
+            _state.ManagedDeployment is { } deployment
+            && !deployment.Slots.Any(slot =>
+                slot.Node == request.Node
+                && slot.Endpoint == request.Endpoint
+                && slot.Role == request.Role
+            )
+        )
+            throw new RegistryConflictException(
+                "Node is outside the managed deployment inventory."
+            );
+        if (_state.Phase is ClusterPhase.Draining or ClusterPhase.Down)
+            throw new RegistryConflictException("Cluster admission is closed");
+        // SE-2095: during a roll the candidate's nodes carry its revision as their config hash.
+        _admission.Validate(request, _state.ManagedRoll?.Candidate);
+        RequireReachableFromGateway(request);
+    }
+
+    /// <summary>A standby that has not asked for this long is gone (it asks every 250 ms).</summary>
+    internal static readonly TimeSpan StandbyFreshness = TimeSpan.FromSeconds(5);
+
+    // SE-2096: the warm standby World Authority, a WA process parked before its world load. Memory only: a
+    // standby asks again within a second, also after a Gateway restart.
+    private WorldAuthorityStandby? _standby;
+
+    // SE-2096: set while a swap runs, which promotes the standby itself once the old World Authority's Final is safe.
+    private bool _standbyHeld;
+
+    /// <summary>SE-2096: while a swap runs, no standby takes over by itself (StandbyPoll).</summary>
+    public void HoldStandby(bool held)
+    {
+        lock (_lock)
+            _standbyHeld = held;
+    }
+
+    /// <summary>
+    /// SE-2096: a World Authority process started as the standby asks here instead of registering, until it is
+    /// promoted. It passes the same admission checks as a registration, so a build the Gateway would refuse is
+    /// refused while it waits and not at the swap. Returns true once it may register as the World Authority:
+    /// a swap promoted it, or there is no World Authority to wait for (none yet, or it died; not while one
+    /// drains or a swap runs), so a standby is also the failover. One standby at a time; a second one waits
+    /// (busy) until the first has registered.
+    /// </summary>
+    public bool StandbyPoll(NodeJoinRequest request)
+    {
+        lock (_lock)
+        {
+            EnsurePersistenceHealthy();
+            if (request.Role != NodeRole.WA)
+                throw new RegistryConflictException(
+                    "Only a World Authority process can be the standby"
+                );
+            if (string.IsNullOrWhiteSpace(request.Node) || request.Instance == Guid.Empty)
+                throw new ArgumentException("A standby needs a node and a process instance GUID");
+            RequireAdmissible(request);
+            DateTimeOffset now = _clock();
+            if (_state.WorldAuthority.Node == request.Node && WorldAuthorityLive())
+                throw new RegistryConflictException(
+                    $"'{request.Node}' is the World Authority, not a standby"
+                );
+            if (
+                _standby is { } other
+                && (other.Node != request.Node || other.Instance != request.Instance)
+                && now - other.Seen < StandbyFreshness
+            )
+                throw new RegistryBusyException(
+                    $"'{other.Node}' is already the standby World Authority"
+                );
+            if (_standby is not { } standby || standby.Instance != request.Instance)
+            {
+                _standby = standby = new WorldAuthorityStandby(
+                    request.Node,
+                    request.Instance,
+                    request.Endpoint,
+                    request.Compatibility,
+                    now
+                );
+                Emit("wa.standby", request.Node, new Dictionary<string, string>());
+            }
+            standby.Seen = now;
+            if (
+                !standby.Promote
+                && !_standbyHeld
+                && !WorldAuthorityLive()
+                && !WorldAuthorityDraining()
+            )
+            {
+                standby.Promote = true;
+                Emit(
+                    "wa.standby.promote",
+                    standby.Node,
+                    new Dictionary<string, string> { ["reason"] = "no World Authority" }
+                );
+            }
+            return standby.Promote;
+        }
+    }
+
+    /// <summary>The World Authority is closed and still writing its Final: its successor waits for it.</summary>
+    private bool WorldAuthorityDraining() =>
+        _state.WorldAuthority.Node is { } node
+        && _state.Nodes.TryGetValue(node, out NodeRegistration? row)
+        && row.Epoch == _state.WorldAuthority.Epoch
+        && row.State == NodeState.Closed;
+
+    /// <summary>The standby World Authority while it still asks, else null.</summary>
+    public WorldAuthorityStandby? Standby()
+    {
+        lock (_lock)
+            return _standby is { } standby && _clock() - standby.Seen < StandbyFreshness
+                ? standby with
+                { }
+                : null;
+    }
+
+    /// <summary>SE-2096: lets the standby register as the World Authority at its next poll.</summary>
+    public void PromoteStandby(string node, Guid instance)
+    {
+        lock (_lock)
+        {
+            if (_standby is not { } standby || standby.Node != node || standby.Instance != instance)
+                throw new RegistryConflictException(
+                    $"'{node}' is no longer the standby World Authority"
+                );
+            standby.Promote = true;
+            Emit("wa.standby.promote", node, new Dictionary<string, string>());
+        }
+    }
+
     public NodeRegistration RegisterNode(NodeJoinRequest request)
     {
         lock (_lock)
         {
             EnsurePersistenceHealthy();
             RequireNotTestRejected(request.Node);
-            if (
-                _state.ManagedDeployment is { } deployment
-                && !deployment.Slots.Any(slot =>
-                    slot.Node == request.Node
-                    && slot.Endpoint == request.Endpoint
-                    && slot.Role == request.Role
-                )
-            )
-                throw new RegistryConflictException(
-                    "Node is outside the managed deployment inventory."
-                );
-            if (_state.Phase is ClusterPhase.Draining or ClusterPhase.Down)
-                throw new RegistryConflictException("Cluster admission is closed");
-            _admission.Validate(request);
-            RequireReachableFromGateway(request);
+            RequireAdmissible(request);
             string node = request.Node;
             string endpoint = request.Endpoint;
             Guid instance = request.Instance;
@@ -980,6 +1102,9 @@ internal sealed partial class GatewayRegistry : IDisposable
             long authorityGeneration = 0;
             if (request.Role == NodeRole.WA)
             {
+                // SE-2096: a promoted standby is the World Authority now, and no longer the standby.
+                if (_standby?.Node == node)
+                    _standby = null;
                 authorityGeneration = ++_state.WorldAuthority.Generation;
                 _state.WorldAuthority.Node = node;
                 _state.WorldAuthority.Epoch = epoch;
@@ -1002,6 +1127,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 Spare = _state.SpareNodes.Contains(node),
                 Host = string.IsNullOrWhiteSpace(request.Host) ? controlled?.Host : request.Host,
                 Pid = request.Pid,
+                Compatibility = request.Compatibility,
             };
             registration.Activated = registration.Spare ? null : now;
             if (controlled != null)
@@ -1195,13 +1321,19 @@ internal sealed partial class GatewayRegistry : IDisposable
         string? deploymentRevision = null,
         bool configurationVerified = false,
         string? configurationFailure = null,
-        bool liveness = false
+        bool liveness = false,
+        AccessLobbyReport? accessLobby = null
     )
     {
         lock (_lock)
         {
             RequireNotTestRejected(node);
             NodeRegistration current = RequireNode(node, epoch);
+            if (liveness)
+            {
+                current.AccessLobby = accessLobby;
+                current.AccessLobbyReportedAt = _clock();
+            }
             if (current.State == NodeState.Dead)
                 throw new RegistryConflictException($"Node '{node}' epoch {epoch} is dead");
             RecordManagedHeartbeat(
@@ -1298,7 +1430,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 }
             }
             DateTimeOffset expires = now + _leaseTtl;
-            if (current.Role == NodeRole.WA)
+            // SE-2096: an Empty World Authority holds nothing; after a swap it only serves its Final to its successor.
+            if (current.Role == NodeRole.WA && current.State != NodeState.Empty)
             {
                 WorldAuthority authority = RequireWorldAuthority(
                     node,
@@ -3226,6 +3359,39 @@ internal sealed partial class GatewayRegistry : IDisposable
                 _state.ClientPartitions[client] = location;
             Persist();
             return location == null ? null : ResolveClientRoute(client, location);
+        }
+    }
+
+    /// <summary>SE-2094: why this Gateway build must not take over the nodes the registry holds, or null. A Gateway
+    /// update by quick reconnect (SE-2104) starts a new build over running nodes that never join again, so the
+    /// contracts they joined with are checked here. Only nodes whose lease is still live count: after a full stop
+    /// the registrations are leftovers of processes that are gone.</summary>
+    public string? AdoptionRefusal()
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = _clock();
+            foreach (NodeRegistration node in _state.Nodes.Values.OrderBy(x => x.Node))
+            {
+                if (
+                    node.State != NodeState.Active
+                    || node.LeaseExpires <= now
+                    || node.Compatibility is null
+                )
+                    continue;
+                string? reason = ClusterProtocol.Compatibility.Parse(node.Compatibility)
+                    is { } contract
+                    ? ClusterProtocol.Compatibility.Mismatch(
+                        contract,
+                        ClusterProtocol.Compatibility.Surfaces,
+                        "node " + node.Node,
+                        "this Gateway"
+                    )
+                    : "node " + node.Node + " holds a malformed compatibility contract";
+                if (reason != null)
+                    return reason;
+            }
+            return null;
         }
     }
 
@@ -5170,6 +5336,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 handover.SourceGeneration
             );
             handover.State = HandoverState.Aborted;
+            _handoverAborts++;
             Touch(handover);
             Persist();
             return handover;
@@ -5509,8 +5676,11 @@ internal sealed partial class GatewayRegistry : IDisposable
                     "handover-reconciled"
                 );
             }
-            if (handover.State != HandoverState.Committed)
+            if (handover.State is not (HandoverState.Committed or HandoverState.Aborted))
+            {
                 handover.State = HandoverState.Aborted;
+                _handoverAborts++;
+            }
             handover.Reconciled = true;
             Touch(handover);
             Persist();
@@ -6270,6 +6440,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                     : !_state.Nodes.Keys.Any(HolderUsable)
             )
                 return [];
+            // SE-2054: old snapshots stop pinning their saves.
+            bool expired = ExpireSnapshots() != 0;
             HashSet<SaveId> retained = _state
                 .Saves.Values.GroupBy(x => x.SaveId.Partition)
                 .SelectMany(x =>
@@ -6368,7 +6540,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             result.AddRange(PlanGlobalRetention());
             // SE-1347: and the copies of retained saves above the copy target (CopyTrim.cs).
             result.AddRange(PlanCopyTrim());
-            bool changed = ArchiveRetired(needed) != 0 || result.Count != 0;
+            bool changed = ArchiveRetired(needed) != 0 || result.Count != 0 || expired;
             // T-0400: the archive retention pass, in the same pass and lock, against the same `needed`: a partition
             // still archived here is reached by no live cover and no snapshot.
             if (SweepArchivedFiles(needed, archiveDue))
@@ -6917,7 +7089,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                     slot.RetryAt,
                     slot.FailureCount,
                     slot.FailureAlert,
-                    slot.SpawnAllowed
+                    slot.SpawnAllowed,
+                    slot.Revision
                 ))
                 .ToArray();
     }
@@ -7499,6 +7672,16 @@ internal sealed partial class GatewayRegistry : IDisposable
             ? producers.Select(index => _state.Lineage[index])
             : [];
 
+    /// <summary>
+    /// The saves that make up <paramref name="partition"/>'s state before <paramref name="until"/>: its newest usable
+    /// save, or else the lineage that produced it, walked back to saves through every split and merge hop.
+    /// </summary>
+    /// <remarks>
+    /// SE-2119: the walk keeps its own stack on the heap. It recursed once per hop, and a live registry grew merge
+    /// chains thousands of hops deep: a Recovery start, which walks every unowned partition, overran the main
+    /// thread's 8 MB stack at 7-8k frames and the Gateway died with "Stack overflow." before it could serve.
+    /// The order of the result is the recursive walk's: the anchor, then each step's cover in step order.
+    /// </remarks>
     private List<SaveCover> ResolveCover(
         ulong partition,
         long until,
@@ -7509,116 +7692,169 @@ internal sealed partial class GatewayRegistry : IDisposable
     )
     {
         // An empty filter means no entity of the target partition descends through this branch;
-        // recursing anyway emitted covers with EntityIds:[] that made the partition claimable
+        // walking it anyway emitted covers with EntityIds:[] that made the partition claimable
         // while contributing nothing - the node then adopted an empty set (see P1-SAV-07).
         if (filter is { Count: 0 })
             return [];
         // PORTED-PERF-FIX: memoise the walk within one top-level resolution.
         //
-        // `visiting` is an on-stack set - it is removed again in the finally - so it
-        // detects CYCLES but does nothing about re-exploration: a lineage DAG whose
-        // merges reconverge is walked once per distinct path, which is exponential in
-        // the depth. Each node also runs two linear scans of _state.Lineage. The result
-        // is a pure function of (_state, partition, until, filter, catalogOnly), so a
-        // per-resolution cache keyed on exactly those is sound.
+        // `visiting` holds the hops on the walk's stack, so it detects CYCLES but does nothing
+        // about re-exploration: a lineage DAG whose merges reconverge is walked once per distinct
+        // path, which is exponential in the depth. The result is a pure function of (_state,
+        // partition, until, filter, catalogOnly), so a cache keyed on exactly those is sound.
         //
         // The only behavioural difference is that a cached subtree is not re-entered, so
         // a cycle that closes only through an already-completed subtree no longer raises
         // "Cyclic partition lineage". That subtree demonstrably terminated when it was
         // computed, so termination of the whole walk is unaffected.
         memo ??= [];
-        (ulong, long, string, bool) key = (
-            partition,
-            until,
-            filter == null ? "*" : string.Join(',', filter.Order()),
-            catalogOnly
-        );
+        (ulong, long, string, bool) key = CoverKey(partition, until, filter, catalogOnly);
         if (memo.TryGetValue(key, out List<SaveCover>? cached))
             return cached;
-        if (!visiting.Add((partition, until)))
-            throw new InvalidDataException("Cyclic partition lineage");
+        Stack<CoverHop> stack = new();
         try
         {
-            List<SaveCover> result = [];
-            SaveRegistration? anchor = catalogOnly
-                ? NewestForRecovery(partition, until)
-                : Newest(partition, until);
-            LineageRecord? split = LineageProducing(partition)
-                .Where(x => x.Kind == LineageKind.Split && x.ClusterTime < until)
-                .OrderByDescending(x => x.ClusterTime)
-                .FirstOrDefault();
-            // T-0339: a split may keep its input's id for one output. A save of that id from before the split holds
-            // the members that left as well, so it is not the partition's state: it is the PARENT's, and is read
-            // through the split like any other parent's (cut to the members the split left under the id). Judged on
-            // the generation, which every lineage operation advances - never on the times, which can tie.
-            if (
-                anchor != null
-                && split != null
-                && anchor.SaveId.Generation < SplitOutputGeneration(split, partition)
-            )
-                anchor = null;
-            long after = 0;
-            if (anchor != null)
+            stack.Push(EnterCoverHop(partition, until, filter, key, visiting, catalogOnly));
+            while (true)
             {
-                result.Add(new SaveCover(anchor, filter?.Order().ToArray()));
-                after = anchor.ClusterTime;
-            }
-            else
-            {
-                if (split != null)
+                CoverHop hop = stack.Peek();
+                if (hop.Next < hop.Steps.Count)
                 {
-                    HashSet<long> child = split.Members[partition].ToHashSet();
-                    if (filter != null)
-                        child.IntersectWith(filter);
-                    // T-0339 (design C): members only leave the source of a transfer, so its output reads the source alone. The
-                    // target reads both: its own members from itself, the moved ones from the source. (Reading the target
-                    // for the source as well, as a registry without transfers does after a rollback, is still exact: every
-                    // hop is cut to the members recorded for it - it only fetches a file that contributes nothing.)
-                    IEnumerable<PartitionVersion> parents =
-                        IsTransfer(split) && split.Inputs[0].Partition == partition
-                            ? split.Inputs.Take(1)
-                            : split.Inputs;
-                    foreach (PartitionVersion parent in parents)
-                        result.AddRange(
-                            ResolveCover(
-                                parent.Partition,
-                                split.ClusterTime,
-                                child,
+                    (ulong stepPartition, long stepUntil, HashSet<long>? stepFilter) = hop.Steps[
+                        hop.Next++
+                    ];
+                    if (stepFilter is { Count: 0 })
+                        continue;
+                    (ulong, long, string, bool) stepKey = CoverKey(
+                        stepPartition,
+                        stepUntil,
+                        stepFilter,
+                        catalogOnly
+                    );
+                    if (memo.TryGetValue(stepKey, out List<SaveCover>? done))
+                        hop.Result.AddRange(done);
+                    else
+                        stack.Push(
+                            EnterCoverHop(
+                                stepPartition,
+                                stepUntil,
+                                stepFilter,
+                                stepKey,
                                 visiting,
-                                catalogOnly,
-                                memo
+                                catalogOnly
                             )
                         );
-                    after = split.ClusterTime;
+                    continue;
                 }
+                stack.Pop();
+                visiting.Remove((hop.Partition, hop.Until));
+                memo[hop.Key] = hop.Result;
+                if (stack.Count == 0)
+                    return hop.Result;
+                stack.Peek().Result.AddRange(hop.Result);
             }
-            foreach (
-                LineageRecord merge in LineageProducing(partition)
-                    .Where(x =>
-                        x.Kind == LineageKind.Merge
-                        && x.ClusterTime > after
-                        && x.ClusterTime < until
-                    )
-                    .OrderBy(x => x.ClusterTime)
-            )
-            foreach (PartitionVersion input in merge.Inputs.Where(x => x.Partition != partition))
-                result.AddRange(
-                    ResolveCover(
-                        input.Partition,
-                        merge.ClusterTime,
-                        filter,
-                        visiting,
-                        catalogOnly,
-                        memo
-                    )
-                );
-            memo[key] = result;
-            return result;
         }
         finally
         {
-            visiting.Remove((partition, until));
+            // Only on a throw: a finished walk has emptied the stack.
+            foreach (CoverHop hop in stack)
+                visiting.Remove((hop.Partition, hop.Until));
         }
+    }
+
+    private static (ulong, long, string, bool) CoverKey(
+        ulong partition,
+        long until,
+        HashSet<long>? filter,
+        bool catalogOnly
+    ) => (partition, until, filter == null ? "*" : string.Join(',', filter.Order()), catalogOnly);
+
+    /// <summary>One hop of the ResolveCover walk: its anchor (in <see cref="Result"/>) and the parent hops still to
+    /// walk, in order.</summary>
+    private sealed class CoverHop(
+        ulong partition,
+        long until,
+        (ulong, long, string, bool) key,
+        List<(ulong Partition, long Until, HashSet<long>? Filter)> steps,
+        List<SaveCover> result
+    )
+    {
+        public readonly ulong Partition = partition;
+        public readonly long Until = until;
+        public readonly (ulong, long, string, bool) Key = key;
+        public readonly List<(ulong Partition, long Until, HashSet<long>? Filter)> Steps = steps;
+        public readonly List<SaveCover> Result = result;
+        public int Next;
+    }
+
+    /// <summary>
+    /// Opens one hop of the cover walk: the partition's anchor save, or else the parents of the split that produced it,
+    /// then the other inputs of every later merge into it. The parents are listed, not walked: the caller walks them.
+    /// </summary>
+    private CoverHop EnterCoverHop(
+        ulong partition,
+        long until,
+        HashSet<long>? filter,
+        (ulong, long, string, bool) key,
+        HashSet<(ulong, long)> visiting,
+        bool catalogOnly
+    )
+    {
+        if (visiting.Contains((partition, until)))
+            throw new InvalidDataException("Cyclic partition lineage");
+        List<SaveCover> result = [];
+        List<(ulong, long, HashSet<long>?)> steps = [];
+        SaveRegistration? anchor = catalogOnly
+            ? NewestForRecovery(partition, until)
+            : Newest(partition, until);
+        LineageRecord? split = LineageProducing(partition)
+            .Where(x => x.Kind == LineageKind.Split && x.ClusterTime < until)
+            .OrderByDescending(x => x.ClusterTime)
+            .FirstOrDefault();
+        // T-0339: a split may keep its input's id for one output. A save of that id from before the split holds
+        // the members that left as well, so it is not the partition's state: it is the PARENT's, and is read
+        // through the split like any other parent's (cut to the members the split left under the id). Judged on
+        // the generation, which every lineage operation advances - never on the times, which can tie.
+        if (
+            anchor != null
+            && split != null
+            && anchor.SaveId.Generation < SplitOutputGeneration(split, partition)
+        )
+            anchor = null;
+        long after = 0;
+        if (anchor != null)
+        {
+            result.Add(new SaveCover(anchor, filter?.Order().ToArray()));
+            after = anchor.ClusterTime;
+        }
+        else if (split != null)
+        {
+            HashSet<long> child = split.Members[partition].ToHashSet();
+            if (filter != null)
+                child.IntersectWith(filter);
+            // T-0339 (design C): members only leave the source of a transfer, so its output reads the source alone. The
+            // target reads both: its own members from itself, the moved ones from the source. (Reading the target
+            // for the source as well, as a registry without transfers does after a rollback, is still exact: every
+            // hop is cut to the members recorded for it - it only fetches a file that contributes nothing.)
+            IEnumerable<PartitionVersion> parents =
+                IsTransfer(split) && split.Inputs[0].Partition == partition
+                    ? split.Inputs.Take(1)
+                    : split.Inputs;
+            foreach (PartitionVersion parent in parents)
+                steps.Add((parent.Partition, split.ClusterTime, child));
+            after = split.ClusterTime;
+        }
+        foreach (
+            LineageRecord merge in LineageProducing(partition)
+                .Where(x =>
+                    x.Kind == LineageKind.Merge && x.ClusterTime > after && x.ClusterTime < until
+                )
+                .OrderBy(x => x.ClusterTime)
+        )
+        foreach (PartitionVersion input in merge.Inputs.Where(x => x.Partition != partition))
+            steps.Add((input.Partition, merge.ClusterTime, filter));
+        visiting.Add((partition, until));
+        return new CoverHop(partition, until, key, steps, result);
     }
 
     /// <summary>
@@ -8148,17 +8384,24 @@ internal sealed partial class GatewayRegistry : IDisposable
                 && x.LeaseExpires > _clock()
             )
             .ToArray();
+        //
+        // SE-2119: the covers are resolved only when a live regular could take a partition, and with ONE memo for
+        // the whole pass. Every status call runs this, and in a Recovery start every partition is unowned: resolving
+        // each one's cover on its own walked the same lineage chains 90k times, under the registry lock, while no
+        // node was there to take any of them.
+        if (liveRegulars.Length == 0)
+            return reasons.ToArray();
+        Dictionary<(ulong, long, string, bool), List<SaveCover>> memo = [];
         PartitionOwnership[] recoverable = _state
             .Partitions.Values.Where(x =>
                 x.Node == null
                 && !IsRetired(x.Partition)
                 && !_state.OfflinePartitions.ContainsKey(x.Partition)
-                && ResolveCover(x.Partition, long.MaxValue, null, []).Count != 0
+                && ResolveCover(x.Partition, long.MaxValue, null, [], memo: memo).Count != 0
             )
             .ToArray();
         if (
-            liveRegulars.Length != 0
-            && recoverable.Length != 0
+            recoverable.Length != 0
             && !liveRegulars.Any(node =>
             {
                 bool countOk =
@@ -8732,6 +8975,11 @@ internal sealed partial class GatewayRegistry : IDisposable
         try
         {
             WritePendingState();
+            // SE-1967: a Down Gateway stays up until its host kills it, and it still writes (the shutdown
+            // operation's result, later passes). Folded in at once, registry.db alone holds the stopped
+            // state that backups and the ring reset read, whenever the kill comes.
+            if (_state.Phase == ClusterPhase.Down)
+                _store.Checkpoint();
         }
         catch (Exception error)
         {
@@ -9232,6 +9480,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// <summary>SE-1168: the managed lifetime recycle in flight, if any, and when the last one started (ManagedRotation.cs).</summary>
         public ManagedRecycle? ManagedRotation { get; set; }
         public DateTimeOffset? LastManagedRotationAt { get; set; }
+
+        /// <summary>SE-2095: the roll round onto a candidate revision, if one is recorded (ManagedRoll.cs).</summary>
+        public ManagedRollState? ManagedRoll { get; set; }
     }
 }
 
@@ -9379,6 +9630,12 @@ internal sealed record NodeRegistration(
     /// (T-0053/T-0059). Reported by each heartbeat; a heartbeat that omits it counts as serving.</summary>
     public bool Serving { get; set; }
 
+    [JsonIgnore]
+    public AccessLobbyReport? AccessLobby { get; set; }
+
+    [JsonIgnore]
+    public DateTimeOffset AccessLobbyReportedAt { get; set; }
+
     /// <summary>When this incarnation started SERVING - registration for a normal node, the
     /// SetNodeSpare(false) activation for a spare, null while still a spare. The rotator counts
     /// lifetime from this, not from Registered: a spare idles first, and counting the idle time
@@ -9389,10 +9646,21 @@ internal sealed record NodeRegistration(
     public string? Host { get; set; }
     public int? Pid { get; set; }
 
+    /// <summary>SE-2094: the compatibility contract the node joined with, kept so a Gateway started on another build
+    /// can check the nodes it takes over (<see cref="GatewayRegistry.AdoptionRefusal"/>).</summary>
+    public string? Compatibility { get; set; }
+
     /// <summary>T-0340: the registry told this incarnation, in its registration answer, to keep its saves in its host's
     /// store (GatewayRegistry.NodeUsesHostStore). False: the node keeps them in its own data dir.</summary>
     public bool HostStore { get; set; }
 }
+
+internal sealed record AccessLobbyReport(
+    long GridId,
+    long Generation,
+    Admin.LobbyPosition? Landing,
+    long MoveRevision = 0
+);
 
 internal sealed record WorldAuthority(
     string? Node,
@@ -9407,6 +9675,19 @@ internal sealed record WorldAuthority(
     public long Generation { get; set; } = Generation;
     public DateTimeOffset LeaseExpires { get; set; } = LeaseExpires;
     public string? ControlEndpoint { get; set; } = ControlEndpoint;
+}
+
+/// <summary>SE-2096: the warm standby World Authority (GatewayRegistry.StandbyPoll).</summary>
+internal sealed record WorldAuthorityStandby(
+    string Node,
+    Guid Instance,
+    string Endpoint,
+    string? Compatibility,
+    DateTimeOffset Seen
+)
+{
+    public DateTimeOffset Seen { get; set; } = Seen;
+    public bool Promote { get; set; }
 }
 
 internal sealed record NetworkIdBlock(
@@ -9860,6 +10141,9 @@ internal sealed record NodeSlotPlan(
     public int FailureCount => Failures.Count;
     public bool FailureAlert => Failures.Count >= 3;
 
+    /// <summary>SE-2095: the deployment revision the slot spawns from during a roll; null is the deployment's own.</summary>
+    public string? Revision { get; set; }
+
     // Serialized for the executor's plan reads; NodePlan() recomputes it on every request, so a
     // stale persisted value is never observable.
     public bool SpawnAllowed { get; init; }
@@ -9926,7 +10210,9 @@ internal sealed record NodeJoinRequest(
     string? ControlEndpoint = null,
     string? Host = null,
     int? Pid = null,
-    bool HostStore = false
+    bool HostStore = false,
+    // SE-2094: the build's compatibility contract (ClusterProtocol.Compatibility.Own).
+    string? Compatibility = null
 );
 
 internal sealed class NodeAdmission
@@ -9985,6 +10271,10 @@ internal sealed class NodeAdmission
     public string WorldSettingsHash => _worldSettingsHash;
     public double SyncDistance => _syncDistance;
 
+    /// <summary>SE-2094: a join request without a compatibility contract is refused. On for a real Gateway;
+    /// the self tests build admissions directly and send no contract.</summary>
+    public bool RequireCompatibility { get; init; }
+
     public static NodeAdmission FromEnvironment()
     {
         static string Required(string name) =>
@@ -10016,10 +10306,13 @@ internal sealed class NodeAdmission
                 Path.Combine(Required("CLUSTER_WORLD"), "Sandbox.sbc")
             ),
             syncDistance
-        );
+        )
+        {
+            RequireCompatibility = true,
+        };
     }
 
-    public void Validate(NodeJoinRequest request)
+    public void Validate(NodeJoinRequest request, string? alsoAdmittedConfigHash = null)
     {
         if (!AcceptsToken(request.Token ?? string.Empty))
             Reject("join token");
@@ -10027,7 +10320,17 @@ internal sealed class NodeAdmission
             Reject("cluster identity");
         if (!string.Equals(request.WorldId, _worldId, StringComparison.Ordinal))
             Reject("world identity");
-        if (!string.Equals(request.ClusterConfigHash, _clusterConfigHash, StringComparison.Ordinal))
+        if (
+            !string.Equals(request.ClusterConfigHash, _clusterConfigHash, StringComparison.Ordinal)
+            && (
+                alsoAdmittedConfigHash == null
+                || !string.Equals(
+                    request.ClusterConfigHash,
+                    alsoAdmittedConfigHash,
+                    StringComparison.Ordinal
+                )
+            )
+        )
             Reject("cluster config hash");
         if (!string.Equals(request.BinaryVersion, _binaryVersion, StringComparison.Ordinal))
             Reject("binary version");
@@ -10043,6 +10346,12 @@ internal sealed class NodeAdmission
             Reject("world settings hash");
         if (!double.IsFinite(request.SyncDistance) || request.SyncDistance != _syncDistance)
             Reject("sync distance");
+        // SE-2094: a build that cannot read what this one writes, or the reverse, must not join.
+        if (
+            (RequireCompatibility || request.Compatibility is not null)
+            && ClusterProtocol.Compatibility.Refusal(request.Compatibility) is { } refusal
+        )
+            Reject("compatibility: " + refusal);
     }
 
     public bool AcceptsToken(string token)

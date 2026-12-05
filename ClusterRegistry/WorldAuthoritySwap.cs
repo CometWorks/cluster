@@ -1,0 +1,362 @@
+using System.Diagnostics;
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Admin = CometWorks.ClusterGateway.AdminContract.V1;
+
+namespace ClusterRegistry;
+
+/// <summary>
+/// SE-2096: a World Authority swap onto the warm standby, with a short global freeze instead of a cold
+/// restart. The standby is a World Authority process that booted (Magnetar, plugins, the DS) and parked
+/// before its world load, asking <c>/registry/world-authority/standby</c> (GatewayRegistry.StandbyPoll).
+///
+/// A swap freezes the regular nodes' global frames for the World Authority here (queued, not failed; the
+/// nodes hold their pending commands while their heartbeat says <c>GlobalFreeze</c>), lets the commands
+/// already at the World Authority finish, closes it (it writes its Final global save, reports Empty and
+/// exits), waits until a node besides it holds that save, promotes the standby (it registers, loads the
+/// world, restores that save and replays the journal tail), and thaws once it serves: the queued frames go
+/// to it under its generation. The freeze lasts from the freeze to the thaw. See
+/// Docs/Gateway/WorldAuthoritySwap.md.
+/// </summary>
+internal sealed partial class DirectGateway
+{
+    private readonly object _freezeLock = new();
+
+    // Set under _freezeLock. While frozen, the regular nodes' frames for the World Authority wait in _frozenFrames.
+    private volatile bool _globalFrozen;
+    private long _frozenGeneration;
+    private TaskCompletionSource _thawed = Thawed();
+    private readonly Queue<(byte[] Payload, string Kind)> _frozenFrames = new();
+
+    // After a thaw, a frame a node still sends under a generation the swap replaced is carried to the new one.
+    private long _thawedFrom;
+    private long _thawedTo;
+    private DateTimeOffset _carryUntil;
+
+    // The World Authority a swap closed: its heartbeat says so until the swap ends. It stays up after its Final, which the
+    // successor fetches from it first: a regular node's copy may be slow to get, as its one control listener can wait
+    // on its game thread, which waits on the frozen commands.
+    private volatile string? _swapClosing;
+    private int _swapRunning;
+
+    private static readonly TimeSpan FrozenCarryWindow = TimeSpan.FromSeconds(10);
+    private const int MaxFrozenFrames = 65536;
+
+    private static TaskCompletionSource Thawed()
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        done.SetResult();
+        return done;
+    }
+
+    /// <summary>Waits until the global frames are thawed, at most <paramref name="limit"/>.</summary>
+    private Task WaitForThaw(TimeSpan limit, CancellationToken cancellationToken = default)
+    {
+        Task thawed;
+        lock (_freezeLock)
+            thawed = _thawed.Task;
+        return thawed.IsCompleted
+            ? Task.CompletedTask
+            : Task.WhenAny(thawed, Task.Delay(limit, cancellationToken));
+    }
+
+    /// <summary>
+    /// A regular node's frame for the World Authority, before RouteGlobalMessage checks it: true when the freeze
+    /// queued it. Otherwise <paramref name="payload"/> and <paramref name="generation"/> may come back carried to
+    /// the current generation, for a frame sent under a generation a swap just replaced.
+    /// </summary>
+    private bool HoldFrozenFrame(ref byte[] payload, ref long generation, string kind, long current)
+    {
+        if (kind is not ("Request" or "Resync" or "Command"))
+            return false;
+        if (_globalFrozen)
+            lock (_freezeLock)
+                if (_globalFrozen)
+                {
+                    // The generation the freeze began under, one the swap passed through, or the new one.
+                    if (generation < _frozenGeneration || generation > current)
+                        return false;
+                    if (_frozenFrames.Count >= MaxFrozenFrames)
+                        throw new InvalidDataException("Global freeze queue is full");
+                    _frozenFrames.Enqueue((payload, kind));
+                    return true;
+                }
+        if (
+            generation >= _thawedFrom
+            && generation < _thawedTo
+            && current == _thawedTo
+            && DateTimeOffset.UtcNow < _carryUntil
+        )
+        {
+            payload = WithGeneration(payload, current);
+            generation = current;
+        }
+        return false;
+    }
+
+    private static byte[] WithGeneration(byte[] payload, long generation)
+    {
+        JsonNode frame = JsonNode.Parse(payload)!;
+        frame["Generation"] = generation;
+        return JsonSerializer.SerializeToUtf8Bytes(frame);
+    }
+
+    private void Freeze(long generation)
+    {
+        lock (_freezeLock)
+        {
+            _frozenGeneration = generation;
+            _thawed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _globalFrozen = true;
+        }
+    }
+
+    /// <summary>Ends the freeze: the queued frames go to the current World Authority under its generation, in
+    /// the order they came. Returns how many; without a World Authority they are dropped and counted as
+    /// rejected, as RouteGlobalMessage would.</summary>
+    private int Thaw()
+    {
+        lock (_freezeLock)
+        {
+            if (!_globalFrozen)
+                return 0;
+            int sent = 0;
+            WorldAuthority authority = _registry!.WorldAuthority();
+            NodeRegistration? wa = _registry
+                .Nodes()
+                .FirstOrDefault(node =>
+                    node.Node == authority.Node
+                    && node.Epoch == authority.Epoch
+                    && node.State == NodeState.Active
+                );
+            NodeLink? link =
+                wa == null
+                    ? null
+                    : GetNodeLink(
+                        EndpointParser.Parse(wa.Endpoint, DirectTransportConstants.DefaultPort)
+                    );
+            while (_frozenFrames.TryDequeue(out (byte[] Payload, string Kind) frame))
+            {
+                if (link == null)
+                {
+                    Interlocked.Increment(ref _rejectedGlobalMessages);
+                    continue;
+                }
+                SendGlobal(
+                    link,
+                    WithGeneration(frame.Payload, authority.Generation),
+                    GlobalDelivery(frame.Kind)
+                );
+                sent++;
+            }
+            _thawedFrom = _frozenGeneration;
+            _thawedTo = authority.Generation;
+            _carryUntil = DateTimeOffset.UtcNow + FrozenCarryWindow;
+            _globalFrozen = false;
+            _thawed.TrySetResult();
+            return sent;
+        }
+    }
+
+    private void AdminWorldAuthoritySwap(HttpListenerContext context, AdminActor actor)
+    {
+        var request =
+            ReadAdminBody<Admin.WorldAuthoritySwapRequest>(context)
+            ?? new Admin.WorldAuthoritySwapRequest();
+        // A node's game thread waiting on a World Authority command waits out the freeze; past 45 s without a frame
+        // the Gateway drains the node as stalled (SimulationStallDrain), so the freeze stays well below that.
+        if (request.MaxFreezeSeconds is <= 0 or > 40)
+        {
+            WriteAdminError(context, 400, "invalid_arguments", "maxFreezeSeconds must be 1-40.");
+            return;
+        }
+        // Checked before the operation starts: a swap that cannot run is refused and changes nothing.
+        WorldAuthority authority = _registry!.WorldAuthority();
+        WorldAuthorityStandby? standby = _registry.Standby();
+        string? refusal = SwapRefusal(authority, standby, request.Standby);
+        if (refusal != null)
+        {
+            WriteAdminError(context, 409, "conflict", refusal);
+            return;
+        }
+        AdminOperationRecord? record = BeginMutation(
+            context,
+            actor,
+            "wa-swap",
+            Fingerprint(request),
+            authority.Node,
+            out bool replayed
+        );
+        if (record == null)
+            return;
+        if (!replayed)
+        {
+            if (Interlocked.CompareExchange(ref _swapRunning, 1, 0) != 0)
+                _registry.FailAdminOperation(
+                    record.OperationId,
+                    "conflict",
+                    "A World Authority swap is already running."
+                );
+            else
+                ThreadPool.QueueUserWorkItem(_ =>
+                    RunWorldAuthoritySwap(
+                        record,
+                        authority,
+                        standby!,
+                        TimeSpan.FromSeconds(request.MaxFreezeSeconds ?? 30)
+                    )
+                );
+        }
+        WriteOperation(context, record);
+    }
+
+    private string? SwapRefusal(
+        WorldAuthority authority,
+        WorldAuthorityStandby? standby,
+        string? expected
+    )
+    {
+        if (Volatile.Read(ref _swapRunning) != 0)
+            return "A World Authority swap is already running.";
+        if (standby == null)
+            return "No standby World Authority is waiting.";
+        if (expected != null && standby.Node != expected)
+            return $"The standby World Authority is '{standby.Node}', not '{expected}'.";
+        NodeRegistration[] nodes = _registry!.Nodes();
+        if (
+            nodes.FirstOrDefault(node =>
+                node.Node == authority.Node && node.Epoch == authority.Epoch
+            )
+            is not { State: NodeState.Active, Serving: true }
+        )
+            return "The World Authority is not serving.";
+        // A node of a build without the freeze would fail its commands, not hold them.
+        string[] unable = nodes
+            .Where(node =>
+                node.Role == NodeRole.Regular
+                && node.State is NodeState.Active or NodeState.Closed
+                && !ClusterProtocol.Compatibility.HoldsAcrossFreeze(node.Compatibility)
+            )
+            .Select(node => node.Node)
+            .ToArray();
+        return unable.Length == 0
+            ? null
+            : "These nodes would fail their commands during the freeze (a build before SE-2096): "
+                + string.Join(", ", unable);
+    }
+
+    private void RunWorldAuthoritySwap(
+        AdminOperationRecord record,
+        WorldAuthority from,
+        WorldAuthorityStandby standby,
+        TimeSpan maxFreeze
+    )
+    {
+        var phases = new Dictionary<string, string>
+        {
+            ["from"] = from.Node!,
+            ["fromGeneration"] = from.Generation.ToString(),
+            ["to"] = standby.Node,
+        };
+        var clock = Stopwatch.StartNew();
+        void Mark(string phase) => phases[phase + "Ms"] = clock.ElapsedMilliseconds.ToString();
+        void Await(Func<bool> done, string what)
+        {
+            while (!done())
+            {
+                if (clock.Elapsed >= maxFreeze)
+                    throw new TimeoutException(
+                        $"{what} did not happen within the freeze limit of {maxFreeze.TotalSeconds:F0} s"
+                    );
+                Thread.Sleep(50);
+            }
+        }
+        string Line() => string.Join(" ", phases.Select(phase => phase.Key + "=" + phase.Value));
+        try
+        {
+            _registry!.HoldStandby(true);
+            Freeze(from.Generation);
+            Console.WriteLine(
+                $"wa_swap freeze from={from.Node} generation={from.Generation} standby={standby.Node}"
+            );
+            // The commands already at the World Authority are answered before it captures its Final, so their
+            // results are in it or in the journal; the heartbeat tells every node to hold within a second.
+            Thread.Sleep(1000);
+            Mark("settled");
+            _swapClosing = from.Node;
+            _registry.CloseNode(from.Node!, from.Epoch, maxFreeze);
+            // Empty = its Final is registered.
+            Await(
+                () =>
+                    _registry
+                        .Nodes()
+                        .Any(node =>
+                            node.Node == from.Node
+                            && node.Epoch == from.Epoch
+                            && node.State == NodeState.Empty
+                        ),
+                "The World Authority's Final global save"
+            );
+            Mark("final");
+            // The standby restores the newest save a live holder besides the old World Authority has: wait until
+            // a regular node holds the Final (it replicates in 0.2-1.2 s).
+            GlobalSaveRegistration? final = _registry.GlobalSaves().LastOrDefault();
+            phases["finalSave"] = final?.SaveId.ToString() ?? "none";
+            Await(
+                () =>
+                    final == null
+                    || _registry.NewestGlobalSaveForRecovery(from.Node)?.SaveId == final.SaveId,
+                "A copy of the Final global save on a node besides the World Authority"
+            );
+            Mark("replicated");
+            _registry.PromoteStandby(standby.Node, standby.Instance);
+            _registry.HoldStandby(false);
+            Await(
+                () => _registry.WorldAuthority().Node == standby.Node,
+                "The standby's registration as the World Authority"
+            );
+            Mark("registered");
+            long registered = clock.ElapsedMilliseconds;
+            WorldAuthority to = _registry.WorldAuthority();
+            phases["toGeneration"] = to.Generation.ToString();
+            Await(
+                () =>
+                    _registry
+                        .Nodes()
+                        .Any(node =>
+                            node.Node == to.Node
+                            && node.Epoch == to.Epoch
+                            && node.State == NodeState.Active
+                            && node.Serving
+                        ),
+                "The new World Authority serving"
+            );
+            Mark("serving");
+            // Every regular node learns the new generation from its heartbeat (1 s) before the answers come.
+            Await(() => clock.ElapsedMilliseconds - registered >= 2000, "The generation spread");
+            phases["queued"] = Thaw().ToString();
+            Mark("thawed");
+            phases["freezeMs"] = phases["thawedMs"];
+            Console.WriteLine("wa_swap thawed " + Line());
+            _registry.CompleteAdminOperation(record.OperationId, phases);
+        }
+        catch (Exception exception)
+        {
+            phases["queued"] = Thaw().ToString();
+            Mark("thawed");
+            Console.Error.WriteLine("wa_swap failed: " + exception.Message + " " + Line());
+            _registry!.FailAdminOperation(
+                record.OperationId,
+                "swap_failed",
+                exception.Message + " (" + Line() + ")"
+            );
+        }
+        finally
+        {
+            _registry!.HoldStandby(false);
+            _swapClosing = null;
+            Volatile.Write(ref _swapRunning, 0);
+        }
+    }
+}

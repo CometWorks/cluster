@@ -117,6 +117,22 @@ internal sealed partial class DirectGateway
             return;
         }
         if (
+            context.Request.HttpMethod == "POST"
+            && path.Equals(prefix + "/roll", StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            AdminRoll(context, actor, abort: false);
+            return;
+        }
+        if (
+            context.Request.HttpMethod == "POST"
+            && path.Equals(prefix + "/roll/abort", StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            AdminRoll(context, actor, abort: true);
+            return;
+        }
+        if (
             context.Request.HttpMethod == "PUT"
             && path.Equals(prefix + "/config", StringComparison.OrdinalIgnoreCase)
         )
@@ -138,6 +154,14 @@ internal sealed partial class DirectGateway
         )
         {
             AdminWorldAuthorityMove(context, actor);
+            return;
+        }
+        if (
+            context.Request.HttpMethod == "POST"
+            && path.Equals(prefix + "/world-authority/swap", StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            AdminWorldAuthoritySwap(context, actor);
             return;
         }
         if (
@@ -475,7 +499,8 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// HandoverImprovements.md §2: PUT merges {key: value} (null removes) into the durable document and
     /// fans it out to every Active node's /cluster/config; a node that misses the fan-out pulls it on
-    /// its next heartbeat (HandoverConfigRevision). The nodes validate keys and values - an unknown key
+    /// its next heartbeat (HandoverConfigRevision), the World Authority too (SE-2036), and applies it
+    /// without the keys its build does not know. The nodes validate keys and values - an unknown key
     /// is reported by the first node that refuses it, in the operation's detail.
     /// </summary>
     private void AdminPutHandoverConfig(HttpListenerContext context, AdminActor actor)
@@ -1022,7 +1047,7 @@ internal sealed partial class DirectGateway
         if (!replayed)
         {
             _admission.Ban(request.UserId, true);
-            _banStore?.Save(_admission.BannedUsers());
+            _banStore?.Save(_admission.BanOverrides());
             if (_clients.TryGetValue(request.UserId, out ClientSession? banned))
                 ForceReconnect(banned, "banned-by-admins");
             _registry!.CompleteAdminOperation(
@@ -1052,7 +1077,7 @@ internal sealed partial class DirectGateway
         if (!replayed)
         {
             _admission.Ban(userId, false);
-            _banStore?.Save(_admission.BannedUsers());
+            _banStore?.Save(_admission.BanOverrides());
             _registry!.CompleteAdminOperation(
                 record.OperationId,
                 new Dictionary<string, string>

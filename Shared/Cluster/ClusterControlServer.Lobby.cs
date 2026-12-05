@@ -9,7 +9,9 @@ using Sandbox;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Definitions;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
 using Sandbox.Game.World;
+using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
@@ -27,10 +29,11 @@ internal sealed partial class ClusterControlServer
         long Epoch,
         long GridEntityId,
         ulong Partition,
-        double X,
-        double Y,
-        double Z,
-        byte[] Blueprint
+        double X = double.NaN,
+        double Y = double.NaN,
+        double Z = double.NaN,
+        byte[] Blueprint = null,
+        long Generation = 0
     );
 
     private sealed record LobbyResult(
@@ -87,8 +90,8 @@ internal sealed partial class ClusterControlServer
 
     private static LobbyResult ApplyLobbyAnchor(LobbyRequest request)
     {
-        if (request == null || request.Mode is not ("inspect" or "create"))
-            return new("invalid", "Specify inspect or create.");
+        if (request == null || request.Mode is not ("inspect" or "create" or "move"))
+            return new("invalid", "Specify inspect, create or move.");
         if (
             request.Epoch <= 0
             || request.Epoch != ClusterRuntime.RegistryNodeEpoch
@@ -151,6 +154,8 @@ internal sealed partial class ClusterControlServer
             if (!MyEntities.TryGetEntityById(request.GridEntityId, out grid))
                 return new("missing", "The selected grid is absent on this node.");
         }
+        else if (request.Mode == "move")
+            return new("invalid", "Moving a station requires its grid entity ID.");
         else
         {
             var candidates = MyEntities
@@ -183,14 +188,28 @@ internal sealed partial class ClusterControlServer
         if (request.Partition != 0 && partition != request.Partition)
             return new("conflict", "The station no longer belongs to the observed partition.");
         uint generation = m_persistence.OwnedGeneration(partition);
-        string status = "pending",
-            reason = "Waiting for the station's owned partition and registered save.";
-        if (
+        bool stableOwner =
             generation != 0
             && !m_persistence.ClaimPending(partition)
             && !m_persistence.Offlining(partition)
-            && !ClusterRuntime.IsFrozen(grid.EntityId)
-            && m_persistence.LobbyAnchorSaved(grid.EntityId, partition, generation)
+            && !ClusterRuntime.IsFrozen(grid.EntityId);
+        if (request.Mode == "move")
+        {
+            if (
+                !stableOwner
+                || request.Partition == 0
+                || request.Generation != generation
+                || m_partitions.HoldTopology
+                || m_partitions.Peek(partition).HasPending
+            )
+                return new("conflict", "The station needs a stable, owned partition before moving.");
+            return MoveLobbyStation(grid, request);
+        }
+        string status = "pending",
+            reason = "Waiting for the station's owned partition and registered save.";
+        if (
+            stableOwner
+            && m_persistence.LobbyAnchorSaved(grid.EntityId, partition, generation, position)
         )
         {
             status = "ready";
@@ -207,6 +226,66 @@ internal sealed partial class ClusterControlServer
             position.Y,
             position.Z
         );
+    }
+
+    // Leave room for characters standing on the station or flying alongside it.
+    private const double MoveClearanceMetres = 250;
+
+    /// <summary>
+    /// Teleports an existing station to the requested site on the game thread, or explains why it stays put.
+    /// The Gateway checks remote clearance before it dispatches. The Gateway inspects the result on subsequent passes.
+    /// </summary>
+    private static LobbyResult MoveLobbyStation(MyCubeGrid grid, LobbyRequest request)
+    {
+        var target = new Vector3D(request.X, request.Y, request.Z);
+        if (!target.IsValid())
+            return new("invalid", "Moving a station requires a finite position.");
+        var group = MyCubeGridGroups.Static.Physical.GetGroup(grid);
+        if (group == null || group.Nodes.Count != 1)
+            return new(
+                "invalid",
+                "Undock or detach every grid connected to the station before moving it."
+            );
+        if (
+            grid.GetFatBlocks<MyLandingGear>()
+                .Any(gear => ((SpaceEngineers.Game.ModAPI.Ingame.IMyLandingGear)gear).IsLocked)
+        )
+            return new("invalid", "Unlock the station's landing gear before moving it.");
+        if (grid.GetFatBlocks<MyCockpit>().Any(seat => seat.Pilot != null))
+            return new("invalid", "A player is seated on the station. Clear its seats first.");
+
+        // The Gateway's 101 km site clearance assumes the same 1 km station radius as a blueprint upload.
+        BoundingBoxD local = grid.PositionComp.LocalAABB;
+        for (int corner = 0; corner < 8; corner++)
+            if (
+                local.GetCorner(corner).LengthSquared()
+                > MaximumStationRadiusMetres * MaximumStationRadiusMetres
+            )
+                return new("invalid", "All station blocks must fit within 1 km of the grid origin.");
+        BoundingBoxD here = grid.PositionComp.WorldAABB;
+        var nearby = new List<MyEntity>();
+        BoundingBoxD around = here.GetInflated(MoveClearanceMetres);
+        MyEntities.GetTopMostEntitiesInBox(ref around, nearby);
+        if (nearby.Any(entity => entity is MyCharacter { IsDead: false }))
+            return new(
+                "invalid",
+                "Players are on or near the station. Move them away before relocating it."
+            );
+
+        BoundingBoxD there = here.Translate(target - grid.PositionComp.GetPosition());
+        if (!MySession.IsInsideWorld(there.Min) || !MySession.IsInsideWorld(there.Max))
+            return new("invalid", "The station would extend beyond the world boundary.");
+        nearby.Clear();
+        MyEntities.GetTopMostEntitiesInBox(ref there, nearby);
+        if (nearby.Any(entity => entity != grid))
+            return new("invalid", "The station's bounds at the new site intersect an existing world entity.");
+
+        MatrixD matrix = grid.WorldMatrix;
+        matrix.Translation = target;
+        grid.Teleport(matrix);
+        if (Vector3D.DistanceSquared(grid.PositionComp.GetPosition(), target) > 1)
+            return new("conflict", "The station did not reach the requested position.");
+        return new("pending", "Waiting for a registered save at the new location.");
     }
 
     private static MyCubeGrid CreateLobbyStation(LobbyRequest request)
@@ -327,12 +406,13 @@ internal sealed partial class PartitionPersistence
 {
     // One mutation can be outstanding per cluster. Hold its Final until the writer confirms catalog registration.
     private PendingSave m_lobbySave;
-    private (long Grid, ulong Partition, uint Generation) m_lobbySaveKey;
+    private (long Grid, ulong Partition, uint Generation, Vector3D Position) m_lobbySaveKey;
     private bool m_lobbySaveConfirmed;
 
-    internal bool LobbyAnchorSaved(long grid, ulong partition, uint generation)
+    internal bool LobbyAnchorSaved(long grid, ulong partition, uint generation, Vector3D position)
     {
-        var key = (grid, partition, generation);
+        // A lone relocated station can retain both its partition and its ownership generation.
+        var key = (grid, partition, generation, position);
         if (m_lobbySaveKey != key)
         {
             m_lobbySave = null;
