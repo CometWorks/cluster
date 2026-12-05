@@ -1167,9 +1167,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     List<ulong[]> trains = [];
                     List<Move> blockedPass = [];
                     bool moverHeld = false;
+                    // SE-2311: a partition whose offline row still stands is mid-load (or mid-unload) on its node: the
+                    // node reports its slices as they are adopted, before the load has set the generation the capture
+                    // checks. Held like a backoff, without counting a failure; the row drops once the load completes.
                     bool HeldMover(ulong id)
                     {
-                        if (!InHandoverBackoff(id))
+                        if (!InHandoverBackoff(id) && _registry?.IsOffline(id) != true)
                             return false;
                         moverHeld = true;
                         return true;
@@ -1320,9 +1323,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 .Select(p => p.Id)
                                 .Where(id => !heavy.Contains(id)),
                         ];
+                        // Lobby mode: balancing leaves the dedicated lobby partition where its guests are, unless its node
+                        // is heavy and being evacuated.
+                        ulong lobbyPartition = _registry?.LobbyPartition() ?? 0;
+                        bool Pinned(ulong id) =>
+                            InHandoverBackoff(id)
+                            || (id != 0 && id == lobbyPartition && !evacuees.Contains(id));
                         bool Held(ulong id)
                         {
-                            if (InHandoverBackoff(id))
+                            if (Pinned(id))
                                 return true;
                             if (evacuees.Contains(id) || !RecentlyArrived(id, reported, model))
                                 return false;
@@ -1361,7 +1370,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         planNodes,
                                         gapModel,
                                         routed,
-                                        InHandoverBackoff,
+                                        Pinned,
                                         ValidationBlocked,
                                         MigrationPinned,
                                         fullPlan: true,
@@ -1456,7 +1465,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         planNodes,
                                         gapModel,
                                         routed,
-                                        InHandoverBackoff,
+                                        Pinned,
                                         ValidationBlocked,
                                         MigrationPinned,
                                         fullPlan: false,
@@ -8021,6 +8030,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.ConfigurationFailure,
                     request.Liveness,
                     request.AccessLobby,
+                    request.LobbySpawn,
                     request.RecoveryClaimsLoading
                 );
                 if (!request.Liveness)
@@ -15254,6 +15264,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         AccountingClockSample? AccountingClock = null,
         string? ServerData = null,
         AccessLobbyReport? AccessLobby = null,
+        LobbySpawnReport? LobbySpawn = null,
         ulong[]? RecoveryClaimsLoading = null
     );
 
