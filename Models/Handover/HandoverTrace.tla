@@ -15,6 +15,8 @@
 (***************************************************************************)
 EXTENDS Handover, HandoverTraceData
 
+CONSTANT ZombieLapse    \* TRUE: a running node may lose its lease (a cut link). See Unlogged.
+
 VARIABLES
     i,      \* Gateway events consumed
     j       \* node -> events of that node's log consumed
@@ -74,6 +76,18 @@ Handled(n, ev) ==
 \* A handler step without a log line. A node whose log is there shows every change of its records.
 Quiet(n) == n \in Logged => srcT'[n] = srcT[n] /\ tgtT'[n] = tgtT[n] /\ live'[n] = live[n]
 
+\* Outside the Handover model, which takes a node whose lease lapsed as stopped (its README,
+\* "Simplifications"): the Registry stops hearing from a node that runs on, as behind a cut region
+\* link. With it a recorded run of that kind can still be followed up to the step where it leaves
+\* the model's safety properties.
+ZombieLeaseLapse(n) ==
+    /\ ZombieLapse
+    /\ alive[n]
+    /\ reg.node[n].epoch = epoch[n] /\ reg.node[n].state = "Active" /\ reg.node[n].lease
+    /\ SetReg([reg EXCEPT !.node[n].lease = FALSE])
+    /\ UNCHANGED <<alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes>>
+    /\ EnvUnchanged
+
 Unlogged ==
     \/ GwCaptured \/ GwPrepared \/ GwFail \/ GwGiveUpCommitted \/ GwThawFailed
     \/ GwDiscardFailed /\ gw'.phase = "CleanThaw"
@@ -86,7 +100,7 @@ Unlogged ==
     \/ \E t \in T : Reconcile(t) \/ RcLossy(t)
     \/ RcSend \/ RcAck \/ RcFailHard \/ RcFailSpurious
     \/ \E n \in Nodes : NodeCrash(n) \/ LeaseLapse(n) \/ Expire(n) \/ NodeRestart(n)
-                            \/ Recover(n) \/ FencedPurge(n)
+                            \/ Recover(n) \/ FencedPurge(n) \/ ZombieLeaseLapse(n)
     \/ GatewayCrash
 
 Consumed(jj) ==
@@ -119,5 +133,11 @@ TraceSpec == TraceInit /\ [][TraceNext]_tvars
 
 \* Violated exactly when some behavior of the model consumes every event of every log.
 NotAccepted == ~(i = Len(GwTrace) /\ \A n \in Nodes : j[n] = Len(NodeTrace[n]))
+
+\* As a state constraint: only behaviors that stay inside the model's safety properties count.
+\* A trace that is accepted without it and rejected with it shows the run itself breaking one.
+Safe ==
+    /\ OneSimulating /\ CommitNeedsRegistry /\ NoThawAndCommit /\ RegistryKnowsLive
+    /\ NoCopyAfterThaw
 
 =============================================================================

@@ -12,6 +12,7 @@ Exit code 1 when a trace was rejected.
 Environment: MODELS_HEAP (default 1g), MODELS_STATE_DIR (default OUT_DIR/tlc), MODELS_TLC_LOCK
 (a lock file: TLC runs under flock on it, for machines where several sessions share the cores).
 """
+
 import json
 import os
 import re
@@ -30,6 +31,14 @@ VARIANTS = [
     ("PR 263", dict(LateImportFence="TRUE", RecoverReleases="FALSE", CaptureFence="FALSE")),
 ]
 FAILURE_BUDGETS = [0, 1, 2]
+# Every combination, the cheapest explanation first: inside the model before a running node that
+# loses its lease (ZombieLapse), few failures before many.
+LADDER = [
+    (zombie, failures, variant, switches)
+    for zombie in ("FALSE", "TRUE")
+    for failures in FAILURE_BUDGETS
+    for variant, switches in VARIANTS
+]
 
 
 def tla_string(value):
@@ -38,26 +47,32 @@ def tla_string(value):
 
 def data_module(shape):
     def seq(events, with_node):
-        return "<<" + ", ".join(
-            f'[e |-> "{e[0]}", t |-> {e[1]}, n |-> "{e[2] if with_node else ""}"]' for e in events
-        ) + ">>"
+        return (
+            "<<"
+            + ", ".join(
+                f'[e |-> "{e[0]}", t |-> {e[1]}, n |-> "{e[2] if with_node else ""}"]'
+                for e in events
+            )
+            + ">>"
+        )
 
-    node = " @@ ".join(
-        f'"{n}" :> {seq(shape["node"].get(n, []), False)}' for n in shape["nodes"]
+    node = " @@ ".join(f'"{n}" :> {seq(shape["node"].get(n, []), False)}' for n in shape["nodes"])
+    return "\n".join(
+        [
+            "---- MODULE HandoverTraceData ----",
+            "EXTENDS TLC",
+            f"GwTrace == {seq(shape['gw'], True)}",
+            f"NodeTrace == {node}",
+            "Logged == {" + ", ".join(tla_string(n) for n in sorted(shape["node"])) + "}",
+            "====",
+            "",
+        ]
     )
-    return "\n".join([
-        "---- MODULE HandoverTraceData ----",
-        "EXTENDS TLC",
-        f"GwTrace == {seq(shape['gw'], True)}",
-        f"NodeTrace == {node}",
-        "Logged == {" + ", ".join(tla_string(n) for n in sorted(shape["node"])) + "}",
-        "====",
-        "",
-    ])
 
 
-def config(shape, switches, failures):
+def config(shape, switches, failures, zombie, safe):
     constants = dict(
+        ZombieLapse=zombie,
         Nodes="{" + ", ".join(tla_string(n) for n in shape["nodes"]) + "}",
         MaxTransfers=max(shape["transfers"], 1),
         MaxNodeCrashes=failures,
@@ -68,14 +83,28 @@ def config(shape, switches, failures):
     return "\n".join(
         ["SPECIFICATION TraceSpec", "CONSTANTS"]
         + [f"    {k} = {v}" for k, v in constants.items()]
-        + ["CHECK_DEADLOCK FALSE", "INVARIANT NotAccepted", ""]
+        + ["CHECK_DEADLOCK FALSE", "INVARIANT NotAccepted"]
+        + (["CONSTRAINT Safe"] if safe else [])
+        + [""]
     )
 
 
 def run_tlc(work, jar):
-    command = ["java", "-Xmx" + os.environ.get("MODELS_HEAP", "1g"), "-XX:+UseParallelGC",
-               "-cp", str(jar), "tlc2.TLC", "-workers", "1", "-metadir", str(work / "states"),
-               "-config", "Trace.cfg", "HandoverTrace"]
+    command = [
+        "java",
+        "-Xmx" + os.environ.get("MODELS_HEAP", "1g"),
+        "-XX:+UseParallelGC",
+        "-cp",
+        str(jar),
+        "tlc2.TLC",
+        "-workers",
+        "1",
+        "-metadir",
+        str(work / "states"),
+        "-config",
+        "Trace.cfg",
+        "HandoverTrace",
+    ]
     if lock := os.environ.get("MODELS_TLC_LOCK"):
         command = ["flock", lock] + command
     done = subprocess.run(command, cwd=work, capture_output=True, text=True)
@@ -89,16 +118,29 @@ def check(shape, work, jar):
     for name in ("Handover.tla", "HandoverTrace.tla"):
         shutil.copy(HANDOVER / name, work / name)
     (work / "HandoverTraceData.tla").write_text(data_module(shape))
-    stuck = None
-    for failures in FAILURE_BUDGETS:
-        for variant, switches in VARIANTS:
-            (work / "Trace.cfg").write_text(config(shape, switches, failures))
-            out = run_tlc(work, jar)
-            if "Invariant NotAccepted is violated" in out:
-                return dict(accepted=True, variant=variant, failures=failures)
-            if "Model checking completed. No error has been found." not in out:
-                return dict(accepted=False, error=f"TLC failed, see {work / 'tlc.log'}")
+    stuck, accepted = None, None
+    for zombie, failures, variant, switches in LADDER:
+        # Once accepted, the rest of the ladder looks for an explanation that also stays safe.
+        (work / "Trace.cfg").write_text(
+            config(shape, switches, failures, zombie, accepted is not None)
+        )
+        out = run_tlc(work, jar)
+        if "Invariant NotAccepted is violated" in out:
+            if accepted is not None:
+                return dict(accepted, safe=True)
+            accepted = dict(
+                accepted=True, variant=variant, failures=failures, zombie=zombie == "TRUE"
+            )
+            shutil.copy(work / "tlc.log", work / "accepted.log")
+            (work / "Trace.cfg").write_text(config(shape, switches, failures, zombie, True))
+            if "Invariant NotAccepted is violated" in run_tlc(work, jar):
+                return dict(accepted, safe=True)
+        elif "Model checking completed. No error has been found." not in out:
+            return dict(accepted=False, error=f"TLC failed, see {work / 'tlc.log'}")
+        elif accepted is None:
             stuck = stuck_at(shape, out)
+    if accepted is not None:
+        return dict(accepted, safe=False, log=str(work / "accepted.log"))
     return dict(accepted=False, stuck=stuck, log=str(work / "tlc.log"))
 
 
@@ -109,8 +151,9 @@ def stuck_at(shape, out):
     counts = {n: int(c) for n, c in re.findall(r'"(\w+)" :> (\d+)', node_done)}
     waiting = []
     if gw_done < len(shape["gw"]):
-        waiting.append(f"Gateway event {gw_done + 1} of {len(shape['gw'])}: "
-                       + shape["gw"][gw_done][0])
+        waiting.append(
+            f"Gateway event {gw_done + 1} of {len(shape['gw'])}: " + shape["gw"][gw_done][0]
+        )
     for node, events in shape["node"].items():
         done = counts.get(node, 0)
         if done < len(events):
@@ -133,35 +176,57 @@ def main():
         results[key] = check(shape, state / key, jar)
     (out / "results.json").write_text(json.dumps(results, indent=1) + "\n")
 
-    handovers = Counter()
+    handovers, unsafe = Counter(), 0
     by_run = defaultdict(lambda: [0, 0])
     how = Counter()
     for episode in episodes:
         result = results[episode["shape"]]
         count = len(episode["transfers"])
+        good = result["accepted"] and result["safe"]
         handovers[result["accepted"]] += count
-        by_run[episode["run"]][0 if result["accepted"] else 1] += count
+        by_run[episode["run"]][0 if good else 1] += count
         if result["accepted"]:
-            how[(result["variant"], result["failures"])] += count
+            unsafe += 0 if result["safe"] else count
+            how[(result["zombie"], result["failures"], result["variant"])] += count
     if "--per-run" in sys.argv:
         for run, (ok, bad) in sorted(by_run.items()):
-            print(f"{'PASS' if bad == 0 else 'FAIL'}  {run}  {ok} accepted, {bad} rejected")
-    print(f"{sum(handovers.values())} handovers in {len(by_run)} runs with handovers, "
-          f"{len(results)} shapes: {handovers[True]} accepted, {handovers[False]} rejected")
-    for (variant, failures), count in sorted(how.items(), key=lambda x: (x[0][1], x[0][0])):
-        print(f"  accepted by {variant} with failure budget {failures}: {count}")
+            print(
+                f"{'PASS' if bad == 0 else 'FAIL'}  {run}  {ok} handovers follow the model, "
+                f"{bad} do not"
+            )
+    print(
+        f"{sum(handovers.values())} handovers in {len(by_run)} runs with handovers, "
+        f"{len(results)} shapes: {handovers[True]} accepted ({unsafe} of them only through an "
+        f"unsafe state), {handovers[False]} rejected"
+    )
+    for (zombie, failures, variant), count in sorted(how.items()):
+        print(
+            f"  accepted by {variant} with failure budget {failures}"
+            + (", a running node losing its lease" if zombie else "")
+            + f": {count}"
+        )
     for key, result in results.items():
-        if result["accepted"]:
+        if result["accepted"] and result["safe"]:
             continue
         hit = [e for e in episodes if e["shape"] == key]
-        print(f"  REJECTED shape {key} ({len(hit)} episodes): "
-              + result.get("stuck", result.get("error", "")))
+        print(
+            f"  {'UNSAFE' if result['accepted'] else 'REJECTED'} shape {key} "
+            f"({len(hit)} episodes): "
+            + (
+                f"every behavior that explains it breaks a safety property; one is in "
+                f"{result['log']}"
+                if result["accepted"]
+                else result.get("stuck", result.get("error", ""))
+            )
+        )
         for episode in hit[:5]:
-            print(f"      {episode['run']} partition {episode['partition']} "
-                  f"transfer {' '.join(episode['transfers'])}")
+            print(
+                f"      {episode['run']} partition {episode['partition']} "
+                f"transfer {' '.join(episode['transfers'])}"
+            )
         if len(hit) > 5:
             print(f"      ... and {len(hit) - 5} more, see episodes.jsonl")
-    return 1 if handovers[False] else 0
+    return 1 if handovers[False] or unsafe else 0
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ Output: OUT_DIR/episodes.jsonl (one line per episode: run, partition, transfer i
 OUT_DIR/shapes/<shape>.json (the distinct event sequences, which is what gets model checked).
 README.md in this folder describes the events and the episode rule.
 """
+
 import hashlib
 import json
 import re
@@ -120,6 +121,12 @@ def read_run(gateway, node_logs):
     for episode in episodes:
         for transfer in episode["transfers"]:
             for name, kinds in node.get(transfer, {}).items():
+                # A handover starts with capture on its source and prepare on its target. A log
+                # that shows a later phase first was cut (the rigs keep the tail of long logs),
+                # and a node with a cut log cannot be held to "every change is logged".
+                if kinds[0] not in ("capture", "prepare"):
+                    dropped["(node log cut: " + name + ")"] += 1
+                    continue
                 episode["node"].setdefault(name, []).extend((k, transfer) for k in kinds)
     return episodes, dropped
 
@@ -132,14 +139,22 @@ def shape_of(episode):
     def node_name(real):
         return names.setdefault(real, f"n{len(names) + 1}")
 
-    logged = {node_name(n): [[k, transfer_no[t]] for k, t in evs]
-              for n, evs in sorted(episode["node"].items())}
-    gw = [[k, 0, node_name(s)] if k == "lease-expired" else [k, transfer_no[s], ""]
-          for k, s in episode["gw"]]
+    logged = {
+        node_name(n): [[k, transfer_no[t]] for k, t in evs]
+        for n, evs in sorted(episode["node"].items())
+    }
+    gw = [
+        [k, 0, node_name(s)] if k == "lease-expired" else [k, transfer_no[s], ""]
+        for k, s in episode["gw"]
+    ]
     while len(names) < 2:
         node_name(f"unnamed-{len(names)}")
-    return {"transfers": len(transfer_no), "nodes": sorted(names.values()), "gw": gw,
-            "node": logged}
+    return {
+        "transfers": len(transfer_no),
+        "nodes": sorted(names.values()),
+        "gw": gw,
+        "node": logged,
+    }
 
 
 def main():
@@ -161,21 +176,31 @@ def main():
                     key = hashlib.sha1(text.encode()).hexdigest()[:12]
                     shapes[key] = text
                     transfers += len(episode["transfers"])
-                    index.write(json.dumps({
-                        "run": str(gateway.parent if node_logs or gateway.name == "gateway.log"
-                                   else gateway),
-                        "log": gateway.name,
-                        "partition": episode["partition"],
-                        "transfers": episode["transfers"],
-                        "nodeLogs": sorted(episode["node"]),
-                        "shape": key,
-                    }) + "\n")
+                    index.write(
+                        json.dumps(
+                            {
+                                "run": str(
+                                    gateway.parent
+                                    if node_logs or gateway.name == "gateway.log"
+                                    else gateway
+                                ),
+                                "log": gateway.name,
+                                "partition": episode["partition"],
+                                "transfers": episode["transfers"],
+                                "nodeLogs": sorted(episode["node"]),
+                                "shape": key,
+                            }
+                        )
+                        + "\n"
+                    )
     for key, text in shapes.items():
         (out / "shapes" / f"{key}.json").write_text(text + "\n")
     print(f"{runs} runs, {transfers} handovers, {len(shapes)} distinct shapes -> {out}")
     if dropped_total:
-        print("states outside the model, dropped: "
-              + ", ".join(f"{s} {n}" for s, n in sorted(dropped_total.items())))
+        print(
+            "outside the model or unusable, dropped: "
+            + ", ".join(f"{s} {n}" for s, n in sorted(dropped_total.items()))
+        )
 
 
 if __name__ == "__main__":
