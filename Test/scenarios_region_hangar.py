@@ -90,6 +90,9 @@ def p2_region_hangar(bench) -> None:
         return start(nodes)
 
     cluster.start = start_with_config
+    # The shared directory outlasts prepare(): no Hangar entries of an earlier run.
+    cluster.kill()
+    shutil.rmtree(shared, ignore_errors=True)
     bench.start_cluster()
     bench.quiesce(timeout=120)
     api = bench.start_client(1, gateway=multiregion.region_listen(), render=False)

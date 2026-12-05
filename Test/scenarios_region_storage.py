@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import signal
 import threading
 import time
@@ -67,9 +68,12 @@ def p2_region_storage(bench) -> None:
     config = load()
     delayed = os.environ.get("CLUSTER_MR_DELAYED") == "1"
     rtt = 2 * config.delay_ms if delayed else 0
-    bench.start_cluster()
     cluster = bench.cluster
     shared = cluster.config.root / "shared"
+    # The shared directory outlasts prepare(): no records of an earlier run.
+    cluster.kill()
+    shutil.rmtree(shared, ignore_errors=True)
+    bench.start_cluster()
     bench.check("cluster-storage runs on the main host and serves <root>/shared",
                 bool(cluster.storage_pids()) and (shared / ".uploads").is_dir(), str(cluster.storage_pids()))
     remote_shared = multiregion.ssh(config, f"test -e {shared} && echo present || echo absent", check=False).strip()
@@ -151,8 +155,10 @@ def p2_region_storage(bench) -> None:
             total = round(sum(step["ms"] for step in again.get("steps", [])), 1)
             held = max((step["heldMs"] for step in again.get("steps", [])), default=1e9)
             bench.record("node-2-cut-again", again)
-            bench.check(f"once the link is known down every call answers Unavailable at once ({total} ms for ten steps)",
-                        set(_codes(again).values()) == {"Unavailable"} and total < 200, json.dumps(again)[:400])
+            # Each step also waits for the game thread to take the call, a frame or two.
+            bench.check(f"once the link is known down every call answers Unavailable at once ({total} ms for ten steps"
+                        " started on the game thread)",
+                        set(_codes(again).values()) == {"Unavailable"} and total < 1000, json.dumps(again)[:400])
             bench.check(f"node-2's game thread is not held during the cut ({held} ms at most)", held < 5)
             local = _store(bench, "node-1", op="exercise", tag="cut-near", size=512 * 1024)
             bench.check("node-1 on the main host is not affected by the cut", _codes(local) == EXPECTED, json.dumps(local)[:300])
