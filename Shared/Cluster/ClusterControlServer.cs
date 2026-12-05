@@ -4604,7 +4604,10 @@ internal sealed partial class ClusterControlServer
                 created.Add(entity.EntityId);
                 MySessionComponentTrashPatch.ProtectArrival(entity.EntityId); // T-0254: no trash sweep mid-import
                 if (transfer != null)
+                {
+                    RecordActivatedModStorage(transfer, createdEntity);
                     Freeze(transfer, new[] { createdEntity });
+                }
                 ReseatImported(createdEntity, entity);
                 JetpackResyncService.Remember(createdEntity, entity);
                 count++;
@@ -4918,7 +4921,15 @@ internal sealed partial class ClusterControlServer
                     throw new InvalidDataException(
                         "Imported entity is missing: " + expected.EntityId
                     );
-                Dictionary<long, Dictionary<Guid, string>> loaded = LoadedModStorage(entity);
+                // SE-2180: the storage as the import activated the entity, before any frame ran; an entity this
+                // import did not create (kept live, or already here) has only the storage it holds now.
+                Dictionary<long, Dictionary<Guid, string>> loaded =
+                    transfer.ActivatedModStorage.TryGetValue(
+                        entity.EntityId,
+                        out Dictionary<long, Dictionary<Guid, string>> activated
+                    )
+                        ? activated
+                        : ModStorageOf(entity);
                 entity.BeforeSave();
                 MyObjectBuilder_EntityBase builder = entity.GetObjectBuilder();
                 if (transfer.Frozen.TryGetValue(entity.EntityId, out FrozenState frozen))
@@ -4950,10 +4961,9 @@ internal sealed partial class ClusterControlServer
     }
 
     /// <summary>
-    /// SE-2180: the mod storage of an imported entity and its blocks before the gate serializes it, for
-    /// <see cref="ImportRoundTrip.KeepLoadedModStorage"/>.
+    /// SE-2180: the mod storage of an entity and its blocks, for <see cref="ImportRoundTrip.KeepLoadedModStorage"/>.
     /// </summary>
-    private static Dictionary<long, Dictionary<Guid, string>> LoadedModStorage(MyEntity entity)
+    private static Dictionary<long, Dictionary<Guid, string>> ModStorageOf(MyEntity entity)
     {
         Dictionary<long, Dictionary<Guid, string>> loaded = new();
         void Add(MyEntity owner)
@@ -4967,6 +4977,15 @@ internal sealed partial class ClusterControlServer
                 Add(block);
         return loaded;
     }
+
+    /// <summary>
+    /// SE-2180: records an imported entity's mod storage as the import activates it, right after its Add and
+    /// before its freeze, so before any frame runs on this node. What the import restored is this storage. A mod
+    /// may rewrite it later from its own update loop: Defense Shields' controllers save their state from
+    /// SaveAndSendAll on the first sync after a load, which bumps the client-sync counter MId by one.
+    /// </summary>
+    private static void RecordActivatedModStorage(Transfer transfer, MyEntity entity) =>
+        transfer.ActivatedModStorage[entity.EntityId] = ModStorageOf(entity);
 
     private static bool RebuildsVendingItems(MyObjectBuilder_VendingMachine block) =>
         Sandbox.Definitions.MyDefinitionManager.Static.GetCubeBlockDefinition(block.GetId())
@@ -7010,6 +7029,10 @@ internal sealed partial class ClusterControlServer
 
         /// <summary>SE-2180: frozen members without an entity id (see <see cref="RecordFrozen"/>).</summary>
         public List<(MyEntity Entity, FrozenState State)> FrozenWithoutId = new();
+
+        /// <summary>SE-2180, target: per created entity, its mod storage at activation (see <see cref="RecordActivatedModStorage"/>).</summary>
+        public Dictionary<long, Dictionary<long, Dictionary<Guid, string>>> ActivatedModStorage =
+            new();
         public ulong BodyChecksum;
         public int ImportCount;
 

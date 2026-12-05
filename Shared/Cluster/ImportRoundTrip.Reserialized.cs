@@ -15,20 +15,24 @@ namespace ClusterPlugin;
 internal static partial class ImportRoundTrip
 {
     /// <summary>
-    /// Puts back the mod storage values the entity held before the gate serialized it.
+    /// Puts back the mod storage values the entity held when the import activated it.
     /// </summary>
     /// <remarks>
-    /// Mods write their runtime state into <c>MyModStorageComponent</c> from
-    /// <c>MyGameLogicComponent.IsSerialized</c>, which <c>GetObjectBuilder</c> calls. WeaponCore
-    /// (<c>CompData.Save</c>) and Defense Shields (<c>EmitterState.SaveState</c>) do, and both reset that state
-    /// when a block loads: WeaponCore's <c>ResetToFreshLoadState</c> clears heat, reload ids and revisions,
-    /// a Defense Shields emitter's <c>StorageSetup</c> clears Suspend, Mode and BoundingRange. The gate's
-    /// <c>GetObjectBuilder</c> on the target therefore writes the freshly loaded state over the storage the
-    /// import restored, and a save and reload of the same grid on one server does the same. What the import
-    /// carried is the storage as loaded, so that is what is compared. A value the import lost differs
-    /// before the serialization too and stays a residual.
+    /// Mods keep their runtime state in <c>MyModStorageComponent</c> and reset it when a block loads: WeaponCore's
+    /// <c>ResetToFreshLoadState</c> clears weapon ids, heat, reload ids and revisions, a Defense Shields emitter's
+    /// <c>StorageSetup</c> clears Suspend, Mode and BoundingRange. They write it back from
+    /// <c>MyGameLogicComponent.IsSerialized</c>, which the gate's own <c>GetObjectBuilder</c> calls (WeaponCore,
+    /// the DS emitter, ToolCore), or from their update loop, which runs on the importing node even while the
+    /// entity is frozen (DS controllers: <c>SaveAndSendAll</c> bumps the client-sync counter <c>MId</c>). A save
+    /// and reload on one server does the same. What the import carried is the storage as activated, right after
+    /// the Add and before any frame, so that is what is compared.
+    ///
+    /// What the gate no longer sees: a change a mod makes to its own storage between activation and the
+    /// comparison. That is the mod's response to being loaded, not data the transfer carried, and the source's
+    /// storage is compared against the activated copy, so a value the import lost or changed still differs and
+    /// stays a residual.
     /// </remarks>
-    /// <param name="loaded">Storage per entity id (the entity itself and its blocks) read before serializing.</param>
+    /// <param name="loaded">Storage per entity id (the entity itself and its blocks) at activation.</param>
     /// <returns>"entityId/key" of every value put back.</returns>
     internal static List<string> KeepLoadedModStorage(
         MyObjectBuilder_EntityBase builder,

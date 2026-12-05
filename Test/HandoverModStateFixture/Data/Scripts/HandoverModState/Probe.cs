@@ -1,7 +1,9 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Sandbox.Definitions;
+using Sandbox.Game.EntityComponents;
 using Sandbox.ModAPI;
 using VRage.Game;
 using VRage.Game.Components;
@@ -16,24 +18,45 @@ namespace HandoverModStateFixture
     /// <summary>
     /// SE-2180 lane fixture. spawn.txt (an X offset) builds one static single-block grid per refused handover cause
     /// and logs their ids; report-NAME.txt (the grid ids) logs what the import must keep of each block.
+    /// The cargo container stands in for a mod that rewrites its storage from its update loop after a load, as the
+    /// Defense Shields controllers bump their client-sync counter: the spawning server writes 1, and any server that
+    /// later loads the block writes the value plus one on its first update after the Add.
     /// </summary>
     [MySessionComponentDescriptor(MyUpdateOrder.AfterSimulation)]
     public class Probe : MySessionComponentBase
     {
-        // WeaponCore weapon, Defense Shields emitter, DNSK dispenser, Parachutes door with two leaves.
+        // WeaponCore weapon, Defense Shields emitter, DNSK dispenser, Parachutes door with two leaves, and the
+        // vanilla cargo container whose storage this fixture rewrites after a load.
         private static readonly string[] Blocks =
         {
             "MyObjectBuilder_ConveyorSorter/LargeRailgun",
             "MyObjectBuilder_UpgradeModule/EmitterL",
             "MyObjectBuilder_VendingMachine/FoodDispenser",
             "MyObjectBuilder_AdvancedDoor/LgParachute",
+            "MyObjectBuilder_CargoContainer/LargeBlockSmallContainer",
         };
+        private const string Rewritten = "SE-2180 LargeBlockSmallContainer";
+        private static readonly Guid Mark = new Guid("5e218000-0000-4000-8000-000000002180");
 
         private readonly HashSet<string> done = new HashSet<string>();
+        private readonly HashSet<long> written = new HashSet<long>();
+        private readonly List<IMyCubeGrid> arrived = new List<IMyCubeGrid>();
         private int elapsed;
+
+        public override void LoadData() => MyAPIGateway.Entities.OnEntityAdd += Added;
+
+        protected override void UnloadData() => MyAPIGateway.Entities.OnEntityAdd -= Added;
+
+        private void Added(IMyEntity entity)
+        {
+            var grid = entity as IMyCubeGrid;
+            if (grid != null && grid.DisplayName == Rewritten)
+                arrived.Add(grid);
+        }
 
         public override void UpdateAfterSimulation()
         {
+            Rewrite();
             if (++elapsed % 30 != 0)
                 return;
             if (Once("spawn"))
@@ -41,6 +64,36 @@ namespace HandoverModStateFixture
             foreach (var name in new[] { "a", "b" })
                 if (Once("report-" + name))
                     Report(name, Read("report-" + name));
+        }
+
+        // The first update after a cargo grid's Add, which is after the import's activation and freeze on a node
+        // the grid arrived on: bump the storage this fixture wrote, once per server and block.
+        private void Rewrite()
+        {
+            for (int i = arrived.Count - 1; i >= 0; i--)
+            {
+                var block = arrived[i].GetCubeBlock(Vector3I.Zero)?.FatBlock;
+                if (block == null)
+                    continue;
+                arrived.RemoveAt(i);
+                string value;
+                if (
+                    !written.Add(block.EntityId)
+                    || block.Storage == null
+                    || !block.Storage.TryGetValue(Mark, out value)
+                )
+                    continue;
+                string next = (int.Parse(value) + 1).ToString(CultureInfo.InvariantCulture);
+                block.Storage[Mark] = next;
+                MyLog.Default.WriteLineAndConsole(
+                    "handover_mod_state rewrote storage entity="
+                        + block.EntityId
+                        + " from="
+                        + value
+                        + " to="
+                        + next
+                );
+            }
         }
 
         private bool Once(string command) =>
@@ -59,7 +112,7 @@ namespace HandoverModStateFixture
                 return reader.ReadToEnd().Trim();
         }
 
-        private static void Spawn(double offset)
+        private void Spawn(double offset)
         {
             var ids = new List<string>();
             for (int i = 0; i < Blocks.Length; i++)
@@ -93,6 +146,14 @@ namespace HandoverModStateFixture
                 grid.CubeBlocks.Add(block);
                 MyAPIGateway.Entities.RemapObjectBuilder(grid);
                 var live = MyAPIGateway.Entities.CreateFromObjectBuilderAndAdd(grid);
+                var cargo = (live as IMyCubeGrid)?.GetCubeBlock(Vector3I.Zero)?.FatBlock;
+                if (cargo != null && grid.DisplayName == Rewritten)
+                {
+                    if (cargo.Storage == null)
+                        cargo.Storage = new MyModStorageComponent();
+                    cargo.Storage[Mark] = "1";
+                    written.Add(cargo.EntityId);
+                }
                 ids.Add(live == null ? "failed:" + Blocks[i] : live.EntityId.ToString());
             }
             MyLog.Default.WriteLineAndConsole(

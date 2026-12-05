@@ -1,10 +1,12 @@
 """SE-2180: hand over one block of each cause that made the cluster refuse mod grids, standalone vs cluster.
 
 A WeaponCore weapon and a Defense Shields emitter rewrite their mod storage while the gate serializes
-them, a DNSK dispenser gets its items from its definition at load, and a Parachutes door's leaves are
-created without entity ids on the importing node. PASS when every handover is verified with no
-residuals, no node logs the old refusal or the duplicate key, the door leaves are thawed, and node-2
-reports the same blocks as the standalone server.
+them, a DNSK dispenser gets its items from its definition at load, a Parachutes door's leaves are
+created without entity ids on the importing node, and the fixture rewrites a cargo container's storage
+from its update loop after the block arrives, as the Defense Shields controllers do. PASS when every
+handover is verified with no residuals, no node logs the old refusal or the duplicate key, the door
+leaves are thawed, node-2 rewrote the cargo storage before the gate, and node-2 reports the same
+blocks as the standalone server.
 """
 
 import re
@@ -104,12 +106,14 @@ def measure(bench, roles, issuer, reference):
     }
     refused = {text: len(node_lines(bench, "node-2", text)) for text in REFUSALS}
     thawed = node_lines(bench, "node-2", "frozen_without_id thawed=")
+    rewritten = node_lines(bench, "node-2", "handover_mod_state rewrote storage")
     blocks, storage = report(bench, "node-2", "b", ids)
     same = sorted(blocks.values()) == reference["blocks"]
     ok = (
         all(residuals == 0 for residuals in gate.values())
         and not any(refused.values())
         and thawed
+        and rewritten
         and all(re.search(r"thawed=(\d+) of=\1 ", line) for line in thawed)
     )
     return {
@@ -117,6 +121,7 @@ def measure(bench, roles, issuer, reference):
         "gate": gate,
         "refused": refused,
         "thawed": thawed,
+        "rewritten": rewritten,
         "blocks": sorted(blocks.values()),
         "storage": storage,
         "result": "PASS" if ok and same else "DIFF",

@@ -19,6 +19,7 @@ internal static partial class ClusterSelfTest
     private static void HandoverModState()
     {
         HandoverModStorage();
+        HandoverModStorageToolCore();
         HandoverVendingItems();
         HandoverFrozenWithoutId();
     }
@@ -99,17 +100,26 @@ internal static partial class ClusterSelfTest
             .Storage[key];
 
     /// <summary>
-    /// A WeaponCore weapon (2023664724 on WeaponCore 3154371364) and an NPC's Defense Shields emitter (2043339470 on
-    /// 3154379105): both mods write their state into mod storage while the gate serializes the target, after their
-    /// load reset it, so the target's builder shows the reset state where the import restored the source's.
+    /// Whole values from the gate's diff dumps of the host runs before the fix. A WeaponCore railgun (3154371364) and a
+    /// Defense Shields emitter (3154379105, under 2043339470) write their reset state while the gate serializes the
+    /// target; a Defense Shields controller writes it from its update loop after the load, before the gate. Either
+    /// way the target's builder shows the reset state where the import restored the source's.
     /// </summary>
     private static void HandoverModStorage()
     {
         Guid weaponCore = new Guid("75BBB4F5-4FB9-4230-BEEF-BB79C9811501"),
-            emitter = new Guid("85BBB4F5-4FB9-4230-BEEF-BB79C9811506");
-        // The logged 48-character prefixes: ProtoWeaponRepo (field 1999) with one length byte apart.
-        const string weaponSource = "+nzWAQoJCAAQAB0AAAAAEsgBCAESSC0AAPpEMkEIABAAGAAg",
-            weaponTarget = "+nzXAQoJCAAQAB0AAAAAEskBCAESSC0AAPpEMkEIABAAGAAg";
+            emitter = new Guid("85BBB4F5-4FB9-4230-BEEF-BB79C9811506"),
+            controller = new Guid("85BBB4F5-4FB9-4230-BEEF-BB79C9811505");
+        // ProtoWeaponRepo (field 1999): the weapon id (1999.2.3.2.4, 0 against 3) and a reload id (1999.2.4.5.4) differ.
+        const string weaponSource =
+                "+nzWAQoJCAAQAB0AAAAAEsgBCAESSC0AAPpEMkEIABAAGAAgACgAMABIAFAAWAB4AIABAJABAKABALABAMABANABANgBBOgBAPABAPgBAagCALACANACAOACAOgCABo6EgkNAAAAABAAIAAYADAAOABAAEgAUiMaGwkAAAAAAAAAACEAAAAAAAAAADkAAAAAAAAAACAAKAAwACIsCAEQACAAKgUgzZeJfTIbCQAAAAAAAAAAIQAAAAAAAAAAOQAAAAAAAAAAOAAqEAgBIAEoADAAOABAAEgAUAAIIg==",
+            weaponTarget =
+                "+nzXAQoJCAAQAB0AAAAAEskBCAESSC0AAPpEMkEIABAAGAAgACgAMABIAFAAWAB4AIABAJABAKABALABAMABANABANgBBOgBAPABAPgBAagCALACANACAOACAOgCABo6EgkNAAAAABAAIAMYADAAOABAAEgAUiMaGwkAAAAAAAAAACEAAAAAAAAAADkAAAAAAAAAACAAKAAwACItCAEQACAAKgYg/Iz2nwYyGwkAAAAAAAAAACEAAAAAAAAAADkAAAAAAAAAADgAKhAIASABKAAwADgAQABIAFAACCI=";
+        // ControllerStateValues: MId (field 33), the client-sync counter NetworkUpdate bumps, 1 against 2.
+        const string controllerSource =
+                "DQAAAAA4AEAASABQAFgAYABoAHAAeACAAQCIAQCQAQCYAQChAc07f2aeoPY/qgEbCQAAAAAAAAAAIQAAAAAAAAAAOQAAAAAAAAAAuAEAxQEAAAAA0AEA3QEAAAAA9QEAAAAA+AEAgAIAiAIBkAIAnQIAAAAApQIAAAAAqgIPDQAAAAAlAAAAAD0AAAAAvQIAAAAA8gIHDQAAAAAQAPICBw0AAAAAEADyAgcNAAAAABAA8gIHDQAAAAAQAPICBw0AAAAAEADyAgcNAAAAABAA",
+            controllerTarget =
+                "DQAAAAA4AEAASABQAFgAYABoAHAAeACAAQCIAQCQAQCYAQChAc07f2aeoPY/qgEbCQAAAAAAAAAAIQAAAAAAAAAAOQAAAAAAAAAAuAEAxQEAAAAA0AEA3QEAAAAA9QEAAAAA+AEAgAIAiAICkAIAnQIAAAAApQIAAAAAqgIPDQAAAAAlAAAAAD0AAAAAvQIAAAAA8gIHDQAAAAAQAPICBw0AAAAAEADyAgcNAAAAABAA8gIHDQAAAAAQAPICBw0AAAAAEADyAgcNAAAAABAA";
         // Whole values: the source's emitter was suspended (Suspend=1, Mode=0, BoundingRange=0); StorageSetup cleared it.
         const string emitterSource = "GAAgASgAMAA4AEEAAAAAAAAAAFAAWAA=",
             emitterTarget = "GAAgACgAMABQAFgA";
@@ -132,12 +142,20 @@ internal static partial class ClusterSelfTest
                     weaponTarget
                 ),
                 (
-                    "Defense Shields",
+                    "Defense Shields emitter",
                     72057594088260124L,
                     72057594088260224L,
                     emitter,
                     emitterSource,
                     emitterTarget
+                ),
+                (
+                    "Defense Shields controller",
+                    72057594088259806L,
+                    72057594088259906L,
+                    controller,
+                    controllerSource,
+                    controllerTarget
                 ),
             }
         )
@@ -157,7 +175,7 @@ internal static partial class ClusterSelfTest
                     + DriftReport(before)
             );
 
-            // The import restored the source's value; the mod rewrote it while the gate serialized.
+            // The import activated the block with the source's value; the mod rewrote it afterwards.
             MyObjectBuilder_CubeGrid imported = Target();
             List<string> kept = ImportRoundTrip.KeepLoadedModStorage(
                 imported,
@@ -178,6 +196,21 @@ internal static partial class ClusterSelfTest
             Assert(
                 after.Count == 0,
                 name + ": residuals remain after the fix: " + DriftReport(after)
+            );
+
+            // A snapshot taken when the mod had already rewritten its storage (the DS controller's update loop runs
+            // before the gate serializes) puts nothing back: the activation snapshot is what the gate needs.
+            imported = Target();
+            kept = ImportRoundTrip.KeepLoadedModStorage(
+                imported,
+                new Dictionary<long, Dictionary<Guid, string>>
+                {
+                    [blockId] = new Dictionary<Guid, string> { [key] = target },
+                }
+            );
+            Assert(
+                kept.Count == 0 && StorageValue(imported, key) == target,
+                name + ": a snapshot of the rewritten storage must leave the builder alone"
             );
 
             // Controls: storage the import did not restore stays a residual.
@@ -205,6 +238,70 @@ internal static partial class ClusterSelfTest
             Assert(
                 after.Count == 1,
                 name + ": a value the import LOST must stay a residual, got: " + DriftReport(after)
+            );
+            // The import activated the block with a value that differs from the source's (a changed byte, as a
+            // corrupted transfer would carry): the snapshot holds it, so the gate still refuses.
+            string changed =
+                source.Substring(0, source.Length - 4)
+                + (source.EndsWith("AAAA") ? "AQAA" : "AAAA");
+            imported = Target();
+            ImportRoundTrip.KeepLoadedModStorage(
+                imported,
+                new Dictionary<long, Dictionary<Guid, string>>
+                {
+                    [blockId] = new Dictionary<Guid, string> { [key] = changed },
+                }
+            );
+            after = ImportRoundTrip.ResidualsOfXml(
+                StorageXml(Source(), key),
+                StorageXml(imported, key)
+            );
+            Assert(
+                after.Count == 1 && after[0].Contains("/Storage/"),
+                name
+                    + ": an activated value that differs from the source's must stay a residual, got: "
+                    + DriftReport(after)
+            );
+        }
+    }
+
+    /// <summary>
+    /// Main's ToolCore rule (SE-2291) strips the Activated field before comparing; ToolCore writes its storage from
+    /// IsSerialized, so the activation snapshot covers the same case. The two compose: with both, the source's active
+    /// record still matches, and a mode the import changed still differs.
+    /// </summary>
+    private static void HandoverModStorageToolCore()
+    {
+        Guid tool = new Guid("75bbb4f5-4fb9-4230-aaaa-bb79c9811618");
+        const long gridId = 72057618599883818L,
+            blockId = 72057618599883918L;
+        const string active = "CAEQABgQIAAoDzABOg8NAAAAACUAAAA/PQAAgD9AAQ==",
+            inactive = "CAAQABgQIAAoDzABOg8NAAAAACUAAAA/PQAAgD9AAQ==",
+            otherMode = "CAEQABgIIAAoDzABOg8NAAAAACUAAAA/PQAAgD9AAQ==";
+        MyObjectBuilder_CubeGrid Grid(string value) =>
+            ModGrid(gridId, StorageBlock(blockId, tool, value));
+        foreach ((string activated, int expected) in new[] { (active, 0), (otherMode, 1) })
+        {
+            MyObjectBuilder_CubeGrid imported = Grid(inactive);
+            ImportRoundTrip.KeepLoadedModStorage(
+                imported,
+                new Dictionary<long, Dictionary<Guid, string>>
+                {
+                    [blockId] = new Dictionary<Guid, string> { [tool] = activated },
+                }
+            );
+            List<string> residuals = ImportRoundTrip.ResidualsOfXml(
+                StorageXml(Grid(active), tool),
+                StorageXml(imported, tool)
+            );
+            Assert(
+                residuals.Count == expected,
+                "ToolCore activated as "
+                    + activated
+                    + " must leave "
+                    + expected
+                    + " residuals, got: "
+                    + DriftReport(residuals)
             );
         }
     }

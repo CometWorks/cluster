@@ -353,13 +353,15 @@ Shields, DNSK with its base mod, and Parachutes. The fixture spawns one static
 single-block grid per cause that made the cluster refuse these mods' grids: a
 WeaponCore railgun and a Defense Shields emitter, which rewrite their mod storage
 while the gate serializes them, a DNSK food dispenser, whose items come from its
-definition at load, and a parachute door, whose leaves the importing node creates
-without entity ids. The standalone control spawns them and reports each block,
+definition at load, a parachute door, whose leaves the importing node creates
+without entity ids, and a vanilla cargo container whose storage the fixture
+rewrites from its update loop on the node the block arrives at, before the gate
+compares it (what the Defense Shields controllers do with their sync counter). The standalone control spawns them and reports each block,
 its door leaves and how many leaves still have their physics off. The cluster
 spawns them on node 1 and hands every partition holding them to node 2. It
 passes when the gate verifies each handover with no residuals, node 2 logs no
 refusal and no duplicate key, every leaf without an id is thawed
-(`frozen_without_id thawed=N of=N`), and node 2 reports the same blocks as the
+(`frozen_without_id thawed=N of=N`), node 2 logged the cargo rewrite, and node 2 reports the same blocks as the
 standalone server. Before the fix the handover itself fails, which the lane
 reports as DIFF.
 
