@@ -42,6 +42,9 @@ for i in $(seq "$first" "$last"); do
     slot=$("$tools/slot.sh" claim "t2-$name-w$i")
     (
         export CLUSTER_TEST_ROOT=$HOME/.se-test/t2-$name-w$i
+        # One process per worker name: a second launcher would get the same slot and run root.
+        exec 9>"$CLUSTER_TEST_ROOT.lock"
+        flock -n 9 || { echo "worker $i is already running"; exit 0; }
         export CLUSTER_TEST_RESULTS=$results
         export CLUSTER_TEST_PORT_BASE=$((3000 + 10 * slot))
         cd "$test_dir"
