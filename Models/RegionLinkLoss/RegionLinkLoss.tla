@@ -121,9 +121,9 @@ DropAt(n) == [c \in Clients |-> IF cl[c].at = n /\ cl[c].st # "gone" THEN Gone(c
 \* The clients of source s follow the partition to d where their relay reaches it.
 Switch(s, d) ==
     [c \in Clients |->
-        IF cl[c].at = s /\ cl[c].st = "play"
+        IF cl[c].at = s /\ cl[c].st # "gone"
            THEN IF link \/ (cl[c].via = "main" /\ d = M) \/ (cl[c].via = "region" /\ d = R)
-                   THEN [cl[c] EXCEPT !.at = d] ELSE Gone(c)
+                   THEN [cl[c] EXCEPT !.at = d, !.st = "play"] ELSE Gone(c)
            ELSE cl[c]]
 
 -----------------------------------------------------------------------------
@@ -320,6 +320,7 @@ GwBegin(s, d) ==
     /\ budget.transfers < MaxTransfers
     /\ reg.rec.state \in {"None", "Aborted", "Done"}
     /\ ~Paused /\ ~SweepDue /\ ~Lapsed
+    /\ \A c \in Clients : cl[c].st # "held"      \* no handover of a held session starts
     /\ reg.owner.node = s /\ NodeActive(s, reg.owner.ep) /\ NodeActive(d, EpochOf(d))
     /\ budget' = [budget EXCEPT !.transfers = @ + 1]
     /\ reg' = [reg EXCEPT !.rec = [NoRec EXCEPT !.state = "Begun", !.src = s, !.dst = d,
