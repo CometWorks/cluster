@@ -211,6 +211,22 @@ class HubSnapshot(unittest.TestCase):
                 t2.preflight(results)
 
 
+class Multiregion(unittest.TestCase):
+    def test_what_counts_as_a_multi_region_test(self):
+        found = [
+            "python Test/multiregion/rig.py --bed netns --delay on P2-REGION-AUTHORITY-FENCE",
+            "bash /x/Test2366/multiregion/netns-bed.sh /var/tmp/bed /var/tmp/runs",
+            "python run_suite.py P2-REMOTE-JOIN",
+            "python run_suite.py P2-THREE-REGIONS",
+        ]
+        ignored = [
+            "python run_suite.py --package se1host/package/se2362 P1-REC-14 P3-HND-03",
+            "/x/se2199-magnetar/MagnetarInterim.bin -config /var/tmp/se1host/runs/p1-rec-14",
+        ]
+        self.assertTrue(all(t2.MULTIREGION.search(c) for c in found))
+        self.assertFalse(any(t2.MULTIREGION.search(c) for c in ignored))
+
+
 class Claims(unittest.TestCase):
     def test_takeover_only_from_a_dead_worker(self):
         with tempfile.TemporaryDirectory() as temp:

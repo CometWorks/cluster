@@ -641,6 +641,57 @@ def write_tsv(path, columns, rows):
             out.write("\t".join(row.get(c, "") for c in columns) + "\n")
 
 
+#: Multi-region timing tests have precedence on a host: their processes and netem delays.
+MULTIREGION = re.compile(
+    r"multiregion/(?:rig|netns-bed|netem|wgtunnel)|netns-bed\.sh|netem\.py|wgtunnel\.py"
+    r"|P2-(?:REGION|REMOTE|THREE)"
+)
+
+
+def multiregion_seen():
+    """What shows a multi-region test running on this host, or None."""
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            command = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode()
+        except OSError:
+            continue
+        # Agent shells quote these names in their own scripts; this runner never runs them.
+        if "shell-snapshots" in command or "mod_t2" in command:
+            continue
+        if MULTIREGION.search(command):
+            return command[:160]
+    tc = shutil.which("tc") or "/sbin/tc"
+    try:
+        qdiscs = subprocess.run(
+            [tc, "qdisc", "show"], capture_output=True, text=True
+        ).stdout
+    except OSError:
+        qdiscs = ""
+    return "netem qdisc" if "netem" in qdiscs else None
+
+
+def hold_for_multiregion(results):
+    """Before a mod starts: wait while a multi-region test runs here, until it has been gone
+    for MOD_T2_QUIET_MIN (30) minutes. RESULTS/hold-<host>-<pid> exists while holding.
+    """
+    seen = multiregion_seen()
+    if not seen:
+        return
+    quiet = float(os.environ.get("MOD_T2_QUIET_MIN", "30")) * 60
+    marker = results / f"hold-{socket.gethostname()}-{os.getpid()}"
+    marker.write_text(f"{datetime.now(timezone.utc):%FT%TZ} {seen}\n")
+    print("HOLD multi-region test:", seen, flush=True)
+    last = time.monotonic()
+    while time.monotonic() - last < quiet:
+        time.sleep(60)
+        if multiregion_seen():
+            last = time.monotonic()
+    marker.unlink(missing_ok=True)
+    print("RESUME after", quiet / 60, "quiet minutes", flush=True)
+
+
 def kill_leftovers(root):
     """Kill processes still running from this worker's own test root (its servers and Gateway
     live there; no other worker or session uses it)."""
@@ -1002,6 +1053,7 @@ def main():
         for row in mods:
             if row["id"] in done:
                 continue
+            hold_for_multiregion(args.results)
             disk_guard(args.results, HOST.test_root.parent)
             if not claim(claims, row["id"]):
                 continue  # another worker on this results folder has it, or it is done
