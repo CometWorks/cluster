@@ -11,6 +11,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | Model | Covers |
 | --- | --- |
 | [Handover](Handover/README.md) | The partition handover transaction, its abort and reconciliation paths, and partition ownership |
+| [ClusterPhases](ClusterPhases/README.md) | Cluster phases, warm and recovery start, graceful and emergency stop with the clean-shutdown marker, and a Gateway restart on the Registry's last flush |
 
 ## Running
 

@@ -12,7 +12,9 @@ SE-2317, the inside of a handover is the [Handover](../Handover/README.md) model
 and its clean-Down proof are SE-2324; [What SE-2324 builds on](#what-se-2324-builds-on) lists the
 interface.
 
-RESULTS
+On `main` without a Gateway kill every property holds, for a managed and for a plain Gateway. With
+one kill inside the 60 s flush interval the model finds three defects, listed under
+[Findings](#findings); all properties hold again when ownership changes are commit points.
 
 ## Sources
 
@@ -157,7 +159,62 @@ carry no fairness.
 
 RUNS
 
-FINDINGS
+## Findings
+
+### What a Gateway kill inside the flush window leads to
+
+The Registry flushes every 60 s. `CompleteShutdown`, a managed start and a consumed marker are
+commit points; a registration, a claim, a release, a lease expiry, a handover Begin and Commit and
+a save row are not. A killed Gateway therefore restarts on a Registry up to a minute behind its
+nodes. StateDurability.md accepts a rollback of about a minute per partition. The model gives these
+outcomes for a partition, by what was in the lost window:
+
+| Lost in the window | Outcome | Run |
+| --- | --- | --- |
+| Save rows only | None. The owner keeps its copy and its next save is accepted ("a writer can be ahead of the catalogue") | no run of its own |
+| A recovery claim | Two copies. The row is unowned again, a second node claims it at the same generation and loads the same save while the first still simulates, until the first node's next heartbeat reply drops its copy. `OneSimulating` and `GenerationUnique` fail in 9 steps | `MainKillTwoCopies.cfg`, `MainKillGeneration.cfg` |
+| The owner's registration | Rollback. The node is fenced at its first heartbeat, discards everything unsaved and exits; the partition is recovered from the newest save row that was flushed | `MainKillRollback.cfg` |
+| A handover Commit, source already released | Rollback, no copy for a while. The target closes its live copy at its next heartbeat (the row names the source), reconciliation aborts the record, the row's lease lapses and a node recovers the partition from the catalogue | no run of its own; the steps are `Heartbeat`, `Reconcile`, `PartitionExpire`, `Claim` |
+| A handover Commit, source still frozen | No loss. Reconciliation aborts: the target's copy is discarded and the source thaws | no run of its own; `Reconcile` |
+| A handover Begin | Stuck. The source is frozen and the Registry has no record, so nothing reconciles it. `Unfreezes` fails | `MainKillFrozen.cfg` |
+| A drained node's Final, release and Empty | Rollback. The node has exited; the Registry sees it Active, later Dead, and recovers the partition from an older save. The host's late-save report (T-0347, not modeled) can bring the Final back | `MainKillFinal.cfg` |
+| A registration, then a stop before the node's next heartbeat | A clean marker while that node still simulates: the stop has no node to wait for. `CleanMeansStopped` fails | `MainKillCleanRunning.cfg` |
+
+A rollback is the accepted trade. Two copies at one generation, a source frozen for good and a clean
+marker over running or lost state are not covered by it.
+
+- **F1, [SE-2352](https://tasks.cometworks.se/tasks/SE-2352).** A generation granted twice and two
+  live copies after a lost recovery claim; a clean marker while a forgotten node runs; a lost drain
+  Final. The code allows each step: `_expiryHoldUntil` delays lease expiry only, and the late-save
+  hold covers only rows that had an owner at load, so nothing holds the second claim.
+- **F2, [SE-2353](https://tasks.cometworks.se/tasks/SE-2353).** A handover Begin lost in the kill
+  leaves the source frozen. `ReconcileHandovers` walks the Registry's records only and the nodes
+  have no timer. Same end state as [SE-2328](https://tasks.cometworks.se/tasks/SE-2328).
+- **F3, [SE-2354](https://tasks.cometworks.se/tasks/SE-2354)**, low. A plain Gateway is set to
+  Bootstrapping at every start and leaves it only at a registration, so after a respawn it stays
+  Bootstrapping while its nodes run (`UnmanagedRespawnBoot.cfg`, L2). It also consumes the marker at
+  once, so a warm start that is restarted becomes a recovery start (`UnmanagedReplay.cfg`, S9). A
+  managed Gateway keeps its state on the same start generation and has neither.
+
+All three were checked against the code by reading, not on a rig. `FlushOwnership = TRUE` stands for
+the proposed fix of F1 and F2: a claim, a release (also the one in lease expiry), a handover Begin
+and Commit are written before they are answered. With it every safety and liveness property holds
+with one Gateway kill (`Fixed.cfg`, `FixedKill.cfg`, `FixedLive.cfg`). What it does not cover: a save
+row lost together with its node (a node crash or a forced kill and a Gateway kill in the same
+minute) still rolls that partition back, which is why `Fixed.cfg` leaves out S8.
+
+### Not defects
+
+- `CompleteShutdown` does not look at handover records. A clean marker can be written while a Begun
+  record of a dead source is still open (`MainOpenHandover.cfg`, S4b). No copy is live or frozen
+  then (S4 holds), and reconciliation closes the record after the next start. The ticket's "no
+  handover was in flight" holds for copies, not for records.
+- The two historic defects are caught on their variants: `NoDirtyCheck.cfg` starts warm from a dirty
+  marker (S6, SE-209), `RespawnClears.cfg` loses the clean Down at a respawn (S7, SE-208).
+- A stop request is forgotten by a Gateway killed before the flush: the cluster is Serving again
+  after the respawn, with the nodes that had not exited still Closed or Active as flushed. L1 holds
+  because the requester asks again.
+
 
 ## What SE-2324 builds on
 
