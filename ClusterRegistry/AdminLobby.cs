@@ -76,6 +76,101 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    internal (
+        Admin.LobbyAnchor Anchor,
+        ClientRoute Route,
+        Admin.LobbyPosition Landing
+    )? ResolveAccessLobby(ulong client)
+    {
+        lock (_lock)
+        {
+            if (_state.LobbyAnchor is not { } anchor || !WorldAuthorityLive())
+                return null;
+            ulong partition = LivePartition(anchor.Partition, anchor.GridId);
+            if (
+                !_state.Partitions.TryGetValue(partition, out var owner)
+                || owner.Node == null
+                || !_state.Nodes.TryGetValue(owner.Node, out var node)
+                || !LobbyNodeReady(node, anchor.GridId)
+                || node.AccessLobby?.Landing is not { } landing
+                || !double.IsFinite(landing.X)
+                || !double.IsFinite(landing.Y)
+                || !double.IsFinite(landing.Z)
+            )
+                return null;
+            try
+            {
+                return (
+                    anchor,
+                    ResolveClientRoute(client, new ClientPartition(partition, anchor.GridId)),
+                    landing
+                );
+            }
+            catch (Exception error)
+                when (error is RegistryBusyException or RegistryConflictException)
+            {
+                return null;
+            }
+        }
+    }
+
+    internal bool CanHostAccessLobby(IPEndPoint endpoint, long grid)
+    {
+        lock (_lock)
+            return _state.Nodes.Values.Any(node =>
+                LobbyNodeReady(node, grid)
+                && EndpointParser
+                    .Parse(node.Endpoint, DirectTransportConstants.DefaultPort)
+                    .Equals(endpoint)
+            );
+    }
+
+    private bool LobbyNodeReady(NodeRegistration node, long grid) =>
+        node.Role == NodeRole.Regular
+        && node.Serving
+        && node.State == NodeState.Active
+        && node.AccessLobby is { } report
+        && report.GridId == grid
+        && _state.LobbyAnchor is { } anchor && anchor.GridId == grid && report.MoveRevision == anchor.MoveRevision
+        && report.Generation == WorldAuthorityGeneration
+        && node.LeaseExpires > _clock()
+        && _clock() - node.AccessLobbyReportedAt < TimeSpan.FromSeconds(5);
+
+    internal bool HasAccessLobbyCharacterHome(ulong client)
+    {
+        lock (_lock)
+            return _state.CharacterHomes.TryGetValue(client, out var home)
+                && !IsRetired(LiveHomePartition(home));
+    }
+
+    internal ClientRoute? ResolveAccessLobbyJoin(ulong client, ClientRoute lobbyRoute, long grid)
+    {
+        lock (_lock)
+        {
+            ClientPartition? location = _state.ClientPartitions.GetValueOrDefault(client);
+            if (
+                (location == null || IsRetired(location.Partition))
+                && _state.CharacterHomes.TryGetValue(client, out var home)
+            )
+                location = new ClientPartition(LiveHomePartition(home), home.Entity);
+            if (location == null || IsRetired(location.Partition))
+                return lobbyRoute;
+            try
+            {
+                var route = ResolveClientRoute(client, location);
+                if (!LobbyNodeReady(_state.Nodes[route.Node], grid))
+                    return null;
+                _joining[client] = (route.Partition, _clock() + JoiningPlacementTtl);
+                return route;
+            }
+            catch (Exception error)
+                when (error is RegistryBusyException or RegistryConflictException)
+            {
+                return null;
+            }
+        }
+    }
+
     internal void ReserveLobby(AdminOperationRecord operation, Admin.LobbyUpdate update)
     {
         lock (_lock)
@@ -131,10 +226,9 @@ internal sealed partial class GatewayRegistry
                 else
                 {
                     // Reserve a unique typed entity ID before dispatch. Nodes never consume this dedicated range.
-                    long grid =
-                        update.BlueprintXml == null
-                            ? update.GridId ?? 0
-                            : (1L << 56) | AllocateEntityIdRange(node.Node, node.Epoch).Start;
+                    long grid = update.Creates
+                        ? (1L << 56) | AllocateEntityIdRange(node.Node, node.Epoch).Start
+                        : update.GridId ?? 0;
                     _state.LobbyIntent = new(
                         operation.OperationId,
                         update,
@@ -163,12 +257,22 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    private static bool AtLobbySite(LobbyNodeReply reply, Admin.LobbyPosition target)
+    {
+        double dx = reply.X - target.X,
+            dy = reply.Y - target.Y,
+            dz = reply.Z - target.Z;
+        return dx * dx + dy * dy + dz * dz <= 1;
+    }
+
     internal bool AcceptLobby(LobbyIntent intent, NodeRegistration node, LobbyNodeReply reply)
     {
         lock (_lock)
         {
             if (
                 _state.LobbyIntent != intent
+                || reply.Status != "ready"
+                || (intent.Update.Moves && (!intent.Dispatched || !AtLobbySite(reply, intent.Update.Position!)))
                 || reply.GridEntityId <= 0
                 || (intent.Grid != 0 && reply.GridEntityId != intent.Grid)
                 || reply.Partition == 0
@@ -190,12 +294,19 @@ internal sealed partial class GatewayRegistry
                 || _state.OfflinePartitions.ContainsKey(reply.Partition)
             )
                 return false;
+            var previous = _state.LobbyAnchor;
+            bool sameGrid = previous?.GridId == reply.GridEntityId;
+            // An in-place bind may confirm a previously unconfirmed move of the same station.
+            bool relocated = intent.Update.Moves || (sameGrid && !AtLobbySite(reply, previous!.Position));
             _state.LobbyAnchor = new(
                 reply.GridEntityId,
                 reply.Partition,
                 reply.Name ?? "",
                 new(reply.X, reply.Y, reply.Z)
-            );
+            )
+            {
+                MoveRevision = relocated ? _state.LobbyRevision + 1 : sameGrid ? previous!.MoveRevision : 0,
+            };
             _state.LobbyRevision++;
             _state.LobbyIntent = null;
             CompleteAdminOperation(
@@ -287,22 +398,24 @@ internal sealed partial class DirectGateway
     private async Task<LobbyNodeReply> LobbyNodeRequest(
         NodeRegistration node,
         LobbyIntent intent,
-        bool create,
-        ulong partition
+        string mode,
+        ulong partition,
+        long generation = 0
     )
     {
         var pos = intent.Update.Position;
         var request = new
         {
-            mode = create ? "create" : "inspect",
+            mode,
             node = node.Node,
             epoch = node.Epoch,
             gridEntityId = intent.Grid,
             partition,
+            generation,
             x = pos?.X ?? 0,
             y = pos?.Y ?? 0,
             z = pos?.Z ?? 0,
-            blueprint = create
+            blueprint = mode == "create"
                 ? Convert.ToBase64String(Encoding.UTF8.GetBytes(intent.Update.BlueprintXml!))
                 : null,
         };
@@ -392,7 +505,7 @@ internal sealed partial class DirectGateway
         if (DateTimeOffset.UtcNow - intent.Started > TimeSpan.FromMinutes(5))
         {
             string reason = intent.Dispatched
-                ? $"Could not confirm placement of grid {intent.Grid}. Inspect it before starting a new creation."
+                ? $"Could not confirm placement of grid {intent.Grid}. Inspect it before trying again."
                 : "Could not reach a serving owner before the operation timed out.";
             registry.RejectLobby(
                 intent,
@@ -401,37 +514,15 @@ internal sealed partial class DirectGateway
             );
             return;
         }
-        bool creating = intent.Update.BlueprintXml != null;
-        ulong partition = intent.Update.Partition is ulong seed
-            ? registry.LivePartitionOf(seed, intent.Grid)
-            : 0;
-        if (!creating)
-        {
-            var owner = registry.GetPartitionOwner(partition);
-            var node = nodes.FirstOrDefault(n => n.Node == owner.Node && n.Epoch == owner.Epoch);
-            if (node == null)
-                return;
-            var view = await LobbyNodeRequest(node, intent, false, partition);
-            if (view.Status == "ready")
-                registry.AcceptLobby(intent, node, view);
-            else if (view.Status is "missing" or "invalid" or "conflict")
-                registry.RejectLobby(
-                    intent,
-                    "invalid_station",
-                    view.Reason ?? "The selected station is unavailable."
-                );
-            return;
-        }
-        // A lost reply may mean the station is already saved or migrated. Only the originally fenced
-        // node may materialize the reserved ID. Every other node may only report an existing station.
-        var original = nodes.FirstOrDefault(n => n.Node == intent.Node && n.Epoch == intent.Epoch);
+        // A lost reply can follow a successful move or creation. Inspect by identity across
+        // partition splits and handovers. Never dispatch the mutation a second time.
         if (intent.Dispatched)
         {
             foreach (var node in nodes)
             {
                 try
                 {
-                    var seen = await LobbyNodeRequest(node, intent, false, 0);
+                    var seen = await LobbyNodeRequest(node, intent, "inspect", 0);
                     if (seen.Status == "ready" && registry.AcceptLobby(intent, node, seen))
                         return;
                 }
@@ -451,7 +542,41 @@ internal sealed partial class DirectGateway
             }
             return;
         }
-        if (original == null || registry.ShuttingDown)
+
+        ulong partition = 0;
+        long generation = 0;
+        NodeRegistration? destination;
+        if (intent.Update.Partition is ulong seed)
+        {
+            partition = registry.LivePartitionOf(seed, intent.Grid);
+            var owner = registry.GetPartitionOwner(partition);
+            generation = owner.Generation;
+            destination = nodes.FirstOrDefault(n => n.Node == owner.Node && n.Epoch == owner.Epoch);
+            if (
+                destination == null
+                || owner.Recovering
+                || owner.LeaseExpires <= DateTimeOffset.UtcNow
+                || destination.Quarantined.Contains(partition)
+            )
+                return;
+            if (!intent.Update.Moves)
+            {
+                var view = await LobbyNodeRequest(destination, intent, "inspect", partition);
+                if (view.Status == "ready")
+                    registry.AcceptLobby(intent, destination, view);
+                else if (view.Status is "missing" or "invalid" or "conflict")
+                    registry.RejectLobby(
+                        intent,
+                        "invalid_station",
+                        view.Reason ?? "The selected station is unavailable."
+                    );
+                return;
+            }
+        }
+        else
+            destination = nodes.FirstOrDefault(n => n.Node == intent.Node && n.Epoch == intent.Epoch);
+
+        if (destination == null || registry.ShuttingDown)
             return;
         if (!ClearLobbySite(intent.Update.Position!))
         {
@@ -463,13 +588,15 @@ internal sealed partial class DirectGateway
             return;
         }
         intent = registry.MarkLobbyDispatched(intent);
-        var result = await LobbyNodeRequest(original, intent, true, 0);
+        var result = await LobbyNodeRequest(
+            destination, intent, intent.Update.Moves ? "move" : "create", partition, generation
+        );
         if (result.Status == "ready")
-            registry.AcceptLobby(intent, original, result);
-        else if (result.Status is "invalid" or "conflict")
+            registry.AcceptLobby(intent, destination, result);
+        else if (result.Status is "invalid" or "conflict" or "missing")
             registry.RejectLobby(
                 intent,
-                "lobby_creation_refused",
+                intent.Update.Moves ? "lobby_move_refused" : "lobby_creation_refused",
                 result.Reason ?? "Station placement was refused."
             );
     }

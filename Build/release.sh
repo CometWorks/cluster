@@ -57,7 +57,8 @@ dotnet build "$REPO/ClusterRegistry/ClusterRegistry.csproj" -c "$CONFIGURATION" 
 dotnet build "$REPO/ClusterRegistry.Cli/ClusterRegistry.Cli.csproj" -c "$CONFIGURATION" "${props[@]}" --nologo -v q
 dotnet build "$REPO/Tools/MagnetarWorld/MagnetarWorld.csproj" -c "$CONFIGURATION" "${props[@]}" --nologo -v q
 # The plugins build against the host's DedicatedServer64 and Magnetar (Directory.Build.props).
-# RunPostBuildEvent=Never: the post-build step deploys into a dev Magnetar; a release does not.
+# RunPostBuildEvent=Never: deploying into a dev Magnetar is opt-in (DeployPlugin); this keeps a
+# Directory.Build.props.user opt-in from deploying during a release build.
 # CopyLocalLockFileAssemblies: the NuGet assemblies a local plugin needs beside its DLL.
 for plugin in ClusterNodePlugin WorldAuthorityPlugin; do
     dotnet build "$REPO/$plugin/$plugin.csproj" -c "$CONFIGURATION" "${props[@]}" --nologo -v q \
@@ -137,13 +138,22 @@ dotnet "$REGISTRY_OUT/ClusterRegistry.dll" --check-plugin-sdk "${SDK_DIRECTORY}P
 # exact-file hash is its fallback when either side declares no contract (Magnetar before the contract,
 # Quasar before the contract check).
 SDK_CONTRACT="$(dotnet "$REGISTRY_OUT/ClusterRegistry.dll" --plugin-sdk-contract "${SDK_DIRECTORY}PluginSdk.dll")"
-python3 - "$STAGING/cli/deployment-capabilities.json" "${SDK_DIRECTORY}PluginSdk.dll" "$SDK_CONTRACT" <<'SDKPIN'
+# The plugins patch game code, so a release only runs on the game version it was built against.
+# Quasar compares spaceEngineersVersion (x.yyy.zzz) with the Dedicated Server it deploys (SE-1655).
+SE_VERSION="$(dotnet "$REGISTRY_OUT/ClusterRegistry.dll" --game-version "$GAME_DIRECTORY")"
+[[ "$SE_VERSION" =~ ^[0-9]+\.[0-9]{3}\.[0-9]{3}$ ]] || { echo "could not read SE_VERSION from $GAME_DIRECTORY" >&2; exit 1; }
+echo "== Built for Space Engineers $SE_VERSION"
+# SE-2094: which builds this one may run next to in an online roll-out (Docs/Compatibility.md).
+COMPATIBILITY="$(dotnet "$REGISTRY_OUT/ClusterRegistry.dll" --compatibility)"
+python3 - "$STAGING/cli/deployment-capabilities.json" "${SDK_DIRECTORY}PluginSdk.dll" "$SDK_CONTRACT" "$SE_VERSION" "$COMPATIBILITY" <<'SDKPIN'
 import hashlib, json, pathlib, sys
 path = pathlib.Path(sys.argv[1])
 data = json.loads(path.read_text())
 data["pluginSdkSha256"] = hashlib.sha256(pathlib.Path(sys.argv[2]).read_bytes()).hexdigest()
 if sys.argv[3]:
     data["pluginSdkContract"] = sys.argv[3]
+data["spaceEngineersVersion"] = sys.argv[4]
+data["compatibility"] = json.loads(sys.argv[5])
 path.write_text(json.dumps(data, separators=(",", ":")) + "\n")
 SDKPIN
 chmod +x "$STAGING/cli/cluster" "$STAGING/cli/cluster-status" "$STAGING/cli/gateway-admin"

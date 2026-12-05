@@ -25,7 +25,10 @@ One regular node + WA, no client. Probes far out, each alone in its partition (t
   OCT: the test world has no OCT faction). Never removed: KEEP (static, owned by RLWE's founder), PLAYER (owned by a
   player identity), LANE (static, ownerless: the trade lane computers). After 120 s unvisited: MES (SPRT's founder, MES's
   storage key), NOKEY (SPRT's founder, no key: a piece split off an MES grid) and FOREIGN (GCMU's founder). After 60 s:
-  DROP (ownerless, dynamic). After 15 s: DEBRIS (ownerless, built by the player identity, inside the gap band). Each
+  DROP (ownerless, dynamic). After 15 s: DEBRIS (ownerless, built by the player identity, inside the gap band). Never
+  removed by the sweep (SE-2152): GE_STATION (SPRT's founder) and GE_MODULE (ownerless, dynamic), the two grids of one
+  registered vanilla global encounter in the gap band, as a Factorum station and its Prototech Module; once the kept
+  grids are overdue, the encounter's vanilla removal timer is set to 1 min and vanilla removes both. Each
   removal's logged unvisited seconds lie in [limit, limit + 20 s); the census carries each grid with its kind. The red
   arm is a package with the owner check removed (NpcCensusService.KindOf without its Player and Keep branches): KEEP
   and PLAYER then go with the NPC grids, and this scenario fails.
@@ -227,8 +230,15 @@ CLEANUP_PROBES = {
     "FOREIGN": ("foreign NPC faction", 120, "npc=true&owner={GCMU}"),
     "DROP": ("ownerless, dynamic (container drop)", 60, "builtBy=0"),
     "DEBRIS": ("ownerless, built by the player, in a gap band", 15, "builtBy={player}"),
+    # SE-2152: the two grids of one global encounter, in the gap band: a Factorum station and its Prototech Module.
+    "GE_STATION": ("global encounter, NPC-owned", None, "npc=true&owner={SPRT}&encounter=-1"),
+    # Built by the NPC owner, unowned (armor): vanilla spawns encounters with SetAuthorship, and a grid flagged NPC-spawned
+    # with no NPC-built block loses the flag at load, which drops it from the NPC claim system and strips its encounter.
+    "GE_MODULE": ("global encounter, ownerless, dynamic", None, "builtBy={SPRT}&encounter={encounter}"),
 }
-CLEANUP_KINDS = {"KEEP": "keep", "LANE": "unowned", "MES": "npc", "NOKEY": "npc", "FOREIGN": "npc", "DROP": "unowned", "DEBRIS": "unowned"}
+CLEANUP_KINDS = {"KEEP": "keep", "LANE": "unowned", "MES": "npc", "NOKEY": "npc", "FOREIGN": "npc", "DROP": "unowned", "DEBRIS": "unowned",
+                 "GE_STATION": "npc", "GE_MODULE": "unowned"}
+ENCOUNTER_PROBES = ("GE_STATION", "GE_MODULE")
 LATE_SECONDS = 20  # one 5 s sweep + one 10 s unvisited step + slack
 
 
@@ -251,17 +261,29 @@ def p2_grid_cleanup(bench) -> None:
     bench.record("config-sweep", bench.cluster.handover_config({
         "npc.sweepSeconds": "5", "npc.unvisitedMinutes": "2", "npc.gapRemovalFactor": "4", "npc.sweepKeepFactions": "OCT,RLWE",
         "cleanup.unownedMinutes": "1"}))
+    # The gateway's fan-out can reach the node tens of seconds later; a count that starts before the sweep runs makes
+    # every gap removal late.
+    wait_until(lambda: bench.cluster.node(NODE, "/config")["values"].get("npc.sweepSeconds") == "5" or None, 120,
+               "the sweep config live on the node")
     probes = {}
+    fill = dict(owners)
     for name in order:
-        query = CLEANUP_PROBES[name][2].format(**owners)
+        query = CLEANUP_PROBES[name][2].format(**fill)
         probes[name] = bench.cluster.node(NODE, f"/trash-test-spawn?x={xs[name]}&y=0&z=0&blocks=8&{query}", "POST")
+        if probes[name].get("encounter"):
+            fill["encounter"] = probes[name]["encounter"]
     bench.record("probes", probes)
     grids = {name: int(probe["grid"]) for name, probe in probes.items()}
-    expected_owner = {"KEEP": owners["RLWE"], "PLAYER": owners["player"], "MES": owners["SPRT"], "NOKEY": owners["SPRT"], "FOREIGN": owners["GCMU"]}
+    expected_owner = {"KEEP": owners["RLWE"], "PLAYER": owners["player"], "MES": owners["SPRT"], "NOKEY": owners["SPRT"], "FOREIGN": owners["GCMU"],
+                      "GE_STATION": owners["SPRT"]}
     shape = {name: probes[name].get("bigOwners") == ([expected_owner[name]] if name in expected_owner else []) for name in order}
     shape["MES key"] = probes["MES"].get("mesKey") is True and probes["NOKEY"].get("mesKey") is False
     shape["static"] = probes["KEEP"].get("isStatic") is True and probes["LANE"].get("isStatic") is True and probes["DROP"].get("isStatic") is False
     _require(bench, "setup: each probe has the big owners, MES key and static flag of its class", all(shape.values()), json.dumps(shape))
+    encounter = probes["GE_STATION"]["encounter"]
+    _require(bench, "setup: both encounter probes are registered grids of one vanilla global encounter",
+             all(probes[n].get("registered") is True and probes[n].get("encounter") == encounter for n in ENCOUNTER_PROBES),
+             json.dumps({n: probes[n] for n in ENCOUNTER_PROBES}))
 
     def present() -> set[str]:
         members = _members(bench)
@@ -298,19 +320,38 @@ def p2_grid_cleanup(bench) -> None:
                         json.dumps({"present": name in left, "removed": r}))
     bench.check("only DEBRIS was removed under the gap boost", {n for n, r in removed.items() if r and r["gap"] == "true"} == {"DEBRIS"},
                 json.dumps(removed))
+    kept_lines = _lines(bench, NODE, r"npc sweep kept due grid\(s\): .*global encounter")
+    bench.check("the sweep logs the encounter's grids as kept, global encounter", bool(kept_lines), (kept_lines or [""])[-1])
     # Past the last moment any rule would have taken them; the census row lags a report pass and a 10 s count step.
     overdue = max(probe[1] for probe in CLEANUP_PROBES.values() if probe[1]) + LATE_SECONDS
 
     def kept_counts() -> dict:
         rows = _grid_rows(bench)
-        return {name: rows.get(grids[name], {}).get("u") or 0 for name in ("KEEP", "LANE")}
+        return {name: rows.get(grids[name], {}).get("u") or 0 for name in ("KEEP", "LANE", *ENCOUNTER_PROBES)}
     try:
         kept = wait_until(lambda: (lambda k: k if min(k.values()) >= overdue else None)(kept_counts()), 60, "the kept grids overdue in the census")
     except ClusterError:
         kept = kept_counts()
+    states = {n: bench.cluster.node(NODE, f"/trash-test-state?entityId={grids[n]}") for n in ENCOUNTER_PROBES}
+    bench.check("the encounter's grids are still registered with vanilla's generator",
+                all(x.get("encounterRegistered") is True and x.get("encounterActive") is True for x in states.values()), json.dumps(states))
     bench.check(f"the kept grids are overdue for every rule (unvisited >= {overdue} s) and still in the census",
                 min(kept.values()) >= overdue, json.dumps(kept))
-    bench.exercised(grids=grids, removed=removed, kinds=kinds, owners=owners)
+
+    # SE-2152: vanilla's removal timer still ends the encounter the sweep keeps. Its minute tick takes it at the next tick.
+    timer = bench.cluster.node(NODE, f"/encounter-test-timer?encounter={encounter}&minutes=1", "POST")
+    bench.record("encounter-timer", timer)
+    _require(bench, "setup: the encounter has a vanilla removal timer on the node", timer.get("known") is True, json.dumps(timer))
+    try:
+        wait_until(lambda: not (present() & set(ENCOUNTER_PROBES)), 60 + 30, "the encounter removed by its vanilla timer")
+    except ClusterError:
+        pass
+    swept = [name for name in ENCOUNTER_PROBES if _lines(bench, NODE, rf"npc sweep removed grid {grids[name]} ")]
+    count = bench.cluster.node(NODE, "/encounter-count").get("count")
+    bench.check("vanilla's removal timer removes both encounter grids, the sweep neither, and the encounter is over",
+                not (present() & set(ENCOUNTER_PROBES)) and not swept and count == 0,
+                json.dumps({"present": sorted(present() & set(ENCOUNTER_PROBES)), "swept": swept, "encounters": count}))
+    bench.exercised(grids=grids, removed=removed, kinds=kinds, owners=owners, encounter=encounter)
 
 
 WRECK_X = 700_000.0
