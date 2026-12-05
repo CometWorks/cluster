@@ -16,7 +16,8 @@ node link to node-1 drops in the cut and comes back, the rehearsal's frozen cros
 
 Then a 60 s cut 0.3 s into a handover of client 3's partition to node-2: within 90 s of the return each region client
 moves again or is out of the game (a clean disconnect), never in the world with nothing arriving; one that was
-disconnected rejoins. Client 1 on the main relay, in the same partition, moves again, and no node is declared dead.
+disconnected rejoins. Client 1 on the main relay, in the same partition, moves again; no node is declared dead or replaced; the frozen
+source thaws within 45 s of the return instead of the 180 s cap; every character is in exactly one partition.
 
 Last, client 3 (back on node-1) dies and the link is cut 0.2 s later, so its respawn exchange is in flight when its node
 link drops (the rehearsal's client that sat dead after the cut). Within 90 s of the return it has respawned and moves,
@@ -51,9 +52,22 @@ REGION_CLIENTS = (2, 3)
 REMOVED = r"Removed the session of client (\d+): its client connection is gone"
 UNKNOWN = r"unknown after reconnect|no longer serves it"
 ENDED = r"Force reconnect client|Removed the session of client|Client \d+ disconnected"
+FROZEN = r"stays frozen on"
+THAW_S = 45
 DECLARED_DEAD = r"Declaring node-\S+ epoch \d+ dead"
 RESHOWN = r"resumed client \d+ has no live character|still has no character .* reconnecting"
 RECONCILED = r"Region relay \S+ reconciled: (\d+) session\(s\) kept, (\d+) ended on the relay, (\d+) removed"
+
+
+def _after(line: str, epoch: float) -> bool:
+    """Whether a Gateway log line (local HH:MM:SS) is later than ``epoch``, today."""
+    try:
+        clock = time.strptime(line[:8], "%H:%M:%S")
+    except ValueError:
+        return False
+    now = time.localtime(epoch)
+    stamp = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, clock.tm_hour, clock.tm_min, clock.tm_sec, 0, 0, -1))
+    return stamp > epoch
 
 
 def _quietly(function):
@@ -206,6 +220,7 @@ def p2_region_link_hold(bench) -> None:
     label = "60 s cut during a handover"
     removed0 = len(_lines(bench, "gateway", REMOVED))
     dead0 = len(_lines(bench, "gateway", DECLARED_DEAD))
+    nodes_before = sorted(r.get("Node") for r in _quietly(lambda: bench.cluster.get("/registry/nodes")) or [])
     where = character_place(3)
     answers: dict = {}
 
@@ -250,6 +265,14 @@ def p2_region_link_hold(bench) -> None:
         else:
             time.sleep(5)
     declared = _lines(bench, "gateway", DECLARED_DEAD)[dead0:]
+    # The frozen source thaws once the target answers again, not after the 180 s cap; nothing is lost or doubled:
+    # each client's character is in exactly one partition (character_place is None for none or several).
+    frozen = [line for line in _lines(bench, "gateway", FROZEN) if _after(line, returned + THAW_S)]
+    places = {
+        c: _quietly(lambda c=c: wait_until(lambda: character_place(c), 60, f"client {c}'s character"))
+        for c in (1, *REGION_CLIENTS)
+    }
+    nodes_after = sorted(r.get("Node") for r in _quietly(lambda: bench.cluster.get("/registry/nodes")) or [])
     results[label] = {
         "handover": answers,
         "from": where,
@@ -258,6 +281,9 @@ def p2_region_link_hold(bench) -> None:
         "forced": _lines(bench, "gateway", r"Force reconnect client|not attached .* after region relay")[-5:],
         "client1MovedAfterS": main_moved,
         "declaredDead": declared[:3],
+        "frozenAfterThaw": frozen[:3],
+        "places": places,
+        "nodes": [nodes_before, nodes_after],
     }
     detail = json.dumps(results[label])
     bench.check(
@@ -268,6 +294,9 @@ def p2_region_link_hold(bench) -> None:
     )
     bench.check(f"{label}: client 1 (main relay) moves again within {SETTLE_S} s", main_moved is not None, detail)
     bench.check(f"{label}: no node was declared dead", not declared, detail)
+    bench.check(f"{label}: the node set is unchanged", nodes_before == nodes_after, detail)
+    bench.check(f"{label}: the frozen source thawed within {THAW_S} s of the return", not frozen, detail)
+    bench.check(f"{label}: every client's character is in exactly one partition", all(places.values()), detail)
     for c, o in outcome.items():
         if o["state"] == "disconnected":
             bench.kill_client(c)
