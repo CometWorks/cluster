@@ -161,6 +161,24 @@ internal sealed class PlayerRegions
 
 internal sealed partial class DirectGateway
 {
+    /// <summary>
+    /// SE-2268: whether a balance unit on <paramref name="node"/> stays where it is for the load tiers: RegionKeepPlayers
+    /// is on, the node is on a region host (not the home region), a player who counts for regions is aboard, and the
+    /// node is not overloaded.
+    /// </summary>
+    internal static bool KeptInRegion(
+        PartitionInfo[] members,
+        int node,
+        RegionInputs? inputs,
+        CostModel model,
+        bool overloaded
+    ) =>
+        model.RegionKeepPlayers
+        && !overloaded
+        && inputs is { Active: true }
+        && inputs.NodeRegions[node] != inputs.HomeRegion
+        && members.Any(m => m.Clients.Any(c => !IgnoredForRegion(c, model)));
+
     private static bool IgnoredForRegion(ulong steamId, CostModel model) =>
         steamId >= model.RegionIgnoreClientIdsFrom && steamId <= model.RegionIgnoreClientIdsTo;
 

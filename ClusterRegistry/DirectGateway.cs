@@ -3565,6 +3565,29 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             load[c.Node] += c.Load;
             clLoad[c.Node] += c.Clients;
         }
+        // SE-2268: a region player's unit stays on its region node unless that node is overloaded
+        int keptCount = 0;
+        if (model.RegionKeepPlayers)
+        {
+            for (int i = 0; i < components.Count; i++)
+            {
+                PlacementComponent c = components[i];
+                if (
+                    c.Movable
+                    && KeptInRegion(
+                        c.Members,
+                        c.Node,
+                        regions,
+                        model,
+                        load[c.Node] > model.RegionKeepPlayersMaxLoad
+                    )
+                )
+                {
+                    components[i] = c with { Movable = false };
+                    keptCount++;
+                }
+            }
+        }
         long oldPeak = load.Max();
         double meanOthers = (load.Sum() - oldPeak) / (double)(nodes.Length - 1);
         double excess = (oldPeak - meanOthers) / Math.Max(meanOthers, 1.0);
@@ -3590,6 +3613,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             + $" (in flight {inFlightCount}, with clients {clientBoundCount}, pinned {pinnedCount},"
             + $" blocked {blockedCount}, empty {emptyCount}"
             + (heavyCount != 0 ? $", heavy {heavyCount}" : "")
+            + (keptCount != 0 ? $", kept in region {keptCount}" : "")
             + ")";
         // #1454: the heavy moves pass no gate - the tolerance, the floor and the peak-drop guard are about whether a
         // relative imbalance is worth a move, and a heavy node's neighbours leave whatever the balance reads (case 4).

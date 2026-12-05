@@ -259,6 +259,7 @@ internal static partial class SelfTest
         ("region-want", TestRegionWant),
         ("region-tier", TestRegionTier),
         ("region-overload", TestRegionOverload),
+        ("region-keep-players", TestRegionKeepPlayers),
         ("player-regions", TestPlayerRegions),
         ("region-scenario", TestRegionScenario),
         ("region-reserve", TestRegionReserveMath),
