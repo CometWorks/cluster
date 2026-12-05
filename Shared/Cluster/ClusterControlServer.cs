@@ -4604,7 +4604,10 @@ internal sealed partial class ClusterControlServer
                 created.Add(entity.EntityId);
                 MySessionComponentTrashPatch.ProtectArrival(entity.EntityId); // T-0254: no trash sweep mid-import
                 if (transfer != null)
+                {
+                    RecordActivatedModStorage(transfer, createdEntity);
                     Freeze(transfer, new[] { createdEntity });
+                }
                 ReseatImported(createdEntity, entity);
                 JetpackResyncService.Remember(createdEntity, entity);
                 count++;
@@ -4906,6 +4909,8 @@ internal sealed partial class ClusterControlServer
                     + " partition="
                     + transfer.Partition
             );
+        int storageKept = 0,
+            itemsKept = 0;
         MyObjectBuilder_EntityBase[] imported = gatedSource
             .Select(expected =>
             {
@@ -4916,13 +4921,37 @@ internal sealed partial class ClusterControlServer
                     throw new InvalidDataException(
                         "Imported entity is missing: " + expected.EntityId
                     );
+                // SE-2180: the storage as the import activated the entity, before any frame ran; an entity this
+                // import did not create (kept live, or already here) has only the storage it holds now.
+                Dictionary<long, Dictionary<Guid, string>> loaded =
+                    transfer.ActivatedModStorage.TryGetValue(
+                        entity.EntityId,
+                        out Dictionary<long, Dictionary<Guid, string>> activated
+                    )
+                        ? activated
+                        : ModStorageOf(entity);
                 entity.BeforeSave();
                 MyObjectBuilder_EntityBase builder = entity.GetObjectBuilder();
                 if (transfer.Frozen.TryGetValue(entity.EntityId, out FrozenState frozen))
                     ApplyVelocity(builder, frozen);
+                storageKept += ImportRoundTrip.KeepLoadedModStorage(builder, loaded).Count;
+                itemsKept += ImportRoundTrip
+                    .KeepSourcePlayerItems(expected, builder, RebuildsVendingItems)
+                    .Count;
                 return builder;
             })
             .ToArray();
+        if (storageKept + itemsKept > 0)
+            Log(
+                "handover gate compares as loaded: modStorageValues="
+                    + storageKept
+                    + " vendingItemLists="
+                    + itemsKept
+                    + " transferId="
+                    + transfer.Id
+                    + " partition="
+                    + transfer.Partition
+            );
         return new ImportComparison
         {
             GatedSource = gatedSource,
@@ -4930,6 +4959,37 @@ internal sealed partial class ClusterControlServer
             SourceBody = sourceBody,
         };
     }
+
+    /// <summary>
+    /// SE-2180: the mod storage of an entity and its blocks, for <see cref="ImportRoundTrip.KeepLoadedModStorage"/>.
+    /// </summary>
+    private static Dictionary<long, Dictionary<Guid, string>> ModStorageOf(MyEntity entity)
+    {
+        Dictionary<long, Dictionary<Guid, string>> loaded = new();
+        void Add(MyEntity owner)
+        {
+            if (owner.EntityId != 0 && owner.Storage is { Count: > 0 } storage)
+                loaded[owner.EntityId] = new Dictionary<Guid, string>(storage);
+        }
+        Add(entity);
+        if (entity is MyCubeGrid grid)
+            foreach (MyCubeBlock block in grid.GetFatBlocks())
+                Add(block);
+        return loaded;
+    }
+
+    /// <summary>
+    /// SE-2180: records an imported entity's mod storage as the import activates it, right after its Add and
+    /// before its freeze, so before any frame runs on this node. What the import restored is this storage. A mod
+    /// may rewrite it later from its own update loop: Defense Shields' controllers save their state from
+    /// SaveAndSendAll on the first sync after a load, which bumps the client-sync counter MId by one.
+    /// </summary>
+    private static void RecordActivatedModStorage(Transfer transfer, MyEntity entity) =>
+        transfer.ActivatedModStorage[entity.EntityId] = ModStorageOf(entity);
+
+    private static bool RebuildsVendingItems(MyObjectBuilder_VendingMachine block) =>
+        Sandbox.Definitions.MyDefinitionManager.Static.GetCubeBlockDefinition(block.GetId())
+            is Sandbox.Definitions.MyVendingMachineDefinition { DefaultItems.Count: > 0 };
 
     /// <summary>
     /// Thread-agnostic half of the round-trip gate: serialise, compare, dump and decide. Holds no
@@ -6069,7 +6129,7 @@ internal sealed partial class ClusterControlServer
         OfflineCompensation.CancelScope(transfer.Partition);
         foreach (MyEntity entity in entities)
         {
-            if (entity == null || transfer.Frozen.ContainsKey(entity.EntityId))
+            if (entity == null || IsFrozen(transfer, entity))
                 continue;
             // A pilot seated in a cockpit is a hierarchy child with its own physics body in the same
             // Havok world as its grid. Freezing only the grid pulls that world out from under the
@@ -6086,13 +6146,12 @@ internal sealed partial class ClusterControlServer
                 HashSet<VRage.ModAPI.IMyEntity> children = new HashSet<VRage.ModAPI.IMyEntity>();
                 entity.Hierarchy.GetChildrenRecursive(children);
                 foreach (VRage.ModAPI.IMyEntity child in children)
-                    if (child is MyEntity member && !transfer.Frozen.ContainsKey(member.EntityId))
+                    if (child is MyEntity member && !IsFrozen(transfer, member))
                         hierarchy.Add(member);
             }
             AddHandItems(transfer, hierarchy);
             foreach (MyEntity member in hierarchy)
             {
-                ClusterRuntime.MarkFrozen(member.EntityId, transfer.Id);
                 FrozenState frozen =
                     deferred != null && deferred.TryGetValue(member.EntityId, out DeferredBody was)
                         ? new FrozenState(
@@ -6109,7 +6168,17 @@ internal sealed partial class ClusterControlServer
                             member.Physics?.LinearVelocity ?? Vector3.Zero,
                             member.Physics?.AngularVelocity ?? Vector3.Zero
                         );
-                transfer.Frozen.Add(member.EntityId, frozen);
+                if (
+                    RecordFrozen(
+                        transfer.Frozen,
+                        transfer.FrozenWithoutId,
+                        member.EntityId,
+                        member,
+                        frozen
+                    )
+                    && member.EntityId != 0
+                )
+                    ClusterRuntime.MarkFrozen(member.EntityId, transfer.Id);
             }
             for (int index = hierarchy.Count - 1; index >= 0; index--)
             {
@@ -6166,27 +6235,90 @@ internal sealed partial class ClusterControlServer
             if (clearOnly == null || !clearOnly.Contains(id))
             {
                 if (MyEntities.TryGetEntityById(id, out MyEntity entity) && !entity.MarkedForClose)
-                {
-                    entity.NeedsUpdate = state.NeedsUpdate;
-                    if (state.HadPhysics && entity.Physics != null)
-                    {
-                        entity.Physics.Enabled = state.PhysicsEnabled;
-                        entity.Physics.LinearVelocity = state.LinearVelocity;
-                        entity.Physics.AngularVelocity = state.AngularVelocity;
-                    }
-                    // A hierarchy child is a seated pilot; its walk proxy is AttachPilot/RemovePilot's
-                    // business, and forcing UpdateCharacterPhysics here would rebuild standing physics
-                    // under a seated character.
-                    if (entity.Parent == null)
-                        RestoreCharacterProxy(entity);
-                    count++;
-                }
+                    Thaw(entity, state);
             }
             ClusterRuntime.ClearFrozen(id, transfer.Id);
         }
+        // SE-2180: members without an id are subparts, children of the members above, so they come last.
+        int before = count;
+        foreach ((MyEntity entity, FrozenState state) in transfer.FrozenWithoutId)
+            if (
+                !entity.MarkedForClose
+                && (clearOnly == null || !clearOnly.Contains(entity.GetTopMostParent().EntityId))
+            )
+                Thaw(entity, state);
+        if (transfer.FrozenWithoutId.Count > 0)
+            Log(
+                "frozen_without_id thawed="
+                    + (count - before)
+                    + " of="
+                    + transfer.FrozenWithoutId.Count
+                    + " transferId="
+                    + transfer.Id
+                    + " partition="
+                    + transfer.Partition
+            );
         transfer.Frozen.Clear();
+        transfer.FrozenWithoutId.Clear();
         return count;
+
+        void Thaw(MyEntity entity, FrozenState state)
+        {
+            entity.NeedsUpdate = state.NeedsUpdate;
+            if (state.HadPhysics && entity.Physics != null)
+            {
+                entity.Physics.Enabled = state.PhysicsEnabled;
+                entity.Physics.LinearVelocity = state.LinearVelocity;
+                entity.Physics.AngularVelocity = state.AngularVelocity;
+            }
+            // A hierarchy child is a seated pilot; its walk proxy is AttachPilot/RemovePilot's
+            // business, and forcing UpdateCharacterPhysics here would rebuild standing physics
+            // under a seated character.
+            if (entity.Parent == null)
+                RestoreCharacterProxy(entity);
+            count++;
+        }
     }
+
+    private static bool IsFrozen(Transfer transfer, MyEntity member) =>
+        IsFrozen(transfer.Frozen, transfer.FrozenWithoutId, member.EntityId, member);
+
+    /// <summary>
+    /// SE-2180: records a freeze member by its id, or by reference when it has none. The import suspends
+    /// entity id allocation (MyEntityIdentifier.AllocationSuspended), so a subpart a block's Init creates
+    /// without an id keeps EntityId 0: MyAdvancedDoor.LoadSubpartFromName's door leaves. Two of them in one
+    /// grid failed the import with "An item with the same key has already been added. Key: 0", and a single
+    /// one was recorded under id 0, which RestoreFrozen could never look up, so it stayed frozen.
+    /// </summary>
+    /// <returns>False when the member is already recorded.</returns>
+    internal static bool RecordFrozen<TEntity, TState>(
+        Dictionary<long, TState> byId,
+        List<(TEntity Entity, TState State)> withoutId,
+        long id,
+        TEntity member,
+        TState state
+    )
+        where TEntity : class
+    {
+        if (IsFrozen(byId, withoutId, id, member))
+            return false;
+        if (id != 0)
+            byId.Add(id, state);
+        else
+            withoutId.Add((member, state));
+        return true;
+    }
+
+    internal static bool IsFrozen<TEntity, TState>(
+        Dictionary<long, TState> byId,
+        List<(TEntity Entity, TState State)> withoutId,
+        long id,
+        TEntity member
+    )
+        where TEntity : class =>
+        id != 0
+            ? byId.ContainsKey(id)
+            : withoutId.Exists(frozen => ReferenceEquals(frozen.Entity, member));
 
     /// <summary>
     /// Give a thawed character back its Havok character controller.
@@ -6237,6 +6369,7 @@ internal sealed partial class ClusterControlServer
         foreach (long id in transfer.Frozen.Keys)
             ClusterRuntime.ClearFrozen(id, transfer.Id);
         transfer.Frozen.Clear();
+        transfer.FrozenWithoutId.Clear();
     }
 
     /// <summary>T-0401 (diag.importAddTimers): a release-side timing slice for this frame's closes, null when off.</summary>
@@ -6893,6 +7026,13 @@ internal sealed partial class ClusterControlServer
         /// </summary>
         public Dictionary<long, ulong> KeptLive = new Dictionary<long, ulong>();
         public Dictionary<long, FrozenState> Frozen = new Dictionary<long, FrozenState>();
+
+        /// <summary>SE-2180: frozen members without an entity id (see <see cref="RecordFrozen"/>).</summary>
+        public List<(MyEntity Entity, FrozenState State)> FrozenWithoutId = new();
+
+        /// <summary>SE-2180, target: per created entity, its mod storage at activation (see <see cref="RecordActivatedModStorage"/>).</summary>
+        public Dictionary<long, Dictionary<long, Dictionary<Guid, string>>> ActivatedModStorage =
+            new();
         public ulong BodyChecksum;
         public int ImportCount;
 

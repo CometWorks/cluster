@@ -81,6 +81,7 @@ internal static partial class ClusterSelfTest
         ("round-trip-normalize", RoundTripNormalize),
         ("maintenance-panel-pending", MaintenancePanelPending),
         ("handover-drift", HandoverDrift),
+        ("handover-mod-state", HandoverModState),
         ("antenna-colocation-hide", AntennaColocationHide),
         ("big-grid-compare", BigGridCompare),
         ("havok-disposed-world", HavokDisposedWorld),

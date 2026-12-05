@@ -867,7 +867,10 @@ internal sealed partial class ClusterControlServer
             MySessionComponentTrashPatch.ProtectArrival(entity.EntityId); // T-0254: no trash sweep mid-import
             steps?.Step("activate_freeze");
             if (transfer != null)
+            {
+                RecordActivatedModStorage(transfer, entity);
                 Freeze(transfer, new[] { entity }, deferred);
+            }
             steps?.Step("activate_reseat");
             ReseatImported(entity, slot.Builder);
             JetpackResyncService.Remember(entity, slot.Builder);
