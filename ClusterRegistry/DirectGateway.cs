@@ -5042,6 +5042,24 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     public void OnNetworkLatencyUpdate(NetPeer peer, int latency) { }
 
+    /// <summary>
+    /// SE-2192 (MultiRegion.md §10): the round trip the gateway's cross-host waits allow for, the larger of the
+    /// configured <c>regionLink.rttMs</c> and the slowest node link's measured one. Zero on a single host.
+    /// </summary>
+    internal TimeSpan LinkRoundTrip()
+    {
+        int configured = 0;
+        if (
+            _registry != null
+            && _registry.HandoverConfig().Values.TryGetValue("regionLink.rttMs", out string? value)
+        )
+            int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out configured);
+        int measured = 0;
+        foreach (NodeLink link in _nodes.Values)
+            measured = Math.Max(measured, link.Peer?.RoundTripTime ?? 0);
+        return TimeSpan.FromMilliseconds(Math.Max(configured, measured));
+    }
+
     private NodeLink GetNodeLink(IPEndPoint endpoint) =>
         _nodes.GetOrAdd(
             endpoint,
@@ -7506,7 +7524,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         DirectTransportConstants.DefaultPort
                                     ),
                                     pullPartition
-                                )
+                                ),
+                            roundTrip: LinkRoundTrip()
                         )
                         .GetAwaiter()
                         .GetResult();
@@ -8988,7 +9007,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         backend,
                                         partition,
                                         pauseAfterCapture
-                                    )
+                                    ),
+                                roundTrip: LinkRoundTrip()
                             )
                             .GetAwaiter()
                             .GetResult();
@@ -9003,7 +9023,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         backend,
                                         partition,
                                         pauseAfterCapture
-                                    )
+                                    ),
+                                roundTrip: LinkRoundTrip()
                             )
                             .GetAwaiter()
                             .GetResult();
@@ -10610,25 +10631,30 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             );
 
             captured = true;
-            byte[] capture = await FencedCapture(
+            HandoverCapture handover = await FencedCapture(
                 ClusterUrl(source, "capture") + fence + "&clients=" + clientList + presyncQuery,
-                partition
+                partition,
+                DirectFetch(source, target)
             );
-            HandoverCapture handover = HandoverCapture.Parse(capture);
             // Every client must have come back with a view. A missing one would only surface at its
             // own adopt, after other clients are already on the target - too late to abort cleanly.
             foreach (ClientSession each in sessions)
                 handover.StateFor(each.ClientId);
-            telemetry.SectorBytes = handover.Sector.Length;
+            telemetry.SectorBytes = handover.SectorLength;
             telemetry.NetworkStateBytes = handover.NetworkState.Length;
             telemetry.ClientStateBytes = handover.ClientStateBytes;
             LogTransfer(
                 transferId,
                 partition,
                 "captured",
-                $" sectorBytes={handover.Sector.Length} clients={sessions.Count} clientStateBytes={handover.ClientStateBytes}"
-                    + ImportSizing(handover.Sector)
+                $" sectorBytes={handover.SectorLength} clients={sessions.Count} clientStateBytes={handover.ClientStateBytes}"
+                    + ImportSizing(handover)
             );
+            // SE-2192: a cross-host source's tee is asked about while the target imports; one round trip less frozen.
+            Task? teeDurable =
+                handover.Kept == null
+                    ? null
+                    : EarlyDurableTee(source, transferId, partition, handover.Kept);
 
             if (pauseAfterCapture)
             {
@@ -10853,7 +10879,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         + $"totalMs={readiness.Elapsed.TotalMilliseconds:F0} observed=[{string.Join(" ", observed)}]"
                 );
             LogTransfer(transferId, partition, "target-traffic-ready");
-            await AwaitDurableTee(source, transferId, partition, handover.Sector);
+            await (
+                teeDurable
+                ?? AwaitDurableTee(
+                    source,
+                    transferId,
+                    partition,
+                    handover.Kept == null ? handover.Sector : null
+                )
+            );
 
             HandoverRecord committedHandover;
             while (true)
@@ -11156,11 +11190,34 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// claim of a layout it made a frame ago, a topology apply - and nothing is frozen yet (ClusterControlServer.Capture);
     /// that becomes a <see cref="RegistryApplyPendingRefusal"/>, which a requested move retries.
     /// </summary>
-    private async Task<byte[]> FencedCapture(string url, ulong partition)
+    private async Task<HandoverCapture> FencedCapture(string url, ulong partition, bool keep)
     {
         try
         {
-            return await _http.GetByteArrayAsync(url);
+            if (!keep)
+                return HandoverCapture.Parse(await _http.GetByteArrayAsync(url));
+            // SE-2192 §9: the source keeps the sector for the target and answers without it.
+            using HttpResponseMessage response = await _http.GetAsync(url + "&keep=true");
+            response.EnsureSuccessStatusCode();
+            HandoverCapture capture = HandoverCapture.Parse(
+                await response.Content.ReadAsByteArrayAsync()
+            );
+            if (!response.Headers.TryGetValues("X-Capture-Sector-Sha256", out var hash))
+                return capture; // a source without §9 answered the full capture
+            return capture with
+            {
+                Kept = new KeptSector(
+                    int.Parse(
+                        response.Headers.GetValues("X-Capture-Sector-Bytes").First(),
+                        CultureInfo.InvariantCulture
+                    ),
+                    long.Parse(
+                        response.Headers.GetValues("X-Capture-Sector-Body-Bytes").First(),
+                        CultureInfo.InvariantCulture
+                    ),
+                    hash.First()
+                ),
+            };
         }
         catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Conflict)
         {
@@ -11169,6 +11226,44 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 e
             );
         }
+    }
+
+    /// <summary>
+    /// SE-2192 (MultiRegion.md §9), <c>handover.fetch</c>: whether the target fetches the sector from the source node
+    /// (direct) instead of the gateway carrying it (via-gateway). auto, the default: direct when either node is on
+    /// another host than the gateway, so a sector between two nodes of a remote host never crosses the region link.
+    /// </summary>
+    private bool DirectFetch(string source, string target)
+    {
+        string mode = "auto";
+        _registry?.HandoverConfig().Values.TryGetValue("handover.fetch", out mode!);
+        return mode switch
+        {
+            "direct" => true,
+            "auto" or null => !OnGatewayHost(source) || !OnGatewayHost(target),
+            _ => false,
+        };
+    }
+
+    private static readonly Lazy<HashSet<IPAddress>> GatewayAddresses = new(() =>
+        System
+            .Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .SelectMany(nic => nic.GetIPProperties().UnicastAddresses)
+            .Select(address => address.Address)
+            .ToHashSet()
+    );
+
+    private static bool OnGatewayHost(string endpoint)
+    {
+        string host = endpoint;
+        int colon = host.LastIndexOf(':');
+        if (colon > 0 && host.IndexOf(':') == colon || host.StartsWith('['))
+            host = host.Substring(0, colon);
+        host = host.Trim('[', ']');
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return IPAddress.TryParse(host, out IPAddress? address)
+            && (IPAddress.IsLoopback(address) || GatewayAddresses.Value.Contains(address));
     }
 
     /// <summary>T-0354b: the waits between attempts of <see cref="WhenRegistryApplied"/> (3.1 s in all: a claim's 3 s request timeout and a frame).</summary>
@@ -11192,7 +11287,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     internal static async Task WhenRegistryApplied(
         ulong partition,
         Func<Task> handover,
-        Func<TimeSpan, Task>? delay = null
+        Func<TimeSpan, Task>? delay = null,
+        TimeSpan roundTrip = default
     )
     {
         for (int attempt = 0; ; attempt++)
@@ -11212,10 +11308,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     throw new RegistryBusyException(
                         refusal.Message + $"; still refused after {attempt} retries"
                     );
+                // SE-2192: each wait plus a round trip, so a remote source's claim has the same time to be answered.
+                TimeSpan wait = RegistryApplyRetryDelays[attempt] + roundTrip;
                 Console.WriteLine(
-                    $"{refusal.Message}; handover asked again in {RegistryApplyRetryDelays[attempt].TotalMilliseconds:F0} ms"
+                    $"{refusal.Message}; handover asked again in {wait.TotalMilliseconds:F0} ms"
                 );
-                await (delay ?? Task.Delay)(RegistryApplyRetryDelays[attempt]);
+                await (delay ?? Task.Delay)(wait);
             }
         }
     }
@@ -11359,25 +11457,30 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             );
 
             captured = true;
-            byte[] capture = await FencedCapture(
+            HandoverCapture handover = await FencedCapture(
                 ClusterUrl(source, "capture")
                     + fence
                     + "&clientless=true"
                     + (allowRemoteUse ? "&allowRemoteUse=true" : "")
                     + presyncQuery,
-                partition
+                partition,
+                DirectFetch(source, target)
             );
-            HandoverCapture handover = HandoverCapture.Parse(capture);
             if (handover.ClientStates.Count != 0)
                 throw new InvalidDataException("Clientless capture included client state");
-            telemetry.SectorBytes = handover.Sector.Length;
+            telemetry.SectorBytes = handover.SectorLength;
             telemetry.NetworkStateBytes = handover.NetworkState.Length;
             LogTransfer(
                 transferId,
                 partition,
                 "captured",
-                $" sectorBytes={handover.Sector.Length}" + ImportSizing(handover.Sector)
+                $" sectorBytes={handover.SectorLength}" + ImportSizing(handover)
             );
+            // SE-2192: a cross-host source's tee is asked about while the target imports; one round trip less frozen.
+            Task? teeDurable =
+                handover.Kept == null
+                    ? null
+                    : EarlyDurableTee(source, transferId, partition, handover.Kept);
 
             if (pauseAfterCapture)
             {
@@ -11437,7 +11540,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     )
             );
             LogTransfer(transferId, partition, "imported");
-            await AwaitDurableTee(source, transferId, partition, handover.Sector);
+            await (
+                teeDurable
+                ?? AwaitDurableTee(
+                    source,
+                    transferId,
+                    partition,
+                    handover.Kept == null ? handover.Sector : null
+                )
+            );
 
             registry.Activate(transferId);
             HandoverRecord committedHandover = registry.Commit(transferId);
@@ -11971,6 +12082,73 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     }
 
     /// <summary>
+    /// SE-2192 §9: the import of a sector the source kept. The target fetches it from the source; if it cannot (no route
+    /// between the two hosts, or a 404 after a source restart) it answers 502, and the gateway carries the sector itself.
+    /// The deadline adds the fetch, sized like the import (4 s per MiB) plus four round trips.
+    /// </summary>
+    private async Task<HttpResponseMessage> PostImportFrom(
+        string source,
+        string target,
+        string fence,
+        KeptSector kept,
+        Func<TransferGrant> grant
+    )
+    {
+        TimeSpan timeout = ImportTimeout(kept.BodyBytes + kept.Length) + 4 * LinkRoundTrip();
+        using (
+            var request = new HttpRequestMessage(
+                HttpMethod.Post,
+                ClusterUrl(target, "import")
+                    + fence
+                    + "&fetchFrom="
+                    + Uri.EscapeDataString(source)
+                    + "&sha256="
+                    + kept.Sha256
+            )
+        )
+        {
+            request.Content = new ByteArrayContent([]);
+            request.Headers.Authorization = new("Bearer", grant().Token);
+            using CancellationTokenSource deadline = new(timeout);
+            HttpResponseMessage response;
+            try
+            {
+                response = await _importHttp.SendAsync(request, deadline.Token);
+            }
+            catch (OperationCanceledException error) when (deadline.IsCancellationRequested)
+            {
+                throw new TimeoutException(
+                    $"The target did not answer the direct import within {timeout.TotalSeconds:0.#} s (bodyBytes={kept.BodyBytes})",
+                    error
+                );
+            }
+            if (response.StatusCode != HttpStatusCode.BadGateway)
+                return response;
+            Console.WriteLine(
+                $"direct capture fetch {source} -> {target} failed, the gateway carries the sector: "
+                    + HandoverImportException.FirstLine(await response.Content.ReadAsStringAsync())
+            );
+            response.Dispose();
+        }
+        string query = fence.Substring(fence.IndexOf("transferId=", StringComparison.Ordinal));
+        query = query.Substring(0, query.IndexOf('&') is int end and > 0 ? end : query.Length);
+        byte[] sector = await _http.GetByteArrayAsync(
+            ClusterUrl(source, "capture-result") + "?" + query
+        );
+        if (
+            !string.Equals(
+                Convert.ToHexString(SHA256.HashData(sector)),
+                kept.Sha256,
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
+            throw new InvalidDataException(
+                "Kept capture changed on the source between capture and import"
+            );
+        return await PostImport(ClusterUrl(target, "import") + fence, sector, grant().Token);
+    }
+
+    /// <summary>
     /// SE-1759: POST /cluster/import with a deadline sized to the sector (<see cref="ImportTimeout"/>) instead of
     /// the node client's fixed <see cref="NodeCallTimeout"/>. The target answers only after staging, activating
     /// and verifying every entity, which grows with the partition's content: a 60,000-block grid took 10.6 s and
@@ -12012,11 +12190,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>A corrupt header must not hold a handover for hours; the import of 256 MiB fits well inside it.</summary>
     internal static readonly TimeSpan ImportTimeoutCap = TimeSpan.FromMinutes(10);
 
-    internal static TimeSpan ImportTimeout(byte[] sector)
+    internal static TimeSpan ImportTimeout(byte[] sector) => ImportTimeout(SectorBodyBytes(sector));
+
+    internal static TimeSpan ImportTimeout(long bodyBytes)
     {
         double seconds =
-            NodeCallTimeout.TotalSeconds
-            + (double)SectorBodyBytes(sector) / ImportBodyBytesPerSecond;
+            NodeCallTimeout.TotalSeconds + (double)bodyBytes / ImportBodyBytesPerSecond;
         return TimeSpan.FromSeconds(Math.Min(seconds, ImportTimeoutCap.TotalSeconds));
     }
 
@@ -12034,6 +12213,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private static string ImportSizing(byte[] sector) =>
         $" bodyBytes={SectorBodyBytes(sector)} importTimeoutS={ImportTimeout(sector).TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture)}";
+
+    private static string ImportSizing(HandoverCapture capture) =>
+        capture.Kept == null
+            ? ImportSizing(capture.Sector)
+            : $" bodyBytes={capture.Kept.BodyBytes} importTimeoutS={ImportTimeout(capture.Kept.BodyBytes).TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture)} fetch=direct";
 
     internal enum ReconciliationAction
     {
@@ -12063,15 +12247,33 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// the capture frame. A source running the synchronous tee (or an older build) answers known=false
     /// and the wait is one round trip.
     /// </summary>
+    /// <summary>
+    /// SE-2192: <see cref="AwaitDurableTee"/> started right after the capture, its deadline extended by the import's, and
+    /// observed even when the handover fails before it is awaited.
+    /// </summary>
+    private Task EarlyDurableTee(string source, string transferId, ulong partition, KeptSector kept)
+    {
+        Task tee = AwaitDurableTee(
+            source,
+            transferId,
+            partition,
+            null,
+            ImportTimeout(kept.BodyBytes + kept.Length) + 4 * LinkRoundTrip()
+        );
+        tee.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        return tee;
+    }
+
     private async Task AwaitDurableTee(
         string source,
         string transferId,
         ulong partition,
-        byte[]? sector
+        byte[]? sector,
+        TimeSpan extraDeadline = default
     )
     {
         string url = ClusterUrl(source, "tee-status") + "?transferId=" + transferId;
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30) + extraDeadline;
         int transportFailures = 0;
         while (true)
         {
@@ -12451,11 +12653,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     )
     {
         {
-            HttpResponseMessage import = await PostImport(
-                ClusterUrl(target, "import") + fence,
-                handover.Sector,
-                grant().Token
-            );
+            HttpResponseMessage import =
+                handover.Kept == null
+                    ? await PostImport(
+                        ClusterUrl(target, "import") + fence,
+                        handover.Sector,
+                        grant().Token
+                    )
+                    : await PostImportFrom(source, target, fence, handover.Kept, grant);
             if (import.IsSuccessStatusCode)
                 return handover;
             string body = await import.Content.ReadAsStringAsync();
