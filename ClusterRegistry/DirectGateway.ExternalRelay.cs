@@ -356,6 +356,8 @@ internal sealed partial class DirectGateway
     /// <summary>gateway-rs is gone and its sessions with it: every client of this gateway disconnected.</summary>
     private void OnRelayLost(string reason)
     {
+        if (!_running)
+            return; // Stop() ends every session and disposes the node links itself
         foreach (NodeLink link in _nodes.Values)
             if (link.ExternalConnected)
             {
