@@ -303,6 +303,16 @@ its sessions, held clients are re-attached and frozen players continue. Balancin
 30 s of quiet. A cut within those 30 s continues the old window, so a flapping link cannot hold a
 host forever. Nothing is lost.
 
+Size `holdSeconds` for the cuts the link really has, including planned ones such as a home
+connection that goes down for a minute or two every night. The window ends about 10 s plus
+`holdSeconds` after the cut starts (the lease TTL and the relay link's silence limit are 10 s each).
+If the link comes back and drops again within the 30 s of quiet, the second cut gets only what was
+left of the first window. With the default 180 s, a daily 2-minute cut leaves about 60 s for such a
+second drop; 300 s leaves about 180 s. A longer window delays the takeover in a real outage, and it
+also raises the held-source floor below, so a hung handover source keeps its players paused longer.
+A daily cut also lapses the region host's leases every day, which pauses balancing until 30 s after
+the link is back.
+
 If the window runs out, the Registry declares the region host's nodes dead and main-host nodes
 recover their partitions from the main-host save copies. Those areas roll back to their last save
 before the cut (about a minute with the adaptive save clock), and whatever the region nodes
