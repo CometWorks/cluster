@@ -11,6 +11,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | Model | Covers |
 | --- | --- |
 | [Handover](Handover/README.md) | The partition handover transaction, its abort and reconciliation paths, and partition ownership |
+| [RegionLinkLoss](RegionLinkLoss/README.md) | Multi-region link loss: the hold timers of the Registry, the relays and the Gateway, the return inside the window and the takeover from save copies |
 
 ## Running
 
