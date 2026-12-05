@@ -255,6 +255,7 @@ internal static partial class SelfTest
         ("region-relay-rejoin", TestRegionRelayRejoin),
         ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
         ("region-relay-steam", TestRegionRelaySteam),
+        ("region-relay-same-players", TestRegionRelaySamePlayers),
         ("region-want", TestRegionWant),
         ("region-tier", TestRegionTier),
         ("region-overload", TestRegionOverload),

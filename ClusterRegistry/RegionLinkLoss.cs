@@ -305,7 +305,8 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// For a node's heartbeat answer: its region host's window, 0 on the main host. A region host's nodes cap their voxel
-    /// journal fetches (SE-2326).
+    /// journal fetches (SE-2326), and the World Authority keeps such a node's online players that long after its last
+    /// report, as the Gateway keeps its relay's sessions (SE-2310).
     /// </summary>
     public double RegionHostHoldSecondsFor(string? host) =>
         host != null && RegionLinkHosts.TryGetValue(host, out double hold) ? hold : 0;

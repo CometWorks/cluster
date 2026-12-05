@@ -1201,13 +1201,15 @@ public static class ClusterRuntime
                     && linkLoss.ValueKind == JsonValueKind.Number
                         ? linkLoss.GetDouble()
                         : 0;
-                // SE-2326: a region host's window (0 on the main host); its nodes cap their voxel journal fetches.
+                // SE-2326: the region host's nodes catching up their voxel journal share its fetch budget.
                 VoxelJournalService.RegionFetchShare =
                     heartbeat.RootElement.TryGetProperty("RegionFetchShare", out JsonElement share)
                     && share.ValueKind == JsonValueKind.Number
                         ? Math.Max(1, share.GetInt32())
                         : 1;
-                VoxelJournalService.RegionHostHoldSeconds =
+                // A region host's window (0 on the main host), parsed once: its nodes cap their voxel journal fetches
+                // (SE-2326), and the World Authority keeps their online players that long (SE-2310).
+                OnlinePlayersService.RegionHoldSeconds = VoxelJournalService.RegionHostHoldSeconds =
                     heartbeat.RootElement.TryGetProperty(
                         "RegionHostHoldSeconds",
                         out JsonElement regionHold

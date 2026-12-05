@@ -432,7 +432,8 @@ internal static partial class SelfTest
                     null,
                     name => name == "CLUSTER_REGION_LINK_HOSTS" ? "eu1=30" : null
                 );
-                // SE-2326: a region host's node is told its window (it caps its voxel journal fetches), a main host's 0.
+                // A region host's node is told its window, a main host's 0: it caps its voxel journal fetches (SE-2326),
+                // and the WA keeps its online players that long (SE-2310; a main host node's for 30 s).
                 Assert(
                     registry.RegionHostHoldSecondsFor("eu1") == 30
                         && registry.RegionHostHoldSecondsFor("main") == 0

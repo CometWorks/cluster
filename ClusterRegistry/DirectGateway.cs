@@ -14999,6 +14999,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         if (!_clients.TryRemove(new KeyValuePair<ulong, ClientSession>(session.ClientId, session)))
             return false;
         RecordLeft(session);
+        // SE-2310: a leave reaches every relay's browser row as fast as a join, not at the next 5 s refresh.
+        if (session.Credential != null)
+            SteamPublishDirty();
         lock (session.RelayLock)
         {
             NodeLink? link = session.Link;
@@ -15804,7 +15807,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool WaSwap = false,
         // SE-2197: how long the node keeps the clients of a lost link to another host (0: not at all).
         double LinkLossHoldSeconds = 0,
-        // The node's region host window, 0 on the main host: a region host's nodes cap their voxel journal fetches (SE-2326).
+        // The node's region host window, 0 on the main host: a region host's nodes cap their voxel journal fetches
+        // (SE-2326), and the World Authority keeps their online players that long (SE-2310).
         double RegionHostHoldSeconds = 0,
         // SE-2326: the region host's nodes catching up their voxel journal (at least 1); they split its fetch budget.
         int RegionFetchShare = 1

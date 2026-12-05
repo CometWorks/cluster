@@ -35,6 +35,13 @@ internal static partial class ClusterSelfTest
             () =>
                 VoxelJournalWireChecks.Run((ok, what) => Assert(ok, "voxel-journal-wire: " + what))
         ),
+        (
+            "online-report-expiry",
+            () =>
+                OnlineReportExpiryChecks.Run(
+                    (ok, what) => Assert(ok, "online-report-expiry: " + what)
+                )
+        ),
         ("offline-save-sections", OfflineSaveSections),
         ("offline-solar-pivots", OfflineSolarPivots),
         ("drain-clock-fallback", DrainClockFallback),
