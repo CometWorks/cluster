@@ -6,6 +6,8 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.EntityComponents;
 using Sandbox.Game.SessionComponents;
 using Sandbox.Game.World;
+using SpaceEngineers.Game.EntityComponents.GameLogic;
+using SpaceEngineers.Game.SessionComponents;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
@@ -34,6 +36,25 @@ public static class TrashTestHarness
     /// body awake, so it carries measured sim load (T-0168: the balancer plans by load, and a still grid's
     /// sleeping body costs nothing); an unpowered grid in space keeps spinning.
     /// </summary>
+    /// <summary>
+    /// SE-2152: sets the minutes left on a global encounter's vanilla removal timer, which counts down once a minute on
+    /// the node holding it, so a lane sees vanilla remove the encounter without waiting out 90 minutes.
+    /// </summary>
+    public static object SetEncounterTimer(long encounter, int minutes)
+    {
+        var generator = MySession.Static.GetComponent<MyGlobalEncountersGenerator>();
+        bool known = generator.m_encountersTimer.ContainsKey(encounter);
+        if (known)
+            generator.m_encountersTimer[encounter] = minutes;
+        return new
+        {
+            encounter,
+            known,
+            minutes,
+            active = generator.m_encounterComponents.ContainsKey(encounter),
+        };
+    }
+
     public static object Spawn(
         double x,
         double y,
@@ -47,7 +68,8 @@ public static class TrashTestHarness
         bool mesKey = false,
         int batteries = 0,
         double charge = -1,
-        bool batteriesOff = false
+        bool batteriesOff = false,
+        long encounter = 0
     )
     {
         if (blocks < 1 || blocks > 100_000)
@@ -131,6 +153,11 @@ public static class TrashTestHarness
             if (batteriesOff)
                 battery.Enabled = false;
         }
+        // SE-2152: vanilla spawns an encounter's grids NPC-spawned (its spawn groups' EnableNpcResources defaults to true).
+        // A grid that is not gets unregistered from the NPC claim system at its first update, and the encounter
+        // generator's claim handler then strips its encounter component.
+        if (encounter != 0)
+            builder.IsNpcSpawnedGrid = true;
         MyEntity spawned =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
             ?? throw new InvalidOperationException("Could not spawn the trash probe grid");
@@ -142,10 +169,30 @@ public static class TrashTestHarness
             spawned.Storage ??= new MyModStorageComponent();
             spawned.Storage[MesNpcDataKey] = "cluster-test";
         }
+        // SE-2152: a grid of a global encounter, as vanilla's AddEncounterComponent makes them: the component, registered
+        // with the generator, whose removal timer then runs for it. encounter -1 = a new encounter id, else that one's.
+        if (encounter != 0)
+        {
+            if (encounter < 0)
+                encounter = MyEntityIdentifier.AllocateId(
+                    MyEntityIdentifier.ID_OBJECT_TYPE.GLOBAL_ENCOUNTER
+                );
+            var component = new MyGlobalEncounterComponent
+            {
+                EncounterId = encounter,
+                SpawnGroupName = "cluster-encounter-probe",
+            };
+            spawned.Components.Add(component);
+            MySession
+                .Static.GetComponent<MyGlobalEncountersGenerator>()
+                .RegisterEncounter(component);
+        }
         return new
         {
             grid = spawned.EntityId,
             name = builder.DisplayName,
+            encounter,
+            registered = EncounterDirectorService.IsEncounter(spawned),
             blocks,
             spin,
             owner,
@@ -247,6 +294,15 @@ public static class TrashTestHarness
                 MySession.Static.Settings.PlayerDistanceThreshold
             ),
             registryPlayers = PositionRegistryService.Players.Count,
+            // SE-2152: the grid's global encounter, if any, and whether vanilla's generator still holds it.
+            encounter = grid.Components.TryGet<MyGlobalEncounterComponent>(out var encounter)
+                ? encounter.EncounterId
+                : 0,
+            encounterRegistered = EncounterDirectorService.IsEncounter(grid),
+            encounterActive = encounter != null
+                && MySession
+                    .Static.GetComponent<MyGlobalEncountersGenerator>()
+                    .m_encounterComponents.ContainsKey(encounter.EncounterId),
         };
     }
 }

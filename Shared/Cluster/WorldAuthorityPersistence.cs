@@ -117,13 +117,20 @@ internal sealed class WorldAuthorityPersistence
             }
             // Never block the game thread here: the WA has to keep SERVING the peers it is
             // waiting for. The watch thread sets the flag; this only reads it.
-            if (DateTime.UtcNow < m_exitDeadline && !m_peersDrained)
+            if (m_swapExit)
+            {
+                // The successor fetches the Final from here while the swap runs (Docs/Gateway/WorldAuthoritySwap.md).
+                if (m_swapRunning && DateTime.UtcNow < m_exitDeadline)
+                    return;
+            }
+            else if (DateTime.UtcNow < m_exitDeadline && !m_peersDrained)
                 return;
             m_exitRequested = false;
             string why =
-                DateTime.UtcNow >= m_exitDeadline
+                m_swapExit ? "a swap handed the World Authority to the standby"
+                : DateTime.UtcNow >= m_exitDeadline
                     ? $"peer drain grace {PeerDrainGrace.TotalSeconds:F0}s expired"
-                    : "no live regular nodes remain";
+                : "no live regular nodes remain";
             MyLog.Default?.WriteLineAndConsole(
                 "[ClusterPlugin] global final registered; World Authority Empty (" + why + ")"
             );
@@ -175,6 +182,19 @@ internal sealed class WorldAuthorityPersistence
         && !string.IsNullOrWhiteSpace(m_node);
 
     public void RequestShutdown() => m_shutdownRequested = true;
+
+    private volatile bool m_swapExit;
+    private volatile bool m_swapRunning;
+
+    /// <summary>SE-2096, from every heartbeat: whether a World Authority swap closed this one and still runs. Such a
+    /// World Authority exits after its Final once the swap ends (at most at the peer drain deadline), not when the
+    /// regular nodes have drained: they keep running under the standby.</summary>
+    public void Swapping(bool running)
+    {
+        m_swapRunning = running;
+        if (running)
+            m_swapExit = true;
+    }
 
     /// <summary>
     /// Poll the registry off the game thread until no live REGULAR node remains, then release the
@@ -402,7 +422,13 @@ internal sealed class WorldAuthorityPersistence
                     )
                         GlobalCommandLedger.MarkDurable(save.LedgerOrder);
                     if (save.Kind == "Final")
+                    {
+                        // SE-2096: in a swap this process exits right after, so the standby must find the Final
+                        // on a regular node first (it fetches a copy from here in 0.2-1.2 s).
+                        if (m_swapExit)
+                            Recoverable(save);
                         MarkEmpty();
+                    }
                     MyLog.Default?.WriteLineAndConsole(
                         "[ClusterPlugin] global save registered: generation "
                             + save.Generation
