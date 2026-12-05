@@ -36,7 +36,10 @@ internal static class TestLinkDelay
         Milliseconds == 0 ? null : "ports:" + string.Join(",", PeerPorts.OrderBy(port => port));
 
     private static readonly DelayLine Messages = new DelayLine("ClusterTestLinkDelay");
-    private static readonly DelayLine Requests = new DelayLine("ClusterTestLinkRequests");
+    private static readonly DelayLine Requests = new DelayLine(
+        "ClusterTestLinkRequests",
+        byDue: true
+    );
 
     private static readonly int JitterMs = Read("CLUSTER_TEST_LINK_JITTER_MS");
     private static readonly int SpikeMs = Read("CLUSTER_TEST_LINK_SPIKE_MS");
@@ -74,11 +77,114 @@ internal static class TestLinkDelay
     /// <summary>Runs <paramref name="action"/> after the delay, in the order of the calls; at once without one.</summary>
     internal static void Defer(Action action) => Messages.Defer(action);
 
-    /// <summary>The delay before an outgoing call to <paramref name="target"/>; none to a node of this simulated host.</summary>
-    internal static Task Delay(Uri target = null) =>
-        Milliseconds == 0 || target != null && PeerPorts.Contains(target.Port)
-            ? Task.CompletedTask
-            : Task.Delay(Current());
+    /// <summary>
+    /// The delay before an outgoing call to <paramref name="target"/>; none to a node of this simulated host.
+    /// <paramref name="pool"/> names the caller's connection pool (one per HttpClient handler): SE-2221, a new HttpClient
+    /// opens a new TCP connection even while another client of this process keeps one to the same host warm.
+    /// </summary>
+    internal static Task Delay(Uri target = null, long pool = 0)
+    {
+        if (Milliseconds == 0 || target != null && PeerPorts.Contains(target.Port))
+            return Task.CompletedTask;
+        bool fresh = target != null && NewConnection(pool + "|" + target.Authority);
+        if (fresh)
+            Console.WriteLine(
+                "[ClusterPlugin] test_link_new_connection to="
+                    + target.Authority
+                    + " pool="
+                    + pool
+                    + " path="
+                    + target.AbsolutePath
+            );
+        return Task.Delay(Rounds(1 + (fresh ? 1 : 0)));
+    }
+
+    /// <summary>
+    /// SE-2221: what a real link costs on top of one round trip per call, measured with netem 110 ± 10 ms each way
+    /// between a .NET HttpClient and HttpListener: a call on a new TCP connection takes a round trip more (the
+    /// handshake), and a body over the initial congestion window takes a round trip per window doubling (17 KB: 2
+    /// round trips, 100 KB: 3, either way, also on a kept-alive connection that was idle). HttpListener drops a
+    /// connection idle for 15 s, so the next call opens a new one.
+    /// </summary>
+    internal const int InitialWindowBytes = 16 * 1024;
+
+    internal const int IdleCloseMilliseconds = 15000;
+
+    private static readonly ConcurrentDictionary<string, long> Connections =
+        new ConcurrentDictionary<string, long>();
+
+    [ThreadStatic]
+    private static bool t_serving;
+
+    [ThreadStatic]
+    private static long t_bodyDue;
+
+    /// <summary>
+    /// SE-2221: a deferred request is served when its headers arrive; the rest of a body over the initial window arrives
+    /// the slow-start round trips later. Called before a handler reads the body, so what it does first (the grant check)
+    /// overlaps them, as on a real link. Charging them before serving made an import to a remote node a round trip
+    /// slower on the knob bench than with netem.
+    /// </summary>
+    internal static void AwaitBody()
+    {
+        long wait = (t_bodyDue - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
+        if (wait > 0)
+            Thread.Sleep((int)wait);
+    }
+
+    /// <summary>The extra round trips a body of <paramref name="bytes"/> takes in slow start.</summary>
+    internal static int BodyRounds(long bytes)
+    {
+        int rounds = 0;
+        for (long window = InitialWindowBytes, sent = window; bytes > sent; sent += window)
+        {
+            window *= 2;
+            rounds++;
+        }
+        return rounds;
+    }
+
+    /// <summary>Whether a call on <paramref name="connection"/> now opens a new TCP connection; marks it used.</summary>
+    private static bool NewConnection(string connection)
+    {
+        long now = Stopwatch.GetTimestamp();
+        bool fresh =
+            !Connections.TryGetValue(connection, out long last)
+            || (now - last) * 1000 / Stopwatch.Frequency > IdleCloseMilliseconds;
+        Connections[connection] = now;
+        return fresh;
+    }
+
+    private static int Rounds(int rounds)
+    {
+        int total = 0;
+        for (int i = 0; i < rounds; i++)
+            total += Current();
+        return total;
+    }
+
+    /// <summary>
+    /// SE-2221: an outgoing call across the link also waits the round trips its request and response bodies take in
+    /// slow start (the far side is not a delayed node, so nobody else charges them).
+    /// </summary>
+    internal static Task AfterResponse(Uri target, long? requestBytes, long? responseBytes)
+    {
+        if (Milliseconds == 0 || target != null && PeerPorts.Contains(target.Port))
+            return Task.CompletedTask;
+        int rounds = BodyRounds(requestBytes ?? 0) + BodyRounds(responseBytes ?? 0);
+        return rounds == 0 ? Task.CompletedTask : Task.Delay(Rounds(rounds));
+    }
+
+    /// <summary>
+    /// SE-2221: called before a control response of <paramref name="bytes"/> is written; a response to a request from
+    /// beyond the link waits the round trips its body takes in slow start.
+    /// </summary>
+    internal static void BeforeResponse(long bytes)
+    {
+        int rounds = t_serving ? BodyRounds(bytes) : 0;
+        if (rounds > 0)
+            Thread.Sleep(Rounds(rounds));
+    }
 
     /// <summary>
     /// SE-2192: serves an incoming control request after the delay (in arrival order, on its own thread, so the listener
@@ -88,27 +194,68 @@ internal static class TestLinkDelay
     {
         if (Milliseconds == 0 || context.Request.Headers[GroupHeader] == Group)
             return false;
-        Requests.Defer(serve);
+        bool fresh = NewConnection("in:" + context.Request.RemoteEndPoint);
+        int rounds = 1 + (fresh ? 1 : 0);
+        int bodyRounds = BodyRounds(Math.Max(0, context.Request.ContentLength64));
+        if (fresh)
+            Console.WriteLine(
+                "[ClusterPlugin] test_link_new_connection from="
+                    + context.Request.RemoteEndPoint
+                    + " path="
+                    + context.Request.Url.AbsolutePath
+            );
+        Requests.Defer(
+            () =>
+            {
+                t_serving = true;
+                t_bodyDue = Stopwatch.GetTimestamp() + Rounds(bodyRounds) * Stopwatch.Frequency / 1000;
+                try
+                {
+                    serve();
+                }
+                finally
+                {
+                    t_serving = false;
+                    t_bodyDue = 0;
+                }
+            },
+            rounds
+        );
         return true;
     }
 
+    /// <summary>
+    /// Runs deferred actions on one thread. In order (Messages): a message waits for every one before it, as on one
+    /// ordered stream. By due time (Requests, SE-2221): every request is served at its own time, as on a real link where
+    /// concurrent calls ride their own connections; in order, a request charged a handshake (a save-file copy on a new
+    /// connection) held up a release behind it by up to a round trip.
+    /// </summary>
     private sealed class DelayLine
     {
-        private readonly BlockingCollection<(long Due, Action Action)> m_queue =
-            new BlockingCollection<(long Due, Action Action)>();
+        private readonly SortedDictionary<(long Due, long Sequence), Action> m_queue =
+            new SortedDictionary<(long Due, long Sequence), Action>();
         private readonly string m_name;
+        private readonly bool m_byDue;
+        private long m_sequence;
+        private long m_lastDue;
         private Thread m_worker;
 
-        internal DelayLine(string name) => m_name = name;
+        internal DelayLine(string name, bool byDue = false)
+        {
+            m_name = name;
+            m_byDue = byDue;
+        }
 
-        internal void Defer(Action action)
+        internal void Defer(Action action, int rounds = 1)
         {
             if (Milliseconds == 0)
             {
                 action();
                 return;
             }
+            long due = Stopwatch.GetTimestamp() + Rounds(rounds) * Stopwatch.Frequency / 1000;
             lock (m_queue)
+            {
                 if (m_worker == null)
                 {
                     Console.WriteLine(
@@ -117,18 +264,40 @@ internal static class TestLinkDelay
                     m_worker = new Thread(Loop) { IsBackground = true, Name = m_name };
                     m_worker.Start();
                 }
-            m_queue.Add(
-                (Stopwatch.GetTimestamp() + Current() * Stopwatch.Frequency / 1000, action)
-            );
+                // In order: never before the one queued ahead of it.
+                if (!m_byDue)
+                    due = Math.Max(due, m_lastDue);
+                m_lastDue = due;
+                m_queue.Add((due, m_sequence++), action);
+                Monitor.PulseAll(m_queue);
+            }
         }
 
         private void Loop()
         {
-            foreach ((long due, Action action) in m_queue.GetConsumingEnumerable())
+            while (true)
             {
-                long wait = (due - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
-                if (wait > 0)
-                    Thread.Sleep((int)wait);
+                Action action;
+                lock (m_queue)
+                {
+                    while (true)
+                    {
+                        if (m_queue.Count != 0)
+                        {
+                            (long Due, long Sequence) next = m_queue.Keys.First();
+                            long wait =
+                                (next.Due - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
+                            if (wait <= 0)
+                                break;
+                            Monitor.Wait(m_queue, (int)Math.Min(wait, int.MaxValue));
+                        }
+                        else
+                            Monitor.Wait(m_queue);
+                    }
+                    (long Due, long Sequence) first = m_queue.Keys.First();
+                    action = m_queue[first];
+                    m_queue.Remove(first);
+                }
                 try
                 {
                     action();

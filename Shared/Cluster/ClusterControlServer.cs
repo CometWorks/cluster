@@ -354,6 +354,7 @@ internal sealed partial class ClusterControlServer
             if (!RequestAuthorized(context, path))
                 return;
             RequireRegistryGrant(context, path);
+            TestLinkDelay.AwaitBody();
             // Extension routes (the test utility plugin, Test/ClusterTestPlugin): tried after the
             // authorization above and before the product routes, under the same error handling.
             foreach (Func<HttpListenerContext, string, bool> extension in m_routeExtensions)
@@ -470,25 +471,21 @@ internal sealed partial class ClusterControlServer
                 Task<bool> tee = m_tees.TryGetValue(teeTransfer, out Task<bool> pendingTee)
                     ? pendingTee
                     : null;
-                Write(
-                    context,
-                    200,
-                    "application/json",
-                    Encoding.UTF8.GetBytes(
-                        JsonSerializer.Serialize(
-                            new
-                            {
-                                known = tee != null,
-                                completed = tee == null || tee.IsCompleted,
-                                succeeded = tee == null
-                                    || tee.IsCompletedSuccessfully && tee.Result,
-                                error = tee?.IsFaulted == true
-                                    ? tee.Exception?.GetBaseException().Message
-                                    : null,
-                            }
-                        )
-                    )
-                );
+                // SE-2221: waitMs = answer when the tee completes, at most that much later, so the gateway asks once
+                // instead of polling across the region link. The answer is written from the continuation; this
+                // thread goes back to accepting.
+                if (
+                    tee != null
+                    && !tee.IsCompleted
+                    && int.TryParse(context.Request.QueryString["waitMs"], out int waitMs)
+                    && waitMs > 0
+                )
+                {
+                    Task.WhenAny(tee, Task.Delay(Math.Min(waitMs, 10000)))
+                        .ContinueWith(_ => WriteTeeStatus(context, tee));
+                    return;
+                }
+                WriteTeeStatus(context, tee);
                 return;
             }
             if (m_partitions == null)
@@ -2962,29 +2959,7 @@ internal sealed partial class ClusterControlServer
                 Guid? transferId = OptionalTransferId(context);
                 ulong? partition = OptionalPartition(context, transferId);
                 uint? generation = OptionalGeneration(context, transferId);
-                bool clientless =
-                    bool.TryParse(
-                        context.Request.QueryString["clientless"],
-                        out bool parsedClientless
-                    ) && parsedClientless;
-                ulong[] expected = ParseClients(context.Request.QueryString["clients"]);
-                InvokePhase(
-                    "prepare_import",
-                    transferId,
-                    partition ?? 0,
-                    () =>
-                    {
-                        PrepareImport(
-                            state,
-                            transferId,
-                            partition,
-                            generation,
-                            clientless,
-                            expected
-                        );
-                        return 0;
-                    }
-                );
+                RunPrepareImport(context, state, transferId, partition, generation);
                 WriteText(context, 200, "ready\n");
                 return;
             }
@@ -3016,6 +2991,28 @@ internal sealed partial class ClusterControlServer
                 );
                 Guid? transferId = OptionalTransferId(context);
                 uint? generation = OptionalGeneration(context, transferId);
+                // SE-2221: prepareBytes = the body starts with the network state of /prepare-import, which runs
+                // first, so a handover to a node across the region link costs one round trip less.
+                if (
+                    int.TryParse(context.Request.QueryString["prepareBytes"], out int prepareBytes)
+                    && prepareBytes > 0
+                )
+                {
+                    if (prepareBytes > body.Length)
+                        throw new ArgumentException("prepareBytes is longer than the body");
+                    RunPrepareImport(
+                        context,
+                        PrepareState(
+                            body,
+                            prepareBytes,
+                            context.Request.QueryString["prepareEncoding"]
+                        ),
+                        transferId,
+                        partition,
+                        generation
+                    );
+                    body = body.AsSpan(prepareBytes).ToArray();
+                }
                 // SE-2192 §9: an empty body with fetchFrom = the sector is kept on the source node.
                 string fetchFrom = context.Request.QueryString["fetchFrom"];
                 if (fetchFrom != null && body.Length == 0)
@@ -6736,6 +6733,66 @@ internal sealed partial class ClusterControlServer
             : throw new ArgumentException("Invalid transferId query parameter");
     }
 
+    /// <summary>SE-2221: the network state at the start of a merged import's body, gzipped when prepareEncoding=gzip.</summary>
+    private static string PrepareState(byte[] body, int length, string encoding)
+    {
+        if (!string.Equals(encoding, "gzip", StringComparison.OrdinalIgnoreCase))
+            return System.Text.Encoding.UTF8.GetString(body, 0, length);
+        using var input = new MemoryStream(body, 0, length);
+        using var gzip = new System.IO.Compression.GZipStream(
+            input,
+            System.IO.Compression.CompressionMode.Decompress
+        );
+        using var reader = new StreamReader(gzip, System.Text.Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    private static void RunPrepareImport(
+        HttpListenerContext context,
+        string state,
+        Guid? transferId,
+        ulong? partition,
+        uint? generation
+    )
+    {
+        bool clientless =
+            bool.TryParse(context.Request.QueryString["clientless"], out bool parsedClientless)
+            && parsedClientless;
+        ulong[] expected = ParseClients(context.Request.QueryString["clients"]);
+        InvokePhase(
+            "prepare_import",
+            transferId,
+            partition ?? 0,
+            () =>
+            {
+                PrepareImport(state, transferId, partition, generation, clientless, expected);
+                return 0;
+            }
+        );
+    }
+
+    private static void WriteTeeStatus(HttpListenerContext context, Task<bool> tee)
+    {
+        Write(
+            context,
+            200,
+            "application/json",
+            Encoding.UTF8.GetBytes(
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        known = tee != null,
+                        completed = tee == null || tee.IsCompleted,
+                        succeeded = tee == null || tee.IsCompletedSuccessfully && tee.Result,
+                        error = tee?.IsFaulted == true
+                            ? tee.Exception?.GetBaseException().Message
+                            : null,
+                    }
+                )
+            )
+        );
+    }
+
     private static void RequireRegistryGrant(HttpListenerContext context, string path)
     {
         string gateway = Environment
@@ -6783,14 +6840,15 @@ internal sealed partial class ClusterControlServer
             // T-0323: a proxied save fetch; the registry refuses it unless the grant binds this exact location.
             Location = save ? context.Request.QueryString["location"] : null,
         };
-        using HttpClient client = ClusterHttp.Client(TimeSpan.FromSeconds(10));
+        // SE-2221: on the heartbeats' warm connection. A new client per call cost a TCP handshake on top of the request:
+        // two round trips before every import to, and every save copy from, a node across the region link.
         using StringContent content = new StringContent(
             JsonSerializer.Serialize(validation),
             System.Text.Encoding.UTF8,
             "application/json"
         );
-        using HttpResponseMessage response = client
-            .PostAsync(gateway + "/registry/grants/validate", content)
+        using HttpResponseMessage response = ClusterRuntime
+            .RegistryClient.PostAsync(gateway + "/registry/grants/validate", content)
             .GetAwaiter()
             .GetResult();
         if (!response.IsSuccessStatusCode)
@@ -7175,6 +7233,7 @@ internal sealed partial class ClusterControlServer
         byte[] body
     )
     {
+        TestLinkDelay.BeforeResponse(body.Length);
         context.Response.StatusCode = status;
         context.Response.ContentType = contentType;
         context.Response.ContentLength64 = body.Length;
