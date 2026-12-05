@@ -59,6 +59,12 @@ internal sealed class AdmissionBook
 {
     private TimeSpan KickTimeout => TimeSpan.FromSeconds(Settings.KickTimeoutSeconds);
     private readonly HashSet<ulong> _banned;
+
+    // The deployment's configured bans (admission.json), and the explicit admin overrides over them that BanStore
+    // persists (#1859): an admin ban, and an admin unban of a configured ban. Guarded by _banned's lock.
+    private readonly HashSet<ulong> _configuredBanned;
+    private readonly HashSet<ulong> _banOverrides = [];
+    private readonly HashSet<ulong> _unbanOverrides = [];
     private readonly HashSet<ulong> _administrators;
     private readonly HashSet<ulong> _reserved;
     private readonly ConcurrentDictionary<ulong, DateTimeOffset> _kicked = new();
@@ -129,7 +135,8 @@ internal sealed class AdmissionBook
     {
         Settings = settings;
         PlayerAccess = new(directory, target, launch);
-        _banned = [.. settings.Banned ?? []];
+        _configuredBanned = [.. settings.Banned ?? []];
+        _banned = [.. _configuredBanned];
         _administrators = [.. settings.Administrators ?? []];
         _reserved = [.. settings.Reserved ?? []];
     }
@@ -142,15 +149,53 @@ internal sealed class AdmissionBook
             return _banned.Contains(userId);
     }
 
+    /// <summary>An explicit admin ban or unban, recorded as an override of the configured bans.</summary>
     public void Ban(ulong userId, bool banned)
     {
         lock (_banned)
         {
             if (banned)
+            {
                 _banned.Add(userId);
+                _banOverrides.Add(userId);
+                _unbanOverrides.Remove(userId);
+            }
             else
+            {
                 _banned.Remove(userId);
+                _banOverrides.Remove(userId);
+                // Only an unban of a configured ban needs remembering: anything else is simply not banned, and
+                // a later admission.json ban of that id should then take effect.
+                if (_configuredBanned.Contains(userId))
+                    _unbanOverrides.Add(userId);
+            }
         }
+    }
+
+    /// <summary>The persisted overrides, applied after the configured bans at start (#1859): an admin ban wins over
+    /// the configuration's silence, an admin unban over its ban. An unban stays until an admin bans the id again.</summary>
+    public void ApplyBanOverrides(BanOverrides overrides)
+    {
+        lock (_banned)
+        {
+            foreach (ulong userId in overrides.Banned)
+            {
+                _banned.Add(userId);
+                _banOverrides.Add(userId);
+            }
+            foreach (ulong userId in overrides.Unbanned)
+                if (!_banOverrides.Contains(userId))
+                {
+                    _banned.Remove(userId);
+                    _unbanOverrides.Add(userId);
+                }
+        }
+    }
+
+    public BanOverrides BanOverrides()
+    {
+        lock (_banned)
+            return new([.. _banOverrides.Order()], [.. _unbanOverrides.Order()]);
     }
 
     public void Kick(ulong userId) => _kicked[userId] = DateTimeOffset.UtcNow;
@@ -190,7 +235,8 @@ internal sealed class AdmissionBook
         ulong ownerId,
         int clusterPlayers,
         bool alreadyJoined,
-        bool isProfiling
+        bool isProfiling,
+        bool lobbyGuest = false
     )
     {
         if (alreadyJoined)
@@ -201,7 +247,10 @@ internal sealed class AdmissionBook
             return JoinResult.KickedRecently;
         if (!Settings.FamilySharing && ownerId != 0 && ownerId != userId)
             return JoinResult.FamilySharing;
-        if (!PlayerAccess.CheckAdmission(userId, DateTimeOffset.UtcNow, out bool hasPriority))
+        if (
+            !PlayerAccess.CheckAdmission(userId, DateTimeOffset.UtcNow, out bool hasPriority)
+            && !lobbyGuest
+        )
             return JoinResult.NotInGroup;
         // Admins and reserved ids bypass the cap - reserved slots are not a separate pool (§3.1).
         if (_administrators.Contains(userId) || _reserved.Contains(userId) || hasPriority)
@@ -234,15 +283,29 @@ internal sealed class AdmissionBook
     }
 }
 
+/// <summary>The explicit admin overrides of the configured bans: ids an admin banned, and configured bans an admin
+/// lifted.</summary>
+internal sealed record BanOverrides(ulong[] Banned, ulong[] Unbanned)
+{
+    public static readonly BanOverrides None = new([], []);
+}
+
 /// <summary>
 /// Durable admin ban overrides. The admission config file describes the deployment's
-/// baseline; bans issued through the admin API are appended here (atomic rewrite) and
+/// baseline; bans and unbans issued through the admin API are recorded here (atomic rewrite) and
 /// applied over the baseline at start, so they survive a Gateway restart instead of
-/// dying with the in-memory AdmissionBook.
+/// dying with the in-memory AdmissionBook. An unban of a configured ban is kept as an explicit
+/// override (#1859): absence from the banned list alone cannot lift a baseline ban.
 /// </summary>
+/// <remarks>
+/// File shape: <c>{"banned":[...],"unbanned":[...]}</c>. A file written before #1859 has no
+/// <c>unbanned</c> and loads with none; an older Gateway reading a new file ignores <c>unbanned</c>.
+/// </remarks>
 internal sealed class BanStore(string path)
 {
-    private sealed record Shape(ulong[] Banned);
+    private sealed record Shape(ulong[]? Banned, ulong[]? Unbanned);
+
+    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
 
     public static BanStore? Open(string? registryDirectory)
     {
@@ -252,41 +315,32 @@ internal sealed class BanStore(string path)
         return new BanStore(Path.Combine(registryDirectory, "admission-bans.json"));
     }
 
-    public ulong[] Load()
+    public BanOverrides Load()
     {
         try
         {
-            return File.Exists(path)
-                ? System
-                    .Text.Json.JsonSerializer.Deserialize<Shape>(
-                        File.ReadAllBytes(path),
-                        new System.Text.Json.JsonSerializerOptions(
-                            System.Text.Json.JsonSerializerDefaults.Web
-                        )
-                    )
-                    ?.Banned
-                    ?? []
-                : [];
+            if (!File.Exists(path))
+                return BanOverrides.None;
+            Shape? shape = JsonSerializer.Deserialize<Shape>(File.ReadAllBytes(path), Options);
+            return new(shape?.Banned ?? [], shape?.Unbanned ?? []);
         }
-        catch (Exception e) when (e is IOException or System.Text.Json.JsonException)
+        catch (Exception e) when (e is IOException or JsonException)
         {
             Console.Error.WriteLine(
                 $"Ban store '{path}' is unreadable; starting with no admin bans: {e.Message}"
             );
-            return [];
+            return BanOverrides.None;
         }
     }
 
-    public void Save(ulong[] banned)
+    public void Save(BanOverrides overrides)
     {
         string temporary = path + ".tmp";
         File.WriteAllBytes(
             temporary,
-            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
-                new Shape(banned),
-                new System.Text.Json.JsonSerializerOptions(
-                    System.Text.Json.JsonSerializerDefaults.Web
-                )
+            JsonSerializer.SerializeToUtf8Bytes(
+                new Shape(overrides.Banned, overrides.Unbanned),
+                Options
             )
         );
         File.Move(temporary, path, overwrite: true);

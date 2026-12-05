@@ -707,6 +707,19 @@ public static class ReplicationClientViewPatch
     public static void Finish(MyReplicationServer server, Endpoint endpoint) =>
         Suspended.GetOrCreateValue(server).Remove(endpoint);
 
+    /// <summary>SE-2228 self-test: marks a client suspended as Prune does, without a view to prune.</summary>
+    internal static void SuspendForSelfTest(MyReplicationServer server, Endpoint endpoint) =>
+        Suspended
+            .GetOrCreateValue(server)
+            .Add(endpoint, new List<KeyValuePair<IMyReplicable, byte>>());
+
+    /// <summary>SE-2228: the client's view was exported for a handover and not yet resumed or finished.</summary>
+    public static bool IsSuspended(MyReplicationServer server, Endpoint endpoint) =>
+        Suspended.TryGetValue(
+            server,
+            out Dictionary<Endpoint, List<KeyValuePair<IMyReplicable, byte>>> suspended
+        ) && suspended.ContainsKey(endpoint);
+
     public static int Adopt(
         MyReplicationServer server,
         Endpoint endpoint,
@@ -723,6 +736,10 @@ public static class ReplicationClientViewPatch
             );
         ReplicationNetworkIdPatch.RequireComplete(server);
         ValidateBindings(server, clientState, state);
+        // SE-2052: whatever this node kept of the client's inventories from an earlier visit is stale now.
+        InventoryViewKeep.ForgetClient(server, endpoint.Id);
+        // SE-2228: so is a suspension left from a handover that took the client away and never finished here.
+        Finish(server, endpoint);
         Dictionary<ClientReplicableState, IMyReplicable> resolved =
             new Dictionary<ClientReplicableState, IMyReplicable>();
         HashSet<uint> adopted = new HashSet<uint>();
@@ -801,6 +818,23 @@ public static class ReplicationClientViewPatch
                             + exported.NetworkId
                     );
                 abandoned++;
+                // SE-2052: the client keeps its copy of a left-out inventory and its message ids; when this node
+                // adds it later (the child repair), it continues from the source's ids instead of 0.
+                if (
+                    exported.InventoryMessageIds.Count != 0
+                    && server.m_networkIDToObject.TryGetValue(
+                        new NetworkId(exported.NetworkId),
+                        out IMyNetObject leftObject
+                    )
+                    && leftObject is IMyReplicable left
+                    && ClusterConfig.GetBool("handover.inventoryCounters")
+                )
+                    InventoryViewKeep.KeepExported(
+                        GroupsOf(server, left),
+                        endpoint,
+                        exported.InventoryMessageIds,
+                        exported.InventoryHeld
+                    );
                 if (!ReplicationNetworkIdPatch.WasDropped(server, exported.NetworkId))
                     MyLog.Default?.WriteLine(
                         $"client_view_adopt_dropped client={endpoint.Id.Value} networkId={exported.NetworkId} reason=unresolved"
@@ -838,6 +872,9 @@ public static class ReplicationClientViewPatch
             inventoryCarried = 0,
             inventorySkipped = 0;
         uint inventoryMaxId = 0;
+        // SE-2010: the held state of inventories the client had not acknowledged yet, for after their re-delivery.
+        Dictionary<IMyReplicable, List<InventoryHeld>> heldPending =
+            new Dictionary<IMyReplicable, List<InventoryHeld>>();
         int inventoryHeld = 0,
             inventoryHeldItems = 0,
             inventoryUnsent = 0,
@@ -898,6 +935,8 @@ public static class ReplicationClientViewPatch
                     inventoryHeldItems += exported.InventoryHeld.Sum(held => held.Items.Count);
                     inventoryUnsent += exported.InventoryHeld.Sum(held => held.Unsent.Count);
                 }
+                if (exported.IsPending)
+                    heldPending[replicable] = exported.InventoryHeld;
             }
             if (keepStream)
             {
@@ -1020,11 +1059,38 @@ public static class ReplicationClientViewPatch
                 );
             redeliver = plan.Redeliver;
         }
+        int heldRedelivered = 0,
+            heldRedeliveredMismatch = 0;
         foreach (IMyReplicable replicable in redeliver)
         {
             server.RemoveForClient(replicable, client, true);
             server.AddForClient(replicable, endpoint, client, true);
+            // SE-2010: an inventory the client had not acknowledged when it left the source. The re-delivery above
+            // starts this node's record of the client's items again from this node's inventory (CreateClientData),
+            // but the client keeps the items the grid's stream gave it, which can be fewer or none: a container
+            // filled after its grid was streamed to a client with ~180 ms round trip listed empty for good, as
+            // this node believed the client had everything and sent nothing. Put the source's record back. Its
+            // deltas are not: the client's re-created inventory starts again at message id 0, as does this node.
+            if (heldPending.TryGetValue(replicable, out List<InventoryHeld> held))
+            {
+                if (
+                    ImportInventoryHeld(
+                        GroupsOf(server, replicable),
+                        endpoint,
+                        held,
+                        server.AddToDirtyGroups,
+                        unsent: false
+                    ) < 0
+                )
+                    heldRedeliveredMismatch++;
+                else
+                    heldRedelivered += held.Count;
+            }
         }
+        if (heldRedelivered != 0 || heldRedeliveredMismatch != 0)
+            MyLog.Default?.WriteLine(
+                $"client_view_inventory_held_redelivered client={endpoint.Id.Value} inventories={heldRedelivered} mismatch={heldRedeliveredMismatch} (SE-2010)"
+            );
         if (inventorySkipped != 0)
             MyLog.Default?.WriteLine(
                 $"client_view_inventory_counters_skipped client={endpoint.Id.Value} groups={inventorySkipped} (handover.inventoryCounters=false)"
@@ -1404,13 +1470,15 @@ public static class ReplicationClientViewPatch
     }
 
     /// <summary>SE-1554: puts the source's record of what the client holds in place of the target's fresh one, queues
-    /// the source's unacknowledged deltas to be sent again, and marks the inventory changed for the client.</summary>
+    /// the source's unacknowledged deltas to be sent again (unless <paramref name="unsent"/> is false), and marks the
+    /// inventory changed for the client.</summary>
     /// <returns>The number of inventories set; -1 when a group index does not exist on the target (nothing is set).</returns>
     internal static int ImportInventoryHeld(
         IEnumerable<IMyStateGroup> groups,
         Endpoint endpoint,
         List<InventoryHeld> held,
-        Action<IMyStateGroup> markDirty
+        Action<IMyStateGroup> markDirty,
+        bool unsent = true
     )
     {
         List<MyEntityInventoryStateGroup> inventories = groups
@@ -1428,42 +1496,53 @@ public static class ReplicationClientViewPatch
             MyEntityInventoryStateGroup.InventoryClientData data = inventories[
                 each.Group
             ].m_clientInventoryUpdate[endpoint];
-            foreach (byte[] delta in each.Unsent)
-                data.FailedIncompletePackets.Add(InventoryDeltaWire.Read(delta));
+            if (unsent)
+                foreach (byte[] delta in each.Unsent)
+                    data.FailedIncompletePackets.Add(InventoryDeltaWire.Read(delta));
             if (each.ItemsSaid)
             {
                 data.ClientItems.Clear();
                 data.ClientItemsSorted.Clear();
-                foreach (InventoryHeldItem item in each.Items)
+                foreach (MyEntityInventoryStateGroup.ClientInvetoryData row in HeldRows(each))
                 {
-                    // An item of a definition this node does not have is left out: the next change of that
-                    // inventory then sends it as new.
-                    if (
-                        !MyDefinitionId.TryParse(item.Definition, out MyDefinitionId id)
-                        || MyObjectBuilderSerializerKeen.CreateNewObject(id)
-                            is not MyObjectBuilder_PhysicalObject content
-                    )
-                        continue;
-                    MyFixedPoint amount = default;
-                    amount.RawValue = item.AmountRaw;
-                    MyEntityInventoryStateGroup.ClientInvetoryData row =
-                        new MyEntityInventoryStateGroup.ClientInvetoryData
-                        {
-                            Item = new MyPhysicalInventoryItem(amount, content)
-                            {
-                                ItemId = item.ItemId,
-                            },
-                            Amount = amount,
-                            GasAmount = item.Gas,
-                        };
                     data.ClientItems.Add(row);
-                    data.ClientItemsSorted[item.ItemId] = row;
+                    data.ClientItemsSorted[row.Item.ItemId] = row;
                 }
                 data.Dirty = true;
             }
             markDirty(inventories[each.Group]);
         }
         return held.Count;
+    }
+
+    /// <summary>The source's record of the client's items as rows of the target's record. An item of a definition this
+    /// node does not have is left out: the next change of that inventory then sends it as new.</summary>
+    internal static List<MyEntityInventoryStateGroup.ClientInvetoryData> HeldRows(
+        InventoryHeld held
+    )
+    {
+        List<MyEntityInventoryStateGroup.ClientInvetoryData> rows =
+            new List<MyEntityInventoryStateGroup.ClientInvetoryData>();
+        foreach (InventoryHeldItem item in held.Items)
+        {
+            if (
+                !MyDefinitionId.TryParse(item.Definition, out MyDefinitionId id)
+                || MyObjectBuilderSerializerKeen.CreateNewObject(id)
+                    is not MyObjectBuilder_PhysicalObject content
+            )
+                continue;
+            MyFixedPoint amount = default;
+            amount.RawValue = item.AmountRaw;
+            rows.Add(
+                new MyEntityInventoryStateGroup.ClientInvetoryData
+                {
+                    Item = new MyPhysicalInventoryItem(amount, content) { ItemId = item.ItemId },
+                    Amount = amount,
+                    GasAmount = item.Gas,
+                }
+            );
+        }
+        return rows;
     }
 
     /// <returns>False when the target's inventory groups do not line up with the exported ones (nothing is set).</returns>
