@@ -34,7 +34,9 @@ Every variable read by the node plugins, the Gateway, and the cluster CLI.
 | `CLUSTER_JOIN_HOLD` | seconds a client join is held (character home recovering, route busy) before it is refused; default 120 (T-0298), 0 = refuse at once; sent to gateway-rs as `Config.joinHoldSeconds` |
 | `CLUSTER_WORLD` | split world directory |
 | `CLUSTER_DATA_ROOT` | node data root (saves, journals) |
-| `CLUSTER_SHARED_ROOT` | plugin shared storage root, the same directory on every node and the WA (PluginSdk `PluginStorage`, T-0256); `cluster.py` sets `<root>/shared`, a managed deployment sets it from `sharedStorageRoot` |
+| `CLUSTER_SHARED_ROOT` | plugin shared storage root as a directory (PluginSdk `PluginStorage`, T-0256); `cluster.py` sets `<root>/shared`, a managed deployment sets it from `sharedStorageRoot`. With the storage service only the main host's nodes get it: it is the directory the service serves |
+| `CLUSTER_STORAGE` | `tcp://host:port` of the shared storage service (SE-2282, [SharedStorage.md](SharedStorage.md)); when set, the cluster plugin registers its `StorageClient` as PluginSdk's shared store. `cluster.py` sets the main host's cluster address and port `27316+B`; a managed deployment sets `storageListen` |
+| `CLUSTER_STORAGE_TOKEN` | the storage service's token, for the service and its command line client; nodes send their join token |
 | `CLUSTER_SAVE_FOLDER` | folder under `Saves` a premade world loads into and the mods' world storage lives in; `managed_deployment.py` sets the world id (SE-788). Unset: vanilla, the cfg's `WorldName`. The session's name stays `WorldName` either way. |
 | `DOTNET_gcServer` / `DOTNET_GCDynamicAdaptationMode` / `DOTNET_GCNoAffinitize` | node .NET GC (#1246); a managed deployment sets Server GC with DATAS, unpinned, unless `nodeGarbageCollector` is `workstation` (ManagedDeployment.md); `cluster.py` passes the operator's `DOTNET_*` through |
 
@@ -132,6 +134,9 @@ Environment-only:
 | `MAGNETAR_GATEWAY_DLL` / `MAGNETAR_WORLD_TOOL` | packaged binary locations (otherwise built from the checkout) |
 | `CLUSTER_RELAY` | `external` (default since 2026-09-24) runs the Gateway with `--relay external` and starts gateway-rs beside it under a restart loop (T-0229, RelayIpc.md); `kill`/`stop` end both. `internal` keeps the packet path in the C# Gateway (the reference and fallback, to be removed later) |
 | `MAGNETAR_GATEWAY_RS` | the gateway-rs binary (default: the package's `gateway-rs/gateway-rs` beside `MAGNETAR_GATEWAY_DLL`, else the checkout's `GatewayRs/target/release/gateway-rs` from `Build/build-gateway-rs.sh`) |
+| `CLUSTER_STORAGE_SERVICE` | `on` (default) starts cluster-storage with the Gateway under a restart loop and sets `CLUSTER_STORAGE` for every node; `off` runs without it (one host keeps the plain shared directory, several hosts have none) |
+| `CLUSTER_STORAGE_BIN` | the cluster-storage binary (default: beside gateway-rs in the package, else the checkout's `GatewayRs/target/release/cluster-storage`) |
+| `CLUSTER_STORAGE_ARGS` | extra `cluster-storage serve` arguments, such as `--quota-gib 20 --trash-hours 48` |
 | `CLUSTER_RELAY_WORKERS` | gateway-rs front workers (default: cores - 2, 1..8) |
 | `CLUSTER_RELAY_IPC` | gateway-rs: `tcp://host:port` makes it a region relay that dials ClusterRegistry over TCP (`--ipc`); a path is the Unix socket, as `CLUSTER_RELAY_SOCKET` / `--socket` |
 | `CLUSTER_RELAY_ID` / `CLUSTER_RELAY_REGION` | gateway-rs: a region relay's id (its host, `--gateway-id`, required over TCP) and region (`--region`) |

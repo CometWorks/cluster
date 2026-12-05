@@ -291,7 +291,33 @@ class NodeEnvironmentTest(Fixture):
         self.assertEqual((env["CLUSTER_JOIN_TOKEN"], env["CLUSTER_ADMIN_TOKEN"]), ("J" * 44, "A" * 44))
         self.assertEqual(env["CLUSTER_NODE_HOST"], "ai")
         self.assertEqual(env["CLUSTER_WORLD"], str(self.root / "cluster-world"))
-        self.assertFalse("CLUSTER_SHARED_ROOT" in env, "a multi-host node must not get CLUSTER_SHARED_ROOT")
+        self.assertFalse("CLUSTER_SHARED_ROOT" in env, "a node away from the Gateway host must not get CLUSTER_SHARED_ROOT")
+        # SE-2282: its plugins reach the shared data through the storage service on the Gateway host.
+        self.assertEqual(env["CLUSTER_STORAGE"], "tcp://192.168.1.20:27316")
+
+    def test_the_gateway_hosts_nodes_keep_the_shared_directory_beside_the_storage_service(self):
+        self.write_hosts()
+        self.secrets()
+        instance = self.make("polaris")
+        instance.config.nodes, instance.config.retired_nodes = [], []
+        env = self.env_of(instance)
+        self.assertEqual(env["CLUSTER_STORAGE"], "tcp://192.168.1.20:27316")
+        self.assertEqual(env["CLUSTER_SHARED_ROOT"], str(self.root / "shared"))
+        self.assertEqual(
+            instance.storage_command(Path("/pkg/cluster-storage")),
+            ["/pkg/cluster-storage", "serve", "--root", str(self.root / "shared"), "--listen", "127.0.0.1:27316",
+             "--listen", "192.168.1.20:27316", "--allow", "192.168.1.0/24"])
+        with patch.dict(os.environ, {"CLUSTER_STORAGE_SERVICE": "off"}):
+            env = self.env_of(instance)
+            self.assertNotIn("CLUSTER_STORAGE", env)
+            self.assertNotIn("CLUSTER_SHARED_ROOT", env)
+            started = []
+            with patch.object(instance, "_spawn", lambda *args, **kwargs: started.append(args)):
+                instance._start_storage()
+            self.assertEqual(started, [], "the rollback switch starts no storage service")
+        with patch.dict(os.environ, {"CLUSTER_STORAGE_SERVICE": "maybe"}):
+            with self.assertRaisesRegex(cluster.ClusterError, "must be on or off"):
+                self.env_of(instance)
 
     def test_no_secrets_no_launch(self):
         self.write_hosts()
@@ -314,6 +340,7 @@ class NodeEnvironmentTest(Fixture):
         self.assertNotIn("CLUSTER_JOIN_TOKEN_CURRENT", seen[0])
         self.assertFalse(seen[0].get("CLUSTER_ADMIN_TOKEN"))
         self.assertNotIn("CLUSTER_CONTROL_BIND", seen[0])
+        self.assertNotIn("CLUSTER_STORAGE", seen[0], "a prewarm node has no storage service to reach")
 
     def test_an_idle_host_is_idle_through_a_real_shell(self):
         # r66 2026-10-01 04:16: check_host_idle's pgrep pattern matched its own `bash -c` (and the $( ) subshell):
@@ -327,6 +354,10 @@ class NodeEnvironmentTest(Fixture):
         self.assertEqual(env["CLUSTER_JOIN_TOKEN"], cluster.JOIN_TOKEN)
         self.assertEqual(env["CLUSTER_GATEWAY_REGISTRY"], "http://127.0.0.1:29416")
         self.assertTrue("CLUSTER_SHARED_ROOT" in env)
+        self.assertEqual(env["CLUSTER_STORAGE"], "tcp://127.0.0.1:27316")
+        instance = self.make()
+        self.assertEqual(instance.storage_command(Path("/pkg/cluster-storage")),
+                         ["/pkg/cluster-storage", "serve", "--root", str(self.root / "shared"), "--listen", "127.0.0.1:27316"])
         for key in ("CLUSTER_CONTROL_BIND", "CLUSTER_NODE_CONTROL_ENDPOINT", "CLUSTER_INTERNAL_NETWORKS", "CLUSTER_ADMIN_TOKEN"):
             self.assertFalse(env.get(key), f"{key} set in a single-host node environment")
 

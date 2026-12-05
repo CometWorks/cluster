@@ -162,7 +162,7 @@ impl Server {
             let internal = matches!(result, Err(Fail::Internal(_)));
             match result {
                 Ok(Some(reply)) => self.reply(&mut output, id, Status::Ok, &reply)?,
-                // An upload chunk is not answered unless it fails.
+                // The request wrote its own answer.
                 Ok(None) => {}
                 Err(fail) => {
                     let (status, reply) = fail_reply(fail);
@@ -272,9 +272,11 @@ impl Server {
                 out.u64(size).i64(modified_ms)
             }
             kind::UPLOAD_BEGIN => out.u64(store.upload_begin(input.array()?, input.str()?, input.u64()?)?),
+            // Every chunk is acknowledged: the sender does not wait for it, but counts the answers to
+            // bound what it has in flight and to see that the link is alive.
             kind::UPLOAD_CHUNK => {
                 store.upload_chunk(input.array()?, input.u64()?, input.rest())?;
-                return Ok(None);
+                out
             }
             kind::STATS => out.raw(self.stats().as_bytes()),
             _ => return Err(Fail::Invalid("request kind")),

@@ -192,9 +192,11 @@ def ours(line: str) -> bool:
 
 def port_ranges(config: RigConfig) -> list[tuple[int, int]]:
     """Backend UDP and control TCP of every node port slot (slot 0 is the Gateway control port), and the
-    region relays' link to the Registry (27216+base+k, hosts file v2 "gateways")."""
+    region relays' link to the Registry (27216+base+k, hosts file v2 "gateways"), and the storage service on
+    the main host (27316+base, SE-2282)."""
     base, slots = config.port_base, config.port_slots
-    return [(28416 + base, 28416 + base + slots), (29416 + base, 29416 + base + slots), (27216 + base, 27216 + base + slots)]
+    return [(28416 + base, 28416 + base + slots), (29416 + base, 29416 + base + slots), (27216 + base, 27216 + base + slots),
+            (27316 + base, 27316 + base)]
 
 
 def apply_script(config: RigConfig, dev: str, group: list[Leg]) -> str:

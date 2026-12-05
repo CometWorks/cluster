@@ -275,6 +275,21 @@ HOME_REGION = "home"
 REGION_NAME = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
 #: Region relay k (0-based, in gateways order) reaches the Registry at <gateway address>:27216+B+k over TCP.
 RELAY_IPC_PORT = 27216
+#: SE-2282: the shared storage service (cluster-storage) listens on the Gateway host at 27316+B, TCP
+#: (Docs/Gateway/SharedStorage.md).
+STORAGE_PORT = 27316
+
+
+def storage_service_on() -> bool:
+    """CLUSTER_STORAGE_SERVICE: "on" (default) starts cluster-storage with the Gateway and points every node's
+    plugins at it (CLUSTER_STORAGE). "off" is the rollback: one host keeps the plain shared directory, several
+    hosts have no shared storage. Read at each use: a host agent gets it with the launch environment."""
+    value = os.environ.get("CLUSTER_STORAGE_SERVICE", "on").strip().lower()
+    if value not in ("on", "off"):
+        raise ClusterError(f"CLUSTER_STORAGE_SERVICE must be on or off, not {value!r}")
+    return value == "on"
+
+
 #: A region relay's Direct Transport port on its host: 27116+B (the Gateway host's --listen default).
 DIRECT_PORT = 27116
 DEFAULT_HOLD_SECONDS = 180.0
@@ -985,6 +1000,8 @@ class Config:
     # Extra Gateway command line arguments, appended after the CLI's own (CLUSTER_GATEWAY_ARGS,
     # shell-split), and extra Gateway environment.
     gateway_args: list[str] = field(default_factory=lambda: shlex.split(os.environ.get("CLUSTER_GATEWAY_ARGS", "")))
+    #: Extra cluster-storage arguments (limits such as --quota-gib, --trash-hours; SE-2282).
+    storage_args: list[str] = field(default_factory=lambda: shlex.split(os.environ.get("CLUSTER_STORAGE_ARGS", "")))
     gateway_env: dict[str, str] = field(default_factory=dict)
     # Extra precompiled local plugins per role ("node", "wa"): folders laid out like the packaged
     # plugins (<Name>/<Name>.dll + <Name>.xml), installed next to the cluster plugin and enabled in
@@ -1104,6 +1121,26 @@ class Config:
             return self.gateway_control
         gateway = topology["hosts"][topology["gateway"]]
         return f"{gateway['address']}:{29416 + gateway['portBase']}"
+
+    @property
+    def storage_root(self) -> Path:
+        """The directory the storage service serves on the Gateway host: the shared directory of T-0256."""
+        return self.root / "shared"
+
+    @property
+    def storage_endpoint(self) -> str:
+        """SE-2282: where every node reaches the storage service: the Gateway host's cluster address in a
+        multi-host start (the tunnel address of a region deployment), else loopback."""
+        topology = self.topology()
+        if topology is None:
+            return f"127.0.0.1:{STORAGE_PORT + self.port_base}"
+        gateway = topology["hosts"][topology["gateway"]]
+        return f"{gateway['address']}:{STORAGE_PORT + gateway['portBase']}"
+
+    @property
+    def on_gateway_host(self) -> bool:
+        topology = self.topology()
+        return topology is None or self.host == topology["gateway"]
 
     @property
     def secrets(self) -> Path:
@@ -1501,23 +1538,31 @@ class Cluster:
             "CLUSTER_DATA_ROOT": str(self.config.node_data(node)),
             # PluginSdk's PluginStorage (T-0256): one directory every node and the WA share. The nodes of
             # this launcher all run on one host, so a directory under the root is shared by construction.
-            "CLUSTER_SHARED_ROOT": str(self.config.root / "shared"),
+            "CLUSTER_SHARED_ROOT": str(self.config.storage_root),
         }
         if node.role == "WA":
             env["CLUSTER_NODE_ROLE"] = "WA"
+        # SE-2282: plugins' SharedStore calls go to the storage service on the Gateway host, from every host.
+        # A standalone prewarm node has no service to talk to and keeps the plain directory.
+        if storage_service_on() and not standalone:
+            env["CLUSTER_STORAGE"] = f"tcp://{self.config.storage_endpoint}"
         # A standalone prewarm node never joins (no Gateway is up) and runs before `cluster start` has minted
         # this start's tokens: it gets the single-host env (r64 prewarm failed on the missing join.token).
         if self.config.multi_host and not standalone:
             env.update(self._multi_host_node_env(node))
-            env.pop("CLUSTER_SHARED_ROOT", None)
+            # The directory exists on the Gateway host only, where the storage service serves it: its nodes
+            # keep the path for plugins that still read files. Other hosts never get a directory of their own.
+            if not storage_service_on() or not self.config.on_gateway_host:
+                env.pop("CLUSTER_SHARED_ROOT", None)
         env.update(self.config.node_env)
         env.update(self.config.node_env_by_id.get(node.node_id, {}))
         return env
 
     def _multi_host_node_env(self, node: NodeSpec) -> dict[str, str]:
         """T-0321 (PLAN §2): a node of a multi-host start binds and advertises its host's LAN address, reaches
-        the registry on the Gateway host's, and carries this start's tokens. No CLUSTER_SHARED_ROOT: a
-        directory under one host's run root is not shared across hosts (F3)."""
+        the registry on the Gateway host's, and carries this start's tokens. CLUSTER_SHARED_ROOT is the
+        caller's: a directory under one host's run root is not shared across hosts (F3), so only the Gateway
+        host's nodes keep it, beside the storage service (SE-2282)."""
         address = self.config.node_address
         control_port = node.control.rpartition(":")[2]
         env = {
@@ -1692,6 +1737,7 @@ class Cluster:
             binary = self.gateway_rs_binary()
             gateway += ["--relay", "external", "--relay-socket", str(relay_socket)]
         gateway += self.config.gateway_args
+        self._start_storage()
         self._spawn("gateway", gateway, self._gateway_env())
         if external:
             self._ensure_gateway_rs(binary, relay_socket)
@@ -2136,6 +2182,79 @@ class Cluster:
         """The gateway-rs restart loop and the binary of this run root (the socket path names it)."""
         marker = re.escape(f"{self.config.root}/gateway-relay.sock")
         return sorted(set(self._pgrep(f"gateway-rs.*{marker}")))
+
+    def storage_binary(self) -> Path:
+        """cluster-storage: CLUSTER_STORAGE_BIN, else beside gateway-rs in the package or the checkout."""
+        explicit = os.environ.get("CLUSTER_STORAGE_BIN")
+        gateway_dll = os.environ.get("MAGNETAR_GATEWAY_DLL")
+        if explicit:
+            binary = Path(explicit).expanduser()
+        elif gateway_dll:
+            binary = Path(gateway_dll).expanduser().resolve().parent.parent / "gateway-rs/cluster-storage"
+        else:
+            binary = self.config.gateway_repo / "GatewayRs/target/release/cluster-storage"
+        if not os.access(binary, os.X_OK):
+            raise ClusterError(f"the storage service needs cluster-storage, not found at {binary} (set "
+                               "CLUSTER_STORAGE_BIN, run Build/build-gateway-rs.sh in the checkout, or set "
+                               "CLUSTER_STORAGE_SERVICE=off to run without it)")
+        return binary
+
+    def storage_command(self, binary: Path) -> list[str]:
+        """Loopback for this host's nodes and, in a multi-host start, the Gateway host's cluster address for
+        the others, open to the internal networks only."""
+        port = self.config.storage_endpoint.rpartition(":")[2]
+        command = [str(binary), "serve", "--root", str(self.config.storage_root), "--listen", f"127.0.0.1:{port}"]
+        topology = self.config.topology()
+        if topology is not None:
+            command += ["--listen", self.config.storage_endpoint]
+            for network in topology["network"]["internalNetworks"]:
+                command += ["--allow", network]
+        return command + self.config.storage_args
+
+    def _start_storage(self) -> None:
+        """SE-2282: cluster-storage under the restart loop gateway-rs uses. Its state is the files it serves,
+        so a restart loses nothing: an unfinished upload resumes. It starts before the Gateway and is replaced
+        at every start, because a multi-host start mints a new join token, which is also its token."""
+        if not storage_service_on():
+            return
+        binary = self.storage_binary()
+        self._stop_pids(self.storage_pids())
+        token = self.config.read_secret("join.token") if self.config.multi_host else JOIN_TOKEN
+        if not token:
+            raise ClusterError(f"multi-host start: {self.config.secrets / 'join.token'} is missing")
+        self.config.storage_root.mkdir(parents=True, exist_ok=True)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("CLUSTER_JOIN_TOKEN")}
+        env.update(CLUSTER_STORAGE_TOKEN=token, CLUSTER_SUPERVISED_ROLE="cluster-storage")
+        env.setdefault("ERROR_REPORTING_DIRECTORY", str(self.config.root / "diagnostics/runs/storage-wrapper"))
+        argv = [sys.executable, str(Path(__file__).with_name("gateway_supervisor.py")), *self.storage_command(binary)]
+        self._spawn("cluster-storage", argv, env)
+        port = int(self.config.storage_endpoint.rpartition(":")[2])
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                return
+            except OSError:
+                time.sleep(0.1)
+        raise ClusterError(f"cluster-storage did not listen on 127.0.0.1:{port} within 15 s; see "
+                           f"{self.config.root / 'cluster-storage.log'}")
+
+    def storage_pids(self) -> list[int]:
+        """The storage service's restart loop and the binary of this run root (the --root path names it)."""
+        marker = re.escape(f"serve --root {self.config.storage_root} ")
+        return sorted(set(self._pgrep(f"cluster-storage {marker}")))
+
+    def _stop_pids(self, pids: list[int]) -> None:
+        """SIGTERM (the restart loop ends its child), then SIGKILL what is left after 3 s."""
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for pid in pids:
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    pass
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and any(Path(f"/proc/{pid}").exists() for pid in pids):
+                time.sleep(0.05)
 
     def propagate_sources(self, warm: NodeSpec, nodes: list[NodeSpec] | None = None) -> list[str]:
         """Copy the warm-up node's hub state (Sources/sources.xml + Sources/Hubs/) into every other
@@ -3346,7 +3465,7 @@ class Cluster:
             pids = self._node_pids(slot)
         else:
             # The restart loop first, or it would start gateway-rs again.
-            pids = self.gateway_rs_pids() + self.running_pids()
+            pids = self.gateway_rs_pids() + self.storage_pids() + self.running_pids()
             supervisors = []
             for pid in pids:
                 try:
@@ -3363,7 +3482,7 @@ class Cluster:
                 if supervisors:
                     time.sleep(0.05)
             # Re-discover after waiting, avoiding stale child PIDs reused during the grace period.
-            survivors = self.gateway_rs_pids() + self.running_pids()
+            survivors = self.gateway_rs_pids() + self.storage_pids() + self.running_pids()
             original_pids = pids
             pids = survivors
         for pid in pids:
@@ -3423,8 +3542,8 @@ class Cluster:
 
     def logs(self, selector: str, lines: int = 100, follow: bool = False, game: bool = False) -> int:
         """A process's log read where it lives: this host directly, another host over ssh (tail, never a copy).
-        ``gateway``/``gateway-rs``/``hostd`` name this host's own logs."""
-        if selector in ("gateway", "gateway-rs", "hostd"):
+        ``gateway``/``gateway-rs``/``cluster-storage``/``hostd`` name this host's own logs."""
+        if selector in ("gateway", "gateway-rs", "cluster-storage", "hostd"):
             host, name = self.config.host, selector
         else:
             try:

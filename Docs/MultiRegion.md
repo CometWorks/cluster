@@ -178,6 +178,7 @@ the rules for each host.
 | To | Port | Protocol | From | What |
 |---|---|---|---|---|
 | Main host | `27216+B+k` | TCP | region relay k | relay IPC to the Registry (the relay connects) |
+| Main host | `27316+B` | TCP | region nodes | shared storage service: plugins' records and blobs ([SharedStorage.md](Gateway/SharedStorage.md)) |
 | Main host | `29416+B` | TCP (HTTP) | region nodes, region relay host's `cluster-hostd` | Gateway control: the Registry, node registration and heartbeats, saves catalogue |
 | Main host | `28416+B+i` | UDP | region relays | node links to main-host nodes (every relay links to every node) |
 | Main host | `29416+B+i` | TCP (HTTP) | region nodes | node control: save copies, node-to-node handover fetch |
@@ -188,8 +189,8 @@ the rules for each host.
 Every relay keeps a node link to every node, so the main relay's links to region nodes and a
 region relay's links to main-host nodes cross the region link. Rule of thumb for the firewall on
 each host: from the other hosts' VPN addresses, allow UDP `28416+B+1` to `28416+B+portSlots`, TCP
-`29416+B` to `29416+B+portSlots`, TCP `27216+B` and up on the main host for the region relays, and
-ssh. A two-host test bed was blocked by exactly these: its ufw rules opened the node ranges to one
+`29416+B` to `29416+B+portSlots`, TCP `27216+B` and up on the main host for the region relays, TCP
+`27316+B` on the main host for the storage service, and ssh. A two-host test bed was blocked by exactly these: its ufw rules opened the node ranges to one
 other host only.
 
 ## Hosts file

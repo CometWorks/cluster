@@ -1,0 +1,145 @@
+# Shared storage service
+
+`cluster-storage` serves the plugins' shared data from the main host to the nodes on every host.
+It replaces a filesystem shared between hosts: a region host 138 ms away would pay a round trip per
+file call on a network mount (277 ms to open and read a small file, 586 ms for a write with sync and
+rename), stall on a link loss, and need directory walks and lock files (SE-2279). The service gives
+plugins conditional writes, listings from an index and streamed blobs, each as one round trip, and a
+call that fails fast when the link is down.
+
+Plugins use it through PluginSdk's `SharedStore` (Magnetar, `skills/se-dev-plugin-sdk/SharedStore.md`).
+The cluster plugin's `StorageClient` (`Shared/Cluster/StorageClient.cs`) is the backend it registers.
+The server is `GatewayRs/storage`, a crate of the Rust workspace beside gateway-rs. It is a process of
+its own: gateway-rs is on the players' packet path, and blob I/O or a storage fault must not touch it.
+
+## What runs where
+
+| Host | Process | Data |
+|---|---|---|
+| Main host | `cluster-storage serve`, under the restart loop gateway-rs uses | the shared directory (`<root>/shared` for `cluster start`, `sharedStorageRoot` or `<runRoot>/plugin-shared` for a managed deployment) |
+| Region host | nothing | nothing; its nodes' calls cross the link |
+
+`cluster start` starts the service before the Gateway and replaces a running one, `kill` and the end
+of `stop` end it, and `cluster logs cluster-storage` shows its log. Nodes get
+`CLUSTER_STORAGE=tcp://<main host's cluster address>:27316+B`. Nodes on the main host also keep
+`CLUSTER_SHARED_ROOT`, the directory the service serves, so a plugin that still reads files works
+there. `CLUSTER_STORAGE_SERVICE=off` is the rollback switch: no service, one host keeps the plain
+directory, several hosts have no shared storage.
+
+A managed deployment gets the service when its specification has `storageListen`
+([ManagedDeployment.md](ManagedDeployment.md)); the bundle of the Gateway host then has a `storage`
+entry, started like the `relay` entry.
+
+## Data
+
+A key is a relative path under the root, such as `plugins/<plugin folder>/Players/<steam id>.xml`,
+and the entry is the file of that path. The data of a cluster that used the plain directory is
+served as it is.
+
+- A record is at most 1 MiB, written in one request with a condition: any, absent, or a version.
+- A blob is larger (256 MiB by default), uploaded in 256 KiB chunks under an upload id and committed
+  with its size and SHA-256. A commit renames the finished file into place.
+- The version of an entry is the first 16 bytes of the SHA-256 of its content. It needs no metadata
+  store and survives a restore from backup.
+- A conditional write is strict: it fails when the entry changed, even if the stored content equals
+  the new content, so two nodes that claim something with equal records cannot both win. A client
+  that retries after a lost answer gets a conflict whose version is the version of its own data.
+- A batch checks every condition, applies nothing if one fails, and then applies its ops in order.
+  A crash can leave the first ops applied, so callers order them to make that harmless.
+- A delete moves the file to `.trash/<day>/<key>`; the service purges days older than
+  `--trash-hours` (24). A backup taken while the service runs still finds a blob that an already
+  copied record points to, and an operator can undo a removal for a day.
+- The index (key, size, time, version when known) is in memory, built by one walk at the start and
+  kept by the service's own writes. Listings never touch the disk. A rescan every
+  `--rescan-seconds` (600) picks up files written straight into the directory; a read always checks
+  the file itself, so a hand-edited record is served at once.
+
+Every acknowledged write was synced to disk, file and directory. An unfinished upload stays in
+`.uploads/` for an hour, and a client resumes it after a service restart. `.storage.lock` stops a
+second service on the same root.
+
+## Protocol
+
+TCP, little endian. A frame is `[u32 length][u8 kind][u32 id][body]`; answers carry the request's
+id, so a connection is multiplexed. Strings are `[u16 length][UTF-8]`, byte strings `[u32 length]`.
+`GatewayRs/storage/src/wire.rs` is the reference.
+
+| Kind | Request | Answer |
+|---|---|---|
+| 1 Hello | protocol (1), token, client name | server build, record limit, chunk size |
+| 2 Ping | | |
+| 3 Get | key, optional version | version, time, data; `NotModified` |
+| 4 Stat | key | version, time, size |
+| 5 Put | key, condition, data | version; `Conflict` with the current version |
+| 6 Delete | key, condition | |
+| 7 List | prefix, after, limit, shallow | more flag, entries (key, folder flag, size, time); 10,000 per page |
+| 8 Read | key, offset, length | `Data` frames (0x81), then size and time |
+| 9 UploadBegin | upload id, key, total size | bytes the service already has |
+| 10 UploadChunk | upload id, offset, bytes | acknowledged; the sender does not wait |
+| 11 UploadCommit | upload id, key, condition, size, SHA-256 | version |
+| 12 Batch | ops of kind 5, 6, 11 | versions; on failure the op's index first |
+| 13 Stats | | JSON: calls, bytes, entries and bytes per namespace, memory |
+
+Statuses: 0 Ok, 1 NotFound, 2 Conflict, 3 NotModified, 4 TooLarge, 5 NoSpace, 6 Invalid,
+7 Unauthorized, 8 Internal.
+
+## Client behavior
+
+`StorageClient` keeps two connections, one for records and listings and one for blobs. It pings
+every 2 seconds and drops a connection that was silent for 6. From then on every call answers
+`Unavailable` at once, until a reconnect (tried every second) succeeds. A record call has a 5 second
+deadline. No call blocks its caller.
+
+| Operation of a plugin | Calls | Link round trips |
+|---|---|---|
+| Hangar save | get record; upload and batch (commit blob, put record) in one flight | 2 + transfer |
+| Hangar load | get record; put record with the claim; read blob | 3 + transfer |
+| Hangar remove | get record; batch (put record, delete blob) | 2 |
+| Live configuration poll | get if not version | 1 |
+| Grid backup write | upload and batch (commit, put sidecar) | 1 + transfer |
+
+## Security
+
+The service listens on loopback and on the main host's cluster address, never on a public
+interface, and drops peers outside `--allow` (the cluster's internal networks). The first frame of
+a connection must carry the cluster's join token, compared in constant time; the token comes from
+the environment (`CLUSTER_STORAGE_TOKEN`), not from the command line. Keys cannot leave the root:
+no absolute paths, no `..`, no hidden top-level folders.
+
+## Limits and operation
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--max-blob-mib` | 256 | largest blob |
+| `--min-free-gib` | 5 | writes are refused (`NoSpace`) below this free disk space |
+| `--quota-gib` | 0 (none) | bytes per namespace (`plugins/<folder>`) |
+| `--trash-hours` | 24 | how long a deleted entry can be restored; 0 deletes at once |
+| `--rescan-seconds` | 600 | how often files written past the service are indexed; 0 never |
+
+`CLUSTER_STORAGE_ARGS` passes these through `cluster start`. `cluster-storage stats --endpoint
+HOST:PORT` prints the counters; `ls`, `get`, `put`, `rm`, `upload`, `download` and `bench` work on a
+running service, with the token in `CLUSTER_STORAGE_TOKEN`.
+
+Memory: about 150 bytes plus the key per indexed entry, one frame (at most 1 MiB) per connection,
+blobs pass through in 256 KiB chunks. Measured: 2.9 MiB resident with 20,000 entries, under 48 MiB
+after four parallel 34 MB uploads and downloads (`GatewayRs/storage/tests/service.rs`).
+
+Backups: the root is plain files, so a Host snapshot captures it as before. `.uploads` holds only
+unfinished uploads and can be left out.
+
+## During a region link loss
+
+Region nodes' calls answer `Unavailable` within 6 seconds, then at once, for as long as the link is
+down. A plugin refuses the player's command and changes nothing: a Hangar save leaves the grid in
+the world. Main-host nodes are not affected. After a takeover the main host owns the region's
+grids and reaches the storage locally. When the link returns the client reconnects within seconds.
+
+## Tests
+
+- `cargo test -p cluster-storage` (in `GatewayRs`): compare-and-set, two nodes saving and loading
+  one player's hangar at once, batches, kill in the middle of an upload and resume, 20,000 entries
+  listed from the index, quota and free space, token and key checks, memory bound.
+- `Test/StorageClient` (`dotnet run -c Release`): the C# client against the real service through a
+  proxy that delays (138 ms round trip by default) and cuts the link; prints the latency of each
+  plugin operation.
+- `Cli/test_storage.py`: start, restart after a kill, replacement and end under `cluster.py`.
