@@ -342,6 +342,7 @@
     <Publicize Include="VRage.Scripting"/>
     <Publicize Include="VRage.Dedicated"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyEntities.OnEntityAdd"/>
+    <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyEntities.OnEntityDelete"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyEntities.OnEntityRemove"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyCubeGrid.OnStaticChanged"/>
     <!-- Events whose publicized backing field would be ambiguous with the event itself.
@@ -377,8 +378,7 @@
        Magnetar scans Local recursively for assemblies and identifies each plugin by
        its DLL file name, so the plugin is deployed flat, with the MagnetarHub
        registration XML next to it as <AssemblyName>.dll.xml. -->
-  <Target Name="DeployPlugin" AfterTargets="Build"
-          Condition="'$(RunPostBuildEvent)' != 'Never' And '$(TargetFramework)' != ''">
+  <Target Name="DeployPlugin" Condition="'$(TargetFramework)' != ''">
     <!-- On Windows the config folder is named after the launcher and sits next to
          it. Magnetar falls back to the Legacy folder when the launcher has none of
          its own, and so does the deployment, unless a .NET Framework build of this
@@ -405,6 +405,21 @@
           SourceFiles="$(PluginDataFile)" DestinationFiles="$(PluginDirectory)$(PathSeparator)$(TargetFileName).xml" />
     <Message Condition="'$(PluginDirectory)' != ''" Importance="high"
              Text="Deployed the $(TargetFramework) server build to &quot;$(PluginDirectory)&quot;" />
+  </Target>
+
+  <!-- Deployment is opt-in (SE-1858): a plain build only compiles, so a verification build never
+       overwrites the plugin a local server or game loads. Deploy explicitly with either
+         dotnet build <project> -t:Deploy
+         dotnet build <project> -p:DeployPlugin=true
+       or set <DeployPlugin>true</DeployPlugin> in Directory.Build.props.user to deploy after every
+       build (the old IDE behaviour). -p:RunPostBuildEvent=Never still suppresses the after-build
+       deployment, which keeps the release and check scripts safe from that user override. -->
+  <Target Name="DeployAfterBuild" AfterTargets="Build" DependsOnTargets="DeployPlugin"
+          Condition="'$(DeployPlugin)' == 'true' And '$(RunPostBuildEvent)' != 'Never' And '$(TargetFramework)' != ''" />
+
+  <!-- Named deploy entry point: builds every target framework with deployment switched on. -->
+  <Target Name="Deploy">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Build" Properties="DeployPlugin=true" />
   </Target>
 
   <Import Project="..\Shared\Shared.projitems" Label="Shared" />

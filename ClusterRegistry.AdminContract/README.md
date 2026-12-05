@@ -26,4 +26,10 @@ Contract 0.12.0 adds `PlayerAccessPolicy`, `PlayerAccessGrant` and
 consumers must check the operation capability before enabling the feature.
 Policies carry short-lived Discord decisions, never OAuth or bot credentials.
 
-Package `0.13.0` adds `LobbyContract.cs` and capability `lobbyAnchor=v1` for reading the lobby and adopting or creating its station.
+Package `0.13.0` adds `LobbyContract.cs` and capability `lobbyAnchor=v1` for reading the lobby and adopting or creating its station. Gateways advertising the additional `lobbyMove=v1` capability also accept a grid ID, partition and position together to relocate that station.
+
+Package `0.14.0` adds `RollContract.cs`, the optional `Revision` of a managed `NodePlan` and capability `roll=v1`:
+`GET /admin/v1/roll`, `POST /admin/v1/roll` and `POST /admin/v1/roll/abort` start, follow and stop an online roll onto
+a candidate revision (SE-2095). See `Docs/Gateway/ManagedDeployment.md` "Roll".
+
+Package `0.15.0` adds the optional whitelist kick delay in seconds. Gateways advertise `playerAccessGrace=v1` for the delay and `playerAccessLobby=v1` for restricted lobby admission.

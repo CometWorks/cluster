@@ -7,10 +7,14 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using HarmonyLib;
 using PluginSdk.Clustering;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.GameSystems;
 using Sandbox.Game.Multiplayer;
+using VRage.Game.Components;
 using VRage.Game.Entity;
+using VRage.Game.Models;
+using VRage.Utils;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -30,6 +34,13 @@ namespace ClusterPlugin;
 /// obstacle list, inflated the vanilla way, and vanilla picks the arrival as on a single server. A role that does
 /// not answer in time is logged and left out.
 /// A charge restored from a save or a handover (no <c>Jump</c> call on this node) asks nothing: vanilla alone.
+///
+/// SE-2258: vanilla checks the path only on the client (<c>RequestJump</c> runs <c>GetBlockingObstacle</c> before the
+/// confirmation), against what the client has loaded. A client holds an asteroid only within about the view
+/// distance of the ship, so a longer jump went straight through one. Every node holds every asteroid, so the
+/// departure node runs vanilla's voxel check again on the request it gets: an asteroid shortens the jump the vanilla
+/// way, a planet refuses it, and the player gets a chat line. A path the client already cleared passes unchanged.
+/// Grids stay the client's check, as in vanilla multiplayer: a node holds only its own.
 /// </summary>
 internal static class JumpObstacleService
 {
@@ -197,6 +208,92 @@ internal static class JumpObstacleService
         );
     }
 
+    // Game thread, the departure node: a client's jump request, before vanilla takes it. False drops the request.
+    private static bool CheckPath(MyGridJumpDriveSystem system, ref Vector3D target, long userId)
+    {
+        MyCubeGrid grid = GridOf(system);
+        if (grid == null || grid.MarkedForClose)
+            return true;
+        Vector3D start = grid.WorldMatrix.Translation;
+        double asked = Vector3D.Distance(start, target);
+        if (asked < 1.0)
+            return true;
+        Vector3D direction = (target - start) / asked;
+        // Vanilla cuts the jump to the drives' range after this, so nothing beyond it is in the way
+        Vector3D end = start + direction * Math.Min(asked, system.GetMaxJumpDistance(userId));
+        var line = new LineD(start, end);
+        MyVoxelBase blocker = VoxelInPath(ref line);
+        if (blocker == null)
+            return true;
+        string what = blocker is MyPlanet ? "a planet" : "an asteroid";
+        string text;
+        bool jumps = blocker is not MyPlanet;
+        if (jumps)
+        {
+            Vector3D center = blocker.WorldMatrix.Translation;
+            target =
+                MyUtils.GetClosestPointOnLine(ref start, ref end, ref center)
+                - direction * blocker.PositionComp.LocalAABB.HalfExtents.Length();
+            double left = Vector3D.Distance(start, target);
+            text =
+                left < system.GetMinJumpDistance(userId) - 200.0
+                    ? $"Jump refused: {what} is in the way, too close for a jump."
+                    : $"Jump shortened from {Km(asked)} to {Km(left)}: {what} is in the way.";
+        }
+        else
+            text = $"Jump refused: {what} is in the way.";
+        Console.WriteLine(
+            string.Format(
+                CultureInfo.InvariantCulture,
+                "[ClusterPlugin] jump path blocked grid={0} by={1} ({2}) target=({3:F0},{4:F0},{5:F0})",
+                grid.EntityId,
+                blocker.EntityId,
+                what,
+                target.X,
+                target.Y,
+                target.Z
+            )
+        );
+        MyVisualScriptLogicProvider.SendChatMessage(text, "Jump drive", userId);
+        return jumps;
+    }
+
+    // The voxel half of vanilla's GetBlockingObstacle: the nearest asteroid the line goes through, or a planet whose
+    // core it reaches
+    private static MyVoxelBase VoxelInPath(ref LineD line)
+    {
+        var hits = new List<MyLineSegmentOverlapResult<MyVoxelBase>>();
+        MyGamePruningStructure.GetVoxelMapsOverlappingRay(ref line, hits);
+        hits.Sort(MyLineSegmentOverlapResult<MyVoxelBase>.DistanceComparer);
+        foreach (MyLineSegmentOverlapResult<MyVoxelBase> hit in hits)
+        {
+            MyVoxelBase voxel = hit.Element;
+            if (voxel.IsTransparentForJumpDrive)
+                continue;
+            if (voxel is MyPlanet planet)
+            {
+                var ray = new RayD(line.To, -line.Direction);
+                double? distance = ray.Intersects(
+                    new BoundingSphereD(planet.PositionComp.GetPosition(), planet.MinimumRadius)
+                );
+                if (distance.HasValue && distance.Value <= line.Length)
+                    return voxel;
+                continue;
+            }
+            voxel.GetIntersectionWithLine(
+                ref line,
+                out MyIntersectionResultLineTriangleEx? triangle,
+                IntersectionFlags.ALL_TRIANGLES
+            );
+            if (triangle.HasValue)
+                return voxel;
+        }
+        return null;
+    }
+
+    private static string Km(double meters) =>
+        (meters / 1000.0).ToString("N1", CultureInfo.InvariantCulture) + " km";
+
     private static double[] Row(BoundingBoxD bounds) =>
         new[]
         {
@@ -258,6 +355,29 @@ internal static class JumpObstacleService
             catch (Exception exception)
             {
                 Console.WriteLine("[ClusterPlugin] jump obstacle query failed: " + exception);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(MyGridJumpDriveSystem), "OnRequestJumpFromClient")]
+    private static class RequestPatch
+    {
+        private static bool Prefix(
+            MyGridJumpDriveSystem __instance,
+            ref Vector3D jumpTarget,
+            long userId
+        )
+        {
+            if (!Active)
+                return true;
+            try
+            {
+                return CheckPath(__instance, ref jumpTarget, userId);
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine("[ClusterPlugin] jump path not checked: " + exception);
+                return true;
             }
         }
     }

@@ -234,6 +234,55 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private bool ValidationBlocked(ulong partition) =>
         _registry?.HandoverScheduleBlocked(partition) ?? false;
 
+    private readonly ColocationBlockedWatch _colocationBlocked =
+        ColocationBlockedWatch.FromEnvironment();
+
+    /// <summary>SE-2294: logs, alarms and retries the co-locations blocked on both sides this pass (see
+    /// <see cref="ColocationBlockedWatch"/>).</summary>
+    private void WatchBlockedColocation(List<Move> pass)
+    {
+        Dictionary<ulong, Move> byKey = [];
+        foreach (Move move in pass)
+            byKey.TryAdd(move.Blocked![0], move);
+        foreach (
+            ColocationBlockedWatch.Verdict verdict in _colocationBlocked.Observe(
+                byKey.Select(x => new ColocationBlockedWatch.Blocked(
+                    x.Key,
+                    x.Value.Clients,
+                    x.Value.Retry ?? []
+                ))
+            )
+        )
+        {
+            Move stuck = byKey[verdict.Key];
+            string what =
+                $"co-location involving partition {stuck.Moving.Id}"
+                + $" (HandoverBlocked {string.Join(",", stuck.Blocked!)}, component of {stuck.ComponentSize},"
+                + $" clients {stuck.Clients})";
+            if (verdict.Log)
+                Console.WriteLine(
+                    $"INCIDENT: {what} is blocked on both sides for {verdict.For.TotalSeconds:F0}s; "
+                        + (
+                            stuck.Clients > 0 && _colocationBlocked.RetryEvery > TimeSpan.Zero
+                                ? $"retrying {string.Join(",", stuck.Retry ?? [])} every {_colocationBlocked.RetryEvery.TotalSeconds:F0}s"
+                                : "no further transfers will be scheduled until a block clears"
+                        )
+                );
+            if (verdict.Alarm)
+                Console.WriteLine(
+                    $"ALARM: {what} has been blocked on both sides for {verdict.For.TotalSeconds:F0}s"
+                        + $" (over {_colocationBlocked.AlarmAfter.TotalSeconds:F0}s): the clients see the other side's grids"
+                        + " as impostors only; read the handover-diff dumps of these partitions for the residual"
+                );
+            foreach (ulong partition in verdict.Release)
+            {
+                _registry?.ReleaseHandoverBackoff(partition, "co-location-blocked retry");
+                lock (_handoverBackoff)
+                    _handoverBackoff.Remove(partition);
+            }
+        }
+    }
+
     // Stamped on every completed handover; read by the --unthrottled admin release only. The old
     // per-partition balance dwell that consumed it is gone with the global rebalance design.
     private readonly Dictionary<ulong, DateTime> _lastHandover = new();
@@ -449,6 +498,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         ? gatewayHost
                         : null
                 );
+        // SE-2094: a Gateway started over running nodes (an update by quick reconnect) must be able to run next to them.
+        if (_registry?.AdoptionRefusal() is { } refusal)
+            throw new InvalidOperationException(
+                "This Gateway build cannot take over the running nodes: " + refusal
+            );
         if (_registry != null)
         {
             _registry.EventSink = (type, target, data) =>
@@ -464,6 +518,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             };
             _registry.DrainingNodes = DrainingNodes;
             _registry.HeavyNodes = () => _heavyNodes;
+            // SE-2095: the roll's sim speed gate reads the newest complete report pass (the balancer's view).
+            _registry.SimulationRatios = () =>
+                _lastPartitionReports is { } reports
+                && DateTime.UtcNow - reports.At <= TimeSpan.FromSeconds(30)
+                    ? reports.Reports.ToDictionary(x => x.Node, x => x.Report.SimulationRatio)
+                    : null;
             // T-0321 P4: lease hold for remote nodes inside the configured network windows (off unless configured).
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
             if (_registry.LeaseHold is { } hold)
@@ -479,8 +539,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             PlayerAccessLaunchIntent.FromEnvironment()
         );
         _banStore = BanStore.Open(options.RegistryDirectory);
-        foreach (ulong banned in _banStore?.Load() ?? [])
-            _admission.Ban(banned, true);
+        // The persisted admin overrides go over the configured bans (#1859).
+        _admission.ApplyBanOverrides(_banStore?.Load() ?? BanOverrides.None);
         _artifacts = options.ExportRoot == null ? null : new ArtifactStore(options.ExportRoot);
         _eos =
             options.EosListen == null
@@ -1030,6 +1090,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     // component is NOT co-located and merely waits out its backoff (see RebalanceMayStart).
                     HashSet<ulong> voidedPins = [];
                     List<ulong[]> trains = [];
+                    List<Move> blockedPass = [];
                     bool moverHeld = false;
                     bool HeldMover(ulong id)
                     {
@@ -1080,7 +1141,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 trains.Add,
                                 heavy,
                                 retiring.Contains(sourceNode),
-                                retiring.Contains(targetNode)
+                                retiring.Contains(targetNode),
+                                blockedPass.Add
                             )
                                 is { } candidate
                             && (decision is not { } current || candidate.Gap < current.Move.Gap)
@@ -1424,14 +1486,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             0,
                             pauseReason
                         );
-                    if (decision is { Move.Reason: "co-location-blocked" } stuck)
+                    // Partitioning §6.10: both sides of a component are HandoverBlocked. Escalate as an operator-visible
+                    // incident, an alarm when it keeps a client from its neighbours, and a faster retry (SE-2294).
+                    WatchBlockedColocation(blockedPass);
+                    if (decision is { Move.Reason: "co-location-blocked" })
                     {
-                        // Partitioning §6.10: both sides of this component are HandoverBlocked. Escalate as
-                        // an operator-visible incident once a pass instead of retrying the failing transfer.
-                        Console.WriteLine(
-                            $"INCIDENT: co-location involving partition {stuck.Move.Moving.Id} is blocked on both sides"
-                                + $" (HandoverBlocked, component of {stuck.Move.ComponentSize}); no further transfers will be scheduled until a block clears"
-                        );
+                        // Nothing to transfer this pass; WatchBlockedColocation logged it.
                     }
                     else if (decision is { } chosen)
                     {
@@ -1919,7 +1979,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool HomeIsTarget,
         int ComponentSize,
         string Reason,
-        string Why = ""
+        string Why = "",
+        ulong[]? Blocked = null,
+        ulong[]? Retry = null,
+        int Clients = 0
     );
 
     /// <summary>
@@ -2437,7 +2500,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         Action<ulong[]>? carried = null,
         IReadOnlySet<ulong>? heavy = null,
         bool sourceRetiring = false,
-        bool targetRetiring = false
+        bool targetRetiring = false,
+        Action<Move>? blockedComponent = null
     )
     {
         model ??= new CostModel();
@@ -2580,7 +2644,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ];
                 if (blockedOnSource.Length != 0 && blockedOnTarget.Length != 0)
                 {
-                    blockedIncident ??= new Move(
+                    // SE-2294: the side a faster retry releases is the one with fewer clients, then fewer members:
+                    // the client stays put and the grids near it come over.
+                    int Clients(bool onSource) =>
+                        members
+                            .Where(m => m.OnSource == onSource)
+                            .Sum(m => ClientCount(m.Partition, routed));
+                    int Count(bool onSource) => members.Count(m => m.OnSource == onSource);
+                    bool retrySource =
+                        (Clients(true), Count(true)).CompareTo((Clients(false), Count(false))) < 0;
+                    Move incident = new(
                         members
                             .First(m => m.OnSource == homeIsTarget && hardBlocked(m.Partition.Id))
                             .Partition,
@@ -2589,8 +2662,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         double.MaxValue,
                         homeIsTarget,
                         members.Length,
-                        "co-location-blocked"
+                        "co-location-blocked",
+                        why,
+                        [.. blockedOnSource.Concat(blockedOnTarget).Order()],
+                        retrySource ? blockedOnSource : blockedOnTarget,
+                        Clients(true) + Clients(false)
                     );
+                    blockedIncident ??= incident;
+                    blockedComponent?.Invoke(incident);
                     continue;
                 }
                 if (blockedOnSource.Length + blockedOnTarget.Length != 0)
@@ -4542,22 +4621,21 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 return;
             }
 
-            if (
-                _admission.Reject(
-                    clientId,
-                    clientId,
-                    ClusterPlayers().Count,
-                    _clients.ContainsKey(clientId),
-                    isProfiling: false
-                )
-                is JoinResult refusal
-            )
+            var refusal = _admission.Reject(
+                clientId,
+                clientId,
+                ClusterPlayers().Count,
+                _clients.ContainsKey(clientId),
+                isProfiling: false
+            );
+            bool accessPending = refusal == JoinResult.NotInGroup;
+            if (refusal != null && !accessPending)
             {
                 Console.Error.WriteLine($"Rejected Direct Transport client {clientId}: {refusal}");
                 request.Reject();
                 return;
             }
-            if (JoinHeldForHomeRecovery(clientId))
+            if (!accessPending && JoinHeldForHomeRecovery(clientId))
             {
                 // T-0197, the same correction one level up: this hold was ALSO implemented as a
                 // reject, on the assumption that the client comes back. The measurement says it
@@ -4575,7 +4653,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ClientRoute? route;
             try
             {
-                route = _registry?.ResolveClientRoute(clientId);
+                route = accessPending ? null : _registry?.ResolveClientRoute(clientId);
             }
             catch (RegistryBusyException busy)
             {
@@ -4599,13 +4677,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // (Security.md §3.6 test-accept-all); only the ticket step is bypassed. The name is
                 // asserted the same way - without it the player is named after the id, which is what
                 // every headless client showed up as in chat and the player list.
-                Credential = new ClientCredential(
-                    DirectTransportService,
-                    clientId,
-                    clientId,
-                    assertedName ?? clientId.ToString(),
-                    _admission.IsAdmin(clientId)
-                ),
+                Credential = accessPending
+                    ? null
+                    : new ClientCredential(
+                        DirectTransportService,
+                        clientId,
+                        clientId,
+                        assertedName ?? clientId.ToString(),
+                        _admission.IsAdmin(clientId)
+                    ),
+                AssertedName = assertedName,
+                AssertedServiceName = DirectTransportService,
+                RouteDeferred = accessPending ? "waiting for player access" : null,
             };
             if (!_clients.TryAdd(clientId, session))
             {
@@ -4622,6 +4705,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 return;
             }
             Console.WriteLine($"Accepted client {clientId} from {request.RemoteEndPoint}");
+            if (accessPending)
+            {
+                BeginPlayerAccessGrace(session);
+                return;
+            }
             if (route != null)
                 Console.WriteLine(
                     $"Resolved client {clientId} partition {route.Partition} to {route.Node} epoch {route.Epoch} at {backend}"
@@ -4850,7 +4938,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 if (!RouteStillValid(target, link))
                 {
-                    target.Client?.Disconnect();
+                    if (target.AccessLobby == null)
+                        target.Client?.Disconnect();
+                    else
+                        target.AttachingLink = null;
                     return;
                 }
                 target.AttachedLink = link;
@@ -4885,6 +4976,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     && target.AttachedBindingRevision == target.BindingRevision
                 )
                 {
+                    target.AccessAttachFailed = false;
                     target.AdmissionState = "Ready";
                     target.AdmissionError = null;
                     Interlocked.Exchange(ref target.AdmissionStarted, 0);
@@ -4909,6 +5001,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
         if (kind == NodeLinkMessage.Detach)
         {
+            if (target.AccessLobby != null)
+            {
+                target.AccessAttachFailed = true;
+                BeginPlayerAccessGrace(target);
+            }
             if (
                 target.SwitchingBackend
                 || target.AdmissionState is "Attaching" or "Refreshing" or "Granted"
@@ -5031,6 +5128,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             else
             {
+                // SE-2096: a World Authority swap holds the regular nodes' frames for it.
+                if (
+                    origin == source.Node
+                    && HoldFrozenFrame(ref payload, ref generation, kind, authority.Generation)
+                )
+                {
+                    Interlocked.Increment(ref _globalMessages);
+                    return;
+                }
                 if (
                     origin != source.Node
                     || generation != authority.Generation
@@ -5171,7 +5277,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 NoteSteamLoginPresented(session);
                 if (session.Credential != null)
                     BeginPlayerAdmission(session);
-                else if (!BeginTicketValidation(session, packet))
+                else if (
+                    session.Client?.Frontend != "dt"
+                    && Volatile.Read(ref session.PlayerAccessDeadline) == 0
+                    && !BeginTicketValidation(session, packet)
+                )
                     return false;
             }
             // CLIENT_READY is the client's world-loaded signal: only from here on may this session's
@@ -5219,13 +5329,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             );
             return false;
         }
-        if (JoinHeldForHomeRecovery(userId))
+        bool waitingForAccess = !_admission.PlayerAccess.Allows(userId, DateTimeOffset.UtcNow);
+        if (!waitingForAccess && JoinHeldForHomeRecovery(userId))
             return false;
         ClientRoute? route = null;
-        string? deferred = null;
+        string? deferred = waitingForAccess ? "waiting for player access" : null;
         try
         {
-            route = _registry?.ResolveClientRoute(userId);
+            if (!waitingForAccess)
+                route = _registry?.ResolveClientRoute(userId);
         }
         catch (RegistryBusyException busy)
         {
@@ -5356,7 +5468,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 alreadyJoined: false,
                 session.IsProfiling
             )
-            is JoinResult refusal
+                is JoinResult refusal
+            && refusal != JoinResult.NotInGroup
         )
         {
             RejectClient(session, refusal);
@@ -5370,7 +5483,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             SteamRequestGroupStatus(userId, _admission.Settings.GroupId);
             return;
         }
-        AdmitValidatedClient(session);
+        lock (_relayAdmissionLock)
+            AdmitValidatedClient(session);
     }
 
     private void OnSteamGroupStatus(ulong userId, bool member)
@@ -5380,7 +5494,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         if (!member)
             RejectClient(session, JoinResult.NotInGroup);
         else
-            AdmitValidatedClient(session);
+            lock (_relayAdmissionLock)
+                AdmitValidatedClient(session);
     }
 
     /// <summary>
@@ -5399,36 +5514,50 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// </summary>
     private const int SteamRouteWaitSeconds = 120;
 
-    private async Task ResolveDeferredSteamRoute(ClientSession session)
+    private async Task ResolveDeferredRoute(ClientSession session)
     {
         DateTimeOffset started = DateTimeOffset.UtcNow;
         (ClientRoute? route, string? last, bool gaveUp) = await WaitForRoute(
-            () => _registry?.ResolveClientRoute(session.ClientId),
-            session.RouteDeferred,
+            () =>
+            {
+                if (JoinHeldForHomeRecovery(session.ClientId))
+                    throw new RegistryBusyException("character home partition is recovering");
+                return _registry?.ResolveClientRoute(session.ClientId);
+            },
+            session.Client?.Frontend == "dt" ? null : session.RouteDeferred,
             TimeSpan.FromSeconds(SteamRouteWaitSeconds),
             TimeSpan.FromSeconds(1),
             () => session.DisconnectReason != null
         );
-        double waited = (DateTimeOffset.UtcNow - started).TotalSeconds;
-        if (route != null)
+        lock (_relayAdmissionLock)
         {
-            session.RegistryRoute = route;
-            session.BackendEndpoint = EndpointParser.Parse(
-                route.Endpoint,
-                DirectTransportConstants.DefaultPort
-            );
-            Console.WriteLine(
-                $"Resolved client {session.ClientId} partition {route.Partition} to {route.Node} epoch {route.Epoch}"
-                    + $" at {session.BackendEndpoint} after {waited:F0}s (deferred: {session.RouteDeferred})"
-            );
+            if (
+                session.AccessLobby != null
+                || session.Credential != null
+                || session.DisconnectReason != null
+            )
+                return;
+            double waited = (DateTimeOffset.UtcNow - started).TotalSeconds;
+            if (route != null)
+            {
+                session.RegistryRoute = route;
+                session.BackendEndpoint = EndpointParser.Parse(
+                    route.Endpoint,
+                    DirectTransportConstants.DefaultPort
+                );
+                Console.WriteLine(
+                    $"Resolved client {session.ClientId} partition {route.Partition} to {route.Node} epoch {route.Epoch}"
+                        + $" at {session.BackendEndpoint} after {waited:F0}s (deferred: {session.RouteDeferred})"
+                );
+            }
+            else if (gaveUp)
+                Console.Error.WriteLine(
+                    $"Route of client {session.ClientId} still unavailable after {waited:F0}s ({last}); admitting on the default backend"
+                );
+            else if (last != null)
+                Console.Error.WriteLine($"Route lookup for {session.ClientId} failed: {last}");
+            session.RouteDeferred = null;
         }
-        else if (gaveUp)
-            Console.Error.WriteLine(
-                $"Route of client {session.ClientId} still unavailable after {waited:F0}s ({last}); admitting on the default backend"
-            );
-        else if (last != null)
-            Console.Error.WriteLine($"Route lookup for {session.ClientId} failed: {last}");
-        session.RouteDeferred = null;
     }
 
     /// <summary>
@@ -5468,10 +5597,30 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private void AdmitValidatedClient(ClientSession session)
     {
-        // Group/password responses can arrive after an access policy changed.
-        if (!_admission.PlayerAccess.Allows(session.ClientId, DateTimeOffset.UtcNow))
+        if (session.DisconnectReason != null || session.Credential != null)
+            return;
+        if (JoiningClosed)
         {
-            RejectClient(session, JoinResult.NotInGroup);
+            ForceReconnect(session, "login-while-admission-closed");
+            return;
+        }
+        // Group/password responses can arrive after an access policy changed.
+        var refusal = _admission.Reject(
+            session.ClientId,
+            session.TicketOwnerId,
+            ClusterPlayers().Count,
+            alreadyJoined: false,
+            session.IsProfiling,
+            lobbyGuest: session.AccessLobby != null
+        );
+        if (refusal == JoinResult.NotInGroup)
+        {
+            BeginPlayerAccessGrace(session);
+            return;
+        }
+        if (refusal is JoinResult reason)
+        {
+            RejectClient(session, reason);
             return;
         }
         if (session.RouteDeferred != null && session.RegistryRoute == null && _registry != null)
@@ -5482,12 +5631,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 return;
             _ = Task.Run(async () =>
             {
-                await ResolveDeferredSteamRoute(session);
+                await ResolveDeferredRoute(session);
                 if (
                     _clients.TryGetValue(session.ClientId, out ClientSession? current)
                     && ReferenceEquals(current, session)
                 )
-                    AdmitValidatedClient(session);
+                    lock (_relayAdmissionLock)
+                        AdmitValidatedClient(session);
             });
             return;
         }
@@ -5579,6 +5729,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             try
             {
+                // SE-2096: a binding asked during a World Authority swap goes to the new one.
+                await WaitForThaw(TimeSpan.FromSeconds(120), session.SessionCancellation.Token);
                 WorldAuthority authority = _registry.WorldAuthority();
                 if (authority.Node == null || authority.Generation <= 0)
                     throw new InvalidOperationException("World Authority is unavailable");
@@ -5655,7 +5807,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 Console.Error.WriteLine(
                     $"Player admission failed for {session.ClientId}: {exception.Message}"
                 );
-                if (refresh)
+                if (session.AccessLobby != null)
+                {
+                    session.AccessAttachFailed = true;
+                    BeginPlayerAccessGrace(session);
+                    Interlocked.Exchange(ref session.AdmissionStarted, 0);
+                }
+                else if (refresh)
                     Interlocked.Exchange(ref session.AdmissionStarted, 0);
                 else
                     ForceReconnect(session, "player-admission-failed");
@@ -5890,7 +6048,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     if (held)
                         deadline = DateTimeOffset.UtcNow + AttachRetryTimeout;
                     else if (DateTimeOffset.UtcNow >= deadline)
-                        break;
+                    {
+                        if (session.AccessLobby == null)
+                            break;
+                        session.AccessAttachFailed = true;
+                        BeginPlayerAccessGrace(session);
+                        deadline = DateTimeOffset.UtcNow + AttachRetryTimeout;
+                    }
                     await Task.Delay(250, session.SessionCancellation.Token);
                 }
                 Console.WriteLine(
@@ -5935,6 +6099,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         string? reason =
             RelayPaused ? "the relay is paused"
             : session.SwitchingBackend ? "its backend is being switched"
+            : Volatile.Read(ref session.PlayerAccessDeadline) != 0 ? "waiting for player access"
             : Volatile.Read(ref session.AttachRetryStarted) != 0
                 ? "its attach is still being retried"
             : null;
@@ -6095,6 +6260,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         try
         {
             EnsureCurrentClientSession(session);
+            if (
+                session.AccessLobby is { } lobby
+                && _registry?.CanHostAccessLobby(backend, lobby.GridId) != true
+            )
+                throw new InvalidOperationException(
+                    "The destination node cannot enforce lobby access."
+                );
             if (ownsSwitch)
             {
                 EnsurePlayerAdmissionReady(session);
@@ -6212,7 +6384,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private bool PlayerAdmissionRequired(ClientSession session) =>
         _registry != null
-        && (_registry.WorldAuthorityGeneration > 0 || session.PlayerReady != null);
+        && (
+            _registry.WorldAuthorityGeneration > 0
+            || session.PlayerReady != null
+            || session.AccessLobby != null
+        );
 
     private bool AttachedBindingCurrent(ClientSession session)
     {
@@ -6235,6 +6411,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     // World Authority outage into a client disconnect.
     private bool AttachedBindingRoutable(ClientSession session)
     {
+        if (session.AttachedBindingRevision < Volatile.Read(ref session.AccessBindingRevision))
+            return false;
         if (AttachedBindingCurrent(session))
             return true;
         return session.PlayerReady is PlayerReady ready
@@ -6984,6 +7162,29 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && path.Equals(
+                    "/registry/world-authority/standby",
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+            {
+                // SE-2096: the standby World Authority asks here until a swap promotes it; GET shows it.
+                if (context.Request.HttpMethod == "POST")
+                    WriteJson(
+                        context,
+                        200,
+                        new { Promote = _registry.StandbyPoll(ReadJson<NodeJoinRequest>(context)) }
+                    );
+                else
+                    WriteJson(
+                        context,
+                        200,
+                        new { Standby = _registry.Standby(), Frozen = _globalFrozen }
+                    );
+                return;
+            }
+            if (
+                _registry != null
                 && context.Request.HttpMethod == "POST"
                 && path.Equals("/registry/client-routes", StringComparison.OrdinalIgnoreCase)
             )
@@ -7512,6 +7713,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 HeartbeatRequest request = ReadJson<HeartbeatRequest>(context);
+                var beat = Stopwatch.StartNew();
                 NodeRegistration node = _registry.Heartbeat(
                     request.Node,
                     request.Epoch,
@@ -7528,7 +7730,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.DeploymentRevision,
                     request.ConfigurationVerified,
                     request.ConfigurationFailure,
-                    request.Liveness
+                    request.Liveness,
+                    request.AccessLobby
                 );
                 if (!request.Liveness)
                     _registry.ReportRemoteUse(
@@ -7604,15 +7807,22 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         currentAuthorityMilliseconds,
                         _registry.HandoverConfigRevision,
                         _registry.ShuttingDown,
+                        // SE-2096: an Empty World Authority serving its Final to its successor has no clock to report.
                         AccountingClock: _registry.AccountingClock(
                             node.Node,
                             node.Epoch,
-                            request.AccountingClock
+                            node.State == NodeState.Empty ? null : request.AccountingClock
                         ),
                         ServerDataWanted: _admission.ServerData == null,
-                        Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null
+                        Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
+                        GlobalFreeze: _globalFrozen,
+                        WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing
                     )
                 );
+                if (beat.ElapsedMilliseconds >= 1000)
+                    Console.WriteLine(
+                        $"Heartbeat of {node.Node} took {beat.ElapsedMilliseconds} ms in the Gateway"
+                    );
                 return;
             }
             if (
@@ -13453,6 +13663,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     private bool RouteStillValid(ClientSession session, NodeLink link)
     {
+        if (session.AccessLobby is { } guest)
+            return _registry?.CanHostAccessLobby(link.Endpoint, guest.GridId) == true;
         if (session.RegistryRoute == null || session.RegistryRouteValidated)
             return true;
         try
@@ -13667,12 +13879,21 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     {
                         if (ReapDeadClientSession(session, now))
                             continue;
+                        if (
+                            Volatile.Read(ref session.PlayerAccessDeadline) != 0
+                            || session.AccessLobby != null
+                        )
+                            ProcessPlayerAccessGrace(session, now);
                         ReplenishClientCredit(session);
                         // A join still waiting for its ticket verdict has nowhere to flush to
                         // (§3.2 attaches no node before admission), so the backlog's *age* is no
                         // evidence of a stuck client - only its size is, and overflow still drops
                         // it. Ageing a pending join out cost real rejoins their first attempt.
-                        if (session.Credential != null && session.ClientBacklog.IsExpired(now))
+                        if (
+                            session.Credential != null
+                            && Volatile.Read(ref session.PlayerAccessDeadline) == 0
+                            && session.ClientBacklog.IsExpired(now)
+                        )
                             ForceReconnect(session, "client-backlog-expired");
                         // No activity-based silence watchdog on Direct Transport: during the
                         // post-respawn re-stream flood the poll thread's own event processing lags
@@ -13805,6 +14026,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public NodeLink? AttachingLink;
         public NodeLink? DetachingLink;
         public GatewayPacket? ClientConnectedPacket;
+        public long PlayerAccessDeadline;
+        public volatile PlayerAccessLobby? AccessLobby;
+        public long AccessBindingRevision;
+        public volatile bool AccessAttachFailed;
+        public long NextAccessCheck;
 
         /// <summary>T-0244: gateway-rs reported this session's CLIENT_CONNECTED (set on receipt, before
         /// the ordered worker gets to it). A Steam session without one is not a join.</summary>
@@ -14110,7 +14336,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool Liveness = false,
         Dictionary<ulong, RemoteUseReport>? RemoteUsers = null,
         AccountingClockSample? AccountingClock = null,
-        string? ServerData = null
+        string? ServerData = null,
+        AccessLobbyReport? AccessLobby = null
     );
 
     /// <summary>A game-thread frame over the node's hitch threshold, with the handover phase that held it (§3).</summary>
@@ -14149,7 +14376,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool TopologyTransfer = true,
         AccountingClockSample? AccountingClock = null,
         bool ServerDataWanted = false,
-        CometWorks.ClusterGateway.AdminContract.V1.LobbyAnchor? Lobby = null
+        CometWorks.ClusterGateway.AdminContract.V1.LobbyAnchor? Lobby = null,
+        // SE-2096: a World Authority swap freezes the global commands: a node holds its pending ones. WaSwap tells
+        // the World Authority a swap closed it, so it exits once its Final is registered.
+        bool GlobalFreeze = false,
+        bool WaSwap = false
     );
 
     // SE-1076: ServerDataWanted asks the node for MyCachedServerItem.GetServerData() in its next heartbeat's ServerData
@@ -14262,7 +14493,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool IsAdmin,
         IdentityAuthorityEntry Identity,
         uint[]? MissingDlcs = null,
-        string[]? Skins = null
+        string[]? Skins = null,
+        PlayerAccessLobby? AccessLobby = null
+    );
+
+    private sealed record PlayerAccessLobby(
+        long GridId,
+        double X,
+        double Y,
+        double Z,
+        bool AwaitExistingCharacter,
+        long MoveRevision = 0
     );
 
     /// <summary>The attach binding a node gets: the player binding with the Steam ownership of SE-1158.</summary>
@@ -14274,6 +14515,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 {
                     MissingDlcs = session.MissingDlcs,
                     Skins = session.Skins,
+                    AccessLobby =
+                        session.AccessLobby is { AwaitExistingCharacter: false } lobby
+                        && session.SwitchingBackend
+                            ? lobby with
+                            {
+                                AwaitExistingCharacter = true,
+                            }
+                            : session.AccessLobby,
                 }
             );
 }

@@ -11,7 +11,6 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
-using SpaceEngineers.Game.EntityComponents.GameLogic;
 using VRage.Game.Components;
 using VRage.Game.Entity;
 using VRage.ModAPI;
@@ -565,10 +564,7 @@ internal sealed partial class PartitionPersistence
         {
             // Unloading the last grid unregisters the encounter and deletes the marker that
             // players would need to find it. Its vanilla removal timer runs on the owning node.
-            if (
-                grid.Components.TryGet<MyGlobalEncounterComponent>(out var encounter)
-                && encounter.RegisteredAsEncounter
-            )
+            if (EncounterDirectorService.IsEncounter(grid))
                 return "global-encounter";
             if (
                 grid.IsNpcSpawnedGrid

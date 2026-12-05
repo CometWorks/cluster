@@ -313,7 +313,10 @@ internal sealed partial class GatewayRegistry
         {
             if (_state.ManagedDeployment is not null)
             {
-                if (ManagedRotationStep(_clock()))
+                DateTimeOffset now = _clock();
+                // SE-2095: a rolling round replaces lifetime rotation until it ends.
+                bool rolling = ManagedRollStep(now, out bool changed);
+                if (!rolling && ManagedRotationStep(now) || changed)
                     Persist();
                 return;
             }
