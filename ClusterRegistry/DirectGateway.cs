@@ -235,6 +235,55 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private bool ValidationBlocked(ulong partition) =>
         _registry?.HandoverScheduleBlocked(partition) ?? false;
 
+    private readonly ColocationBlockedWatch _colocationBlocked =
+        ColocationBlockedWatch.FromEnvironment();
+
+    /// <summary>SE-2294: logs, alarms and retries the co-locations blocked on both sides this pass (see
+    /// <see cref="ColocationBlockedWatch"/>).</summary>
+    private void WatchBlockedColocation(List<Move> pass)
+    {
+        Dictionary<ulong, Move> byKey = [];
+        foreach (Move move in pass)
+            byKey.TryAdd(move.Blocked![0], move);
+        foreach (
+            ColocationBlockedWatch.Verdict verdict in _colocationBlocked.Observe(
+                byKey.Select(x => new ColocationBlockedWatch.Blocked(
+                    x.Key,
+                    x.Value.Clients,
+                    x.Value.Retry ?? []
+                ))
+            )
+        )
+        {
+            Move stuck = byKey[verdict.Key];
+            string what =
+                $"co-location involving partition {stuck.Moving.Id}"
+                + $" (HandoverBlocked {string.Join(",", stuck.Blocked!)}, component of {stuck.ComponentSize},"
+                + $" clients {stuck.Clients})";
+            if (verdict.Log)
+                Console.WriteLine(
+                    $"INCIDENT: {what} is blocked on both sides for {verdict.For.TotalSeconds:F0}s; "
+                        + (
+                            stuck.Clients > 0 && _colocationBlocked.RetryEvery > TimeSpan.Zero
+                                ? $"retrying {string.Join(",", stuck.Retry ?? [])} every {_colocationBlocked.RetryEvery.TotalSeconds:F0}s"
+                                : "no further transfers will be scheduled until a block clears"
+                        )
+                );
+            if (verdict.Alarm)
+                Console.WriteLine(
+                    $"ALARM: {what} has been blocked on both sides for {verdict.For.TotalSeconds:F0}s"
+                        + $" (over {_colocationBlocked.AlarmAfter.TotalSeconds:F0}s): the clients see the other side's grids"
+                        + " as impostors only; read the handover-diff dumps of these partitions for the residual"
+                );
+            foreach (ulong partition in verdict.Release)
+            {
+                _registry?.ReleaseHandoverBackoff(partition, "co-location-blocked retry");
+                lock (_handoverBackoff)
+                    _handoverBackoff.Remove(partition);
+            }
+        }
+    }
+
     // Stamped on every completed handover; read by the --unthrottled admin release only. The old
     // per-partition balance dwell that consumed it is gone with the global rebalance design.
     private readonly Dictionary<ulong, DateTime> _lastHandover = new();
@@ -1126,6 +1175,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     // component is NOT co-located and merely waits out its backoff (see RebalanceMayStart).
                     HashSet<ulong> voidedPins = [];
                     List<ulong[]> trains = [];
+                    List<Move> blockedPass = [];
                     bool moverHeld = false;
                     bool HeldMover(ulong id)
                     {
@@ -1176,7 +1226,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 trains.Add,
                                 heavy,
                                 retiring.Contains(sourceNode),
-                                retiring.Contains(targetNode)
+                                retiring.Contains(targetNode),
+                                blockedPass.Add
                             )
                                 is { } candidate
                             && (decision is not { } current || candidate.Gap < current.Move.Gap)
@@ -1553,14 +1604,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             0,
                             pauseReason
                         );
-                    if (decision is { Move.Reason: "co-location-blocked" } stuck)
+                    // Partitioning §6.10: both sides of a component are HandoverBlocked. Escalate as an operator-visible
+                    // incident, an alarm when it keeps a client from its neighbours, and a faster retry (SE-2294).
+                    WatchBlockedColocation(blockedPass);
+                    if (decision is { Move.Reason: "co-location-blocked" })
                     {
-                        // Partitioning §6.10: both sides of this component are HandoverBlocked. Escalate as
-                        // an operator-visible incident once a pass instead of retrying the failing transfer.
-                        Console.WriteLine(
-                            $"INCIDENT: co-location involving partition {stuck.Move.Moving.Id} is blocked on both sides"
-                                + $" (HandoverBlocked, component of {stuck.Move.ComponentSize}); no further transfers will be scheduled until a block clears"
-                        );
+                        // Nothing to transfer this pass; WatchBlockedColocation logged it.
                     }
                     else if (decision is { } chosen)
                     {
@@ -2048,7 +2097,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool HomeIsTarget,
         int ComponentSize,
         string Reason,
-        string Why = ""
+        string Why = "",
+        ulong[]? Blocked = null,
+        ulong[]? Retry = null,
+        int Clients = 0
     );
 
     /// <summary>
@@ -2566,7 +2618,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         Action<ulong[]>? carried = null,
         IReadOnlySet<ulong>? heavy = null,
         bool sourceRetiring = false,
-        bool targetRetiring = false
+        bool targetRetiring = false,
+        Action<Move>? blockedComponent = null
     )
     {
         model ??= new CostModel();
@@ -2709,7 +2762,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ];
                 if (blockedOnSource.Length != 0 && blockedOnTarget.Length != 0)
                 {
-                    blockedIncident ??= new Move(
+                    // SE-2294: the side a faster retry releases is the one with fewer clients, then fewer members:
+                    // the client stays put and the grids near it come over.
+                    int Clients(bool onSource) =>
+                        members
+                            .Where(m => m.OnSource == onSource)
+                            .Sum(m => ClientCount(m.Partition, routed));
+                    int Count(bool onSource) => members.Count(m => m.OnSource == onSource);
+                    bool retrySource =
+                        (Clients(true), Count(true)).CompareTo((Clients(false), Count(false))) < 0;
+                    Move incident = new(
                         members
                             .First(m => m.OnSource == homeIsTarget && hardBlocked(m.Partition.Id))
                             .Partition,
@@ -2718,8 +2780,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         double.MaxValue,
                         homeIsTarget,
                         members.Length,
-                        "co-location-blocked"
+                        "co-location-blocked",
+                        why,
+                        [.. blockedOnSource.Concat(blockedOnTarget).Order()],
+                        retrySource ? blockedOnSource : blockedOnTarget,
+                        Clients(true) + Clients(false)
                     );
+                    blockedIncident ??= incident;
+                    blockedComponent?.Invoke(incident);
                     continue;
                 }
                 if (blockedOnSource.Length + blockedOnTarget.Length != 0)
