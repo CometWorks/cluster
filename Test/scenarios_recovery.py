@@ -958,6 +958,10 @@ def p2_war_02(bench) -> None:
         selftest = _try(lambda: cluster.node("node-1", "/self-test?section=wa-outbox-stop")) or {}
         bench.check("node self-test wa-outbox-stop (SE-2236: bounded stop, journal, replay applied once)",
                     selftest.get("ok") is True and selftest.get("ran") == ["wa-outbox-stop"], json.dumps(selftest)[:300])
+        # SE-2366: a fenced node's outbox sends and journals nothing more, and drops what this epoch journaled.
+        fenced = _try(lambda: cluster.node("node-1", "/self-test?section=wa-outbox-fence")) or {}
+        bench.check("node self-test wa-outbox-fence (SE-2366: a fenced node's commands are dropped, not journaled)",
+                    fenced.get("ok") is True and fenced.get("ran") == ["wa-outbox-fence"], json.dumps(fenced)[:300])
 
         def stable_leg(name: str, leg) -> dict:
             # SE-2231: a topology merge can still fold node-1's partition into another mid-leg (bench round 13: 1 into
