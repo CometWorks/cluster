@@ -18,6 +18,7 @@ station. About 4 minutes.
 """
 from __future__ import annotations
 
+import base64
 import math
 import tempfile
 import time
@@ -203,8 +204,93 @@ def p2_jump_obstacles(bench) -> None:
                     (row["toTargetM"] or 0) >= OFF_STATION_M, str(row))
 
 
+# SE-2258: vanilla checks a jump's path only on the client, against the asteroids it has loaded (those within about
+# the view distance). The departure node holds every asteroid, so it checks the path again. Each ship asks for a
+# jump of about 40 km; on the blocked path it goes through the rock of an asteroid halfway. A generated asteroid is
+# not solid everywhere, so the line aims at a voxel deep in its rock. The jumps are not axis-aligned: vanilla's voxel
+# line test (MyGridIntersection.Calculate) walks only the corner column of cells for a line along an axis.
+PATH_RADIUS_M = 200
+PATH_ROCK = (600_150.0, 100.0, 20_000.0)  # the asteroid's center, about 20 km from the blocked ship
+PATH_CASES = {"blocked": (600_000.0, 0.0, 0.0), "clear": (700_000.0, 0.0, 0.0)}
+
+
+def _deep_rock(bench, storage: str) -> tuple[list[int], int]:
+    """The storage voxel nearest the middle with rock 4 voxels around it on every axis, and how many hold rock."""
+    lo, hi = 64, 191
+    reply = bench.cluster.node("node-1", f"/voxel-test-dump?storage={storage}&x={lo}&y={lo}&z={lo}"
+                                         f"&mx={hi}&my={hi}&mz={hi}", timeout=120)
+    content = base64.b64decode(reply["content"])
+    side = hi - lo + 1
+
+    def solid(x, y, z):
+        return 0 <= min(x, y, z) and max(x, y, z) < side and content[x + side * (y + side * z)] > 127
+
+    middle = side // 2
+    rock = [(x, y, z) for z in range(side) for y in range(side) for x in range(side) if solid(x, y, z)]
+    deep = [v for v in rock if all(solid(v[0] + dx, v[1] + dy, v[2] + dz) for dx, dy, dz in
+                                    ((4, 0, 0), (-4, 0, 0), (0, 4, 0), (0, -4, 0), (0, 0, 4), (0, 0, -4)))]
+    best = min(deep, key=lambda v: math.dist(v, (middle, middle, middle)))
+    return [c + lo for c in best], len(rock)
+
+
+def p2_jump_path(bench) -> None:
+    bench.start_cluster(nodes=STARTED)
+    folder = Path(tempfile.mkdtemp(prefix="se2258-"))
+    ship_path = folder / "ship.sbc"
+    ship_path.write_text(SHIP, encoding="utf-8")
+
+    spawned = bench.cluster.node(
+        "wa-1", f"/voxel-test-spawn-asteroid?x={PATH_ROCK[0]}&y={PATH_ROCK[1]}&z={PATH_ROCK[2]}"
+                f"&radius={PATH_RADIUS_M}&seed=3", "POST")
+    bench.record("asteroid", spawned)
+
+    def loaded():
+        rows = bench.cluster.node("node-1", f"/voxel-test-asteroids?x={PATH_ROCK[0]}&y={PATH_ROCK[1]}"
+                                            f"&z={PATH_ROCK[2]}&radius=1000")
+        return (rows or {}).get("asteroids") or None
+
+    bench.check("node-1 holds the asteroid", bool(wait_until(loaded, 120, "the asteroid on node-1")), str(PATH_ROCK))
+    voxel, rock_count = _deep_rock(bench, spawned["name"])
+    # AsteroidSpawnService centers a 256 m storage on its position
+    aim = tuple(r - 128 + v + 0.5 for r, v in zip(PATH_ROCK, voxel))
+    start = PATH_CASES["blocked"]
+    step = tuple(a - s for a, s in zip(aim, start))
+    targets = {case: tuple(s + 2 * d for s, d in zip(at, step)) for case, at in PATH_CASES.items()}
+    bench.record("aim", {"voxel": voxel, "rockVoxelsInMiddle": rock_count, "aim": aim, "targets": targets})
+
+    ships = {case: _spawn(bench, "node-1", ship_path, at, f"Ship-{case}", False) for case, at in PATH_CASES.items()}
+    time.sleep(3)
+    blocked = targets["blocked"]
+    bench.record("path-voxels", bench.cluster.node(
+        "node-1", f"/jump-path-test?grid={ships['blocked']}&x={blocked[0]}&y={blocked[1]}&z={blocked[2]}"))
+    for case, ship in ships.items():
+        target = targets[case]
+        bench.record(f"jump-{case}", bench.cluster.node(
+            "node-1", f"/jump-test?grid={ship}&x={target[0]}&y={target[1]}&z={target[2]}", "POST"))
+
+    def landed():
+        positions = {case: _position(bench, ship)[1] for case, ship in ships.items()}
+        done = all(p and math.dist(p, PATH_CASES[c]) > 1000 for c, p in positions.items())
+        return positions if done else None
+
+    try:
+        arrived = wait_until(landed, 45, "both ships jumped")
+    except ClusterError:
+        arrived = {case: _position(bench, ship)[1] for case, ship in ships.items()}
+    jumped = {case: math.dist(p, PATH_CASES[case]) if p else None for case, p in arrived.items()}
+    bench.record("arrivals", {"positions": arrived, "jumpedM": jumped})
+    bench.record("jump-path-lines", _lines(bench, "node-1", r"jump path"))
+    to_rock = math.dist(start, aim)
+    bench.check(f"blocked: the ship stops short of the rock (< {to_rock - 100:.0f} m)",
+                1000 < (jumped["blocked"] or 0) < to_rock - 100, str(jumped))
+    bench.check("clear: the ship jumps the whole way", abs((jumped["clear"] or 0) - 2 * to_rock) < 2000, str(jumped))
+
+
 SCENARIOS_JUMP = {
     "P2-JUMP-OBSTACLES": (p2_jump_obstacles,
                           "SE-1871: a jump onto a grid lands off it, in the same partition, another partition, on the "
                           "other node and in offline partitions of either node", "3"),
+    "P2-JUMP-PATH": (p2_jump_path,
+                     "SE-2258: the departure node stops a jump short of an asteroid in its path, which the client may "
+                     "not have loaded; a clear path jumps the whole way", "3"),
 }

@@ -39,7 +39,9 @@ namespace ClusterPlugin;
 /// NEVER taken: a grid with a pilot seated or a player controlling it, a grid with a player or camera within the
 /// visit radius right now, a grid attached to a player or kept grid (a docked or landed player grid keeps the whole
 /// group) or to a kept static ownerless one, an ownerless grid attached to an NPC grid (that one has its own, slower
-/// rule), a grid mid-handover or inside its import grace, a grid of a partition this node does not own. A sweep that
+/// rule), a grid of a live global encounter or attached to one (SE-2152: vanilla's removal timer ends those, and the
+/// sweep took the stations and their Prototech Modules long before a player could get there), a grid mid-handover or
+/// inside its import grace, a grid of a partition this node does not own. A sweep that
 /// would empty a partition releases it the way an admin grid delete does (#1334), or waits a pass.
 /// </summary>
 internal static class UnvisitedNpcSweeper
@@ -109,6 +111,8 @@ internal static class UnvisitedNpcSweeper
             players
         );
         int interval = ClusterConfig.GetInt("npc.sweepSeconds");
+        // A shorter interval set at runtime counts from now, not after the longer one already scheduled.
+        m_nextSweep = Math.Min(m_nextSweep, now + interval * 1000.0);
         if (interval <= 0 || now < m_nextSweep)
             return;
         m_nextSweep = now + interval * 1000.0;
@@ -406,6 +410,8 @@ internal static class UnvisitedNpcSweeper
                 return "mid-handover";
             if (MySessionComponentTrashPatch.InImportGrace(grid.EntityId))
                 return "import grace";
+            if (EncounterDirectorService.IsEncounter(grid))
+                return "global encounter";
             NpcCensusService.GridKind kind =
                 grid == root ? rootKind : NpcCensusService.KindOf(grid);
             if (kind is NpcCensusService.GridKind.Player or NpcCensusService.GridKind.Keep)
