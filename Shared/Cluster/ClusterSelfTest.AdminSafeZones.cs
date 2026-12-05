@@ -3,15 +3,46 @@ using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Game.Entities;
+using VRage;
+using VRage.Game;
+using VRageMath;
 
 namespace ClusterPlugin;
 
 internal static partial class ClusterSelfTest
 {
+    private sealed class TestLobbyZone : MySafeZone
+    {
+        public override void InitComponents() => InitComponentsForTesting();
+    }
+
     private static void LobbyEntry()
     {
         var lobby = new AdminSafeZones.Lobby(101, 202, []);
         const ulong player = 90011;
+        var guests = new Dictionary<ulong, PlayerAccessLobby>
+        {
+            [player] = new(101, 0, 0, 0, false),
+        };
+        bool denied = false;
+        var departure = new MyTuple<ulong, Action>(player, () => denied = true);
+        AdminSafeZones.ApplyDeparturePolicy(departure, guests);
+        if (!denied)
+            throw new InvalidOperationException("Guest pad departure was allowed");
+        denied = false;
+        guests.Clear();
+        AdminSafeZones.ApplyDeparturePolicy(departure, guests);
+        if (denied)
+            throw new InvalidOperationException("Ordinary pad departure was denied");
+        var zone = new TestLobbyZone { Shape = MySafeZoneShape.Sphere, Radius = 10 };
+        var centre = zone.PositionComp.GetPosition();
+        if (
+            !AdminSafeZones.InsideAccessLobby(zone, centre + Vector3D.Up * 9, centre)
+            || AdminSafeZones.InsideAccessLobby(zone, centre + Vector3D.Up * 11, centre)
+            || AdminSafeZones.InsideAccessLobby(null, centre + Vector3D.Up * 3, centre)
+        )
+            throw new InvalidOperationException("Incorrect guest movement boundary");
         var leave = new AdminSafeZones.Request(
             "Travel",
             101,

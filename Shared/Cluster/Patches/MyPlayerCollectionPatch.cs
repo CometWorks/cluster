@@ -15,6 +15,7 @@ using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
 using VRage.Game;
 using VRage.GameServices;
+using VRage.Network;
 using VRage.Serialization;
 using VRageMath;
 
@@ -121,7 +122,29 @@ public static class MyPlayerCollectionPatch
     }
 
     public static bool RespawnRequestPrefix(MyPlayerCollection.RespawnMsg msg) =>
-        RespawnRegistryService.RouteExactRespawn(msg);
+        AccessLobbyFor(MyEventContext.Current.Sender.Value) == null
+        && RespawnRegistryService.RouteExactRespawn(msg);
+
+    // Kept until detach or a replacement attach. AuthorityChanged clears the identity snapshot
+    // while a connected guest still owns a character and must remain confined.
+    private static volatile Dictionary<ulong, PlayerAccessLobby> s_accessGuests = new();
+    internal static IReadOnlyDictionary<ulong, PlayerAccessLobby> AccessGuests => s_accessGuests;
+
+    internal static PlayerAccessLobby AccessLobbyFor(ulong client) =>
+        s_accessGuests.GetValueOrDefault(client);
+
+    // Caller holds SnapshotSync. Publish once so game-thread movement and pad checks never block.
+    private static void SetAccessLobby(ulong client, PlayerAccessLobby lobby)
+    {
+        if (AccessLobbyFor(client) == lobby)
+            return;
+        var guests = new Dictionary<ulong, PlayerAccessLobby>(s_accessGuests);
+        if (lobby == null)
+            guests.Remove(client);
+        else
+            guests[client] = lobby;
+        s_accessGuests = guests;
+    }
 
     public static void Update()
     {
@@ -217,6 +240,7 @@ public static class MyPlayerCollectionPatch
             if (
                 ready.UserId != clientId
                 || ready.AuthorityGeneration != ClusterRuntime.AuthorityGeneration
+                || ready.AccessLobby is { } lobby && !AdminSafeZones.CanAttachGuest(lobby)
             )
                 return false;
             lock (SnapshotSync)
@@ -230,6 +254,7 @@ public static class MyPlayerCollectionPatch
                 else
                     SetBinding(playerId, ready.Identity.IdentityId);
                 PendingAttach[clientId] = ready;
+                SetAccessLobby(clientId, ready.AccessLobby);
                 if (ready.ServiceName == DirectTransportServiceName)
                     DirectTransportClients.Add(clientId);
                 else
@@ -1087,7 +1112,10 @@ public static class MyPlayerCollectionPatch
     private static void RemoveAttachBinding(ulong clientId)
     {
         lock (SnapshotSync)
+        {
             PendingAttach.Remove(clientId);
+            SetAccessLobby(clientId, null);
+        }
         PlayerEntitlements.Detach(clientId);
     }
 

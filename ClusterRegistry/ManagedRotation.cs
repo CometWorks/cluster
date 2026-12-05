@@ -35,6 +35,7 @@ internal sealed partial class GatewayRegistry
     internal const string RotationLifetimeKey = "rotation.lifetimeSeconds";
     internal const string RotationDrainTimeoutKey = "rotation.drainTimeoutSeconds";
     private string? _rotationWaitLogged;
+    private readonly HashSet<string> _rotationSkipLogged = [];
 
     private double RotationSeconds(string key, double fallback) =>
         _state.HandoverConfig.TryGetValue(key, out string? value)
@@ -66,20 +67,31 @@ internal sealed partial class GatewayRegistry
         if (serving.Length == 0)
             return false;
         TimeSpan spacing = TimeSpan.FromSeconds(lifetime / serving.Length);
-        NodeRegistration oldest = serving[0];
+        // SE-2248: a node holding a player on a HandoverBlocked partition is passed over. Its drain cannot move that
+        // partition, so the drain timeout would close the node under the player and boot them to the main menu
+        // (octahedron-test 2026-12-04: partition 143040 was blocked for two hours when node-1's rotation began). The next
+        // oldest node goes instead; the skipped one goes first once the block clears or the player leaves.
+        NodeRegistration? oldest = null;
+        foreach (NodeRegistration candidate in serving)
+        {
+            ulong? blocked = BlockedClientPartition(candidate);
+            if (blocked == null)
+            {
+                oldest = candidate;
+                break;
+            }
+            string skip = $"{candidate.Node}:{blocked}";
+            if (_rotationSkipLogged.Add(skip))
+                Console.WriteLine(
+                    $"Rotation: passing over {candidate.Node}: partition {blocked} has a client and is HandoverBlocked"
+                );
+        }
+        if (oldest == null)
+            return false;
         TimeSpan age = now - (oldest.Activated ?? oldest.Registered);
         if (age < spacing || _state.LastManagedRotationAt is { } last && now - last < spacing)
             return false;
-        string? wait =
-            _state.Scale.Retiring.Count != 0 ? "a node is retiring"
-            : _state.Nodes.Values.Any(x =>
-                x.Role == NodeRole.Regular && x.State == NodeState.Closed
-            )
-                ? "a node is closing"
-            : _state.NodePlan.Values.Any(x => x.IncumbentAction != NodeIncumbentAction.None)
-                ? "a node slot has a kill or drain planned"
-            : RecoveryPending() ? "a recovery is pending"
-            : null;
+        string? wait = RecycleWait();
         string? host = HostOfNode(oldest.Node);
         NodeRegistration? spare = regulars
             .Where(x =>
@@ -106,7 +118,49 @@ internal sealed partial class GatewayRegistry
             return false;
         }
         _rotationWaitLogged = null;
-        _state.SpareNodes.Remove(spare!.Node);
+        StartManagedRecycle(oldest, spare!, host, now, "rotation");
+        Console.WriteLine(
+            $"Rotation: recycling {oldest.Node} epoch={oldest.Epoch} after {Duration(age)} of serving "
+                + $"({OwnedPartitions(oldest.Node)} partition(s)); hot spare {spare!.Node} takes its place, its slot restarts as the spare"
+        );
+        return true;
+    }
+
+    /// <summary>SE-2248: a partition <paramref name="node"/> owns that a client is on and that is HandoverBlocked, or null.</summary>
+    private ulong? BlockedClientPartition(NodeRegistration node) =>
+        _state
+            .ClientPartitions.Values.Select(x => x.Partition)
+            .Where(partition =>
+                _state.Partitions.TryGetValue(partition, out PartitionOwnership? row)
+                && row.Node == node.Node
+                && row.Epoch == node.Epoch
+                && _state.HandoverBlocks.TryGetValue(partition, out HandoverBlockRecord? block)
+                && block.Attempts >= HandoverValidationAborts
+            )
+            .Select(partition => (ulong?)partition)
+            .FirstOrDefault();
+
+    /// <summary>Why no recycle may start now, or null. Caller holds _lock.</summary>
+    private string? RecycleWait() =>
+        _state.Scale.Retiring.Count != 0 ? "a node is retiring"
+        : _state.Nodes.Values.Any(x => x.Role == NodeRole.Regular && x.State == NodeState.Closed)
+            ? "a node is closing"
+        : _state.NodePlan.Values.Any(x => x.IncumbentAction != NodeIncumbentAction.None)
+            ? "a node slot has a kill or drain planned"
+        : RecoveryPending() ? "a recovery is pending"
+        : null;
+
+    /// <summary>Activates <paramref name="spare"/> and starts draining <paramref name="oldest"/> into it; its slot restarts
+    /// as the next spare once it is Empty. Lifetime rotation and a roll step (SE-2095) share it. Caller holds _lock.</summary>
+    private NodeSlotPlan StartManagedRecycle(
+        NodeRegistration oldest,
+        NodeRegistration spare,
+        string? host,
+        DateTimeOffset now,
+        string why
+    )
+    {
+        _state.SpareNodes.Remove(spare.Node);
         spare.Spare = false;
         spare.Activated = now;
         Emit(
@@ -121,11 +175,7 @@ internal sealed partial class GatewayRegistry
         );
         _state.Scale.Retiring.Add(oldest.Node);
         _state.Scale.Retired.Remove(oldest.Node);
-        Emit(
-            "scale.retiring",
-            oldest.Node,
-            new Dictionary<string, string> { ["why"] = "rotation" }
-        );
+        Emit("scale.retiring", oldest.Node, new Dictionary<string, string> { ["why"] = why });
         // Desired stays Wanted: the incumbent's Empty turns Draining into Kill (MarkEmpty), and after Gone the slot restarts.
         NodeSlotPlan slot = _state.NodePlan.Values.Single(x =>
             x.Role == NodeRole.Regular
@@ -140,11 +190,7 @@ internal sealed partial class GatewayRegistry
         _state.NodePlanUpdated = now;
         _state.ManagedRotation = new(oldest.Node, oldest.Epoch, spare.Node, now);
         _state.LastManagedRotationAt = now;
-        Console.WriteLine(
-            $"Rotation: recycling {oldest.Node} epoch={oldest.Epoch} after {Duration(age)} of serving "
-                + $"({OwnedPartitions(oldest.Node)} partition(s)); hot spare {spare.Node} takes its place, its slot restarts as the spare"
-        );
-        return true;
+        return slot;
     }
 
     /// <summary>The serving regular nodes rotation may recycle, oldest serving first: the order it recycles them in.</summary>

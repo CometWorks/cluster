@@ -310,6 +310,14 @@ also usable standalone): `to-split VANILLA SPLIT` (vanilla → cluster form),
 test bench. Needs `SPACE_ENGINEERS_BIN64` (game assemblies) and `SPACE_ENGINEERS_ROOT`
 pointing at the game install when content lookups are involved.
 
+`to-vanilla` streams the world (SE-2277): it holds one partition save at a time and the entity
+ids, not the whole world, so its memory does not grow with the world. Its exit codes: 0 when
+every partition came from its newest save; 5 when the world was written but some save files
+failed validation (torn, bad checksum, wrong envelope), so older copies stood in for them or
+their partitions are missing. The run prints how many and which; 3 on any other error, out of
+memory included, and then no world is left in the output folder (SE-2278). Like every command,
+it exits 2 on bad arguments and 4 when it finds no game content.
+
 ## SDK and authenticated loopback requirements
 
 Cluster 1.1.0 requires Magnetar 2.4.2.1 or newer with managed configuration and plugin

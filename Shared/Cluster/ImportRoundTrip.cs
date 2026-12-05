@@ -304,6 +304,7 @@ internal static class ImportRoundTrip
     )
     {
         StripLazyBlockEntityIds(left, right);
+        MatchRaisedOreDetectorRanges(left, right);
         List<string> residuals = new List<string>();
         // The prepared (chunked) path passes null: a chunk is a partial document, and the caller
         // bypasses that path entirely while the seam is set.
@@ -722,6 +723,8 @@ internal static class ImportRoundTrip
             .Descendants("IsMaster")
             .Where(element => element.Parent?.Element("ConnectedEntityId") == null)
             .Remove();
+        NormalizeSe2291(document);
+        NormalizeSe2295(document);
         document
             .Descendants("EnabledComponents")
             .Elements("string")
@@ -1304,6 +1307,242 @@ internal static class ImportRoundTrip
     private const string MesNpcDataKey = "29ffd684-13d7-4045-bf76-cd48bf80e36a";
     private const int MesLastChangeToDataField = 25;
 
+    /// <summary>ToolCore (workshop 3040438530) block storage: SessionFields.CompDataGuid, a ToolRepo message.</summary>
+    private const string ToolCoreCompDataKey = "75bbb4f5-4fb9-4230-aaaa-bb79c9811618";
+    private const int ToolCoreActivatedField = 1;
+
+    /// <summary>
+    /// SE-2291 (octahedron-test, 2026-12-05): fields a load re-derives, so no target can re-emit what the source wrote.
+    /// Each one failed every handover of the partitions holding a player's AI drones. Two of them, a few hundred meters
+    /// apart on different nodes and both HandoverBlocked, could not be co-located, and the player next to a drone saw only
+    /// its impostor.
+    /// </summary>
+    private static void NormalizeSe2291(XDocument document)
+    {
+        foreach (XElement block in document.Descendants("MyObjectBuilder_CubeBlock"))
+        {
+            string type = (string)block.Attribute(XsiType);
+            // MyOffensiveCombatBlock.Init clamps the saved scan interval to [5, 60] s, but the ingame and ModAPI setter
+            // (UpdateTargetInterval) does not, so a PB that sets 1 leaves a block that saves 1 and loads as 5. Compare what
+            // Init makes of it. A saved 0 loads as the definition's default, which the gate cannot see, so it stays as is.
+            if (type == "MyObjectBuilder_OffensiveCombatBlock")
+            {
+                XElement interval = block.Element("UpdateTargetInterval");
+                if (int.TryParse(interval?.Value, out int seconds) && seconds != 0)
+                    interval.Value = Math.Min(Math.Max(seconds, 5), 60)
+                        .ToString(CultureInfo.InvariantCulture);
+            }
+            // A rotor wraps its angle into [0, 2π) in its own update (MyMotorStator, MoveUp and MoveDown), and a load
+            // does it again. An unlimited rotor frozen just past a full turn wrote 6.32727 and came back as 0.04408; a
+            // rotor with limits 0..0 frozen at 6.28319 came back as 0. Either is the same pose, so compare the angle
+            // modulo a full turn.
+            if (
+                (
+                    type == "MyObjectBuilder_MotorStator"
+                    || type == "MyObjectBuilder_MotorAdvancedStator"
+                )
+                && block.Element("CurrentAngle") is XElement angle
+                && double.TryParse(
+                    angle.Value,
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double radians
+                )
+                && !double.IsNaN(radians)
+                && !double.IsInfinity(radians)
+            )
+            {
+                double wrapped = radians % (2 * Math.PI);
+                if (wrapped < 0)
+                    wrapped += 2 * Math.PI;
+                if (2 * Math.PI - wrapped < 1e-4)
+                    wrapped = 0;
+                angle.Value = wrapped.ToString("R", CultureInfo.InvariantCulture);
+            }
+        }
+        // A playing sound block saves a wall-clock reading: MySoundBlock writes the Stopwatch time since the sound started,
+        // and Init sets the start back from the saved value cut to whole seconds. The target re-emits that plus the time
+        // the import took (968.72 against 968.51 on a drone's looping sound). The cue, loop period and IsPlaying stay
+        // compared.
+        document
+            .Descendants("ElapsedSoundSeconds")
+            .Where(element =>
+                (string)element.Parent?.Attribute(XsiType) == "MyObjectBuilder_SoundBlock"
+            )
+            .Remove();
+        // An occupied ship controller or AI flight block is stamped with the node's own frame counter
+        // (MySession.GameplayFrameCounter in MyShipController and MyAutopilotComponent), and an autopilot the import
+        // switches back on stamps it again. Two nodes count frames from different starts, so the stamps never agree;
+        // they only order the controllers of one grid on one node.
+        document
+            .Descendants("OccupiedAt")
+            .Where(element => element.Parent?.Name == "MyObjectBuilder_CubeBlock")
+            .Remove();
+        // RelatedMatrixCurrent is the related entity's live world matrix whenever that entity is loaded, and a target grid
+        // keeps moving after the freeze. The waypoint's own matrix, coords, related entity and world offset stay compared:
+        // the offset used to load as 0 (864.9 against 0 on an Offensive Combat orbit waypoint) until MyAutopilotWaypointPatch
+        // (SE-2248) made the load restore it, so a lost offset fails the gate again.
+        foreach (
+            XElement waypoint in document
+                .Descendants("MyObjectBuilder_AutopilotWaypoint")
+                .Where(waypoint =>
+                    waypoint.Element("RelatedEntityId")?.Value is string id && id != "0"
+                )
+        )
+            waypoint.Elements("RelatedMatrixCurrent").Remove();
+        // ToolCore's ToolComp.Activated setter refuses true unless the block is already functional, powered and enabled.
+        // A load reads the storage before the grid's power is up, so an active tool always loads inactive, as it does
+        // on a server restart. Drop that one field of ToolCore's record; mode, action, targets and colour stay compared.
+        foreach (
+            XElement value in document
+                .Descendants("item")
+                .Where(item =>
+                    item.Parent?.Name == "dictionary"
+                    && item.Element("Key")?.Value == ToolCoreCompDataKey
+                )
+                .Elements("Value")
+        )
+            if (TryRemoveProtobufField(value.Value, ToolCoreActivatedField, out string stripped))
+                value.Value = stripped;
+    }
+
+    /// <summary>
+    /// SE-2295 (octahedron-test, 2026-12-05): more fields a load re-derives, found by replaying the 190 live handover-diff
+    /// pairs since the 0.3.46 deploy after SE-2291. Each failed every handover of its partition (16 pairs on 6 partitions).
+    /// </summary>
+    private static void NormalizeSe2295(XDocument document)
+    {
+        // An expired safe zone upkeep countdown. A frozen source writes the time since the deadline as a negative UpkeepTime
+        // (-619546 to -4476762 ms on three stations), but the import restores the zone with Math.Max(0, ...) of it
+        // (BlockSafeZones.Restore) and writes that credit while the zone waits for power. Below zero the vanilla component
+        // only checks whether it can renew the upkeep, however far below, so every negative countdown is the same state as
+        // 0. A positive countdown stays compared within SafeZoneClockEpsilon.
+        foreach (
+            XElement upkeep in document
+                .Descendants("UpkeepTime")
+                .Where(element =>
+                    (string)element.Parent?.Attribute(XsiType)
+                    == "MyObjectBuilder_SafeZoneComponent"
+                )
+        )
+            if (
+                double.TryParse(
+                    upkeep.Value,
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double milliseconds
+                )
+                && milliseconds < 0
+            )
+                upkeep.Value = "0";
+        foreach (
+            XElement grid in document
+                .Descendants()
+                .Where(element => element.Element("Handbrake") != null)
+        )
+        {
+            XElement blocks = grid.Element("CubeBlocks");
+            if (blocks == null || grid.Element("Handbrake").Value != "true")
+                continue;
+            // A grid's handbrake holds only while one of its own suspensions has parking enabled:
+            // MyGridWheelSystem.TrySetHandbrake turns it off when HandbrakeWheelCount is 0, and MyCubeGridSystems.Init runs
+            // it after the blocks are registered. Nothing turns it off when the last such wheel goes, so a grid that lost
+            // its suspensions keeps saving true and loads as false (a 192-block miner with only the wheel tops left,
+            // 4 pairs).
+            bool parking = blocks
+                .Elements("MyObjectBuilder_CubeBlock")
+                .Any(block =>
+                    (string)block.Attribute(XsiType) == "MyObjectBuilder_MotorSuspension"
+                    && block.Element("IsParkingEnabled")?.Value != "false"
+                );
+            if (!parking)
+                grid.Element("Handbrake").Remove();
+        }
+        // On a server MyReactor.Init sets Capacity from the fuel in its inventory (RefreshRemainingCapacity) after the
+        // fueled producer restored the saved one. The capture clamps that inventory to what loads (SE-1155) but the saved
+        // Capacity still holds the unclamped amount, one float step apart (461538.5 against 461538.47 on a station
+        // reactor). The inventory stays compared, so the reactor's Capacity carries nothing the gate does not see.
+        // Hydrogen engines restore theirs and stay compared.
+        document
+            .Descendants("Capacity")
+            .Where(element =>
+                (string)element.Parent?.Attribute(XsiType) == "MyObjectBuilder_Reactor"
+            )
+            .Remove();
+    }
+
+    /// <summary>
+    /// SE-2295: the old full ranges of the vanilla ore detectors, by subtype. The Octahedron mod (OreDetectorRange, SE-1597)
+    /// raises the definitions to 250 m and moves any detector it finds at the old full range to the new one, on every
+    /// grid a server adds, so a load does too.
+    /// </summary>
+    private static readonly Dictionary<string, double> VanillaOreDetectorRanges = new Dictionary<
+        string,
+        double
+    >(StringComparer.Ordinal)
+    {
+        ["LargeOreDetector"] = 150,
+        ["SmallBlockOreDetector"] = 50,
+    };
+
+    /// <summary>
+    /// SE-2295: an ore detector the source holds at its subtype's old full range and the import re-emits at a larger one.
+    /// The mod's migration runs on whole grids, so a detector welded from an old projection keeps the old full range until
+    /// the next load lifts it (150 against 250 on a projector-built ship, 2 pairs). The source takes the target's value
+    /// there; any other range, a smaller target one included, stays compared. Pairwise because the raised maximum is a
+    /// session definition that an offline replay does not have.
+    /// </summary>
+    private static void MatchRaisedOreDetectorRanges(XDocument left, XDocument right)
+    {
+        Dictionary<string, XElement> targetBlocks = new Dictionary<string, XElement>(
+            StringComparer.Ordinal
+        );
+        foreach (XElement grid in right.Descendants("MyObjectBuilder_EntityBase"))
+        foreach (XElement block in OreDetectors(grid))
+            targetBlocks.TryAdd(block.Element("EntityId").Value, block);
+        if (targetBlocks.Count == 0)
+            return;
+        foreach (XElement grid in left.Descendants("MyObjectBuilder_EntityBase"))
+        foreach (XElement block in OreDetectors(grid))
+        {
+            XElement radius = block.Element("DetectionRadius");
+            if (
+                radius == null
+                || !VanillaOreDetectorRanges.TryGetValue(
+                    block.Element("SubtypeName")?.Value ?? "",
+                    out double old
+                )
+                || !double.TryParse(
+                    radius.Value,
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double source
+                )
+                || Math.Abs(source - old) >= 0.01
+                || !targetBlocks.TryGetValue(block.Element("EntityId").Value, out XElement target)
+                || target.Element("SubtypeName")?.Value != block.Element("SubtypeName")?.Value
+                || !double.TryParse(
+                    target.Element("DetectionRadius")?.Value,
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double raised
+                )
+                || raised <= old
+            )
+                continue;
+            radius.Value = target.Element("DetectionRadius").Value;
+        }
+
+        static IEnumerable<XElement> OreDetectors(XElement grid) =>
+            grid.Element("CubeBlocks")
+                ?.Elements("MyObjectBuilder_CubeBlock")
+                .Where(block =>
+                    (string)block.Attribute(XsiType) == "MyObjectBuilder_OreDetector"
+                    && block.Element("EntityId") != null
+                )
+            ?? Enumerable.Empty<XElement>();
+    }
+
     /// <summary>
     /// A base64 protobuf message without the top-level field <paramref name="field"/> and without empty
     /// length-delimited fields. False, and the value left alone, when the text is not a well-formed message, so a
@@ -1659,6 +1898,7 @@ internal static class ImportRoundTrip
         NormalizeDocument(a);
         NormalizeDocument(b);
         StripLazyBlockEntityIds(a, b);
+        MatchRaisedOreDetectorRanges(a, b);
         List<string> found = new List<string>();
         Collect(a.Root, b.Root, a.Root?.Name.LocalName ?? "?", found, int.MaxValue);
         return found;
@@ -1681,6 +1921,7 @@ internal static class ImportRoundTrip
         NormalizeDocument(b);
         if (displacedPilots != null && displacedPilots.Count > 0)
             StripDisplacedPilots(a, b, displacedPilots);
+        MatchRaisedOreDetectorRanges(a, b);
         List<string> found = new List<string>();
         Collect(a.Root, b.Root, a.Root?.Name.LocalName ?? "?", found);
         return found;

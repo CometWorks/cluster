@@ -204,6 +204,38 @@ internal sealed class PartitionManager
     public PartitionMembership.Change[] LastChanges { get; private set; } =
         Array.Empty<PartitionMembership.Change>();
 
+    // SE-2039: entities the cluster closed itself since the last pass (ClusterCloseScope): moved out, not destroyed.
+    private readonly HashSet<long> m_movedOut = new HashSet<long>();
+    private readonly HashSet<ulong> m_destroyed = new HashSet<ulong>();
+
+    /// <summary>
+    /// SE-2039: <c>MyEntities.OnEntityDelete</c>, game thread. A close the cluster makes (a handover release, an offline
+    /// unload, a drain) deletes its entities inside <see cref="ClusterCloseScope"/>: they live on in a save or on another
+    /// node. Any other close destroys the entity: a plugin (the Hangar storing a grid), the trash, a grinder, a death.
+    /// </summary>
+    public void NoteDeleted(MyEntity entity)
+    {
+        if (ClusterCloseScope.Active)
+            m_movedOut.Add(entity.EntityId);
+    }
+
+    /// <summary>
+    /// SE-2039: the partitions whose last members were destroyed since the last call. The pass drops such a layout
+    /// without a word to the registry, and its newest save still holds what was destroyed. Game thread.
+    /// </summary>
+    public ulong[] TakeDestroyed()
+    {
+        if (m_destroyed.Count == 0)
+            return Array.Empty<ulong>();
+        ulong[] taken = m_destroyed.ToArray();
+        m_destroyed.Clear();
+        return taken;
+    }
+
+    /// <summary>SE-2039: the partition has members as the last pass (or an adoption since) left it.</summary>
+    public bool HasMembers(ulong id) =>
+        m_partitions.TryGetValue(id, out Partition partition) && partition.Members.Count != 0;
+
     public PartitionManager(Func<uint> rangeIndex)
     {
         m_rangeIndex = rangeIndex ?? throw new ArgumentNullException(nameof(rangeIndex));
@@ -570,6 +602,21 @@ internal sealed class PartitionManager
             now,
             gameNow
         );
+        // SE-2039: a layout the pass dropped as empty was destroyed unless the cluster closed a member itself, or a
+        // member is still alive outside the census (not saved, so not a member).
+        foreach (PartitionMembership.Layout emptied in m_membership.Emptied)
+            if (
+                !emptied.Members.Any(member =>
+                    m_movedOut.Contains(member)
+                    || MyEntities.TryGetEntityById(member, out MyEntity alive)
+                        && !alive.MarkedForClose
+                        && !alive.Closed
+                )
+            )
+                m_destroyed.Add(emptied.Id);
+        // A pinned member the cluster closed stays in its layout until the pin ends: remembered until it is in none.
+        if (m_movedOut.Count != 0)
+            m_movedOut.IntersectWith(m_membership.Layouts.SelectMany(layout => layout.Members));
         // T-0353: the live proof that the hold path ran (the window verdict counts these lines).
         foreach ((long entity, ulong layout, double gap) in m_membership.HoldAdoptions)
             VRage.Utils.MyLog.Default?.WriteLineAndConsole(

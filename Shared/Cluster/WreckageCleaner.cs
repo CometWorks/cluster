@@ -25,7 +25,8 @@ namespace ClusterPlugin;
 /// NEVER removed, whatever the regime: a group with a grid that has a player among its big owners and holds a working
 /// terminal block while it has power (stored energy on a battery, or any other functional power producer); a group
 /// with a grid of a kept owner (<c>npc.sweepKeepFactions</c>, trade stations, #1379); a seated pilot or a player
-/// controlling it; a grid mid-handover, inside its import grace or in a partition this node does not own wholly.
+/// controlling it; a grid of a live global encounter (SE-2152, vanilla's removal timer ends it); a grid mid-handover,
+/// inside its import grace or in a partition this node does not own wholly.
 ///
 /// THE REGIME, per node, from the node's own simulation ratio (the 1 s sample PartitionPersistence takes, so the save-test
 /// seam drives it too) averaged over the last <see cref="WindowSamples"/> seconds: below
@@ -451,6 +452,8 @@ internal static class WreckageCleaner
                 return "mid-handover";
             if (MySessionComponentTrashPatch.InImportGrace(grid.EntityId))
                 return "import grace";
+            if (EncounterDirectorService.IsEncounter(grid))
+                return "global encounter";
             foreach (MyCockpit cockpit in grid.GetFatBlocks<MyCockpit>())
                 if (cockpit.Pilot != null)
                     return "seated";

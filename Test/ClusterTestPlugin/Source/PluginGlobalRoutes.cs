@@ -45,6 +45,27 @@ internal static class PluginGlobalRoutes
                 if (run != null)
                 {
                     Guid operation = Guid.Parse(TestRoutes.Query(context, "op"));
+                    // SE-2096: async=1 runs it off the control listener (GET /test-async-result?op=).
+                    if (
+                        TestRoutes.StartAsync(
+                            context,
+                            operation.ToString(),
+                            () =>
+                            {
+                                var done = client
+                                    .ExecuteGlobalAsync(
+                                        Command,
+                                        Encoding.UTF8.GetBytes(run),
+                                        operation,
+                                        TimeSpan.FromSeconds(15)
+                                    )
+                                    .GetAwaiter()
+                                    .GetResult();
+                                return new { code = done.Code.ToString(), error = done.Error };
+                            }
+                        )
+                    )
+                        return;
                     var outcome = client
                         .ExecuteGlobalAsync(
                             Command,
