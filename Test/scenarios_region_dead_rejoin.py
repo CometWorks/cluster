@@ -37,6 +37,7 @@ HOLD_SECONDS = 30
 CLIENT = 1
 REGION_NODE = "node-2"
 FENCE = r"registry epoch fenced|registry rejection is terminal|node admission failed terminally|registration heartbeat rejected"
+THAW = r"handover_phase transferId=\S+ partition=\d+ phase=thaw "
 
 
 def p2_region_dead_rejoin(bench) -> None:
@@ -120,6 +121,7 @@ def _dead_rejoin(bench, in_flight: bool, seated: bool = False) -> None:
         worker.start()
         wait_until(lambda: len(gateway(rf"partition={partition} state=adopted")) > adopted_before or None, 120,
                    "node-1 to adopt the client")
+    thaws_before = len(_lines(bench, REGION_NODE, THAW))
     print("[scenario] SIGSTOP", multiregion.signal_node(bench, REGION_NODE, signal.SIGSTOP))
     frozen_at = time.time()
     try:
@@ -145,6 +147,9 @@ def _dead_rejoin(bench, in_flight: bool, seated: bool = False) -> None:
     if in_flight:
         worker.join(120)
     fenced = wait_until(lambda: _lines(bench, REGION_NODE, FENCE) or None, 120, "node-2 to fence")
+    # SE-2362: the frozen source of the uncommitted handover is released, not thawed, once its lease expired and the
+    # main host recovered the partition (before, reconciliation thawed it: two live copies until node-2 fenced).
+    late_thaws = _lines(bench, REGION_NODE, THAW)[thaws_before:]
 
     # 2. The rejoin: the client's own (DirectTransport rejoins after its link is lost), else a restart.
     rejoin_at = time.time()
@@ -190,10 +195,14 @@ def _dead_rejoin(bench, in_flight: bool, seated: bool = False) -> None:
         "connected": gateway(rf"Connected backend .* as client {CLIENT}")[-8:],
         "respawnSwitch": gateway(r"respawns/switch")[-4:], "handover": handover,
         "transfer": gateway(rf"partition={partition} state=")[-14:],
-        "readopt": gateway(rf"Client {CLIENT} could not be re-adopted")[-2:], "cockpit": cockpit, "seat": seat})
+        "readopt": gateway(rf"Client {CLIENT} could not be re-adopted")[-2:], "cockpit": cockpit, "seat": seat,
+        "lateThaws": late_thaws[:3]})
     bench.check("the window ran out and the main host recovered the character's partition", recovered is not None,
                 json.dumps(recovered))
     bench.check("the region node fenced after SIGCONT", bool(fenced))
+    if in_flight:
+        bench.check("the dead source was not thawed after the recovery (SE-2362)", not late_thaws,
+                    json.dumps(late_thaws[:3]))
     bench.check("the rejoin kept the character (no respawn screen)", not respawn_screen)
     bench.check("the rejoined character is the one from the save", server_character == character_before,
                 f"{server_character} vs {character_before}")
