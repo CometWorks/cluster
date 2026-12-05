@@ -233,12 +233,16 @@ internal sealed class VoxelJournalService
     /// <summary>SE-2326: entries the World Authority holds past this node's applied watermarks, from the last tails read.</summary>
     private long m_lagEntries;
 
+    /// <summary>SE-2326: journal entries fetched since start; with the applied count, the catch-up wait's progress.</summary>
+    private long m_fetchedSinceStart;
+
     /// <summary>A lag up to this many entries is live traffic in flight, not a replica behind.</summary>
     private const long BehindEntries = 64;
 
     /// <summary>
-    /// SE-2326: this replica has not drained every storage once yet, or the World Authority holds more than
-    /// <see cref="BehindEntries"/> entries it has not applied. Not on the World Authority itself.
+    /// SE-2326: this replica has not drained every storage once yet, the World Authority holds more than
+    /// <see cref="BehindEntries"/> entries it has not applied, or an asteroid the cluster knows is not loaded yet. Not
+    /// on the World Authority itself.
     /// </summary>
     public bool Behind =>
         !ClusterRuntime.IsWorldAuthority
@@ -247,6 +251,7 @@ internal sealed class VoxelJournalService
             || !m_storages.Keys.All(m_drained.ContainsKey)
             || !AsteroidSpawnService.Settled(m_storages.ContainsKey)
         );
+
     private const int MaxInboundQueue = 1024;
 
     /// <summary>
@@ -955,6 +960,7 @@ internal sealed class VoxelJournalService
                 fetchWireBytes = Interlocked.Read(ref m_fetchWireBytes),
                 fetchRawBytes = Interlocked.Read(ref m_fetchRawBytes),
                 fetchPacedMs = Interlocked.Read(ref m_fetchPacedMs),
+                // SE-2326: how far this replica is behind the World Authority, and whether that holds it back.
                 lagEntries = Interlocked.Read(ref m_lagEntries),
                 behind = Behind,
                 // SE-1893, World Authority: the retained journal (stubs included), its payload bytes, and the
@@ -2593,6 +2599,7 @@ internal sealed class VoxelJournalService
                             m_inbound.Enqueue(entry);
                             m_fetched[storage] = cursor = entry.Sequence;
                             fetched++;
+                            Interlocked.Increment(ref m_fetchedSinceStart);
                         }
                     }
                 }
@@ -2786,7 +2793,7 @@ internal sealed class VoxelJournalService
                 return false;
             // SE-2326: a storage the cluster has but this session has not loaded yet (a dispatched asteroid, a
             // catalogued base still being installed) is behind too. Without this a node on an empty data root saw no
-            // storage, called itself caught up and served, then replayed the asteroid's whole journal (P2-REGION-VOXEL).
+            // storage, called itself caught up and served, then replayed the asteroid's whole journal while serving.
             if (
                 !AsteroidSpawnService.Settled(m_storages.ContainsKey)
                 || m_bases.Keys.Any(storage =>
@@ -2833,7 +2840,8 @@ internal sealed class VoxelJournalService
             Thread.Sleep(250);
             now = DateTime.UtcNow;
             long seen =
-                Interlocked.Read(ref m_fetchRawBytes) + Interlocked.Read(ref m_appliedSinceStart);
+                Interlocked.Read(ref m_fetchedSinceStart)
+                + Interlocked.Read(ref m_appliedSinceStart);
             if (seen != progress)
             {
                 progress = seen;

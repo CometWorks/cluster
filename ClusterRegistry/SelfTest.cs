@@ -358,6 +358,7 @@ internal static partial class SelfTest
         ("redeliver-policy", TestRedeliverPolicy),
         ("link-mtu", TestLinkMtu),
         ("save-sequence-after-rollback", TestSaveSequenceAfterRollback),
+        ("save-sequence-collision", TestSaveSequenceCollision),
         ("global-save-stale", TestGlobalSaveStale),
         ("sigterm-flush", TestSigtermFlush),
         ("replica-alarm", TestReplicaAlarm),
