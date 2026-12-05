@@ -9,9 +9,9 @@ against the journal bytes the WA appended, and each region node's fetch counters
 
 1. Edits on node-1 (main): node-2 and node-3 converge on the WA's content; link bytes per journal byte.
 2. Edits on node-2 (region): the WA and node-1 converge.
-3. node-3 restarts on an empty data root, as a spare activated right after its start, with the cap lowered so the replay
-   outlasts the old 120 s wait: it must not report Serving or be handed anything until caught up, it converges, and a
-   handover onto it afterwards lands. Its link bytes and time.
+3. node-3 is recycled: its region host starts a replacement on an empty data root, as a spare activated right after
+   its start, with the cap lowered so the replay outlasts the old 120 s wait: it must not report Serving or be handed
+   anything until caught up, it converges, and a handover onto it afterwards lands. Its link bytes and time.
 4. A cut while node-1 edits, back inside the window: the region nodes converge afterwards.
 
 Checks that need SE-2326: the link carries at most a third of the journal bytes per region node (the fetches are
@@ -272,8 +272,36 @@ def p2_region_voxel(bench) -> None:
         for row in _try(lambda: bench.cluster.get("/registry/handovers/history"), []) or []
     }
     link0, started = link_bytes(config), time.time()
-    restarted = _try(lambda: bench.cluster.restart_node(replay, fresh=True) or True, False)
-    bench.check(f"3: {replay} restarted on an empty data root", restarted)
+    # The region host's own launcher (hostd) runs node-3, so it is replaced the way a region host replaces a node: a
+    # node-control recycle, which starts a new node id on that host with an empty data root. (The bench's
+    # restart_node only knows the main host's processes: it started a second node-3 there, without the asteroid.)
+    known = {row.get("Node") for row in _try(lambda: bench.cluster.get("/registry/nodes"), []) or []}
+    recycled = _try(
+        lambda: bench.cluster.nodes_stop("recycle", replay, now=True, reason="SE-2326: a region node on an empty root")
+    )
+    replacement = _try(
+        lambda: wait_until(
+            lambda: next(
+                (
+                    row.get("Node")
+                    for row in _try(lambda: bench.cluster.get("/registry/nodes"), []) or []
+                    if row.get("Node") not in known and str(row.get("Node", "")).startswith("node-")
+                ),
+                None,
+            ),
+            600,
+            f"the replacement of {replay}",
+        )
+    )
+    bench.check(
+        f"3: {replay} recycled; its replacement {replacement} started on an empty data root",
+        bool(recycled) and replacement is not None,
+        json.dumps({"recycled": recycled, "replacement": replacement}, default=str),
+    )
+    restarted = replacement is not None
+    region_nodes = (REGION_NODES[0], replacement) if restarted else REGION_NODES
+    if restarted:
+        replay = replacement
     if restarted:
         bench.cluster.post("/automatic/resume")
         tail = max(int((_status(bench, "wa-1").get("applied") or {}).get(storage, 0)), 0)
@@ -364,7 +392,7 @@ def p2_region_voxel(bench) -> None:
         netem.cut(config, False)
     want = _wa_settled(bench, storage, cubes, (MAIN_NODE,))
     _require(bench, "4: node-1's edits during the cut reached the WA", want)
-    diverged = _converged(bench, (MAIN_NODE, *REGION_NODES), storage, cubes, want)
+    diverged = _converged(bench, (MAIN_NODE, *region_nodes), storage, cubes, want)
     bench.check(
         f"4: after a {CUT_S} s cut during edits every node holds the WA's content", not diverged, json.dumps(diverged)
     )
