@@ -35,7 +35,10 @@ if [ ! -d "$MAGNETAR_GITHUB_CACHE" ] && [ -d "$shared" ]; then
 fi
 mkdir -p "$results"
 name=$(basename "$results")
-for i in $(seq 1 "$n"); do
+# MOD_T2_FIRST numbers the workers from there, to add workers next to running ones.
+first=${MOD_T2_FIRST:-1}
+last=$((first + n - 1))
+for i in $(seq "$first" "$last"); do
     slot=$("$tools/slot.sh" claim "t2-$name-w$i")
     (
         export CLUSTER_TEST_ROOT=$HOME/.se-test/t2-$name-w$i
@@ -51,6 +54,6 @@ for i in $(seq 1 "$n"); do
         exit $status
     ) >"$results/worker-$slot.log" 2>&1 </dev/null &
     # One server start at a time passes the RAM guard; the first worker also makes the baseline.
-    [ "$i" -lt "$n" ] && sleep "${MOD_T2_STAGGER:-90}"
+    [ "$i" -lt "$last" ] && sleep "${MOD_T2_STAGGER:-90}"
 done
 wait
