@@ -40,7 +40,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `GET /admin/v1/plan` | Registry-published NodePlan: slot goals, spawn observations, incumbent actions, failure/retry state |
 | `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness |
 | `GET /admin/v1/world-authority` | WA incarnation: node, epoch, authority generation, lease |
-| `GET /admin/v1/partitions` | read-only partition map (owner node/epoch/generation, lease, recovering, quarantined, retired) for the UI; partition mutations stay internal |
+| `GET /admin/v1/partitions` | read-only partition map (owner node/epoch/generation, lease, recovering, quarantined, retired, `lobby` for the partition in lobby mode) for the UI; partition mutations stay internal |
 | `GET /admin/v1/snapshots` | snapshot manifests, newest first: kind, cluster time, partition/global/voxel coverage, dirty set |
 | `GET /admin/v1/recovery-readiness` | newest reconstructible snapshot, partition/global/voxel coverage, rollback exposure, replica-host floor, missing artifacts, Registry store durability (registry.db checkpoint time, commits, WAL bytes) |
 | `GET /admin/v1/events?cursor=N&limit=M` | ordered event/audit tail: phase changes, node lifecycle transitions, alarms, admin audit records. Resume with the returned `nextCursor`; a gap between the cursor and the first event means bounded retention truncated the tail |
@@ -404,3 +404,15 @@ package lacking that capability while this cluster has an enabled access policy.
 ## Lobby anchor
 
 The [lobby anchor contract](Lobby.md) defines the versioned read and write used by Quasar's Partitions view.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /admin/v1/lobby` | `LobbyStatus`: revision, nullable anchor (grid, live partition, name, position, `moveRevision`, `dedicated`), serving owner, state and, with `lobbySpawn=v1`, the nullable guest landing `spawn`; query scope |
+| `PUT /admin/v1/lobby` | `LobbyUpdate`: an existing grid by ID or a blueprint, with an optional position; places the station alone in a dedicated lobby partition. Manage scope, `Idempotency-Key`, `expectedRevision` |
+| `GET /admin/v1/lobby/site` | `LobbySite`: the site an automatic placement would choose now, or null with the reason; query scope |
+
+`lobbyPartition=v1` advertises the dedicated partition, the optional position, the `lobby` flag of
+`PartitionSummary` and `GET /lobby/site`. `lobbySpawn=v1` (contract 0.17.0) adds `LobbyStatus.spawn` and the
+`spawn*` keys of the `PUT /lobby` result: the respawn block guests land at, how it was chosen and what to fix
+([Lobby.md](Lobby.md#guest-landing)). Operation results and error codes are listed in
+[Lobby.md](Lobby.md#operation-results-and-errors).

@@ -104,6 +104,7 @@ public static class MyPlayerCollectionPatch
         MyPlayerCollectionSeams.ClusterLoadPlayer = LoadPlayerPrefix;
         MyPlayerCollectionSeams.ClusterCreatePlayer = CreateNewPlayerPrefix;
         MyPlayerCollectionSeams.ClusterRespawnRequestPrefix = RespawnRequestPrefix;
+        MySpaceRespawnComponentSeams.ClusterRespawnScreenRequest = GuestRespawnScreenRequest;
         DirectTransportNodeLinkPatch.AttachBindingAccepted = AcceptAttachBinding;
         DirectTransportNodeLinkPatch.AttachBindingRemoved = RemoveAttachBinding;
         MyPlayerPatch.Install();
@@ -131,6 +132,23 @@ public static class MyPlayerCollectionPatch
     public static bool RespawnRequestPrefix(MyPlayerCollection.RespawnMsg msg) =>
         AccessLobbyFor(MyEventContext.Current.Sender.Value) == null
         && RespawnRegistryService.RouteExactRespawn(msg);
+
+    /// <summary>
+    /// An access guest never sees the respawn screen and never respawns automatically, whatever the world settings: the
+    /// lobby spawns them at its landing (AdminSafeZones.UpdateAccessLobby) on joining and after every death. Only a
+    /// living body is reclaimed, as vanilla would. Everyone else gets vanilla's answer.
+    /// </summary>
+    private static bool GuestRespawnScreenRequest(ulong sender, int serialId)
+    {
+        if (AccessLobbyFor(sender) == null)
+            return true;
+        if (MySession.Static.Players.GetPlayerById(new MyPlayer.PlayerId(sender, serialId)) is { Identity: not null } player)
+            SpaceEngineers.Game.World.MySpaceRespawnComponent.TryFindExistingCharacter(player);
+        return false;
+    }
+
+    /// <summary>Guests whose binding a replacement attach removed: approved, so vanilla answers their next respawn.</summary>
+    internal static readonly ConcurrentQueue<ulong> ReleasedGuests = new();
 
     // Kept until detach or a replacement attach. AuthorityChanged clears the identity snapshot
     // while a connected guest still owns a character and must remain confined.
@@ -309,6 +327,8 @@ public static class MyPlayerCollectionPatch
                 else
                     SetBinding(playerId, ready.Identity.IdentityId);
                 PendingAttach[clientId] = ready;
+                if (ready.AccessLobby == null && AccessLobbyFor(clientId) != null)
+                    ReleasedGuests.Enqueue(clientId);
                 SetAccessLobby(clientId, ready.AccessLobby);
                 if (ready.ServiceName == DirectTransportServiceName)
                     DirectTransportClients.Add(clientId);

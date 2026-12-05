@@ -1,46 +1,163 @@
 # Lobby anchor administration
 
-A cluster has one lobby anchor. Its durable identity is a station grid; its current partition and serving node can change. Open **Cluster → Partitions → Lobby** to use a station in place, move an existing station to a remote site, or upload a Space Engineers grid blueprint. The cluster owns the anchor and its save. Quasar can disconnect after submitting the operation.
+A cluster has one lobby anchor. Its durable identity is a station grid; its current partition and serving node can change. Open **Cluster → Partitions → Lobby** to make an existing grid, ship or station, the lobby or to upload a Space Engineers grid blueprint. Either way the station ends alone in a dedicated partition in lobby mode, at a position the administrator gives or the cluster chooses. The cluster owns the anchor and its save. Quasar can disconnect after submitting the operation.
 
 ## Wire contract
 
-Gateway advertises `lobbyAnchor=v1` for lobby administration and `lobbyMove=v1` for relocation. Quasar exposes the same reads and writes under `/api/v1/clusters/{uniqueName}`. Gateway routes below are relative to `/admin/v1`.
+Gateway advertises `lobbyAnchor=v1` for lobby administration, `lobbyMove=v1` for relocation, `lobbyPartition=v1` for dedicated lobby partitions with an optional position and `lobbySpawn=v1` for the [guest landing](#guest-landing) report. Quasar exposes the same reads and writes under `/api/v1/clusters/{uniqueName}`. Gateway routes below are relative to `/admin/v1`.
 
 | Method and path | Purpose |
 | --- | --- |
 | `GET /lobby` | Read the configured station, revision, latest known partition and ownership state. Revision zero denotes an unconfigured lobby. |
-| `PUT /lobby` | Bind a static grid in place, move and bind it, or create and bind an uploaded station. |
+| `PUT /lobby` | Place an existing grid or an uploaded blueprint alone in a dedicated lobby partition and bind it. |
+| `GET /lobby/site` | Preview the site an automatic placement would choose now (query scope). |
 
-The write uses manage scope, the existing operation envelope, an `Idempotency-Key` and the observed `expectedRevision`. Reads use query scope. A stale edit requires a refresh. The existing-station request identifies the grid and its observed partition. The create request supplies the XML of a Space Engineers `bp.sbc` file and a remote world position in metres. Show the position before submission. Use a single static station grid for the initial import. Validate the file size, XML, definitions and world placement before activation. An unsuccessful replacement keeps the previous binding. A successful replacement changes which station serves as the lobby and preserves the former station.
+The write uses manage scope, the existing operation envelope, an `Idempotency-Key` and the observed `expectedRevision`. Reads use query scope. A stale edit requires a refresh. The existing-grid request names only the grid ID; the Gateway finds the node and partition that hold it. The create request supplies the XML of a Space Engineers `bp.sbc` file. Both take an optional remote world position in metres; without one the cluster chooses the site. Validate the file size, XML, definitions and world placement before activation. An unsuccessful replacement keeps the previous binding. A successful replacement changes which station serves as the lobby and preserves the former station.
 
 The server resolves the current owner. Browsing never creates or moves a station. After an uncertain move or creation, the Gateway looks for the same grid ID and waits for confirmation. UI/API clients display the operation outcome separately from the latest observed availability of the grid. Existing clusters and older Gateway versions retain their normal partition controls.
 
+### Lobby mode
+
+The partition that holds a dedicated lobby station (`anchor.dedicated: true`) runs in lobby mode, and `GET /partitions` marks it `lobby: true`. The station is the partition's only member when the binding is confirmed.
+
+- **Offline and wake.** The Gateway refuses to take the lobby partition offline when it is idle, so guests always find a serving station. A node rotation's refused offer is released unowned and recovered on another node. A cluster stop still takes it offline with everything else; the Gateway then requests its load as soon as a node can take it, and again whenever it finds the lobby partition offline.
+- **Balancing.** Balance migration leaves the lobby partition on its node, so guests are not switched between nodes for load. A heavy node that is being evacuated, node rotation, scale-in and failure recovery still move it.
+- **Visitors.** Ships and characters that come within the merge distance join the lobby partition as they would any other, since physics and replication need them in one partition, and split off again when they leave. Co-location across nodes is unchanged. The lobby safe zone, not the partition, keeps departed players out.
+- **Split and merge.** A lone single-grid station has nothing to split. The registry follows the station through any split, merge or member transfer, and lobby mode follows the partition that holds it.
+
+A station adopted in place before `lobbyPartition=v1` reads `dedicated: false`: its partition keeps ordinary rules and no `lobby` flag until the lobby is set again.
+
+### Replacing the lobby
+
+A successful replacement binds the new station and leaves the former one where it stands. Its partition loses lobby mode and becomes ordinary, so it can go offline when idle. The lobby safe zone moves to the new station. Delete or reuse the former station with the normal tools.
+
 ### Safe zone and player entry
 
-The lobby station follows ordinary partition offlining and wake rules. `state: "offline"` means the station is saved and currently has no serving node. Reading the binding leaves it asleep. Configuring a lobby on a cluster with idle offlining disabled preserves that cluster policy.
+A dedicated lobby partition stays online (see [Lobby mode](#lobby-mode)). `state: "offline"` means the station is saved and currently has no serving node, for example during a cluster stop or before the Gateway reloads it. A station adopted in place before `lobbyPartition=v1` still follows ordinary offlining and wake rules until the lobby is set again. Reading the binding never wakes it.
 
 The World Authority creates one native admin safe zone centred on the bound station. Its initial shape is a sphere with the native maximum radius of 500 m. Place the arrival and departure pads within this sphere. Parts of a larger blueprint can extend beyond the protected area. The zone is enabled, permits players and grids to enter by default, and protects the station from damage and building actions. Administrators can adjust the zone in the standard safe-zone controls. The zone and its travel records replicate to regular nodes and survive the station going offline. Moving the bound station centres its zone at the new location and preserves its settings and travel records. Binding a different station centres the same zone on that station.
 
-MagnetarMod reports successful travel on the local server via message `0x4D47545000000001`. Load a MagnetarMod build with the player teleporter and completion event in the cluster world. A trip from a pad inside the zone to a pad outside marks the player as departed. A completed inbound trip restores entry. Walking, flying, reconnecting, starting a countdown, and travel between two pads on the same side preserve that state. A departed non-admin flying back on foot or aboard a ship encounters the native safe-zone push. A ship carrying a departed player is pushed as a unit. A departed rider in a seat attached to a station is released so the zone can push the character. Players with the cluster Admin role can fly in. First-spawn placement and respawn menu routing are separate gameplay features.
+MagnetarMod reports successful travel on the local server via message `0x4D47545000000001`. Load a MagnetarMod build with the player teleporter and completion event in the cluster world. A trip from a pad inside the zone to a pad outside marks the player as departed. A completed inbound trip restores entry. Walking, flying, reconnecting, starting a countdown, and travel between two pads on the same side preserve that state. A departed non-admin flying back on foot or aboard a ship encounters the native safe-zone push. A ship carrying a departed player is pushed as a unit. A departed rider in a seat attached to a station is released so the zone can push the character. Players with the cluster Admin role can fly in. Where players spawn is described in [Respawn rules](#respawn-rules).
 
 ### Players waiting for whitelist authorization
 
-A serving station with an enabled lobby zone and a clear landing admits guests automatically. They can walk, use blocks and chat inside the zone. A guest who crosses the boundary returns to the lobby, including a rider who leaves aboard a grid. Teleporter departures and normal respawn destinations are locked until the Gateway receives an access grant. Returning players rejoin through their character's owner so their existing body can move to the lobby.
+A serving station with an enabled lobby zone and a [landing](#guest-landing) admits guests automatically. They can walk, use blocks and chat inside the zone. A guest who crosses the boundary returns to the lobby, including a rider who leaves aboard a grid. Teleporter departures and normal respawn destinations are locked until the Gateway receives an access grant. Returning players rejoin through their character's owner so their existing body can move to the lobby.
 
 Update the Gateway and game nodes together. When MagnetarMod pads are installed, the node checks that the mod supports the server-side departure veto. A missing station, incompatible node or unavailable character owner leaves the join waiting at the Gateway. The access policy's `kickDelaySeconds` sets the timeout. The Gateway rechecks lobby readiness and authorization during the wait.
+
+### Guest landing
+
+Guests (players waiting for whitelist approval) land at a **working respawn block on the lobby station**: a medical room, cryo chamber, survival kit or any block with a respawn component. There is no other landing. Without a working respawn block the lobby is not ready, and guests wait as for any other lobby that is not ready (see [Players waiting for whitelist authorization](#players-waiting-for-whitelist-authorization)).
+
+To choose the block:
+
+| Working respawn blocks | Marked `[lobby-spawn]` | Block used | `selection` |
+| --- | --- | --- | --- |
+| None | — | None: no landing, guests wait | `none` |
+| One | Any | That block | `only` |
+| Several | Exactly one | The marked block | `marker` |
+| Several | None | The lowest entity ID, with a warning | `default` |
+| Several | Several | The lowest entity ID among the marked ones, with a warning | `default` |
+
+**Marking the primary spawn point.** Put a line `[lobby-spawn]` in the block's Custom Data. Case and surrounding whitespace do not matter, and the line can sit among other text. Only working blocks count: a marked block that is unpowered, damaged or turned off is ignored, with a warning. Ownership, share settings and factions do not matter. The block can belong to anyone, and the guest neither joins its owner's faction nor takes it over.
+
+**Where exactly.** The guest spawns at the block's vanilla spawn point (`GetSpawnPosition()`), facing the block's spawn orientation. The landing is moved to the nearest clear spot within the lobby safe zone. A cryo chamber is a landing point only: guests are not seated in it.
+
+**Live updates.** The node that owns the lobby partition watches the station's respawn blocks: Custom Data, custom names, working state (power, damage, on/off) and blocks being built or removed. It re-evaluates the choice only when one of these changes. It reports the result to the Gateway with every liveness heartbeat (about once per second), and `GET /lobby` shows it as `spawn`. The node drops its watch when the lobby moves, is replaced, or its partition is handed over or closed. The next owner then starts its own.
+
+**Warnings.** Setting the lobby never fails because of its landing. The operation result and the status carry a warning instead:
+
+| Situation | `warning` |
+| --- | --- |
+| No working respawn block | `The lobby station has no working respawn block (medical room, cryo chamber or survival kit). Guests wait until one is working.` |
+| Several, none marked | `The lobby station has N working respawn blocks and none is marked. Mark the primary spawn point with [lobby-spawn] in its Custom Data; otherwise <block> is used.` |
+| Several marked | `N working respawn blocks are marked [lobby-spawn]. Keep the marker on one; until then <block> is used.` |
+| A marked block is not working | `Marked spawn point <block> is not working (<fault>).`, followed by ` <block> is used instead.` when another block is used |
+
+`<block>` reads `"Custom name" (BlockType, entityId)`, for example `"Medical Room 2" (MedicalRoom/LargeMedicalRoom, 1234)`. `<fault>` is `damaged`, `off` or `unpowered`. Several warnings are joined with a space.
+
+### Respawn rules
+
+| Player | First join, reconnect | Death (any cause, including `/suicide`) |
+| --- | --- | --- |
+| Guest (not approved) | A living saved body is reclaimed. Otherwise the guest spawns at the landing at once, with no respawn screen. | Spawns at the landing at once. There is no respawn screen and no vanilla automatic respawn, whatever the world's `StartInRespawnScreen` and `EnableAutorespawn` settings. |
+| Approved (whitelisted) | Vanilla: the living body is reclaimed, otherwise the respawn screen or automatic respawn, as the world settings say | Vanilla: respawn screen or automatic respawn, as the world settings say |
+
+How the guest path works on the node:
+
+- A client asks the server to respawn when it joins, after its character dies, and after a failed respawn (vanilla `MySpaceRespawnComponent.RespawnRequest_Implementation`). For a guest, the cluster answers instead of vanilla. It reclaims a living saved body as vanilla would, and otherwise does nothing: it never sends `ShowMedicalScreen` and never starts an automatic respawn. The lobby owner then spawns the guest at the landing with `MyPlayer.SpawnAt`, outside vanilla's respawn eligibility. Like vanilla's scripted `SpawnPlayer`, it then tells the client to close a respawn screen that may still be open (`CloseRespawnScreen`).
+- The client therefore sees its death camera until the new body arrives, normally within a frame or two of the death, and no respawn screen. If a respawn screen opened earlier, for example before the guest binding arrived, the spawn closes it.
+- A guest's own respawn requests (`MyPlayerCollection.RespawnRequest`, from a medical screen or an old client action) are refused, as before. A guest cannot pick a destination.
+- With no landing, a dead guest stays dead with the death camera and no respawn screen until a respawn block works again. The lobby status warning says why.
+- **Approval mid-session.** The Gateway's grant re-attaches the session without the guest binding. The node then drops the player from the guest path at once: they are not teleported or force-spawned afterwards, and their next death follows vanilla. A player approved while dead never received a respawn screen, so the node tells their client that its respawn failed (vanilla `OnRespawnRequestFailure`). The client asks again, and vanilla answers as the world settings say. Between the grant and the node receiving the new binding (one Gateway-to-node round trip) the guest path can still act once.
+- **What a death leaves.** Vanilla leaves the dead body and, if the character carried anything, a backpack with its inventory (for a guest, normally the starting tools). Both stay inside the lobby safe zone and despawn on vanilla's timers (`BackpackDespawnTimer`, character removal). Vanilla records the identity's last death position and, for a death in a cryo chamber, a dead-in-cryo entry the client clears. No cluster respawn point is created; the cluster's respawn registry holds respawn blocks and ships, not bodies. Nothing needs cleaning up.
+
+#### Manual test plan (not covered by self-tests)
+
+Run each case with the world settings `StartInRespawnScreen` and `EnableAutorespawn` both off, then each on.
+
+1. **Guest first join.** With a lobby holding one medical room, a non-whitelisted player joins. They appear at the medical room's spawn point without a respawn screen.
+2. **Guest death.** The guest dies from damage, then runs `/suicide`. Each time they reappear at the landing within about a second, with no respawn screen and no other respawn choice.
+3. **Guest death without landing.** Turn the medical room off and kill the guest. They stay dead, with no screen, and `GET /lobby` warns. Turn the medical room on and they spawn at it.
+4. **Marker.** Add a second medical room. The status shows `default` with the lowest entity ID and the warning. Mark the other room `[lobby-spawn]`: the status switches to `marker` within a heartbeat, and the next guest death lands there. Unpower it: the status falls back and warns that the marked block is not working.
+5. **Ownership.** Give the respawn block to another player's faction with share set to none. Guests still land there and their faction stays unchanged.
+6. **Approval of a live guest.** Approve the guest while alive. They are not moved again, can leave the zone, and their next death shows the vanilla respawn screen, or respawns automatically with `EnableAutorespawn`.
+7. **Approval of a dead guest.** Approve a guest while dead in a lobby without landing. The vanilla respawn screen appears, or the automatic respawn runs, at once.
+8. **Approved player.** A whitelisted player reconnects into their living body. After dying they get the vanilla respawn screen, or an automatic respawn with `EnableAutorespawn`.
 
 ### DTOs and limits
 
 | Station source | Fields in the `PUT /lobby` request |
 | --- | --- |
-| Use station in place | `expectedRevision`, `partition`, optionally `gridId` when the partition has only one station |
-| Move existing station | `expectedRevision`, `partition`, `gridId` and `position` |
-| Upload grid blueprint | `expectedRevision`, `blueprintXml` (one UTF-8 `bp.sbc` up to 1 MiB) and `position` |
+| Existing grid, ship or station | `expectedRevision`, `gridId`, optionally `position` |
+| Upload grid blueprint | `expectedRevision`, `blueprintXml` (one UTF-8 `bp.sbc` up to 1 MiB), optionally `position` |
 
-For example, `{"expectedRevision":1,"partition":42,"gridId":12345,"position":{"x":20000000,"y":0,"z":-100}}` moves grid 12345. Coordinates are finite world metres. The source partition must be online and stable. Detach connected grids, unlock landing gear, empty seats and clear characters from within 250 m of the station's bounds before moving it. The station keeps its grid ID, blocks and orientation.
+For example, `{"expectedRevision":1,"gridId":12345}` makes grid 12345 the lobby at a site the cluster chooses, and `{"expectedRevision":1,"gridId":12345,"position":{"x":20000000,"y":0,"z":-100}}` places it at that position. Coordinates are finite world metres. The station keeps its grid ID, blocks and orientation.
 
-The read response uses the admin envelope with `revision`, nullable `anchor` (gridId, partition, name, position and the optional moveRevision of its last relocation), nullable `owner` and `state`.
+Older forms: `{expectedRevision, partition, gridId, position}` (`lobbyMove=v1`) is still accepted, and the Gateway ignores `partition`. Adopting a station in place (`partition` without `position`) is refused with `invalid_lobby`.
 
-With `partition` alone, the node can bind the only static grid in that partition. Supply `gridId` to disambiguate. Query responses include `pendingOperation` during a change. The CLI forms are `lobby` and `lobby-set <JSON file>`.
+The read response uses the admin envelope with `revision`, nullable `anchor` (gridId, partition, name, position, the optional moveRevision of its last relocation and `dedicated`), nullable `owner`, `state` and nullable `spawn`. Query responses include `pendingOperation` during a change. The CLI forms are `lobby`, `lobby-site` and `lobby-set <JSON file>`.
 
-For a move or upload, the Gateway checks known live and offline partition bounds. The selected pivot needs more than 101 km of clearance, allowing 1 km for the station and 100 km of separation. The node also checks world bounds, local collisions and installed block definitions. The Gateway dispatches placement once per operation. If confirmation expires after dispatch, inspect the grid ID in the operation error before trying again. A move may already have taken place. A replacement changes the binding only after the node reports a catalogued station save.
+### Finding the grid
+
+The request carries only the grid ID. The Gateway asks every serving regular node whether it owns that grid and accepts the node the registry also records as the owner of that partition generation.
+
+- Online: the owning partition must be stable. While it is being handed over, claimed or taken offline, the Gateway retries every 2 seconds for up to 5 minutes, then fails with `owner_unavailable`.
+- Offline: a grid among the members of an offline partition fails with `grid_offline`. Bring that partition online (for example by visiting it) and try again.
+- Unknown: when every live partition has a serving owner and none holds the grid, the operation fails with `grid_not_found`. While a partition is recovering or a node does not answer, the Gateway keeps looking until the timeout.
+
+### Ship to station conversion
+
+The owning node converts a ship on the game thread immediately before the teleport, after every check passes, so a refused move leaves the ship unchanged. It zeroes the linear and angular velocity, then raises vanilla `MyCubeGrid.ConvertToStatic`, which converts only a grid at rest. The broadcast event converts the grid on the server and every client. It also sets `IsUnsupportedStation`, which keeps the grid static without voxel support until a player converts it back. The operation result reports `converted: "true"`.
+
+The move checks are the same for ships and stations. The grid must be alone in its physical group, so undock connectors, unlock landing gear, and detach rotor, piston and hinge subgrids first. No player may be seated on it, no living character may be within 250 m of its bounds, and every block must fit within 1 km of the grid origin.
+
+### Placement site
+
+For an explicit position, the Gateway checks known live and offline partition bounds: the pivot needs more than 101 km of clearance, allowing 1 km for the station and 100 km of separation. The node checks world bounds, local collisions with the station's exact bounds and installed block definitions.
+
+Without a position the cluster chooses the site deterministically:
+
+1. The Gateway collects the spheres of every live partition (from each serving node) and every offline partition. If a partition is unaccounted for, it refuses with `lobby_site_unavailable`.
+2. It walks a fixed list of candidates: the world origin, then the 6 axis, 12 edge and 8 corner directions at 150 km, 300 km, 600 km and so on, doubling to 307,200 km. Candidates are rounded to whole metres. It keeps those with more than 101 km of clearance from every partition, nearest first, up to 32.
+3. The list is persisted with the operation before dispatch. The node takes the first candidate whose 1 km cube is inside the world boundary and holds no world entity, such as an asteroid, a planet or a grid outside every partition.
+
+The same partition geometry gives the same list. The candidate cube does not depend on the grid, so `GET /lobby/site`, which probes the same list on a serving node, previews the site a write would choose while the world is unchanged. Retries of the same idempotency key replay the same operation, and a lost reply is matched against the persisted list, so a retry never places the station twice.
+
+The Gateway dispatches placement once per operation. The node reports the station ready only after the membership pass has split it into its own partition and that partition has a catalogued save. If confirmation expires after dispatch, inspect the grid ID in the operation error before trying again. A move may already have taken place.
+
+### Operation results and errors
+
+A successful operation's `result` carries `gridId`, `partition` (the lobby partition), `revision`, `x`, `y` and `z` (the final position, invariant round-trip strings) and `converted`. With `lobbySpawn=v1` nodes it also carries the [guest landing](#guest-landing) at the time of placement: `spawnSelection`, `spawnCandidates`, `spawnMarked`, and when present `spawnBlockId`, `spawnBlockName`, `spawnBlockType` and `spawnWarning`. `LobbySpawn.FromOperationResult` reads them back.
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_lobby` (HTTP 400) | The request is malformed, including in-place adoption |
+| `revision_mismatch`, `lobby_busy`, `cluster_stopping`, `node_unavailable` | As before |
+| `grid_not_found` | No serving node or offline partition holds the grid |
+| `grid_offline` | The grid is in an offline partition, which the message names |
+| `owner_unavailable` | The grid's owner was not reachable and stable before the timeout |
+| `node_outdated` | A game node predates `lobbyPartition=v1`. Update the game nodes with the Gateway |
+| `lobby_site_unavailable` | The explicit position lacks clearance, or no automatic candidate clears every partition |
+| `lobby_move_refused`, `lobby_creation_refused` | The node refused. The message gives the reason |
+| `placement_unconfirmed` | Dispatched but not confirmed. Inspect the grid first |
