@@ -23,6 +23,23 @@ GW_LINE = re.compile(r"handover transferId=(\S+) partition=(\d+) state=(\S+)")
 LEASE_LINE = re.compile(r"lease expired partition=(\d+) node=(\S+) epoch=(\d+) generation=(\d+)")
 NODE_LINE = re.compile(r"handover_phase transferId=(\S+) partition=(\d+) phase=(\w+)(.*)")
 NODE_FILE = re.compile(r"^(node-\d+)\.log")
+CLOCK = re.compile(r"(?:^|[ \]])(\d\d):(\d\d):(\d\d)(\.\d+)?")
+
+# Two logs are ordered against each other only where their timestamps differ by more than this
+# (seconds): the Gateway's lines have whole seconds, and a region host's clock may be off.
+CLOCK_MARGIN = 5.0
+
+
+def clock(line):
+    """Seconds since midnight of the line's first time of day, None without one."""
+    m = CLOCK.search(line[:60])
+    return m and int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]) + float(m[4] or 0)
+
+
+def earlier(a, b):
+    """Whether time of day a is clearly before b (a run is far shorter than half a day)."""
+    return a is not None and b is not None and CLOCK_MARGIN < (b - a) % 86400 < 43200
+
 
 # Gateway states the model has a step or a visible condition for. Everything else (client
 # switching, the durable tee, presync, pauses) is outside the model and dropped.
@@ -81,11 +98,11 @@ def read_run(gateway, node_logs):
             if m := GW_LINE.search(line):
                 transfer, partition, state = m.groups()
                 if state in GW_STATES:
-                    gw[partition].append((state, transfer))
+                    gw[partition].append((state, transfer, clock(line)))
                 else:
                     dropped[state] += 1
             elif m := LEASE_LINE.search(line):
-                gw[m.group(1)].append(("lease-expired", m.group(2)))
+                gw[m.group(1)].append(("lease-expired", m.group(2), clock(line)))
     node = defaultdict(lambda: defaultdict(list))  # transfer -> node -> [kind]
     for log in node_logs:
         name = NODE_FILE.match(log.name).group(1)
@@ -94,16 +111,16 @@ def read_run(gateway, node_logs):
                 m = NODE_LINE.search(line)
                 if not m or m.group(3) not in NODE_PHASES or " error=" in m.group(4):
                     continue
-                node[m.group(1)][name].append(NODE_PHASES[m.group(3)])
+                node[m.group(1)][name].append((NODE_PHASES[m.group(3)], clock(line)))
 
     episodes = []
     for partition, events in gw.items():
         current, open_transfers = None, set()
-        for kind, subject in events:
+        for kind, subject, at in events:
             if kind == "lease-expired":
                 # Between handovers a lease expiry is the node lifecycle model's business.
                 if current and open_transfers:
-                    current["gw"].append((kind, subject))
+                    current["gw"].append((kind, subject, at))
                 continue
             if kind == "begun" and not open_transfers:
                 current = {"partition": partition, "transfers": [], "gw": [], "node": {}}
@@ -115,7 +132,7 @@ def read_run(gateway, node_logs):
                     continue  # a transfer from before the log began
                 current["transfers"].append(subject)
                 open_transfers.add(subject)
-            current["gw"].append((kind, subject))
+            current["gw"].append((kind, subject, at))
             if kind in SETTLED:
                 open_transfers.discard(subject)
     for episode in episodes:
@@ -124,10 +141,10 @@ def read_run(gateway, node_logs):
                 # A handover starts with capture on its source and prepare on its target. A log
                 # that shows a later phase first was cut (the rigs keep the tail of long logs),
                 # and a node with a cut log cannot be held to "every change is logged".
-                if kinds[0] not in ("capture", "prepare"):
+                if kinds[0][0] not in ("capture", "prepare"):
                     dropped["(node log cut: " + name + ")"] += 1
                     continue
-                episode["node"].setdefault(name, []).extend((k, transfer) for k in kinds)
+                episode["node"].setdefault(name, []).extend((k, transfer, at) for k, at in kinds)
     return episodes, dropped
 
 
@@ -139,13 +156,24 @@ def shape_of(episode):
     def node_name(real):
         return names.setdefault(real, f"n{len(names) + 1}")
 
+    # A node event sits between the Gateway events clearly before it and clearly after it:
+    # [kind, transfer, Gateway events it needs first, Gateway events it may come after].
+    times = [at for _, _, at in episode["gw"]]
     logged = {
-        node_name(n): [[k, transfer_no[t]] for k, t in evs]
+        node_name(n): [
+            [
+                k,
+                transfer_no[t],
+                sum(earlier(g, at) for g in times),
+                len(times) - sum(earlier(at, g) for g in times),
+            ]
+            for k, t, at in evs
+        ]
         for n, evs in sorted(episode["node"].items())
     }
     gw = [
         [k, 0, node_name(s)] if k == "lease-expired" else [k, transfer_no[s], ""]
-        for k, s in episode["gw"]
+        for k, s, _ in episode["gw"]
     ]
     while len(names) < 2:
         node_name(f"unnamed-{len(names)}")

@@ -46,22 +46,20 @@ def tla_string(value):
 
 
 def data_module(shape):
-    def seq(events, with_node):
-        return (
-            "<<"
-            + ", ".join(
-                f'[e |-> "{e[0]}", t |-> {e[1]}, n |-> "{e[2] if with_node else ""}"]'
-                for e in events
-            )
-            + ">>"
+    gateway = ", ".join(f'[e |-> "{e}", t |-> {t}, n |-> "{n}"]' for e, t, n in shape["gw"])
+
+    def events(node):
+        return ", ".join(
+            f'[e |-> "{e}", t |-> {t}, lo |-> {lo}, hi |-> {hi}]'
+            for e, t, lo, hi in shape["node"].get(node, [])
         )
 
-    node = " @@ ".join(f'"{n}" :> {seq(shape["node"].get(n, []), False)}' for n in shape["nodes"])
+    node = " @@ ".join(f'"{n}" :> <<{events(n)}>>' for n in shape["nodes"])
     return "\n".join(
         [
             "---- MODULE HandoverTraceData ----",
             "EXTENDS TLC",
-            f"GwTrace == {seq(shape['gw'], True)}",
+            f"GwTrace == <<{gateway}>>",
             f"NodeTrace == {node}",
             "Logged == {" + ", ".join(tla_string(n) for n in sorted(shape["node"])) + "}",
             "====",

@@ -4,7 +4,9 @@
 (*                                                                         *)
 (* HandoverTraceData is generated from a run's logs (Models/Traces): the   *)
 (* Gateway's events in log order and, for each node whose log is there,    *)
-(* that node's events in log order. No order is assumed between two logs.  *)
+(* that node's events in log order. Two logs are ordered against each      *)
+(* other only where their timestamps are clearly apart: a node event       *)
+(* carries the range of the Gateway cursor in which it may be consumed.    *)
 (* A step of this specification is a step of the model that either is the  *)
 (* next event of one log, or is one the logs do not show (a request sent,  *)
 (* a failure, reconciliation's probe). TLC searches for a behavior that    *)
@@ -64,6 +66,7 @@ Gateway(ev) ==
 Handled(n, ev) ==
     \E m \in msgs :
         /\ m.to = n /\ m.t = ev.t /\ m.type = ev.e
+        /\ ev.lo <= i /\ i <= ev.hi
         /\ Deliver(m)
         /\ CASE ev.e = "capture" -> HCapture(m) /\ srcT'[n][ev.t] = "captured"
              [] ev.e = "prepare" -> HPrepare(m) /\ tgtT'[n][ev.t] \in {"prepared", "imported"}
