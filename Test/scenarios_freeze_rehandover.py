@@ -148,6 +148,13 @@ def p2_freeze_rehandover(bench) -> None:
     attempts = []
     deadline = time.time() + 180
     while True:
+        # On two hosts the balancer can re-run the first, pinned migration about 1 s after the thaw and commit it
+        # before this step (mr-rig, 0.3.54, 220 ms): that is the next handover to the same target too.
+        now_on = place()
+        if now_on and now_on[0] == TARGET:
+            attempts.append("committed")
+            first["nextBy"] = "balancer"
+            break
         try:
             handover(source, TARGET, partition)
             attempts.append("committed")

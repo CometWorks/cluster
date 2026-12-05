@@ -445,7 +445,7 @@ def summarize(values: list[float]) -> dict:
     }
 
 
-def verify(config: RigConfig, delayed: bool) -> tuple[bool, dict]:
+def verify(config: RigConfig, delayed: bool, real: bool = False) -> tuple[bool, dict]:
     """Measure what the filter delays and what it must not, for every pair of hosts: ICMP and a cluster port both
     ways, and ssh (port 22), which must stay at LAN latency. With ``delayed`` False everything must be LAN latency.
     A host without sudo measures through its own login."""
@@ -464,7 +464,7 @@ def verify(config: RigConfig, delayed: bool) -> tuple[bool, dict]:
             }
             for kind in ("ping", "tcp-cluster-port"):
                 stats = measured[kind]
-                good = (
+                good = (stats["n"] > 0) if real else (
                     # The median: under a loss profile one lost SYN costs a 1 s retransmit and skews the mean.
                     (stats["n"] > 0 and low <= stats["med"] <= high and stats["min"] >= low)
                     if delayed
@@ -472,14 +472,15 @@ def verify(config: RigConfig, delayed: bool) -> tuple[bool, dict]:
                 )
                 measured[kind]["pass"] = good
                 ok &= good
-            ssh_good = measured["tcp-ssh"]["n"] > 0 and measured["tcp-ssh"]["avg"] < 20
+            # A real link (--delay real) has no shaping to check: it only has to answer.
+            ssh_good = measured["tcp-ssh"]["n"] > 0 and (real or measured["tcp-ssh"]["avg"] < 20)
             measured["tcp-ssh"]["pass"] = ssh_good
             ok &= ssh_good
             if index:  # the first pair's range is "expected", as with two hosts
                 measured["rttRange"] = expected
             result[f"{side.name}->{peer.name}"] = measured
     low, high = 2 * config.delay_ms - 2 * config.jitter_ms - 5, 2 * config.delay_ms + 2 * config.jitter_ms + 25
-    result["expected"] = {"delayed": delayed, "rttRange": [low, high] if delayed else [0, 20]}
+    result["expected"] = {"delayed": delayed, "real": real, "rttRange": None if real else [low, high] if delayed else [0, 20]}
     return ok, result
 
 
