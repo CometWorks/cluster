@@ -158,6 +158,9 @@ internal sealed class ExternalClientChannel(
 
     /// <summary>gateway-rs reported the client gone.</summary>
     public void MarkDisconnected() => _connected = false;
+
+    /// <summary>The Gateway ended this client (a disconnect, a boot or gateway-rs's report); the relay may not know yet.</summary>
+    public bool Ended => !_connected;
 }
 
 internal sealed partial class DirectGateway
@@ -353,6 +356,8 @@ internal sealed partial class DirectGateway
     /// <summary>gateway-rs is gone and its sessions with it: every client of this gateway disconnected.</summary>
     private void OnRelayLost(string reason)
     {
+        if (!_running)
+            return; // Stop() ends every session and disposes the node links itself
         foreach (NodeLink link in _nodes.Values)
             if (link.ExternalConnected)
             {

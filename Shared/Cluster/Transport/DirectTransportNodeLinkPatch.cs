@@ -71,6 +71,9 @@ public static class DirectTransportNodeLinkPatch
     public static Func<ulong, byte[], bool> AttachBindingAccepted;
     public static Action<ulong> AttachBindingRemoved;
 
+    /// <summary>SE-2330: a client held through a link loss came back on a new link (network thread).</summary>
+    public static Action<ulong> ClientResumed;
+
     /// <summary>
     /// SE-2197: how long the clients of a lost link to a relay on another host are kept (the Registry's link-loss window
     /// for this node, from the heartbeat answer); 0 lets them go at once, as before. The relay re-attaches a kept client
@@ -121,15 +124,28 @@ public static class DirectTransportNodeLinkPatch
         Action<ulong, string> connectionFailed
     )
     {
+        long now = DateTime.UtcNow.Ticks;
+        long since = now;
+        // SE-2364: a loss soon after a return from a hold continues that hold, as the Registry continues its window.
+        if (HoldSince.TryGetValue(client, out long current))
+            since = current;
+        else if (HoldReturns.TryRemove(client, out (long Since, long Back) earlier))
+            since = LinkLossHold.Start(now, earlier.Back, earlier.Since);
+        HoldSince[client] = since;
+        TimeSpan left = hold - TimeSpan.FromTicks(now - since);
+        if (left < TimeSpan.Zero)
+            left = TimeSpan.Zero;
         Console.WriteLine(
-            $"[ClusterPlugin] holding client {client} for {hold.TotalSeconds:0} s: node link {link} lost ({reason}), "
+            $"[ClusterPlugin] holding client {client} for {left.TotalSeconds:0} s: node link {link} lost ({reason}), "
                 + "a link across hosts may come back inside its link-loss window (SE-2197)"
+                + (since == now ? "" : "; the link flapped: the hold continues (SE-2364)")
         );
         var timer = new System.Threading.Timer(
             _ =>
             {
                 if (HeldClients.TryRemove(client, out System.Threading.Timer own))
                     own.Dispose();
+                HoldSince.TryRemove(client, out long ended);
                 if (!nodeLink.Release(client))
                     return;
                 Console.WriteLine(
@@ -145,14 +161,25 @@ public static class DirectTransportNodeLinkPatch
         if (HeldClients.TryRemove(client, out System.Threading.Timer previous))
             previous.Dispose();
         HeldClients[client] = timer;
-        timer.Change(hold, System.Threading.Timeout.InfiniteTimeSpan);
+        timer.Change(left, System.Threading.Timeout.InfiniteTimeSpan);
     }
 
-    private static void EndHold(ulong client)
+    /// <param name="back">The client came back through its node link: a loss within <see cref="LinkLossHold.Quiet"/> continues this hold.</param>
+    private static void EndHold(ulong client, bool back = false)
     {
         if (HeldClients.TryRemove(client, out System.Threading.Timer timer))
             timer.Dispose();
+        if (HoldSince.TryRemove(client, out long since) && back)
+            HoldReturns[client] = (since, DateTime.UtcNow.Ticks);
     }
+
+    /// <summary>SE-2364: when the current hold of a held client started (continued holds keep the first start).</summary>
+    private static readonly ConcurrentDictionary<ulong, long> HoldSince =
+        new ConcurrentDictionary<ulong, long>();
+
+    /// <summary>SE-2364: a client back from a hold: that hold's start and the return, both UTC ticks.</summary>
+    private static readonly ConcurrentDictionary<ulong, (long Since, long Back)> HoldReturns =
+        new ConcurrentDictionary<ulong, (long Since, long Back)>();
 
     // SE-1156: the server-side transport and its physical peer lookup, set when the node link connects.
     private static object m_server;
@@ -597,7 +624,7 @@ public static class DirectTransportNodeLinkPatch
             // SE-2197: a client held through a link loss goes on through the link it came back on, with what queued.
             if (nodeLink.Resume(packet.ClientId, peer, out bool overflowed))
             {
-                EndHold(packet.ClientId);
+                EndHold(packet.ClientId, back: true);
                 if (overflowed)
                 {
                     log(
@@ -620,6 +647,7 @@ public static class DirectTransportNodeLinkPatch
                         + packet.ClientId
                         + " through cluster node link after link loss (SE-2197)"
                 );
+                ClientResumed?.Invoke(packet.ClientId);
                 peer.Send(
                     NodeLinkCodec.Write(NodeLinkMessage.AttachAck, packet.ClientId),
                     LinkChannel(packet.ClientId),

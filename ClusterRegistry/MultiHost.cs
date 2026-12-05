@@ -694,7 +694,7 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             DateTimeOffset now = _clock();
-            if ((LeaseHold is not { } hold || !hold.Active(now)) && _linkLoss.Count == 0)
+            if ((LeaseHold is not { } hold || !hold.Active(now)) && _state.LinkLoss.Count == 0)
                 return EmptyNodeSet;
             return _state
                 .Nodes.Values.Where(x => LapsedHeld(x, now))

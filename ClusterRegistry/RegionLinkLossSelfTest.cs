@@ -242,6 +242,60 @@ internal static partial class SelfTest
                         S,
                         "flap: the window ran out 30 s after the first cut"
                     );
+                    // SE-2364: the region relay's hold counts on one clock with the window. Lost at 3 s, back at 20 s,
+                    // lost again at 33 s (within the 30 s quiet): it continues from 3 s and ends at 33 s, not before the
+                    // Registry declares the region nodes Dead (41 s here) plus a fresh 30 s.
+                    long T(double seconds) => TimeSpan.FromSeconds(seconds).Ticks;
+                    long since = ClusterPlugin.LinkLossHold.Start(T(33), T(20), T(3));
+                    MultiHostCheck(
+                        since == T(3) && since + T(30) <= T(41),
+                        S,
+                        "flap: the relay's hold continues from its first loss and ends by the window's end: "
+                            + TimeSpan.FromTicks(since).TotalSeconds
+                    );
+                    MultiHostCheck(
+                        ClusterPlugin.LinkLossHold.Start(T(51), T(20), T(3)) == T(51)
+                            && ClusterPlugin.LinkLossHold.Start(T(23), 0, 0) == T(23),
+                        S,
+                        "flap: a loss after the quiet, or without an earlier hold, starts a fresh hold"
+                    );
+                }
+            );
+
+            Scenario(
+                (registry, advance, m1, r1, r2, beat) =>
+                {
+                    // SE-2365: the Gateway's held-source cap asks LinkLossHolds before it declares a target Dead.
+                    MultiHostCheck(
+                        !registry.LinkLossHolds(r1.Node, r1.Epoch),
+                        S,
+                        "cap: a heartbeating region node is not held by a window (the cap may declare it Dead)"
+                    );
+                    advance(15);
+                    beat(m1);
+                    MultiHostCheck(
+                        registry.LinkLossHolds(r1.Node, r1.Epoch)
+                            && registry.LinkLossHolds(r2.Node, r2.Epoch)
+                            && !registry.LinkLossHolds(m1.Node, m1.Epoch)
+                            && !registry.LinkLossHolds(r1.Node, r1.Epoch + 1),
+                        S,
+                        "cap: inside the window the region nodes are held, the main node and another epoch are not"
+                    );
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r1")
+                            && registry.LinkLossStatus().Single().State == "held",
+                        S,
+                        "cap: the window still holds r1 when the cap would have fired"
+                    );
+                    advance(26); // the window opened at 10 s and ran out at 40 s
+                    beat(m1);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        !registry.LinkLossHolds(r1.Node, r1.Epoch) && !Active(registry, "r1"),
+                        S,
+                        "cap: the window's end declares r1 Dead; then the cap's pass aborts and thaws"
+                    );
                 }
             );
 
@@ -355,6 +409,7 @@ internal static partial class SelfTest
             Console.SetOut(console);
         }
         TestRegionLinkLossReplica();
+        TestRegionLinkLossRestart();
         Console.WriteLine($"self-test section {S}: OK");
 
         void Scenario(
@@ -377,6 +432,13 @@ internal static partial class SelfTest
                     null,
                     name => name == "CLUSTER_REGION_LINK_HOSTS" ? "eu1=30" : null
                 );
+                // A region host's node is told its window, a main host's 0: it caps its voxel journal fetches (SE-2326),
+                // and the WA keeps its online players that long (SE-2310; a main host node's for 30 s).
+                Assert(
+                    registry.RegionHostHoldSecondsFor("eu1") == 30
+                        && registry.RegionHostHoldSecondsFor("main") == 0
+                        && registry.RegionHostHoldSecondsFor(null) == 0
+                );
                 NodeRegistration On(string node, string host) =>
                     registry.RegisterNode(
                         Join(node, node + "-ep", Guid.NewGuid()) with
@@ -387,6 +449,34 @@ internal static partial class SelfTest
                 NodeRegistration m1 = On("m1", "main"),
                     r1 = On("r1", "eu1"),
                     r2 = On("r2", "eu1");
+                // SE-2326: the region host's fetch budget is split among its nodes that are behind, at least 1.
+                Assert(
+                    DirectGateway.RegionFetchShare(
+                        registry.Nodes(),
+                        new Dictionary<string, bool>(),
+                        "eu1"
+                    ) == 1
+                        && DirectGateway.RegionFetchShare(
+                            registry.Nodes(),
+                            new Dictionary<string, bool> { ["r1"] = true },
+                            "eu1"
+                        ) == 1
+                        && DirectGateway.RegionFetchShare(
+                            registry.Nodes(),
+                            new Dictionary<string, bool>
+                            {
+                                ["r1"] = true,
+                                ["r2"] = true,
+                                ["m1"] = true,
+                            },
+                            "eu1"
+                        ) == 2
+                        && DirectGateway.RegionFetchShare(
+                            registry.Nodes(),
+                            new Dictionary<string, bool> { ["r1"] = true, ["r2"] = true },
+                            null
+                        ) == 1
+                );
                 registry.ClaimPartition(7, r1.Node, r1.Epoch, 0);
                 registry.ClaimPartition(8, r2.Node, r2.Epoch, 0);
                 registry.ClaimPartition(9, m1.Node, m1.Epoch, 0);
@@ -537,6 +627,101 @@ internal static partial class SelfTest
         }
         finally
         {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    /// <summary>
+    /// SE-2367: a Gateway restart during a cut keeps the link-loss window: it holds to its first end, not one more, and
+    /// the epochs it declared Dead are still known as lost to the window (DiedOfLinkLoss) after a second restart.
+    /// </summary>
+    private static void TestRegionLinkLossRestart()
+    {
+        const string S = "region-link-loss";
+        TimeSpan configured = GatewayRegistry.LateSaveHold;
+        GatewayRegistry.LateSaveHold = TimeSpan.FromSeconds(300); // the default: the restart arms it for r1's partition
+        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        try
+        {
+            DateTimeOffset now = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(400);
+            TimeSpan ttl = TimeSpan.FromSeconds(10);
+            GatewayRegistry Open()
+            {
+                var registry = new GatewayRegistry(directory, Admission, () => now, ttl);
+                registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(
+                    null,
+                    name => name == "CLUSTER_REGION_LINK_HOSTS" ? "eu1=30" : null
+                );
+                return registry;
+            }
+            NodeRegistration m1,
+                r1;
+            using (GatewayRegistry registry = Open())
+            {
+                m1 = registry.RegisterNode(
+                    Join("m1", "m1-ep", Guid.NewGuid()) with
+                    {
+                        Host = "main",
+                    }
+                );
+                r1 = registry.RegisterNode(
+                    Join("r1", "r1-ep", Guid.NewGuid()) with
+                    {
+                        Host = "eu1",
+                    }
+                );
+                registry.ClaimPartition(7, r1.Node, r1.Epoch, 0);
+                now += TimeSpan.FromSeconds(15); // r1 lapsed at 10 s: the window holds it to 40 s
+                registry.Heartbeat(m1.Node, m1.Epoch, []);
+                registry.ExpireLeases();
+                MultiHostCheck(
+                    registry.LinkLossStatus().Single() is { State: "held", HoldSecondsLeft: 25 },
+                    S,
+                    "restart: the window is open before the restart"
+                );
+                registry.Flush();
+            }
+            now += TimeSpan.FromSeconds(10); // the Gateway is down 10 s; back at 25 s
+            using (GatewayRegistry registry = Open())
+            {
+                MultiHostCheck(
+                    registry.LateSaveHeldCount == 1,
+                    S,
+                    "restart: r1's partition is in the late-save hold after the restart"
+                );
+                RegionLinkState after = registry.LinkLossStatus().Single();
+                MultiHostCheck(
+                    after is { State: "held", HoldSecondsLeft: 15 },
+                    S,
+                    "restart: the window survives the restart with its own end: " + after
+                );
+                registry.Heartbeat(m1.Node, m1.Epoch, []);
+                now += TimeSpan.FromSeconds(16); // 41 s: past the first window's end
+                registry.Heartbeat(m1.Node, m1.Epoch, []);
+                registry.ExpireLeases();
+                MultiHostCheck(
+                    !Active(registry, "r1") && registry.DiedOfLinkLoss(r1.Node, r1.Epoch),
+                    S,
+                    "restart: the window ran out at its first end, not one window after the restart"
+                );
+                MultiHostCheck(
+                    registry.LateSaveHeldCount == 0,
+                    S,
+                    "restart: r1's partition does not wait out the late-save hold (its host cannot report)"
+                );
+                registry.Flush();
+            }
+            using (GatewayRegistry registry = Open())
+                MultiHostCheck(
+                    registry.DiedOfLinkLoss(r1.Node, r1.Epoch)
+                        && registry.LinkLossStatus().Single().State == "lost",
+                    S,
+                    "restart: the epochs the window declared Dead are still known after a restart"
+                );
+        }
+        finally
+        {
+            GatewayRegistry.LateSaveHold = configured;
             Directory.Delete(directory, true);
         }
     }

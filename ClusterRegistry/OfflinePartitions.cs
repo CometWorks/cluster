@@ -1184,6 +1184,12 @@ internal sealed partial class DirectGateway
                 WriteJson(context, 200, stopped);
                 return;
             }
+            // Lobby mode: the dedicated lobby partition stays online for players awaiting access. A rotation's refused offer
+            // is released unowned and recovered on another node, as for any other refusal.
+            if (request.Partition == _registry.LobbyPartition())
+                throw new RegistryConflictException(
+                    $"Partition {request.Partition} holds the lobby station; refusing offline"
+                );
             var routedPartitions = new Dictionary<ulong, ulong>();
             foreach (ulong client in _clients.Keys)
                 if (_registry.RoutedPartition(client) is ulong routedPartition)
