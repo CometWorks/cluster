@@ -461,6 +461,12 @@ public static class ClusterConfig
         // (a dormant node runs at the full frame rate meanwhile) instead of 64 entries, 300-500 ms, twice a second.
         // Read per frame.
         ["voxel.applyMs"] = "8",
+        // SE-2326: bytes per second the voxel journal fetches of a node on a REGION host may use on the wire (compressed),
+        // 0 = no cap; main host nodes fetch over loopback and are never capped. Every node fetches every edit of every
+        // storage, and one that starts replays the journal since the last compaction (up to GBs late in the day), which
+        // saturated the region link. Fetches come compressed to about 8-10%, so 1 MiB/s is 10-13 MiB/s of entries, a
+        // catch-up of 3 GB in about 5 min, and a region host of five nodes stays under 5 MiB/s. Read per fetch.
+        ["voxel.regionFetchBytesPerSecond"] = "1048576",
         // SE-1893, WORLD AUTHORITY: the voxel journal compaction. Every day at compactAt (HH:mm, empty = no daily run) on
         // the wall clock of compactTimeZone (an IANA id such as Europe/Stockholm, or UTC) the WA saves each storage that
         // has journal entries as a base, one storage per frame, and deletes the entries every active node has applied.

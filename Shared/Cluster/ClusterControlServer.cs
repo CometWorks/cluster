@@ -1982,6 +1982,9 @@ internal sealed partial class ClusterControlServer
                             after,
                             int.Parse(max, CultureInfo.InvariantCulture)
                         );
+                // SE-2326: a node that asks gets the batch compressed (3-13% of its size).
+                if (body != null && context.Request.QueryString["z"] == "1")
+                    body = VoxelJournalWire.Deflate(body);
                 Write(
                     context,
                     body == null ? 204 : 200,
@@ -3615,7 +3618,8 @@ internal sealed partial class ClusterControlServer
         Vector3I min,
         int size,
         byte content,
-        byte material
+        byte material,
+        int noise = 0
     )
     {
         if (size < 1 || size > 64)
@@ -3625,9 +3629,25 @@ internal sealed partial class ClusterControlServer
             ?? throw new KeyNotFoundException(storage);
         Vector3I max = min + size - 1;
         RequireInsideStorage(voxel, min, max);
+        byte[] contents = Enumerable.Repeat(content, size * size * size).ToArray();
+        // SE-2326: noise != 0 writes a drilled surface instead of a uniform cube: solid below a plane, empty above it,
+        // and a band of partial voxels around it, so an entry compresses about as well as a real one (8-10%).
+        if (noise != 0)
+        {
+            Random random = new(noise);
+            for (int i = 0; i < contents.Length; i++)
+            {
+                int y = i / size % size;
+                int surface = size / 2 + (i % size + i / (size * size)) % 7 - 3;
+                contents[i] =
+                    Math.Abs(y - surface) <= 1 ? (byte)random.Next(256)
+                    : y < surface ? (byte)255
+                    : (byte)0;
+            }
+        }
         MyStorageData data = new(
             max - min + 1,
-            Enumerable.Repeat(content, size * size * size).Select(value => (byte)value).ToArray(),
+            contents,
             Enumerable.Repeat(material, size * size * size).Select(value => (byte)value).ToArray()
         );
         voxel.Storage.WriteRange(data, MyStorageDataTypeFlags.ContentAndMaterial, min, max);
