@@ -4,7 +4,7 @@ A cluster has one lobby anchor. Its durable identity is a station grid; its curr
 
 ## Wire contract
 
-Gateway advertises `lobbyAnchor=v1` for lobby administration, `lobbyMove=v1` for relocation and `lobbyPartition=v1` for dedicated lobby partitions with an optional position. Quasar exposes the same reads and writes under `/api/v1/clusters/{uniqueName}`. Gateway routes below are relative to `/admin/v1`.
+Gateway advertises `lobbyAnchor=v1` for lobby administration, `lobbyMove=v1` for relocation, `lobbyPartition=v1` for dedicated lobby partitions with an optional position and `lobbySpawn=v1` for the [guest landing](#guest-landing) report. Quasar exposes the same reads and writes under `/api/v1/clusters/{uniqueName}`. Gateway routes below are relative to `/admin/v1`.
 
 | Method and path | Purpose |
 | --- | --- |
@@ -37,13 +37,73 @@ A dedicated lobby partition stays online (see [Lobby mode](#lobby-mode)). `state
 
 The World Authority creates one native admin safe zone centred on the bound station. Its initial shape is a sphere with the native maximum radius of 500 m. Place the arrival and departure pads within this sphere. Parts of a larger blueprint can extend beyond the protected area. The zone is enabled, permits players and grids to enter by default, and protects the station from damage and building actions. Administrators can adjust the zone in the standard safe-zone controls. The zone and its travel records replicate to regular nodes and survive the station going offline. Moving the bound station centres its zone at the new location and preserves its settings and travel records. Binding a different station centres the same zone on that station.
 
-MagnetarMod reports successful travel on the local server via message `0x4D47545000000001`. Load a MagnetarMod build with the player teleporter and completion event in the cluster world. A trip from a pad inside the zone to a pad outside marks the player as departed. A completed inbound trip restores entry. Walking, flying, reconnecting, starting a countdown, and travel between two pads on the same side preserve that state. A departed non-admin flying back on foot or aboard a ship encounters the native safe-zone push. A ship carrying a departed player is pushed as a unit. A departed rider in a seat attached to a station is released so the zone can push the character. Players with the cluster Admin role can fly in. First-spawn placement and respawn menu routing are separate gameplay features.
+MagnetarMod reports successful travel on the local server via message `0x4D47545000000001`. Load a MagnetarMod build with the player teleporter and completion event in the cluster world. A trip from a pad inside the zone to a pad outside marks the player as departed. A completed inbound trip restores entry. Walking, flying, reconnecting, starting a countdown, and travel between two pads on the same side preserve that state. A departed non-admin flying back on foot or aboard a ship encounters the native safe-zone push. A ship carrying a departed player is pushed as a unit. A departed rider in a seat attached to a station is released so the zone can push the character. Players with the cluster Admin role can fly in. Where players spawn is described in [Respawn rules](#respawn-rules).
 
 ### Players waiting for whitelist authorization
 
-A serving station with an enabled lobby zone and a clear landing admits guests automatically. They can walk, use blocks and chat inside the zone. A guest who crosses the boundary returns to the lobby, including a rider who leaves aboard a grid. Teleporter departures and normal respawn destinations are locked until the Gateway receives an access grant. Returning players rejoin through their character's owner so their existing body can move to the lobby.
+A serving station with an enabled lobby zone and a [landing](#guest-landing) admits guests automatically. They can walk, use blocks and chat inside the zone. A guest who crosses the boundary returns to the lobby, including a rider who leaves aboard a grid. Teleporter departures and normal respawn destinations are locked until the Gateway receives an access grant. Returning players rejoin through their character's owner so their existing body can move to the lobby.
 
 Update the Gateway and game nodes together. When MagnetarMod pads are installed, the node checks that the mod supports the server-side departure veto. A missing station, incompatible node or unavailable character owner leaves the join waiting at the Gateway. The access policy's `kickDelaySeconds` sets the timeout. The Gateway rechecks lobby readiness and authorization during the wait.
+
+### Guest landing
+
+Guests (players waiting for whitelist approval) land at a **working respawn block on the lobby station**: a medical room, cryo chamber, survival kit or any block with a respawn component. There is no other landing. Without a working respawn block the lobby is not ready, and guests wait as for any other lobby that is not ready (see [Players waiting for whitelist authorization](#players-waiting-for-whitelist-authorization)).
+
+To choose the block:
+
+| Working respawn blocks | Marked `[lobby-spawn]` | Block used | `selection` |
+| --- | --- | --- | --- |
+| None | — | None: no landing, guests wait | `none` |
+| One | Any | That block | `only` |
+| Several | Exactly one | The marked block | `marker` |
+| Several | None | The lowest entity ID, with a warning | `default` |
+| Several | Several | The lowest entity ID among the marked ones, with a warning | `default` |
+
+**Marking the primary spawn point.** Put a line `[lobby-spawn]` in the block's Custom Data. Case and surrounding whitespace do not matter, and the line can sit among other text. Only working blocks count: a marked block that is unpowered, damaged or turned off is ignored, with a warning. Ownership, share settings and factions do not matter. The block can belong to anyone, and the guest neither joins its owner's faction nor takes it over.
+
+**Where exactly.** The guest spawns at the block's vanilla spawn point (`GetSpawnPosition()`), facing the block's spawn orientation. The landing is moved to the nearest clear spot within the lobby safe zone. A cryo chamber is a landing point only: guests are not seated in it.
+
+**Live updates.** The node that owns the lobby partition watches the station's respawn blocks: Custom Data, custom names, working state (power, damage, on/off) and blocks being built or removed. It re-evaluates the choice only when one of these changes. It reports the result to the Gateway with every liveness heartbeat (about once per second), and `GET /lobby` shows it as `spawn`. The node drops its watch when the lobby moves, is replaced, or its partition is handed over or closed. The next owner then starts its own.
+
+**Warnings.** Setting the lobby never fails because of its landing. The operation result and the status carry a warning instead:
+
+| Situation | `warning` |
+| --- | --- |
+| No working respawn block | `The lobby station has no working respawn block (medical room, cryo chamber or survival kit). Guests wait until one is working.` |
+| Several, none marked | `The lobby station has N working respawn blocks and none is marked. Mark the primary spawn point with [lobby-spawn] in its Custom Data; otherwise <block> is used.` |
+| Several marked | `N working respawn blocks are marked [lobby-spawn]. Keep the marker on one; until then <block> is used.` |
+| A marked block is not working | `Marked spawn point <block> is not working (<fault>).`, followed by ` <block> is used instead.` when another block is used |
+
+`<block>` reads `"Custom name" (BlockType, entityId)`, for example `"Medical Room 2" (MedicalRoom/LargeMedicalRoom, 1234)`. `<fault>` is `damaged`, `off` or `unpowered`. Several warnings are joined with a space.
+
+### Respawn rules
+
+| Player | First join, reconnect | Death (any cause, including `/suicide`) |
+| --- | --- | --- |
+| Guest (not approved) | A living saved body is reclaimed. Otherwise the guest spawns at the landing at once, with no respawn screen. | Spawns at the landing at once. There is no respawn screen and no vanilla automatic respawn, whatever the world's `StartInRespawnScreen` and `EnableAutorespawn` settings. |
+| Approved (whitelisted) | Vanilla: the living body is reclaimed, otherwise the respawn screen or automatic respawn, as the world settings say | Vanilla: respawn screen or automatic respawn, as the world settings say |
+
+How the guest path works on the node:
+
+- A client asks the server to respawn when it joins, after its character dies, and after a failed respawn (vanilla `MySpaceRespawnComponent.RespawnRequest_Implementation`). For a guest, the cluster answers instead of vanilla. It reclaims a living saved body as vanilla would, and otherwise does nothing: it never sends `ShowMedicalScreen` and never starts an automatic respawn. The lobby owner then spawns the guest at the landing with `MyPlayer.SpawnAt`, outside vanilla's respawn eligibility. Like vanilla's scripted `SpawnPlayer`, it then tells the client to close a respawn screen that may still be open (`CloseRespawnScreen`).
+- The client therefore sees its death camera until the new body arrives, normally within a frame or two of the death, and no respawn screen. If a respawn screen opened earlier, for example before the guest binding arrived, the spawn closes it.
+- A guest's own respawn requests (`MyPlayerCollection.RespawnRequest`, from a medical screen or an old client action) are refused, as before. A guest cannot pick a destination.
+- With no landing, a dead guest stays dead with the death camera and no respawn screen until a respawn block works again. The lobby status warning says why.
+- **Approval mid-session.** The Gateway's grant re-attaches the session without the guest binding. The node then drops the player from the guest path at once: they are not teleported or force-spawned afterwards, and their next death follows vanilla. A player approved while dead never received a respawn screen, so the node tells their client that its respawn failed (vanilla `OnRespawnRequestFailure`). The client asks again, and vanilla answers as the world settings say. Between the grant and the node receiving the new binding (one Gateway-to-node round trip) the guest path can still act once.
+- **What a death leaves.** Vanilla leaves the dead body and, if the character carried anything, a backpack with its inventory (for a guest, normally the starting tools). Both stay inside the lobby safe zone and despawn on vanilla's timers (`BackpackDespawnTimer`, character removal). Vanilla records the identity's last death position and, for a death in a cryo chamber, a dead-in-cryo entry the client clears. No cluster respawn point is created; the cluster's respawn registry holds respawn blocks and ships, not bodies. Nothing needs cleaning up.
+
+#### Manual test plan (not covered by self-tests)
+
+Run each case with the world settings `StartInRespawnScreen` and `EnableAutorespawn` both off, then each on.
+
+1. **Guest first join.** With a lobby holding one medical room, a non-whitelisted player joins. They appear at the medical room's spawn point without a respawn screen.
+2. **Guest death.** The guest dies from damage, then runs `/suicide`. Each time they reappear at the landing within about a second, with no respawn screen and no other respawn choice.
+3. **Guest death without landing.** Turn the medical room off and kill the guest. They stay dead, with no screen, and `GET /lobby` warns. Turn the medical room on and they spawn at it.
+4. **Marker.** Add a second medical room. The status shows `default` with the lowest entity ID and the warning. Mark the other room `[lobby-spawn]`: the status switches to `marker` within a heartbeat, and the next guest death lands there. Unpower it: the status falls back and warns that the marked block is not working.
+5. **Ownership.** Give the respawn block to another player's faction with share set to none. Guests still land there and their faction stays unchanged.
+6. **Approval of a live guest.** Approve the guest while alive. They are not moved again, can leave the zone, and their next death shows the vanilla respawn screen, or respawns automatically with `EnableAutorespawn`.
+7. **Approval of a dead guest.** Approve a guest while dead in a lobby without landing. The vanilla respawn screen appears, or the automatic respawn runs, at once.
+8. **Approved player.** A whitelisted player reconnects into their living body. After dying they get the vanilla respawn screen, or an automatic respawn with `EnableAutorespawn`.
 
 ### DTOs and limits
 
@@ -56,7 +116,7 @@ For example, `{"expectedRevision":1,"gridId":12345}` makes grid 12345 the lobby 
 
 Older forms: `{expectedRevision, partition, gridId, position}` (`lobbyMove=v1`) is still accepted, and the Gateway ignores `partition`. Adopting a station in place (`partition` without `position`) is refused with `invalid_lobby`.
 
-The read response uses the admin envelope with `revision`, nullable `anchor` (gridId, partition, name, position, the optional moveRevision of its last relocation and `dedicated`), nullable `owner` and `state`. Query responses include `pendingOperation` during a change. The CLI forms are `lobby`, `lobby-site` and `lobby-set <JSON file>`.
+The read response uses the admin envelope with `revision`, nullable `anchor` (gridId, partition, name, position, the optional moveRevision of its last relocation and `dedicated`), nullable `owner`, `state` and nullable `spawn`. Query responses include `pendingOperation` during a change. The CLI forms are `lobby`, `lobby-site` and `lobby-set <JSON file>`.
 
 ### Finding the grid
 
@@ -88,7 +148,7 @@ The Gateway dispatches placement once per operation. The node reports the statio
 
 ### Operation results and errors
 
-A successful operation's `result` carries `gridId`, `partition` (the lobby partition), `revision`, `x`, `y` and `z` (the final position, invariant round-trip strings) and `converted`.
+A successful operation's `result` carries `gridId`, `partition` (the lobby partition), `revision`, `x`, `y` and `z` (the final position, invariant round-trip strings) and `converted`. With `lobbySpawn=v1` nodes it also carries the [guest landing](#guest-landing) at the time of placement: `spawnSelection`, `spawnCandidates`, `spawnMarked`, and when present `spawnBlockId`, `spawnBlockName`, `spawnBlockType` and `spawnWarning`. `LobbySpawn.FromOperationResult` reads them back.
 
 | Code | Meaning |
 | --- | --- |

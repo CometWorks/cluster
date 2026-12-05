@@ -48,6 +48,7 @@ internal sealed partial class DirectGateway
         ["lobbyAnchor"] = "v1",
         ["lobbyMove"] = "v1",
         ["lobbyPartition"] = "v1",
+        ["lobbySpawn"] = "v1",
         ["offlinePartitions"] = "v1",
         ["roll"] = "v1",
     };

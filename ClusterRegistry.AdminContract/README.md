@@ -39,3 +39,8 @@ converted to a station) or a blueprint, `Position` becomes optional for both, an
 lobby partition. `LobbyAnchor.Dedicated`, `PartitionSummary.Lobby` and `LobbySite` (`GET /admin/v1/lobby/site`) are
 new. Adopting a station in place is rejected; the `lobbyMove=v1` form is still accepted and its partition ignored.
 See `Docs/Gateway/Lobby.md`.
+
+Package `0.17.0` adds capability `lobbySpawn=v1`: `LobbySpawn` and `LobbySpawnBlock`, the optional
+`LobbyStatus.Spawn`, and `spawn*` keys in the `PUT /admin/v1/lobby` operation result (`LobbySpawn.WriteTo` and
+`LobbySpawn.FromOperationResult`). Guests land at a working respawn block on the lobby station; an administrator marks
+the primary one with `[lobby-spawn]` in its Custom Data. See `Docs/Gateway/Lobby.md` "Guest landing".

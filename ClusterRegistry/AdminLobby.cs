@@ -32,7 +32,8 @@ internal sealed record LobbyNodeReply(
     double Y,
     double Z,
     string? Reason,
-    bool Static = false
+    bool Static = false,
+    Admin.LobbySpawn? Spawn = null
 );
 
 internal sealed partial class GatewayRegistry
@@ -77,10 +78,20 @@ internal sealed partial class GatewayRegistry
                 },
                 node,
                 state,
-                _state.LobbyIntent?.Operation
+                _state.LobbyIntent?.Operation,
+                node != null ? LobbySpawnOf(_state.Nodes.GetValueOrDefault(node), anchor) : null
             );
         }
     }
+
+    /// <summary>lobbySpawn=v1: the owner's current report for this station, or null when it has none or it is stale.</summary>
+    private Admin.LobbySpawn? LobbySpawnOf(NodeRegistration? node, Admin.LobbyAnchor anchor) =>
+        node?.LobbySpawn is { Spawn: { } spawn } report
+        && report.GridId == anchor.GridId
+        && report.MoveRevision == anchor.MoveRevision
+        && _clock() - node.AccessLobbyReportedAt < TimeSpan.FromSeconds(15)
+            ? spawn
+            : null;
 
     internal (
         Admin.LobbyAnchor Anchor,
@@ -327,9 +338,7 @@ internal sealed partial class GatewayRegistry
             };
             _state.LobbyRevision++;
             _state.LobbyIntent = null;
-            CompleteAdminOperation(
-                intent.Operation,
-                new Dictionary<string, string>
+            var result = new Dictionary<string, string>
                 {
                     ["gridId"] = reply.GridEntityId.ToString(CultureInfo.InvariantCulture),
                     ["partition"] = reply.Partition.ToString(CultureInfo.InvariantCulture),
@@ -338,8 +347,10 @@ internal sealed partial class GatewayRegistry
                     ["y"] = reply.Y.ToString("R", CultureInfo.InvariantCulture),
                     ["z"] = reply.Z.ToString("R", CultureInfo.InvariantCulture),
                     ["converted"] = intent.Converts ? "true" : "false",
-                }
-            );
+                };
+            // lobbySpawn=v1: setting the lobby never fails over its landing; the result reports it and warns.
+            reply.Spawn?.WriteTo(result);
+            CompleteAdminOperation(intent.Operation, result);
             Persist();
             Flush();
             return true;
