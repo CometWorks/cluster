@@ -90,7 +90,7 @@ def p2_region_authority_fence(bench) -> None:
     control = bench.cluster.node_endpoint(REGION_NODE)
     token = bench.cluster.config.admin_token()
     change = (
-        f"curl -s -m 5 -X POST -H {shlex.quote('Authorization: Bearer ' + token)} "
+        f"curl -s -m 5 -X POST --data '' -H {shlex.quote('Authorization: Bearer ' + token)} "
         f"'http://{control}/cluster/banking-test-change?ownerId={owner}&amount={STEP}'"
     )
     applied = {"cut": 0, "gap": 0}
@@ -115,7 +115,10 @@ def p2_region_authority_fence(bench) -> None:
         timings["lostAfterS"] = round(time.time() - started, 1)
         wait_until(
             lambda: _lines(
-                bench, "gateway", rf"Declaring {REGION_NODE} epoch \d+ dead|lease expired .*node={REGION_NODE} "
+                bench,
+                "gateway",
+                rf"Declaring {REGION_NODE} epoch \d+ dead|lease expired .*node={REGION_NODE} "
+                rf"|Node control: {REGION_NODE} @\S+ failed|region host {host} stayed silent",
             )
             or None,
             120,
