@@ -342,6 +342,7 @@ internal static partial class SelfTest
         ("voxel-compaction", TestVoxelCompaction),
         ("redeliver-policy", TestRedeliverPolicy),
         ("save-sequence-after-rollback", TestSaveSequenceAfterRollback),
+        ("save-sequence-collision", TestSaveSequenceCollision),
         ("global-save-stale", TestGlobalSaveStale),
         ("sigterm-flush", TestSigtermFlush),
         ("replica-alarm", TestReplicaAlarm),

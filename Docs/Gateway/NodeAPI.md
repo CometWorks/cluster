@@ -37,7 +37,7 @@ routes, under the same error handling.
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /cluster/status` | node role, phase, partitions, sim speed |
-| `GET /cluster/node-state` | lifecycle (`Registering`, `Serving`, `Draining`, `Failed`, ...) with detail |
+| `GET /cluster/node-state` | lifecycle (`Registering`, `Serving`, `Draining`, `Failed`, ...) with detail; `catalogueLag` lists owned partitions whose newest local save is more than three save intervals ahead of the newest catalogued one (SE-2345, a `cluster status` problem) |
 | `GET /cluster/authority-state` | WA session clock, generation, global-state sequence |
 | `GET /cluster/global-state` / `POST /cluster/global-state/publish` | ordered global-state fan-out |
 | `POST /cluster/chat-send?sender=&text=` / `GET /cluster/chat-history?cursor=&limit=` | cluster chat entry and the WA-captured accepted-chat tail, used by the Gateway `/admin/v1/chat*` routes |
