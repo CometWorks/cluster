@@ -23,6 +23,17 @@ internal sealed partial class PartitionPersistence
     /// <summary>Staged builds that take longer than this fail the load (the claim is released for a retry).</summary>
     private static readonly TimeSpan StagedBuildTimeout = TimeSpan.FromSeconds(120);
 
+    // Bench seam only (SE-2311): CLUSTER_TEST_STAGED_SLICE_GAP_MS spaces the slices of a staged recovery, so a test can hold
+    // a partition half adopted for seconds, as a large live load does. 0 = off.
+    private static readonly int StagedSliceGapMs =
+        int.TryParse(
+            Environment.GetEnvironmentVariable("CLUSTER_TEST_STAGED_SLICE_GAP_MS"),
+            out int gap
+        )
+        && gap > 0
+            ? gap
+            : 0;
+
     private sealed class StagedRecovery
     {
         public RecoveryClaim Claim;
@@ -34,6 +45,7 @@ internal sealed partial class PartitionPersistence
         public double ActivateMs;
         public double LongestSliceMs;
         public int Slices;
+        public long NextSliceMs;
     }
 
     private StagedRecovery m_stagedRecovery;
@@ -73,6 +85,12 @@ internal sealed partial class PartitionPersistence
                             + " s"
                     );
                 return;
+            }
+            if (StagedSliceGapMs > 0)
+            {
+                if (Environment.TickCount64 < staged.NextSliceMs)
+                    return;
+                staged.NextSliceMs = Environment.TickCount64 + StagedSliceGapMs;
             }
             Stopwatch slice = Stopwatch.StartNew();
             ClusterControlServer.ActivateRecoverySlice(

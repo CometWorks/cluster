@@ -1322,7 +1322,8 @@ internal sealed partial class GatewayRegistry : IDisposable
         bool configurationVerified = false,
         string? configurationFailure = null,
         bool liveness = false,
-        AccessLobbyReport? accessLobby = null
+        AccessLobbyReport? accessLobby = null,
+        LobbySpawnReport? lobbySpawn = null
     )
     {
         lock (_lock)
@@ -1333,6 +1334,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             {
                 current.AccessLobby = accessLobby;
                 current.AccessLobbyReportedAt = _clock();
+                current.LobbySpawn = lobbySpawn;
             }
             if (current.State == NodeState.Dead)
                 throw new RegistryConflictException($"Node '{node}' epoch {epoch} is dead");
@@ -4104,7 +4106,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                     || old.Checksum != checksum
                     || old.ClusterTime != clusterTime
                 )
-                    throw new RegistryConflictException(
+                    throw new SaveContentConflictException(
                         $"Save {id} is already registered differently"
                     );
                 if (old.Locations.Contains(location))
@@ -6848,6 +6850,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             HashSet<ulong> quarantined = _state
                 .Nodes.Values.SelectMany(x => x.Quarantined)
                 .ToHashSet();
+            ulong lobby = LobbyPartitionLocked();
             return _state
                 .Partitions.Values.OrderBy(x => x.Partition)
                 .Select(partition => new Admin.PartitionSummary(
@@ -6870,7 +6873,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                     ),
                     HasRemoteUse(partition.Partition)
                         ? _remoteUse[partition.Partition].Users.ToArray()
-                        : []
+                        : [],
+                    lobby != 0 && partition.Partition == lobby
                 ))
                 .ToArray();
         }
@@ -9636,6 +9640,11 @@ internal sealed record NodeRegistration(
     [JsonIgnore]
     public DateTimeOffset AccessLobbyReportedAt { get; set; }
 
+    /// <summary>lobbySpawn=v1: the respawn block guests land at, from the node that owns the lobby station
+    /// (liveness heartbeat, reported with <see cref="AccessLobbyReportedAt"/>).</summary>
+    [JsonIgnore]
+    public LobbySpawnReport? LobbySpawn { get; set; }
+
     /// <summary>When this incarnation started SERVING - registration for a normal node, the
     /// SetNodeSpare(false) activation for a spare, null while still a spare. The rotator counts
     /// lifetime from this, not from Registered: a spare idles first, and counting the idle time
@@ -9654,6 +9663,9 @@ internal sealed record NodeRegistration(
     /// store (GatewayRegistry.NodeUsesHostStore). False: the node keeps them in its own data dir.</summary>
     public bool HostStore { get; set; }
 }
+
+/// <summary>lobbySpawn=v1: a node's selection for the lobby station it owns.</summary>
+internal sealed record LobbySpawnReport(long GridId, long MoveRevision, Admin.LobbySpawn? Spawn);
 
 internal sealed record AccessLobbyReport(
     long GridId,
@@ -10181,6 +10193,12 @@ internal class RegistryConflictException(string message) : InvalidOperationExcep
 /// node's seed partition claimed under it). Thrown before anything changes. A 409 like any conflict; its name in the answer
 /// lets the node revert that change and make it again with a fresh id (RegistryApplyQueue.Outcome.IdRefused) instead of fencing.</summary>
 internal sealed class PartitionIdConflictException(string message)
+    : RegistryConflictException(message);
+
+/// <summary>SE-2345: a partition SaveId catalogued with other content. A 409 like any conflict; its name in the answer tells
+/// the node its sequence is taken (SaveSequencePolicy.ContentConflict), not that its ownership is fenced, so it moves on
+/// to a free number instead of counting the refusal toward closing the partition.</summary>
+internal sealed class SaveContentConflictException(string message)
     : RegistryConflictException(message);
 
 /// <summary>T-0354b: a handover refused because a registry request about the partition is unanswered on its source (a new
