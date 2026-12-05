@@ -1,0 +1,15 @@
+# <configuration> <module> <pass|violates:Property> <ci|manual>     (see ../README.md)
+Main.cfg                NodeLifecycle.tla pass                         ci
+Fixed.cfg               NodeLifecycle.tla pass                         ci
+Hold.cfg                NodeLifecycle.tla pass                         ci
+HoldLate.cfg            NodeLifecycle.tla violates:HoldBeforeRelease   ci
+MainZombie.cfg          NodeLifecycle.tla violates:RegistryKnowsLive   ci
+MainTwoCopies.cfg       NodeLifecycle.tla violates:OneSimulating       ci
+MainSelfClaim.cfg       NodeLifecycle.tla violates:NoClaimOverCopy     ci
+MainSuspectGrant.cfg    NodeLifecycle.tla violates:GrantToLive         ci
+SelfFenceSelfClaim.cfg  NodeLifecycle.tla violates:OneSimulating       ci
+FixedStallKill.cfg      NodeLifecycle.tla violates:OneSimulating       ci
+MainLive.cfg            NodeLifecycle.tla pass                         ci
+FixedLive.cfg           NodeLifecycle.tla pass                         ci
+HandoverMain.cfg        HandoverLease.tla violates:OneSimulating       ci
+HandoverSelfFence.cfg   HandoverLease.tla pass                         ci
