@@ -12,6 +12,8 @@ internal static partial class ClusterSelfTest
     /// and a temp data dir. A partition copy, a trimmed copy and a global copy (partition 0) are deleted and acked with their
     /// own ids; a directive outside the save roots is skipped and not acked. Then manifest.jsonl: past its 4 MB it moves to
     /// manifest.jsonl.1, replacing an older one, so the two files stay under 4 MB plus one rotation's worth.
+    /// SE-2226: a partition folder goes with its last save and stays while it holds another; GLOBAL stays. The start sweep
+    /// removes only empty P- folders, and a writer creating its file while removals run never loses its folder.
     private static void RetentionDeletes()
     {
         void Check(bool condition, string message)
@@ -34,6 +36,8 @@ internal static partial class ClusterSelfTest
                 return path;
             }
             string partition = File("P-0000000000000007/g00000001-s00000001.mps");
+            string kept = File("P-0000000000000009/g00000001-s00000002.mps");
+            string older = File("P-0000000000000009/g00000001-s00000001.mps");
             string trimmed = File("P-0000000000000008/g00000001-s00000002.mps");
             string global = File("GLOBAL/g00000003-s00000004.mps");
             string foreign = Path.Combine(
@@ -60,6 +64,7 @@ internal static partial class ClusterSelfTest
                     Directive(8, 1, 2, trimmed),
                     Directive(0, 3, 4, global, isGlobal: true),
                     Directive(9, 1, 1, foreign),
+                    Directive(9, 1, 1, older),
                 }
             );
             List<string> asked = new List<string>(),
@@ -89,8 +94,21 @@ internal static partial class ClusterSelfTest
                 "the three copies are deleted"
             );
             Check(
-                acked.Count == 3,
-                "three acks, the foreign copy not acked: " + string.Join(" | ", acked)
+                acked.Count == 4,
+                "four acks, the foreign copy not acked: " + string.Join(" | ", acked)
+            );
+            Check(
+                !Directory.Exists(Path.GetDirectoryName(partition))
+                    && !Directory.Exists(Path.GetDirectoryName(trimmed)),
+                "SE-2226: a partition folder goes with its last save"
+            );
+            Check(
+                System.IO.File.Exists(kept) && !System.IO.File.Exists(older),
+                "SE-2226: a folder that still holds a save stays"
+            );
+            Check(
+                Directory.Exists(Path.GetDirectoryName(global)),
+                "SE-2226: the GLOBAL folder is not a partition folder and stays"
             );
             Check(
                 acked.Any(x =>
@@ -107,9 +125,47 @@ internal static partial class ClusterSelfTest
             );
             string[] manifest = System.IO.File.ReadAllLines(Path.Combine(root, "manifest.jsonl"));
             Check(
-                manifest.Length == 3 && manifest.All(x => x.Contains("\"op\":\"delete\"")),
+                manifest.Length == 4 && manifest.All(x => x.Contains("\"op\":\"delete\"")),
                 "one tombstone per deleted copy"
             );
+
+            // SE-2226: the start sweep takes the empty P- folders only.
+            for (int i = 0x10; i < 0x15; i++)
+                Directory.CreateDirectory(Path.Combine(saves, "P-" + i.ToString("X16")));
+            Directory.CreateDirectory(Path.Combine(saves, "other"));
+            Check(
+                PartitionSaveFile.RemoveEmptyFolders(saves) == 5
+                    && Directory.Exists(Path.GetDirectoryName(kept))
+                    && Directory.Exists(Path.Combine(saves, "other"))
+                    && Directory.Exists(Path.GetDirectoryName(global)),
+                "the start sweep removes the 5 empty partition folders and nothing else"
+            );
+            Check(
+                PartitionSaveFile.RemoveEmptyFolders(Path.Combine(root, "missing")) == 0,
+                "no saves folder: nothing to sweep"
+            );
+
+            // SE-2226: removals racing a writer: every create finds its folder.
+            string raced = Path.Combine(saves, "P-0000000000000020");
+            int removals = 0;
+            using (var stop = new System.Threading.CancellationTokenSource())
+            {
+                var remover = System.Threading.Tasks.Task.Run(() =>
+                {
+                    while (!stop.IsCancellationRequested)
+                        if (PartitionSaveFile.RemoveIfEmpty(raced))
+                            removals++;
+                });
+                for (int i = 0; i < 2000; i++)
+                {
+                    string path = Path.Combine(raced, "g00000001-s" + i.ToString("D8") + ".mps");
+                    PartitionSaveFile.CreateInFolder(path, FileMode.CreateNew).Dispose();
+                    System.IO.File.Delete(path);
+                }
+                stop.Cancel();
+                remover.Wait();
+            }
+            Check(removals > 0, "the remover ran between the writes");
 
             // Rotation: lines of 1 MB; the fifth append finds 4 MB and starts a new file.
             string line = new string('m', 1 << 20) + Environment.NewLine;

@@ -206,7 +206,7 @@ def p1_fast_00(bench) -> None:
     """Tier 1: the node's T-0292 and SE1-0084 self-test sections plus every membership section the fast pass touches."""
     assert_node_sections(bench, "T-0292 / SE1-0084 rules hold (tracker dwell/hysteresis/margin, tick detector, flap monitor, fast split/join, no adopt)",
                          "fast-motion-tracker", "fast-tick-detector", "fast-flap-monitor", "membership-fast", "membership-determinism", "membership-hysteresis",
-                         "membership-atomicity", "membership-conga", "membership-pinning", "membership-revert",
+                         "membership-atomicity", "membership-conga", "membership-pinning", "membership-emptied", "membership-revert",
                          "membership-held")
 
 
