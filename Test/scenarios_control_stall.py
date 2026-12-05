@@ -1,6 +1,6 @@
 """SE-2330: a node's control server after a request body that stops arriving, on one host.
 
-``P2-CONTROL-STALL``: a client opens a control connection to node-2, sends the headers of an import and the first
+``P2-CONTROL-STALL``: a client opens a control connection to node-2, sends the headers of a voxel journal append and the first
 kilobyte of a megabyte body, then goes quiet without closing, the way a Gateway that crashed or restarted mid-request
 (or a cut link) leaves it. The node control server handles one request at a time, so before SE-2330 every later
 control request to node-2 queued behind that read for good, and a clientless handover onto it could not even start.
@@ -68,11 +68,12 @@ def _run(bench) -> None:
         return
     dead0 = len(_lines(bench, "gateway", r"Declaring node-\S+ epoch \d+ dead"))
 
-    # Half a body to node-2's control port, then silence with the connection open.
+    # Half a body to node-2's control port, then silence with the connection open. A voxel journal append reads its
+    # body first; an import without a transfer grant is refused with 401 before its body is read, so it never stalls.
     host, port = next(n.control for n in bench.cluster.config.nodes if n.node_id == "node-2").rsplit(":", 1)
     quiet = socket.create_connection((host, int(port)), timeout=10)
     quiet.sendall(
-        f"POST /cluster/import?partition={partition} HTTP/1.1\r\nHost: {host}:{port}\r\n"
+        f"POST /cluster/voxel-journal/append HTTP/1.1\r\nHost: {host}:{port}\r\n"
         "Content-Length: 1000000\r\n\r\n".encode() + bytes(1000)
     )
     sent = time.time()
