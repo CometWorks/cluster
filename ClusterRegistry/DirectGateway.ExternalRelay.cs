@@ -158,6 +158,9 @@ internal sealed class ExternalClientChannel(
 
     /// <summary>gateway-rs reported the client gone.</summary>
     public void MarkDisconnected() => _connected = false;
+
+    /// <summary>The Gateway ended this client (a disconnect, a boot or gateway-rs's report); the relay may not know yet.</summary>
+    public bool Ended => !_connected;
 }
 
 internal sealed partial class DirectGateway

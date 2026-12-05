@@ -80,6 +80,8 @@ internal static partial class SelfTest
             main.Read(RelayIpcType.Config);
             const ulong client = 76561199500012330;
             const ulong relaySession = 1;
+            const ulong ended = 76561199500012331;
+            const ulong endedSession = 2;
             ScriptedTcpRelay region = new(ipcPort, RegionRelayId, "us", RegionToken);
             region.Read(RelayIpcType.Config);
             region.Send(
@@ -102,8 +104,31 @@ internal static partial class SelfTest
                 "the player joined through the region relay"
             );
 
+            region.Send(
+                RelayIpcType.JoinRequest,
+                0x23301,
+                new
+                {
+                    clientId = ended,
+                    session = endedSession,
+                    service = "DirectTransport",
+                    name = "ended",
+                    remote = "127.0.0.1:2",
+                }
+            );
+            Check(
+                region
+                    .Read(RelayIpcType.JoinAnswer, m => m.Correlation == 0x23301)
+                    .Json.GetProperty("decision")
+                    .GetString() == "accept",
+                "a second player joined through the region relay"
+            );
+
             // A cut longer than the dead-session grace (2 s here, 45 s live) and inside the hold (6 s).
             region.Dispose();
+            // The Gateway ends the second player during the cut (a failed handover, say); the disconnect can't reach
+            // the relay, which keeps the client.
+            gateway.EndSessionForSelfTest(ended, "ended during the cut");
             Thread.Sleep(TimeSpan.FromSeconds(4));
             Check(
                 gateway.SessionForSelfTest(client) is { DisconnectReason: null },
@@ -116,9 +141,29 @@ internal static partial class SelfTest
             region.Send(
                 RelayIpcType.SessionsSnapshot,
                 0,
-                new { sessions = new[] { new { clientId = client, session = relaySession } } }
+                new
+                {
+                    sessions = new[]
+                    {
+                        new { clientId = client, session = relaySession },
+                        new { clientId = ended, session = endedSession },
+                    },
+                }
+            );
+            var told = System.Diagnostics.Stopwatch.StartNew();
+            region.Read(
+                RelayIpcType.Disconnect,
+                m => m.Json.GetProperty("clientId").GetUInt64() == ended
+            );
+            Check(
+                told.ElapsedMilliseconds < 1000,
+                $"the reconcile tells the relay to drop the player the Gateway ended during the cut ({told.ElapsedMilliseconds} ms, not after the grace)"
             );
             Thread.Sleep(TimeSpan.FromSeconds(3));
+            Check(
+                gateway.SessionForSelfTest(ended) == null,
+                "and that player's session is removed, not kept"
+            );
             Check(
                 gateway.SessionForSelfTest(client) is { DisconnectReason: null },
                 "after the return the session is kept, past the grace again"
