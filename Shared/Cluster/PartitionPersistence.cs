@@ -4482,8 +4482,6 @@ internal sealed partial class PartitionPersistence
                     .ToArray()
                     .Where(pending => owned.All(o => o.Key != pending.Key))
                     .ToArray();
-                // SE-2326: a node that holds partitions catches its voxel journal up at the busy rate.
-                VoxelJournalService.HeldPartitions = owned.Length + pendingClaims.Length;
                 // T-0354: what a queued claim or topology apply makes this node's once the registry has applied it.
                 KeyValuePair<ulong, uint>[] expected = m_apply
                     .Expected()
@@ -4570,6 +4568,8 @@ internal sealed partial class PartitionPersistence
                             + (VoxelJournalService.Instance?.PendingApplies ?? 0),
                         // T-0059: registry Active is set at registration; placement must wait for Serving.
                         Serving = ClusterRuntime.IsServing,
+                        // SE-2326: the region host's journal budget is split among its nodes that are behind.
+                        VoxelBehind = VoxelJournalService.Instance?.Behind ?? false,
                         DeploymentRevision = NodeProcessIdentity.Revision,
                         ConfigurationVerified = NodeProcessIdentity.Verified,
                         ConfigurationFailure = NodeProcessIdentity.Failure,
