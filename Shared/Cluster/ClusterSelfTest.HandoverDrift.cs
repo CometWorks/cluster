@@ -23,6 +23,7 @@ internal static partial class ClusterSelfTest
         HandoverResidualsSe1557();
         HandoverResidualsSe2291();
         HandoverResidualsSe2295();
+        HandoverResidualsSe2248();
     }
 
     /// <summary>

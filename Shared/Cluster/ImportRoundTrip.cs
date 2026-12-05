@@ -1375,11 +1375,10 @@ internal static class ImportRoundTrip
             .Descendants("OccupiedAt")
             .Where(element => element.Parent?.Name == "MyObjectBuilder_CubeBlock")
             .Remove();
-        // MyAutopilotWaypoint saves RelatedEntityWorldOffsetOriginal as RelatedEntityWorldOffset, but its builder
-        // constructor loads that into RelatedEntityWorldOffset only and leaves the original at zero, so a loaded waypoint
-        // saves 0 (864.9 against 0 on an Offensive Combat orbit waypoint). RelatedMatrixCurrent is the related entity's
-        // live world matrix whenever that entity is loaded, and a target grid keeps moving after the freeze. The
-        // waypoint's own matrix, coords and related entity stay compared.
+        // RelatedMatrixCurrent is the related entity's live world matrix whenever that entity is loaded, and a target grid
+        // keeps moving after the freeze. The waypoint's own matrix, coords, related entity and world offset stay compared:
+        // the offset used to load as 0 (864.9 against 0 on an Offensive Combat orbit waypoint) until MyAutopilotWaypointPatch
+        // (SE-2248) made the load restore it, so a lost offset fails the gate again.
         foreach (
             XElement waypoint in document
                 .Descendants("MyObjectBuilder_AutopilotWaypoint")
@@ -1387,10 +1386,7 @@ internal static class ImportRoundTrip
                     waypoint.Element("RelatedEntityId")?.Value is string id && id != "0"
                 )
         )
-        {
-            waypoint.Elements("RelatedEntityWorldOffset").Remove();
             waypoint.Elements("RelatedMatrixCurrent").Remove();
-        }
         // ToolCore's ToolComp.Activated setter refuses true unless the block is already functional, powered and enabled.
         // A load reads the storage before the grid's power is up, so an active tool always loads inactive, as it does
         // on a server restart. Drop that one field of ToolCore's record; mode, action, targets and colour stay compared.
