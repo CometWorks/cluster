@@ -90,13 +90,20 @@ every 2 seconds and drops a connection that was silent for 6. From then on every
 `Unavailable` at once, until a reconnect (tried every second) succeeds. A record call has a 5 second
 deadline. No call blocks its caller.
 
-| Operation of a plugin | Calls | Link round trips |
-|---|---|---|
-| Hangar save | get record; upload and batch (commit blob, put record) in one flight | 2 + transfer |
-| Hangar load | get record; put record with the claim; read blob | 3 + transfer |
-| Hangar remove | get record; batch (put record, delete blob) | 2 |
-| Live configuration poll | get if not version | 1 |
-| Grid backup write | upload and batch (commit, put sidecar) | 1 + transfer |
+| Operation of a plugin | Calls | Link round trips | Measured at 138 ms |
+|---|---|---|---|
+| Record get, put, compare-and-set, list, delete | one call | 1 | 133 to 155 ms |
+| Hangar save | get record; upload and batch (commit blob, put record) in one flight | 2 + transfer | 0.99 s with a 0.5 MB grid, 2.5 s with 34 MB |
+| Hangar load | get record; put record with the claim; read blob | 3 + transfer | 1.27 s with 0.5 MB, 2.5 s with 34 MB |
+| Hangar remove | get record; batch (put record, delete blob) | 2 | 0.30 s |
+| Live configuration poll | get if not version | 1 | 133 ms |
+| Grid backup write | upload and batch (commit, put sidecar) | 1 + transfer | |
+
+The measurements are from a node on the remote side of the two-host test bed (`P2-REGION-STORAGE`,
+netem 69 ± 5 ms each way, no bandwidth limit). The transfer part is TCP slow start: a connection
+that was idle starts at ten segments and doubles its window every round trip, so half a megabyte
+costs about six round trips and 34 MB about twelve. Setting `net.ipv4.tcp_slow_start_after_idle=0`
+on both hosts would keep the window between transfers; it is a host setting and not required.
 
 ## Security
 
@@ -143,3 +150,10 @@ grids and reaches the storage locally. When the link returns the client reconnec
   proxy that delays (138 ms round trip by default) and cuts the link; prints the latency of each
   plugin operation.
 - `Cli/test_storage.py`: start, restart after a kill, replacement and end under `cluster.py`.
+- `P2-REGION-STORAGE` on the multi-region rig (`Test/scenarios_region_storage.py`, no client): real nodes
+  on two hosts with the delay on, through the test plugin's `/plugin-store` routes. It measures every
+  call from the remote node, appends to one record from both hosts at once, starts calls on the game
+  thread, cuts the link and kills the service. Run it with regions and a hold window:
+  `CLUSTER_MR_REGIONS=1 CLUSTER_MR_HOLD_SECONDS=60 CLUSTER_MR_DELAY_MS=69 rig.py --bed netns --delay on P2-REGION-STORAGE`.
+- `P2-REGION-HANGAR` (`Test/scenarios_region_hangar.py`): the Hangar plugin on the remote node with a
+  client that joined through the region relay: save, list, load, remove, and a save during a link cut.

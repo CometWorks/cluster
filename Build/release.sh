@@ -159,7 +159,7 @@ SDKPIN
 chmod +x "$STAGING/cli/cluster" "$STAGING/cli/cluster-status" "$STAGING/cli/gateway-admin"
 # Documentation: how to run a cluster, the REST APIs of the Gateway and the node plugins, the
 # CLI tools shipped here, and the environment variables everything reads.
-for doc in ClientDiagnostics.md ClusterCLI.md AdminAPI.md Lobby.md GatewayAPI.md NodeAPI.md EnvVars.md ManagedDeployment.md PluginServices.md NodeScaling.md NodeControl.md; do
+for doc in ClientDiagnostics.md ClusterCLI.md AdminAPI.md Lobby.md GatewayAPI.md NodeAPI.md EnvVars.md ManagedDeployment.md PluginServices.md SharedStorage.md NodeScaling.md NodeControl.md; do
     cp -a "$REPO/Docs/Gateway/$doc" "$STAGING/docs/"
 done
 cp -a "$REPO/Docs/Magnetar.md" "$REPO/Docs/ClusterManager.md" "$STAGING/docs/"
