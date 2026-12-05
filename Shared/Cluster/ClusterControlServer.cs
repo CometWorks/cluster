@@ -3184,6 +3184,9 @@ internal sealed partial class ClusterControlServer
                             + generation
                             + " (prepare-import never created it)"
                     );
+                    // SE-2235: and it never will. The Gateway may thaw the source on this answer, so an import body of this
+                    // transfer still in flight (a cut region link delivered one 34 s late) must be refused when it lands.
+                    Invoke(() => Tombstone(transferId, partition, generation));
                     WriteText(context, 200, "discarded 0 entities (unknown transfer)\n");
                     return;
                 }
@@ -4214,6 +4217,8 @@ internal sealed partial class ClusterControlServer
         }
         if (m_targetTransfers.TryGetValue(transferId.Value, out Transfer existing))
         {
+            if (existing.Discarded)
+                throw new InvalidOperationException("Transfer was discarded");
             prepareTimer?.Step("prepare_revalidate");
             Validate(existing, partitionId.Value, generation.Value);
             if (
@@ -5683,6 +5688,25 @@ internal sealed partial class ClusterControlServer
         IgcDeliveryService.HandoverReleased(transfer.Members);
         PluginHandoverService.Left(transfer.PluginGrids);
         return transfer.ReleaseCount;
+    }
+
+    /// <summary>
+    /// SE-2235: records a discard of a transfer this node never prepared, so its import is refused if it arrives later
+    /// (ImportBegin and PrepareImport refuse a discarded transfer). The transfer sweep drops it with the other finished
+    /// records. Game thread.
+    /// </summary>
+    private static int Tombstone(Guid transferId, ulong partitionId, uint generation)
+    {
+        if (!m_targetTransfers.ContainsKey(transferId))
+            m_targetTransfers.Add(
+                transferId,
+                new Transfer(transferId, partitionId, generation)
+                {
+                    Discarded = true,
+                    FinishedTimestamp = Stopwatch.GetTimestamp(),
+                }
+            );
+        return 0;
     }
 
     private static int Discard(Guid transferId, ulong partitionId, uint generation)
