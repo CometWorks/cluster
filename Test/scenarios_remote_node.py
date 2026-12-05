@@ -199,9 +199,119 @@ def _path_phase(bench, label: str, asynchronous: bool, fx: dict, part: str) -> d
     bench.check(f"{label}: the acceptor paid the collateral once ({COLLATERAL})", bool(paid),
                 json.dumps({"before": before, "now": ledger.balance(fx["acceptor"])}))
     bench.record(f"contract-{label}", {"contract": contract, "reward": REWARD})
+    timings.update(_settle_paths(bench, label, fx, ledger, contract))
     waits = _waits(bench)
     bench.record(f"waits-{label}-{part}", {"waits": waits, "timings": timings})
     return {"waits": waits, "timings": timings}
+
+
+REPUTATION, FAIL_REPUTATION = 10, 5
+
+
+def _reputation(bench, identity: int, faction: int) -> int:
+    return int(bench.cluster.node("wa-1", f"/test-remote-workload-check?identityId={identity}"
+                                          f"&factionId={faction}").get("reputation") or 0)
+
+
+def _settle_paths(bench, label: str, fx: dict, ledger, finished: int) -> dict:
+    """SE-2209: node-1 finishes the contract it just accepted and fails a second one, both with a faction, then loses a
+    race for a third to node-2 (node-1's outbox held, so its settlement reaches the WA second). Each ends with the money
+    and reputation the blocking path pays, once; the outcome is recorded for the comparison of the two modes."""
+    from scenarios_contracts import COLLATERAL, REWARD
+
+    acceptor, poster, timings, outcome = fx["acceptor"], fx["owner"], {}, {}
+
+    def settle(kind: str, contract: int, node: str = "node-1") -> dict:
+        answer = ledger.node(node, f"/contract-test-{kind}-custom?contract={contract}", "POST")
+        bench.record(f"{kind}-{label}-{contract}-{node}", answer)
+        return answer
+
+    def steady(read, expected, seconds: float = 120):
+        """The value reaches `expected` and is still there 8 s later: paid once, not again by a replay."""
+        if _poll(lambda: read() == expected or None, seconds) is None:
+            return False
+        time.sleep(8)
+        return read() == expected
+
+    faction = ledger.node("node-1", f"/contract-test-set-faction?contract={finished}&reputation={REPUTATION}"
+                                    f"&failReputation={FAIL_REPUTATION}", "POST").get("faction") or 0
+    bench.check(f"{label}: the accepted contract got a faction on node-1", faction > 0)
+    money, reputation = ledger.balance(acceptor), _reputation(bench, acceptor, faction)
+    started = time.monotonic()
+    answer = settle("finish", finished)
+    timings["finishS"] = round(time.monotonic() - started, 2)
+    bench.check(f"{label}: node-1 finished the contract", bool(answer.get("finished")), json.dumps(answer))
+    paid = steady(lambda: ledger.balance(acceptor), money + REWARD + COLLATERAL)
+    bench.check(f"{label}: finish paid the reward and the deposit back once ({REWARD + COLLATERAL})", paid,
+                json.dumps({"before": money, "now": ledger.balance(acceptor)}))
+    gained = steady(lambda: _reputation(bench, acceptor, faction), reputation + REPUTATION)
+    bench.check(f"{label}: finish gave the reputation once ({REPUTATION})", gained,
+                json.dumps({"before": reputation, "now": _reputation(bench, acceptor, faction)}))
+    bench.check(f"{label}: no node lists the finished contract",
+                _poll(lambda: not any(state.get("active") for state in ledger.everywhere(finished, acceptor).values())
+                      or None, 120) is not None)
+    outcome["finish"] = {"money": ledger.balance(acceptor) - money,
+                         "reputation": _reputation(bench, acceptor, faction) - reputation}
+
+    failed = ledger.post("node-1", fx["block"])
+    ledger.accept("node-1", failed, acceptor, fx["block"])
+    _poll(lambda: ledger.active(ledger.wa, failed, acceptor).get("active") or None, 120)
+    _poll(lambda: ledger.active("node-1", failed, acceptor).get("active") or None, 60)
+    ledger.node("node-1", f"/contract-test-set-faction?contract={failed}&reputation={REPUTATION}"
+                          f"&failReputation={FAIL_REPUTATION}", "POST")
+    time.sleep(3)
+    money = {who: ledger.balance(who) for who in (acceptor, poster)}
+    reputation = _reputation(bench, acceptor, faction)
+    started = time.monotonic()
+    answer = settle("fail", failed)
+    timings["failS"] = round(time.monotonic() - started, 2)
+    bench.check(f"{label}: node-1 failed the contract", bool(answer.get("failed")), json.dumps(answer))
+    # Settled: the money stops moving; the poster gets the escrowed reward back and, punished, the collateral.
+    _poll(lambda: not any(state.get("active") for state in ledger.everywhere(failed, acceptor).values()) or None, 120)
+    time.sleep(10)
+    outcome["fail"] = {"poster": ledger.balance(poster) - money[poster],
+                       "acceptor": ledger.balance(acceptor) - money[acceptor],
+                       "reputation": _reputation(bench, acceptor, faction) - reputation}
+    bench.check(f"{label}: fail moved money once (the poster got its escrow and no more than the collateral)",
+                outcome["fail"]["poster"] in (REWARD, REWARD + COLLATERAL) and outcome["fail"]["acceptor"] in
+                (0, COLLATERAL), json.dumps(outcome["fail"]))
+    bench.check(f"{label}: fail took the reputation once ({FAIL_REPUTATION})",
+                outcome["fail"]["reputation"] == -FAIL_REPUTATION, json.dumps(outcome["fail"]))
+
+    # The race: node-1 finishes first but its settlement waits behind an 8 s outbox hold; node-2 settles it meanwhile.
+    raced = ledger.post("node-1", fx["block"])
+    ledger.accept("node-1", raced, acceptor, fx["block"])
+    _poll(lambda: all(ledger.active(node, raced, acceptor).get("active") for node in ("wa-1", "node-1", "node-2"))
+          or None, 120)
+    time.sleep(3)
+    money = {who: ledger.balance(who) for who in (acceptor, poster)}
+    skipped_before = len(_lines(bench, "node-1", r"store payment .* skipped .*contract settlement refused"))
+    ledger.node("node-1", "/test-wa-outbox-hold?ms=8000", "POST")
+    first = settle("finish", raced)
+    second = settle("finish", raced, "node-2")
+    bench.record(f"race-{label}", {"node-1": first, "node-2": second})
+    bench.check(f"{label}: race: exactly one finish paid the acceptor ({REWARD + COLLATERAL})",
+                steady(lambda: ledger.balance(acceptor), money[acceptor] + REWARD + COLLATERAL, 180),
+                json.dumps({"before": money[acceptor], "now": ledger.balance(acceptor), "node-1": first,
+                            "node-2": second}))
+    bench.check(f"{label}: race: the poster's balance did not move",
+                ledger.balance(poster) == money[poster], json.dumps({"before": money[poster],
+                                                                     "now": ledger.balance(poster)}))
+    replica = _poll(lambda: (lambda here: here if here == ledger.balance(acceptor) else None)(
+        _try(lambda: ledger.node("node-1", f"/banking-test-status?ownerId={acceptor}")).get("balance")), 120, 2)
+    bench.check(f"{label}: race: node-1's replica shows the WA's balance again", replica is not None,
+                json.dumps({"node-1": _try(lambda: ledger.node("node-1", f"/banking-test-status?ownerId={acceptor}")),
+                            "wa": ledger.balance(acceptor)}))
+    skipped = _lines(bench, "node-1", r"store payment .* skipped .*contract settlement refused")[skipped_before:]
+    outcome["race"] = {"node-1": bool(first.get("finished")), "node-2": bool(second.get("finished")),
+                       "skippedLegs": len(skipped)}
+    if label == "async":
+        bench.check("async: race: node-1 finished at once, the WA refused it late and its payment legs were skipped",
+                    bool(first.get("finished")) and bool(second.get("finished")) and skipped,
+                    json.dumps(outcome["race"]))
+    bench.record(f"outcome-{label}", outcome)
+    fx.setdefault("outcomes", {})[label] = outcome
+    return timings
 
 
 def _offline_phase(bench, label: str, timings: dict) -> dict:
@@ -252,7 +362,8 @@ def p2_remote_wait_paths(bench) -> None:
         "CLUSTER_TEST_LINK_DELAY_MS": str(LINK_DELAY_MS),
     }
     # The automatic loop stays on: its partition reports are what the Registry checks before it takes a partition offline.
-    bench.start_cluster(["wa-1", "node-1"])
+    bench.start_cluster(["wa-1", "node-1", "node-2"])
+    bench.cluster.post("/automatic/pause")
     for name in ("node-1",):
         from scenarios_offline import _put_config
         _put_config(bench, name, {"offline.wakeMeters": "0", "offline.leadSeconds": "0", "offline.quietMeters": "0",
@@ -266,8 +377,15 @@ def p2_remote_wait_paths(bench) -> None:
           "ships": {label: storage.rows[label]["grid"] for label in ("blocking", "async")},
           "block": block}
     bench.record("fixtures", fx)
-    phases = {(label, part): _path_phase(bench, label, label == "async", fx, part)
-              for part in ("online", "offline") for label in ("blocking", "async")}
+    # The online paths need their fixtures to stay on node-1: no balancing move to node-2 meanwhile. The offline paths
+    # need the automatic loop's partition reports.
+    phases = {}
+    bench.cluster.post("/automatic/pause")
+    for label in ("blocking", "async"):
+        phases[(label, "online")] = _path_phase(bench, label, label == "async", fx, "online")
+    bench.cluster.post("/automatic/resume")
+    for label in ("blocking", "async"):
+        phases[(label, "offline")] = _path_phase(bench, label, label == "async", fx, "offline")
 
     def merged(label):
         kinds_, total, timings = {}, 0, {}
@@ -294,13 +412,71 @@ def p2_remote_wait_paths(bench) -> None:
                     ("wa:ship-storage", "wa:contracts", "wa:offline-accounting-clock")), json.dumps(summary["blocking"]))
     bench.check("async: no cross-host wait on node-1's game thread", after["waits"]["total"] == 0,
                 json.dumps(after["waits"]["kinds"]))
+    outcomes = fx.get("outcomes", {})
+    bench.check("Finish and Fail: the same money and reputation in both modes",
+                {key: outcomes.get("blocking", {}).get(key) for key in ("finish", "fail")}
+                == {key: outcomes.get("async", {}).get(key) for key in ("finish", "fail")}, json.dumps(outcomes))
     bench.exercised(before=summary["blocking"], after=summary["async"], delayMs=LINK_DELAY_MS)
 
 
-p2_remote_wait_paths.regular_nodes = 1
+p2_remote_wait_paths.regular_nodes = 2
+
+
+def p2_clock_late_reply(bench) -> None:
+    """SE-2211: a WA clock reply that arrives after a newer sample must not refuse an offline freeze. node-1's next reply
+    of the offline-accounting-clock subsystem is held 4 s on arrival (under the 5 s command timeout); meanwhile node-2 has the WA commit a newer sample,
+    which node-1's next Registry heartbeat brings. Before the fix the held reply threw "moved backwards" and the freeze
+    was refused for offline.retrySeconds. Runs blocking and async."""
+    from scenarios_core import _lines
+    from scenarios_ext import _wait_partition
+    from scenarios_offline import _offline_row, _put_config
+
+    bench.start_cluster(["wa-1", "node-1", "node-2"])
+    refusal = r"moved backwards|accounting clock fresh read failed"
+    for index, mode in enumerate(("blocking", "async")):
+        applied = len(_lines(bench, "node-1", r"config revision=\d+ changed .*wa\.asyncCommands="))
+        bench.record(f"config-{mode}", bench.cluster.handover_config(
+            {"wa.asyncCommands": "true" if mode == "async" else "false"}))
+        # The Gateway pushes the whole document: wait for it, or it resets the offline knobs set below.
+        _poll(lambda: len(_lines(bench, "node-1", r"config revision=\d+ changed .*wa\.asyncCommands=")) > applied
+              or None, 30, 1)
+        time.sleep(2)
+        _put_config(bench, "node-1", {"offline.enabled": "false", "offline.wakeMeters": "0",
+                                      "offline.leadSeconds": "0", "offline.quietMeters": "0"})
+        grid = bench.cluster.node("node-1", f"/trash-test-spawn?x={-700000 - index * 60000}&y=0&z=0&builtBy=0"
+                                            f"&static=true&blocks=20", "POST")["grid"]
+        partition = _wait_partition(bench, "node-1", grid)
+        held_before = len(_lines(bench, "node-1", r"command-response-drop held subsystem=offline-accounting-clock"))
+        # A refusal is logged twice (console and game log), not always flushed together: compare by timestamp.
+        refused_before = {line[:23] for line in _lines(bench, "node-1", refusal)}
+        bench.cluster.node("node-1", "/test-drop-command-responses?subsystem=offline-accounting-clock&count=1"
+                                     "&delayMs=4000", "POST")
+        _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0",
+                                      "offline.graceSeconds": "0", "offline.settleFrames": "0"})
+        held = _poll(lambda: len(_lines(bench, "node-1", r"command-response-drop held subsystem="
+                                                         r"offline-accounting-clock")) > held_before or None, 120, 1)
+        newer = bench.cluster.node("node-2", "/test-accounting-clock-read", "POST") if held else None
+        row = _poll(lambda: _offline_row(bench, partition), 90, 2)
+        _put_config(bench, "node-1", {"offline.enabled": "false"})
+        refused = [line for line in _lines(bench, "node-1", refusal) if line[:23] not in refused_before]
+        bench.record(f"late-reply-{mode}", {"partition": partition, "newer": newer, "refused": refused[:3],
+                                            "offline": bool(row)})
+        bench.check(f"{mode}: node-1's clock reply was held while node-2 had a newer sample committed",
+                    bool(held) and bool(newer), json.dumps(newer))
+        bench.check(f"{mode}: the late reply refused nothing", not refused, json.dumps(refused[:3]))
+        bench.check(f"{mode}: the grid went offline", bool(row), str(partition))
+        if row:
+            bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=remote")
+            _poll(lambda: bench.entity_owner(bench.diag("entities"), grid) or None, 180, 2)
+    bench.exercised(heldMs=4000)
+
+
+p2_clock_late_reply.regular_nodes = 2
 
 SCENARIOS_REMOTE_NODE = {
     "P2-REMOTE-WAIT": (p2_remote_wait, "SE-2193: a node 220 ms from the WA never waits for it on its game thread", "2"),
-    "P2-REMOTE-WAIT-PATHS": (p2_remote_wait_paths, "SE-2200..2202: ship storage, mod contract accepts and the offline "
+    "P2-CLOCK-LATE-REPLY": (p2_clock_late_reply,
+                            "SE-2211: a late WA clock reply refuses no offline freeze", "2"),
+    "P2-REMOTE-WAIT-PATHS": (p2_remote_wait_paths, "SE-2200..2202, SE-2209: ship storage, mod contract accept, finish and fail, and the offline "
                                                    "clock without a game-thread WA wait", "2"),
 }
