@@ -33,3 +33,9 @@ Package `0.14.0` adds `RollContract.cs`, the optional `Revision` of a managed `N
 a candidate revision (SE-2095). See `Docs/Gateway/ManagedDeployment.md` "Roll".
 
 Package `0.15.0` adds the optional whitelist kick delay in seconds. Gateways advertise `playerAccessGrace=v1` for the delay and `playerAccessLobby=v1` for restricted lobby admission.
+
+Package `0.16.0` adds capability `lobbyPartition=v1`: `LobbyUpdate` selects an existing grid by `GridId` alone (a ship is
+converted to a station) or a blueprint, `Position` becomes optional for both, and the station ends alone in a dedicated
+lobby partition. `LobbyAnchor.Dedicated`, `PartitionSummary.Lobby` and `LobbySite` (`GET /admin/v1/lobby/site`) are
+new. Adopting a station in place is rejected; the `lobbyMove=v1` form is still accepted and its partition ignored.
+See `Docs/Gateway/Lobby.md`.

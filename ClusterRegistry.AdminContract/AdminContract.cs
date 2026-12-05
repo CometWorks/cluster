@@ -24,6 +24,7 @@ public static class AdminProtocol
         "GET /admin/v1/partitions",
         "GET /admin/v1/lobby",
         "PUT /admin/v1/lobby",
+        "GET /admin/v1/lobby/site",
         "GET /admin/v1/offline/partitions",
         "GET /admin/v1/offline/details",
         "GET /admin/v1/offline/cache",
@@ -411,7 +412,9 @@ public sealed record PartitionSummary(
     bool Offline = false,
     long? OfflineGameFrame = null,
     OfflineGroupSummary[]? ProfileGroups = null,
-    ulong[]? RemoteUsers = null
+    ulong[]? RemoteUsers = null,
+    // lobbyPartition=v1: this partition holds the dedicated lobby station and runs in lobby mode.
+    bool Lobby = false
 );
 
 public enum AdminSnapshotKind
