@@ -99,9 +99,54 @@ Style:
   when the name does not say it.
 - Lines up to 100 characters.
 
+## Idioms that worked
+
+From the Handover model; `Handover/Handover.tla` shows each of them.
+
+- Read the code before the plan documents and write the differences into the model's README. The
+  handover differs from Partitioning.md §6.2 in who drives the steps and in what is durable.
+- Requests are records in a set that only grows. A handler is enabled for any request in the set
+  whose addressee is up, so every request can be handled late and more than once.
+- Answers are "the newest answer to this kind of call": sending a call removes the old answer, and a
+  handler replaces it. The caller's step waits for an answer; a separate, unfair step lets it give up.
+  This needs no call ids, so the state space stays finite however often a call is retried.
+- Give each handler and each protocol step its own named action (`OnCapture`, `GwCommit`). TLC names
+  the steps of a counterexample after them.
+- A process that runs one thing at a time gets one record with a `phase` field (`gw`, `rc`), reset to
+  an idle value by its crash action.
+- Bound every failure with a constant and count it in a variable (`nodeCrashes`, `spurious`).
+  A failure that the system cannot tell from slowness (a timeout of a running node) is counted; a
+  failure with a visible cause (the node is down, the call was refused) is not, and gets fairness.
+- State what another model owns as an assumption in the README and keep it out of the actions
+  (Handover: a node whose lease lapsed has stopped).
+- While exploring, check one invariant per run: TLC stops at the first violation it meets. A run
+  with a single switch off shows which properties that fix carries.
+- Declare `NodeSymmetry == Permutations(Nodes)` and use `SYMMETRY` in safety configurations. Never
+  in a configuration that checks liveness: TLC can miss violations there.
+- Name configurations after the variant and what they show: `Fixed.cfg`, `FixedLive.cfg`, `Main.cfg`,
+  `Main<Defect>.cfg` for a run that expects a violation, and a suffix such as `ThreeNodes` or
+  `TwoTransfers` for the larger manual ones.
+
+## Run times
+
+Handover model on sirius (8 workers, 8 GB heap), as a guide for sizing a configuration:
+
+| Bounds | Distinct states | Safety | Liveness |
+| --- | --- | --- | --- |
+| 2 nodes, 1 transfer, 1 node crash, 1 Gateway crash, 1 spurious failure | 160,000 | 2 s | 20 s |
+| 2 nodes, 1 transfer, 2 node crashes, 1 Gateway crash, 1 spurious failure (symmetry) | 730,000 | 4 s | |
+| 3 nodes, same (symmetry) | 1,700,000 | 11 s | |
+| 2 nodes, 2 transfers, 1 node crash, 1 Gateway crash, 1 spurious failure (symmetry) | 16,300,000 | 155 s | |
+
+A second transfer costs a factor of about 100, a second crash about 5. Liveness takes about ten times
+as long as safety on the same bounds and cannot use symmetry, so its CI configuration stays at the
+smallest bounds. On a 4-core CI runner expect two to three times these times.
+
 ## A new model
 
-Copy `Template/` to `<Name>/`, rename the files and the module, and fill in the README sections.
+Copy `Template/` to `<Name>/`, rename the files and the module, fill in the README sections, write
+`runs.txt` and add the model to the table at the top. `check.sh` finds every `Models/*/runs.txt` by
+itself; the lines marked `ci` are the CI set.
 Start with the smallest configuration that shows the protocol's normal run, add the failure actions
 one at a time, and keep an eye on the state count after each: a constant raised by one usually
 multiplies it by ten or more.

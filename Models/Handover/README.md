@@ -136,7 +136,12 @@ switches on; the `Main...` runs that expect a violation have only the named swit
 | `MainStalePromotion.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S3 | violated in 14 steps | 49,977, 15,048 | 1 s |
 | `MainRecoverThaw.cfg` (CI) | 2, 1, 1, 1, 1 | `RecoverReleases` off | S1 | violated in 16 steps | 163,578, 41,204 | 1 s |
 | `MainLateCapture.cfg` (CI) | 2, 1, 1, 1, 1 | `CaptureFence` off | L2 | violated | 109,237, 33,906 | 4 s |
-MANUAL_ROWS
+| `FixedThreeNodes.cfg` | 3, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 8,880,340, 1,704,807 | 11 s |
+| `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | all fixes | S1 to S6 | pass | 126,556,248, 16,285,603 | 155 s |
+| `FixedLiveLarge.cfg` | 2, 1, 2, 1, 2 | all fixes | L1 to L3 | pass | 10,927,248, 2,323,014 | 278 s |
+
+The safety runs use node symmetry. The state counts of the runs that end in a violation vary a
+little between runs, and so does the order of independent steps in their traces.
 
 With one switch off and the other two on, each variant violates only the properties named here:
 `LateImportFence` S3 and S5, `RecoverReleases` S1, S3 and S4, `CaptureFence` L2. On `main` S2 and S6
