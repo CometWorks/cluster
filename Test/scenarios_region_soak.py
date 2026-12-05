@@ -13,8 +13,10 @@ Each mover's character gets 100 iron ore at the start, so its inventory crosses 
 
 The soak lasts ``SOAK_MINUTES`` (60). Checks at the end: no client dropped, no lease expired, no handover failed, no
 node fenced, the four accounts still hold their total, every mover still carries its ore, and every spawned grid
-has exactly one owner. Recorded: sim speed per node (min, median), game-thread waits (``hitch ... wa_wait``
-lines), handover median and p95 per direction, per client ingress (home or a region relay), per crew size (clients
+has exactly one owner. ``SOAK_COST_MODEL`` (e.g. ``RegionKeepPlayers=true``) is posted to
+``/balance/cost-model`` once the cluster is up (SE-2268). Recorded: sim speed per node (min, median), game-thread
+waits (``hitch ... wa_wait`` lines), handover median and p95 per direction,
+per client ingress (home or a region relay), per crew size (clients
 aboard) and per trigger (operator or automatic), the ``/admin/v1/regions`` counters (region moves, cross-region player
 minutes, notices sent during the soak), the chat notice rate, and RAM per node on both hosts.
 """
@@ -91,6 +93,9 @@ def p2_region_soak(bench) -> None:
 
     bench.start_cluster()
     bench.quiesce(timeout=180)
+    # SE-2268: a balancer cost-model override for the whole soak, e.g. SOAK_COST_MODEL=RegionKeepPlayers=true
+    if os.environ.get("SOAK_COST_MODEL"):
+        bench.record("cost-model-override", bench.cluster.post(f"/balance/cost-model?{os.environ['SOAK_COST_MODEL']}"))
     nodes = {node.node_id: node for node in bench.cluster.config.nodes}
     regular = sorted(name for name in nodes if name.startswith("node-"))
     # Each node's side: "main" or "remote" with one remote host, its region name (home, far, west) with two.
