@@ -747,12 +747,18 @@ def make_baseline(corpus, results, plugins):
     return baseline
 
 
-INFRA = re.compile(r"rate limit exceeded|'xmlns:xsi' is a duplicate attribute")
+INFRA = re.compile(
+    r"rate limit exceeded|'xmlns:xsi' is a duplicate attribute"
+    # Loader start failures seen before any mod loads (SE-1846 reruns, 2026-12-05): the Linux
+    # compatibility plugin not finding its native libraries, and Harmony's patch sorter failing.
+    r"|Missing native dependencies|PatchSortingWrapper\.GetHashCode"
+)
 
 
 def infrastructure(folder):
     """A Magnetar start that failed on the host, not on the mod: the hub's GitHub fetch hit the
-    anonymous rate limit, or the sources config it then wrote was broken."""
+    anonymous rate limit, the sources config it then wrote was broken, or the loader failed
+    before loading any mod."""
     return any(
         INFRA.search(log.read_text(errors="replace")) for log in folder.glob("*.log")
     )
@@ -761,7 +767,7 @@ def infrastructure(folder):
 def verdict(facts, baseline, folder=None):
     failed = "error" in facts or "cluster_error" in facts
     if failed and folder is not None and infrastructure(folder):
-        return "ERROR", "infra", "Magnetar hub fetch rate limited; rerun", ""
+        return "ERROR", "infra", "Magnetar start failed on the host; rerun", ""
     if "error" in facts:
         return "ERROR", "", facts["error"][:200], ""
     if "cluster_error" in facts:
@@ -1003,8 +1009,9 @@ def main():
                     out.write("\t".join(COLUMNS) + "\n")
                 out.write("\t".join(values) + "\n")
             print(row["rank"], row["id"], result, probes, flush=True)
-            if probes == "infra" or hub_fetch_failed(folder):
-                release(claims, row["id"])
+            if probes == "infra":
+                release(claims, row["id"])  # left for a rerun pass
+            if hub_fetch_failed(folder):
                 raise SystemExit(
                     f"STOP: {row['id']} failed on the Magnetar hub fetch; check the snapshot"
                 )
