@@ -128,8 +128,9 @@ HOST:PORT` prints the counters; `ls`, `get`, `put`, `rm`, `upload`, `download` a
 running service, with the token in `CLUSTER_STORAGE_TOKEN`.
 
 Memory: about 150 bytes plus the key per indexed entry, one frame (at most 1 MiB) per connection,
-blobs pass through in 256 KiB chunks. Measured: 2.9 MiB resident with 20,000 entries, under 48 MiB
-after four parallel 34 MB uploads and downloads (`GatewayRs/storage/tests/service.rs`).
+blobs pass through in 256 KiB chunks. Measured with a release build: 6.4 MiB resident with 20,000
+entries indexed (the walk took 32 ms, a listing of all of them 3.5 ms), 9.0 MiB after four parallel
+34 MB uploads and downloads (`GatewayRs/storage/tests/service.rs`, which fails above 24 and 48 MiB).
 
 Backups: the root is plain files, so a Host snapshot captures it as before. `.uploads` holds only
 unfinished uploads and can be left out.
