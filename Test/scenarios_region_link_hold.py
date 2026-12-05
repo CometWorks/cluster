@@ -77,6 +77,14 @@ def _quietly(function):
         return None
 
 
+def _try_suicide(api) -> bool:
+    try:
+        _suicide(api)
+        return True
+    except RuntimeError:
+        return False
+
+
 def p2_region_link_hold(bench) -> None:
     """SE-2330, see the module docstring."""
     hold = int(os.environ.get("CLUSTER_MR_HOLD_SECONDS", "0"))
@@ -317,7 +325,8 @@ def p2_region_link_hold(bench) -> None:
         wait_until(lambda: (character_place(3) or ("",))[0] == "node-1" or None, 300, "client 3's character on node-1")
     reshown0 = len(_lines(bench, "node-1", RESHOWN))
     ended0 = len(_lines(bench, "gateway", ENDED))
-    _suicide(bench.apis[3])
+    # A client that joined a second ago ignores the suicide key for a while; _suicide gives up after 12 s.
+    wait_until(lambda: _try_suicide(bench.apis[3]), 90, "client 3's suicide confirmation")
     time.sleep(0.2)
     netem.cut(config, True)
     time.sleep(60)
