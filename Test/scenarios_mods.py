@@ -726,3 +726,6 @@ SCENARIOS_MODS = {
 from scenarios_client_relay import SCENARIOS_CLIENT_RELAY  # noqa: E402  SE-2162
 
 SCENARIOS_MODS.update(SCENARIOS_CLIENT_RELAY)
+from scenarios_switch_events import SCENARIOS_SWITCH_EVENTS  # noqa: E402  SE-1881
+
+SCENARIOS_MODS.update(SCENARIOS_SWITCH_EVENTS)
