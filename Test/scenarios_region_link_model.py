@@ -229,9 +229,12 @@ def p2_region_link_flap(bench) -> None:
         detail,
     )
     bench.check("the Gateway logged the flapped hold with the seconds left", "gatewayFlap" in watch.seen, detail)
-    bench.check(
-        "node-2 logged that the link flapped and the hold continues", bool(node_flap), json.dumps(node_flap[:3])
-    )
+    # The node's own hold (SE-2197) runs only for a client whose node link crosses the cut; client 2 plays on node-2
+    # locally, so node-2 usually holds nobody. Checked only when it held a client.
+    if _lines(bench, "node-2", r"\[ClusterPlugin\] holding client \d+ for"):
+        bench.check(
+            "node-2 logged that the link flapped and the hold continues", bool(node_flap), json.dumps(node_flap[:3])
+        )
     bench.check(
         "the Registry's window ran out about 40 s after the first cut (35 to 55 s)",
         silent is not None and 35 <= silent <= 55,
