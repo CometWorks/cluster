@@ -38,6 +38,9 @@ public static class ClusterConfig
         // writes statics that overlapping builds corrupt (SE-1230, SE-1231, SE-1313); N>1 overlaps them
         // as vanilla's parallel world load does (faster for big partitions, not safe for such code).
         ["import.stageWorkers"] = "1",
+        // SE-2331: how many staged builds of plain grids (only base-game code in their Init, see PlainBuild) may run
+        // at once, beside the one-at-a-time builds of everything else. Up to 1 = off: every build takes its turn.
+        ["import.stagePlainWorkers"] = "1",
         // T-0392, staged only: 0 = activate every staged entity in ONE game-thread frame (as before);
         // N>0 = at most N per frame (whole physical groups: rotor/piston/connector/landing gear never
         // split, a larger group is one frame), then a final frame for partition adopt, the remaining
