@@ -6501,6 +6501,21 @@ internal sealed partial class PartitionPersistence
         // registry fenced the node. The wake needs only the profile sections, so it starts on a worker thread before any
         // entity is deserialized, and the claim waits in the queue until the models are ready. Its next load reads the
         // saves again, screens and commits. The models' wake frame is this one.
+        // SE-2202: the wake's WA clock sample, at least as new as every freeze it ends, comes first, off the game thread.
+        if (
+            recovery.OfflineWake == null
+            && saves.Any(x => x.Save.Profiles != null)
+            && !AccountingClock.EnsureFresh(
+                m_wakeClockAsked.TryGetValue(recovery.Partition, out DateTime asked)
+                    ? asked
+                    : m_wakeClockAsked[recovery.Partition] = DateTime.UtcNow
+            )
+        )
+        {
+            m_recoveries.Enqueue(recovery);
+            return DeferredLoad;
+        }
+        m_wakeClockAsked.Remove(recovery.Partition);
         if (
             recovery.OfflineWake == null
             && saves.Any(x => x.Save.Profiles != null)
@@ -7111,6 +7126,10 @@ internal sealed partial class PartitionPersistence
         ClusterRuntime.ExitProcess(complete ? 0 : 5, "local stop");
     }
 
+    // SE-2202: when each waiting wake first asked for its fresh WA clock sample, by partition.
+    private readonly Dictionary<ulong, DateTime> m_wakeClockAsked =
+        new Dictionary<ulong, DateTime>();
+
     private void UpdateDrain()
     {
         DrainSave[] saves;
@@ -7236,6 +7255,18 @@ internal sealed partial class PartitionPersistence
         HashSet<long> members = next.Members.ToHashSet();
         // T-0237: decided BEFORE the freeze below, which disables physics and would read every body as at rest.
         Func<PendingSave, object> offlineOffer = DrainOfflineOffer(next, clients);
+        // SE-2202: the freeze's WA clock sample comes first, off the game thread; the drain tries again next update. With
+        // the WA unreachable the drain capture takes the last durable clock, as a failed blocking read did.
+        if (
+            offlineOffer != null
+            && !OfflineCompensation.DrainClockLost
+            && !AccountingClock.EnsureFresh()
+        )
+        {
+            if (!AccountingClock.FreshFailed)
+                return;
+            OfflineCompensation.DrainClockLost = true;
+        }
         byte[] profiles = offlineOffer == null ? null : OfflineCompensation.CaptureForDrain(next);
         Dictionary<long, DrainFrozenState> frozen = new Dictionary<long, DrainFrozenState>();
         foreach (
