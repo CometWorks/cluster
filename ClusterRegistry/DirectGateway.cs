@@ -14872,6 +14872,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             session.ClientGoneSince = 0;
             return false;
         }
+        // SE-2330: a region relay's clients read as not connected while the relay's link is down, but the relay keeps
+        // them for its hold (regionLink.holdSeconds, 180 s). They stay until the hold ends (EndRegionHold removes them)
+        // or the relay is back (its sessions snapshot ends the ones it lost). The 45 s grace used to end every one of
+        // them 45 s into a cut.
+        if (session.Relay is { } relay && Interlocked.Read(ref relay.LostAtTicks) != 0)
+        {
+            session.ClientGoneSince = 0;
+            return false;
+        }
         if (session.ClientGoneSince == 0)
         {
             session.ClientGoneSince = now;
