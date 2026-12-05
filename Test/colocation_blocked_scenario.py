@@ -29,7 +29,7 @@ sys.path[:0] = [str(TEST_DIR), str(TEST_DIR.parent / "Cli")]
 import bench as bench_module  # noqa: E402  (loads host.env, sets MAGNETAR_HOME)
 from cluster import ClusterError, wait_until  # noqa: E402
 from scenarios_core import CLIENT_ID, _client_partition, _partitions  # noqa: E402
-from scenarios_ext import _wait_partition  # noqa: E402
+from scenarios_ext import _wait_partition, node_self_test  # noqa: E402
 from scenarios_offline import _put_config  # noqa: E402
 
 RED = "--red" in sys.argv
@@ -181,6 +181,12 @@ def run(bench) -> None:
                 "the ship's antenna local on the client's node",
             )
             bench.record("final-entry", entry)
+            result = node_self_test(bench, "antenna-colocation-hide", node=home)
+            bench.check(
+                "node self-test section `antenna-colocation-hide` passes",
+                bool(result.get("ok")) and "antenna-colocation-hide" in (result.get("ran") or []),
+                json.dumps(result)[:400],
+            )
             bench.check(
                 "the antenna is the ship's own now: no proxy, nothing hidden",
                 not entry["proxy"],
