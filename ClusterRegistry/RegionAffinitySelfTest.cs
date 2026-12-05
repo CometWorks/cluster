@@ -385,10 +385,7 @@ internal static partial class SelfTest
                 new PartitionReport(
                     3000,
                     1000,
-                    [
-                        Owned(5, 1e6),
-                        Owned(6, 1e6 + 20_000),
-                    ],
+                    [Owned(5, 1e6), Owned(6, 1e6 + 20_000)],
                     0,
                     50,
                     SimLoadSupported: true
@@ -399,7 +396,13 @@ internal static partial class SelfTest
             (new PartitionReport(3000, 1000, [], 0, 50, SimLoadSupported: true), "us-1"),
         ];
         RegionInputs inputs = RegionTestInputs([.. overloaded.Select(n => n.Node)]);
-        RebalancePlan[] plans = ChooseRebalancePlans(overloaded, model, [], _ => false, regions: inputs);
+        RebalancePlan[] plans = ChooseRebalancePlans(
+            overloaded,
+            model,
+            [],
+            _ => false,
+            regions: inputs
+        );
         RegionCheck(
             plans.Any(p => p.Target.StartsWith("us")),
             $"an overloaded region still sheds across regions ({string.Join(", ", plans.Select(p => $"{p.Source}->{p.Target}"))})"
@@ -432,6 +435,62 @@ internal static partial class SelfTest
             plans.Length > 0 && plans.All(p => p.Target == "eu-1"),
             $"with room in its own region, a load move stays there ({string.Join(", ", plans.Select(p => $"{p.Source}->{p.Target}"))};"
                 + $" without the term: {string.Join(", ", control.Select(p => $"{p.Source}->{p.Target}"))})"
+        );
+    }
+
+    /// <summary>
+    /// SE-2268: RegionKeepPlayers. us is the region host here (eu is home). Two us players' units on us-0, 900k with its
+    /// filler, the other nodes 100k: the balancer moves one of them to us-1, the other us node, unless the option keeps
+    /// them; above RegionKeepPlayersMaxLoad it moves them again. A unit with only a bot aboard is not kept.
+    /// </summary>
+    private static void TestRegionKeepPlayers()
+    {
+        CostModel model = CostModel.Deployed();
+        var cluster = RegionCluster(
+            ("us-0", RegionPart(1, 3e6, 400_000, [UsPlayer])),
+            ("us-0", RegionPart(2, 3e6 + 200_000, 400_000, [UsPlayer2]))
+        );
+        RegionInputs inputs = RegionTestInputs(RegionNodes);
+        string Moves(RebalancePlan[] plans) =>
+            string.Join(", ", plans.Select(p => $"{p.Source}->{p.Target}"));
+        RebalancePlan[] Plan(CostModel m, (PartitionReport Report, string Node)[] c) =>
+            ChooseRebalancePlans(c, m, [], _ => false, regions: inputs);
+        bool OwnRegion(RebalancePlan p) => p.Source == "us-0" && p.Target == "us-1";
+
+        RebalancePlan[] off = Plan(model, cluster);
+        RegionCheck(
+            off.Any(OwnRegion),
+            $"off (the default): a player's unit moves between the region's nodes ({Moves(off)})"
+        );
+        CostModel keep = model with
+        {
+            RegionKeepPlayers = true,
+            RegionKeepPlayersMaxLoad = 1_000_000,
+        };
+        RebalancePlan[] kept = Plan(keep, cluster);
+        RegionCheck(
+            !kept.Any(p => p.Source == "us-0"),
+            $"on: the players' units stay on us-0 ({Moves(kept)})"
+        );
+        RebalancePlan[] overloaded = Plan(
+            keep with
+            {
+                RegionKeepPlayersMaxLoad = 850_000,
+            },
+            cluster
+        );
+        RegionCheck(
+            overloaded.Any(OwnRegion),
+            $"on, us-0 over RegionKeepPlayersMaxLoad: a unit moves again ({Moves(overloaded)})"
+        );
+        var bots = RegionCluster(
+            ("us-0", RegionPart(1, 3e6, 400_000, [Bot])),
+            ("us-0", RegionPart(2, 3e6 + 200_000, 400_000, [Bot + 1]))
+        );
+        RebalancePlan[] botPlans = Plan(keep, bots);
+        RegionCheck(
+            botPlans.Any(p => p.Source == "us-0"),
+            $"on: units with only bots aboard still move ({Moves(botPlans)})"
         );
     }
 

@@ -219,6 +219,14 @@ internal sealed record CostModel(
     double RegionHysteresis = 0,
     double RegionConfirmSeconds = 0,
     double RegionMinDwellSeconds = 0,
+    // SE-2268 (Plan/MultiRegion.md §16 option 4): a balance unit with a player aboard (bots in the ignore range below
+    // don't count) on a node of a region host stays there for the load, client and idle tiers unless that node's load
+    // is above RegionKeepPlayersMaxLoad (the pass's load unit: sim-us/s, so 900k is 90 % of a game thread; a sim-ratio
+    // dip counts in, see EffectiveNodeLoad). Not relative to the mean: a load move needs the source above the mean by
+    // the balance gate anyway, so that would keep nothing. Co-location, heavy moves and the region tier still move it.
+    // Each own-region handover freezes a region player for about 5 link round trips. Off by default.
+    bool RegionKeepPlayers = false,
+    long RegionKeepPlayersMaxLoad = 900_000,
     // Clients that weigh 0 for regions (bots run beside the main host and are not latency sensitive): the sebot range.
     ulong RegionIgnoreClientIdsFrom = 76561202000000000,
     ulong RegionIgnoreClientIdsTo = 76561202999999999
