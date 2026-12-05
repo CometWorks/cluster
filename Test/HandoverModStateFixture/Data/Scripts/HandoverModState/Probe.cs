@@ -41,6 +41,7 @@ namespace HandoverModStateFixture
         private readonly HashSet<string> done = new HashSet<string>();
         private readonly HashSet<long> written = new HashSet<long>();
         private readonly List<IMyCubeGrid> arrived = new List<IMyCubeGrid>();
+        private readonly List<long> toMark = new List<long>();
         private int elapsed;
 
         public override void LoadData() => MyAPIGateway.Entities.OnEntityAdd += Added;
@@ -56,6 +57,7 @@ namespace HandoverModStateFixture
 
         public override void UpdateAfterSimulation()
         {
+            MarkSpawned();
             Rewrite();
             if (++elapsed % 30 != 0)
                 return;
@@ -77,12 +79,15 @@ namespace HandoverModStateFixture
                     continue;
                 arrived.RemoveAt(i);
                 string value;
-                if (
-                    !written.Add(block.EntityId)
-                    || block.Storage == null
-                    || !block.Storage.TryGetValue(Mark, out value)
-                )
+                if (!written.Add(block.EntityId))
                     continue;
+                if (block.Storage == null || !block.Storage.TryGetValue(Mark, out value))
+                {
+                    MyLog.Default.WriteLineAndConsole(
+                        "handover_mod_state arrived without the mark entity=" + block.EntityId
+                    );
+                    continue;
+                }
                 string next = (int.Parse(value) + 1).ToString(CultureInfo.InvariantCulture);
                 block.Storage[Mark] = next;
                 MyLog.Default.WriteLineAndConsole(
@@ -92,6 +97,31 @@ namespace HandoverModStateFixture
                         + value
                         + " to="
                         + next
+                );
+            }
+        }
+
+        // The update after the spawn: the cargo block as the world holds it, looked up by its grid's id.
+        private void MarkSpawned()
+        {
+            for (int i = toMark.Count - 1; i >= 0; i--)
+            {
+                IMyEntity entity;
+                var block = MyAPIGateway.Entities.TryGetEntityById(toMark[i], out entity)
+                    ? (entity as IMyCubeGrid)?.GetCubeBlock(Vector3I.Zero)?.FatBlock
+                    : null;
+                if (block == null)
+                    continue;
+                toMark.RemoveAt(i);
+                if (block.Storage == null)
+                    block.Storage = new MyModStorageComponent();
+                block.Storage[Mark] = "1";
+                written.Add(block.EntityId);
+                MyLog.Default.WriteLineAndConsole(
+                    "handover_mod_state marked storage entity="
+                        + block.EntityId
+                        + " keys="
+                        + block.Storage.Count
                 );
             }
         }
@@ -146,14 +176,8 @@ namespace HandoverModStateFixture
                 grid.CubeBlocks.Add(block);
                 MyAPIGateway.Entities.RemapObjectBuilder(grid);
                 var live = MyAPIGateway.Entities.CreateFromObjectBuilderAndAdd(grid);
-                var cargo = (live as IMyCubeGrid)?.GetCubeBlock(Vector3I.Zero)?.FatBlock;
-                if (cargo != null && grid.DisplayName == Rewritten)
-                {
-                    if (cargo.Storage == null)
-                        cargo.Storage = new MyModStorageComponent();
-                    cargo.Storage[Mark] = "1";
-                    written.Add(cargo.EntityId);
-                }
+                if (live != null && grid.DisplayName == Rewritten)
+                    toMark.Add(live.EntityId);
                 ids.Add(live == null ? "failed:" + Blocks[i] : live.EntityId.ToString());
             }
             MyLog.Default.WriteLineAndConsole(
@@ -193,6 +217,12 @@ namespace HandoverModStateFixture
                         + block.BlockDefinition.SubtypeName
                         + ":storage="
                         + (block.Storage?.Count ?? 0)
+                        + ":mark="
+                        + (
+                            block.Storage != null && block.Storage.ContainsKey(Mark)
+                                ? block.Storage[Mark]
+                                : "-"
+                        )
                         + ":leaves="
                         + leaves.Count
                         + ":frozenLeaves="
