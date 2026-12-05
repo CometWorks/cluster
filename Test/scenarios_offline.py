@@ -2378,6 +2378,76 @@ def t_oc_12(bench):
                 and any(e["Key"] == entry["Key"] and e["Epoch"] == entry["Epoch"] + 1 for e in after["cache"]["entries"]))
 
 
+
+def _cfg_values(path) -> dict:
+    """The key = value lines of a handover config file, such as a world's config/cluster.cfg"""
+    values = {}
+    for line in Path(path).read_text().splitlines():
+        line = line.split("#", 1)[0].strip()
+        if "=" in line:
+            key, value = (part.strip() for part in line.split("=", 1))
+            values[key] = value
+    return values
+
+
+def _ingots(bench, grid, item="MyObjectBuilder_Ingot/Iron") -> float:
+    state = bench.cluster.node("node-1", f"/offline-test-state?grid={grid}")
+    return sum(float(i["amount"]) for g in state for b in g["blocks"] for inventory in b["inventories"]
+               for i in inventory["items"] if i["type"] == item)
+
+
+def offline_cfg_refinery(bench):
+    """SE-2376: a player's refinery makes progress while its partition is offline, under the handover config a
+    deployment sets. CLUSTER_OFFLINE_CFG names that file (the Octahedron world's config/cluster.cfg); without it
+    the cluster's defaults apply. Only the offline timers are shortened, the compensation switches stay as
+    deployed. Passes when the iron credited at the wake is at least half of what the refinery makes online in
+    the same time."""
+    _survival_template(bench)
+    _join(bench)
+    deployed = _cfg_values(os.environ["CLUSTER_OFFLINE_CFG"]) if os.environ.get("CLUSTER_OFFLINE_CFG") else {}
+    bench.record("deployment-config", deployed)
+    bench.record("config-setup", bench.cluster.handover_config({**deployed, "offline.enabled": "false"}))
+    owner = _client_identity(bench)
+    grid = bench.cluster.node("node-1", f"/rc-test-ensure?owner={owner}", "POST")["grid"]
+    bench.record("production-fixture", bench.cluster.node("node-1", f"/offline-test-production?grid={grid}", "POST"))
+    partition = _poll(lambda: (_owner_of(bench, grid) or (None, None))[1], 60)
+    _require(bench, "refinery fixture has an owned partition on node-1", bool(partition) and _owner_of(bench, grid)[0] == "node-1",
+             str(_owner_of(bench, grid)))
+    # The online rate, from two readings a while apart
+    _require(bench, "refinery produces online", bool(_poll(lambda: _ingots(bench, grid) > 0, 60)))
+    first, started = _ingots(bench, grid), time.monotonic()
+    time.sleep(30)
+    rate = (_ingots(bench, grid) - first) / (time.monotonic() - started)
+    _require(bench, "online iron rate is positive", rate > 0, str(rate))
+    before = _ingots(bench, grid)
+    bench.record("config-offline", bench.cluster.handover_config({
+        "offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0", "offline.settleFrames": "0",
+        "offline.quietMeters": "0", "offline.wakeMeters": "0", "offline.leadSeconds": "0"}))
+    row = _poll(lambda: _offline_row(bench, partition), 120)
+    went = time.monotonic()
+    _require(bench, "refinery partition went offline", bool(row), str(partition))
+    bench.record("offline-row", row)
+    bench.record("offline-profiles", bench.cluster.node("node-1", f"/profiles?partition={partition}"))
+    time.sleep(float(os.environ.get("CLUSTER_OFFLINE_HOLD_SECONDS", "90")))
+    # Woken partitions stay online for the reading
+    bench.record("config-woken", bench.cluster.handover_config({"offline.minOnlineSeconds": "600"}))
+    bench.record("wake", bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=se2376"))
+    woken = _poll(lambda: _owner_of(bench, grid) == ("node-1", partition), 120)
+    offline_seconds = time.monotonic() - went
+    _require(bench, "the wake loaded the refinery on node-1", bool(woken), str(_owner_of(bench, grid)))
+    credited = _ingots(bench, grid) - before
+    results = bench.cluster.node("node-1", "/offline").get("owner", {}).get("compensation", {}).get("results", [])
+    result = next((r for r in results if r.get("Group") == grid), {})
+    numbers = {"compensate": deployed.get("offline.compensate", "default"), "onlineIronPerSecond": round(rate, 4),
+               "offlineSeconds": round(offline_seconds, 1), "expectedIron": round(rate * offline_seconds, 2),
+               "creditedIron": round(credited, 2), "result": result}
+    bench.record("offline-refining", numbers)
+    print(f"[SE-2376] {json.dumps(numbers)}", flush=True)
+    bench.check("offline refinery is credited at least half of its online output for the offline time",
+                credited >= 0.5 * rate * offline_seconds, json.dumps(numbers))
+    bench.exercised(grid=grid, partition=partition, offlineSeconds=offline_seconds, creditedIron=credited,
+                    expectedIron=rate * offline_seconds, compensate=deployed.get("offline.compensate", "default"))
+
 SCENARIOS_OFFLINE.update({
     "P2-OFF-CALL-TERMINAL": (p2_off_call_terminal, "offline radio terminal, caller-node wake, pin and sweep lifecycle", "3"),
     "P2-OFF-CALL-RC": (p2_off_call_rc, "offline dynamic drone radio control, raw client driving and presence", "3"),
@@ -2408,5 +2478,6 @@ SCENARIOS_OFFLINE.update({
     "OFF-ZONE-PAUSED": (offline_zone_paused, "native power-paused zone credit, shared recovery, vanilla reactivation and manual-off control", "3"),
     "OFF-ZONE-ENVIRONMENT": (offline_zone_environment_wake, "Natural solar restoration during offline interval and actual shared recovery", "3"),
     "OFF-REMOTE-CAPTURE-RACE": (offline_remote_capture_race, "native terminal pin acquired after gateway read refuses source capture", "3"),
+    "OFF-CFG-REFINERY": (offline_cfg_refinery, "SE-2376: an offline refinery makes progress under a deployment's handover config (CLUSTER_OFFLINE_CFG)", "3"),
     "OFF-GAS-IDLE": (offline_gas_idle, "native gas generator standby shares the actual grid power budget", "2"),
 })
