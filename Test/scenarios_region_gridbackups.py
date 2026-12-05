@@ -250,9 +250,11 @@ def p2_region_gridbackups(bench) -> None:
     cut_at = time.time()
     try:
         time.sleep(8)  # the storage client notices the silence within 6 s
+        # Beside node-2's ship, in the partition it already owns: a partition of its own could not be claimed
+        # while the Registry is out of reach, and Grid Backups only backs up grids of owned partitions
         grid = int(json.loads(multiregion.ssh(
             config, f"curl -s -m 60 -X POST -H 'Authorization: Bearer {cluster.config.admin_token()}' "
-            f"-d '' 'http://{cluster.node_endpoint('node-2')}/cluster/trash-test-spawn?x={SPOT + 6000}&y=0&z=0&static=false&blocks=27'"))["grid"])
+            f"-d '' 'http://{cluster.node_endpoint('node-2')}/cluster/trash-test-spawn?x={SPOT + 500}&y=0&z=0&static=false&blocks=27'"))["grid"])
         queued, deadline = "0", time.time() + 40
         while queued == "0" and time.time() < deadline:
             time.sleep(2)
