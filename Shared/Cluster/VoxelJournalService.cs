@@ -2799,7 +2799,9 @@ internal sealed class VoxelJournalService
             long seen =
                 Interlocked.Read(ref m_fetchedSinceStart)
                 + Interlocked.Read(ref m_appliedSinceStart);
-            if (seen != progress)
+            // A known asteroid still loading is local work, not a silent World Authority: no entry can be fetched
+            // for it before it is loaded, so the stall clock waits too (the max still bounds it).
+            if (seen != progress || AsteroidSpawnService.Loading(m_storages.ContainsKey))
             {
                 progress = seen;
                 stallAt = now + stall;
