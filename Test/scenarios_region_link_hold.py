@@ -18,6 +18,10 @@ Then a 60 s cut 0.3 s into a handover of client 3's partition to node-2: within 
 moves again or is out of the game (a clean disconnect), never in the world with nothing arriving; one that was
 disconnected rejoins.
 
+Last, client 3 (back on node-1) dies and the link is cut 0.2 s later, so its respawn exchange is in flight when its node
+link drops (the rehearsal's client that sat dead after the cut). Within 90 s of the return it has respawned and moves,
+or it is out of the game and rejoins; dead in the world with no respawn coming fails.
+
 Before SE-2330 the 60 s cut ended both region sessions at 45 s and the relay dropped them on its return.
 Knob: ``SE2330_CUTS`` (default ``60,150``).
 """
@@ -30,6 +34,7 @@ import threading
 import time
 
 from cluster import wait_until
+from scenarios_bodyless import _suicide
 from scenarios_core import _handover_url, _lines
 from scenarios_region_link_loss import in_game
 
@@ -45,6 +50,8 @@ SETTLE_S = 90
 REGION_CLIENTS = (2, 3)
 REMOVED = r"Removed the session of client (\d+): its client connection is gone"
 UNKNOWN = r"unknown after reconnect|no longer serves it"
+ENDED = r"Force reconnect client|Removed the session of client|Client \d+ disconnected"
+RESHOWN = r"resumed client \d+ has no live character|still has no character .* reconnecting"
 RECONCILED = r"Region relay \S+ reconciled: (\d+) session\(s\) kept, (\d+) ended on the relay, (\d+) removed"
 
 
@@ -253,6 +260,53 @@ def p2_region_link_hold(bench) -> None:
                 f"{label}: client {c}, disconnected, rejoins through the region relay", bool(bench.wait_spawned(c))
             )
 
+    # 4. Client 3 across the link dies just before a 60 s cut: the respawn exchange is in flight when its node link
+    # drops. The node shows the respawn screen again on the resume, or reconnects the client when that doesn't help.
+    label = "60 s cut just after a death"
+    _quietly(lambda: wait_until(lambda: in_game(bench, 3) or None, 120, "client 3 in the game"))
+    _quietly(lambda: bench.wait_spawned(3))
+    where = wait_until(lambda: character_place(3), 120, "client 3's character owner")
+    if where[0] != "node-1":
+        bench.cluster.post(_handover_url(bench, where[1], source=where[0], target="node-1", client=3), timeout=300)
+        wait_until(lambda: (character_place(3) or ("",))[0] == "node-1" or None, 300, "client 3's character on node-1")
+    reshown0 = len(_lines(bench, "node-1", RESHOWN))
+    ended0 = len(_lines(bench, "gateway", ENDED))
+    _suicide(bench.apis[3])
+    time.sleep(0.2)
+    netem.cut(config, True)
+    time.sleep(60)
+    netem.cut(config, False)
+    returned = time.time()
+    state, after_s = "dead", None
+    while time.time() < returned + SETTLE_S:
+        # Dead and still connected reads like disconnected to in_game (no living character): ask the Gateway.
+        if _quietly(lambda: bench.wait_spawned(3, timeout=10)) and bench.living_character(3) is not None:
+            state = "respawned"
+        elif len(_lines(bench, "gateway", ENDED)) > ended0:
+            state = "disconnected"
+        if state != "dead":
+            after_s = round(time.time() - returned, 1)
+            break
+        time.sleep(5)
+    results[label] = {
+        "state": state,
+        "afterS": after_s,
+        "node": _lines(bench, "node-1", RESHOWN)[reshown0:][:5],
+        "gateway": _lines(bench, "gateway", ENDED)[ended0:][:5],
+    }
+    detail = json.dumps(results[label])
+    bench.check(
+        f"{label}: within {SETTLE_S} s of the return client 3 has respawned or is cleanly disconnected ({state})",
+        state in ("respawned", "disconnected"),
+        detail,
+    )
+    if state == "respawned":
+        bench.assert_move_probe(3, f"client 3 after the {label}")
+    elif state == "disconnected":
+        bench.kill_client(3)
+        bench.start_client(3, remote_port=24157 + 3, gateway=region_gateway)
+        bench.check(f"{label}: client 3 rejoins through the region relay", bool(bench.wait_spawned(3)))
+
     bench.record("link-hold", results)
     bench.exercised(holdSeconds=hold, cuts=CUTS)
 
@@ -262,7 +316,7 @@ p2_region_link_hold.regular_nodes = 3
 SCENARIOS_REGION_LINK_HOLD = {
     "P2-REGION-LINK-HOLD": (
         p2_region_link_hold,
-        "SE-2330: region relay players through 60 s and 150 s cuts inside the hold, one with a handover in flight",
+        "SE-2330: region relay players through 60 s and 150 s cuts inside the hold, one with a handover in flight, one just after a death",
         "2",
     ),
 }

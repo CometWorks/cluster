@@ -71,6 +71,9 @@ public static class DirectTransportNodeLinkPatch
     public static Func<ulong, byte[], bool> AttachBindingAccepted;
     public static Action<ulong> AttachBindingRemoved;
 
+    /// <summary>SE-2330: a client held through a link loss came back on a new link (network thread).</summary>
+    public static Action<ulong> ClientResumed;
+
     /// <summary>
     /// SE-2197: how long the clients of a lost link to a relay on another host are kept (the Registry's link-loss window
     /// for this node, from the heartbeat answer); 0 lets them go at once, as before. The relay re-attaches a kept client
@@ -620,6 +623,7 @@ public static class DirectTransportNodeLinkPatch
                         + packet.ClientId
                         + " through cluster node link after link loss (SE-2197)"
                 );
+                ClientResumed?.Invoke(packet.ClientId);
                 peer.Send(
                     NodeLinkCodec.Write(NodeLinkMessage.AttachAck, packet.ClientId),
                     LinkChannel(packet.ClientId),
