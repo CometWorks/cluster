@@ -359,6 +359,9 @@ internal sealed partial class ClusterControlServer
                                 detail = ClusterRuntime.NodeStateDetail,
                                 pid = Environment.ProcessId,
                                 attached = m_partitions != null,
+                                // SE-2345: owned partitions whose local saves the catalogue does not have.
+                                catalogueLag = m_persistence?.CatalogueLagging()
+                                    ?? Array.Empty<object>(),
                             }
                         )
                     )
