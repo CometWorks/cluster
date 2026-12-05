@@ -106,8 +106,8 @@ in the record even when an override decides.
 
 A verdict is `<A|B|C|D> [placement]` or a placement alone. Placements: `everywhere` (synonym `nodes`),
 `wa-only` (synonym `wa`), `adapted`. A class alone implies its default placement (C wa-only, D adapted, else
-everywhere); a placement alone keeps the automatic class. An admin line may also carry the flag
-`relay-messages`, alone or next to the verdict: Docs/ModMessageRelay.md.
+everywhere); a placement alone keeps the automatic class. An admin line may also carry the flags
+`relay-messages` and `relay-client-messages`, alone or next to the verdict: Docs/ModMessageRelay.md.
 
 ## Enforcement
 

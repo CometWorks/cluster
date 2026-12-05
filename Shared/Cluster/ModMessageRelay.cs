@@ -103,7 +103,7 @@ internal static class ModMessageRelay
                 );
                 return;
             }
-            ClusterModChannelService.Relay(Channel(mod), id, encoded);
+            ClusterModChannelService.Relay(Channel("relay:", mod), id, encoded);
         }
         catch (Exception exception)
         {
@@ -167,26 +167,36 @@ internal static class ModMessageRelay
     }
 
     /// <summary>The opted-in mod whose code called SendModMessage, or null when the caller is not one.</summary>
-    private static string Sender()
+    private static string Sender() =>
+        CallingMod(assembly =>
+        {
+            lock (Sync)
+                return OptedIn.TryGetValue(assembly, out string mod) ? mod : null;
+        });
+
+    /// <summary>
+    /// Walks the stack to the first mod frame: the mod <paramref name="optedIn"/> names for its assembly, or null when
+    /// that frame belongs to another mod or no mod is on the stack (the game or a plugin sent it).
+    /// </summary>
+    internal static string CallingMod(Func<Assembly, string> optedIn)
     {
-        foreach (StackFrame frame in new StackTrace(1, false).GetFrames() ?? [])
+        foreach (StackFrame frame in new StackTrace(2, false).GetFrames() ?? [])
         {
             Assembly assembly = frame.GetMethod()?.DeclaringType?.Assembly;
             if (assembly == null || assembly == typeof(ModMessageRelay).Assembly)
                 continue;
-            lock (Sync)
-                if (OptedIn.TryGetValue(assembly, out string mod))
-                    return mod;
+            if (optedIn(assembly) is { } mod)
+                return mod;
             if (ModCompatService.IsModAssembly(assembly))
                 return null; // another mod calling an opted-in mod's id: not relayed
         }
         return null;
     }
 
-    /// <summary>One ordered stream per mod; the mod channel limits channel names to 64 characters.</summary>
-    private static string Channel(string mod)
+    /// <summary>One ordered stream per mod and kind; the mod channel limits channel names to 64 characters.</summary>
+    internal static string Channel(string prefix, string mod)
     {
-        string name = "relay:" + mod;
+        string name = prefix + mod;
         return name.Length <= ClusterModChannelService.MaxChannelLength
             ? name
             : name[..ClusterModChannelService.MaxChannelLength];
@@ -261,7 +271,7 @@ internal static class ModMessageRelay
     // -- logging ---------------------------------------------------------------------------------------------------
 
     /// <summary>One warning per (mod, id, reason): a mod sending the same bad payload every tick must not flood the log.</summary>
-    private static void WarnOnce(string mod, long id, string reason, string detail)
+    internal static void WarnOnce(string mod, long id, string reason, string detail)
     {
         lock (Sync)
             if (!Warned.Add(mod + "/" + id + "/" + reason))

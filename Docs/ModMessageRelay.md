@@ -26,8 +26,7 @@ Standalone servers ignore it.
   opted-in mods for that id, and to no other handler.
 - **Not covered:** a message another mod sends to an opted-in mod's id (cross-mod API calls stay local, so an API
   call is not repeated on every node). The mod channel's own ids. `IMyMultiplayer.SendMessageToServer` called
-  on the server, and the server-to-client sends `SendMessageTo` and `SendMessageToOthers`: the client sends were
-  the subject of SE-1882 and are a separate shim.
+  on the server. Server-to-client messages have their own flag, below.
 - **Payloads:** `null`, `bool`, `char`, the integer types, `float`, `double`, `string`, `byte[]`, `Vector3D` and
   `object[]` of these, nested at most 8 deep, at most 16 384 characters once encoded. Anything else (a delegate,
   a dictionary, an entity, a mod's own class) cannot be copied to another process: the relay skips the message
@@ -55,7 +54,55 @@ Standalone servers ignore it.
   mod. A restarted process starts its mods afresh and gets only what is sent after it rejoins the roster
   (refreshed every 5 s). A mod that needs state from before the restart has to rebuild it itself.
 
+## Server-to-client messages (SE-2162)
+
+A server process reaches only the clients attached to it: the Gateway passes a node's traffic only to the
+clients whose view that node serves. Measured on a cluster with one client moved between two nodes
+(`P2-CLIENT-RELAY-RED`):
+
+| Sent by | Today |
+|---|---|
+| `SendMessageToOthers` from every process (session logic all of them run) | each client gets exactly one copy, from its own node; no duplicates |
+| `SendMessageTo` from the client's own node | delivered |
+| `SendMessageTo` from another regular node or the WA | dropped, no error |
+| `SendMessageTo` from the node a client left (per-player state the mod keeps there, B8) | dropped after the switch |
+| anything from a `wa-only` mod, which runs its session logic on the WA alone | dropped: the WA has no clients |
+
+So the breakage is missing delivery, not duplicates. The flag `relay-client-messages` (admin file, alone or next
+to the verdict and the other flag) turns on two things for one mod:
+
+- **Directed forwarding.** `IMyMultiplayer.SendMessageTo(id, message, steamId, reliable)` from the mod's code, for
+  a client whose view is served by another regular node (the cluster-wide online list says which), goes to that
+  node and is sent there. A client counts as attached only while its view is ready: right after a switch the
+  source still has the connection, but not the view.
+- **WA broadcasts of `wa-only` mods.** `SendMessageToOthers` on the WA goes to every regular node and is broadcast
+  to its clients. Only for a mod placed `wa-only`: a mod placed everywhere broadcasts from every regular node
+  already, so relaying the WA's copy would deliver it twice. This is the sender gating that keeps the relay
+  from creating the duplicates that do not happen today.
+
+What stays as it is:
+
+- A broadcast from a regular node reaches that node's clients only. A broadcast that a single node makes, for
+  example from the game logic of a grid it owns, still misses the clients on other nodes.
+- Client-sent `SendMessageToOthers` (relayed by the client's node to its own clients) and `SendMessageToServer`
+  (it reaches the client's node, SE-1882).
+- Two processes that both send to the same client (a mod placed everywhere whose WA copy and node copy both
+  address the player) deliver twice once both are forwarded. The relay cannot tell this from two real messages.
+
+Semantics, as for the mod message relay: one ordered stream per mod (`client:<mod id>`) and target node, one
+quota token per send, exactly once between live processes, at most once across a restart or a switch. A message
+that arrives after the client moved on again is dropped with `WARN mod_relay client_gone`, not chased. Messages
+over about 12 KiB (16 384 characters of base64) are not forwarded (`reason=client-too-large`). A forwarded
+message reaches the client later than a local one would, by the mod channel's hop. Forwarded sends are not
+relayed again on the receiving node. Each send that stays local for a reason logs it once per mod and id as
+`mod_relay client_local ... reason=`.
+
 ## Test
+
+`Test/scenarios_client_relay.py` runs two copies of `Test/ClientRelayFixture`, one placed everywhere and one
+`wa-only`, on a cluster with one headless client: `P2-CLIENT-RELAY-RED` without the flag (the table above) and
+`P2-CLIENT-RELAY` with it, where every message arrives exactly once whichever process sent it, as on a single
+server.
 
 `Test/mod_message_relay_differential.py CORPUS RESULTS` runs `Test/ModMessageRelayFixture` twice in one
 world, as Workshop ids 9991911001 (opted in) and 9991911002 (not), on a standalone server and then on a cluster.

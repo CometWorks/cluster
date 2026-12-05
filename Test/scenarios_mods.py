@@ -722,3 +722,7 @@ SCENARIOS_MODS = {
     "P1-MOD-MSG-SERVER": (p1_mod_msg_server, "DF-671: a client's mod message to the server reaches the node's mods, whatever server id it addressed", "1"),
     "P2-MOD-V1": (p2_mod_v1, "#1280: a class D mod adapted to the mod channel v1 acts exactly once; owner routing, player nodes, handover hooks, reset", "4"),
 }
+
+from scenarios_client_relay import SCENARIOS_CLIENT_RELAY  # noqa: E402  SE-2162
+
+SCENARIOS_MODS.update(SCENARIOS_CLIENT_RELAY)
