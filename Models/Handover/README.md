@@ -124,8 +124,8 @@ each kind of failure is bounded by its constant.
 ## Runs
 
 2026-12-05, sirius (Linux), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. Constants are nodes,
-`MaxTransfers`, `MaxNodeCrashes`, `MaxGatewayCrashes`, `MaxSpuriousFails`. "All fixes" has the three
-switches on; the `Main...` runs that expect a violation have only the named switch off.
+`MaxTransfers`, `MaxNodeCrashes`, `MaxGatewayCrashes`, `MaxSpuriousFails`. The rows not marked CI are
+the manual runs. "All fixes" has the three switches on; the `Main...` runs that expect a violation have only the named switch off.
 
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -139,6 +139,7 @@ switches on; the `Main...` runs that expect a violation have only the named swit
 | `FixedThreeNodes.cfg` | 3, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 8,880,340, 1,704,807 | 11 s |
 | `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | all fixes | S1 to S6 | pass | 126,556,248, 16,285,603 | 155 s |
 | `FixedLiveLarge.cfg` | 2, 1, 2, 1, 2 | all fixes | L1 to L3 | pass | 10,927,248, 2,323,014 | 278 s |
+| `FixedLiveTwoTransfers.cfg` | 2, 2, 1, 0, 0 | all fixes | L1 to L3 | pass | 19,102,206, 2,656,104 | 1,092 s |
 
 The safety runs use node symmetry. The state counts of the runs that end in a violation vary a
 little between runs, and so does the order of independent steps in their traces.
