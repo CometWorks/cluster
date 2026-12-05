@@ -47,6 +47,15 @@ public sealed record PlayerRebindRequest(
     long IdentityId
 );
 
+public sealed record PlayerAccessLobby(
+    long GridId,
+    double X,
+    double Y,
+    double Z,
+    bool AwaitExistingCharacter,
+    long MoveRevision = 0
+);
+
 /// <summary>
 /// SE-1158: <paramref name="MissingDlcs"/> and <paramref name="Skins"/> are what the Gateway's Steam frontend found the
 /// player owns, added to the attach binding only (the World Authority never sets them). Null when the Gateway has no Steam
@@ -61,7 +70,8 @@ public sealed record PlayerReady(
     bool IsAdmin,
     IdentityAuthorityEntry Identity,
     uint[] MissingDlcs = null,
-    string[] Skins = null
+    string[] Skins = null,
+    PlayerAccessLobby AccessLobby = null
 );
 
 public sealed record IdentityAuthoritySnapshot(
@@ -250,6 +260,16 @@ public static class IdentityAuthorityCodec
         );
         if (ready.AuthorityGeneration <= 0)
             throw new InvalidOperationException("Invalid player binding generation");
+        if (
+            ready.AccessLobby is { } lobby
+            && (
+                lobby.GridId <= 0
+                || !double.IsFinite(lobby.X)
+                || !double.IsFinite(lobby.Y)
+                || !double.IsFinite(lobby.Z)
+            )
+        )
+            throw new InvalidOperationException("Invalid lobby binding");
         Validate(
             ready.Identity ?? throw new InvalidOperationException("Invalid player binding identity")
         );

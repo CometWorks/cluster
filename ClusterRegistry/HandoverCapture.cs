@@ -35,7 +35,7 @@ internal sealed record HandoverCapture(
     private const int MaxStateBytes = 64 << 20;
     private const int MaxSectorBytes = 256 << 20;
     private const int MaxClients = 256;
-    private const int Format = 2;
+    internal const int Format = 2;
 
     public static HandoverCapture Parse(byte[] payload)
     {

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using Admin = CometWorks.ClusterGateway.AdminContract.V1;
@@ -36,11 +37,7 @@ internal sealed partial class DirectGateway
                 );
                 return;
             }
-            foreach (var session in _clients.Values)
-                if (
-                    _admission.PlayerAccess.ConfirmedDenial(session.ClientId, DateTimeOffset.UtcNow)
-                )
-                    ForceReconnect(session, "player-access-revoked");
+            RecheckConnectedPlayerAccess();
             var promotions = new NodeAccessPromotionPolicy(
                 update.Enabled ? update.ExpiresAt : DateTimeOffset.UtcNow,
                 update.Enabled
@@ -72,6 +69,156 @@ internal sealed partial class DirectGateway
             }
             WriteAdminEnvelope(context, _admission.PlayerAccess.Status);
         }
+    }
+
+    internal void RecheckConnectedPlayerAccess()
+    {
+        foreach (var session in _clients.Values)
+            if (
+                session.Credential != null
+                && session.AccessLobby == null
+                && _admission.PlayerAccess.ConfirmedDenial(session.ClientId, DateTimeOffset.UtcNow)
+            )
+                BeginPlayerAccessGrace(session);
+    }
+
+    private void BeginPlayerAccessGrace(ClientSession session)
+    {
+        if (session.DisconnectReason != null)
+            return;
+        long deadline =
+            Stopwatch.GetTimestamp()
+            + (long)(_admission.PlayerAccess.KickDelay.TotalSeconds * Stopwatch.Frequency);
+        if (Interlocked.CompareExchange(ref session.PlayerAccessDeadline, deadline, 0) != 0)
+            return;
+        if (session.Credential == null)
+            session.AdmissionState = "AccessPending";
+        Console.WriteLine($"Waiting for player authorization for client {session.ClientId}");
+    }
+
+    private void ProcessPlayerAccessGrace(ClientSession session, long now)
+    {
+        lock (_relayAdmissionLock)
+        {
+            long deadline = Volatile.Read(ref session.PlayerAccessDeadline);
+            if (
+                session.DisconnectReason != null
+                || !_clients.TryGetValue(session.ClientId, out var current)
+                || !ReferenceEquals(current, session)
+            )
+                return;
+            bool joining = session.Credential == null;
+            var guest = session.AccessLobby;
+            if (
+                deadline == 0 && guest == null
+                || now < session.NextAccessCheck && (deadline == 0 || now < deadline)
+            )
+                return;
+            session.NextAccessCheck = now + Stopwatch.Frequency / 4;
+            if (_admission.PlayerAccess.Allows(session.ClientId, DateTimeOffset.UtcNow))
+            {
+                Interlocked.Exchange(ref session.PlayerAccessDeadline, 0);
+                if (guest != null)
+                    SetAccessLobby(session, null);
+                if (joining)
+                    AdmitValidatedClient(session);
+                return;
+            }
+
+            if (TryEnterAccessLobby(session, joining))
+            {
+                if (!session.AccessAttachFailed)
+                {
+                    Interlocked.Exchange(ref session.PlayerAccessDeadline, 0);
+                    return;
+                }
+                if (session.PlayerReady == null)
+                    BeginPlayerAdmission(session);
+            }
+
+            if (deadline == 0)
+                BeginPlayerAccessGrace(session);
+            else if (now >= deadline)
+            {
+                Interlocked.Exchange(ref session.PlayerAccessDeadline, 0);
+                if (joining)
+                    RejectClient(session, JoinResult.NotInGroup);
+                else
+                    ForceReconnect(session, "player-access-revoked");
+            }
+        }
+    }
+
+    private bool TryEnterAccessLobby(ClientSession session, bool joining)
+    {
+        if (_registry?.ResolveAccessLobby(session.ClientId) is not { } lobby)
+            return false;
+        long grid = lobby.Anchor.GridId;
+        if (joining)
+        {
+            // Reclaim a saved character on its owner before co-location moves it to the station.
+            var route = _registry.ResolveAccessLobbyJoin(session.ClientId, lobby.Route, grid);
+            if (route == null)
+                return false;
+            session.RegistryRoute = route;
+            session.RegistryRouteValidated = false;
+            session.BackendEndpoint = EndpointParser.Parse(
+                route.Endpoint,
+                DirectTransportConstants.DefaultPort
+            );
+            session.RouteDeferred = null;
+        }
+        else if (!_registry.CanHostAccessLobby(session.BackendEndpoint, grid))
+            return false;
+
+        if (
+            !session.BackendEndpoint.Equals(
+                EndpointParser.Parse(lobby.Route.Endpoint, DirectTransportConstants.DefaultPort)
+            )
+        )
+        {
+            lock (_teleportIntents)
+                _teleportIntents[session.ClientId] = DateTimeOffset.UtcNow;
+        }
+        if (session.AccessLobby?.GridId != grid || session.AccessLobby.MoveRevision != lobby.Anchor.MoveRevision)
+        {
+            var point = lobby.Landing;
+            SetAccessLobby(
+                session,
+                new(
+                    grid,
+                    point.X,
+                    point.Y,
+                    point.Z,
+                    _registry.HasAccessLobbyCharacterHome(session.ClientId),
+                    lobby.Anchor.MoveRevision
+                )
+            );
+        }
+        if (joining)
+            AdmitValidatedClient(session);
+        return true;
+    }
+
+    private void SetAccessLobby(ClientSession session, PlayerAccessLobby? lobby)
+    {
+        lock (session.RelayLock)
+        {
+            session.AccessBindingRevision = ++session.BindingRevision;
+            session.AccessAttachFailed = false;
+            session.AccessLobby = lobby;
+            // A grant can arrive after choosing the lobby owner but before the first AttachAck.
+            // That owner is a valid ordinary backend for this fresh session.
+            if (lobby == null && !session.RegistryRouteValidated)
+                session.RegistryRoute = null;
+            if (session.PlayerReady != null)
+                session.AdmissionState = "Attaching";
+        }
+        PushRouting(session);
+        if (session.PlayerReady != null)
+            RetryPlayerAttach(session);
+        else if (session.Credential != null)
+            BeginPlayerAdmission(session);
     }
 
     private sealed record NodeAccessPromotionPolicy(

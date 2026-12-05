@@ -147,7 +147,10 @@ def _node_partitions(bench, node: str) -> dict[int, list[int]]:
 def p2_vox_reset_memberless(bench) -> None:
     planet_template(bench)
     bench.start_cluster(nodes=NODES)
-    bench.record("config-setup", bench.cluster.handover_config({"offline.enabled": "false", "voxelReset.enabled": "false"}))
+    # recovery.releaseDestroyed off: since SE-2039 a partition a plain close empties is released at once, and this lane
+    # needs the memberless row such a close used to leave (a recovery whose empty Final failed still leaves one).
+    bench.record("config-setup", bench.cluster.handover_config({"offline.enabled": "false", "voxelReset.enabled": "false",
+                                                                "recovery.releaseDestroyed": "false"}))
     storage, center, size = _earthlike(bench)
     corner = [c - size / 2 for c in center]
     base = (size // 2 // CUBE) * CUBE + 30

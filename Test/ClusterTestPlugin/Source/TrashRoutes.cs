@@ -8,7 +8,7 @@ internal static class TrashRoutes
 {
     public static void Register()
     {
-        // POST /trash-test-spawn?x=&y=&z=[&builtBy=][&static=][&blocks=][&spin=rad/s][&npc=true][&owner=identity id][&mesKey=true][&batteries=N][&charge=MWh][&batteriesOff=true]
+        // POST /trash-test-spawn?x=&y=&z=[&builtBy=][&static=][&blocks=][&spin=rad/s][&npc=true][&owner=identity id][&mesKey=true][&batteries=N][&charge=MWh][&batteriesOff=true][&encounter=id, -1 = new]
         TestRoutes.Add(
             "POST",
             "/trash-test-spawn",
@@ -77,6 +77,14 @@ internal static class TrashRoutes
                 bool batteriesOff =
                     bool.TryParse(context.Request.QueryString["batteriesOff"], out bool parsedOff)
                     && parsedOff;
+                long encounter = long.TryParse(
+                    context.Request.QueryString["encounter"],
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out long parsedEncounter
+                )
+                    ? parsedEncounter
+                    : 0;
                 TestRoutes.Json(
                     context,
                     200,
@@ -94,8 +102,30 @@ internal static class TrashRoutes
                             mesKey,
                             batteries,
                             charge,
-                            batteriesOff
+                            batteriesOff,
+                            encounter
                         )
+                    )
+                );
+            }
+        );
+        // POST /encounter-test-timer?encounter=&minutes= - SE-2152: the minutes left on a global encounter's vanilla
+        // removal timer.
+        TestRoutes.Add(
+            "POST",
+            "/encounter-test-timer",
+            context =>
+            {
+                long encounter = TestRoutes.Long(context, "encounter");
+                int minutes = int.Parse(
+                    TestRoutes.Query(context, "minutes"),
+                    CultureInfo.InvariantCulture
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        TrashTestHarness.SetEncounterTimer(encounter, minutes)
                     )
                 );
             }
