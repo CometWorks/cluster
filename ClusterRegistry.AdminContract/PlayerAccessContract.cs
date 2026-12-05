@@ -1,6 +1,6 @@
 namespace CometWorks.ClusterGateway.AdminContract.V1;
 
-/// <summary>Expiring, installation-owned Discord decisions. A stale enabled whitelist denies new joins.</summary>
+/// <summary>Expiring, installation-owned Discord decisions. An enabled whitelist requires a current grant for ordinary world access.</summary>
 public sealed record PlayerAccessPolicy(
     int Version,
     string Target,
@@ -9,8 +9,13 @@ public sealed record PlayerAccessPolicy(
     DateTimeOffset ExpiresAt,
     bool Enabled,
     bool Whitelist,
-    PlayerAccessGrant[] Players
-);
+    PlayerAccessGrant[] Players,
+    int KickDelaySeconds = PlayerAccessPolicy.DefaultKickDelaySeconds
+)
+{
+    public const int DefaultKickDelaySeconds = 30;
+    public const int MaxKickDelaySeconds = 300;
+}
 
 public sealed record PlayerAccessGrant(
     ulong SteamId,

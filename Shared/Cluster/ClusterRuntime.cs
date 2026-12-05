@@ -233,7 +233,7 @@ public static class ClusterRuntime
 
     private static int m_exitWatchdogArmed;
 
-    /// <summary>Longer than any healthy gap between updates, and the Registry's own SimulationStallDrain.</summary>
+    /// <summary>Longer than any healthy gap between updates; logs the stuck game thread's stack.</summary>
     private const long GameThreadStuckMilliseconds = 15_000;
 
     private static long m_lastGameThreadUpdate;
@@ -515,6 +515,19 @@ public static class ClusterRuntime
     public static bool AcceptAuthorityMessage(long generation) =>
         !IsAuthorityFenced && generation > 0 && generation == AuthorityGeneration;
 
+    // The World Authority generation of the latest heartbeat, which the game thread applies at its next update.
+    private static long m_announcedAuthorityGeneration;
+
+    /// <summary>
+    /// SE-2096: the answer to a command may come under the generation the heartbeat announced before the game thread
+    /// applied it. After a World Authority swap the answers to the held commands come from the new one at once, and a
+    /// game thread that waits for such an answer applies the new generation only after it: dropped, it timed out.
+    /// </summary>
+    internal static bool AcceptAnnouncedAuthority(long generation) =>
+        !IsAuthorityFenced
+        && generation > 0
+        && generation == Interlocked.Read(ref m_announcedAuthorityGeneration);
+
     internal static void AdvanceAuthorityClock(double milliseconds)
     {
         if (
@@ -724,6 +737,8 @@ public static class ClusterRuntime
         PartitionManager partitions = new PartitionManager(() =>
             EntityIdAllocator.CurrentRangeIndex
         );
+        // SE-2039: tells a destroyed member from one the cluster moved out
+        Sandbox.Game.Entities.MyEntities.OnEntityDelete += partitions.NoteDeleted;
         m_persistence = new PartitionPersistence(partitions);
         m_partitions = partitions;
         ConcealableContentService.Persistence = m_persistence;
@@ -804,13 +819,6 @@ public static class ClusterRuntime
         ClusterSeams.RaiseServicesInstalled();
     }
 
-    /// <summary>
-    /// Applies the gateway's handover-config document to this node. Keys this build does not know
-    /// are skipped and named, not fatal: a gateway may run ahead of a node. Returns false if the
-    /// document could not be read or was rejected, so the caller does not latch a revision it never
-    /// applied — latching it regardless turned one unreadable document into a permanent, silent
-    /// divergence (w22, 2026-08-21).
-    /// </summary>
     /// <summary>Console as well as MyLog: the registration document is applied before MyLog exists.</summary>
     private static void LogNodeLine(string line)
     {
@@ -818,6 +826,16 @@ public static class ClusterRuntime
         MyLog.Default?.WriteLineAndConsole(line);
     }
 
+    /// <summary>The handover-config revision this node last pulled; both heartbeats offer their answer to it.</summary>
+    internal static readonly GatewayConfigPull GatewayConfig = new GatewayConfigPull();
+
+    /// <summary>
+    /// Applies the gateway's handover-config document to this node. Keys this build does not know
+    /// are skipped and named, not fatal: a gateway may run ahead of a node. Returns false if the
+    /// document could not be read or was rejected, so the caller does not latch a revision it never
+    /// applied — latching it regardless turned one unreadable document into a permanent, silent
+    /// divergence (w22, 2026-08-21).
+    /// </summary>
     internal static bool ApplyGatewayConfig(JsonElement document)
     {
         if (
@@ -907,6 +925,8 @@ public static class ClusterRuntime
                 );
             return;
         }
+        if (m_isWorldAuthority && Environment.GetEnvironmentVariable("CLUSTER_WA_STANDBY") == "1")
+            WaitAsStandby(gateway, node, endpoint);
         // Orchestration §4.2: retry-with-backoff is for UNREACHABILITY only, bounded by nodeReadyTimeout;
         // a definitive rejection is terminal on the first answer.
         TimeSpan readyTimeout = TimeSpan.FromSeconds(
@@ -1057,6 +1077,8 @@ public static class ClusterRuntime
     {
         while (true)
         {
+            var beat = Stopwatch.StartNew();
+            long posted = 0;
             try
             {
                 double clockSend = LocalMilliseconds;
@@ -1071,6 +1093,7 @@ public static class ClusterRuntime
                             Liveness = true,
                             LocalSendMilliseconds = clockSend,
                             Serving = IsServing,
+                            AccessLobby = AdminSafeZones.AccessLobby,
                             DeploymentRevision = NodeProcessIdentity.Revision,
                             ConfigurationVerified = NodeProcessIdentity.Verified,
                             ConfigurationFailure = NodeProcessIdentity.Failure,
@@ -1093,6 +1116,7 @@ public static class ClusterRuntime
                     .GetAwaiter()
                     .GetResult();
                 response.EnsureSuccessStatusCode();
+                posted = beat.ElapsedMilliseconds;
                 double clockReceive = LocalMilliseconds;
                 using JsonDocument heartbeat = JsonDocument.Parse(response.Content.ReadAsStream());
                 long worldGeneration = heartbeat
@@ -1113,6 +1137,23 @@ public static class ClusterRuntime
                     && heartbeat.RootElement.TryGetProperty("Lobby", out var lobby)
                 )
                     AdminSafeZones.ReceiveLobbyAnchor(lobby);
+                // SE-2036: the World Authority has no persistence heartbeat, so it pulls a handover-config revision it
+                // has not applied here. A fetch that fails is retried on the next heartbeat and never fences the node.
+                try
+                {
+                    GatewayConfig.Offer(
+                        heartbeat.RootElement,
+                        () => Get(m_registryClient, gateway + "/registry/handover-config"),
+                        ApplyGatewayConfig
+                    );
+                }
+                catch (Exception exception)
+                {
+                    LogNodeLine(
+                        "[ClusterPlugin] gateway config pull failed, retrying: "
+                            + SecretRedactor.Redact(exception.Message)
+                    );
+                }
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AccountingClock",
@@ -1128,8 +1169,19 @@ public static class ClusterRuntime
                     state.ValueKind == JsonValueKind.String
                         ? state.GetString() == "Closed"
                         : state.GetInt32() == 1;
+                // SE-2096: a swap closed it; it leaves when the swap ends, not when the peers have drained.
+                if (IsWorldAuthority)
+                    m_worldAuthorityPersistence?.Swapping(
+                        heartbeat.RootElement.TryGetProperty("WaSwap", out JsonElement swap)
+                            && swap.ValueKind == JsonValueKind.True
+                    );
                 if (IsWorldAuthority && closed)
                     m_worldAuthorityPersistence?.RequestShutdown();
+                if (!m_isWorldAuthority)
+                    GlobalStateChannel.SetFrozen(
+                        heartbeat.RootElement.TryGetProperty("GlobalFreeze", out JsonElement frozen)
+                            && frozen.ValueKind == JsonValueKind.True
+                    );
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AuthorityMilliseconds",
@@ -1170,6 +1222,14 @@ public static class ClusterRuntime
                         + SecretRedactor.Redact(exception.Message)
                 );
             }
+            // SE-2096: a late heartbeat is a late lease renewal and, during a swap, a node that does not hold its commands.
+            if (beat.ElapsedMilliseconds >= 2000)
+                Console.WriteLine(
+                    "[ClusterPlugin] heartbeat_slow ms="
+                        + beat.ElapsedMilliseconds
+                        + " postMs="
+                        + posted
+                );
             Thread.Sleep(1000);
         }
     }
@@ -1282,11 +1342,64 @@ public static class ClusterRuntime
         return JsonDocument.Parse(response.Content.ReadAsStream());
     }
 
+    /// <summary>
+    /// SE-2096: a World Authority started as the warm standby (CLUSTER_WA_STANDBY=1) waits here, before it
+    /// registers and so before its world load: Magnetar, the plugins and the DS are up, and a swap costs only
+    /// the world load, the restore and the journal tail. It asks the Gateway with its join request every
+    /// 250 ms, so a build the Gateway would refuse is refused now and not at the swap, and returns once a swap
+    /// promotes it (Docs/Gateway/WorldAuthoritySwap.md). A refusal ends the process, like a refused join.
+    /// </summary>
+    private static void WaitAsStandby(string gateway, string node, string endpoint)
+    {
+        SetNodeState("Standby");
+        var parked = Stopwatch.StartNew();
+        int failures = 0;
+        while (true)
+        {
+            try
+            {
+                using JsonDocument answer = RegisterNode(
+                    m_registryClient,
+                    gateway,
+                    node,
+                    endpoint,
+                    "/registry/world-authority/standby"
+                );
+                failures = 0;
+                if (answer.RootElement.GetProperty("Promote").GetBoolean())
+                {
+                    Console.WriteLine(
+                        "[ClusterPlugin] wa_standby promoted=true parkedSeconds="
+                            + parked.Elapsed.TotalSeconds.ToString(
+                                "F1",
+                                CultureInfo.InvariantCulture
+                            )
+                    );
+                    return;
+                }
+            }
+            catch (Exception exception)
+            {
+                if (IsDefinitiveRejection(exception))
+                    FailNode("registry refused this standby World Authority: " + exception.Message);
+                if (exception is InvalidOperationException)
+                    FailNode("cluster admission failed: " + exception.Message);
+                if (failures++ % 40 == 0)
+                    Console.WriteLine(
+                        "[ClusterPlugin] wa_standby poll failed retry=true error="
+                            + SecretRedactor.Redact(exception.Message)
+                    );
+            }
+            Thread.Sleep(250);
+        }
+    }
+
     internal static JsonDocument RegisterNode(
         HttpClient client,
         string gateway,
         string node,
-        string endpoint
+        string endpoint,
+        string route = "/registry/nodes"
     )
     {
         string world = Environment.GetEnvironmentVariable("CLUSTER_WORLD");
@@ -1338,6 +1451,8 @@ public static class ClusterRuntime
             // T-0321: the ADVERTISED endpoint (CLUSTER_NODE_CONTROL_ENDPOINT), the one peers on other hosts can dial;
             // without it the bind, as before.
             ControlEndpoint = AdvertisedControlEndpoint(),
+            // SE-2094: the Gateway refuses a build it cannot run next to.
+            Compatibility = ClusterProtocol.Compatibility.Own,
         };
         using StringContent content = new StringContent(
             JsonSerializer.Serialize(request),
@@ -1345,7 +1460,7 @@ public static class ClusterRuntime
             "application/json"
         );
         using HttpResponseMessage response = client
-            .PostAsync(gateway + "/registry/nodes", content)
+            .PostAsync(gateway + route, content)
             .GetAwaiter()
             .GetResult();
         return ReadRegistryResponse(response);
@@ -1685,6 +1800,7 @@ public static class ClusterRuntime
         SpawnDirectorService.Update();
         DropContainerDirectorService.Update();
         ContainerGpsSweep.Update(); // SE-1146: the WA deletes drop markers past vanilla's drop lifetime or over drops.maxActive
+        GpsNameCapSweep.Update(); // SE-2000: the WA keeps at most gps.maxPerName entries per name of gps.cappedNames per player
         EncounterDirectorService.Update();
         VoxelJournalService.Instance?.Update();
         ReplicationClientViewPatch.UpdateWaitingVoxels(); // T-0368: carried asteroids a target adopts once it has generated and caught them up
@@ -1729,6 +1845,7 @@ public static class ClusterRuntime
             throw new ArgumentOutOfRangeException(nameof(generation));
         if (m_isWorldAuthority)
             return;
+        Interlocked.Exchange(ref m_announcedAuthorityGeneration, generation);
         if (MySession.Static?.Ready == true)
             Interlocked.Exchange(ref m_pendingAuthorityGeneration, generation);
         else if (AuthorityGeneration != generation)

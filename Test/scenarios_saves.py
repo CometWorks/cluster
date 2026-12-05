@@ -40,6 +40,7 @@ from bench import HOST
 from cluster import ClusterError, wait_until
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _grid_ops, _handover_url, _join, _lines, _log, \
     _owners, _partitions, _wait_line
+from scenarios_ext import node_self_test
 from scenarios_recovery import RECOVERY_TIMEOUT, _raw, _registry_nodes, _world_tool
 
 LEASE_TTL_SECONDS = 30
@@ -522,8 +523,9 @@ def p1_sav_06(bench) -> None:
 # -- P1-HND-04 / P1-GWY-06 ------------------------------------------------------------------
 
 
-def p1_hnd_04(bench) -> None:
-    """Inventory and terminal operations queued during a held handover arrive exactly once."""
+def _counters(bench):
+    """The Counters fixture as the client sees it: (api, partition, members, generation, grid, blocks, source_min,
+    destination_min, item, amounts), with amounts() the client's (source, destination) raw totals."""
     api = _join_long_lease(bench)
     report = _partitions(bench, "node-1")
     partition = next((p["id"] for p in report if CLIENT_ID in (p.get("clients") or [])), None)
@@ -558,6 +560,13 @@ def p1_hnd_04(bench) -> None:
     if item is None or source_before != COUNTERS_TOTAL_RAW or destination_before != 0:
         raise ClusterError(f"the Counters fixture was not exactly 64 source units and an empty destination "
                            f"({source_before}/{destination_before}, item {item})")
+    return api, partition, source_members, old_generation, grid, blocks, source_min, destination_min, item, amounts
+
+
+def p1_hnd_04(bench) -> None:
+    """Inventory and terminal operations queued during a held handover arrive exactly once."""
+    (api, partition, source_members, old_generation, grid, blocks, source_min, destination_min, item,
+     amounts) = _counters(bench)
     terminal_get = {"gets": [{"type": "block", "gridId": grid, "min": COUNTERS_TERMINAL_MIN}]}
     terminal_before = _grid_ops(api, terminal_get)["gets"][0]
     if not terminal_before.get("success") or (terminal_before.get("data") or {}).get("customName") == COUNTERS_TERMINAL:
@@ -573,6 +582,10 @@ def p1_hnd_04(bench) -> None:
                                               f"&generation={old_generation}")
         bench.check("the paused source is captured and retained",
                     source.get("captured") is True and source.get("released") is False, json.dumps(source)[:200])
+        # SE-2228: the capture exported the client's packet ids and the target continues from them, so the source
+        # must not send the client anything until the handover ends (it sent an empty state sync every 0.4 s).
+        ids_at_pause = bench.cluster.node("node-1", f"/client-packet-ids?client={CLIENT_ID}")
+        paused_at = time.monotonic()
 
         transfers = _grid_ops(api, {"sets": [
             {"type": "inventory_transfer", "gridId": grid, "min": source_min, "inventoryIndex": 0, "itemId": item,
@@ -602,6 +615,13 @@ def p1_hnd_04(bench) -> None:
                     f"grew by {queued_after - queued_before}")
         state = bench.cluster.get(f"/registry/handovers?id={transfer}")["State"]
         bench.check("the registry did not advance while the capture pause was held", state in (0, "Begun"), str(state))
+        time.sleep(max(0.0, 1.5 - (time.monotonic() - paused_at)))
+        ids_later = bench.cluster.node("node-1", f"/client-packet-ids?client={CLIENT_ID}")
+        bench.record("counters-packet-ids", {"atPause": ids_at_pause, "later": ids_later})
+        bench.check("the source sent the switching client nothing after exporting its view",
+                    ids_at_pause.get("connected") is True
+                    and all(ids_later.get(key) == ids_at_pause.get(key) for key in ("stateSync", "streaming")),
+                    f"at the pause {ids_at_pause}, {time.monotonic() - paused_at:.1f} s later {ids_later}")
         source = bench.cluster.node("node-1", f"/status?transferId={transfer}&partition={partition}"
                                               f"&generation={old_generation}")
         bench.check("the source capture was not released while paused",
@@ -631,7 +651,20 @@ def p1_hnd_04(bench) -> None:
             return None
         return final == (COUNTERS_TOTAL_RAW - COUNTERS_TRANSFERS * COUNTERS_UNIT_RAW, COUNTERS_TRANSFERS * COUNTERS_UNIT_RAW)
 
-    bench.check("the final inventory amounts are exactly 45000000/19000000", _poll(converged, HANDOVER_TIMEOUT) is not None,
+    amounts_converged = _poll(converged, HANDOVER_TIMEOUT) is not None
+    # SE-2199 hosts-on 64000000/19000000: tell a stale client view from a real duplicate. Each node's own items for
+    # both inventories and its record of what the client holds (message id, unacknowledged deltas), pass or fail.
+    evidence = {"client": final}
+    for name, block_min in (("source", source_min), ("destination", destination_min)):
+        cell = ",".join(str(axis) for axis in block_min)
+        for node_id in ("node-1", "node-2"):
+            try:
+                evidence[f"{node_id}-{name}"] = bench.cluster.node(
+                    node_id, f"/inv-dupe-test-state?grid={grid}&cell={cell}&client={CLIENT_ID}")
+            except ClusterError as error:
+                evidence[f"{node_id}-{name}"] = str(error)[:300]
+    bench.record("counters-inventory-evidence", evidence)
+    bench.check("the final inventory amounts are exactly 45000000/19000000", amounts_converged,
                 f"{final[0]}/{final[1]}")
     bench.check("the final inventory total is conserved",
                 None not in final and sum(final) == COUNTERS_TOTAL_RAW, str(final))
@@ -694,6 +727,72 @@ def p1_hnd_04(bench) -> None:
 
 
 p1_hnd_04.split_step = "to-counters"
+
+
+def p1_hnd_04r(bench) -> None:
+    """SE-2228: a handover rolled back after its capture. The source held its sends to the client from the export on;
+    the rollback resumes them from the same packet ids, and the client's inventory view keeps up."""
+    (api, partition, _, _, grid, _, source_min, destination_min, item, amounts) = _counters(bench)
+    ids = lambda: bench.cluster.node("node-1", f"/client-packet-ids?client={CLIENT_ID}")
+    bench.cluster.node("node-2", "/cluster/debug/corrupt-import?field=DisplayName", "POST")
+    handover = _PausedHandover(bench, partition)
+    try:
+        pause = handover.wait_pause(label="rollback handover")
+        at_pause = ids()
+        time.sleep(1.5)
+        in_pause = ids()
+        bench.check("during the capture pause the source holds its sends to the client",
+                    at_pause.get("suspended") is True
+                    and all(in_pause.get(key) == at_pause.get(key) for key in ("stateSync", "streaming")),
+                    f"{at_pause} -> {in_pause}")
+        handover.release(pause["transferId"])
+        handover.finish()
+        bench.check("the corrupted import rolled the handover back", handover.error is not None,
+                    str(handover.result)[:200])
+    finally:
+        handover.release_all()
+        bench.cluster.node("node-2", "/cluster/debug/corrupt-import?field=", "POST")
+        bench.cluster.post("/registry/handover-blocked/clear?partition=" + str(partition))
+    owner = next((row["Node"] for row in _owners(bench) if row["Partition"] == partition), None)
+    bench.check("the partition stayed on node-1", owner == "node-1", str(owner))
+
+    after = {}
+
+    def resumed():
+        after.update(ids())
+        moved = (after.get("stateSync", 0) - at_pause.get("stateSync", 0)) % 256
+        return after.get("connected") and after.get("suspended") is False and moved > 0
+    bench.check("after the rollback the source sends to the client again, on from the held ids",
+                _poll(resumed, 30) is not None, f"at the pause {at_pause}, after {after}")
+
+    transfers = _grid_ops(api, {"sets": [
+        {"type": "inventory_transfer", "gridId": grid, "min": source_min, "inventoryIndex": 0, "itemId": item,
+         "destinationGridId": grid, "destinationMin": destination_min, "destinationInventoryIndex": 0,
+         "amountRaw": COUNTERS_UNIT_RAW} for _ in range(COUNTERS_TRANSFERS)]})
+    bench.record("rollback-transfers", transfers)
+    expected = (COUNTERS_TOTAL_RAW - COUNTERS_TRANSFERS * COUNTERS_UNIT_RAW, COUNTERS_TRANSFERS * COUNTERS_UNIT_RAW)
+    final = (None, None)
+
+    def converged():
+        nonlocal final
+        try:
+            final = tuple(amounts()[1])
+        except Exception:  # noqa: BLE001 - the client may briefly have no view of the grid
+            return None
+        return final == expected
+    bench.check("the client sees every inventory change made after the rollback",
+                _poll(converged, HANDOVER_TIMEOUT) is not None, f"{final[0]}/{final[1]}")
+    records = {name: bench.cluster.node("node-1", f"/inv-dupe-test-state?grid={grid}&cell="
+                                                  + ",".join(str(axis) for axis in block_min) + f"&client={CLIENT_ID}")
+               for name, block_min in (("source", source_min), ("destination", destination_min))}
+    bench.record("rollback-inventory-evidence", {"client": final, **records})
+    result = node_self_test(bench, "suspended-client-sends", node="node-1")
+    bench.check("node self-test section `suspended-client-sends` passes (resume, release and leaving lift the hold)",
+                bool(result.get("ok")) and "suspended-client-sends" in (result.get("ran") or []),
+                json.dumps(result)[:400])
+
+
+p1_hnd_04r.split_step = "to-counters"
 
 
 # -- P1-HND-05 ------------------------------------------------------------------------------
@@ -809,11 +908,21 @@ def p1_hnd_05(bench) -> None:
                     steady=[after_count, after_far], generation=new_generation)
 
 
+def p1_sav_10(bench) -> None:
+    """SE-2226: a partition's save folder goes with its last save, a node sweeps the empty ones at start, and the
+    save writers never lose a folder to a removal (node sections retention-deletes and host-save-store)."""
+    from scenarios_ext import assert_node_sections
+    assert_node_sections(bench, "partition folders removed with their last save; writers keep theirs",
+                         "retention-deletes", "host-save-store")
+
+
 SCENARIOS_SAVES = {
     "P1-SAV-03": (p1_sav_03, "adaptive save clock, ladder caps and a bounded save queue", "5"),
     "P1-SAV-09": (p1_sav_09, "replica fetch, resume and holder quarantine", "4"),
     "P1-SAV-08": (p1_sav_08, "keep-N retention and tombstones", "3"),
+    "P1-SAV-10": (p1_sav_10, "SE-2226: empty partition folders removed with their last save", "1"),
     "P1-SAV-06": (p1_sav_06, "handover tee survives a source kill", "4"),
     "P1-HND-04": (p1_hnd_04, "counter continuity across a paused handover", "3"),
+    "P1-HND-04R": (p1_hnd_04r, "a handover rolled back after capture resumes the client's sends", "3"),
     "P1-HND-05": (p1_hnd_05, "client-view prune and re-seed", "3"),
 }

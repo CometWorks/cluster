@@ -35,6 +35,9 @@ public static class AdminProtocol
         "GET /admin/v1/operations/{id}",
         "GET /admin/v1/rotation",
         "PUT /admin/v1/rotation",
+        "GET /admin/v1/roll",
+        "POST /admin/v1/roll",
+        "POST /admin/v1/roll/abort",
         "GET /admin/v1/client-diagnostics",
         "GET /admin/v1/config",
         "PUT /admin/v1/config",
@@ -173,6 +176,15 @@ public sealed record CloseNodeRequest(double? ForceAfterSeconds = null);
 public sealed record KillNodeRequest(string Node, long Epoch);
 
 public sealed record WorldAuthorityMoveRequest(double? ForceAfterSeconds = null);
+
+/// <summary>
+/// SE-2096: hand the World Authority to the warm standby. <c>Standby</c> names the expected standby node (any
+/// when null). The Gateway freezes the global commands for at most <c>MaxFreezeSeconds</c> (default 30, at most 40).
+/// </summary>
+public sealed record WorldAuthoritySwapRequest(
+    string? Standby = null,
+    double? MaxFreezeSeconds = null
+);
 
 /// <summary>One desired node slot: the registry-owned policy the executor actualizes.</summary>
 public sealed record AdminSlotSpec(string SlotKey, string Host, NodeRole Role, NodeGoal Goal);
@@ -437,7 +449,9 @@ public sealed record NodePlan(
     DateTimeOffset? RetryAt,
     int FailureCount,
     bool FailureAlert,
-    bool SpawnAllowed
+    bool SpawnAllowed,
+    // SE-2095: the deployment revision this slot spawns from; null is the deployment's own.
+    string? Revision = null
 );
 
 public sealed record RecoveryReadiness(
