@@ -755,6 +755,7 @@ public static class ClusterRuntime
         ClusterModChannelService.Install();
         PcuLedgerService.Install();
         RespawnCooldownService.Install();
+        ResumedClientRespawn.Install();
         ShipStorageService.Install();
         AdminSafeZones.Install();
         PromotionService.Install();
@@ -1102,6 +1103,7 @@ public static class ClusterRuntime
                             LocalSendMilliseconds = clockSend,
                             Serving = IsServing,
                             AccessLobby = AdminSafeZones.AccessLobby,
+                            LobbySpawn = AdminSafeZones.LobbySpawn,
                             DeploymentRevision = NodeProcessIdentity.Revision,
                             ConfigurationVerified = NodeProcessIdentity.Verified,
                             ConfigurationFailure = NodeProcessIdentity.Failure,
@@ -1198,6 +1200,22 @@ public static class ClusterRuntime
                     )
                     && linkLoss.ValueKind == JsonValueKind.Number
                         ? linkLoss.GetDouble()
+                        : 0;
+                // SE-2326: the region host's nodes catching up their voxel journal share its fetch budget.
+                VoxelJournalService.RegionFetchShare =
+                    heartbeat.RootElement.TryGetProperty("RegionFetchShare", out JsonElement share)
+                    && share.ValueKind == JsonValueKind.Number
+                        ? Math.Max(1, share.GetInt32())
+                        : 1;
+                // A region host's window (0 on the main host), parsed once: its nodes cap their voxel journal fetches
+                // (SE-2326), and the World Authority keeps their online players that long (SE-2310).
+                OnlinePlayersService.RegionHoldSeconds = VoxelJournalService.RegionHostHoldSeconds =
+                    heartbeat.RootElement.TryGetProperty(
+                        "RegionHostHoldSeconds",
+                        out JsonElement regionHold
+                    )
+                    && regionHold.ValueKind == JsonValueKind.Number
+                        ? regionHold.GetDouble()
                         : 0;
                 if (
                     heartbeat.RootElement.TryGetProperty(

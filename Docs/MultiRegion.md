@@ -308,11 +308,27 @@ link-loss window for that host, `holdSeconds` long (180 s by default). During th
   with its clients aboard instead of rolling back ([SE-2235](https://tasks.cometworks.se/tasks/SE-2235)).
   The Gateway logs `source-held` for it. It settles when the link comes back, or, once
   `holdSeconds` have passed since `source-held`, the target is declared dead and the source resumes.
+  While the target's host is inside its window, the window decides instead: its end declares the
+  target dead ([SE-2365](https://tasks.cometworks.se/tasks/SE-2365)).
 
 If the link comes back inside the window, the window closes, the relay reconnects and reconciles
 its sessions, held clients are re-attached and frozen players continue. Balancing resumes after
 30 s of quiet. A cut within those 30 s continues the old window, so a flapping link cannot hold a
-host forever. Nothing is lost.
+host forever. The region relay, the Gateway's hold of the relay's sessions and the nodes' hold of
+their clients continue their earlier hold the same way, so no player stays on a node the continued
+window has declared dead ([SE-2364](https://tasks.cometworks.se/tasks/SE-2364)). Nothing is lost.
+The window is kept with the Registry state, so a Gateway restart during a cut neither ends nor
+restarts it ([SE-2367](https://tasks.cometworks.se/tasks/SE-2367)).
+
+Size `holdSeconds` for the cuts the link really has, including planned ones such as a home
+connection that goes down for a minute or two every night. The window ends about 10 s plus
+`holdSeconds` after the cut starts (the lease TTL and the relay link's silence limit are 10 s each).
+If the link comes back and drops again within the 30 s of quiet, the second cut gets only what was
+left of the first window. With the default 180 s, a daily 2-minute cut leaves about 60 s for such a
+second drop; 300 s leaves about 180 s. A longer window delays the takeover in a real outage, and it
+also raises the held-source floor below, so a hung handover source keeps its players paused longer.
+A daily cut also lapses the region host's leases every day, which pauses balancing until 30 s after
+the link is back.
 
 If the window runs out, the Registry declares the region host's nodes dead and main-host nodes
 recover their partitions from the main-host save copies. Those areas roll back to their last save

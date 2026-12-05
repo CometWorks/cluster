@@ -1,0 +1,203 @@
+# Handover model
+
+`Handover.tla` models the handover of one partition between two regular nodes: the Registry's
+ownership row and handover record, the Gateway's handover flow with its abort path, the
+reconciliation pass that settles what the flow left behind, and the transfer records the source and
+the target keep. It is the clientless fenced handover; client switching is left out.
+
+The model reproduces [SE-2235](https://tasks.cometworks.se/tasks/SE-2235) on `main` and found two
+more defects, listed under [Findings](#findings).
+
+## Sources
+
+- `clustering-plan/Plan/Partitioning.md` §6.2 (state machine), §6.4, §6.5, §6.7 (failure matrix)
+- `clustering-plan/Plan/Orchestration.md` §3.3 (ownership states), §9.7 (mid-handover failures)
+- `Docs/Gateway/HandoverTransaction.md`, `Docs/Gateway/StateDurability.md`
+- `ClusterRegistry/GatewayRegistry.cs`: `Begin`, `IssueGrant`, `ValidateGrant`, `Activate`, `Commit`,
+  `Abort`, `FinalizeReconciliation`, `AbandonReconciliation`, `ExpireLeases`
+- `ClusterRegistry/DirectGateway.cs`: `FencedClientlessHandover`, `ReconcileHandover`,
+  `DecideReconciliation`
+- `Shared/Cluster/ClusterControlServer.cs`: `Capture`, `PrepareImport`, `Import`, `Commit`, `Discard`,
+  `ThawSource`, `ReleaseBegin`, `Status`
+- The SE-2235 fix: [cluster PR 263](https://github.com/CometWorks/cluster/pull/263), not merged when
+  the model was written
+
+Where the documents and the code differ, the model follows the code (`main` at `12466a7`):
+
+| Document | Code |
+| --- | --- |
+| Partitioning §6.2: six steps, the Registry sends Prepare, then Freeze, the source streams the snapshot to the target, the target reports Activated | The Gateway drives every step with a request to one node: capture (freeze and snapshot) on the source first, then prepare-import and import on the target, `Activate` and `Commit` in the Registry, commit on the target, release on the source |
+| Orchestration §3.3: the row is `HandoverPending(src, dst, gen+1)` during a handover | The row stays `Owned(src, gen)` until `Commit`; a separate `HandoverRecord` (Begun, Active, Committed, Aborted, and the Reconciled flag) carries the transaction |
+| Orchestration §9.7: source and target thaw or discard by themselves after `handoverResolveTimeout` (30 s) without a decision | No such timer on the nodes. A frozen source and a staged import wait for a request from the Gateway |
+| Partitioning §6.2: "registry WAL write is the commit point" | `Commit` is written with the coalesced flush (`GatewayRegistry.PersistInterval`, 60 s), like every Registry change. A killed Gateway can come back without it. The code calls that an accepted trade; what follows such a stop belongs to the cluster phases model (Models 5) |
+| Partitioning §6.2: step deadlines 2 s, 10 s, 5 s | Per-call timeouts of the Gateway's HTTP client; the import's deadline grows with the sector size |
+
+## Actors and state
+
+| Model | Meaning | Document | Code |
+| --- | --- | --- | --- |
+| `reg.owner` | The partition's ownership row: node, node epoch, generation. `"no node"` after a release | Orchestration §3.3 | `PartitionOwnership` |
+| `reg.node[n]` | Node row: epoch, Active or Dead, lease live | Orchestration §4.1 | `NodeRegistration` |
+| `reg.rec[t]` | Handover record of transfer `t`; `claimed` and `fenced` exist with the SE-2235 fix only | HandoverTransaction.md | `HandoverRecord` |
+| `grants` | One-time transfer grants, lost when the Gateway restarts | Partitioning §8.2 | `GatewayRegistry._grants` |
+| `gw` | The handover flow the Gateway is running: phase and transfer | Partitioning §6.2 | locals of `FencedClientlessHandover` (`begun`, `captured`, `prepared`, `committed`) |
+| `rc` | The reconciliation of one record: decided action and the calls still to make | Orchestration §9.7 | `ReconcileHandover` |
+| `alive[n]`, `epoch[n]` | Node process and its incarnation | Orchestration §4.1 | node process |
+| `live[n]` | Generation at which the node holds the partition as its owner, 0 if not | Partitioning §3.1 | `PartitionPersistence` owned generation |
+| `srcT[n][t]` | Source record: none, captured (frozen), released, thawed; tombstone with `CaptureFence` | Partitioning §6.4 | `m_sourceTransfers`, `Transfer.Released`, `Thawed` |
+| `tgtT[n][t]` | Target record: none, prepared, imported (staged, frozen), committed (live), discarded | Partitioning §6.5 | `m_targetTransfers`, `Transfer.Prepared`, `Imported`, `CommittedGeneration`, `Discarded` |
+| `msgs`, `resps` | Requests to nodes keyed by `(type, transfer, node, epoch, generation)` and the newest answer to each kind | Partitioning §6.2 | `/cluster/capture`, `prepare-import`, `import`, `commit`, `discard`, `thaw`, `release` |
+
+A node simulates the partition when it is up, `live[n] > 0` and it has no captured source record.
+The messages carry the transfer id and the generation; the partition id is left out because there is
+one partition.
+
+## Actions
+
+| Action | Meaning | Code |
+| --- | --- | --- |
+| `GwBegin` | Record the handover as Begun, ask the source to capture | `GatewayRegistry.Begin`, `FencedCapture` |
+| `GwCaptured`, `GwPrepared` | Issue a grant, send prepare-import, then import | `IssueGrant`, `PostGranted`, `ImportWithFallback` |
+| `GwImported`, `GwCommit` | `Activate`, then `Commit`: the row moves to the target at generation + 1 | `GatewayRegistry.Activate`, `Commit` |
+| `GwTargetCommitted`, `GwReleased` | Target commit answered, source release answered, record finalized | `PostCommittedWithRetry`, `FinalizeReconciliation` |
+| `GwGiveUpCommitted` | A failure after the commit cleans up nothing | the `catch` of `FencedClientlessHandover` with `committed` |
+| `GwFail`, `GwDiscardAcked`, `GwDiscardFailed`, `GwThawAcked`, `GwThawFailed` | Abort path before the commit: discard on the target, thaw on the source, `Abort` when both were answered. `main` thaws even when the discard failed; with the fix the Registry fences the target or the source stays frozen | the `catch` of `FencedClientlessHandover`, `GatewayRegistry.Abort`, `FenceTarget` (PR 263) |
+| `OnCapture` ... `OnRelease` | A node handles a request in flight | `ClusterControlServer` handlers, `GatewayRegistry.ValidateGrant` |
+| `Reconcile`, `RcLossy` | Probe both nodes and decide Wait, Abort, Complete or Recover | `ReconcileHandover`, `DecideReconciliation` |
+| `RcSend`, `RcAck`, `RcDone` | Make the decided calls in order, then `Abort`, `FinalizeReconciliation` or `AbandonReconciliation` | `ReconcileHandover` |
+| `RcFailHard`, `RcFailSpurious` | The pass ends on a refused call, a stopped node or a timeout; the next pass starts over | the `catch` in `ReconcileHandovers` |
+| `NodeCrash`, `NodeRestart` | A node process stops and loses its transfer records; it comes back with a new epoch | Orchestration §9.1 |
+| `LeaseLapse`, `Expire` | The Registry sees the lease of a stopped node lapse, then marks it Dead and releases its row at generation + 1 | `ExpireLeases` |
+| `Recover` | A live node claims the released row and loads the partition | `ClaimPartition`, Orchestration §9.1 |
+| `FencedPurge` | A node that is not the Registry's owner at its generation closes its copy | the fenced-orphan purge in `PartitionPersistence` |
+| `GatewayCrash` | The Gateway restarts: grants and the running flow are gone, the Registry keeps its state | Orchestration §9.5 |
+
+One Gateway activity runs at a time (`gw` and `rc` exclude each other), as the `_rotation` semaphore
+does for handovers and the automatic pass.
+
+## Simplifications and assumptions
+
+- One partition. Handovers of different partitions share no state in this protocol, and `Begin`
+  refuses a second handover of the same one.
+- Registry writes are durable when made. The code flushes them every 60 s (see Sources); a Gateway
+  killed inside that window is Models 5.
+- A node whose lease lapses has stopped. A node that runs on without a lease (a zombie) is Models 2.
+  `FencedPurge` is the only place where a running node learns that it lost the partition.
+- A request reaches only the incarnation it was sent to. `ValidateGrant` on `main` would accept a
+  handover grant from a restarted target (it checks the node id, not the record's target epoch), but
+  the node would have to restart and register within one request's timeout.
+- Recovery is one step, without the save catalog (Models 3).
+- The reconciliation probe reads the node's record in the step that decides. The calls that follow
+  are ordinary requests, so they can be late.
+- An answer is the newest one of its kind. A new call forgets the previous answer, so a caller never
+  acts on an answer from before its own call.
+- Not modeled: clients and the route switch, presync and delta capture, `HandoverBlocked` (it only
+  schedules), the sweep of finished transfer records, the held-source cap of PR 263 (a target that
+  stays up and unreachable forever), a Closed (draining) source.
+
+## Switches
+
+| Constant | `FALSE` | `TRUE` |
+| --- | --- | --- |
+| `LateImportFence` | `main` | The SE-2235 fix of PR 263: a presented grant claims the transfer, `FenceTarget`, grant validation refuses a fenced or settled record, a discard of an unknown transfer leaves a tombstone, reconciliation discards on "unknown transfer" too, the source is thawed only once the target was discarded or fenced |
+| `RecoverReleases` | `main` | Proposed fix of F1: reconciliation's Recover of a committed handover releases the frozen source instead of thawing it |
+| `CaptureFence` | `main` | Proposed fix of F2: a thaw of an unknown transfer leaves a tombstone on the source that refuses a later capture, and reconciliation sends that thaw when the source does not know the transfer |
+
+## Properties
+
+| | Property | Promise |
+| --- | --- | --- |
+| S1 | `OneSimulating` | At most one node simulates the partition |
+| S2 | `CommitNeedsRegistry` | A target's copy goes live only for a transfer the Registry committed |
+| S3 | `NoThawAndCommit` | No transfer is both thawed and committed: the source never thaws after the commit, and a copy captured before the source ran on is never promoted |
+| S4 | `RegistryKnowsLive` | A node that simulates the partition is the Registry's owner at that generation, so a stale generation is never live |
+| S5 | `NoCopyAfterThaw` | No target holds an imported copy of a transfer whose source thawed (SE-2235) |
+| S6 | `GenerationGrows` | The partition's generation never decreases |
+| L1 | `Settles` | A handover that began ends aborted, or committed and finalized |
+| L2 | `Unfreezes` | A frozen source copy is thawed or released, or its node stops |
+| L3 | `StagedResolves` | A prepared or imported target copy is committed or discarded, or its node stops |
+
+Liveness is checked under `FairSpec`: the Gateway's flow and passes, the request handlers, lease
+expiry and the purge keep running. Crashes, restarts, timeouts and recovery carry no fairness, and
+each kind of failure is bounded by its constant.
+
+## Runs
+
+2026-12-05, sirius (Linux), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. Constants are nodes,
+`MaxTransfers`, `MaxNodeCrashes`, `MaxGatewayCrashes`, `MaxSpuriousFails`. The rows not marked CI are
+the manual runs. "All fixes" has the three switches on; the `Main...` runs that expect a violation have only the named switch off.
+
+| Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Fixed.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 3,342,585, 731,373 | 4 s |
+| `FixedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes | L1 to L3 | pass | 831,532, 161,926 | 19 s |
+| `Main.cfg` (CI) | 2, 1, 2, 1, 1 | all off (`main`) | S2, S6 | pass | 4,666,267, 968,041 | 6 s |
+| `MainLateImport.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S5 | violated in 10 steps | 8,336, 3,123 | 1 s |
+| `MainStalePromotion.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S3 | violated in 14 steps | 49,977, 15,048 | 1 s |
+| `MainRecoverThaw.cfg` (CI) | 2, 1, 1, 1, 1 | `RecoverReleases` off | S1 | violated in 16 steps | 163,578, 41,204 | 1 s |
+| `MainLateCapture.cfg` (CI) | 2, 1, 1, 1, 1 | `CaptureFence` off | L2 | violated | 109,237, 33,906 | 4 s |
+| `FixedThreeNodes.cfg` | 3, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 8,880,340, 1,704,807 | 11 s |
+| `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | all fixes | S1 to S6 | pass | 126,556,248, 16,285,603 | 155 s |
+| `FixedLiveLarge.cfg` | 2, 1, 2, 1, 2 | all fixes | L1 to L3 | pass | 10,927,248, 2,323,014 | 278 s |
+| `FixedLiveTwoTransfers.cfg` | 2, 2, 1, 0, 0 | all fixes | L1 to L3 | pass | 19,102,206, 2,656,104 | 1,092 s |
+
+The safety runs use node symmetry. The state counts of the runs that end in a violation vary a
+little between runs, and so does the order of independent steps in their traces.
+
+With one switch off and the other two on, each variant violates only the properties named here:
+`LateImportFence` S3 and S5, `RecoverReleases` S1, S3 and S4, `CaptureFence` L2. On `main` S2 and S6
+hold within these bounds.
+
+## Findings
+
+### SE-2235 reproduced: a late import lands after the source thawed (S5, S3)
+
+`MainLateImport.cfg`, 10 steps: begin, capture, prepare, the import request is sent, the Gateway
+times out (`GwFail`), its discard gets no answer (`GwDiscardFailed`), `main` thaws the source anyway,
+and the import request still in flight is handled: its grant validates because `ValidateGrant` does
+not look at the handover's state. The source runs again and the target holds an imported copy. This
+is the trace of [SE-2235](https://tasks.cometworks.se/tasks/SE-2235).
+
+`MainStalePromotion.cfg` continues it: the Gateway does not record the abort because a cleanup call
+failed, so the record stays Begun. If the source then stops and its lease lapses, reconciliation
+finds no viable source and a ready target, and completes the handover. The copy that goes live was
+captured before the source thawed and ran on, so everything the source did since is lost, including
+what it saved. With `LateImportFence` both properties hold.
+
+There is no trace with two nodes simulating from SE-2235 alone: the late copy stays frozen until a
+commit, and reconciliation commits only when the source is gone.
+
+### F1. Reconciliation thaws the source of a committed handover (S1, S3, S4)
+
+Ticket: [SE-2327](https://tasks.cometworks.se/tasks/SE-2327)
+
+`MainRecoverThaw.cfg`, 16 steps: the Registry commits the handover (the row is the target's at
+generation + 1), the Gateway does not get the target's commit answered and gives up, the target
+stops. Reconciliation decides Recover for the committed record, and Recover thaws a frozen source
+whatever the record's state. The source now simulates the partition at a generation the Registry has
+moved past, while the row is released and another node recovers the partition from the newest save:
+two live copies until the source's fenced-orphan purge closes one. Partitioning §6.2 rules this out
+("the frozen copies never thaw").
+
+Code: `ReconcileHandover`, the last branch (`source.Status is { Released: false, Thawed: false }`
+leads to `thaw` for a committed record too). Checked by reading; not replayed on a rig.
+
+### F2. A capture that arrives after the abort freezes the source for good (L2)
+
+Ticket: [SE-2328](https://tasks.cometworks.se/tasks/SE-2328)
+
+`MainLateCapture.cfg`: the Gateway asks the source to capture and gives up on the call (a timeout,
+or the Gateway restarts). The source does not know the transfer yet, so the thaw finds nothing, or
+reconciliation sees a live owner without a record and aborts without a thaw. The record is Aborted.
+Then the capture request arrives and the source freezes the partition for a transfer nobody will
+settle: there is no record left to reconcile and no timer on the node. `Capture` checks the local
+generation, not the handover's state. The request has to overtake nothing on the node; it only has
+to be late, as the import body of SE-2235 was (34 s over a cut region link).
+
+Checked by reading; not replayed on a rig. What a later handover of the same partition does with the
+frozen members is not known.
+
+### Not filed
+
+- `ValidateGrant` accepts a handover grant from a new incarnation of the target (see
+  Simplifications). Comparing the receiver's epoch with the record's `TargetEpoch` would close it.
