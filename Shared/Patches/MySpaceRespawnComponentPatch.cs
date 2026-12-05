@@ -38,3 +38,22 @@ public static class MySpaceRespawnComponentPatch
         seam(player.Id);
     }
 }
+
+/// <summary>
+/// The server's answer to a client asking to respawn (on joining, after a death or after a failed respawn): vanilla
+/// reclaims a living body, or opens the respawn screen or respawns automatically as the world settings say. The seam
+/// <see cref="MySpaceRespawnComponentSeams.ClusterRespawnScreenRequest"/> can answer instead and skip vanilla. Inert
+/// while the seam is null.
+/// </summary>
+[HarmonyPatch(typeof(MySpaceRespawnComponent), "RespawnRequest_Implementation", new[] { typeof(int) })]
+public static class MySpaceRespawnComponentRespawnRequestPatch
+{
+    [HarmonyPrefix]
+    private static bool RespawnRequestPrefix(int serialId)
+    {
+        Func<ulong, int, bool> seam = MySpaceRespawnComponentSeams.ClusterRespawnScreenRequest;
+        return seam == null
+            || VRage.Network.MyEventContext.Current.IsLocallyInvoked
+            || seam(VRage.Network.MyEventContext.Current.Sender.Value, serialId);
+    }
+}
