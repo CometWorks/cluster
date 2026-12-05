@@ -125,6 +125,7 @@ internal sealed partial class GatewayRegistry
                         + "its nodes' leases lapse now, they are declared Dead and the main host recovers their partitions from saves"
                 );
             }
+            DiedOfLinkLossForLateSaveHold(node);
             if (_state.LinkLossDead.Add(new LinkLossDeadNode(node.Node, node.Epoch)))
             {
                 // Only epochs still registered matter (a handover in flight); older ones are dropped here.

@@ -549,6 +549,8 @@ internal static partial class SelfTest
     private static void TestRegionLinkLossRestart()
     {
         const string S = "region-link-loss";
+        TimeSpan configured = GatewayRegistry.LateSaveHold;
+        GatewayRegistry.LateSaveHold = TimeSpan.FromSeconds(300); // the default: the restart arms it for r1's partition
         string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
         try
         {
@@ -593,6 +595,11 @@ internal static partial class SelfTest
             now += TimeSpan.FromSeconds(10); // the Gateway is down 10 s; back at 25 s
             using (GatewayRegistry registry = Open())
             {
+                MultiHostCheck(
+                    registry.LateSaveHeldCount == 1,
+                    S,
+                    "restart: r1's partition is in the late-save hold after the restart"
+                );
                 RegionLinkState after = registry.LinkLossStatus().Single();
                 MultiHostCheck(
                     after is { State: "held", HoldSecondsLeft: 15 },
@@ -608,6 +615,11 @@ internal static partial class SelfTest
                     S,
                     "restart: the window ran out at its first end, not one window after the restart"
                 );
+                MultiHostCheck(
+                    registry.LateSaveHeldCount == 0,
+                    S,
+                    "restart: r1's partition does not wait out the late-save hold (its host cannot report)"
+                );
                 registry.Flush();
             }
             using (GatewayRegistry registry = Open())
@@ -620,6 +632,7 @@ internal static partial class SelfTest
         }
         finally
         {
+            GatewayRegistry.LateSaveHold = configured;
             Directory.Delete(directory, true);
         }
     }
