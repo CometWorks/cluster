@@ -307,6 +307,7 @@ internal static partial class SelfTest
         ("node-scaling", TestNodeScaling),
         ("retiring-loading-client", TestRetiringLoadingClient),
         ("rotation-forced-close", TestRotationForcedClose),
+        ("colocation-blocked", TestColocationBlocked),
         ("node-control-ids", TestNodeControlIds),
         ("node-control-states", TestNodeControlStates),
         ("node-control-policy", TestNodeControlPolicy),

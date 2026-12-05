@@ -136,7 +136,7 @@ internal static class MyProxyAntennaScanPatch
     }
 
     /// <summary>Metres from <paramref name="point"/> to the nearest local partition SURFACE, 0 inside one.</summary>
-    private static double DistanceToLocalContent(Vector3D point)
+    internal static double DistanceToLocalContent(Vector3D point)
     {
         BoundingSphereD[] spheres = Volatile.Read(ref m_localSpheres);
         // T-0140 ROOT CAUSE. This used to return PositiveInfinity here - "node owns nothing:
