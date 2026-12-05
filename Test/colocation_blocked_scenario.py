@@ -70,7 +70,9 @@ def run(bench) -> None:
     cluster.config.gateway_env.update(GATEWAY_ENV)
     bench.start_cluster(nodes=["wa-1", *NODES])
     for node in NODES:
-        _put_config(bench, node, {"offline.enabled": "false", "antenna.proxyColocationHideSeconds": str(HIDE_SECONDS)})
+        # A node without SE-2294 refuses the unknown key.
+        hide = {} if RED else {"antenna.proxyColocationHideSeconds": str(HIDE_SECONDS)}
+        _put_config(bench, node, {"offline.enabled": "false", **hide})
     api = bench.start_client(CLIENT_ID)
     bench.wait_spawned(CLIENT_ID)
 
