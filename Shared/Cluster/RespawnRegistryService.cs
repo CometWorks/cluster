@@ -842,7 +842,7 @@ public static class RespawnRegistryService
     /// (octahedron-test 2026-11-06 19:07:21-19:09:57Z, SE-1189). The same non-punitive reconnect the control-liveness rescue
     /// uses (ControlReassertService); DisconnectClient stays the fallback while the Gateway does not answer.
     /// </summary>
-    private static void ReconnectThroughGateway(ulong userId, string cause)
+    internal static void ReconnectThroughGateway(ulong userId, string cause)
     {
         Task.Run(() =>
         {

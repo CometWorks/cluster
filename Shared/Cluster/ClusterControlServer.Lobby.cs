@@ -69,7 +69,7 @@ internal sealed partial class ClusterControlServer
         try
         {
             request = JsonSerializer.Deserialize<LobbyRequest>(
-                context.Request.InputStream,
+                ClusterProtocol.HttpListenerBodyRead.ReadAll(context),
                 LobbyJson
             );
         }
@@ -202,7 +202,10 @@ internal sealed partial class ClusterControlServer
                 || m_partitions.HoldTopology
                 || m_partitions.Peek(partition).HasPending
             )
-                return new("conflict", "The station needs a stable, owned partition before moving.");
+                return new(
+                    "conflict",
+                    "The station needs a stable, owned partition before moving."
+                );
             return MoveLobbyStation(grid, request);
         }
         string status = "pending",
@@ -261,7 +264,10 @@ internal sealed partial class ClusterControlServer
                 local.GetCorner(corner).LengthSquared()
                 > MaximumStationRadiusMetres * MaximumStationRadiusMetres
             )
-                return new("invalid", "All station blocks must fit within 1 km of the grid origin.");
+                return new(
+                    "invalid",
+                    "All station blocks must fit within 1 km of the grid origin."
+                );
         BoundingBoxD here = grid.PositionComp.WorldAABB;
         var nearby = new List<MyEntity>();
         BoundingBoxD around = here.GetInflated(MoveClearanceMetres);
@@ -278,7 +284,10 @@ internal sealed partial class ClusterControlServer
         nearby.Clear();
         MyEntities.GetTopMostEntitiesInBox(ref there, nearby);
         if (nearby.Any(entity => entity != grid))
-            return new("invalid", "The station's bounds at the new site intersect an existing world entity.");
+            return new(
+                "invalid",
+                "The station's bounds at the new site intersect an existing world entity."
+            );
 
         MatrixD matrix = grid.WorldMatrix;
         matrix.Translation = target;
