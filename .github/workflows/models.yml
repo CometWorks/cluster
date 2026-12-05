@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 jobs:
-  # One job per model folder: the CI runs of all models together no longer fit one job's time limit.
+  # One job per model folder that has a run marked "ci" (the Template has none): the CI runs of all models together no longer fit one job's time limit.
   list:
     runs-on: ubuntu-latest
     outputs:
@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v6
       - id: list
         run: |
-          models=$(for f in Models/*/runs.txt; do basename "$(dirname "$f")"; done | jq -R . | jq -cs .)
+          models=$(grep -lE "[[:space:]]ci[[:space:]]*$" Models/*/runs.txt | xargs -n1 dirname | xargs -n1 basename | jq -R . | jq -cs .)
           echo "models=$models" >> "$GITHUB_OUTPUT"
 
   model:
