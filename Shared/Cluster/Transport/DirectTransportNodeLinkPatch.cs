@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using LiteNetLib;
+using LiteNetLib.Utils;
 using VRage.GameServices;
 
 namespace ClusterPlugin;
@@ -330,12 +331,14 @@ public static class DirectTransportNodeLinkPatch
             }
             return true;
         }
+        // SE-2194: a region relay appends its gateway id after the token; the main relay sends none.
+        string relayId = "";
         if (
             request.Data.AvailableBytes == 0
             || request.Data.GetString() != NodeLinkCodec.ProtocolKey
             || request.Data.AvailableBytes == 0
             || !NodeLinkAuth.Accepts(request.Data.GetString())
-            || request.Data.AvailableBytes != 0
+            || (request.Data.AvailableBytes != 0 && !TryReadRelayId(request.Data, out relayId))
         )
         {
             // Security.md §4.1/§4.3: the node⇄Gateway data link carries the registry-issued join
@@ -351,18 +354,50 @@ public static class DirectTransportNodeLinkPatch
         manager.ChannelsCount = Channels;
         NetPeer peer = request.Accept();
         peer.Tag = 0uL;
-        if (!nodeLink.TryConnect(peer))
+        if (!nodeLink.TryConnect(peer, relayId))
+        {
+            log(
+                "Refused a second cluster node link of relay '"
+                    + relayId
+                    + "' from "
+                    + request.RemoteEndPoint
+            );
             peer.Disconnect();
+        }
         else
         {
             m_physicalPeerExists = physicalPeerExists;
             m_server = __instance;
-            lock (GlobalSync)
-                m_globalPeer = peer;
-            GlobalLinkChanged?.Invoke(true);
-            log("Accepted cluster node link from " + request.RemoteEndPoint);
+            // Global and Plugin frames travel on the main relay's link only (SE-2194).
+            if (relayId.Length == 0)
+            {
+                lock (GlobalSync)
+                    m_globalPeer = peer;
+                GlobalLinkChanged?.Invoke(true);
+            }
+            log(
+                "Accepted cluster node link from "
+                    + request.RemoteEndPoint
+                    + (relayId.Length == 0 ? "" : " (region relay " + relayId + ")")
+            );
         }
         return false;
+    }
+
+    /// <summary>The optional relay id after the join token: one LiteNetLib string, 1..64 printable
+    /// characters, and nothing after it.</summary>
+    private static bool TryReadRelayId(NetDataReader data, out string relayId)
+    {
+        relayId = "";
+        if (!data.TryGetString(out string id) || data.AvailableBytes != 0)
+            return false;
+        if (id == null || id.Length == 0 || id.Length > 64)
+            return false;
+        foreach (char c in id)
+            if (c < 0x21 || c > 0x7E)
+                return false;
+        relayId = id;
+        return true;
     }
 
     public static void DisconnectedPostfix(
@@ -442,14 +477,14 @@ public static class DirectTransportNodeLinkPatch
                 );
                 return false;
             }
-            bool attached = nodeLink.Attach(packet.ClientId);
+            bool attached = nodeLink.Attach(packet.ClientId, peer);
             if (attached)
             {
                 log("Accepted client " + packet.ClientId + " through cluster node link");
                 SessionRequestQueued[packet.ClientId] = false;
                 sessionRequest(packet.ClientId);
             }
-            if (attached || nodeLink.Contains(packet.ClientId))
+            if (attached || nodeLink.Contains(packet.ClientId, peer))
                 peer.Send(
                     NodeLinkCodec.Write(NodeLinkMessage.AttachAck, packet.ClientId),
                     LinkChannel(packet.ClientId),
@@ -458,7 +493,7 @@ public static class DirectTransportNodeLinkPatch
         }
         else if (packet.Kind == NodeLinkMessage.Detach)
         {
-            if (nodeLink.Detach(packet.ClientId))
+            if (nodeLink.Detach(packet.ClientId, peer))
             {
                 AttachBindingRemoved?.Invoke(packet.ClientId);
                 connectionFailed(packet.ClientId, "Gateway detached client");
@@ -471,7 +506,9 @@ public static class DirectTransportNodeLinkPatch
         }
         else if (packet.Kind == NodeLinkMessage.Credit)
         {
-            foreach (PendingRelay pending in nodeLink.GrantCredit(packet.ClientId, packet.Credit))
+            foreach (
+                PendingRelay pending in nodeLink.GrantCredit(packet.ClientId, packet.Credit, peer)
+            )
                 peer.Send(pending.Data, pending.Channel, pending.Delivery);
         }
         else if (packet.Kind is NodeLinkMessage.AttachAck or NodeLinkMessage.DetachAck)
@@ -483,7 +520,7 @@ public static class DirectTransportNodeLinkPatch
             PluginMessageReceived?.Invoke(packet.Payload);
         else if (packet.Kind == NodeLinkMessage.Global)
             TestLinkDelay.Defer(() => GlobalMessageReceived?.Invoke(packet.Payload)); // SE-2193
-        else if (nodeLink.Contains(packet.ClientId))
+        else if (nodeLink.Contains(packet.ClientId, peer))
             enqueue(packet.Channel, packet.ClientId, packet.Payload);
         else
         {

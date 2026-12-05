@@ -164,24 +164,38 @@ internal static class NodeLinkCodec
     }
 }
 
+/// <summary>
+/// The node's view of its relay links. SE-2194: more than one relay may link (the main relay on the
+/// Registry's host and one per region host); each client is attached through exactly one of them,
+/// and its frames go back on that link. The first link a relay without a gateway id opens is the
+/// main one, which carries the Global and Plugin frames.
+/// </summary>
 internal sealed class NodeLinkState<TPeer>
     where TPeer : class
 {
+    /// <summary>More relays than any cluster has; a cap so a misbehaving peer cannot grow the set.</summary>
+    public const int MaximumPeers = 16;
+
     private readonly object m_sync = new object();
-    private readonly HashSet<ulong> m_clients = new HashSet<ulong>();
+    private readonly Dictionary<ulong, TPeer> m_clients = new Dictionary<ulong, TPeer>();
     private readonly Dictionary<ulong, int> m_credits = new Dictionary<ulong, int>();
     private readonly Dictionary<ulong, Queue<PendingRelay>> m_pending =
         new Dictionary<ulong, Queue<PendingRelay>>();
     private readonly Dictionary<ulong, int> m_pendingBytes = new Dictionary<ulong, int>();
-    private TPeer m_peer;
+    private readonly Dictionary<TPeer, string> m_peers = new Dictionary<TPeer, string>();
 
-    public bool TryConnect(TPeer peer)
+    /// <summary>Connects a relay link. <paramref name="relayId"/> is empty for the main relay; a second
+    /// link of the same relay id replaces nothing and is refused, as the single link was.</summary>
+    public bool TryConnect(TPeer peer, string relayId = "")
     {
         lock (m_sync)
         {
-            if (m_peer != null)
+            if (m_peers.Count >= MaximumPeers || m_peers.ContainsKey(peer))
                 return false;
-            m_peer = peer;
+            foreach (string id in m_peers.Values)
+                if (id == relayId)
+                    return false;
+            m_peers[peer] = relayId;
             return true;
         }
     }
@@ -189,19 +203,59 @@ internal sealed class NodeLinkState<TPeer>
     public bool IsLink(TPeer peer)
     {
         lock (m_sync)
-            return ReferenceEquals(m_peer, peer);
+            return m_peers.ContainsKey(peer);
     }
 
-    public bool Attach(ulong clientId)
+    /// <summary>The relay id a link said in its handshake ("" for the main relay); null when it is no link.</summary>
+    public string RelayOf(TPeer peer)
     {
         lock (m_sync)
-            return clientId != 0 && clientId != NodeLinkCodec.NodeLinkId && m_clients.Add(clientId);
+            return m_peers.TryGetValue(peer, out string id) ? id : null;
     }
 
-    public bool Detach(ulong clientId)
+    public int PeerCount
+    {
+        get
+        {
+            lock (m_sync)
+                return m_peers.Count;
+        }
+    }
+
+    /// <summary>Attaches a client through <paramref name="peer"/>. A client attached through another
+    /// link moves to this one (it reconnected through another relay): its queued frames are dropped,
+    /// and the result is true, as for a new attach.</summary>
+    public bool Attach(ulong clientId, TPeer peer = null)
     {
         lock (m_sync)
         {
+            if (clientId == 0 || clientId == NodeLinkCodec.NodeLinkId)
+                return false;
+            if (m_clients.TryGetValue(clientId, out TPeer current))
+            {
+                if (peer == null || ReferenceEquals(current, peer))
+                    return false;
+                m_credits.Remove(clientId);
+                m_pending.Remove(clientId);
+                m_pendingBytes.Remove(clientId);
+            }
+            m_clients[clientId] = peer ?? SinglePeer();
+            return true;
+        }
+    }
+
+    /// <summary>Detaches a client. With <paramref name="peer"/>, only when it is attached through that
+    /// link: a late Detach from the relay the client left does not detach it from the new one.</summary>
+    public bool Detach(ulong clientId, TPeer peer = null)
+    {
+        lock (m_sync)
+        {
+            if (
+                peer != null
+                && m_clients.TryGetValue(clientId, out TPeer current)
+                && !ReferenceEquals(current, peer)
+            )
+                return false;
             m_credits.Remove(clientId);
             m_pending.Remove(clientId);
             m_pendingBytes.Remove(clientId);
@@ -214,7 +268,7 @@ internal sealed class NodeLinkState<TPeer>
         lock (m_sync)
         {
             immediate = default(PendingRelay);
-            if (!m_clients.Contains(clientId))
+            if (!m_clients.ContainsKey(clientId))
                 return false;
             int credit = m_credits.GetValueOrDefault(clientId);
             if (credit >= relay.Data.Length)
@@ -234,11 +288,16 @@ internal sealed class NodeLinkState<TPeer>
         }
     }
 
-    public PendingRelay[] GrantCredit(ulong clientId, int bytes)
+    /// <summary>Credit from <paramref name="peer"/> counts only for a client attached through it.</summary>
+    public PendingRelay[] GrantCredit(ulong clientId, int bytes, TPeer peer = null)
     {
         lock (m_sync)
         {
-            if (!m_clients.Contains(clientId) || bytes <= 0)
+            if (
+                !m_clients.TryGetValue(clientId, out TPeer current)
+                || bytes <= 0
+                || (peer != null && !ReferenceEquals(current, peer))
+            )
                 return Array.Empty<PendingRelay>();
             int credit = (int)
                 Math.Min(int.MaxValue, (long)m_credits.GetValueOrDefault(clientId) + bytes);
@@ -268,33 +327,51 @@ internal sealed class NodeLinkState<TPeer>
     public bool Contains(ulong clientId)
     {
         lock (m_sync)
-            return m_clients.Contains(clientId);
+            return m_clients.ContainsKey(clientId);
+    }
+
+    /// <summary>Whether <paramref name="clientId"/> is attached through <paramref name="peer"/>.</summary>
+    public bool Contains(ulong clientId, TPeer peer)
+    {
+        lock (m_sync)
+            return m_clients.TryGetValue(clientId, out TPeer current)
+                && ReferenceEquals(current, peer);
     }
 
     public bool TryGetPeer(ulong clientId, out TPeer peer)
     {
         lock (m_sync)
-        {
-            peer = m_peer;
-            return peer != null && m_clients.Contains(clientId);
-        }
+            return m_clients.TryGetValue(clientId, out peer) && peer != null;
     }
 
+    /// <summary>Drops a link; returns the clients that were attached through it.</summary>
     public ulong[] Disconnect(TPeer peer)
     {
         lock (m_sync)
         {
-            if (!ReferenceEquals(m_peer, peer))
+            if (!m_peers.Remove(peer))
                 return Array.Empty<ulong>();
-            m_peer = null;
-            ulong[] clients = new ulong[m_clients.Count];
-            m_clients.CopyTo(clients);
-            m_clients.Clear();
-            m_credits.Clear();
-            m_pending.Clear();
-            m_pendingBytes.Clear();
-            return clients;
+            List<ulong> clients = new List<ulong>();
+            foreach (KeyValuePair<ulong, TPeer> entry in m_clients)
+                if (ReferenceEquals(entry.Value, peer))
+                    clients.Add(entry.Key);
+            foreach (ulong client in clients)
+            {
+                m_clients.Remove(client);
+                m_credits.Remove(client);
+                m_pending.Remove(client);
+                m_pendingBytes.Remove(client);
+            }
+            return clients.ToArray();
         }
+    }
+
+    /// <summary>The one link, for callers that predate several (a single-relay test harness).</summary>
+    private TPeer SinglePeer()
+    {
+        foreach (TPeer peer in m_peers.Keys)
+            return peer;
+        return null;
     }
 }
 

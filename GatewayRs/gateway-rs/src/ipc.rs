@@ -7,7 +7,7 @@
 //! other side (a full global-state snapshot on a live world is several MB).
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -18,8 +18,9 @@ use crossbeam_channel::Sender;
 use serde::{Deserialize, Deserializer, Serialize};
 use socket2::{Domain, SockAddr, Socket, Type};
 
-/// 2: `Fragment` (T-0229, 2026-09-24). Version 1 dropped every frame above 256 KiB.
-pub const VERSION: u32 = 2;
+/// 3: Hello names the relay (gateway id, region, token), `SessionsSnapshot`, and TCP framing for
+/// a region relay (SE-2194). 2: `Fragment` (T-0229, 2026-09-24). Version 1 dropped every frame above 256 KiB.
+pub const VERSION: u32 = 3;
 pub const MAXIMUM_MESSAGE: usize = 256 * 1024;
 const HEADER: usize = 6;
 /// `Fragment` body header: `[u32 id][u32 total][u32 offset]`.
@@ -54,6 +55,9 @@ pub mod types {
     pub const STEAM_EVENT: u16 = 21;
     pub const STEAM_PUBLISH: u16 = 22;
     pub const STEAM_SKINS: u16 = 23;
+    /// Rust -> C#, one-way, right after a (re)connect (SE-2194): `{sessions: [{clientId, session}]}`,
+    /// every client the relay still serves, so ClusterRegistry can reconcile after a link loss.
+    pub const SESSIONS_SNAPSHOT: u16 = 24;
     pub const STATUS: u16 = 30;
     pub const ENSURE_LINK: u16 = 40;
     pub const DROP_LINK: u16 = 41;
@@ -180,6 +184,9 @@ pub struct Config {
     pub join_token: String,
     pub accept_all: bool,
     pub node_link_channels: u8,
+    /// SE-2194: how long a lost IPC keeps the clients (forwarding on the last routing state) before
+    /// they are force-reconnected. 0: at once, as the local relay always does.
+    pub hold_seconds: f64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -562,11 +569,92 @@ pub struct SteamEvent {
 
 // ------------------------------------------------------------------ the connection
 
-/// A cheap, clonable handle for sending to ClusterRegistry from any thread. SOCK_SEQPACKET sends
-/// are atomic per message, so senders need no lock beyond the slot that holds the live socket.
+/// Where ClusterRegistry listens: its Unix SEQPACKET socket on the same host, or (SE-2194) a TCP
+/// address on the trusted link for a region relay on another host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpcEndpoint {
+    Unix(PathBuf),
+    Tcp(String),
+}
+
+impl IpcEndpoint {
+    /// `tcp://host:port` or a socket path.
+    pub fn parse(text: &str) -> IpcEndpoint {
+        match text.strip_prefix("tcp://") {
+            Some(address) => IpcEndpoint::Tcp(address.to_owned()),
+            None => IpcEndpoint::Unix(PathBuf::from(text)),
+        }
+    }
+
+    pub fn is_tcp(&self) -> bool {
+        matches!(self, IpcEndpoint::Tcp(_))
+    }
+}
+
+impl std::fmt::Display for IpcEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IpcEndpoint::Unix(path) => write!(f, "{}", path.display()),
+            IpcEndpoint::Tcp(address) => write!(f, "tcp://{address}"),
+        }
+    }
+}
+
+/// Who this relay is (SE-2194): sent in Hello. The main relay on the Registry's host has an empty
+/// id; a region relay names its hosts-file host and region and proves itself with the join token.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Identity {
+    pub gateway_id: String,
+    pub region: String,
+    pub token: String,
+}
+
+/// The TCP frame prefix: `[u32 length LE]` of the `[type][correlation][body]` frame that follows.
+const TCP_PREFIX: usize = 4;
+/// Socket buffers of a TCP link: about the bandwidth-delay product of 100 Mbit/s at 250 ms.
+const TCP_BUFFER: usize = 8 * 1024 * 1024;
+
+enum Conn {
+    /// SOCK_SEQPACKET: one message per send, atomic, so senders need no lock.
+    Seq(Socket),
+    /// TCP: a frame is written whole under the lock, so frames from different threads never interleave.
+    Tcp { socket: Socket, write: std::sync::Mutex<()> },
+}
+
+impl Conn {
+    fn send_frame(&self, frame: &[u8]) -> io::Result<()> {
+        match self {
+            Conn::Seq(socket) => socket.send(frame).map(|_| ()),
+            Conn::Tcp { socket, write } => {
+                let _guard = write.lock().unwrap();
+                let mut prefixed = Vec::with_capacity(TCP_PREFIX + frame.len());
+                prefixed.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+                prefixed.extend_from_slice(frame);
+                let mut sent = 0;
+                while sent < prefixed.len() {
+                    match socket.send(&prefixed[sent..]) {
+                        Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "relay IPC peer closed")),
+                        Ok(n) => sent += n,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn socket(&self) -> &Socket {
+        match self {
+            Conn::Seq(socket) | Conn::Tcp { socket, .. } => socket,
+        }
+    }
+}
+
+/// A cheap, clonable handle for sending to ClusterRegistry from any thread.
 #[derive(Clone, Default)]
 pub struct IpcSender {
-    slot: Arc<RwLock<Option<Arc<Socket>>>>,
+    slot: Arc<RwLock<Option<Arc<Conn>>>>,
     next_correlation: Arc<AtomicU32>,
     next_fragmented: Arc<AtomicU32>,
     pub sent: Arc<AtomicU64>,
@@ -590,38 +678,30 @@ impl IpcSender {
     /// Sends one message. Without a connection the message is dropped (and counted): nothing sent
     /// to a lost ClusterRegistry could be acted on, and it restates its state on reconnect.
     pub fn send_raw(&self, ty: u16, correlation: u32, body: &[u8]) -> bool {
-        let socket = self.slot.read().unwrap().clone();
-        let Some(socket) = socket else {
+        let conn = self.slot.read().unwrap().clone();
+        let Some(conn) = conn else {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return false;
         };
         let frame = encode(ty, correlation, body);
-        if frame.len() > FRAGMENT_ABOVE {
-            if frame.len() > MAXIMUM_REASSEMBLED {
-                eprintln!("ERROR: relay IPC message type {ty} of {} bytes exceeds {MAXIMUM_REASSEMBLED}; dropped", frame.len());
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-                return false;
+        if frame.len() > MAXIMUM_REASSEMBLED {
+            eprintln!("ERROR: relay IPC message type {ty} of {} bytes exceeds {MAXIMUM_REASSEMBLED}; dropped", frame.len());
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        let ok = match &*conn {
+            Conn::Seq(socket) if frame.len() > FRAGMENT_ABOVE => {
+                let id = self.next_fragmented.fetch_add(1, Ordering::Relaxed);
+                fragments(id, &frame).iter().all(|fragment| socket.send(fragment).is_ok())
             }
-            let id = self.next_fragmented.fetch_add(1, Ordering::Relaxed);
-            for fragment in fragments(id, &frame) {
-                if socket.send(&fragment).is_err() {
-                    self.dropped.fetch_add(1, Ordering::Relaxed);
-                    return false;
-                }
-            }
+            _ => conn.send_frame(&frame).is_ok(),
+        };
+        if ok {
             self.sent.fetch_add(1, Ordering::Relaxed);
-            return true;
+        } else {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
         }
-        match socket.send(&frame) {
-            Ok(_) => {
-                self.sent.fetch_add(1, Ordering::Relaxed);
-                true
-            }
-            Err(_) => {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-                false
-            }
-        }
+        ok
     }
 
     pub fn send_json(&self, ty: u16, correlation: u32, body: &impl Serialize) -> bool {
@@ -634,50 +714,92 @@ impl IpcSender {
         }
     }
 
-    fn set(&self, socket: Option<Arc<Socket>>) {
-        *self.slot.write().unwrap() = socket;
+    fn set(&self, conn: Option<Arc<Conn>>) {
+        *self.slot.write().unwrap() = conn;
+    }
+}
+
+/// How long the link may be silent before it counts as lost: 3 heartbeats on the local socket;
+/// on TCP `dead_after` (SE-2194: 10 s by default, against 220 ms RTT with retransmits).
+pub struct LinkOptions {
+    pub endpoint: IpcEndpoint,
+    pub identity: Identity,
+    pub dead_after: Duration,
+}
+
+impl LinkOptions {
+    pub fn local(path: PathBuf) -> LinkOptions {
+        LinkOptions { endpoint: IpcEndpoint::Unix(path), identity: Identity::default(), dead_after: HEARTBEAT * MISSED_LIMIT }
     }
 }
 
 /// Starts the connection thread: connect (retrying every 250 ms), Hello, heartbeats, receive.
 /// Decoded messages, `Ready` and `Lost` go to `inbound`.
-pub fn start(path: PathBuf, build: String, inbound: Sender<Inbound>) -> IpcSender {
+pub fn start(options: LinkOptions, build: String, inbound: Sender<Inbound>) -> IpcSender {
     let sender = IpcSender::default();
     let handle = sender.clone();
     std::thread::Builder::new()
         .name("relay-ipc".into())
-        .spawn(move || run(&path, &build, &handle, &inbound))
+        .spawn(move || run(&options, &build, &handle, &inbound))
         .expect("spawn relay-ipc thread");
     sender
 }
 
-fn connect(path: &Path) -> io::Result<Socket> {
-    let socket = Socket::new(Domain::UNIX, Type::SEQPACKET, None)?;
-    socket.connect(&SockAddr::unix(path)?)?;
-    socket.set_read_timeout(Some(HEARTBEAT))?;
-    Ok(socket)
+fn connect(endpoint: &IpcEndpoint) -> io::Result<Conn> {
+    match endpoint {
+        IpcEndpoint::Unix(path) => {
+            let socket = Socket::new(Domain::UNIX, Type::SEQPACKET, None)?;
+            socket.connect(&SockAddr::unix(path)?)?;
+            socket.set_read_timeout(Some(HEARTBEAT))?;
+            Ok(Conn::Seq(socket))
+        }
+        IpcEndpoint::Tcp(address) => {
+            use std::net::ToSocketAddrs;
+            let addr = address
+                .to_socket_addrs()?
+                .next()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{address} does not resolve")))?;
+            let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(socket2::Protocol::TCP))?;
+            socket.connect_timeout(&addr.into(), Duration::from_secs(5))?;
+            socket.set_tcp_nodelay(true)?;
+            socket.set_send_buffer_size(TCP_BUFFER)?;
+            socket.set_recv_buffer_size(TCP_BUFFER)?;
+            socket.set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(HEARTBEAT).with_interval(HEARTBEAT))?;
+            socket.set_read_timeout(Some(HEARTBEAT))?;
+            Ok(Conn::Tcp { socket, write: std::sync::Mutex::new(()) })
+        }
+    }
 }
 
-fn run(path: &Path, build: &str, sender: &IpcSender, inbound: &Sender<Inbound>) {
+fn run(options: &LinkOptions, build: &str, sender: &IpcSender, inbound: &Sender<Inbound>) {
     let mut waiting_logged = false;
     loop {
-        let socket = match connect(path) {
-            Ok(socket) => Arc::new(socket),
+        let conn = match connect(&options.endpoint) {
+            Ok(conn) => Arc::new(conn),
             Err(error) => {
                 if !waiting_logged {
-                    eprintln!("relay IPC: waiting for ClusterGateway at {} ({error})", path.display());
+                    eprintln!("relay IPC: waiting for ClusterGateway at {} ({error})", options.endpoint);
                     waiting_logged = true;
                 }
                 std::thread::sleep(RETRY);
                 continue;
             }
         };
+        if options.endpoint.is_tcp() {
+            // A peer that stops acknowledging ends the connection after the dead time, not the kernel's 15 minutes.
+            let _ = conn.socket().set_tcp_user_timeout(Some(options.dead_after));
+        }
         waiting_logged = false;
-        sender.set(Some(socket.clone()));
-        let hello = serde_json::json!({"version": VERSION, "role": "relay", "pid": std::process::id(), "build": build});
+        sender.set(Some(conn.clone()));
+        let identity = &options.identity;
+        let hello = serde_json::json!({
+            "version": VERSION, "role": "relay", "pid": std::process::id(), "build": build,
+            "gatewayId": identity.gateway_id, "region": identity.region, "token": identity.token,
+        });
         sender.send_json(types::HELLO, 0, &hello);
-        let reason = session(&socket, sender, inbound);
+        let reason = session(&conn, options.dead_after, sender, inbound);
         sender.set(None);
+        let _ = conn.socket().shutdown(std::net::Shutdown::Both);
         eprintln!("WARNING: relay IPC: ClusterGateway lost ({reason})");
         if inbound.send(Inbound::Lost { reason }).is_err() {
             return;
@@ -686,86 +808,126 @@ fn run(path: &Path, build: &str, sender: &IpcSender, inbound: &Sender<Inbound>) 
     }
 }
 
+/// Reads whole frames off either kind of connection.
+struct FrameReader {
+    buffer: Vec<std::mem::MaybeUninit<u8>>,
+    /// TCP only: bytes read but not yet a whole frame.
+    pending: Vec<u8>,
+    reassembler: Reassembler,
+}
+
+impl FrameReader {
+    fn new() -> Self {
+        FrameReader { buffer: vec![std::mem::MaybeUninit::<u8>::uninit(); MAXIMUM_MESSAGE], pending: Vec::new(), reassembler: Reassembler::default() }
+    }
+
+    /// Appends the complete frames now available to `out`. `Ok(false)`: nothing arrived (timeout).
+    fn read(&mut self, conn: &Conn, out: &mut Vec<Vec<u8>>) -> Result<bool, String> {
+        let read = match conn.socket().recv(&mut self.buffer) {
+            Ok(0) => return Err("ClusterGateway closed the socket".into()),
+            Ok(read) => read,
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => return Ok(false),
+            Err(error) => return Err(error.to_string()),
+        };
+        // SAFETY: recv initialised the first `read` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(self.buffer.as_ptr().cast::<u8>(), read) };
+        match conn {
+            Conn::Seq(_) => {
+                let Some((ty, _, body)) = decode(bytes) else {
+                    return Err(format!("short message ({read} bytes)"));
+                };
+                if ty == types::FRAGMENT {
+                    if let Some(complete) = self.reassembler.push(body) {
+                        out.push(complete);
+                    }
+                } else {
+                    out.push(bytes.to_vec());
+                }
+            }
+            Conn::Tcp { .. } => {
+                self.pending.extend_from_slice(bytes);
+                while self.pending.len() >= TCP_PREFIX {
+                    let length = u32::from_le_bytes(self.pending[..TCP_PREFIX].try_into().unwrap()) as usize;
+                    if !(HEADER..=MAXIMUM_REASSEMBLED).contains(&length) {
+                        return Err(format!("TCP frame of {length} bytes is outside {HEADER}..={MAXIMUM_REASSEMBLED}"));
+                    }
+                    if self.pending.len() < TCP_PREFIX + length {
+                        break;
+                    }
+                    out.push(self.pending[TCP_PREFIX..TCP_PREFIX + length].to_vec());
+                    self.pending.drain(..TCP_PREFIX + length);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
 /// One connection's life; returns why it ended.
-fn session(socket: &Socket, sender: &IpcSender, inbound: &Sender<Inbound>) -> String {
-    let mut buffer = vec![std::mem::MaybeUninit::<u8>::uninit(); MAXIMUM_MESSAGE];
+fn session(conn: &Conn, dead_after: Duration, sender: &IpcSender, inbound: &Sender<Inbound>) -> String {
     let mut last_received = Instant::now();
     let mut last_beat = Instant::now();
     let mut seq = 0u64;
     let mut ready = false;
-    let mut reassembler = Reassembler::default();
-    let mut assembled: Vec<u8>;
+    let mut reader = FrameReader::new();
+    let mut frames = Vec::new();
     loop {
         if last_beat.elapsed() >= HEARTBEAT {
             seq += 1;
             sender.send_json(types::HEARTBEAT, 0, &serde_json::json!({ "seq": seq }));
             last_beat = Instant::now();
         }
-        if last_received.elapsed() > HEARTBEAT * MISSED_LIMIT {
-            return format!("no message for {MISSED_LIMIT} heartbeats");
+        if last_received.elapsed() > dead_after {
+            return format!("no message for {} ms", dead_after.as_millis());
         }
-        let read = match socket.recv(&mut buffer) {
-            Ok(0) => return "ClusterGateway closed the socket".into(),
-            Ok(read) => read,
-            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => continue,
-            Err(error) => return error.to_string(),
-        };
-        last_received = Instant::now();
-        // SAFETY: recv initialised the first `read` bytes.
-        let mut frame = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), read) };
-        let Some((ty, _, body)) = decode(frame) else {
-            return format!("short message ({read} bytes)");
-        };
-        if ty == types::FRAGMENT {
-            match reassembler.push(body) {
-                Some(complete) => {
-                    assembled = complete;
-                    frame = &assembled;
-                }
-                None => continue,
-            }
+        match reader.read(conn, &mut frames) {
+            Ok(false) => continue,
+            Ok(true) => last_received = Instant::now(),
+            Err(reason) => return reason,
         }
-        let Some((ty, correlation, body)) = decode(frame) else {
-            return format!("short reassembled message ({} bytes)", frame.len());
-        };
-        let message = match ty {
-            types::HELLO => {
-                #[derive(Deserialize)]
-                struct Hello {
-                    version: u32,
-                    #[serde(default)]
-                    build: String,
-                }
-                match serde_json::from_slice::<Hello>(body) {
-                    Ok(hello) if hello.version == VERSION => {
-                        ready = true;
-                        Inbound::Ready { build: hello.build }
+        for frame in frames.drain(..) {
+            let Some((ty, correlation, body)) = decode(&frame) else {
+                return format!("short message ({} bytes)", frame.len());
+            };
+            let message = match ty {
+                types::HELLO => {
+                    #[derive(Deserialize)]
+                    struct Hello {
+                        version: u32,
+                        #[serde(default)]
+                        build: String,
                     }
-                    Ok(hello) => return format!("ClusterGateway speaks IPC version {}, this relay {VERSION}", hello.version),
-                    Err(error) => return format!("bad Hello: {error}"),
+                    match serde_json::from_slice::<Hello>(body) {
+                        Ok(hello) if hello.version == VERSION => {
+                            ready = true;
+                            Inbound::Ready { build: hello.build }
+                        }
+                        Ok(hello) => return format!("ClusterGateway speaks IPC version {}, this relay {VERSION}", hello.version),
+                        Err(error) => return format!("bad Hello: {error}"),
+                    }
                 }
+                types::HEARTBEAT => continue,
+                _ if !ready => return format!("message type {ty} before Hello"),
+                _ => match parse(ty, correlation, body) {
+                    Ok(message) => message,
+                    Err(DecodeError::Unknown(ty)) => {
+                        eprintln!("relay IPC: ignoring unknown message type {ty}");
+                        continue;
+                    }
+                    Err(error) if ty == types::CONFIG => {
+                        // Without a Config there is no data plane: fail loudly so the supervisor sees it.
+                        eprintln!("ERROR: relay IPC: unusable Config: {error}");
+                        std::process::exit(2);
+                    }
+                    Err(error) => {
+                        eprintln!("WARNING: relay IPC: message type {ty}: {error}");
+                        continue;
+                    }
+                },
+            };
+            if inbound.send(message).is_err() {
+                return "relay shutting down".into();
             }
-            types::HEARTBEAT => continue,
-            _ if !ready => return format!("message type {ty} before Hello"),
-            _ => match parse(ty, correlation, body) {
-                Ok(message) => message,
-                Err(DecodeError::Unknown(ty)) => {
-                    eprintln!("relay IPC: ignoring unknown message type {ty}");
-                    continue;
-                }
-                Err(error) if ty == types::CONFIG => {
-                    // Without a Config there is no data plane: fail loudly so the supervisor sees it.
-                    eprintln!("ERROR: relay IPC: unusable Config: {error}");
-                    std::process::exit(2);
-                }
-                Err(error) => {
-                    eprintln!("WARNING: relay IPC: message type {ty}: {error}");
-                    continue;
-                }
-            },
-        };
-        if inbound.send(message).is_err() {
-            return "relay shutting down".into();
         }
     }
 }
@@ -906,7 +1068,7 @@ mod tests {
         listener.bind(&SockAddr::unix(&path).unwrap()).unwrap();
         listener.listen(1).unwrap();
         let (tx, rx) = crossbeam_channel::unbounded();
-        let sender = start(path.clone(), "test".into(), tx);
+        let sender = start(LinkOptions::local(path.clone()), "test".into(), tx);
         let (peer, _) = listener.accept().unwrap();
         let mut buffer = [std::mem::MaybeUninit::<u8>::uninit(); 4096];
         let read = peer.recv(&mut buffer).unwrap();
@@ -915,7 +1077,7 @@ mod tests {
         assert_eq!(ty, types::HELLO);
         let hello: serde_json::Value = serde_json::from_slice(body).unwrap();
         assert_eq!(hello["role"], "relay");
-        peer.send(&encode(types::HELLO, 0, br#"{"version":2,"role":"registry","build":"b"}"#)).unwrap();
+        peer.send(&encode(types::HELLO, 0, format!(r#"{{"version":{VERSION},"role":"registry","build":"b"}}"#).as_bytes())).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Inbound::Ready { build: "b".into() });
         peer.send(&encode(types::PAUSED, 0, br#"{"paused":true}"#)).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Inbound::Paused(true));
@@ -925,5 +1087,67 @@ mod tests {
         assert!(!sender.connected());
         let (_again, _) = listener.accept().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// SE-2194: a region relay over TCP: length-prefixed frames, the identity in Hello, a frame larger
+    /// than a SEQPACKET message whole (no fragments), frames split across reads, and loss on silence.
+    #[test]
+    fn tcp_link_frames_identity_and_loss() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let identity = Identity { gateway_id: "us1".into(), region: "us".into(), token: "secret".into() };
+        let options = LinkOptions { endpoint: IpcEndpoint::parse(&format!("tcp://{address}")), identity, dead_after: Duration::from_secs(2) };
+        let sender = start(options, "test".into(), tx);
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let read_frame = |peer: &mut std::net::TcpStream| -> Vec<u8> {
+            let mut length = [0u8; 4];
+            peer.read_exact(&mut length).unwrap();
+            let mut frame = vec![0u8; u32::from_le_bytes(length) as usize];
+            peer.read_exact(&mut frame).unwrap();
+            frame
+        };
+        let hello = read_frame(&mut peer);
+        let (ty, _, body) = decode(&hello).unwrap();
+        assert_eq!(ty, types::HELLO);
+        let hello: serde_json::Value = serde_json::from_slice(body).unwrap();
+        assert_eq!((hello["gatewayId"].as_str(), hello["region"].as_str(), hello["token"].as_str()), (Some("us1"), Some("us"), Some("secret")));
+        let prefixed = |frame: Vec<u8>| -> Vec<u8> {
+            let mut out = (frame.len() as u32).to_le_bytes().to_vec();
+            out.extend(frame);
+            out
+        };
+        let reply = prefixed(encode(types::HELLO, 0, format!(r#"{{"version":{VERSION},"role":"registry","build":"b"}}"#).as_bytes()));
+        // Split across writes, mid-prefix and mid-body.
+        peer.write_all(&reply[..2]).unwrap();
+        peer.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        peer.write_all(&reply[2..9]).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let mut both = reply[9..].to_vec();
+        both.extend(prefixed(encode(types::PAUSED, 0, br#"{"paused":true}"#)));
+        peer.write_all(&both).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Inbound::Ready { build: "b".into() });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Inbound::Paused(true));
+        // A frame far above FRAGMENT_ABOVE goes out whole on TCP.
+        let big = vec![7u8; 3 * MAXIMUM_MESSAGE];
+        assert!(sender.send_raw(types::CLIENT_SEND, 0, &big));
+        loop {
+            let frame = read_frame(&mut peer);
+            let (ty, _, body) = decode(&frame).unwrap();
+            if ty == types::HEARTBEAT {
+                continue;
+            }
+            assert_eq!(ty, types::CLIENT_SEND);
+            assert_eq!(body.len(), big.len());
+            break;
+        }
+        // Silence past dead_after ends the connection even though the socket stays open.
+        let started = Instant::now();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Inbound::Lost { .. }));
+        assert!(started.elapsed() >= Duration::from_millis(1500));
+        assert!(!sender.connected());
+        let (_again, _) = listener.accept().unwrap();
     }
 }

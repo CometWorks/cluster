@@ -172,6 +172,9 @@ pub struct Shared {
     pub node: OnceLock<Mailbox<NodeCmd>>,
     /// The Steam frontend's worker (also the last entry of `workers`), when Steam is enabled.
     pub steam: OnceLock<Mailbox<WorkerCmd>>,
+    /// SE-2194: this relay's gateway id, sent in every node-link handshake; empty for the main relay
+    /// (the node treats that link as the one for Global and Plugin frames).
+    pub relay_id: String,
 }
 
 impl Shared {
@@ -186,7 +189,21 @@ impl Shared {
             workers: OnceLock::new(),
             node: OnceLock::new(),
             steam: OnceLock::new(),
+            relay_id: String::new(),
         }
+    }
+
+    /// Names a region relay (SE-2194).
+    pub fn named(mut self, relay_id: String) -> Self {
+        self.relay_id = relay_id;
+        self
+    }
+
+    /// Every client this relay serves, as `SessionsSnapshot` lists them.
+    pub fn sessions(&self) -> Vec<(u64, u64)> {
+        let mut sessions: Vec<(u64, u64)> = self.owners.read().unwrap().iter().map(|(&client, owner)| (client, owner.session)).collect();
+        sessions.sort_unstable();
+        sessions
     }
 
     pub fn paused(&self) -> bool {

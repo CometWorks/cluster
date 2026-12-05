@@ -260,9 +260,21 @@ STATE_LEGEND = ("Starting = launched, not serving yet; Serving = may host partit
 HOSTS_FILE_KEYS = frozenset({"version", "gateway", "worldAuthority", "hosts"})
 HOST_KEYS = frozenset({"serving", "spares", "ramFloorGb", "diskFloorGb"})
 #: T-0321 hosts file v2 (additive): where each host is and how the launcher reaches it.
-HOSTS_FILE_KEYS_V2 = HOSTS_FILE_KEYS | {"network"}
-HOST_KEYS_V2 = HOST_KEYS | {"address", "ssh", "runRoot", "serverEnv", "portSlots", "portBase", "executor"}
-NETWORK_KEYS = frozenset({"internalNetworks", "portBase", "networkWindows"})
+#: SE-2194 (Plan/MultiRegion.md §3) adds regions, gateways, hosts.<h>.region and network.regionLink, all optional.
+HOSTS_FILE_KEYS_V2 = HOSTS_FILE_KEYS | {"network", "regions", "gateways"}
+HOST_KEYS_V2 = HOST_KEYS | {"address", "ssh", "runRoot", "serverEnv", "portSlots", "portBase", "executor", "region"}
+NETWORK_KEYS = frozenset({"internalNetworks", "portBase", "networkWindows", "regionLink"})
+GATEWAY_KEYS = frozenset({"host", "steam", "direct", "publicAddress", "serverName"})
+REGION_KEYS = frozenset({"reserve", "displayName"})
+REGION_LINK_KEYS = frozenset({"rttMs", "mtu", "holdSeconds"})
+#: The main relay's region when no host names one (GatewayOptions.HomeRegion).
+HOME_REGION = "home"
+REGION_NAME = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
+#: Region relay k (0-based, in gateways order) reaches the Registry at <gateway address>:27216+B+k over TCP.
+RELAY_IPC_PORT = 27216
+#: A region relay's Direct Transport port on its host: 27116+B (the Gateway host's --listen default).
+DIRECT_PORT = 27116
+DEFAULT_HOLD_SECONDS = 180.0
 MAX_NODES_PER_HOST = 16
 #: Port slots per host: node i on a host has backend 28416+B+i and control 29416+B+i, i = 1..portSlots.
 DEFAULT_PORT_SLOTS = 16
@@ -487,12 +499,157 @@ def validate_hosts_file_v2(data: dict, here: str, root: Path | None = None) -> d
         for (first, _, end), (second, begin, _) in zip(entries, entries[1:]):
             if begin <= end:
                 problems.append(f"{first} and {second} share {address} with overlapping port slots")
+    region_link = _validate_region_link(network.get("regionLink"), problems)
+    regions, gateways = _validate_regions(data, hosts, normalized, gateway, base, problems)
     if problems:
         raise ClusterError("hosts file: " + "; ".join(problems))
     return {"version": 2, "gateway": gateway, "worldAuthority": authority,
             "network": {"internalNetworks": [str(net) for net in networks], "portBase": base,
-                        "networkWindows": list(windows)},
-            "hosts": normalized}
+                        "networkWindows": list(windows), "regionLink": region_link},
+            "regions": regions, "gateways": gateways, "hosts": normalized}
+
+
+def _validate_region_link(link, problems: list[str]) -> dict:
+    """network.regionLink: rttMs (0 = LAN), mtu, holdSeconds (180). deadSeconds is derived: the IPC of a region
+    relay counts as lost after max(10, 3 + 4 x RTT) seconds of silence (§4.2)."""
+    if link is None:
+        link = {}
+    if not isinstance(link, dict):
+        problems.append("network.regionLink must be an object")
+        link = {}
+    problems += [f"network.regionLink: unknown key {key!r}" for key in sorted(set(link) - REGION_LINK_KEYS)]
+    out = {}
+    for key, default, low, high in (("rttMs", 0, 0, 5000), ("mtu", None, 576, 9000), ("holdSeconds", DEFAULT_HOLD_SECONDS, 0, 3600)):
+        value = link.get(key, default)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high):
+            problems.append(f"network.regionLink.{key} must be a number {low}..{high}, not {value!r}")
+            value = default
+        out[key] = value
+    out["deadSeconds"] = max(10.0, 3 + 4 * out["rttMs"] / 1000)
+    return out
+
+
+def _bind(value, name: str, problems: list[str]) -> str | None:
+    """An "ip:port" bind of a gateway entry, or None."""
+    import ipaddress
+    if value is None:
+        return None
+    try:
+        host, port = str(value).rsplit(":", 1)
+        ipaddress.ip_address(host.strip("[]"))
+        if not 1 <= int(port) <= 65535:
+            raise ValueError
+        return str(value)
+    except ValueError:
+        problems.append(f"{name} must be \"ip:port\", not {value!r}")
+        return None
+
+
+def _validate_regions(data: dict, hosts: dict, normalized: dict[str, dict], gateway: str, base: int,
+                      problems: list[str]) -> tuple[dict, list[dict]]:
+    """SE-2194 (§3): the region of every host, the regions' reserves and one relay per gateways[] entry.
+
+    Each normalized gateway: host, region, main (the Registry host's relay), steam and direct ("ip:port" or
+    None), publicAddress, serverName (None: the admission name, with " <REGION>" for a region relay) and, for a
+    region relay, ipcListen (the Registry's TCP endpoint for it). Without "gateways" there is one implicit main
+    entry and the Gateway's flags decide its frontends, as before."""
+    home = hosts.get(gateway, {}).get("region") if isinstance(hosts.get(gateway), dict) else None
+    home = home if isinstance(home, str) else HOME_REGION
+    for name, out in normalized.items():
+        region = hosts[name].get("region", home)
+        if not isinstance(region, str) or not REGION_NAME.match(region):
+            problems.append(f"{name}: region must match {REGION_NAME.pattern}, not {region!r}")
+            region = home
+        out["region"] = region
+    raw_regions = data.get("regions", {})
+    regions: dict[str, dict] = {}
+    if not isinstance(raw_regions, dict):
+        problems.append("regions must be an object {region: {reserve}}")
+        raw_regions = {}
+    for name, entry in raw_regions.items():
+        if not isinstance(name, str) or not REGION_NAME.match(name):
+            problems.append(f"regions: {name!r} is not a region name")
+            continue
+        if not isinstance(entry, dict):
+            problems.append(f"regions.{name} must be an object")
+            continue
+        problems += [f"regions.{name}: unknown key {key!r}" for key in sorted(set(entry) - REGION_KEYS)]
+        display = entry.get("displayName", name.upper())
+        if not isinstance(display, str) or not display.strip():
+            problems.append(f"regions.{name}.displayName must be a non-empty string, not {display!r}")
+            display = name.upper()
+        regions[name] = {"reserve": _non_negative_int(entry.get("reserve"), f"regions.{name}.reserve", problems, 0, 1000),
+                         "displayName": display}
+    for region in {out["region"] for out in normalized.values()}:
+        regions.setdefault(region, {"reserve": 0, "displayName": region.upper()})
+    raw = data.get("gateways")
+    if raw is None:
+        raw = [{"host": gateway}]
+        implicit = True
+    else:
+        implicit = False
+    if not isinstance(raw, list) or not raw:
+        problems.append("gateways must be a non-empty list of {host, steam, direct, publicAddress, serverName}")
+        raw = []
+    gateways: list[dict] = []
+    for index, entry in enumerate(raw):
+        label = f"gateways[{index}]"
+        if not isinstance(entry, dict):
+            problems.append(f"{label} must be an object")
+            continue
+        problems += [f"{label}: unknown key {key!r}" for key in sorted(set(entry) - GATEWAY_KEYS)]
+        host = entry.get("host")
+        if host not in normalized:
+            problems.append(f"{label}: host {host!r} is not one of the hosts")
+            continue
+        main = host == gateway
+        direct = entry.get("direct")
+        if direct is True:
+            address = normalized[host].get("address") or "127.0.0.1"
+            direct = f"{address}:{DIRECT_PORT + normalized[host]['portBase']}"
+        server_name = entry.get("serverName")
+        if server_name is not None and (not isinstance(server_name, str) or not server_name.strip()):
+            problems.append(f"{label}: serverName must be a non-empty string, not {server_name!r}")
+            server_name = None
+        public = entry.get("publicAddress")
+        if public is not None:
+            import ipaddress
+            try:
+                ipaddress.ip_address(str(public))
+            except ValueError:
+                problems.append(f"{label}: publicAddress must be an IP literal, not {public!r}")
+                public = None
+        gateways.append({"host": host, "region": normalized[host]["region"], "main": main,
+                         # The main entry without "steam" keeps the Gateway's own Steam flag (implicit: today's start).
+                         "steam": _bind(entry.get("steam"), f"{label}.steam", problems),
+                         "steamSet": "steam" in entry and not implicit,
+                         "direct": _bind(direct, f"{label}.direct", problems),
+                         "publicAddress": public, "serverName": server_name})
+    by_host = [g["host"] for g in gateways]
+    by_region = [g["region"] for g in gateways]
+    problems += [f"gateways: host {h} has more than one gateway" for h in sorted({h for h in by_host if by_host.count(h) > 1})]
+    problems += [f"gateways: region {r} has more than one gateway" for r in sorted({r for r in by_region if by_region.count(r) > 1})]
+    if gateways and gateway not in by_host:
+        problems.append(f"gateways: the gateway host {gateway} needs an entry (its relay is the main one)")
+    serving_regions = {out["region"] for out in normalized.values() if out["serving"] > 0}
+    problems += [f"region {r} has serving nodes but no gateway" for r in sorted(serving_regions - set(by_region))]
+    # SE-2088: a second GameServer on the same public IP and query port takes the first one off the browser.
+    steam = [g for g in gateways if g["steam"]]
+    for i, first in enumerate(steam):
+        for second in steam[i + 1:]:
+            same_port = first["steam"].rsplit(":", 1)[1] == second["steam"].rsplit(":", 1)[1]
+            same_ip = (first["publicAddress"] is None or second["publicAddress"] is None
+                       or first["publicAddress"] == second["publicAddress"])
+            if same_port and same_ip:
+                problems.append(f"gateways {first['host']} and {second['host']} share Steam port"
+                                f" {first['steam'].rsplit(':', 1)[1]} on one public address (SE-2088); give them"
+                                " different ports or distinct publicAddress values")
+    names = [g["serverName"] for g in gateways if g["serverName"]]
+    problems += [f"gateways: serverName {n!r} is used twice" for n in sorted({n for n in names if names.count(n) > 1})]
+    for index, relay in enumerate(g for g in gateways if not g["main"]):
+        address = normalized[gateway].get("address") or "127.0.0.1"
+        relay["ipcListen"] = f"{address}:{RELAY_IPC_PORT + base + index}"
+    return regions, gateways
 
 
 def is_multi_host(spec: dict) -> bool:
@@ -1472,8 +1629,12 @@ class Cluster:
             **({"kickTimeoutSeconds": self.config.kick_timeout_seconds}
                if self.config.kick_timeout_seconds is not None else {})}))
         gateway += ["--admission", str(admission)]
-        if self.config.steam_listen:
-            gateway += ["--steam", self.config.steam_listen]
+        topology = self.config.topology() if multi else None
+        main_gateway = next((g for g in (topology or {}).get("gateways", []) if g["main"]), None)
+        steam_listen = main_gateway["steam"] if main_gateway and main_gateway["steamSet"] else self.config.steam_listen
+        if steam_listen:
+            gateway += ["--steam", steam_listen]
+        gateway += self.region_relay_args(topology)
         # T-0229: CLUSTER_RELAY=external moves the packet path to gateway-rs, which connects to the
         # Gateway's relay socket; the C# relay stays in the Gateway as the reference and fallback.
         relay_socket = self.config.root / "gateway-relay.sock"
@@ -1859,6 +2020,24 @@ class Cluster:
                 raise ClusterError(f"multi-host start not settled within {timeout:.0f}s: {line}")
             time.sleep(5)
         self.post("/resume")
+
+    def region_relay_args(self, topology: dict | None) -> list[str]:
+        """SE-2194: --region for the main relay and --region-relays with the relays the hosts file puts on
+        other hosts (ClusterRegistry RegionRelayOptions). Nothing for a single-region file."""
+        if topology is None:
+            return []
+        gateway = topology["gateway"]
+        args = ["--region", topology["hosts"][gateway]["region"]]
+        relays = [g for g in topology["gateways"] if not g["main"]]
+        if not relays:
+            return args
+        link = topology["network"]["regionLink"]
+        path = self.config.root / "region-relays.json"
+        path.write_text(json.dumps({"relays": [
+            {"id": g["host"], "region": g["region"], "ipcListen": g["ipcListen"], "steam": g["steam"],
+             "direct": g["direct"], "serverName": g["serverName"], "holdSeconds": link["holdSeconds"],
+             "deadSeconds": link["deadSeconds"]} for g in relays]}, indent=1) + "\n")
+        return args + ["--region-relays", str(path)]
 
     def gateway_rs_binary(self) -> Path:
         """gateway-rs: MAGNETAR_GATEWAY_RS, else the package's gateway-rs/ beside the packaged Gateway

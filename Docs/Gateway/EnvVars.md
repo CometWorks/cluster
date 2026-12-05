@@ -83,7 +83,9 @@ Environment-only:
 | `CLUSTER_STEAM_BOOT_BLOCK_SECONDS` | SE-1824: when a Steam client keeps playing a session the Gateway ended and still has not logged in 15 s after the first forced reconnect, the Gateway closes its Steam session and refuses its session requests and packets this long (default 20), so the client's Steam reports the connection failed and vanilla unloads cleanly and reconnects. Steam reports it about 15 s after the boot and the reconnector joins about 10 s later, so keep it between ~16 and ~25 |
 | `CLUSTER_NETWORK_WINDOW_GRACE_SECONDS` | hold continues this long after a window ends (default 30) |
 | `CLUSTER_FAULT_SILENCE_HOSTS` | T-0321 fault injection: path of a file with one host name per line (re-read each second); requests from nodes of those hosts (their `X-Cluster-Host`) and executor polls for them are aborted without an answer |
-| `CLUSTER_INTERNAL_NETWORKS` | CIDRs allowed for non-loopback `--direct` beside `--steam` |
+| `CLUSTER_INTERNAL_NETWORKS` | CIDRs allowed for non-loopback `--direct` beside `--steam`, and for the IPC addresses of region relays |
+| `CLUSTER_REGION` | SE-2194: the main relay's region (`--region`, default `home`); `/transport/status` shows it as `region` |
+| `CLUSTER_REGION_RELAYS` | SE-2194: JSON file of the region relays (`--region-relays`): `{"relays":[{id, region, ipcListen, steam, direct, serverName, holdSeconds, deadSeconds}]}`. `id` is the relay's host, `ipcListen` the TCP endpoint ClusterRegistry listens on for it, `steam`/`direct` its frontends (`ip:port` or null; `direct` needs `CLUSTER_ALLOW_TEST_ACCEPT_ALL` and a non-public bind), `serverName` its browser name (default: the admission name and the region in capitals), `holdSeconds` (180) and `deadSeconds` (10) as in RelayIpc.md. Needs `--relay external` and a join token. The CLI writes it from the hosts file |
 | `CLUSTER_ALLOW_TEST_ACCEPT_ALL` | the Security.md 3.6 guardrail: the explicit opt-in an accept-all frontend (`--direct`) requires, without which the Gateway refuses to start |
 | `CLUSTER_BINARY_VERSION` / `CLUSTER_REPLICATION_TABLE_HASH` | join-compatibility fencing |
 | `CLUSTER_WORLD` | the Gateway's copy of the split world. Its `Sandbox.sbc` settings and mod list, hashed at Gateway start, fence node admission (`Shared/Cluster/WorldSettingsHash.cs`) |
@@ -134,6 +136,9 @@ Environment-only:
 | `CLUSTER_RELAY` | `external` (default since 2026-09-24) runs the Gateway with `--relay external` and starts gateway-rs beside it under a restart loop (T-0229, RelayIpc.md); `kill`/`stop` end both. `internal` keeps the packet path in the C# Gateway (the reference and fallback, to be removed later) |
 | `MAGNETAR_GATEWAY_RS` | the gateway-rs binary (default: the package's `gateway-rs/gateway-rs` beside `MAGNETAR_GATEWAY_DLL`, else the checkout's `GatewayRs/target/release/gateway-rs` from `Build/build-gateway-rs.sh`) |
 | `CLUSTER_RELAY_WORKERS` | gateway-rs front workers (default: cores - 2, 1..8) |
+| `CLUSTER_RELAY_IPC` | gateway-rs: `tcp://host:port` makes it a region relay that dials ClusterRegistry over TCP (`--ipc`); a path is the Unix socket, as `CLUSTER_RELAY_SOCKET` / `--socket` |
+| `CLUSTER_RELAY_ID` / `CLUSTER_RELAY_REGION` | gateway-rs: a region relay's id (its host, `--gateway-id`, required over TCP) and region (`--region`) |
+| `CLUSTER_RELAY_TOKEN` | gateway-rs: the join token a region relay presents in `Hello` (else `CLUSTER_JOIN_TOKEN_CURRENT`); cluster-hostd sets it from `secrets/join.token` |
 | `GATEWAY_RS_FLUSH_US` | gateway-rs: how often a LiteNetLib endpoint with pending traffic is flushed, in µs (default 500). Packets queued within the interval share datagrams; an endpoint idle for the interval flushes at once. 0 flushes on every wake-up (lowest latency, about 8x the datagrams and 40 % more CPU in the relay bench) |
 | `CLUSTER_PORT_BASE` | offset added to every cluster port (default 0) |
 | `CLUSTER_SPLIT_STEP` | MagnetarWorld step that splits the template (default `to-split`) |
