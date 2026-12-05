@@ -242,6 +242,60 @@ internal static partial class SelfTest
                         S,
                         "flap: the window ran out 30 s after the first cut"
                     );
+                    // SE-2364: the region relay's hold counts on one clock with the window. Lost at 3 s, back at 20 s,
+                    // lost again at 33 s (within the 30 s quiet): it continues from 3 s and ends at 33 s, not before the
+                    // Registry declares the region nodes Dead (41 s here) plus a fresh 30 s.
+                    long T(double seconds) => TimeSpan.FromSeconds(seconds).Ticks;
+                    long since = ClusterPlugin.LinkLossHold.Start(T(33), T(20), T(3));
+                    MultiHostCheck(
+                        since == T(3) && since + T(30) <= T(41),
+                        S,
+                        "flap: the relay's hold continues from its first loss and ends by the window's end: "
+                            + TimeSpan.FromTicks(since).TotalSeconds
+                    );
+                    MultiHostCheck(
+                        ClusterPlugin.LinkLossHold.Start(T(51), T(20), T(3)) == T(51)
+                            && ClusterPlugin.LinkLossHold.Start(T(23), 0, 0) == T(23),
+                        S,
+                        "flap: a loss after the quiet, or without an earlier hold, starts a fresh hold"
+                    );
+                }
+            );
+
+            Scenario(
+                (registry, advance, m1, r1, r2, beat) =>
+                {
+                    // SE-2365: the Gateway's held-source cap asks LinkLossHolds before it declares a target Dead.
+                    MultiHostCheck(
+                        !registry.LinkLossHolds(r1.Node, r1.Epoch),
+                        S,
+                        "cap: a heartbeating region node is not held by a window (the cap may declare it Dead)"
+                    );
+                    advance(15);
+                    beat(m1);
+                    MultiHostCheck(
+                        registry.LinkLossHolds(r1.Node, r1.Epoch)
+                            && registry.LinkLossHolds(r2.Node, r2.Epoch)
+                            && !registry.LinkLossHolds(m1.Node, m1.Epoch)
+                            && !registry.LinkLossHolds(r1.Node, r1.Epoch + 1),
+                        S,
+                        "cap: inside the window the region nodes are held, the main node and another epoch are not"
+                    );
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r1")
+                            && registry.LinkLossStatus().Single().State == "held",
+                        S,
+                        "cap: the window still holds r1 when the cap would have fired"
+                    );
+                    advance(26); // the window opened at 10 s and ran out at 40 s
+                    beat(m1);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        !registry.LinkLossHolds(r1.Node, r1.Epoch) && !Active(registry, "r1"),
+                        S,
+                        "cap: the window's end declares r1 Dead; then the cap's pass aborts and thaws"
+                    );
                 }
             );
 
