@@ -271,6 +271,7 @@ internal sealed partial class DirectGateway
             {
                 kept++;
                 PushRouting(session);
+                WatchKeptSession(relay, session);
                 continue;
             }
             ended++;
@@ -312,6 +313,41 @@ internal sealed partial class DirectGateway
             );
     }
 
+    /// <summary>How long a session the region relay kept through its hold may stay unattached to its node.</summary>
+    internal static TimeSpan KeptAttachLimit = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// SE-2330 backstop: a session the relay kept through its hold is attached to its node again within
+    /// <see cref="KeptAttachLimit"/>, or it is reconnected (the client is told and rejoins) instead of being left in
+    /// the world with nothing arriving.
+    /// </summary>
+    private void WatchKeptSession(RelayContext relay, ClientSession session)
+    {
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(KeptAttachLimit);
+            if (
+                !_clients.TryGetValue(session.ClientId, out ClientSession? current)
+                || !ReferenceEquals(current, session)
+                || session.DisconnectReason != null
+                || session.SwitchingBackend
+                || !relay.Server.Connected
+                // Only a player who was in the world: a join still waiting (a paused Gateway, an admission) attaches
+                // on its own schedule.
+                || !session.WorldReady
+                || RelayPaused
+            )
+                return;
+            NodeLink? link = session.Link;
+            if (link != null && ReferenceEquals(session.AttachedLink, link))
+                return;
+            Console.WriteLine(
+                $"Client {session.ClientId} not attached to {link?.Endpoint.ToString() ?? "a node"} {KeptAttachLimit.TotalSeconds:0} s after region relay {relay.Id} came back; reconnecting it (SE-2330)"
+            );
+            ForceReconnect(session, "not attached after the region relay came back");
+        });
+    }
+
     private void OnRegionLinkState(RelayContext relay, JsonElement body)
     {
         IPEndPoint endpoint = EndpointParser.Parse(
@@ -336,6 +372,17 @@ internal sealed partial class DirectGateway
                     foreach (ClientSession session in connectedLink.Clients.Values)
                         if (ReferenceEquals(session.Relay, relay))
                         {
+                            // SE-2330: the link was down (or unknown: its loss may have fallen into a cut of the
+                            // relay's own link, which reports nothing). A node across hosts holds the client until an
+                            // Attach comes on the relay's new link, and an attachment from before would make
+                            // SendAttach skip it: cross-region players stayed frozen after a 60 s cut.
+                            lock (session.RelayLock)
+                            {
+                                if (ReferenceEquals(session.AttachedLink, connectedLink))
+                                    session.AttachedLink = null;
+                                if (ReferenceEquals(session.AttachingLink, connectedLink))
+                                    session.AttachingLink = null;
+                            }
                             SendAttach(connectedLink, session);
                             if (!session.SwitchingBackend)
                                 FlushClientBacklog(session);
