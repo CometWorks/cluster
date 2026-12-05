@@ -253,6 +253,48 @@ internal sealed partial class ClusterControlServer
             || (candidate[whole] & (0xff << (8 - bits))) == (bytes[whole] & (0xff << (8 - bits)));
     }
 
+    private static byte[] Gzip(byte[] body)
+    {
+        using var buffer = new MemoryStream();
+        using (
+            var gzip = new System.IO.Compression.GZipStream(
+                buffer,
+                System.IO.Compression.CompressionLevel.Fastest,
+                leaveOpen: true
+            )
+        )
+            gzip.Write(body, 0, body.Length);
+        return buffer.ToArray();
+    }
+
+    /// <summary>SE-2237 diagnostics: TCP_NODELAY of the connection serving <paramref name="context"/> (managed HttpListener).</summary>
+    private static string SocketNoDelay(HttpListenerContext context)
+    {
+        try
+        {
+            const System.Reflection.BindingFlags Field =
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            object connection = context.GetType().GetField("_connection", Field)?.GetValue(context);
+            return
+                connection?.GetType().GetField("_socket", Field)?.GetValue(connection)
+                    is System.Net.Sockets.Socket socket
+                ? socket.NoDelay.ToString()
+                : "unknown";
+        }
+        catch (Exception e)
+        {
+            return e.GetType().Name;
+        }
+    }
+
+    [ThreadStatic]
+    private static long t_receivedAtMs;
+
+    [ThreadStatic]
+    private static long t_loopIdleMs;
+
+    private long m_lastHandled;
+
     private void ListenLoop()
     {
         while (m_running)
@@ -261,6 +303,12 @@ internal sealed partial class ClusterControlServer
             {
                 HttpListenerContext context = m_listener.GetContext();
                 long started = Stopwatch.GetTimestamp();
+                // SE-2237: when this request was taken and how long the loop had waited for it, for the capture's log.
+                t_receivedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                t_loopIdleMs =
+                    m_lastHandled == 0
+                        ? -1
+                        : (started - m_lastHandled) * 1000 / Stopwatch.Frequency;
                 // SE-2192 test knob: a request from beyond the simulated region link is served a round trip later.
                 if (TestLinkDelay.DeferRequest(context, () => Serve(context, started)))
                     continue;
@@ -280,6 +328,7 @@ internal sealed partial class ClusterControlServer
                     continue;
                 Handle(context);
                 CountServed(context, started);
+                m_lastHandled = Stopwatch.GetTimestamp();
             }
             catch (HttpListenerException)
             {
@@ -1129,19 +1178,24 @@ internal sealed partial class ClusterControlServer
                 string text =
                     context.Request.QueryString["text"]
                     ?? throw new ArgumentException("Missing text query parameter");
-                bool delivered = Invoke(() =>
+                // SE-2199: the line is a broadcast the client keeps by its identity, so it reaches only a client this
+                // node already serves; the answer says which part was missing (identity, member) for the Gateway's log.
+                (bool delivered, long identity, bool member, bool known, bool ready) = Invoke(() =>
                 {
                     long identity = MySession.Static.Players.TryGetIdentityId(steamId);
+                    bool member = MyMultiplayer.Static?.Members.Contains(steamId) == true;
+                    bool known = ReplicationServerPatch.HasClient(steamId);
+                    bool ready = ReplicationServerPatch.IsClientReady(steamId);
                     if (identity == 0)
-                        return false;
+                        return (false, identity, member, known, ready);
                     MyVisualScriptLogicProvider.SendChatMessage(text, "Server", identity, "Blue");
-                    return true;
+                    return (true, identity, member, known, ready);
                 });
                 Write(
                     context,
                     200,
                     "application/json",
-                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { delivered }))
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { delivered, identity, member, known, ready }))
                 );
                 return;
             }
@@ -2249,6 +2303,18 @@ internal sealed partial class ClusterControlServer
                 Guid? transferId = OptionalTransferId(context);
                 uint? generation = OptionalGeneration(context, transferId);
                 bool allowRemoteUse = context.Request.QueryString["allowRemoteUse"] == "true";
+                // SE-2237: with the gateway's capture_call line, says whether a slow capture lost its time before the
+                // request reached this node (a new connection), waiting behind another request here, or in the capture.
+                Log(
+                    "capture_request transferId="
+                        + transferId
+                        + " partition="
+                        + partition
+                        + " receivedAtMs="
+                        + t_receivedAtMs
+                        + " loopIdleMs="
+                        + t_loopIdleMs
+                );
                 byte[] body = InvokePhase(
                     "capture",
                     transferId,
@@ -2294,7 +2360,29 @@ internal sealed partial class ClusterControlServer
                 // SE-2192 §9: the target fetches the sector from here; the gateway gets the rest.
                 if (transferId.HasValue && context.Request.QueryString["keep"] == "true")
                     body = KeepCapture(context, transferId.Value, body);
+                // SE-2237: a gateway on another host asks for it gzipped (see DirectGateway.FencedCapture).
+                int plainBytes = body.Length;
+                if (context.Request.QueryString["encoding"] == "gzip")
+                {
+                    body = Gzip(body);
+                    context.Response.Headers["X-Capture-Encoding"] = "gzip";
+                }
+                string noDelay = SocketNoDelay(context);
                 Write(context, 200, "application/octet-stream", body);
+                // SE-2237: when the answer went to the socket. Against the gateway's capture_call it says whether a
+                // slow remote capture waited here or on the way back (on the delayed rig it costs a round trip more).
+                Log(
+                    "capture_response transferId="
+                        + transferId
+                        + " writtenAtMs="
+                        + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                        + " bytes="
+                        + body.Length
+                        + " plainBytes="
+                        + plainBytes
+                        + " noDelay="
+                        + noDelay
+                );
                 return;
             }
 
@@ -3060,14 +3148,39 @@ internal sealed partial class ClusterControlServer
                         ?? throw new ArgumentException("Missing client query parameter")
                 );
                 string state = context.Request.QueryString["state"] ?? string.Empty;
-                if (ClusterSeams.HoldAdoptReady?.Invoke() == true)
-                    throw new InvalidOperationException("held by the test seam hold-adopt");
-                Invoke(() =>
+                bool adopt =
+                    bool.TryParse(context.Request.QueryString["adopt"], out bool adoptParsed)
+                    && adoptParsed;
+                int.TryParse(context.Request.QueryString["waitMs"], out int waitMs);
+                if (!adopt && waitMs <= 0)
                 {
-                    PrepareClientAdoption(client, state);
-                    return 0;
-                });
-                WriteText(context, 200, "ready\n");
+                    Invoke(() =>
+                    {
+                        PrepareClientAdoption(client, state);
+                        return 0;
+                    });
+                    WriteText(context, 200, "ready\n");
+                    return;
+                }
+                // SE-2237: held until the client is ready here (at most waitMs, then 503) and, with adopt, adopted in the
+                // same call: the Gateway sends one request per client instead of polling and asking again for the
+                // adoption, each a round trip across a region link. Off the listener thread, which serves the node's
+                // other control requests meanwhile.
+                Guid? adoptTransfer = OptionalTransferId(context);
+                ulong? adoptPartition = OptionalPartition(context, adoptTransfer);
+                uint? adoptGeneration = OptionalGeneration(context, adoptTransfer);
+                ThreadPool.QueueUserWorkItem(_ =>
+                    AdoptWhenReady(
+                        context,
+                        client,
+                        state,
+                        adopt,
+                        Math.Clamp(waitMs, 0, 20000),
+                        adoptTransfer,
+                        adoptPartition,
+                        adoptGeneration
+                    )
+                );
                 return;
             }
 
@@ -3208,13 +3321,15 @@ internal sealed partial class ClusterControlServer
                             "Missing committedGeneration query parameter"
                         )
                 );
+                // SE-2237: the clients the gateway dropped from the crew (never adopted here, disconnected).
+                ulong[] dropped = ParseClients(context.Request.QueryString["dropped"]);
                 InvokePhase(
                     "commit",
                     transferId,
                     partition,
                     () =>
                     {
-                        Commit(transferId, partition, generation, committedGeneration);
+                        Commit(transferId, partition, generation, committedGeneration, dropped);
                         return 0;
                     }
                 );
@@ -5400,6 +5515,10 @@ internal sealed partial class ClusterControlServer
             {
                 throw new InvalidOperationException("Client is not part of this transfer");
             }
+            if (transfer.Dropped.Contains(client) && !transfer.AdoptCounts.ContainsKey(client))
+            {
+                throw new InvalidOperationException("Client was dropped from this transfer");
+            }
             // Adoption is retried per client, so it must be idempotent per client rather than per
             // transfer: a retry for one client must not be answered with another client's count.
             if (transfer.AdoptCounts.TryGetValue(client, out int already))
@@ -5506,6 +5625,81 @@ internal sealed partial class ClusterControlServer
             transfer.AdoptCounts[client] = count;
         }
         return count;
+    }
+
+    private static void AdoptWhenReady(
+        HttpListenerContext context,
+        ulong client,
+        string state,
+        bool adopt,
+        int waitMs,
+        Guid? transferId,
+        ulong? partition,
+        uint? generation
+    )
+    {
+        try
+        {
+            Stopwatch waited = Stopwatch.StartNew();
+            while (true)
+            {
+                try
+                {
+                    if (ClusterSeams.HoldAdoptReady?.Invoke() == true)
+                        throw new InvalidOperationException("held by the test seam hold-adopt");
+                    Invoke(() =>
+                    {
+                        PrepareClientAdoption(client, state);
+                        return 0;
+                    });
+                    break;
+                }
+                catch (InvalidOperationException notReady)
+                {
+                    if (waited.ElapsedMilliseconds >= waitMs)
+                    {
+                        // SE-2237: logged, because the Gateway only retries a 503 until its budget runs out and a
+                        // client that never gets ready here left nothing in the log to say why (P3-HND-CREW).
+                        Log(
+                            "adopt-ready not ready client="
+                                + client
+                                + " transfer="
+                                + transferId
+                                + " waitedMs="
+                                + waited.ElapsedMilliseconds
+                                + " reason="
+                                + notReady.Message
+                        );
+                        WriteText(context, 503, "not ready: " + notReady.Message + "\n");
+                        return;
+                    }
+                    Thread.Sleep(20);
+                }
+            }
+            if (!adopt)
+            {
+                WriteText(context, 200, "ready\n");
+                return;
+            }
+            int count = InvokePhase(
+                "adopt",
+                transferId,
+                partition ?? 0,
+                () => AdoptClient(client, state, transferId, partition, generation)
+            );
+            WriteText(context, 200, "adopted " + count + " replicables\n");
+        }
+        catch (Exception e) when (e is not HttpListenerException)
+        {
+            Log(
+                "control request failed path=/cluster/adopt-ready client=" + client + " error=" + e
+            );
+            try
+            {
+                WriteText(context, 500, e + "\n");
+            }
+            catch (Exception) { }
+        }
     }
 
     private static void PrepareClientAdoption(ulong client, string state)
@@ -5757,10 +5951,24 @@ internal sealed partial class ClusterControlServer
         Guid transferId,
         ulong partitionId,
         uint generation,
-        uint committedGeneration
+        uint committedGeneration,
+        ulong[] dropped = null
     )
     {
         Transfer transfer = GetTarget(transferId, partitionId, generation);
+        if (dropped != null && dropped.Length != 0 && !transfer.Discarded)
+        {
+            int settled = transfer.Drop(dropped);
+            if (settled != 0)
+                Log(
+                    "commit drops client(s) "
+                        + string.Join(",", transfer.Dropped)
+                        + " transferId="
+                        + transferId
+                        + " partition="
+                        + partitionId
+                );
+        }
         if (!transfer.Imported || (!transfer.Clientless && !transfer.Adopted) || transfer.Discarded)
         {
             throw new InvalidOperationException("Transfer is not ready to commit");
@@ -5880,7 +6088,13 @@ internal sealed partial class ClusterControlServer
                 .ToHashSet();
         long tEvaluate = Stopwatch.GetTimestamp();
         if (!transfer.Clientless)
-            foreach (ulong adoptedClient in transfer.Clients)
+            // SE-2237: not for a client the gateway dropped, nor for one that left after its adoption: its view is gone
+            // with it, and the commit must not fail over it.
+            foreach (
+                ulong adoptedClient in transfer.Clients.Where(x =>
+                    !transfer.Dropped.Contains(x) && ReplicationServerPatch.HasClient(x)
+                )
+            )
                 ReplicationServerPatch.AddEntities(adoptedClient, committedMembers);
         long tAddEntities = Stopwatch.GetTimestamp();
         string report = m_partitions.ReportJson();
@@ -6866,15 +7080,34 @@ internal sealed partial class ClusterControlServer
         };
         // SE-2221: on the heartbeats' warm connection. A new client per call cost a TCP handshake on top of the request:
         // two round trips before every import to, and every save copy from, a node across the region link.
-        using StringContent content = new StringContent(
-            JsonSerializer.Serialize(validation),
-            System.Text.Encoding.UTF8,
-            "application/json"
-        );
-        using HttpResponseMessage response = ClusterRuntime
-            .RegistryClient.PostAsync(gateway + "/registry/grants/validate", content)
-            .GetAwaiter()
-            .GetResult();
+        string body = JsonSerializer.Serialize(validation);
+        HttpResponseMessage Validate()
+        {
+            using StringContent content = new StringContent(
+                body,
+                System.Text.Encoding.UTF8,
+                "application/json"
+            );
+            return ClusterRuntime
+                .RegistryClient.PostAsync(gateway + "/registry/grants/validate", content)
+                .GetAwaiter()
+                .GetResult();
+        }
+        HttpResponseMessage answer;
+        try
+        {
+            answer = Validate();
+        }
+        catch (HttpRequestException e) when (e.StatusCode == null)
+        {
+            // SE-2237: validating a grant changes nothing, so a transport failure is asked once more, on a new
+            // connection. The rig (1 % loss) found the pooled connection already reset by the Gateway's side
+            // ("Connection reset by peer" in the pool's usability check), and the import failed with it, rolling the
+            // handover back.
+            Log("grant validation failed on transport, asking again: " + e.Message);
+            answer = Validate();
+        }
+        using HttpResponseMessage response = answer;
         if (!response.IsSuccessStatusCode)
             throw new UnauthorizedAccessException("Registry rejected transfer grant");
     }
@@ -7104,9 +7337,37 @@ internal sealed partial class ClusterControlServer
         /// <summary>Client id -> replicables adopted for it, one entry per client that has adopted.</summary>
         public Dictionary<ulong, int> AdoptCounts = new Dictionary<ulong, int>();
 
-        /// <summary>Every client this transfer carries has been adopted on the target.</summary>
+        /// <summary>
+        /// SE-2237: the clients the gateway dropped from this crew. It disconnected them (their binding here goes with
+        /// the disconnect), so the commit does not wait for them, and none is adopted afterwards.
+        /// </summary>
+        public HashSet<ulong> Dropped = new HashSet<ulong>();
+
+        /// <summary>
+        /// Every client this transfer carries has been adopted on the target or dropped by the gateway, and at least one
+        /// was adopted: a crew nobody of which was adopted is rolled back, not committed.
+        /// </summary>
         public bool Adopted =>
-            Clients.Length != 0 && Clients.All(client => AdoptCounts.ContainsKey(client));
+            Clients.Any(client => AdoptCounts.ContainsKey(client))
+            && Clients.All(client => AdoptCounts.ContainsKey(client) || Dropped.Contains(client));
+
+        /// <summary>
+        /// SE-2237: settles the named clients of this crew as dropped; a name the transfer does not carry is ignored.
+        /// Idempotent (a retried commit names them again). Returns how many were newly dropped.
+        /// </summary>
+        public int Drop(IEnumerable<ulong> clients)
+        {
+            int settled = 0;
+            foreach (ulong client in clients)
+                if (Clients.Contains(client) && Dropped.Add(client))
+                {
+                    settled++;
+                    if (!AdoptCounts.ContainsKey(client))
+                        ClientStates.Remove(client);
+                }
+            return settled;
+        }
+
         public int ReleaseCount;
         public int DiscardCount;
         public uint CommittedGeneration;

@@ -130,6 +130,7 @@ internal static partial class ClusterSelfTest
         ("admin-player-markers", AdminPlayerMarkerRules),
         ("admin-menu", AdminMenuRules),
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
+        ("crew-commit", CrewCommitRules), // SE-2237
     };
 
     /// <summary>
