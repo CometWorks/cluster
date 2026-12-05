@@ -19,6 +19,15 @@ public static class ClusterConfig
     private static readonly Dictionary<string, string> Defaults = new Dictionary<string, string>
     {
         ["tee.async"] = "false",
+        // SE-2192 (MultiRegion.md §10): the region link's round trip in ms that cross-host timeouts allow for (LinkRtt
+        // takes the larger of it and the measured one). 0 = the measured round trip alone. The Gateway copies the
+        // deployment's regionLink.rttMs here, and the value is cluster-wide: every node, main-host ones included, scales
+        // its timeouts by it and takes the async handover tee at 50 ms or more. A per-node value is a follow-up.
+        ["regionLink.rttMs"] = "0",
+        // SE-2192 (MultiRegion.md §9), read by the GATEWAY per handover: where the target gets the sector. direct = from
+        // the source node (capture-result); via-gateway = the gateway carries it, as before; auto = direct only when both
+        // nodes are on the same host and it is not the gateway's (DirectGateway.DirectFetch).
+        ["handover.fetch"] = "auto",
         ["import.entitiesPerFrame"] = "0",
         // §5 staged import: legacy = one game-thread frame as before; staged = deserialise and the
         // round-trip compare on the handler thread, entity Init on workers, one activate frame.
@@ -82,6 +91,10 @@ public static class ClusterConfig
         // SE-1525: a store trade finishes against the node's banking replica and settles with the World Authority in the
         // background. false: every trade waits on the game thread for the WA to approve its debit, as before.
         ["store.asyncPayments"] = "true",
+        // SE-2193: a regular node's banking, faction and identity changes are decided against its replicas and sent to the
+        // World Authority in the background, in order, so its game thread never waits a round trip for the WA (a node on
+        // a remote host pays 200 ms or more for each). false: the game thread waits for every such command, as before.
+        ["wa.asyncCommands"] = "true",
         // SE-1909: a player's contract reservation at the World Authority that its origin has neither confirmed nor
         // released this long no longer blocks the offer or counts against the contract limit. A later confirmation
         // still installs the contract if nobody else took the offer in the meantime.
@@ -448,6 +461,20 @@ public static class ClusterConfig
         // (a dormant node runs at the full frame rate meanwhile) instead of 64 entries, 300-500 ms, twice a second.
         // Read per frame.
         ["voxel.applyMs"] = "8",
+        // SE-2326: the same before the node serves (its startup catch-up): nothing plays on it yet, so larger slices
+        // finish the replay sooner. A 27k-entry replay took 77 s of apply in 8 ms slices.
+        ["voxel.applyCatchUpMs"] = "50",
+        // SE-2326: bytes per second on the wire (compressed) the voxel journal fetches of a REGION host may use in all,
+        // 0 = no cap; main host nodes fetch over loopback and are never capped. The host's nodes that are behind split it
+        // (the Registry counts them, RegionFetchShare), so one node starting alone uses all of it. 5 MiB/s is the
+        // journal total the multi-region rehearsal's start ran at with no loss (five nodes at 1 MiB/s, 6-10 MB/s on the
+        // tunnel in all); 12-27 MB/s lost 10-35%. A late-day live journal (3.4 GB, about 300 MB compressed) takes a lone
+        // starter about a minute. Read per fetch.
+        ["voxel.regionFetchBytesPerSecond"] = "5242880",
+        // SE-2326: how long a node whose voxel replica is behind the World Authority (more than 64 entries, a storage not
+        // drained yet, or an asteroid not loaded yet) holds back its recovery claims so a caught-up node takes them.
+        // After this it claims anyway.
+        ["voxel.behindClaimHoldSeconds"] = "120",
         // SE-1893, WORLD AUTHORITY: the voxel journal compaction. Every day at compactAt (HH:mm, empty = no daily run) on
         // the wall clock of compactTimeZone (an IANA id such as Europe/Stockholm, or UTC) the WA saves each storage that
         // has journal entries as a base, one storage per frame, and deletes the entries every active node has applied.
@@ -658,6 +685,7 @@ public static class ClusterConfig
     {
         ["import.mode"] = new[] { "legacy", "staged" },
         ["recovery.mode"] = new[] { "inline", "staged" },
+        ["handover.fetch"] = new[] { "auto", "direct", "via-gateway" },
         // T-0120. Without this entry Normalize() has no branch that accepts a word: the key is not a
         // list, not an enumeration, its default is not true/false, so every PUT falls through to the
         // integer branch and throws "expects a non-negative integer, got off". The knob would have

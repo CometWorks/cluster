@@ -164,9 +164,18 @@ internal static class DirectTransportCodec
         return new NodeLinkPacket(kind, clientId, channel, reader.GetRemainingBytes(), delivery);
     }
 
-    public static bool TryDecodeNodeLinkHandshake(NetDataReader reader, out string joinToken)
+    public static bool TryDecodeNodeLinkHandshake(NetDataReader reader, out string joinToken) =>
+        TryDecodeNodeLinkHandshake(reader, out joinToken, out _);
+
+    // A region relay appends its id after the token (SE-2194); the main relay sends none.
+    public static bool TryDecodeNodeLinkHandshake(
+        NetDataReader reader,
+        out string joinToken,
+        out string relayId
+    )
     {
         joinToken = string.Empty;
+        relayId = string.Empty;
         if (
             reader.AvailableBytes == 0
             || reader.GetString() != NodeLinkKey
@@ -174,7 +183,12 @@ internal static class DirectTransportCodec
         )
             return false;
         joinToken = reader.GetString();
-        return reader.AvailableBytes == 0;
+        if (reader.AvailableBytes == 0)
+            return true;
+        if (!reader.TryGetString(out string? id) || reader.AvailableBytes != 0)
+            return false;
+        relayId = id ?? string.Empty;
+        return relayId.Length is > 0 and <= 64;
     }
 
     public static GatewayPacket DecodePacket(

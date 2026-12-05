@@ -326,6 +326,8 @@ public static class GlobalStateChannel
             bool answered = WaitThroughFreeze(pending.Task, timeoutMilliseconds);
             // SE-1883: a game thread waiting for the World Authority shows in the hitch line as wa_wait.
             HitchRecorder.Add(HitchRecorder.Bucket.WorldAuthorityWait, waitStarted);
+            if (!localAuthority)
+                GameThreadWaits.Note("wa:" + subsystem, waitStarted); // SE-2193
             if (!answered)
             {
                 Interlocked.Increment(ref m_timedOutCommands);
@@ -1207,6 +1209,19 @@ public static class GlobalStateChannel
             PendingResync.Add(subsystem);
             m_nextResync = 0;
         }
+    }
+
+    /// <summary>
+    /// SE-2326: whether this node holds a World Authority snapshot of <paramref name="subsystem"/> (always on the World
+    /// Authority itself). A node that has not received one yet does not know the subsystem's state, only that it is
+    /// empty so far.
+    /// </summary>
+    public static bool SnapshotReceived(string subsystem)
+    {
+        if (ClusterRuntime.IsWorldAuthority)
+            return true;
+        lock (Sync)
+            return States.TryGetValue(subsystem, out SubsystemState state) && state.Snapshots > 0;
     }
 
     private static SubsystemState State(string subsystem, long generation)

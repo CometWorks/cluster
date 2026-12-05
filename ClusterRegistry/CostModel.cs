@@ -207,7 +207,29 @@ internal sealed record CostModel(
     // SE-1134: a paced CLIENT move (tier 2) qualifies only if its load gain (overload reduction over the mean node
     // load, the pin log's gain=) is at least this much per second of its estimated migration lag (CostMs). Alpha's
     // move was gain 0.042 for a 15.2 s freeze of 3 clients. 0 = no such check (as before).
-    double ClientMinGainPerLagSecond = 0
+    double ClientMinGainPerLagSecond = 0,
+    // SE-2195 (clustering-plan Plan/MultiRegion.md §6, research §7): region affinity. With nodes in two regions or more, a
+    // balance unit's want(r) = its players in region r (by ingress relay) + RegionOwnerWeight x the PCU share of its
+    // owners whose home region is r. The region tier moves a unit to the region it wants most once that beats its
+    // current region by RegionHysteresis, has held for RegionConfirmSeconds, and its last region move is
+    // RegionMinDwellSeconds old; a load move pays RegionMsPerPlayer per unit of want it leaves behind. Inert at
+    // RegionMsPerPlayer 0 (the record default) and with one region; Deployed() turns it on with the researched values.
+    double RegionMsPerPlayer = 0,
+    double RegionOwnerWeight = 0,
+    double RegionHysteresis = 0,
+    double RegionConfirmSeconds = 0,
+    double RegionMinDwellSeconds = 0,
+    // SE-2268 (Plan/MultiRegion.md §16 option 4): a balance unit with a player aboard (bots in the ignore range below
+    // don't count) on a node of a region host stays there for the load, client and idle tiers unless that node's load
+    // is above RegionKeepPlayersMaxLoad (the pass's load unit: sim-us/s, so 900k is 90 % of a game thread; a sim-ratio
+    // dip counts in, see EffectiveNodeLoad). Not relative to the mean: a load move needs the source above the mean by
+    // the balance gate anyway, so that would keep nothing. Co-location, heavy moves and the region tier still move it.
+    // Each own-region handover freezes a region player for about 5 link round trips. Off by default.
+    bool RegionKeepPlayers = false,
+    long RegionKeepPlayersMaxLoad = 900_000,
+    // Clients that weigh 0 for regions (bots run beside the main host and are not latency sensitive): the sebot range.
+    ulong RegionIgnoreClientIdsFrom = 76561202000000000,
+    ulong RegionIgnoreClientIdsTo = 76561202999999999
 )
 {
     /// <summary>#1454: whether a component carrying <paramref name="clients"/> is heavy, given whether it was heavy on the
@@ -331,6 +353,12 @@ internal sealed record CostModel(
             // load per second of its freeze.
             SimRatioSustainSeconds = 10,
             ClientMinGainPerLagSecond = 0.01,
+            // SE-2195: the rule the SE-2191 replay proposed (Plan/MultiRegion.md §7.5); inert with one region.
+            RegionMsPerPlayer = 10_000,
+            RegionOwnerWeight = 0.5,
+            RegionHysteresis = 0.5,
+            RegionConfirmSeconds = 120,
+            RegionMinDwellSeconds = 600,
         };
 
     public static CostModel Load(string? path)
