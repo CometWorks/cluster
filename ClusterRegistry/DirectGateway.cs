@@ -5397,6 +5397,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             else
             {
+                // SE-2366: only a live node talks to the World Authority. A node declared Dead (a region host cut off
+                // past its hold window, whose partitions were recovered from saves) still runs until its heartbeat
+                // learns of the fence, and its outbox resends the commands of the whole cut when the link returns:
+                // payments and settlements of a timeline the takeover rolled back. A draining (Closed) node still asks.
+                if (source.State is not (NodeState.Active or NodeState.Closed))
+                    throw new InvalidDataException(
+                        $"Global frame from {source.Node} epoch {source.Epoch}, which is {source.State}"
+                    );
                 // SE-2096: a World Authority swap holds the regular nodes' frames for it.
                 if (
                     origin == source.Node
