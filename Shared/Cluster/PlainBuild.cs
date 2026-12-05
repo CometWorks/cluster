@@ -219,6 +219,14 @@ internal static class PlainBuild
             return;
         var patched = new Dictionary<Type, string>();
         string shared = null;
+        // import.stagePlainTrusted: Harmony ids of plugins whose patches were read and found safe to run on
+        // several builders at once
+        var trusted = new HashSet<string>(
+            (ClusterConfig.Get("import.stagePlainTrusted") ?? "")
+                .Split(',')
+                .Select(owner => owner.Trim())
+                .Where(owner => owner.Length > 0)
+        );
         foreach (MethodBase method in Harmony.GetAllPatchedMethods().ToList())
         {
             Type declaring = method.DeclaringType;
@@ -231,13 +239,15 @@ internal static class PlainBuild
                 .Prefixes.Concat(info.Postfixes)
                 .Concat(info.Transpilers)
                 .Concat(info.Finalizers)
-                .FirstOrDefault(patch => Foreign(patch.PatchMethod.Module.Assembly));
+                .FirstOrDefault(patch =>
+                    Foreign(patch.PatchMethod.Module.Assembly) && !trusted.Contains(patch.owner)
+                );
             if (foreign == null)
                 continue;
             string what = declaring.Name + "." + method.Name + " by " + foreign.owner;
             patched[declaring] = what;
             if (SharedClasses.Contains(declaring.Name))
-                shared ??= what;
+                shared = shared == null ? what : shared + ", " + what;
         }
         bool changed =
             patched.Count != s_patched.Count

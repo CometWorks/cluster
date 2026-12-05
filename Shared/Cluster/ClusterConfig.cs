@@ -41,6 +41,9 @@ public static class ClusterConfig
         // SE-2331: how many staged builds of plain grids (only base-game code in their Init, see PlainBuild) may run
         // at once, beside the one-at-a-time builds of everything else. Up to 1 = off: every build takes its turn.
         ["import.stagePlainWorkers"] = "1",
+        // Harmony ids, comma separated, of plugins whose patches may run on several builders at once. Performance:
+        // its patch on MyCubeGrid.AddCubeBlock only invalidates a conveyor cache behind a reader-writer lock.
+        ["import.stagePlainTrusted"] = "Performance",
         // T-0392, staged only: 0 = activate every staged entity in ONE game-thread frame (as before);
         // N>0 = at most N per frame (whole physical groups: rotor/piston/connector/landing gear never
         // split, a larger group is one frame), then a final frame for partition adopt, the remaining
