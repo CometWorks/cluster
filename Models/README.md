@@ -11,6 +11,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | Model | Covers |
 | --- | --- |
 | [Handover](Handover/README.md) | The partition handover transaction, its abort and reconciliation paths, and partition ownership |
+| [SaveCatalog](SaveCatalog/README.md) | Save registration and its write fence, lineage, the covering set of a recovery, and retention |
 
 ## Running
 
