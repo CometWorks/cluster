@@ -6,7 +6,7 @@ On the rehearsal's live Octahedron world (0.3.55, real 138 ms link, 0% loss) a p
 (150) grids of ``SE2331_BLOCKS`` (300) blocks, a few metres apart in one partition, half of them slowly spinning so the
 target's round-trip gate runs its full compare as for ships in use. The partition moves main -> remote once, then
 ``SE2331_ROUNDS`` (3) times each between the two remote nodes and between the two main-host nodes (``handover.fetch``
-auto), clientless.
+auto), clientless. ``SE2331_CONFIG`` sets handover config keys for the run (a fix to try).
 
 Recorded per leg: the transfer's state times, the freeze (captured -> active), the body bytes and whether the body went
 node to node (the Gateway's ``fetch=direct``), and the target's ``handover_phase`` lines summed per phase (game-thread
@@ -30,6 +30,8 @@ GRIDS = int(os.environ.get("SE2331_GRIDS", "150"))
 BLOCKS = int(os.environ.get("SE2331_BLOCKS", "300"))
 ROUNDS = int(os.environ.get("SE2331_ROUNDS", "3"))
 SPACING_M = float(os.environ.get("SE2331_SPACING_M", "25"))
+# e.g. "import.stageWorkers=4,import.activatePerFrame=50": handover config for the whole run, to try a fix
+CONFIG = dict(kv.split("=", 1) for kv in os.environ.get("SE2331_CONFIG", "").split(",") if kv)
 ORIGIN = 900_000.0
 MR = os.environ.get("CLUSTER_MR") == "1"
 MAIN, REMOTE = (("node-1", "node-2"), ("node-3", "node-4")) if MR else (("node-3", "node-4"), ("node-1", "node-2"))
@@ -115,7 +117,7 @@ def p2_region_big_handover(bench) -> None:
                                                              - states["captured"], 1),
                                            "totalMs": round(states["released"] - states["begun"], 1)})
 
-    bench.cluster.handover_config({"handover.fetch": "auto"})
+    bench.record("config", bench.cluster.handover_config({"handover.fetch": "auto", **CONFIG}))
     move("main-main", MAIN[0], MAIN[1])
     move("main-remote", MAIN[1], REMOTE[0])
     for _ in range(ROUNDS):
