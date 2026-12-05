@@ -210,6 +210,8 @@ internal sealed partial class DirectGateway
     /// </summary>
     private void OnRegionRelayLost(RelayContext relay, string reason)
     {
+        if (!_running)
+            return;
         foreach (ManualResetEventSlim up in relay.Links.Values)
             up.Reset();
         int held = _clients.Values.Count(session => ReferenceEquals(session.Relay, relay));

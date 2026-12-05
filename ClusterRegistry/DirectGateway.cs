@@ -728,6 +728,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             _back.Stop();
         }
         catch { }
+        // The relays go first: a relay dropped while the node links' events are disposed reached OnRelayLost on a
+        // disposed event (ObjectDisposedException on the accept loop thread, self-test teardown).
+        try
+        {
+            _relay?.Dispose();
+            _regionSweep?.Dispose();
+            _playerRegionTimer?.Dispose();
+            _playerRegions?.Save();
+            foreach (RelayContext region in _regionRelays)
+                region.Server.Dispose();
+        }
+        catch { }
         foreach (NodeLink link in _nodes.Values)
             link.Connected.Dispose();
         _clients.Clear();
@@ -740,16 +752,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         try
         {
             _steamPublishTimer?.Dispose();
-        }
-        catch { }
-        try
-        {
-            _relay?.Dispose();
-            _regionSweep?.Dispose();
-            _playerRegionTimer?.Dispose();
-            _playerRegions?.Save();
-            foreach (RelayContext region in _regionRelays)
-                region.Server.Dispose();
         }
         catch { }
     }
