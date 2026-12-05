@@ -13,10 +13,16 @@ use cluster_storage::wire::{Condition, Status, UploadId};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// A fresh root under the build's temporary folder (on disk; /tmp may be RAM).
+/// A fresh root under the build's temporary folder (on disk; /tmp may be RAM). Roots of earlier runs of
+/// the same test go first, so the folder holds one run's data at most.
 fn root(name: &str) -> PathBuf {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("storage-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    for stale in std::fs::read_dir(tmp).into_iter().flatten().flatten() {
+        if stale.file_name().to_string_lossy().starts_with(&format!("storage-{name}-")) {
+            let _ = std::fs::remove_dir_all(stale.path());
+        }
+    }
+    let root = tmp.join(format!("storage-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     root
 }
