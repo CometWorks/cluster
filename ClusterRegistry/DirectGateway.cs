@@ -12717,7 +12717,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             HeldSourceCapOverride
             ?? (HeldSourceFloor > registry.LeaseTtl ? HeldSourceFloor : registry.LeaseTtl);
         TimeSpan held = now - since;
-        if (held >= cap)
+        // SE-2365: inside the link-loss window of the target's host the window decides. Its end declares the target
+        // Dead and the next pass aborts and thaws; a return inside it lets the handover finish.
+        bool window =
+            held >= cap && registry.LinkLossHolds(handover.TargetNode, handover.TargetEpoch);
+        if (held >= cap && !window)
         {
             if (
                 registry.DeclareDead(
@@ -12742,7 +12746,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             Console.WriteLine(
                 $"Partition {handover.Partition} stays frozen on {handover.SourceNode}: the target {handover.TargetNode} epoch "
                     + $"{handover.TargetEpoch} claimed handover {handover.Id} and cannot be reached; held {held.TotalSeconds:F0} s of "
-                    + $"{cap.TotalSeconds:F0} s, then the target is declared dead and the source thaws"
+                    + (
+                        window
+                            ? $"{cap.TotalSeconds:F0} s, waiting for the link-loss window of the target's host (SE-2365)"
+                            : $"{cap.TotalSeconds:F0} s, then the target is declared dead and the source thaws"
+                    )
             );
         }
     }

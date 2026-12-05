@@ -308,11 +308,15 @@ link-loss window for that host, `holdSeconds` long (180 s by default). During th
   with its clients aboard instead of rolling back ([SE-2235](https://tasks.cometworks.se/tasks/SE-2235)).
   The Gateway logs `source-held` for it. It settles when the link comes back, or, once
   `holdSeconds` have passed since `source-held`, the target is declared dead and the source resumes.
+  While the target's host is inside its window, the window decides instead: its end declares the
+  target dead ([SE-2365](https://tasks.cometworks.se/tasks/SE-2365)).
 
 If the link comes back inside the window, the window closes, the relay reconnects and reconciles
 its sessions, held clients are re-attached and frozen players continue. Balancing resumes after
 30 s of quiet. A cut within those 30 s continues the old window, so a flapping link cannot hold a
-host forever. Nothing is lost.
+host forever. The region relay, the Gateway's hold of the relay's sessions and the nodes' hold of
+their clients continue their earlier hold the same way, so no player stays on a node the continued
+window has declared dead ([SE-2364](https://tasks.cometworks.se/tasks/SE-2364)). Nothing is lost.
 
 If the window runs out, the Registry declares the region host's nodes dead and main-host nodes
 recover their partitions from the main-host save copies. Those areas roll back to their last save
