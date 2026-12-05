@@ -245,6 +245,7 @@ internal sealed class VoxelJournalService
         && (
             Interlocked.Read(ref m_lagEntries) > BehindEntries
             || !m_storages.Keys.All(m_drained.ContainsKey)
+            || !AsteroidSpawnService.Settled(m_storages.ContainsKey)
         );
     private const int MaxInboundQueue = 1024;
 
@@ -2771,7 +2772,7 @@ internal sealed class VoxelJournalService
 
     /// <summary>
     /// True once every planet storage this node has loaded has been fetched to the World Authority's tail
-    /// at least once and nothing fetched is still waiting to be applied. True on the World Authority
+    /// at least once, every asteroid the cluster knows is loaded, and nothing fetched is still waiting to be applied. True on the World Authority
     /// itself, which has no replica to catch up, and on a world with no voxel storage at all; false
     /// while the first sweep of the ready session has not run yet.
     /// </summary>
@@ -2782,6 +2783,17 @@ internal sealed class VoxelJournalService
             if (ClusterRuntime.IsWorldAuthority)
                 return true;
             if (!m_inbound.IsEmpty)
+                return false;
+            // SE-2326: a storage the cluster has but this session has not loaded yet (a dispatched asteroid, a
+            // catalogued base still being installed) is behind too. Without this a node on an empty data root saw no
+            // storage, called itself caught up and served, then replayed the asteroid's whole journal (P2-REGION-VOXEL).
+            if (
+                !AsteroidSpawnService.Settled(m_storages.ContainsKey)
+                || m_bases.Keys.Any(storage =>
+                    AsteroidSpawnService.TryParse(storage) != null
+                    && !m_storages.ContainsKey(storage)
+                )
+            )
                 return false;
             // No storage after a full sweep of a ready session: the world has no planet and no
             // asteroid, so there is no replica to catch up (the packaged Cluster-Simple world).

@@ -88,6 +88,19 @@ internal static class AsteroidSpawnService
                     Specs.Add(name);
     }
 
+    /// <summary>
+    /// SE-2326: whether the World Authority's asteroid list has arrived and <paramref name="loaded"/> holds every
+    /// asteroid on it. A node that starts on an empty data root learns a dispatched asteroid only from that list, and
+    /// its voxel catch-up has nothing to wait for until the asteroid is in the session.
+    /// </summary>
+    internal static bool Settled(Func<string, bool> loaded)
+    {
+        if (!GlobalStateChannel.SnapshotReceived(Subsystem))
+            return false;
+        lock (Sync)
+            return Specs.All(loaded);
+    }
+
     private static string Snapshot()
     {
         lock (Sync)
