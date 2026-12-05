@@ -35,7 +35,6 @@ from cluster import ClusterError, wait_until
 import netem
 import remote as multiregion
 from rigconfig import load
-from scenarios_core import _handover_url
 
 MAIN_NODE = "node-1"
 REGION_NODES = ("node-2", "node-3")
@@ -66,6 +65,12 @@ def _try(function, default=None):
 
 def _node(bench, name: str, path: str, method: str = "GET", timeout: float = 60):
     return bench.cluster.node(name, path, method=method, timeout=timeout)
+
+
+def _endpoints(bench, name: str) -> tuple[str, str]:
+    """A node's control and backend endpoint as the registry lists them (a replacement node too)."""
+    row = next(r for r in bench.cluster.get("/registry/nodes") if r.get("Node") == name)
+    return tuple(re.sub(r"^https?://", "", str(row.get(key))).rstrip("/") for key in ("ControlEndpoint", "Endpoint"))
 
 
 def _status(bench, name: str) -> dict:
@@ -335,7 +340,9 @@ def p2_region_voxel(bench) -> None:
             partition = _try(lambda: wait_until(lambda: _place(bench, probe), 120, "the probe's partition"))
             moved = partition is not None and _try(
                 lambda: bench.cluster.post(
-                    _handover_url(bench, partition[1], clientless=True, source=partition[0], target=replay),
+                    # The replacement is not in the bench's own node list: its endpoints come from the registry.
+                    f"/handover?source={_endpoints(bench, partition[0])[0]}&target={_endpoints(bench, replay)[0]}"
+                    f"&backend={_endpoints(bench, replay)[1]}&partition={partition[1]}&clientless=true",
                     timeout=300,
                 )
                 or True,
