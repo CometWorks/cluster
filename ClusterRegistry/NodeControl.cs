@@ -45,7 +45,8 @@ internal sealed record HostTarget(
     int Serving,
     int Spares,
     long? RamFloorMb = null,
-    long? DiskFloorMb = null
+    long? DiskFloorMb = null,
+    string? Region = null
 );
 
 internal enum NodeIntent
@@ -536,6 +537,13 @@ internal sealed partial class GatewayRegistry
             _state.NodePlan.GetValueOrDefault(node)
             ?? _state.NodePlan.Values.FirstOrDefault(x => x.ObservedNode == node)
         )?.Host;
+
+    /// <summary>SE-2195: the region of a node's host from the hosts file; null when the file names none.</summary>
+    internal string? RegionOfNode(string node)
+    {
+        lock (_lock)
+            return HostOfNode(node) is { } host ? Control.Hosts.GetValueOrDefault(host)?.Region : null;
+    }
 
     /// <summary>Tells the launcher to stop the slot's process (never to restart it). Caller holds _lock.</summary>
     private bool KillSlot(NodeSlotPlan? slot, DateTimeOffset now)

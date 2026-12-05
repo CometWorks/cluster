@@ -48,9 +48,9 @@ class HostsFileV2Test(unittest.TestCase):
         self.assertEqual((ai["ssh"], ai["serverEnv"], ai["executorTokenFile"]),
                          ("factory@ai", "~/cluster-server/env.sh", "secrets/executor-ai.token"))
         self.assertEqual((ai["portSlots"], ai["portBase"]), (16, 0))
-        # The registry still receives only counts and floors (the v1 body), whatever the file adds.
+        # The registry receives the counts, floors and (SE-2195) the host's region, nothing else the file adds.
         self.assertEqual(set(cluster.hosts_file_request(spec, "x")["hosts"]["ai"]),
-                         {"serving", "spares", "ramFloorMb", "diskFloorMb"})
+                         {"serving", "spares", "ramFloorMb", "diskFloorMb", "region"})
 
     def test_the_committed_sample_validates(self):
         sample = Path.home() / "cluster-runs/regression/tools/t0321/hosts.sample.json"
