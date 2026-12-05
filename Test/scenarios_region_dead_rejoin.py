@@ -1,4 +1,4 @@
-"""SE-2199: mr-design's case 4 on package t. A region host's only node freezes past the link-loss window with a player
+"""SE-2199: real-client case 4 on package t. A region host's only node freezes past the link-loss window with a player
 on it; the main host recovers its partitions from saves, and the player's rejoin must give it its character back and
 let it move within a normal join time.
 
@@ -11,7 +11,7 @@ node-1 is on the main host. One client plays on node-2.
    on the main host, without the respawn screen, the server reports it controlling that character, and it moves
    within a normal join time.
 
-``P2-REGION-DEAD-HANDOVER`` is mr-design's exact shape: the freeze comes in a handover of the client's partition from
+``P2-REGION-DEAD-HANDOVER`` is the real-client case's exact shape: the freeze comes in a handover of the client's partition from
 node-2 to node-1, after node-1 adopted the client and before node-2's tee is durable (``/debug/hold-tee`` leaves its
 tee-status unanswered until the freeze). The rollback cannot re-adopt the client on the frozen source and ends its
 session; the recovery loads the partition on node-1, the node that had adopted the client.
@@ -27,6 +27,8 @@ import os
 import signal
 import threading
 import time
+
+import remote as multiregion
 
 from cluster import ClusterError, wait_until
 from scenarios_core import _character, _enter_nearest_cockpit, _handover_url, _lines
@@ -100,7 +102,6 @@ def _dead_rejoin(bench, in_flight: bool, seated: bool = False) -> None:
 
     gateway = lambda pattern: _lines(bench, "gateway", pattern)  # noqa: E731
     ended_before = len(gateway(rf"Client {CLIENT} disconnected|Ending client {CLIENT}\b|Force reconnect client {CLIENT}\b"))
-    pid = bench.cluster._node_pid(REGION_NODE)
     handover: dict = {}
     if in_flight:
         # The handover node-2 -> node-1 with the client, node-2's tee-status unanswered: node-1 imports and adopts the
@@ -119,7 +120,7 @@ def _dead_rejoin(bench, in_flight: bool, seated: bool = False) -> None:
         worker.start()
         wait_until(lambda: len(gateway(rf"partition={partition} state=adopted")) > adopted_before or None, 120,
                    "node-1 to adopt the client")
-    os.kill(pid, signal.SIGSTOP)
+    print("[scenario] SIGSTOP", multiregion.signal_node(bench, REGION_NODE, signal.SIGSTOP))
     frozen_at = time.time()
     try:
         # The window runs out, or (with the held-source cap) the Gateway declares node-2 dead first.
@@ -140,7 +141,7 @@ def _dead_rejoin(bench, in_flight: bool, seated: bool = False) -> None:
         recovered = wait_until(owner_off_region, 240, "the main host to recover the character's partition")
         recovered_s = round(time.time() - frozen_at, 1)
     finally:
-        os.kill(pid, signal.SIGCONT)
+        multiregion.signal_node(bench, REGION_NODE, signal.SIGCONT)
     if in_flight:
         worker.join(120)
     fenced = wait_until(lambda: _lines(bench, REGION_NODE, FENCE) or None, 120, "node-2 to fence")

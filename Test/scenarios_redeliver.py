@@ -477,6 +477,8 @@ def p3_hnd_crew_drop(bench) -> None:
     bench.check("the gateway dropped exactly the killed rider",
                 len(dropped) == 1 and str(CLIENT2_ID) in dropped[0] and "committing partition" in dropped[0],
                 json.dumps(dropped[:3]))
+    if bench.log_mirror is not None:  # two hosts: the target's log reaches us every 3 s, so copy it now (SE-2199)
+        bench.log_mirror.sync()
     commits = _lines(bench, target, rf"commit drops client\(s\) {CLIENT2_ID} ")
     refusals = _lines(bench, target, "Transfer is not ready to commit")
     bench.check(f"{target} committed with the killed rider named as dropped, and refused no commit",

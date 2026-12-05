@@ -19,12 +19,14 @@ public static class ClusterConfig
     private static readonly Dictionary<string, string> Defaults = new Dictionary<string, string>
     {
         ["tee.async"] = "false",
-        // SE-2192 (MultiRegion.md §10): the round trip in ms to the main host that this node's cross-host timeouts allow
-        // for, on top of the measured one (LinkRtt). 0 = the measured round trip alone. A remote host sets about 240.
+        // SE-2192 (MultiRegion.md §10): the region link's round trip in ms that cross-host timeouts allow for (LinkRtt
+        // takes the larger of it and the measured one). 0 = the measured round trip alone. The Gateway copies the
+        // deployment's regionLink.rttMs here, and the value is cluster-wide: every node, main-host ones included, scales
+        // its timeouts by it and takes the async handover tee at 50 ms or more. A per-node value is a follow-up.
         ["regionLink.rttMs"] = "0",
         // SE-2192 (MultiRegion.md §9), read by the GATEWAY per handover: where the target gets the sector. direct = from
-        // the source node (capture-result); via-gateway = the gateway carries it, as before; auto = direct when either
-        // node is on another host than the gateway.
+        // the source node (capture-result); via-gateway = the gateway carries it, as before; auto = direct only when both
+        // nodes are on the same host and it is not the gateway's (DirectGateway.DirectFetch).
         ["handover.fetch"] = "auto",
         ["import.entitiesPerFrame"] = "0",
         // §5 staged import: legacy = one game-thread frame as before; staged = deserialise and the

@@ -95,9 +95,9 @@ gateway host, as before.
 ```json
 {"network": {"regionLink": {"rttMs": 220, "holdSeconds": 180}},
  "regions": {"eu": {"reserve": 8}, "us": {"reserve": 8}},
- "gateways": [{"host": "polaris", "steam": "0.0.0.0:27016", "publicAddress": "203.0.113.10"},
+ "gateways": [{"host": "eu1", "steam": "0.0.0.0:27016", "publicAddress": "203.0.113.10"},
               {"host": "us1", "steam": "0.0.0.0:27017", "publicAddress": "203.0.113.10", "serverName": "Octahedron US"}],
- "hosts": {"polaris": {"region": "eu", "...": "..."}, "us1": {"region": "us", "...": "..."}}}
+ "hosts": {"eu1": {"region": "eu", "...": "..."}, "us1": {"region": "us", "...": "..."}}}
 ```
 
 | Key | Meaning (default) |
@@ -105,13 +105,13 @@ gateway host, as before.
 | `hosts.<h>.region` | the host's region, `[a-z][a-z0-9-]{0,15}` (the gateway host's region, else `home`) |
 | `regions.<r>.reserve` | player slots reserved for players joining through the region's relay (0); see "Slot reserve" below |
 | `regions.<r>.displayName` | the region's name in UIs and in the cross-region notice (the region in capitals) |
-| `regionNotice` | the cross-region chat notice, see below: `enabled` (true), `delaySeconds` (30), `repeatSeconds` (600), `awayText`, `backText`, `reconnectGraceSeconds` (120) |
+| `regionNotice` | the cross-region chat notice, see below: `enabled` (true), `delaySeconds` (30), `repeatSeconds` (600), `awayText`, `backText`, `pausedText`, `resumedText`, `reconnectGraceSeconds` (120) |
 | `gateways[].host` | the host that runs the relay. The gateway host's entry is the main relay; every other entry is a region relay that cluster-hostd starts on its host |
 | `gateways[].steam` | Steam bind `ip:port`, or none. On the main entry it replaces `CLUSTER_STEAM_LISTEN` when given |
 | `gateways[].direct` | Direct Transport bind `ip:port`, or `true` for `<address>:27116+B` (test builds only, `CLUSTER_ALLOW_TEST_ACCEPT_ALL`) |
 | `gateways[].publicAddress` | the public IP its Steam entry is reached on, for the SE-2088 check |
 | `gateways[].serverName` | its browser name (the admission name, plus ` <REGION>` for a region relay) |
-| `network.regionLink.rttMs` | round trip of the region link (0); the IPC dead time is `max(10, 3 + 4 x rttMs/1000)` s |
+| `network.regionLink.rttMs` | round trip of the region link (0); the IPC dead time is `max(10, 3 + 4 x rttMs/1000)` s. The Gateway also reads it and copies it into the cluster-wide handover config, so every node's cross-host timeouts allow for it |
 | `network.regionLink.mtu` | MTU of the VPN path. Below 1072 the node links that cross the region link send at most `mtu - 48` bytes per datagram (the relays through `nodeLinkMtu`, the nodes through `CLUSTER_LINK_MTU`), and the start warns; at 1072 or more nothing changes, since the links already send at most 1024 bytes of payload |
 | `network.regionLink.holdSeconds` | how long a region relay and ClusterRegistry keep its sessions after losing each other (180) |
 

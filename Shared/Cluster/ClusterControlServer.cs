@@ -6902,7 +6902,7 @@ internal sealed partial class ClusterControlServer
         );
 
     /// <summary>
-    /// SE-2199 (mr-design's case 4 on package t): the Registry granted this node a recovery of a partition whose
+    /// SE-2199 (real-client case 4 on package t): the Registry granted this node a recovery of a partition whose
     /// uncommitted handover import this node still holds: the handover's source died before its tee, and this node is
     /// its target. That import can never commit (the recovery took the partition's next generation), so it is
     /// discarded here, before the recovery loads. Kept, the recovery took over its live entities, among them the

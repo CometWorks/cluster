@@ -888,7 +888,7 @@ internal static partial class SelfTest
     /// request dies: the handover must still commit.
     /// </summary>
     /// <summary>
-    /// SE-2237 (mr-design's Quasar rig, package p): the target falls silent while its node link stays up (docker pause:
+    /// SE-2237 (the Quasar real-client rig, package p): the target falls silent while its node link stays up (docker pause:
     /// the first seconds of a real region-link cut). Its attach ack never comes, so the switch that runs during the import
     /// never completes, and the abort used to end the client's session ("after an unconfirmed handover switch"). The
     /// target never got CLIENT_CONNECTED, so the client goes back to its source and is re-adopted there like a client
@@ -1094,7 +1094,7 @@ internal static partial class SelfTest
     }
 
     /// <summary>
-    /// SE-2237 (mr-design's review, items 2 and 4): the client's binding now moves to the target while it imports, so a
+    /// SE-2237 (the join review, items 2 and 4): the client's binding now moves to the target while it imports, so a
     /// failed import has a switched client to bring back. The import fails after the switch completed, on a slow link
     /// (every source answer takes 300 ms). The client goes back to the source, which re-adopts it with the view captured
     /// before the import (the record the rollback reads is the pre-import one), and its session is kept. The client's
@@ -1687,7 +1687,7 @@ internal static partial class SelfTest
                     a.SourceAdoptsAtNotice.FirstOrDefault() == 1,
                     "A: the paused line went out before the client was re-adopted on the source"
                 );
-                // mr-design's package v, case 1: the handover's switch stays open until reconciliation settles it, and
+                // Real-client case 1 on package v: the handover's switch stays open until reconciliation settles it, and
                 // the paused line waited for its end (42 s instead of 20 s).
                 Check(
                     a.ReachedAtNotice.FirstOrDefault(),

@@ -259,6 +259,7 @@ internal static partial class SelfTest
         ("region-scenario", TestRegionScenario),
         ("region-reserve", TestRegionReserveMath),
         ("region-reserve-scenario", TestRegionReserveScenario),
+        ("region-public-binds", TestRegionPublicBinds),
         ("held-partition-notice", TestHeldPartitionNotice),
         ("region-replay", TestRegionReplay),
         ("steam-external", TestSteamExternal),
@@ -443,6 +444,7 @@ internal static partial class SelfTest
         ("invariant-audit", TestInvariantAudit),
         ("route-over-report", TestRouteOverReport),
         ("drain-sources", TestDrainSources),
+        ("drain-marks", TestDrainMarks),
         ("session-away-from-body", TestSessionsAwayFromBody),
         ("finish-switching", TestFinishSwitching),
         ("node-plan", TestNodePlan),
@@ -4284,15 +4286,15 @@ internal static partial class SelfTest
             Assert(registry.GetPartitionOwner(2) is { Node: null, Recovering: true });
             Assert(!registry.RecoveryPending());
 
-            // RotationInFlight: a regular's Activated stamp inside the settling window reads as a
+            // RotationCause: a regular's Activated stamp inside the settling window reads as a
             // rotation (the fresh spare's empty load is transient), outside it does not, and a
             // Closed node always does.
-            Assert(registry.RotationInFlight(TimeSpan.FromSeconds(90))); // activated 11 s ago
+            Assert(registry.RotationCause(TimeSpan.FromSeconds(90)) == $"{node.Node} settling"); // activated 11 s ago
             now += TimeSpan.FromSeconds(100);
             registry.Heartbeat(node.Node, node.Epoch, [new(1, one.Generation)]);
-            Assert(!registry.RotationInFlight(TimeSpan.FromSeconds(90))); // settled
+            Assert(registry.RotationCause(TimeSpan.FromSeconds(90)) == null); // settled
             registry.CloseNode(node.Node, node.Epoch, TimeSpan.FromSeconds(5));
-            Assert(registry.RotationInFlight(TimeSpan.FromSeconds(90))); // Closed node
+            Assert(registry.RotationCause(TimeSpan.FromSeconds(90)) == $"{node.Node} closed"); // Closed node
         }
         finally
         {
@@ -17151,8 +17153,6 @@ internal static partial class SelfTest
         Assert(CostModel.Deployed().ColocationEngageFraction == 0.875);
     }
 
-    /// <summary>T-0235: a node an operator /handover drained within the window is draining; one
-    /// whose last drain move is older is not (the rotator re-arms it with every move).</summary>
     /// <summary>
     /// T-0296 r3: the end of a switch must end the switch on every exit. The player binding re-attach inside it times
     /// out when the World Authority is replaced or away while the switch completes; that exception left
@@ -17244,17 +17244,6 @@ internal static partial class SelfTest
 
     private static void TestDrainSources()
     {
-        DateTime now = new(2026, 9, 24, 12, 42, 17, DateTimeKind.Utc);
-        TimeSpan window = TimeSpan.FromSeconds(90);
-        var sources = new Dictionary<string, DateTime>
-        {
-            ["node-3"] = now.AddSeconds(-3), // the drain's last move 3 s ago
-            ["node-1"] = now.AddSeconds(-91), // an older drain, finished
-            ["node-5"] = now.AddSeconds(-89.9),
-        };
-        string[] draining = DirectGateway.RecentDrainSources(sources, now, window);
-        Assert(draining.SequenceEqual(["node-3", "node-5"]));
-        Assert(DirectGateway.RecentDrainSources([], now, window).Length == 0);
         // T-0296 r3: the drain catch-up of a closed node must not pick a retiring node, which is lightest BECAUSE it drains.
         (string, long)[] serving = [("node-2", 90_000), ("node-4", 12_000), ("node-6", 60_000)];
         if (

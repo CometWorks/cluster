@@ -5,7 +5,7 @@ namespace ClusterRegistry;
 internal static partial class SelfTest
 {
     /// <summary>
-    /// SE-2199 (mr-design's freeze case 3 on package s): the source froze on the switch line, before its tee was durable.
+    /// SE-2199 (real-client freeze case 3 on package s): the source froze on the switch line, before its tee was durable.
     /// The target imported and adopted the client; the Gateway's tee-status call to the frozen source timed out, the
     /// handover rolled back, the client was sent to the frozen source and its session ended. Now a source that does not
     /// answer is asked again for as long as the Registry holds it live: here its tee-status fails in transport for 4 s
@@ -65,7 +65,7 @@ internal static partial class SelfTest
             attach >= 0 && Array.IndexOf(frames, "source attach", attach) < 0,
             "the client was sent back to the silent source: " + string.Join(", ", frames)
         );
-        // mr-design's join review: the paused line once the quick retries are spent, the resumed line when the source
+        // The join review: the paused line once the quick retries are spent, the resumed line when the source
         // answered, before the commit.
         Check(
             notices.Count == 2
@@ -98,7 +98,7 @@ internal static partial class SelfTest
             // Joined with SE-2235 the cap declares the source's epoch dead, so the rollback's thaw of it fails too
             // (ownership fenced) and the failure is an AggregateException around the cap's TimeoutException.
             Check(
-                (capped is AggregateException all ? all.Flatten().InnerExceptions : [capped]).Any(e =>
+                (capped is AggregateException all ? all.Flatten().InnerExceptions : [capped!]).Any(e =>
                     e is TimeoutException && e.Message.Contains("within the cap")
                 ),
                 "the wait for a hung source did not end at the cap: " + capped
@@ -130,7 +130,7 @@ internal static partial class SelfTest
 internal static partial class SelfTest
 {
     /// <summary>
-    /// SE-2199 (mr-design's Gateway restart on package s): gateway-rs outlived the Gateway with its node links, and the
+    /// SE-2199 (real-client Gateway restart on package s): gateway-rs outlived the Gateway with its node links, and the
     /// node still had the client bound from the session the restart ended. The rejoin's Attach was acked as already done,
     /// no session started, and the client's world request waited out its 40 s. A session's first Attach on each link now
     /// follows a Detach on the same ordered channel: at the join and at the first handover to a node, never again on a

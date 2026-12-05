@@ -861,7 +861,7 @@ class RegionRelayStartTest(Fixture):
         self.assertIn("at most 528-byte datagrams instead of 1024", warnings[0])
 
     def test_reserves_that_fill_the_cap_warn_for_the_region_left_without_a_slot(self):
-        """SE-2196: 8 + 8 of 16 slots reserved for two regions leaves the third none (mr-rig's three-region run)."""
+        """SE-2196: 8 + 8 of 16 slots reserved for two regions leaves the third none (the three-region run)."""
         data = two_regions()
         spec = cluster.validate_hosts_file(data, "polaris", Path(ROOT_PATH))
         self.assertEqual(cluster.region_reserve_warnings(spec, 16), [])
@@ -891,6 +891,29 @@ class RegionRelayStartTest(Fixture):
         with self.assertRaises(cluster.ClusterError) as caught:
             cluster.validate_hosts_file(two_regions(regionNotice={"enable": True}), "polaris", Path(ROOT_PATH))
         self.assertIn("regionNotice takes only", str(caught.exception))
+
+    def test_production_shape_vpn_internal_networks_and_public_steam_binds(self):
+        """SE-2199: cluster addresses and internalNetworks on the VPN subnet only, each relay's Steam bind a public
+        address or 0.0.0.0 outside it, no Direct frontend. The check passes, the main Steam bind goes to the Gateway's
+        --steam and the region's to the relays file, and CLUSTER_INTERNAL_NETWORKS stays the VPN subnet."""
+        for main_steam, region_steam in (("0.0.0.0:27016", "0.0.0.0:27016"),
+                                         ("203.0.113.10:27016", "198.51.100.20:27016")):
+            data = two_regions()
+            data["network"]["internalNetworks"] = ["10.99.0.0/24"]
+            data["hosts"]["polaris"]["address"], data["hosts"]["ai"]["address"] = "10.99.0.1", "10.99.0.2"
+            data["gateways"] = [{"host": "polaris", "steam": main_steam, "publicAddress": "203.0.113.10"},
+                                {"host": "ai", "steam": region_steam, "publicAddress": "198.51.100.20"}]
+            self.write_hosts(data)
+            self.secrets()
+            instance = self.make("polaris")
+            topology = instance.config.topology()
+            main = next(g for g in topology["gateways"] if g["main"])
+            self.assertEqual((main["steam"], main["steamSet"], main["direct"]), (main_steam, True, None))
+            instance.region_relay_args(topology)
+            relays = json.loads((self.root / "region-relays.json").read_text())["relays"]
+            self.assertEqual([(r["steam"], r["direct"], r["ipcListen"]) for r in relays],
+                             [(region_steam, None, "10.99.0.1:27216")])
+            self.assertEqual(instance._multi_host_gateway_env()["CLUSTER_INTERNAL_NETWORKS"], "10.99.0.0/24")
 
     def test_a_single_region_file_adds_only_the_region(self):
         self.write_hosts()

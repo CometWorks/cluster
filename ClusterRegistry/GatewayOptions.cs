@@ -431,7 +431,8 @@ internal readonly record struct IpNetwork(IPAddress Address, int PrefixLength)
 /// <summary>
 /// SE-2194: one region relay (gateway-rs on another host, Plan/MultiRegion.md §3-§4), from the JSON
 /// file named by <c>--region-relays</c>: <c>{"relays": [{"id", "region", "ipcListen", "steam",
-/// "direct", "serverName", "holdSeconds", "deadSeconds"}]}</c>.
+/// "direct", "serverName", "holdSeconds", "deadSeconds", "linkMtu"}]}</c>. <c>linkMtu</c> is the region link's path
+/// MTU (0 = none), which caps the relays' node-link datagrams when small (LinkMtu.Cap).
 /// </summary>
 internal sealed record RegionRelayOptions(
     string Id,
@@ -502,7 +503,7 @@ internal sealed record RegionRelayOptions(
                     && !internalNetworks.Any(network => network.Contains(direct.Address))
                 )
                     throw new ArgumentException(
-                        $"region relay {id}: the Direct frontend refuses the publicly reachable interface {direct.Address}"
+                        $"region relay {id}: the Direct frontend refuses the publicly reachable interface {direct.Address}; bind it to loopback or a network in CLUSTER_INTERNAL_NETWORKS"
                     );
             }
             relays.Add(

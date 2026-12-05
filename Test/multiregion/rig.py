@@ -26,7 +26,6 @@ import signal
 import subprocess
 import sys
 import threading
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -149,10 +148,16 @@ def print_summary(summary: dict, out=sys.stdout) -> None:
 
 
 def markdown(summary: dict, delay: bool, config, before: dict, after: dict) -> str:
+    remote2 = ""
+    if config.remote2:
+        remote2 = f", remote2 {config.remote2.name} {config.remote2.address}"
+        if delay:
+            remote2 += f" ({config.pair_delay_ms}±{config.pair_jitter_ms} ms each way between the remotes)"
     lines = [
         f"# Multi-region rig run ({'delay ' + str(config.delay_ms) + '±' + str(config.jitter_ms) + ' ms each way' if delay else 'no delay'})",
         "",
-        f"Main {config.main.name} {config.main.address}, remote {config.remote.name} {config.remote.address}. "
+        f"Main {config.main.name} {config.main.address}, remote {config.remote.name} {config.remote.address}"
+        f"{remote2}. "
         f"{summary['passed']}/{summary['total']} scenario runs passed.",
         "",
         "## Measured latency",
@@ -218,21 +223,65 @@ def compare(without: str, with_delay: str) -> str:
 
 
 class Lease(threading.Thread):
-    """Refreshes the netem watchdogs' lease while the run lasts."""
+    """Refreshes the netem watchdogs' lease while the run lasts, and every 30 s checks that the delay is still in
+    place: a qdisc removed under the run (a manual clear, a watchdog) makes the run fail instead of passing
+    undelayed."""
 
     def __init__(self, config):
         super().__init__(daemon=True, name="netem-lease")
-        self.config, self.stopped = config, threading.Event()
+        self.config, self.stopped, self.losses = config, threading.Event(), []
 
     def run(self):
-        while not self.stopped.wait(60):
-            netem.touch_lease(self.config)
+        tick = 0
+        while not self.stopped.wait(30):
+            tick += 1
+            if tick % 2 == 0:
+                netem.touch_lease(self.config)
+            try:
+                gone = netem.lost(self.config)
+            except Exception as error:  # noqa: BLE001 - a failed check is not a lost delay
+                print(f"[rig] netem check failed: {error}")
+                continue
+            if gone and not self.stopped.is_set():
+                at = datetime.now(timezone.utc).strftime("%H:%M:%SZ")
+                self.losses.append({"at": at, "devices": gone})
+                print(f"[rig] the delay is GONE at {at} on {', '.join(gone)}")
+
+
+class Impairer(threading.Thread):
+    """CLUSTER_MR_IMPAIR=spikes: 500 ms on top of the delay for 2 s every 30 s, and a 2 s stall (100 % loss) every
+    minute, half a minute after the spikes. Each change is logged with its UTC time to impairments.log."""
+
+    def __init__(self, config, log: Path):
+        super().__init__(daemon=True, name="netem-impair")
+        self.config, self.log, self.stopped = config, log, threading.Event()
+
+    def _do(self, what: str, **change) -> None:
+        if netem.cut_marker().exists():  # a scenario holds the link cut
+            return
+        netem.impair(self.config, **change)
+        with open(self.log, "a") as out:
+            out.write(f"{datetime.now(timezone.utc).strftime('%H:%M:%S.%f')[:-3]} {what}\n")
+
+    def run(self):
+        tick = 0
+        while not self.stopped.wait(15):
+            tick += 1
+            if tick % 2 == 0:  # every 30 s
+                self._do("spike 500 ms", extra_ms=500)
+            elif tick % 4 == 1 and tick > 1:  # every 60 s, offset 15 s from a spike
+                self._do("stall", lost=True)
+            else:
+                continue
+            self.stopped.wait(2)
+            self._do("normal")
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scenarios", nargs="*", help="scenario ids (default: --set)")
-    parser.add_argument("--delay", choices=("on", "off"), help="apply the netem delay for the run")
+    parser.add_argument("--delay", choices=("on", "off", "real"),
+                        help="apply the netem delay for the run; real: a real long link, no netem, latency measured only")
     parser.add_argument("--set", choices=("core", "all"), default="core", help="scenario set without ids (core)")
     parser.add_argument(
         "--bed",
@@ -250,8 +299,9 @@ def main(argv: list[str]) -> int:
         print_summary(summarize(Path(args.summary).expanduser()))
         return 0
     if not args.delay:
-        parser.error("--delay on|off is required")
+        parser.error("--delay on|off|real is required")
     delay = args.delay == "on"
+    real = args.delay == "real"
     if not os.environ.get("PULSAR_GITHUB_TOKEN"):
         # Every node start asks GitHub for its hub pins' hashes. Anonymous, that is 60 requests an
         # hour per public address, which a few parallel beds use up in minutes, after which nodes
@@ -269,6 +319,7 @@ def main(argv: list[str]) -> int:
     if args.bed == "netns" and os.environ.get("CLUSTER_MR_BED") != "netns":
         state = hostenv.HOST.test_root.parent / "netns-bed"
         bed = Path(__file__).resolve().parent / "netns-bed.sh"
+        os.environ.setdefault("CLUSTER_MR_PYTHON", sys.executable)  # the venv's, with pyroute2 for the tunnel
         os.execvp(
             "bash",
             [
@@ -287,16 +338,27 @@ def main(argv: list[str]) -> int:
     selection = args.scenarios or (CORE if args.set == "core" else [])
 
     main_gb = available_gb(None)
-    remote_gb = available_gb(config.remote_ssh) if not netns else main_gb - NEED_MAIN_GB
-    print(f"[rig] available RAM: {config.main.name} {main_gb:.1f} GB, {config.remote.name} {remote_gb:.1f} GB")
-    if main_gb - NEED_MAIN_GB < FLOOR_MAIN_GB or remote_gb - NEED_REMOTE_GB < FLOOR_REMOTE_GB:
+    # In the netns bed every remote side shares this machine: each one gets what the sides before it left.
+    remote_gb = {
+        host.side.name: available_gb(host.ssh) if not netns else main_gb - NEED_MAIN_GB - index * NEED_REMOTE_GB
+        for index, host in enumerate(config.remotes)
+    }
+    print(
+        f"[rig] available RAM: {config.main.name} {main_gb:.1f} GB, "
+        + ", ".join(f"{name} {gb:.1f} GB" for name, gb in remote_gb.items())
+    )
+    if main_gb - NEED_MAIN_GB < FLOOR_MAIN_GB or min(remote_gb.values()) - NEED_REMOTE_GB < FLOOR_REMOTE_GB:
         print(
             f"[rig] not enough free RAM (need {NEED_MAIN_GB}+{FLOOR_MAIN_GB:.0f} / {NEED_REMOTE_GB}+{FLOOR_REMOTE_GB:.0f} GB)"
         )
         return 4
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
-    results = hostenv.HOST.results / f"mr-{args.bed if not netns else 'netns'}-{args.delay}-{stamp}"
+    impair = os.environ.get("CLUSTER_MR_IMPAIR", "")
+    if os.environ.get("CLUSTER_MR_TUNNEL"):
+        impair = f"{os.environ['CLUSTER_MR_TUNNEL']}{os.environ.get('CLUSTER_MR_TUNNEL_MTU', '1420')}" + (
+            f"-{impair}" if impair else "")
+    results = hostenv.HOST.results / f"mr-{args.bed if not netns else 'netns'}-{args.delay}{'-' + impair if impair else ''}-{stamp}"
     results.mkdir(parents=True, exist_ok=True)
     lease = Lease(config)
 
@@ -309,11 +371,12 @@ def main(argv: list[str]) -> int:
     suite = None
     code = 1
     try:
-        netem.clear(config)
+        if not real:  # no qdisc on a real link, and none to clear
+            netem.clear(config)
         if delay:
             netem.apply(config)
             lease.start()
-        ok, before = netem.verify(config, delayed=delay)
+        ok, before = netem.verify(config, delayed=delay, real=real)
         (results / "netem-before.json").write_text(json.dumps(before, indent=1))
         print(
             f"[rig] latency before the run: {'PASS' if ok else 'FAIL'} "
@@ -327,7 +390,7 @@ def main(argv: list[str]) -> int:
         if not ok:
             print("[rig] the measured latency is not what the run needs; stopping")
             return 5
-        env = {**os.environ, "CLUSTER_MR": "1", "PYTHONUNBUFFERED": "1"}
+        env = {**os.environ, "CLUSTER_MR": "1", "CLUSTER_MR_DELAYED": "1" if delay or real else "0", "PYTHONUNBUFFERED": "1"}
         with open(results / "suite.log", "w") as log:
             suite = subprocess.Popen(
                 [sys.executable, str(TEST_DIR / "run_suite.py"), "--results", str(results), *selection],
@@ -338,9 +401,20 @@ def main(argv: list[str]) -> int:
                 start_new_session=True,
             )
             print(f"[rig] suite running (pid {suite.pid}), log {results / 'suite.log'}")
+            impairer = Impairer(config, results / "impairments.log") if delay and netem.profile() == "spikes" else None
+            if impairer:
+                impairer.start()
             code = suite.wait()
+            if impairer:
+                impairer.stopped.set()
+                impairer.join()
+                netem.impair(config)
         suite = None
-        ok, after = netem.verify(config, delayed=delay)
+        if lease.losses:
+            (results / "netem-lost.json").write_text(json.dumps(lease.losses, indent=1))
+            print(f"[rig] the delay was lost during the run ({lease.losses[0]['at']} first); the run does not count")
+            code = code or 6
+        ok, after = netem.verify(config, delayed=delay, real=real)
         (results / "netem-after.json").write_text(json.dumps(after, indent=1))
         print(f"[rig] latency after the run: {'PASS' if ok else 'FAIL'}")
     except KeyboardInterrupt as stop:
@@ -354,7 +428,7 @@ def main(argv: list[str]) -> int:
         after = {}
     finally:
         lease.stopped.set()
-        if not netem.clear(config):
+        if not real and not netem.clear(config):
             print("[rig] WARNING: the delay is still set on a host; run `multiregion/netem.py clear`")
     summary = summarize(results)
     (results / "multiregion-summary.json").write_text(json.dumps(summary, indent=1))

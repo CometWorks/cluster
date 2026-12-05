@@ -307,6 +307,36 @@ class ManagedPreparationTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "host host-2 is in no known region"):
                     managed.prepare(root, region_path, managed.digest(region_path), "host-1", world,
                                     base / "bad-region-config")
+                # SE-2199: the production shape. Cluster addresses and internalNetworks on the VPN subnet only, the
+                # Steam binds public (or 0.0.0.0) outside it, no Direct frontend: prepared as is, with the Steam
+                # binds where the relays take them and CLUSTER_INTERNAL_NETWORKS left the VPN subnet.
+                vpn_spec = json.loads(json.dumps(region_spec))
+                del vpn_spec["directListen"]
+                vpn_spec["internalNetworks"] = ["10.99.0.0/24"]
+                vpn_spec["gatewayControl"] = "10.99.0.1:29416"
+                vpn_spec["steamListen"] = "203.0.113.10:27016"
+                for node, address in zip(vpn_spec["nodes"], ("10.99.0.1", "10.99.0.2")):
+                    node["backend"] = address + ":" + node["backend"].rsplit(":", 1)[1]
+                    node["control"] = address + ":" + node["control"].rsplit(":", 1)[1]
+                for entry, steam in zip(vpn_spec["gateways"], ("203.0.113.10:27016", "0.0.0.0:27016")):
+                    entry["steam"] = steam
+                    del entry["direct"]
+                vpn_spec["gateways"][1]["ipcListen"] = "10.99.0.1:29616"
+                vpn_path = base / "vpn-spec.json"
+                managed.write_json(vpn_path, vpn_spec)
+                vpn_gateway, vpn_region = (managed.read_json(Path(managed.prepare(
+                    root, vpn_path, managed.digest(vpn_path), host, world, base / (host + "-vpn-config"))["manifest"]))
+                    for host in ("host-1", "host-2"))
+                arguments = vpn_gateway["gateway"]["arguments"]
+                environment = vpn_gateway["gateway"]["environment"]
+                self.assertEqual(["--steam", "203.0.113.10:27016"], arguments[:2])
+                self.assertNotIn("--direct", arguments)
+                self.assertEqual(("10.99.0.0/24", "false", "false"), (environment["CLUSTER_INTERNAL_NETWORKS"],
+                                 environment["CLUSTER_DIRECT"], environment["CLUSTER_ALLOW_TEST_ACCEPT_ALL"]))
+                self.assertEqual([27016], vpn_gateway["relay"]["reservedPorts"])
+                self.assertEqual([27016], vpn_region["relay"]["reservedPorts"])
+                self.assertEqual([("10.99.0.1:29616", "0.0.0.0:27016", None)], [(r["ipcListen"], r["steam"], r["direct"])
+                                 for r in managed.read_json(base / "host-1-vpn-config/region-relays.json")["relays"]])
                 self.assertEqual(1, managed.read_json(
                     Path(managed.__file__).with_name("deployment-capabilities.json"))["regions"])
                 modded_world = base / "modded-world"
