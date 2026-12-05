@@ -261,12 +261,15 @@ HOSTS_FILE_KEYS = frozenset({"version", "gateway", "worldAuthority", "hosts"})
 HOST_KEYS = frozenset({"serving", "spares", "ramFloorGb", "diskFloorGb"})
 #: T-0321 hosts file v2 (additive): where each host is and how the launcher reaches it.
 #: SE-2194 (Plan/MultiRegion.md §3) adds regions, gateways, hosts.<h>.region and network.regionLink, all optional.
-HOSTS_FILE_KEYS_V2 = HOSTS_FILE_KEYS | {"network", "regions", "gateways"}
+HOSTS_FILE_KEYS_V2 = HOSTS_FILE_KEYS | {"network", "regions", "gateways", "regionNotice"}
 HOST_KEYS_V2 = HOST_KEYS | {"address", "ssh", "runRoot", "serverEnv", "portSlots", "portBase", "executor", "region"}
 NETWORK_KEYS = frozenset({"internalNetworks", "portBase", "networkWindows", "regionLink"})
 GATEWAY_KEYS = frozenset({"host", "steam", "direct", "publicAddress", "serverName"})
 REGION_KEYS = frozenset({"reserve", "displayName"})
 REGION_LINK_KEYS = frozenset({"rttMs", "mtu", "holdSeconds"})
+#: SE-2196: the cross-region chat notice (ClusterRegistry RegionPolicy); the Gateway checks the values.
+REGION_NOTICE_KEYS = frozenset({"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText",
+                                "reconnectGraceSeconds"})
 #: The main relay's region when no host names one (GatewayOptions.HomeRegion).
 HOME_REGION = "home"
 REGION_NAME = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
@@ -275,6 +278,25 @@ RELAY_IPC_PORT = 27216
 #: A region relay's Direct Transport port on its host: 27116+B (the Gateway host's --listen default).
 DIRECT_PORT = 27116
 DEFAULT_HOLD_SECONDS = 180.0
+
+
+def region_reserve_warnings(spec: dict, member_limit: int) -> list[str]:
+    """SE-2196: a region whose players find every slot of the cap reserved for the other regions. The reserves of
+    the other regions are held free while fewer of their players are online, so this region's first player is
+    refused as server full until they fill (as designed, but rarely what the operator meant)."""
+    regions = spec.get("regions") or {}
+    if len(regions) < 2:
+        return []
+    warnings = []
+    for name in sorted(regions):
+        others = sum(entry["reserve"] for other, entry in regions.items() if other != name)
+        if others >= member_limit:
+            warnings.append(f"the other regions reserve {others} of the {member_limit} player slots (memberLimit), so"
+                            f" players of region {name} are refused as server full while those reserves are not"
+                            " filled; lower the reserves or raise memberLimit")
+    return warnings
+
+
 MAX_NODES_PER_HOST = 16
 #: Port slots per host: node i on a host has backend 28416+B+i and control 29416+B+i, i = 1..portSlots.
 DEFAULT_PORT_SLOTS = 16
@@ -501,9 +523,13 @@ def validate_hosts_file_v2(data: dict, here: str, root: Path | None = None) -> d
                 problems.append(f"{first} and {second} share {address} with overlapping port slots")
     region_link = _validate_region_link(network.get("regionLink"), problems)
     regions, gateways = _validate_regions(data, hosts, normalized, gateway, base, problems)
+    notice = data.get("regionNotice")
+    if notice is not None and (not isinstance(notice, dict) or set(notice) - REGION_NOTICE_KEYS):
+        problems.append(f"regionNotice takes only {sorted(REGION_NOTICE_KEYS)}")
     if problems:
         raise ClusterError("hosts file: " + "; ".join(problems))
     return {"version": 2, "gateway": gateway, "worldAuthority": authority,
+            **({"regionNotice": notice} if notice is not None else {}),
             "network": {"internalNetworks": [str(net) for net in networks], "portBase": base,
                         "networkWindows": list(windows), "regionLink": region_link},
             "regions": regions, "gateways": gateways, "hosts": normalized}
@@ -1860,6 +1886,8 @@ class Cluster:
         print(f"[cluster] multi-host start from {source}: gateway {spec['gateway']}, "
               + ", ".join(f"{name} {entry['address']} {entry['serving']}+{entry['spares']}"
                           for name, entry in spec["hosts"].items()))
+        for warning in region_reserve_warnings(spec, self.config.member_limit):
+            print(f"[cluster] warning: {warning}")
         local_archive = archive_identity(ARCHIVE)
         for host in remote:
             self.check_host_idle(host)
@@ -2035,7 +2063,11 @@ class Cluster:
             return args
         link = topology["network"]["regionLink"]
         path = self.config.root / "region-relays.json"
-        path.write_text(json.dumps({"relays": [
+        # SE-2196: the per-region reserve and the cross-region notice ride in the same file.
+        extra = {"regions": topology["regions"]}
+        if "regionNotice" in topology:
+            extra["regionNotice"] = topology["regionNotice"]
+        path.write_text(json.dumps({**extra, "relays": [
             {"id": g["host"], "region": g["region"], "ipcListen": g["ipcListen"], "steam": g["steam"],
              "direct": g["direct"], "serverName": g["serverName"], "holdSeconds": link["holdSeconds"],
              "deadSeconds": link["deadSeconds"]} for g in relays]}, indent=1) + "\n")

@@ -41,6 +41,7 @@ routes, under the same error handling.
 | `GET /cluster/authority-state` | WA session clock, generation, global-state sequence |
 | `GET /cluster/global-state` / `POST /cluster/global-state/publish` | ordered global-state fan-out |
 | `POST /cluster/chat-send?sender=&text=` / `GET /cluster/chat-history?cursor=&limit=` | cluster chat entry and the WA-captured accepted-chat tail, used by the Gateway `/admin/v1/chat*` routes |
+| `POST /cluster/player-chat?steamId=&text=` | one server chat line to one player on this node, not in the chat history; the Gateway's cross-region notice (SE-2196). Answers `{"delivered"}`, false when the player has no identity here |
 | `GET /cluster/ship-storage/takes` / `POST /cluster/ship-storage/settle?id=&take=&action=release\|consume` | World Authority only: the held ship storage takes and the admin settle of a stranded one (409 with the reason when refused), used by the Gateway `/admin/v1/ship-storage/*` routes (#1316) |
 | `GET /cluster/diag` | node-local diag section (the Gateway aggregates these) |
 | `GET /cluster/self-test` | node-side self-test sections (membership, save containers, ...) |

@@ -1115,6 +1115,37 @@ internal sealed partial class ClusterControlServer
                 );
                 return;
             }
+            // SE-2196 (Plan/MultiRegion.md §12.2): one server chat line to one player on this node, the Gateway's
+            // cross-region notice. Unlike chat-send it is private and not in the chat history.
+            if (
+                context.Request.HttpMethod == "POST"
+                && path.EndsWith("/player-chat", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                ulong steamId = ulong.Parse(
+                    context.Request.QueryString["steamId"]
+                        ?? throw new ArgumentException("Missing steamId query parameter"),
+                    CultureInfo.InvariantCulture
+                );
+                string text =
+                    context.Request.QueryString["text"]
+                    ?? throw new ArgumentException("Missing text query parameter");
+                bool delivered = Invoke(() =>
+                {
+                    long identity = MySession.Static.Players.TryGetIdentityId(steamId);
+                    if (identity == 0)
+                        return false;
+                    MyVisualScriptLogicProvider.SendChatMessage(text, "Server", identity, "Blue");
+                    return true;
+                });
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { delivered }))
+                );
+                return;
+            }
             // #1316: the World Authority's held ship storage takes and the admin settle of a stranded one, for the
             // Gateway's /admin/v1/ship-storage routes. A refused settle is a 409 with the reason.
             if (
