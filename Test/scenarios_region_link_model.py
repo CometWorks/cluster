@@ -27,12 +27,13 @@ import json
 import os
 import re
 import shlex
+import signal
+import subprocess
 import threading
 import time
 
 from cluster import wait_until
 from scenarios_core import _handover_url, _lines, _log
-from scenarios_recovery import _kill_gateway
 from scenarios_region_link_loss import FENCE, in_game
 
 import netem
@@ -300,7 +301,7 @@ def p2_region_link_cap(bench) -> None:
         bench.quiesce(timeout=120)
         unreachable0 = len(_lines(bench, "gateway", UNREACHABLE_2))
         waiting0 = len(_lines(bench, "gateway", r"waiting for the link-loss window of the target's host"))
-        thawed0 = len(_lines(bench, "gateway", rf"partition={partition} state=source-thawed"))
+        thawed0 = len(_lines(bench, "gateway", rf"partition={partition} state=(source-thawed|restart-abort|\S*abort\S*)"))
         watch = LogWatch(
             bench,
             {
@@ -338,7 +339,7 @@ def p2_region_link_cap(bench) -> None:
         places = bench.entity_owner(bench.diag("entities"), big)
         waiting = _lines(bench, "gateway", r"waiting for the link-loss window of the target's host")[waiting0:]
         unreachable = _lines(bench, "gateway", UNREACHABLE_2)[unreachable0:]
-        thawed = _lines(bench, "gateway", rf"partition={partition} state=source-thawed")[thawed0:]
+        thawed = _lines(bench, "gateway", rf"partition={partition} state=(source-thawed|restart-abort|\S*abort\S*)")[thawed0:]
         blocked = [
             row
             for row in bench.cluster.get("/registry/handover-blocked") or []
@@ -387,6 +388,36 @@ def p2_region_link_cap(bench) -> None:
 p2_region_link_cap.regular_nodes = 3
 
 
+def _restart_gateway(bench) -> None:
+    """SIGKILL the Gateway alone and start it again with the same command line, environment and directory.
+    Cluster.start cannot start the Gateway alone on a multi-host rig, and the region relay and gateway-rs reconnect
+    to a restarted Gateway by themselves."""
+    cluster = bench.cluster
+    pattern = f"ClusterRegistry.*{re.escape(str(cluster.config.root))}/gateway-registry"
+    pids = [pid for pid in cluster._pgrep(pattern) if open(f"/proc/{pid}/comm").read().strip() not in ("bash", "sh")]
+    bench.check("the Gateway process is found", len(pids) == 1, str(pids))
+    pid = pids[0]
+    argv = [a for a in open(f"/proc/{pid}/cmdline", "rb").read().decode().split("\0") if a]
+    env = dict(e.split("=", 1) for e in open(f"/proc/{pid}/environ", "rb").read().decode().split("\0") if "=" in e)
+    cwd = os.readlink(f"/proc/{pid}/cwd")
+    listening0 = len(_lines(bench, "gateway", r"Gateway listening"))
+    os.kill(pid, signal.SIGKILL)
+    wait_until(lambda: not os.path.exists(f"/proc/{pid}") or None, 30, "the killed Gateway to exit")
+    with open(_log(bench, "gateway"), "a") as log:
+        subprocess.Popen(argv, env=env, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
+    wait_until(lambda: len(_lines(bench, "gateway", r"Gateway listening")) > listening0 or None, 120,
+               "the restarted Gateway to listen")
+    wait_until(lambda: _quiet(lambda: cluster.get("/registry/nodes")) or None, 60, "the restarted Registry to answer")
+
+
+def _quiet(function):
+    try:
+        return function()
+    except Exception:  # noqa: BLE001 - not up yet
+        return None
+
+
 def p2_region_link_restart(bench) -> None:
     """SE-2367, see the module docstring."""
     lease = 10
@@ -421,7 +452,7 @@ def p2_region_link_restart(bench) -> None:
     recovered = None
     try:
         time.sleep(max(0.0, 20 - (time.time() - started)))
-        _kill_gateway(bench)
+        _restart_gateway(bench)
         restarted = time.time()
         timings["restartedAtS"] = round(restarted - started, 1)
         after_restart = _link(bench, host)
