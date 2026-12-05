@@ -212,6 +212,19 @@ internal sealed class VoxelJournalService
     /// (re)started 1-2 min earlier, against a 6-9% base rate.
     /// </summary>
     private const int MaxFetchPerPass = 512;
+
+    /// <summary>SE-2326: journal fetches of this node, on the wire and inflated, and the time the byte rate held them.</summary>
+    private long m_fetchResponses,
+        m_fetchWireBytes,
+        m_fetchRawBytes,
+        m_fetchPacedMs;
+    private readonly VoxelJournalWire.Pacer m_fetchPacer = new();
+
+    /// <summary>
+    /// SE-2326: this node's region host link-loss window from the Registry's heartbeat, 0 on the main host. Only a
+    /// region host's node caps its journal fetches (voxel.regionFetchBytesPerSecond).
+    /// </summary>
+    public static double RegionHostHoldSeconds;
     private const int MaxInboundQueue = 1024;
 
     /// <summary>
@@ -911,6 +924,12 @@ internal sealed class VoxelJournalService
             new
             {
                 cutoutRelays = Interlocked.Read(ref m_cutoutRelays),
+                // SE-2326: what this node's journal fetches cost: responses, bytes on the wire and inflated, and the
+                // milliseconds voxel.fetchBytesPerSecond held them back.
+                fetchResponses = Interlocked.Read(ref m_fetchResponses),
+                fetchWireBytes = Interlocked.Read(ref m_fetchWireBytes),
+                fetchRawBytes = Interlocked.Read(ref m_fetchRawBytes),
+                fetchPacedMs = Interlocked.Read(ref m_fetchPacedMs),
                 // SE-1893, World Authority: the retained journal (stubs included), its payload bytes, and the
                 // superseded stubs among the entries.
                 retainedEntries,
@@ -2497,6 +2516,7 @@ internal sealed class VoxelJournalService
                                     + cursor.ToString(CultureInfo.InvariantCulture)
                                     + "&max="
                                     + max.ToString(CultureInfo.InvariantCulture)
+                                    + "&z=1"
                             )
                             .GetAwaiter()
                             .GetResult();
@@ -2506,9 +2526,27 @@ internal sealed class VoxelJournalService
                             break;
                         }
                         response.EnsureSuccessStatusCode();
-                        List<VoxelJournalCodec.Entry> entries = ReadFetched(
-                            response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+                        byte[] wire = response
+                            .Content.ReadAsByteArrayAsync()
+                            .GetAwaiter()
+                            .GetResult();
+                        byte[] raw = VoxelJournalWire.Inflate(wire);
+                        Interlocked.Increment(ref m_fetchResponses);
+                        Interlocked.Add(ref m_fetchWireBytes, wire.Length);
+                        Interlocked.Add(ref m_fetchRawBytes, raw.Length);
+                        List<VoxelJournalCodec.Entry> entries = ReadFetched(raw);
+                        // SE-2326: a catch-up across a region link stays under the node's journal byte rate.
+                        int wait = m_fetchPacer.Spend(
+                            wire.Length,
+                            RegionHostHoldSeconds > 0
+                                ? ClusterConfig.GetInt("voxel.regionFetchBytesPerSecond")
+                                : 0
                         );
+                        if (wait > 0)
+                        {
+                            Interlocked.Add(ref m_fetchPacedMs, wait);
+                            Thread.Sleep(wait);
+                        }
                         foreach (VoxelJournalCodec.Entry entry in entries)
                         {
                             if (entry.AuthorityGeneration != generation)

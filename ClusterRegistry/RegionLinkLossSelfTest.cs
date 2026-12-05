@@ -377,6 +377,12 @@ internal static partial class SelfTest
                     null,
                     name => name == "CLUSTER_REGION_LINK_HOSTS" ? "eu1=30" : null
                 );
+                // SE-2326: a region host's node is told its window (it caps its voxel journal fetches), a main host's 0.
+                Assert(
+                    registry.RegionHostHoldSecondsFor("eu1") == 30
+                        && registry.RegionHostHoldSecondsFor("main") == 0
+                        && registry.RegionHostHoldSecondsFor(null) == 0
+                );
                 NodeRegistration On(string node, string host) =>
                     registry.RegisterNode(
                         Join(node, node + "-ep", Guid.NewGuid()) with
