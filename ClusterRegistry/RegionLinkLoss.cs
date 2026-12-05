@@ -282,6 +282,13 @@ internal sealed partial class GatewayRegistry
         return hosts.Count == 0 ? 0 : hosts.Values.Max();
     }
 
+    /// <summary>
+    /// SE-2310, for a node's heartbeat answer: its region host's window, 0 on the main host. The World Authority keeps
+    /// such a node's online players that long after its last report, as the Gateway keeps its relay's sessions.
+    /// </summary>
+    public double RegionHostHoldSecondsFor(string? host) =>
+        host != null && RegionLinkHosts.TryGetValue(host, out double hold) ? hold : 0;
+
     /// <summary>/admin/v1/regions: per region host its node link (up, held, lost) and the seconds its window has left.</summary>
     public IReadOnlyList<RegionLinkState> LinkLossStatus()
     {

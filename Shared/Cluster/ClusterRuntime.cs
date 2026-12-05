@@ -1199,6 +1199,15 @@ public static class ClusterRuntime
                     && linkLoss.ValueKind == JsonValueKind.Number
                         ? linkLoss.GetDouble()
                         : 0;
+                // SE-2310: a region host's hold, for the World Authority's online list (0 on the main host).
+                OnlinePlayersService.RegionHoldSeconds =
+                    heartbeat.RootElement.TryGetProperty(
+                        "RegionHostHoldSeconds",
+                        out JsonElement regionHold
+                    )
+                    && regionHold.ValueKind == JsonValueKind.Number
+                        ? regionHold.GetDouble()
+                        : 0;
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AuthorityMilliseconds",

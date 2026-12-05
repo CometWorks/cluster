@@ -377,6 +377,12 @@ internal static partial class SelfTest
                     null,
                     name => name == "CLUSTER_REGION_LINK_HOSTS" ? "eu1=30" : null
                 );
+                // SE-2310: the WA keeps a region host node's online players for its window, a main host node's for 30 s.
+                Assert(
+                    registry.RegionHostHoldSecondsFor("eu1") == 30
+                        && registry.RegionHostHoldSecondsFor("main") == 0
+                        && registry.RegionHostHoldSecondsFor(null) == 0
+                );
                 NodeRegistration On(string node, string host) =>
                     registry.RegisterNode(
                         Join(node, node + "-ep", Guid.NewGuid()) with
