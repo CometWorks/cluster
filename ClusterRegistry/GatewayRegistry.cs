@@ -8811,6 +8811,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         _state.PluginStore.Validate();
         _state.NodeControl ??= new();
         _state.NodeHistory ??= [];
+        // SE-2367: absent in older states; a loaded dictionary has the default comparer.
+        _state.LinkLoss = new(_state.LinkLoss ?? [], StringComparer.OrdinalIgnoreCase);
+        _state.LinkLossDead ??= [];
         _historyIds = null;
         // Readiness is a live runtime observation, never a persisted startup authorization.
         _state.ManagedProofs.Clear();
@@ -9486,6 +9489,11 @@ internal sealed partial class GatewayRegistry : IDisposable
         public AccountingClockSample? AccountingClock { get; set; }
         public TrackedList<AccountingSunRun> AccountingSun { get; set; } = [];
         public Dictionary<string, NodeRegistration> Nodes { get; set; } = [];
+
+        /// <summary>SE-2367: the link-loss windows per region host and the epochs they declared Dead (RegionLinkLoss.cs).</summary>
+        public Dictionary<string, LinkLossWindow> LinkLoss { get; set; } =
+            new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<LinkLossDeadNode> LinkLossDead { get; set; } = [];
         public WorldAuthority WorldAuthority { get; set; } = new(null, 0, 0);
         public TrackedDictionary<ulong, PartitionOwnership> Partitions { get; set; } = [];
         public TrackedDictionary<string, SaveRegistration> Saves { get; set; } = [];

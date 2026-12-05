@@ -312,7 +312,8 @@ link-loss window for that host, `holdSeconds` long (180 s by default). During th
 If the link comes back inside the window, the window closes, the relay reconnects and reconciles
 its sessions, held clients are re-attached and frozen players continue. Balancing resumes after
 30 s of quiet. A cut within those 30 s continues the old window, so a flapping link cannot hold a
-host forever. Nothing is lost.
+host forever. Nothing is lost. The window is kept with the Registry state, so a Gateway restart
+during a cut neither ends nor restarts it ([SE-2367](https://tasks.cometworks.se/tasks/SE-2367)).
 
 If the window runs out, the Registry declares the region host's nodes dead and main-host nodes
 recover their partitions from the main-host save copies. Those areas roll back to their last save

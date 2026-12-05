@@ -355,6 +355,7 @@ internal static partial class SelfTest
             Console.SetOut(console);
         }
         TestRegionLinkLossReplica();
+        TestRegionLinkLossRestart();
         Console.WriteLine($"self-test section {S}: OK");
 
         void Scenario(
@@ -534,6 +535,88 @@ internal static partial class SelfTest
                 S,
                 "replica: a save on two region hosts still gets a main-host copy"
             );
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    /// <summary>
+    /// SE-2367: a Gateway restart during a cut keeps the link-loss window: it holds to its first end, not one more, and
+    /// the epochs it declared Dead are still known as lost to the window (DiedOfLinkLoss) after a second restart.
+    /// </summary>
+    private static void TestRegionLinkLossRestart()
+    {
+        const string S = "region-link-loss";
+        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        try
+        {
+            DateTimeOffset now = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(400);
+            TimeSpan ttl = TimeSpan.FromSeconds(10);
+            GatewayRegistry Open()
+            {
+                var registry = new GatewayRegistry(directory, Admission, () => now, ttl);
+                registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(
+                    null,
+                    name => name == "CLUSTER_REGION_LINK_HOSTS" ? "eu1=30" : null
+                );
+                return registry;
+            }
+            NodeRegistration m1,
+                r1;
+            using (GatewayRegistry registry = Open())
+            {
+                m1 = registry.RegisterNode(
+                    Join("m1", "m1-ep", Guid.NewGuid()) with
+                    {
+                        Host = "main",
+                    }
+                );
+                r1 = registry.RegisterNode(
+                    Join("r1", "r1-ep", Guid.NewGuid()) with
+                    {
+                        Host = "eu1",
+                    }
+                );
+                registry.ClaimPartition(7, r1.Node, r1.Epoch, 0);
+                now += TimeSpan.FromSeconds(15); // r1 lapsed at 10 s: the window holds it to 40 s
+                registry.Heartbeat(m1.Node, m1.Epoch, []);
+                registry.ExpireLeases();
+                MultiHostCheck(
+                    registry.LinkLossStatus().Single() is { State: "held", HoldSecondsLeft: 25 },
+                    S,
+                    "restart: the window is open before the restart"
+                );
+                registry.Flush();
+            }
+            now += TimeSpan.FromSeconds(10); // the Gateway is down 10 s; back at 25 s
+            using (GatewayRegistry registry = Open())
+            {
+                RegionLinkState after = registry.LinkLossStatus().Single();
+                MultiHostCheck(
+                    after is { State: "held", HoldSecondsLeft: 15 },
+                    S,
+                    "restart: the window survives the restart with its own end: " + after
+                );
+                registry.Heartbeat(m1.Node, m1.Epoch, []);
+                now += TimeSpan.FromSeconds(16); // 41 s: past the first window's end
+                registry.Heartbeat(m1.Node, m1.Epoch, []);
+                registry.ExpireLeases();
+                MultiHostCheck(
+                    !Active(registry, "r1") && registry.DiedOfLinkLoss(r1.Node, r1.Epoch),
+                    S,
+                    "restart: the window ran out at its first end, not one window after the restart"
+                );
+                registry.Flush();
+            }
+            using (GatewayRegistry registry = Open())
+                MultiHostCheck(
+                    registry.DiedOfLinkLoss(r1.Node, r1.Epoch)
+                        && registry.LinkLossStatus().Single().State == "lost",
+                    S,
+                    "restart: the epochs the window declared Dead are still known after a restart"
+                );
         }
         finally
         {
