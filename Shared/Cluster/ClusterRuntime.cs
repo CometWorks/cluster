@@ -758,6 +758,7 @@ public static class ClusterRuntime
         ClusterModChannelService.Install();
         PcuLedgerService.Install();
         RespawnCooldownService.Install();
+        ResumedClientRespawn.Install();
         ShipStorageService.Install();
         AdminSafeZones.Install();
         PromotionService.Install();
