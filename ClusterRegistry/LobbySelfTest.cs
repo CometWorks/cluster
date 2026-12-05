@@ -103,7 +103,15 @@ internal static partial class SelfTest
                     !r.AcceptLobby(intent, node, result with { Generation = owner.Generation + 1 })
                 );
                 Assert(!r.AcceptLobby(intent, node, result with { GridEntityId = grid + 1 }));
-                Assert(r.AcceptLobby(intent, node, result));
+                // lobbySpawn=v1: the node's spawn report rides on the reply; a warning never refuses the lobby.
+                var spawn = new Admin.LobbySpawn(
+                    "none",
+                    null,
+                    0,
+                    0,
+                    ClusterPlugin.LobbySpawnPolicy.NoBlockWarning
+                );
+                Assert(r.AcceptLobby(intent, node, result with { Spawn = spawn }));
                 var created = r.AdminOperationView(operation)!;
                 Assert(
                     created.State == Admin.AdminOperationState.Succeeded
@@ -111,6 +119,19 @@ internal static partial class SelfTest
                         && created.Result["partition"] == "21"
                         && created.Result["converted"] == "false"
                 );
+                Assert(
+                    Admin.LobbySpawn.FromOperationResult(created.Result) is
+                    { Selection: "none", Block: null } read
+                        && read.Warning == spawn.Warning
+                );
+                // The status shows the owner's latest report for this station, and nothing for another station.
+                Assert(r.LobbyStatus().Spawn == null);
+                r.Heartbeat(node.Node, node.Epoch, [], liveness: true, lobbySpawn: new(grid, 0, spawn));
+                Assert(r.LobbyStatus() is { Owner: not null, Spawn.Selection: "none" });
+                r.Heartbeat(node.Node, node.Epoch, [], liveness: true, lobbySpawn: new(grid + 1, 0, spawn));
+                Assert(r.LobbyStatus().Spawn == null);
+                r.Heartbeat(node.Node, node.Epoch, [], liveness: true);
+                Assert(r.LobbyStatus().Spawn == null);
                 // Lobby mode follows the dedicated station's partition.
                 Assert(r.LobbyStatus().Anchor!.Dedicated && r.LobbyPartition() == 21);
                 Assert(r.AdminPartitions().Single(p => p.Lobby).Partition == 21);

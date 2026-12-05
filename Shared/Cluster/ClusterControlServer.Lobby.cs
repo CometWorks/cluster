@@ -52,7 +52,9 @@ internal sealed partial class ClusterControlServer
         double Y = 0,
         double Z = 0,
         // locate: the grid is a station already, so a move does not convert it.
-        bool Static = false
+        bool Static = false,
+        // lobbySpawn=v1, ready: which respawn block guests would land at, so setting the lobby reports it.
+        LobbySpawnState Spawn = null
     );
 
     private static readonly JsonSerializerOptions LobbyJson = new(JsonSerializerDefaults.Web);
@@ -245,7 +247,8 @@ internal sealed partial class ClusterControlServer
             grid.DisplayName,
             position.X,
             position.Y,
-            position.Z
+            position.Z,
+            Spawn: status == "ready" ? AdminSafeZones.EvaluateLobbySpawn(grid) : null
         );
     }
 

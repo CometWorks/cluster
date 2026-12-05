@@ -1322,7 +1322,8 @@ internal sealed partial class GatewayRegistry : IDisposable
         bool configurationVerified = false,
         string? configurationFailure = null,
         bool liveness = false,
-        AccessLobbyReport? accessLobby = null
+        AccessLobbyReport? accessLobby = null,
+        LobbySpawnReport? lobbySpawn = null
     )
     {
         lock (_lock)
@@ -1333,6 +1334,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             {
                 current.AccessLobby = accessLobby;
                 current.AccessLobbyReportedAt = _clock();
+                current.LobbySpawn = lobbySpawn;
             }
             if (current.State == NodeState.Dead)
                 throw new RegistryConflictException($"Node '{node}' epoch {epoch} is dead");
@@ -9638,6 +9640,11 @@ internal sealed record NodeRegistration(
     [JsonIgnore]
     public DateTimeOffset AccessLobbyReportedAt { get; set; }
 
+    /// <summary>lobbySpawn=v1: the respawn block guests land at, from the node that owns the lobby station
+    /// (liveness heartbeat, reported with <see cref="AccessLobbyReportedAt"/>).</summary>
+    [JsonIgnore]
+    public LobbySpawnReport? LobbySpawn { get; set; }
+
     /// <summary>When this incarnation started SERVING - registration for a normal node, the
     /// SetNodeSpare(false) activation for a spare, null while still a spare. The rotator counts
     /// lifetime from this, not from Registered: a spare idles first, and counting the idle time
@@ -9656,6 +9663,9 @@ internal sealed record NodeRegistration(
     /// store (GatewayRegistry.NodeUsesHostStore). False: the node keeps them in its own data dir.</summary>
     public bool HostStore { get; set; }
 }
+
+/// <summary>lobbySpawn=v1: a node's selection for the lobby station it owns.</summary>
+internal sealed record LobbySpawnReport(long GridId, long MoveRevision, Admin.LobbySpawn? Spawn);
 
 internal sealed record AccessLobbyReport(
     long GridId,
