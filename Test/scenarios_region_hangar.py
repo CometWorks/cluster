@@ -161,7 +161,7 @@ def p2_region_hangar(bench) -> None:
     # 2. List and load.
     reply, timings["list"] = hangar("list")
     bench.check(f"list: the entry is listed ({timings['list']} s)", name in reply, reply)
-    reply, timings["load"] = hangar(f"load {name}")
+    reply, timings["load"] = hangar("load 1")  # by number: a name with a space is cut at the space
     try:
         back = wait_until(lambda: [m for row in _partitions(bench, "node-2") for m in row.get("members") or []
                                    if m.get("name") == name] or None, 60, "the ship back")
@@ -178,7 +178,7 @@ def p2_region_hangar(bench) -> None:
     grid, name = spawn(2000)
     reply, timings["save 2"] = hangar(f"save {grid}")
     bench.check("a second save succeeds", "Saved" in reply and gone(grid) and stored(name) == 1, reply)
-    reply, timings["remove"] = hangar(f"remove {name}")
+    reply, timings["remove"] = hangar("remove 1")
     try:
         wait_until(lambda: (stored(name) == 0 and not blobs()) or None, 30, "the entry and the blob gone")
     except ClusterError:
