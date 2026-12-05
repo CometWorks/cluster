@@ -2098,25 +2098,48 @@ class Cluster:
 
     def wait_ready_multi_host(self, timeout: float) -> None:
         """Ready = the Gateway listens, and on every host the serving and spare counts reached their targets
-        with no node still Starting (the registry's operator view, not local logs: most nodes run elsewhere)."""
+        with no node still Starting (the registry's operator view, not local logs: most nodes run elsewhere).
+
+        SE-2326: the Gateway resumes as soon as its own host has settled. A region host's node is not Serving until
+        its voxel journal catch-up over the region link is done (11 min on the restored live world), and nothing
+        routes to a node that is not Serving, so the players on every relay can join the main host's nodes
+        meanwhile. The other hosts get the catch-up's own bound (CLUSTER_VOXEL_CATCHUP_MAX_SECONDS, 1200 s) on top
+        of ``timeout``. Before, the start gave up at 600 s without resuming and left every relay paused."""
         wait_log(self.config.root / "gateway.log", "Gateway listening", timeout=min(timeout, 120))
-        deadline = time.time() + timeout
+        gateway = (self.config.topology() or {}).get("gateway")
+        catch_up = float(os.environ.get("CLUSTER_VOXEL_CATCHUP_MAX_SECONDS") or 1200)
+        started = time.time()
+        resumed = False
         last = None
         while True:
             view = self.node_control()
             hosts = view.get("hosts") or []
+            nodes = view.get("nodes") or []
             line = "; ".join(format_host_line(host) for host in hosts)
             if line != last:
                 print(f"[cluster] {line}", flush=True)
                 last = line
-            settled = hosts and all((host.get(key) or {}).get("actual") == (host.get(key) or {}).get("target")
-                                    for host in hosts for key in ("serving", "spares"))
-            if settled and not any(node.get("state") == "Starting" for node in view.get("nodes") or []):
+
+            def settled(host: dict) -> bool:
+                return all(
+                    (host.get(key) or {}).get("actual") == (host.get(key) or {}).get("target")
+                    for key in ("serving", "spares")
+                ) and not any(n.get("state") == "Starting" and n.get("host") == host.get("host") for n in nodes)
+
+            if hosts and all(settled(host) for host in hosts):
                 break
-            if time.time() >= deadline:
-                raise ClusterError(f"multi-host start not settled within {timeout:.0f}s: {line}")
+            main = [host for host in hosts if host.get("host") == gateway]
+            if not resumed and main and all(settled(host) for host in main):
+                waiting = ", ".join(host.get("host", "?") for host in hosts if not settled(host))
+                print(f"[cluster] {gateway} settled: resuming the Gateway while {waiting} start", flush=True)
+                self.post("/resume")
+                resumed = True
+            limit = timeout + (catch_up if resumed else 0)
+            if time.time() - started >= limit:
+                raise ClusterError(f"multi-host start not settled within {limit:.0f}s: {line}")
             time.sleep(5)
-        self.post("/resume")
+        if not resumed:
+            self.post("/resume")
 
     def region_relay_args(self, topology: dict | None) -> list[str]:
         """SE-2194: --region for the main relay and --region-relays with the relays the hosts file puts on
