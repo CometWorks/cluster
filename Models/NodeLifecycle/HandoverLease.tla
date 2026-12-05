@@ -6,8 +6,8 @@
 (*                                                                         *)
 (* This is Models/Handover/Handover.tla with the assumption "a node whose   *)
 (* lease lapsed has stopped" taken out: a node can be cut off from the     *)
-(* Gateway and run on (variable cut, actions Cut, Heal, Renew, Fence409),  *)
-(* and SelfFence switches on the fix of NodeLifecycle finding F1.          *)
+(* Gateway and run on (variables cut and stopped, actions Cut, Heal, Beat   *)
+(* and Fence409), and SelfFence switches on the fix of NodeLifecycle F1.   *)
 (* ../Handover/README.md maps the rest; README.md in this folder lists the *)
 (* changes.                                                                *)
 (***************************************************************************)
@@ -23,13 +23,14 @@ CONSTANTS
     RecoverReleases,    \* TRUE: proposed fix, see README finding F1. FALSE: main.
     CaptureFence,       \* TRUE: proposed fix, see README finding F2. FALSE: main.
     MaxCuts,            \* cuts of a node's link to the Gateway in one behavior
-    SelfFence           \* TRUE: a node stops simulating before its lease lapses (NodeLifecycle F1)
+    SelfFence,          \* TRUE: a node stops simulating before its lease lapses (NodeLifecycle F1)
+    LapseIsFinal        \* TRUE: a lapsed lease is Dead at once, no renewal (NodeLifecycle F3)
 
 ASSUME /\ MaxTransfers \in Nat /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat
        /\ MaxSpuriousFails \in Nat
        /\ LateImportFence \in BOOLEAN /\ RecoverReleases \in BOOLEAN
        /\ CaptureFence \in BOOLEAN
-       /\ MaxCuts \in Nat /\ SelfFence \in BOOLEAN
+       /\ MaxCuts \in Nat /\ SelfFence \in BOOLEAN /\ LapseIsFinal \in BOOLEAN
 
 VARIABLES
     reg,            \* the Registry's durable state: ownership row, node rows, handover records
@@ -49,11 +50,12 @@ VARIABLES
     thawedEver,     \* history: transfers whose source thawed
     committedEver,  \* history: transfers the Registry committed
     cut,            \* node -> its link to the Gateway is cut: no request, no heartbeat, no answer
+    stopped,        \* node -> it stopped simulating by its own clock (SelfFence only)
     cuts            \* cuts used
 
 vars == <<reg, grants, gw, rc, alive, epoch, live, srcT, tgtT, msgs, resps,
           nextEpoch, nextT, nodeCrashes, gwCrashes, spurious, thawedEver, committedEver,
-          cut, cuts>>
+          cut, stopped, cuts>>
 
 T == 1..MaxTransfers
 NoNode == "no node"
@@ -100,11 +102,9 @@ Reply(m, ok) ==
 (* Nodes *)
 
 Frozen(n) == \E t \in T : srcT[n][t] = "captured"
-\* With SelfFence a node simulates only while the Registry has its lease as live: the node
-\* stops by its own clock before the lease lapses (NodeLifecycle, RegistryKnowsLive) and runs on
-\* only after an answered heartbeat, which is a renewed lease.
-SelfStopped(n) == SelfFence /\ ~NodeLive(n, epoch[n])
-Simulating(n) == alive[n] /\ live[n] > 0 /\ ~Frozen(n) /\ ~SelfStopped(n)
+\* With SelfFence a node that is cut off stops by its own clock before its lease lapses
+\* (NodeLifecycle, RegistryKnowsLive) and runs on only after an answered heartbeat (Beat).
+Simulating(n) == alive[n] /\ live[n] > 0 /\ ~Frozen(n) /\ ~stopped[n]
 
 \* ValidateGrant, as the Registry answers the target that presents a grant.
 GrantValid(t, kind, n) ==
@@ -210,7 +210,7 @@ HRelease(m) ==
 Deliver(m) ==
     /\ alive[m.to] /\ epoch[m.to] = m.ep /\ ~cut[m.to]
     /\ UNCHANGED <<gw, rc, alive, epoch, msgs, nextEpoch, nextT, nodeCrashes, gwCrashes,
-                   spurious, committedEver, cut, cuts>>
+                   spurious, committedEver, cut, stopped, cuts>>
 
 OnCapture == \E m \in msgs : Deliver(m) /\ HCapture(m)
 OnPrepare == \E m \in msgs : Deliver(m) /\ HPrepare(m)
@@ -224,7 +224,7 @@ OnRelease == \E m \in msgs : Deliver(m) /\ HRelease(m)
 (* The Gateway's handover flow (DirectGateway, the clientless fenced handover) *)
 
 GwUnchanged == UNCHANGED <<rc, alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes,
-                           gwCrashes, spurious, thawedEver, cut, cuts>>
+                           gwCrashes, spurious, thawedEver, cut, stopped, cuts>>
 
 CanGrant(t) ==
     LET r == reg.rec[t]
@@ -414,7 +414,7 @@ GwNext ==
 (* Reconciliation (DirectGateway.ReconcileHandover and DecideReconciliation) *)
 
 RcUnchanged == UNCHANGED <<grants, gw, alive, epoch, live, srcT, tgtT, nextEpoch, nextT,
-                           nodeCrashes, gwCrashes, thawedEver, cut, cuts>>
+                           nodeCrashes, gwCrashes, thawedEver, cut, stopped, cuts>>
 
 Call(type, to, e, g) == [type |-> type, to |-> to, ep |-> e, gen |-> g]
 
@@ -559,7 +559,7 @@ RcFailSpurious ==
 
 EnvUnchanged ==
     UNCHANGED <<grants, gw, rc, msgs, resps, nextT, spurious, thawedEver, committedEver>>
-CutUnchanged == UNCHANGED <<cut, cuts>>
+CutUnchanged == UNCHANGED <<cut, stopped, cuts>>
 
 Cleared == [t \in T |-> "none"]
 
@@ -571,19 +571,9 @@ NodeCrash(n) ==
     /\ live' = [live EXCEPT ![n] = 0]
     /\ srcT' = [srcT EXCEPT ![n] = Cleared]
     /\ tgtT' = [tgtT EXCEPT ![n] = Cleared]
-    /\ UNCHANGED <<reg, epoch, nextEpoch, gwCrashes>>
+    /\ stopped' = [stopped EXCEPT ![n] = FALSE]
+    /\ UNCHANGED <<reg, epoch, nextEpoch, gwCrashes, cut, cuts>>
     /\ EnvUnchanged
-    /\ CutUnchanged
-
-\* The Registry's clock passes the lease of a node that stopped or is cut off. A node that runs
-\* and is reachable keeps its lease.
-LeaseLapse(n) ==
-    /\ ~alive[n] \/ cut[n]
-    /\ reg.node[n].epoch = epoch[n] /\ reg.node[n].state = "Active" /\ reg.node[n].lease
-    /\ SetReg([reg EXCEPT !.node[n].lease = FALSE])
-    /\ UNCHANGED <<alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes>>
-    /\ EnvUnchanged
-    /\ CutUnchanged
 
 \* ExpireLeases: the node is Dead and its partition row is released at the next generation.
 Expired(r, n) ==
@@ -591,6 +581,17 @@ Expired(r, n) ==
               !.owner = IF @.node = n /\ @.epoch = r.node[n].epoch
                            THEN [node |-> NoNode, epoch |-> 0, gen |-> @.gen + 1]
                            ELSE @]
+
+\* The Registry's clock passes the lease of a node that stopped or is cut off. A node that runs
+\* and is reachable keeps its lease. With LapseIsFinal a lapsed lease is a Dead node at once, for
+\* every reader: there is no time between the lapse and the sweep.
+LeaseLapse(n) ==
+    /\ ~alive[n] \/ cut[n]
+    /\ reg.node[n].epoch = epoch[n] /\ reg.node[n].state = "Active" /\ reg.node[n].lease
+    /\ SetReg(IF LapseIsFinal THEN Expired(reg, n) ELSE [reg EXCEPT !.node[n].lease = FALSE])
+    /\ stopped' = [stopped EXCEPT ![n] = SelfFence /\ alive[n]]
+    /\ UNCHANGED <<alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes, cut, cuts>>
+    /\ EnvUnchanged
 
 Expire(n) ==
     /\ reg.node[n].state = "Active" /\ ~reg.node[n].lease
@@ -638,23 +639,32 @@ Cut(n) ==
     /\ cuts < MaxCuts
     /\ cuts' = cuts + 1
     /\ cut' = [cut EXCEPT ![n] = TRUE]
-    /\ UNCHANGED <<reg, alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes>>
+    /\ UNCHANGED <<reg, alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes,
+                   stopped>>
     /\ EnvUnchanged
 
 Heal(n) ==
     /\ cut[n]
     /\ cut' = [cut EXCEPT ![n] = FALSE]
-    /\ UNCHANGED <<reg, alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes, cuts>>
+    /\ UNCHANGED <<reg, alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes, cuts,
+                   stopped>>
     /\ EnvUnchanged
 
-\* A heartbeat of a reachable node arrives before the sweep: the lapsed lease is live again.
-Renew(n) ==
+\* The ownership heartbeat of a node that was cut off is answered: a lapsed lease that was not
+\* swept yet is live again, a copy the Registry no longer has as the node's is closed (as in
+\* FencedPurge), and a node that had stopped by itself runs on. With LapseIsFinal there is no
+\* lapsed lease to renew: the node is Dead and Fence409 ends it.
+Beat(n) ==
     /\ alive[n] /\ ~cut[n]
-    /\ reg.node[n].epoch = epoch[n] /\ reg.node[n].state = "Active" /\ ~reg.node[n].lease
+    /\ reg.node[n].epoch = epoch[n] /\ reg.node[n].state = "Active"
+    /\ IF reg.node[n].lease THEN stopped[n] ELSE ~LapseIsFinal
     /\ SetReg([reg EXCEPT !.node[n].lease = TRUE])
-    /\ UNCHANGED <<alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes>>
+    /\ live' = [live EXCEPT ![n] =
+                    IF ~Frozen(n) /\ reg.owner # [node |-> n, epoch |-> epoch[n], gen |-> @]
+                       THEN 0 ELSE @]
+    /\ stopped' = [stopped EXCEPT ![n] = FALSE]
+    /\ UNCHANGED <<alive, epoch, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes, cut, cuts>>
     /\ EnvUnchanged
-    /\ CutUnchanged
 
 \* A heartbeat of an incarnation the Registry has as Dead is answered 409: the node discards
 \* what it holds without saving and exits.
@@ -678,7 +688,7 @@ GatewayCrash ==
     /\ gw' = GwIdle
     /\ rc' = RcIdle
     /\ UNCHANGED <<reg, alive, epoch, live, srcT, tgtT, msgs, resps, nextEpoch, nextT,
-                   nodeCrashes, spurious, thawedEver, committedEver, cut, cuts>>
+                   nodeCrashes, spurious, thawedEver, committedEver, cut, stopped, cuts>>
 
 -----------------------------------------------------------------------------
 
@@ -702,6 +712,7 @@ Init ==
         /\ nodeCrashes = 0 /\ gwCrashes = 0 /\ spurious = 0
         /\ thawedEver = {} /\ committedEver = {}
         /\ cut = [n \in Nodes |-> FALSE] /\ cuts = 0
+        /\ stopped = [n \in Nodes |-> FALSE]
 
 Next ==
     \/ GwNext
@@ -710,7 +721,7 @@ Next ==
     \/ RcSend \/ RcAck \/ RcDone \/ RcFailHard \/ RcFailSpurious
     \/ \E n \in Nodes : NodeCrash(n) \/ LeaseLapse(n) \/ Expire(n) \/ NodeRestart(n)
                             \/ Recover(n) \/ FencedPurge(n)
-                            \/ Cut(n) \/ Heal(n) \/ Renew(n) \/ Fence409(n)
+                            \/ Cut(n) \/ Heal(n) \/ Beat(n) \/ Fence409(n)
     \/ GatewayCrash
 
 Spec == Init /\ [][Next]_vars
@@ -726,7 +737,7 @@ Fairness ==
     /\ \A t \in T : WF_vars(Reconcile(t))
     /\ WF_vars(RcSend) /\ WF_vars(RcAck) /\ WF_vars(RcDone) /\ WF_vars(RcFailHard)
     /\ \A n \in Nodes : WF_vars(LeaseLapse(n)) /\ WF_vars(Expire(n)) /\ WF_vars(FencedPurge(n))
-                            /\ WF_vars(Heal(n)) /\ WF_vars(Fence409(n))
+                            /\ WF_vars(Heal(n)) /\ WF_vars(Beat(n)) /\ WF_vars(Fence409(n))
 
 FairSpec == Spec /\ Fairness
 
@@ -755,7 +766,7 @@ TypeOK ==
                                                     "discarded"}
     /\ \A m \in msgs : m.type \in RequestTypes /\ m.t \in T /\ m.to \in Nodes
     /\ thawedEver \subseteq T /\ committedEver \subseteq T
-    /\ cut \in [Nodes -> BOOLEAN]
+    /\ cut \in [Nodes -> BOOLEAN] /\ stopped \in [Nodes -> BOOLEAN]
 
 \* S1. At most one node simulates the partition.
 OneSimulating == Cardinality({n \in Nodes : Simulating(n)}) <= 1
