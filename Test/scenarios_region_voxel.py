@@ -381,6 +381,8 @@ def p2_region_voxel(bench) -> None:
     )
 
 
+p2_region_voxel.regular_nodes = 3
+
 SCENARIOS_REGION_VOXEL = {
     "P2-REGION-VOXEL": (
         p2_region_voxel,
