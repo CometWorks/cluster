@@ -22,6 +22,7 @@ internal static partial class ClusterSelfTest
         HandoverDriftStatorLimits();
         HandoverResidualsSe1557();
         HandoverResidualsSe2291();
+        HandoverResidualsSe2295();
     }
 
     /// <summary>
