@@ -641,6 +641,24 @@ def write_tsv(path, columns, rows):
             out.write("\t".join(row.get(c, "") for c in columns) + "\n")
 
 
+def kill_leftovers(root):
+    """Kill processes still running from this worker's own test root (its servers and Gateway
+    live there; no other worker or session uses it)."""
+    marker = str(root) + "/"
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit() or int(proc.name) == os.getpid():
+            continue
+        try:
+            command = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode()
+        except OSError:
+            continue
+        if marker in command and "mod_t2_pilot.py" not in command:
+            try:
+                os.kill(int(proc.name), 9)
+            except OSError:
+                pass
+
+
 def run_mod(corpus, results, mods, plugins, baseline=None):
     """Observe ``mods`` (dependencies first) on standalone and cluster; return (facts, times)."""
     name = "T2-" + (mods[-1] if mods else "VANILLA")
@@ -697,6 +715,8 @@ def run_mod(corpus, results, mods, plugins, baseline=None):
             if not mods and ok:
                 # The unmodded baseline is the one run allowed to fetch the hub; pin what it got.
                 save_snapshot(bench.run_root / "wa-1-magnetar" / "Sources", results)
+            # A crashed start can leave its other processes running on this worker's ports.
+            kill_leftovers(HOST.test_root)
             # The logs are in the results; the run root (worlds, node data) would fill the disk.
             shutil.rmtree(bench.run_root, ignore_errors=True)
     return facts, times
@@ -752,6 +772,8 @@ INFRA = re.compile(
     # Loader start failures seen before any mod loads (SE-1846 reruns, 2026-12-05): the Linux
     # compatibility plugin not finding its native libraries, and Harmony's patch sorter failing.
     r"|Missing native dependencies|PatchSortingWrapper\.GetHashCode"
+    # A port of this worker still held by a process an earlier crashed run left behind.
+    r"|Address already in use|a cluster is already up on"
 )
 
 
