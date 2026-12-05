@@ -16,7 +16,7 @@ node link to node-1 drops in the cut and comes back, the rehearsal's frozen cros
 
 Then a 60 s cut 0.3 s into a handover of client 3's partition to node-2: within 90 s of the return each region client
 moves again or is out of the game (a clean disconnect), never in the world with nothing arriving; one that was
-disconnected rejoins.
+disconnected rejoins. Client 1 on the main relay, in the same partition, moves again, and no node is declared dead.
 
 Last, client 3 (back on node-1) dies and the link is cut 0.2 s later, so its respawn exchange is in flight when its node
 link drops (the rehearsal's client that sat dead after the cut). Within 90 s of the return it has respawned and moves,
@@ -51,6 +51,7 @@ REGION_CLIENTS = (2, 3)
 REMOVED = r"Removed the session of client (\d+): its client connection is gone"
 UNKNOWN = r"unknown after reconnect|no longer serves it"
 ENDED = r"Force reconnect client|Removed the session of client|Client \d+ disconnected"
+DECLARED_DEAD = r"Declaring node-\S+ epoch \d+ dead"
 RESHOWN = r"resumed client \d+ has no live character|still has no character .* reconnecting"
 RECONCILED = r"Region relay \S+ reconciled: (\d+) session\(s\) kept, (\d+) ended on the relay, (\d+) removed"
 
@@ -204,6 +205,7 @@ def p2_region_link_hold(bench) -> None:
     # or cleanly disconnected (out of the game); none sits in the world with nothing arriving.
     label = "60 s cut during a handover"
     removed0 = len(_lines(bench, "gateway", REMOVED))
+    dead0 = len(_lines(bench, "gateway", DECLARED_DEAD))
     where = character_place(3)
     answers: dict = {}
 
@@ -238,12 +240,24 @@ def p2_region_link_hold(bench) -> None:
         time.sleep(5)
     for c in REGION_CLIENTS:
         outcome.setdefault(c, {"state": "silent", "afterS": None})
+    # Client 1 (main relay) shares the partition: it must play again too, and the target must not be declared dead
+    # for a probe that cannot get through (before the fix its control thread hung on the cut import's body).
+    main_moved = None
+    while time.time() < returned + SETTLE_S and main_moved is None:
+        report = _quietly(lambda: bench.move_probe(1)) or {}
+        if report.get("ran") and report.get("legs") and all(leg["moved"] for leg in report["legs"].values()):
+            main_moved = round(time.time() - returned, 1)
+        else:
+            time.sleep(5)
+    declared = _lines(bench, "gateway", DECLARED_DEAD)[dead0:]
     results[label] = {
         "handover": answers,
         "from": where,
         "outcome": outcome,
         "removed": _lines(bench, "gateway", REMOVED)[removed0:][:5],
         "forced": _lines(bench, "gateway", r"Force reconnect client|not attached .* after region relay")[-5:],
+        "client1MovedAfterS": main_moved,
+        "declaredDead": declared[:3],
     }
     detail = json.dumps(results[label])
     bench.check(
@@ -252,6 +266,8 @@ def p2_region_link_hold(bench) -> None:
         all(o["state"] in ("playing", "disconnected") for o in outcome.values()),
         detail,
     )
+    bench.check(f"{label}: client 1 (main relay) moves again within {SETTLE_S} s", main_moved is not None, detail)
+    bench.check(f"{label}: no node was declared dead", not declared, detail)
     for c, o in outcome.items():
         if o["state"] == "disconnected":
             bench.kill_client(c)
