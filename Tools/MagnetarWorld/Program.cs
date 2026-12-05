@@ -24,6 +24,10 @@ internal static class Tool
     // The subtype names found in the game content (SPACE_ENGINEERS_ROOT/Content/Data).
     static readonly HashSet<string> Subtypes = new();
 
+    // One buffer for every header read: the first pass of to-vanilla reads each newest save
+    // whole to verify its checksums, and a new array per file would churn the large-object heap.
+    static byte[] HeaderBuffer = new byte[1 << 20];
+
     public static int Run(string[] args)
     {
         const double Proximity = 4000;
@@ -46,6 +50,7 @@ internal static class Tool
                             or "global-to-checkpoint"
                 )
                 || (args.Length >= 3 && args[0] is "to-vanilla" or "catalog-scan")
+                || (args.Length == 5 && args[0] is "to-bulk")
                 || (
                     args.Length == 4
                     && args[0]
@@ -59,7 +64,7 @@ internal static class Tool
         )
         {
             Console.Error.WriteLine(
-                "usage: MagnetarWorld patch-b5-poses B5 EDIT_XML NEW_B5 | patch-mps-poses MPS EDIT_XML NEW_MPS | b5-to-sector B5 NEW_XML | sector-to-b5 XML NEW_B5 | verify-mps FILE | verify-fidelity XML | mps-to-sector FILE OUTPUT_XML | sector-to-mps XML OUTPUT_MPS PARTITION GENERATION SEQUENCE | global-to-checkpoint FILE OUTPUT_XML | semantic-diff BEFORE_XML AFTER_XML ENTITY_IDS | to-fidelity VANILLA OUTPUT | to-handover VANILLA SPLIT | to-split VANILLA SPLIT | to-proximity VANILLA SPLIT | to-clientless VANILLA SPLIT | to-counters VANILLA SPLIT | materialize SPLIT SLOT OUTPUT | to-vanilla SPLIT VANILLA [DATA_ROOT...] | catalog-scan OUTPUT_JSON NODE=DATA_ROOT [NODE=DATA_ROOT...] [--prefer-newest] | subtypes NEW_SBC"
+                "usage: MagnetarWorld patch-b5-poses B5 EDIT_XML NEW_B5 | patch-mps-poses MPS EDIT_XML NEW_MPS | b5-to-sector B5 NEW_XML | sector-to-b5 XML NEW_B5 | verify-mps FILE | verify-fidelity XML | mps-to-sector FILE OUTPUT_XML | sector-to-mps XML OUTPUT_MPS PARTITION GENERATION SEQUENCE | global-to-checkpoint FILE OUTPUT_XML | semantic-diff BEFORE_XML AFTER_XML ENTITY_IDS | to-fidelity VANILLA OUTPUT | to-handover VANILLA SPLIT | to-split VANILLA SPLIT | to-proximity VANILLA SPLIT | to-clientless VANILLA SPLIT | to-counters VANILLA SPLIT | materialize SPLIT SLOT OUTPUT | to-vanilla SPLIT VANILLA [DATA_ROOT...] | to-bulk SPLIT GRIDS GRIDS_PER_PARTITION BLOCKS | catalog-scan OUTPUT_JSON NODE=DATA_ROOT [NODE=DATA_ROOT...] [--prefer-newest] | subtypes NEW_SBC"
             );
             return 2;
         }
@@ -242,8 +247,11 @@ internal static class Tool
             case "materialize":
                 Materialize(args[1], int.Parse(args[2]), args[3]);
                 break;
+            case "to-bulk":
+                ToBulk(args[1], int.Parse(args[2]), int.Parse(args[3]), int.Parse(args[4]));
+                break;
             case "to-vanilla":
-                ToVanilla(args[1], args[2], args.Skip(3).ToArray());
+                exitCode = ToVanilla(args[1], args[2], args.Skip(3).ToArray());
                 break;
             case "catalog-scan":
                 CatalogScan(args[1], args.Skip(2).ToArray());
@@ -1523,6 +1531,79 @@ internal static class Tool
                     or MyObjectBuilder_Meteor
                     or MyObjectBuilder_Missile;
 
+        // SE-2277 fixture for the to-vanilla memory check (Test/to_vanilla_memory.py): adds GRIDS
+        // ships of BLOCKS armor blocks to a split world's save store, GRIDS_PER_PARTITION to a
+        // partition. Each partition is saved once more under another id with an earlier capture
+        // time: the stale copy a dissolved partition leaves behind.
+        static void ToBulk(string split, int grids, int perPartition, int blocks)
+        {
+            string saves = Path.Combine(split, "saves");
+            int side = Math.Max(1, (int)Math.Ceiling(Math.Cbrt(blocks)));
+            int partitions = 0;
+            for (int first = 0; first < grids; first += perPartition)
+            {
+                var entities = Enumerable
+                    .Range(first, Math.Min(perPartition, grids - first))
+                    .Select(index => (MyObjectBuilder_EntityBase)BulkGrid(index))
+                    .ToList();
+                byte[] body = PartitionSaveFile.SerializeEntities(entities);
+                long time = 1_000_000 + 10L * first;
+                foreach ((long offset, long age) in new[] { (0L, 0L), (1L, 5L) })
+                {
+                    ulong partition = 0x1000_0000UL + 2 * (ulong)first + (ulong)offset;
+                    string directory = Path.Combine(saves, "P-" + partition.ToString("X16"));
+                    Directory.CreateDirectory(directory);
+                    PartitionSaveFile.WriteFile(
+                        Path.Combine(directory, "g00000001-s00000001.mps"),
+                        PartitionSaveFile.Write(
+                            partition,
+                            1,
+                            1,
+                            2,
+                            Sphere(entities),
+                            false,
+                            entities.Count,
+                            body,
+                            time - age
+                        )
+                    );
+                    partitions++;
+                }
+            }
+            Console.WriteLine(
+                $"added {grids} grid(s) of {blocks} block(s) in {partitions} partition saves to {Path.GetFullPath(split)}"
+            );
+
+            MyObjectBuilder_CubeGrid BulkGrid(int index)
+            {
+                var grid =
+                    MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
+                grid.EntityId = 0x0100_0000_0000_0000L + index;
+                grid.DisplayName = "Bulk " + index;
+                grid.GridSizeEnum = MyCubeSize.Large;
+                grid.PersistentFlags =
+                    MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.Enabled;
+                grid.PositionAndOrientation = new MyPositionAndOrientation(
+                    new Vector3D(10_000 + 500.0 * index, 0, 0),
+                    Vector3.Forward,
+                    Vector3.Up
+                );
+                grid.CubeBlocks = Enumerable
+                    .Range(0, blocks)
+                    .Select(i =>
+                    {
+                        var block =
+                            MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeBlock>(
+                                "LargeBlockArmorBlock"
+                            );
+                        block.Min = new Vector3I(i % side, i / side % side, i / side / side);
+                        return block;
+                    })
+                    .ToList();
+                return grid;
+            }
+        }
+
         static void Materialize(string split, int slot, string output)
         {
             Catalog catalog = ReadCatalog(split);
@@ -1536,17 +1617,23 @@ internal static class Tool
             );
         }
 
-        static void ToVanilla(string split, string output, string[] dataRoots)
+        static int ToVanilla(string split, string output, string[] dataRoots)
         {
             // P2-CNV-02: reassemble a vanilla world from the NEWEST catalogued state, not the
             // static seed. Save stores are the split world's own saves plus any node/WA data
             // roots (each contributes <root>[/cluster]/saves); every partition directory found
             // anywhere is a candidate, so partitions created by later topology changes are
-            // picked up and partitions dissolved by merges resolve through the generation rule
+            // picked up and partitions dissolved by merges resolve through the capture-time rule
             // below. The newest Final global save supplies the checkpoint (identities,
             // factions, GPS, economy) instead of the split source's stale copy.
+            //
+            // SE-2277: the world is streamed. The first pass reads only the headers to pick each
+            // partition's newest valid save; the second reads one save at a time and appends its
+            // entities to the output, so memory holds one partition and the entity ids, not the
+            // world (the live Octahedron world took over 50 GB the other way).
             List<string> stores = SaveStores(split, dataRoots);
-            var chosen = new Dictionary<ulong, PartitionSaveFile.Parsed>();
+            var skipped = new SkippedSaves();
+            var chosen = new List<(ulong Id, string Path, long ClusterTime)>();
             foreach (
                 ulong id in stores
                     .SelectMany(store => Directory.EnumerateDirectories(store, "P-*"))
@@ -1559,62 +1646,25 @@ internal static class Tool
                     .Distinct()
             )
             {
-                PartitionSaveFile.Parsed newest = NewestSave(
+                (PartitionSaveFile.Parsed newest, string path) = NewestSave(
                     stores,
-                    "P-" + id.ToString("X16"),
-                    id
-                ).Parsed;
+                    PartitionName(id),
+                    id,
+                    skipped
+                );
                 if (newest != null)
-                    chosen[id] = newest;
+                    chosen.Add((id, path, newest.ClusterTime));
             }
             if (chosen.Count == 0)
                 throw new InvalidDataException(
                     "No readable partition saves found in any save store"
                 );
 
-            // One entity may appear in several partitions' newest saves when it moved between
-            // partitions (handover, split, merge) and the old owner never saved again after
-            // the move. Generations are per-partition counters and carry no cross-partition
-            // order; the cluster capture time does. The destination's save necessarily
-            // post-dates the move while the stale copy pre-dates it, so the copy from the
-            // most recently captured save is the current one. An exact capture-time tie
-            // cannot come from a move and aborts the conversion.
-            var owners =
-                new Dictionary<
-                    long,
-                    (ulong Partition, long ClusterTime, MyObjectBuilder_EntityBase Entity)
-                >();
-            foreach ((ulong id, PartitionSaveFile.Parsed save) in chosen)
-            foreach (
-                MyObjectBuilder_EntityBase entity in PartitionSaveFile.DeserializeEntities(
-                    save.Body,
-                    save.EntityCount
-                )
-            )
-            {
-                if (!owners.TryGetValue(entity.EntityId, out var existing))
-                {
-                    owners[entity.EntityId] = (id, save.ClusterTime, entity);
-                    continue;
-                }
-                if (existing.ClusterTime == save.ClusterTime)
-                    throw new InvalidDataException(
-                        $"Entity {entity.EntityId} appears in partitions {existing.Partition} and {id} captured at the same cluster time {save.ClusterTime}"
-                    );
-                if (save.ClusterTime > existing.ClusterTime)
-                    owners[entity.EntityId] = (id, save.ClusterTime, entity);
-                Console.WriteLine(
-                    $"entity {entity.EntityId} duplicated between partitions {existing.Partition} and {id}; kept the copy captured at cluster time {Math.Max(existing.ClusterTime, save.ClusterTime)}"
-                );
-            }
-            List<MyObjectBuilder_EntityBase> entities = owners
-                .Values.Select(x => x.Entity)
-                .ToList();
-
             (PartitionSaveFile.Parsed globalSave, string globalPath) = NewestSave(
                 stores,
                 "GLOBAL",
-                0
+                0,
+                skipped
             );
             GlobalSaveFile.Bundle bundle =
                 globalSave != null
@@ -1624,33 +1674,137 @@ internal static class Tool
             MyObjectBuilder_SafeZone[] adminZones = bundle?.AdminSafeZonesRecord is string record
                 ? AdminSafeZones.ReadSet(record).Zones.Select(AdminSafeZones.FromXml).ToArray()
                 : null;
-            WriteVanilla(split, output, entities, adminZones);
-            string checkpointSource = "split source";
-            if (globalSave != null)
+
+            // One entity may appear in several partitions' newest saves when it moved between
+            // partitions (handover, split, merge) and the old owner never saved again after
+            // the move. Generations are per-partition counters and carry no cross-partition
+            // order; the cluster capture time does. The destination's save necessarily
+            // post-dates the move while the stale copy pre-dates it, so the copy from the
+            // most recently captured save is the current one. Saves are read newest capture
+            // first: the first copy of an entity is the one written, every later one is stale.
+            // An exact capture-time tie cannot come from a move and aborts the conversion.
+            chosen.Sort(
+                (a, b) =>
+                    a.ClusterTime != b.ClusterTime
+                        ? b.ClusterTime.CompareTo(a.ClusterTime)
+                        : a.Id.CompareTo(b.Id)
+            );
+            var written = new Dictionary<long, (ulong Partition, long ClusterTime)>();
+            long duplicates = 0;
+            int replaced = 0;
+            IEnumerable<MyObjectBuilder_EntityBase> Owned()
             {
-                MyObjectBuilder_Checkpoint restored = bundle.Checkpoint;
-                MyObjectBuilder_Checkpoint original = LoadCheckpoint(split);
-                if (restored.WorldId != original.WorldId)
-                    throw new InvalidDataException(
-                        "Newest global save belongs to a different world"
-                    );
-                if (restored.Settings != null)
-                    restored.Settings.CanJoinRunning = true;
-                if (bundle.ShipStorageRecord != null)
-                    WriteStoredShips(output, restored, bundle.ShipStorageRecord);
-                WriteCheckpoint(output, restored);
-                checkpointSource = $"global save g{globalSave.Generation}-s{globalSave.Sequence}";
+                foreach ((ulong id, string chosenPath, long _) in chosen)
+                {
+                    PartitionSaveFile.Parsed save;
+                    try
+                    {
+                        save = CheckEnvelope(
+                            PartitionSaveFile.ReadFile(chosenPath),
+                            chosenPath,
+                            id
+                        );
+                    }
+                    catch (FileNotFoundException)
+                    {
+                        // Only an export of a running cluster: retention removed the save after a
+                        // newer one was written. Take the newest there is now.
+                        (PartitionSaveFile.Parsed header, string path) = NewestSave(
+                            stores,
+                            PartitionName(id),
+                            id,
+                            skipped
+                        );
+                        if (header == null)
+                            continue;
+                        replaced++;
+                        Console.WriteLine(
+                            $"save {chosenPath} was replaced during the export; read {path}"
+                        );
+                        save = CheckEnvelope(PartitionSaveFile.ReadFile(path), path, id);
+                    }
+                    foreach (
+                        MyObjectBuilder_EntityBase entity in PartitionSaveFile.DeserializeEntities(
+                            save.Body,
+                            save.EntityCount
+                        )
+                    )
+                    {
+                        if (written.TryGetValue(entity.EntityId, out var existing))
+                        {
+                            if (existing.ClusterTime == save.ClusterTime)
+                                throw new InvalidDataException(
+                                    $"Entity {entity.EntityId} appears in partitions {existing.Partition} and {id} captured at the same cluster time {save.ClusterTime}"
+                                );
+                            if (duplicates++ < 20)
+                                Console.WriteLine(
+                                    $"entity {entity.EntityId} duplicated between partitions {existing.Partition} and {id}; kept the copy captured at cluster time {existing.ClusterTime}"
+                                );
+                            continue;
+                        }
+                        written[entity.EntityId] = (id, save.ClusterTime);
+                        yield return entity;
+                    }
+                }
             }
+
+            try
+            {
+                IReadOnlyList<long> ids = WriteVanilla(split, output, Owned(), adminZones);
+                string checkpointSource = "split source";
+                if (globalSave != null)
+                {
+                    MyObjectBuilder_Checkpoint restored = bundle.Checkpoint;
+                    MyObjectBuilder_Checkpoint original = LoadCheckpoint(split);
+                    if (restored.WorldId != original.WorldId)
+                        throw new InvalidDataException(
+                            "Newest global save belongs to a different world"
+                        );
+                    if (restored.Settings != null)
+                        restored.Settings.CanJoinRunning = true;
+                    if (bundle.ShipStorageRecord != null)
+                        WriteStoredShips(output, restored, bundle.ShipStorageRecord);
+                    WriteCheckpoint(output, restored);
+                    checkpointSource =
+                        $"global save g{globalSave.Generation}-s{globalSave.Sequence}";
+                }
+                if (duplicates > 0)
+                    Console.WriteLine(
+                        $"{duplicates} stale entity cop(ies) in older saves of other partitions left out"
+                    );
+                Console.WriteLine(
+                    $"wrote vanilla XML/PB world with {ids.Count} entities ({written.Count} from {chosen.Count} partitions)"
+                        + $" (newest generations across {stores.Count} save stores) and checkpoint from {checkpointSource} to {Path.GetFullPath(output)}"
+                        + (
+                            adminZones != null
+                                ? $"; {adminZones.Length} admin safe zone(s) from the global save"
+                                : ""
+                        )
+                        + (replaced > 0 ? $"; {replaced} save(s) replaced while reading" : "")
+                );
+            }
+            catch
+            {
+                // SE-2278: a run that fails leaves no world behind that could pass for a whole one.
+                if (Directory.Exists(output))
+                    Directory.Delete(output, true);
+                throw;
+            }
+            if (skipped.Files == 0)
+                return 0;
+            // Exit 5: the world is written, but from older copies or without some partitions.
             Console.WriteLine(
-                $"wrote vanilla XML/PB world with {entities.Count} entities from {chosen.Count} partitions"
-                    + $" (newest generations across {stores.Count} save stores) and checkpoint from {checkpointSource} to {Path.GetFullPath(output)}"
+                $"skipped {skipped.Files} unreadable save file(s); {skipped.Partitions.Count} partition(s) had no readable save"
                     + (
-                        adminZones != null
-                            ? $"; {adminZones.Length} admin safe zone(s) from the global save"
+                        skipped.Partitions.Count > 0
+                            ? ": " + string.Join(", ", skipped.Partitions.Order().Take(50))
                             : ""
                     )
             );
+            return 5;
         }
+
+        static string PartitionName(ulong id) => "P-" + id.ToString("X16");
 
         // SE1-0249: on a cluster the stored ships (Services terminal) live in the global save's ship storage section, not
         // in the checkpoint's session component, which still holds the seed world's index, nor as gs- files in a session
@@ -1751,12 +1905,18 @@ internal static class Tool
 
         // Reads a partition save and demands its envelope matches the g<gen>-s<seq>.mps path it
         // was found under; a mismatch means a misplaced or tampered file, never a valid catalog entry.
-        static PartitionSaveFile.Parsed ReadValidatedSave(string path, ulong partition)
+        static PartitionSaveFile.Parsed ReadValidatedSave(string path, ulong partition) =>
+            CheckEnvelope(PartitionSaveFile.ReadFile(path), path, partition);
+
+        static PartitionSaveFile.Parsed CheckEnvelope(
+            PartitionSaveFile.Parsed parsed,
+            string path,
+            ulong partition
+        )
         {
             string stem = Path.GetFileNameWithoutExtension(path);
             uint generation = uint.Parse(stem[1..9], System.Globalization.NumberStyles.HexNumber);
             uint sequence = uint.Parse(stem[11..19], System.Globalization.NumberStyles.HexNumber);
-            PartitionSaveFile.Parsed parsed = PartitionSaveFile.ReadFile(path);
             if (
                 parsed.PartitionId != partition
                 || parsed.Generation != generation
@@ -1766,10 +1926,32 @@ internal static class Tool
             return parsed;
         }
 
-        static (PartitionSaveFile.Parsed Parsed, string Path) NewestSave(
+        // The envelope and both checksums verified as ReadValidatedSave does; the body stays compressed.
+        static PartitionSaveFile.Parsed ReadValidatedHeader(string path, ulong partition)
+        {
+            int length;
+            using (FileStream file = File.OpenRead(path))
+            {
+                if (file.Length > int.MaxValue)
+                    throw new InvalidDataException("Partition save is larger than 2 GB");
+                length = (int)file.Length;
+                if (HeaderBuffer.Length < length)
+                    HeaderBuffer = new byte[length];
+                file.ReadExactly(HeaderBuffer, 0, length);
+            }
+            return CheckEnvelope(
+                PartitionSaveFile.ReadHeader(HeaderBuffer, length),
+                path,
+                partition
+            );
+        }
+
+        // Body is null: the caller reads the file again when it needs the entities.
+        static (PartitionSaveFile.Parsed Header, string Path) NewestSave(
             List<string> stores,
             string name,
-            ulong partition
+            ulong partition,
+            SkippedSaves skipped
         )
         {
             var candidates = stores
@@ -1797,16 +1979,20 @@ internal static class Tool
             {
                 try
                 {
-                    return (ReadValidatedSave(path, partition), path);
+                    return (ReadValidatedHeader(path, partition), path);
                 }
-                catch (Exception error)
+                catch (InvalidDataException error)
                 {
                     // Fall back to the next-newest copy: mid-write crashes legitimately leave a
                     // torn newest file, and the durable-catalogue rule guarantees an older good
-                    // generation still exists somewhere.
+                    // generation still exists somewhere. Only a file that fails validation is
+                    // skipped (SE-2278): running out of memory, or any other error, ends the run.
+                    skipped.Files++;
                     Console.WriteLine($"skipping unreadable save {path}: {error.Message}");
                 }
             }
+            if (candidates.Count > 0)
+                skipped.Partitions.Add(name);
             return (null, null);
         }
 
@@ -1856,7 +2042,7 @@ internal static class Tool
                                 (node, Path.GetFullPath(path), ReadValidatedSave(path, partition))
                             );
                         }
-                        catch (Exception error)
+                        catch (InvalidDataException error)
                         {
                             skipped.Add(
                                 new { Path = Path.GetFullPath(path), Error = error.Message }
@@ -2158,10 +2344,12 @@ internal static class Tool
             );
         }
 
-        static void WriteVanilla(
+        // The source's sector with its partition entities replaced by the given ones, written as
+        // they come (SE-2277). Returns the ids of every sector object written.
+        static IReadOnlyList<long> WriteVanilla(
             string source,
             string output,
-            List<MyObjectBuilder_EntityBase> entities,
+            IEnumerable<MyObjectBuilder_EntityBase> entities,
             MyObjectBuilder_SafeZone[] adminZones = null
         )
         {
@@ -2173,14 +2361,20 @@ internal static class Tool
                     && !(adminZones != null && x is MyObjectBuilder_SafeZone { SafeZoneBlockId: 0 })
                 )
                 .Concat(adminZones ?? [])
-                .Concat(entities)
                 .ToList();
-            WriteSector(output, sector);
+            IReadOnlyList<long> ids;
+            using (var writer = new SectorWriter(output, sector))
+            {
+                foreach (MyObjectBuilder_EntityBase entity in entities)
+                    writer.Add(entity);
+                ids = writer.Complete();
+            }
             string saves = Path.Combine(output, "saves");
             if (Directory.Exists(saves))
                 Directory.Delete(saves, true);
             File.Delete(Path.Combine(output, "catalog-seed.json"));
-            VerifySector(output, sector.SectorObjects.Select(x => x.EntityId));
+            VerifySector(output, ids);
+            return ids;
         }
 
         static MyObjectBuilder_Checkpoint LoadCheckpoint(string directory)
@@ -2379,10 +2573,16 @@ internal static class Tool
             );
         }
 
+        // Reads the written world back one entity at a time (SE-2277): a loaded sector would
+        // take as much memory as the streamed write was built to avoid.
         static void VerifySector(string directory, IEnumerable<long> expected)
         {
-            MyObjectBuilder_Sector sector = LoadSector(directory);
-            AssertIds(sector, expected, "vanilla readback mismatch");
+            string xml = Path.Combine(directory, "SANDBOX_0_0_0_.sbs");
+            long[] wanted = expected.Order().ToArray();
+            if (!SectorReader.XmlIds(xml).Order().SequenceEqual(wanted))
+                throw new InvalidDataException("vanilla readback mismatch: " + xml);
+            if (!SectorReader.PbIds(xml + "B5").Order().SequenceEqual(wanted))
+                throw new InvalidDataException("vanilla readback mismatch: " + xml + "B5");
         }
 
         static void AssertIds(
@@ -2452,6 +2652,13 @@ internal static class Tool
                 Settings.JsonOptions
             ) ?? throw new InvalidDataException("Invalid catalog-seed.json");
     }
+}
+
+// Saves to-vanilla left out because they failed validation (SE-2278).
+sealed class SkippedSaves
+{
+    public int Files;
+    public readonly List<string> Partitions = new();
 }
 
 sealed record Catalog(int FormatVersion, string Source, List<Entry> Partitions);
