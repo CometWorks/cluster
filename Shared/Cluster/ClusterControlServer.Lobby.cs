@@ -78,7 +78,7 @@ internal sealed partial class ClusterControlServer
         try
         {
             request = JsonSerializer.Deserialize<LobbyRequest>(
-                context.Request.InputStream,
+                ClusterProtocol.HttpListenerBodyRead.ReadAll(context),
                 LobbyJson
             );
         }
