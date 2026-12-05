@@ -994,6 +994,33 @@ internal static partial class SelfTest
                 "at most one recycle per lifetime / 4"
             );
             Check(registry.Partitions().Count(x => x.Node != null) == 5, "no partition is lost");
+
+            // SE-2248: the oldest node holds a player on a HandoverBlocked partition. Its drain could not move it and the
+            // drain timeout would close the node under the player, so the next oldest goes first; once the block clears,
+            // the passed-over node is recycled next. Red before SE-2248: the oldest was recycled and closed regardless.
+            string due = registry
+                .AdminNodes()
+                .Where(x => x.RotationDue != null)
+                .MinBy(x => x.RotationDue)!
+                .Node;
+            Own(9, due);
+            registry.RouteClient(76561198000000009, 9);
+            for (int abort = 0; abort < GatewayRegistry.HandoverValidationAborts; abort++)
+                registry.RecordValidationAbort(9, "ede83ada4f400c72", "residuals=1");
+            string? passed = Tick(300);
+            Check(
+                passed != null && passed != due,
+                $"a node with a player on a blocked partition is passed over: {due} blocked, {passed} recycled"
+            );
+            Drain(passed!, spare);
+            spare = passed!;
+            Check(
+                Live(due).State == NodeState.Active
+                    && registry.Partitions().Single(x => x.Partition == 9).Node == due,
+                "the passed-over node keeps serving the player's partition"
+            );
+            registry.ClearHandoverBlock(9);
+            Check(Tick(300) == due, "once the block clears, the passed-over node is recycled next");
             registry.Flush();
         }
         finally
