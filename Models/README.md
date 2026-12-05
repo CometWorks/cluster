@@ -11,6 +11,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | Model | Covers |
 | --- | --- |
 | [Handover](Handover/README.md) | The partition handover transaction, its abort and reconciliation paths, and partition ownership |
+| [OfflinePartitions](OfflinePartitions/README.md) | The offline lifecycle of a partition (freeze, offline row, directed load, wake) and the accounting clock its settlement reads |
 
 ## Running
 
