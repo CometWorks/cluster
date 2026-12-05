@@ -9,15 +9,16 @@ against the journal bytes the WA appended, and each region node's fetch counters
 
 1. Edits on node-1 (main): node-2 and node-3 converge on the WA's content; link bytes per journal byte.
 2. Edits on node-2 (region): the WA and node-1 converge.
-3. node-3 restarts on an empty data root, as a spare activated after the edits: it replays the whole journal across the
-   link and converges; its link bytes and time.
+3. node-3 restarts on an empty data root, as a spare activated right after its start, with the cap lowered so the replay
+   outlasts the old 120 s wait: it must not report Serving or be handed anything until caught up, it converges, and a
+   handover onto it afterwards lands. Its link bytes and time.
 4. A cut while node-1 edits, back inside the window: the region nodes converge afterwards.
 
 Checks that need SE-2326: the link carries at most a third of the journal bytes per region node (the fetches are
 compressed), and node-3's replay stays under ``voxel.regionFetchBytesPerSecond`` (with a 25 % margin for its burst).
 On a build without it the convergence checks pass and those two fail, which are the before numbers.
 
-Knobs: ``SE2326_PASSES`` (default 12 per phase), ``SE2326_CUT_S`` (default 20).
+Knobs: ``SE2326_PASSES`` (default 12 per phase), ``SE2326_CUT_S`` (default 20), ``SE2326_PHASE3_CAP`` (65536).
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from cluster import ClusterError, wait_until
 import netem
 import remote as multiregion
 from rigconfig import load
+from scenarios_core import _handover_url
 
 MAIN_NODE = "node-1"
 REGION_NODES = ("node-2", "node-3")
@@ -45,6 +47,8 @@ PASSES = int(os.environ.get("SE2326_PASSES", "12"))
 CUT_S = int(os.environ.get("SE2326_CUT_S", "20"))
 WRITERS = 4
 CAP = 1048576  # voxel.regionFetchBytesPerSecond's default
+# Phase 3's cap: low enough that the replay of phases 1-2 outlasts the old fixed 120 s catch-up wait.
+PHASE3_CAP = int(os.environ.get("SE2326_PHASE3_CAP", "65536"))
 SENT = re.compile(r"Sent (\d+) bytes")
 
 
@@ -66,6 +70,11 @@ def _node(bench, name: str, path: str, method: str = "GET", timeout: float = 60)
 
 def _status(bench, name: str) -> dict:
     return _try(lambda: _node(bench, name, "/voxel-journal-status", timeout=20), {}) or {}
+
+
+def _place(bench, entity: int):
+    rows = bench.entity_owner(bench.diag("entities"), entity)
+    return rows[0] if len(rows) == 1 else None
 
 
 def _hash(bench, name: str, storage: str, cube) -> str | None:
@@ -242,30 +251,64 @@ def p2_region_voxel(bench) -> None:
         "2: node-1 and node-3 hold the WA's content of every cube node-2 wrote", not diverged, json.dumps(diverged)
     )
 
-    # 3. A region node starting on an empty data root replays the whole journal across the link.
+    # 3. A region node starting on an empty data root replays the whole journal across the link: the case of a spare
+    # activated right after its start. The cap is lowered so the replay outlasts the old 120 s catch-up wait. While it
+    # replays, the node must not report Serving (the balancer, placement and spare activation take only Serving nodes)
+    # and nothing may be handed to it; once caught up, a handover onto it lands on the terrain everyone else has.
     replay = REGION_NODES[1]
+    capped = _try(
+        lambda: bench.cluster.handover_config({"voxel.regionFetchBytesPerSecond": str(PHASE3_CAP)}) or True, False
+    )
+    cap = PHASE3_CAP if capped else CAP
+    probe = _try(
+        lambda: bench.cluster.node(
+            MAIN_NODE,
+            f"/trash-test-spawn?x={ORIGIN + 3 * RADIUS}&y={ORIGIN}&z={ORIGIN}&builtBy=0&static=true&blocks=20",
+            "POST",
+        )["grid"]
+    )
+    history0 = {
+        row.get("Id") or row.get("TransferId")
+        for row in _try(lambda: bench.cluster.get("/registry/handovers/history"), []) or []
+    }
     link0, started = link_bytes(config), time.time()
     restarted = _try(lambda: bench.cluster.restart_node(replay, fresh=True) or True, False)
     bench.check(f"3: {replay} restarted on an empty data root", restarted)
     if restarted:
+        bench.cluster.post("/automatic/resume")
         tail = max(int((_status(bench, "wa-1").get("applied") or {}).get(storage, 0)), 0)
-        caught = _try(
-            lambda: wait_until(
-                lambda: int((_status(bench, replay).get("applied") or {}).get(storage, 0)) >= tail,
-                1800,
-                f"{replay} applied {tail}",
-                interval=2,
-            ),
-            False,
-        )
+        samples: list[dict] = []
+
+        def sample() -> bool:
+            row = next(
+                (r for r in _try(lambda: bench.cluster.get("/registry/nodes"), []) or [] if r.get("Node") == replay), {}
+            )
+            applied = int(((_try(lambda: _status(bench, replay), {}) or {}).get("applied") or {}).get(storage, -1))
+            samples.append(
+                {"t": round(time.time() - started, 1), "serving": bool(row.get("Serving")), "applied": applied}
+            )
+            return applied >= tail
+
+        caught = _try(lambda: wait_until(sample, 1800, f"{replay} applied {tail}", interval=2), False)
         seconds = round(time.time() - started, 1)
+        early = [s for s in samples if s["serving"] and s["applied"] < tail - 64]
+        handed = [
+            row
+            for row in _try(lambda: bench.cluster.get("/registry/handovers/history"), []) or []
+            if (row.get("Id") or row.get("TransferId")) not in history0 and row.get("TargetNode") == replay
+        ]
+        bench.cluster.post("/automatic/pause")
         diverged = _converged(bench, (replay,), storage, cubes, want)
         phase3 = {
             "seconds": seconds,
             "tail": tail,
+            "cap": cap,
             "retainedBytes": retained(),
             "link": _delta(link_bytes(config), link0),
             "fetch": _fetch(bench, replay),
+            "servingAt": next((s["t"] for s in samples if s["serving"]), None),
+            "early": early[:5],
+            "handedBeforeCaughtUp": [row.get("Partition") for row in handed],
         }
         results["phase3"] = phase3
         bench.check(
@@ -273,14 +316,41 @@ def p2_region_voxel(bench) -> None:
             bool(caught) and not diverged,
             json.dumps({"diverged": diverged, **phase3}),
         )
+        bench.check(
+            f"3: {replay} did not report Serving while more than 64 entries behind ({len(early)} samples did)",
+            not early,
+            json.dumps(phase3),
+        )
+        bench.check(f"3: nothing was handed to {replay} before it caught up", not handed, json.dumps(phase3))
         wire = phase3["fetch"].get("fetchWireBytes")
         rate = (wire or 0) / max(seconds, 1)
         bench.check(
-            f"3: {replay}'s replay stayed under voxel.regionFetchBytesPerSecond "
+            f"3: {replay}'s replay stayed under voxel.regionFetchBytesPerSecond {cap} "
             f"({rate / 1024:.0f} KiB/s on the wire, {seconds} s)",
-            wire is not None and rate <= CAP * 1.25,
+            wire is not None and rate <= cap * 1.25,
             json.dumps(phase3),
         )
+        # The handover onto the caught-up node: node-1's probe moves to it, and it still holds every cube.
+        if probe is not None:
+            partition = _try(lambda: wait_until(lambda: _place(bench, probe), 120, "the probe's partition"))
+            moved = partition is not None and _try(
+                lambda: bench.cluster.post(
+                    _handover_url(bench, partition[1], clientless=True, source=partition[0], target=replay),
+                    timeout=300,
+                )
+                or True,
+                False,
+            )
+            owner = _try(
+                lambda: wait_until(lambda: (_place(bench, probe) or (None,))[0] == replay, 120, "probe on node")
+            )
+            diverged = _converged(bench, (replay,), storage, cubes, want, timeout=60)
+            bench.check(
+                f"3: a handover onto {replay} after its catch-up lands, and {replay} holds every cube",
+                bool(moved) and bool(owner) and not diverged,
+                json.dumps({"partition": partition, "moved": bool(moved), "diverged": diverged}),
+            )
+        _try(lambda: bench.cluster.handover_config({"voxel.regionFetchBytesPerSecond": str(CAP)}))
 
     # 4. A cut while the main host edits: the region nodes can't fetch, and catch up after the return. (The bench's
     # own calls to the region nodes cross the cut, so the region side can't be driven during it.)
