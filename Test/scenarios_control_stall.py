@@ -33,7 +33,18 @@ def _quietly(function):
 
 def p2_control_stall(bench) -> None:
     """SE-2330, see the module docstring."""
+    previous = os.environ.get("CLUSTER_CONTROL_BODY_STALL_SECONDS")
     os.environ["CLUSTER_CONTROL_BODY_STALL_SECONDS"] = str(STALL_S)
+    try:
+        _run(bench)
+    finally:
+        if previous is None:
+            os.environ.pop("CLUSTER_CONTROL_BODY_STALL_SECONDS", None)
+        else:
+            os.environ["CLUSTER_CONTROL_BODY_STALL_SECONDS"] = previous
+
+
+def _run(bench) -> None:
     bench.start_cluster()
     bench.quiesce(timeout=120)
     bench.cluster.post("/automatic/pause")
@@ -43,13 +54,17 @@ def p2_control_stall(bench) -> None:
     )["grid"]
     partition = None
     deadline = time.time() + 60
-    while partition is None and time.time() < deadline:
-        partition = (_quietly(lambda: bench.cluster.node("node-1", f"/partition-of?entity={probe}")) or {}).get(
-            "partition"
-        )
+    while not partition and time.time() < deadline:
+        # 0 is "not in a partition yet": the probe settles into its own registered partition a moment later.
+        found = (_quietly(lambda: bench.cluster.node("node-1", f"/partition-of?entity={probe}")) or {}).get("partition")
+        rows = _quietly(lambda: bench.cluster.get("/registry/partitions")) or []
+        if found and any(
+            isinstance(r, dict) and r.get("Partition") == found and r.get("Node") == "node-1" for r in rows
+        ):
+            partition = found
         time.sleep(1)
-    bench.check("the probe grid settled into a partition on node-1", partition is not None, str(probe))
-    if partition is None:
+    bench.check("the probe grid settled into a registered partition on node-1", bool(partition), str(probe))
+    if not partition:
         return
     dead0 = len(_lines(bench, "gateway", r"Declaring node-\S+ epoch \d+ dead"))
 
