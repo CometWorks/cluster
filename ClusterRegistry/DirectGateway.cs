@@ -14817,10 +14817,29 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// </summary>
     private void RemoveDeadSession(ClientSession session, string why)
     {
-        if (RemoveSession(session))
-            Console.WriteLine(
-                $"Removed the session of client {session.ClientId}: its client connection is gone ({why})"
-            );
+        if (!RemoveSession(session))
+            return;
+        Console.WriteLine(
+            $"Removed the session of client {session.ClientId}: its client connection is gone ({why})"
+        );
+        // SE-2330: the relay drops the client too. One whose disconnect was lost in a region link cut was kept by the
+        // relay through its hold, connected to nothing (rehearsal: a client mid-handover at the cut sat in the world
+        // receiving nothing until the next reconcile). The relay ignores a session it no longer has.
+        if (session.Relay is { } relay && relay.Server.Connected)
+            try
+            {
+                relay.Server.Send(
+                    RelayIpcType.Disconnect,
+                    0,
+                    new
+                    {
+                        clientId = session.ClientId,
+                        session = session.RelaySession,
+                        reason = "gateway: session ended",
+                    }
+                );
+            }
+            catch (IOException) { }
     }
 
     /// <summary>How long a session may outlive its client connection before maintenance removes it. Longer than
@@ -14866,6 +14885,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>SE-2199 self-test: whether the client's session stands in a link-loss hold.</summary>
     internal bool? LinkLossHeldForSelfTest(ulong clientId) =>
         _clients.TryGetValue(clientId, out ClientSession? session) ? session.LinkLossHeld : null;
+
+    /// <summary>SE-2330 self-test: the state a disconnect leaves when its IPC send is lost in a cut.</summary>
+    internal void EndSessionForSelfTest(ulong clientId, string reason)
+    {
+        if (!_clients.TryGetValue(clientId, out ClientSession? session))
+            return;
+        session.DisconnectReason = reason;
+        (session.Client as ExternalClientChannel)?.MarkDisconnected();
+    }
 
     internal (bool WorldReady, string? DisconnectReason)? SessionForSelfTest(ulong clientId) =>
         _clients.TryGetValue(clientId, out ClientSession? session)

@@ -263,6 +263,10 @@ internal sealed partial class DirectGateway
                 _clients.TryGetValue(clientId, out ClientSession? session)
                 && ReferenceEquals(session.Relay, relay)
                 && session.RelaySession == relaySession
+                // SE-2330: a session the Gateway ended during the hold (its disconnect could not reach the relay) is
+                // not kept: the relay drops it below and the session is removed.
+                && session.DisconnectReason == null
+                && session.Client is not ExternalClientChannel { Ended: true }
             )
             {
                 kept++;
@@ -288,7 +292,11 @@ internal sealed partial class DirectGateway
         foreach (ClientSession session in _clients.Values)
             if (
                 ReferenceEquals(session.Relay, relay)
-                && listed.GetValueOrDefault(session.ClientId) != session.RelaySession
+                && (
+                    listed.GetValueOrDefault(session.ClientId) != session.RelaySession
+                    || session.DisconnectReason != null
+                    || session.Client is ExternalClientChannel { Ended: true }
+                )
             )
             {
                 removed++;
@@ -449,7 +457,8 @@ internal sealed partial class DirectGateway
                         RelayIpcType.Status,
                         new { purpose = "steam-identity" },
                         // SE-2199: a region relay is a region link away (SE-2192's base + k × rtt).
-                        TimeSpan.FromSeconds(2) + 2 * LinkRoundTrip()
+                        TimeSpan.FromSeconds(2)
+                            + 2 * LinkRoundTrip()
                     )
                 ).Json;
                 if (SteamServerIdOf(status) is ulong serverId)
