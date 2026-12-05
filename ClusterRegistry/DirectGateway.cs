@@ -14887,6 +14887,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         if (!_clients.TryRemove(new KeyValuePair<ulong, ClientSession>(session.ClientId, session)))
             return false;
         RecordLeft(session);
+        // SE-2310: a leave reaches every relay's browser row as fast as a join, not at the next 5 s refresh.
+        if (session.Credential != null)
+            SteamPublishDirty();
         lock (session.RelayLock)
         {
             NodeLink? link = session.Link;
