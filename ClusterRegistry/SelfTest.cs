@@ -230,6 +230,7 @@ internal static partial class SelfTest
         ("admin-lifecycle", TestAdminLifecycle),
         ("plugin-services", TestPluginServices),
         ("global-route", TestGlobalRoute),
+        ("authority-fence", TestAuthorityFence),
         ("wa-standby", TestStandby),
         ("client-placement", TestClientPlacement),
         ("plugin-persistence", TestPluginPersistence),
