@@ -13,6 +13,7 @@ internal static class Program
         Usage: ClusterRegistry.Cli [--url URL] [--timeout SECONDS] COMMAND
         Reads:     health | capabilities | status | plan | recovery-readiness | nodes
                    | world-authority | partitions | snapshots | config | clients | bans | player-moderation
+                   | lobby | lobby-site
                    | chat-history [--cursor N] [--limit M] | ship-storage-takes | artifacts | artifact ID
                    | events [--cursor N] [--limit M] | operations [--limit M] | operation ID
                    | diag [--depth D] [--node N] [--partition P] [--player S] [--entity E]
@@ -26,6 +27,7 @@ internal static class Program
                    | client-diagnostics --node NODE
                    | config-set FILE (AdminConfigUpdate JSON; '-' reads stdin)
                    | player-access-set FILE (PlayerAccessPolicy JSON; '-' reads stdin)
+                   | lobby-set FILE (LobbyUpdate JSON; '-' reads stdin)
                    | node-close SLOT [--force-after N] | node-kill SLOT NODE EPOCH
                    | wa-move [--force-after N]
                    | trigger TASK [--node N] [--partition P] [--unthrottled]
@@ -73,6 +75,7 @@ internal static class Program
         ("world-authority", "GET /admin/v1/world-authority", []),
         ("lobby", "GET /admin/v1/lobby", []),
         ("lobby-set {file}", "PUT /admin/v1/lobby", []),
+        ("lobby-site", "GET /admin/v1/lobby/site", []),
         ("partitions", "GET /admin/v1/partitions", []),
         ("offline-partitions", "GET /admin/v1/offline/partitions", []),
         ("offline-details {node} {partition}", "GET /admin/v1/offline/details", []),
@@ -762,6 +765,7 @@ internal static class Program
                             or "offline-details"
                             or "lobby"
                             or "lobby-set"
+                            or "lobby-site"
                             or "offline-cache"
                             or "offline-prediction"
                             or "offline-cache-clear"
@@ -957,6 +961,9 @@ internal static class Program
                     break;
                 case "offline-partitions":
                     command = "offline/partitions";
+                    break;
+                case "lobby-site":
+                    command = "lobby/site";
                     break;
                 case "offline-cache":
                     command = "offline/cache";

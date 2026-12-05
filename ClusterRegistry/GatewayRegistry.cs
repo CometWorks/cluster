@@ -6848,6 +6848,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             HashSet<ulong> quarantined = _state
                 .Nodes.Values.SelectMany(x => x.Quarantined)
                 .ToHashSet();
+            ulong lobby = LobbyPartitionLocked();
             return _state
                 .Partitions.Values.OrderBy(x => x.Partition)
                 .Select(partition => new Admin.PartitionSummary(
@@ -6870,7 +6871,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                     ),
                     HasRemoteUse(partition.Partition)
                         ? _remoteUse[partition.Partition].Users.ToArray()
-                        : []
+                        : [],
+                    lobby != 0 && partition.Partition == lobby
                 ))
                 .ToArray();
         }

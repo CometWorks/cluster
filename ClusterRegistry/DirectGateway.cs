@@ -1226,9 +1226,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 .Select(p => p.Id)
                                 .Where(id => !heavy.Contains(id)),
                         ];
+                        // Lobby mode: balancing leaves the dedicated lobby partition where its guests are, unless its node
+                        // is heavy and being evacuated.
+                        ulong lobbyPartition = _registry?.LobbyPartition() ?? 0;
+                        bool Pinned(ulong id) =>
+                            InHandoverBackoff(id)
+                            || (id != 0 && id == lobbyPartition && !evacuees.Contains(id));
                         bool Held(ulong id)
                         {
-                            if (InHandoverBackoff(id))
+                            if (Pinned(id))
                                 return true;
                             if (evacuees.Contains(id) || !RecentlyArrived(id, reported, model))
                                 return false;
@@ -1266,7 +1272,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         planNodes,
                                         gapModel,
                                         routed,
-                                        InHandoverBackoff,
+                                        Pinned,
                                         ValidationBlocked,
                                         MigrationPinned,
                                         fullPlan: true,
@@ -1352,7 +1358,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         planNodes,
                                         gapModel,
                                         routed,
-                                        InHandoverBackoff,
+                                        Pinned,
                                         ValidationBlocked,
                                         MigrationPinned,
                                         fullPlan: false,
