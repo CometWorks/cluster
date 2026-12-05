@@ -20,6 +20,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="Bootstrap.cs" />
     <Compile Include="CompatPatches.cs" />
+    <Compile Include="SectorStream.cs" />
     <Compile Include="../../Shared/Cluster/PartitionSaveFile.cs" Link="PartitionSaveFile.cs" />
     <Compile Include="../../Shared/Cluster/HostSaveStore.cs" Link="HostSaveStore.cs" />
     <Compile Include="../../Shared/Cluster/GlobalSaveFile.cs" Link="GlobalSaveFile.cs" />

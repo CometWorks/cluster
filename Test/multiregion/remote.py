@@ -241,6 +241,9 @@ def server_env(config: RigConfig, package: str, cache: str, host: Remote | None 
     host = host or config.remotes[0]
     lines = [
         "# written by the SE-2190 rig (Test/multiregion/remote.py) for every run; do not edit",
+        # CLUSTER_MR_REMOTE*_EXPORTS ("HOME=/srv/x DOTNET_CLI_HOME=/srv/x"), first, so $HOME below follows it: a
+        # host whose test files must all stay in one folder points HOME there (SE-2199, the US region host).
+        *(f"export {item}" for item in host.env("EXPORTS").split()),
         "export SPACE_ENGINEERS_SERVER=$HOME/.steam/steam/steamapps/common/SpaceEngineersDedicatedServer",
         # Expanded here: the remote shell does not have CLUSTER_MR_REMOTE*_MAGNETAR.
         "export MAGNETAR_HOME="
