@@ -280,7 +280,8 @@ class Impairer(threading.Thread):
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scenarios", nargs="*", help="scenario ids (default: --set)")
-    parser.add_argument("--delay", choices=("on", "off"), help="apply the netem delay for the run")
+    parser.add_argument("--delay", choices=("on", "off", "real"),
+                        help="apply the netem delay for the run; real: a real long link, no netem, latency measured only")
     parser.add_argument("--set", choices=("core", "all"), default="core", help="scenario set without ids (core)")
     parser.add_argument(
         "--bed",
@@ -298,8 +299,9 @@ def main(argv: list[str]) -> int:
         print_summary(summarize(Path(args.summary).expanduser()))
         return 0
     if not args.delay:
-        parser.error("--delay on|off is required")
+        parser.error("--delay on|off|real is required")
     delay = args.delay == "on"
+    real = args.delay == "real"
     if not os.environ.get("PULSAR_GITHUB_TOKEN"):
         # Every node start asks GitHub for its hub pins' hashes. Anonymous, that is 60 requests an
         # hour per public address, which a few parallel beds use up in minutes, after which nodes
@@ -369,11 +371,12 @@ def main(argv: list[str]) -> int:
     suite = None
     code = 1
     try:
-        netem.clear(config)
+        if not real:  # no qdisc on a real link, and none to clear
+            netem.clear(config)
         if delay:
             netem.apply(config)
             lease.start()
-        ok, before = netem.verify(config, delayed=delay)
+        ok, before = netem.verify(config, delayed=delay, real=real)
         (results / "netem-before.json").write_text(json.dumps(before, indent=1))
         print(
             f"[rig] latency before the run: {'PASS' if ok else 'FAIL'} "
@@ -387,7 +390,7 @@ def main(argv: list[str]) -> int:
         if not ok:
             print("[rig] the measured latency is not what the run needs; stopping")
             return 5
-        env = {**os.environ, "CLUSTER_MR": "1", "CLUSTER_MR_DELAYED": "1" if delay else "0", "PYTHONUNBUFFERED": "1"}
+        env = {**os.environ, "CLUSTER_MR": "1", "CLUSTER_MR_DELAYED": "1" if delay or real else "0", "PYTHONUNBUFFERED": "1"}
         with open(results / "suite.log", "w") as log:
             suite = subprocess.Popen(
                 [sys.executable, str(TEST_DIR / "run_suite.py"), "--results", str(results), *selection],
@@ -411,7 +414,7 @@ def main(argv: list[str]) -> int:
             (results / "netem-lost.json").write_text(json.dumps(lease.losses, indent=1))
             print(f"[rig] the delay was lost during the run ({lease.losses[0]['at']} first); the run does not count")
             code = code or 6
-        ok, after = netem.verify(config, delayed=delay)
+        ok, after = netem.verify(config, delayed=delay, real=real)
         (results / "netem-after.json").write_text(json.dumps(after, indent=1))
         print(f"[rig] latency after the run: {'PASS' if ok else 'FAIL'}")
     except KeyboardInterrupt as stop:
@@ -425,7 +428,7 @@ def main(argv: list[str]) -> int:
         after = {}
     finally:
         lease.stopped.set()
-        if not netem.clear(config):
+        if not real and not netem.clear(config):
             print("[rig] WARNING: the delay is still set on a host; run `multiregion/netem.py clear`")
     summary = summarize(results)
     (results / "multiregion-summary.json").write_text(json.dumps(summary, indent=1))
