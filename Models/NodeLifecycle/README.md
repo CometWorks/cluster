@@ -258,7 +258,7 @@ Orchestration §4.5 describes this and accepts it: the stale copy's saves and to
 refused, and it has no clients. It is filed because the Handover model assumes the opposite, and
 because a node cut from the Gateway can still reach nodes and a World Authority on its own side.
 
-With `SelfFence` S6 and S7 hold (`Fixed.cfg`). Two things stay open in the ticket: every node would
+With `SelfFence` S6 and S7 hold (`Fixed.cfg`, which also has the fix of F2). Two things stay open in the ticket: every node would
 freeze after one TTL of a Gateway outage, and the stall kill releases the row of a node that still
 heartbeats, which the self-fence cannot cover (`FixedStallKill.cfg`).
 
