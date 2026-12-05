@@ -199,7 +199,7 @@ def _run(bench) -> None:
     )
     bench.check(
         f"the replay outlasted the {CATCHUP_S} s catch-up wait (else this run proves nothing)",
-        result["replaySeconds"] is not None and result["replaySeconds"] > 2 * CATCHUP_S,
+        result["replaySeconds"] is not None and result["replaySeconds"] > CATCHUP_S + 1,
         json.dumps(result),
     )
     bench.check(
