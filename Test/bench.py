@@ -189,6 +189,7 @@ class Bench:
         should not pay for three."""
         self.cluster.kill()
         self.cluster.prepare(wipe=True)   # a bench run root is always reset
+        hostenv.repoint_cached_assets()   # the reset just removed the paths Magnetar's cache recorded
         if multiregion.enabled():
             # A selection that names every process is a full start, which a multi-host start can do.
             if nodes is not None and set(nodes) == {node.node_id for node in self.cluster.config.nodes}:
