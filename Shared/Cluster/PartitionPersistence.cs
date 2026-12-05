@@ -473,7 +473,7 @@ internal sealed partial class PartitionPersistence
         // node's own world file streaming in, and one sweep at first Update proved too early - the
         // entities materialize over the following frames. Sweep every frame of that window.
         if (RegistryEnabled && !m_registryReady)
-            DropWorldFileEntities(spareAssigned: m_startupClaimsHeld);
+            DropWorldFileEntities(spareAssigned: m_startupClaimsHeld, m_bootLoaded);
         if (!m_loaded)
         {
             LoadAssigned();
@@ -1204,7 +1204,7 @@ internal sealed partial class PartitionPersistence
     /// line with the World Authority's set (<see cref="AdminSafeZones"/>). A block's zone goes; it lives with
     /// its block (<see cref="BlockSafeZones"/>).
     /// </summary>
-    private static void DropWorldFileEntities(bool spareAssigned)
+    private static void DropWorldFileEntities(bool spareAssigned, HashSet<long> bootLoaded)
     {
         MyEntity[] dynamicEntities = MyEntities
             .GetEntities()
@@ -1213,6 +1213,7 @@ internal sealed partial class PartitionPersistence
                 && entity is not MySafeZone { SafeZoneBlockId: 0 }
                 && !entity.MarkedForClose
                 && !(spareAssigned && IsFenceTainted(entity.EntityId))
+                && !bootLoaded.Contains(entity.EntityId)
             )
             .ToArray();
         ClusterCloseScope.Run(() =>
@@ -1228,6 +1229,13 @@ internal sealed partial class PartitionPersistence
                     + " dynamic entities loaded from the node world file; cluster content loads from catalogued saves"
             );
     }
+
+    /// <summary>
+    /// SE-2326: what this node's assigned saves loaded at boot. The world-file sweep runs until the registry is ready,
+    /// which is after the voxel catch-up wait; a wait longer than a frame closed the startup partitions' content once
+    /// their startup claim had untainted it (P1-HND-03: node-1 reported none of its two seed partitions). Game thread.
+    /// </summary>
+    private readonly HashSet<long> m_bootLoaded = new();
 
     private void LoadAssigned()
     {
@@ -1422,7 +1430,10 @@ internal sealed partial class PartitionPersistence
                 .Select(entity => entity.EntityId)
                 .ToArray();
             foreach (MyObjectBuilder_EntityBase entity in entities)
+            {
                 s_fenceTainted[entity.EntityId] = 0;
+                m_bootLoaded.Add(entity.EntityId);
+            }
             // SAY SO. This path had no success line at all - its only possible output was "concealed
             // partition" or "assigned save skipped entity" - so a startup that loaded a partition's
             // content and one that silently loaded nothing produced identical logs. On T-0207 that
