@@ -268,9 +268,10 @@ def p2_region_link_hold(bench) -> None:
     # The frozen source thaws once the target answers again, not after the 180 s cap; nothing is lost or doubled:
     # each client's character is in exactly one partition (character_place is None for none or several).
     frozen = [line for line in _lines(bench, "gateway", FROZEN) if _after(line, returned + THAW_S)]
+    # Disconnected clients rejoin below; their bodies are checked by the rejoin.
+    playing = [1, *(c for c, o in outcome.items() if o["state"] == "playing")]
     places = {
-        c: _quietly(lambda c=c: wait_until(lambda: character_place(c), 60, f"client {c}'s character"))
-        for c in (1, *REGION_CLIENTS)
+        c: _quietly(lambda c=c: wait_until(lambda: character_place(c), 60, f"client {c}'s character")) for c in playing
     }
     nodes_after = sorted(r.get("Node") for r in _quietly(lambda: bench.cluster.get("/registry/nodes")) or [])
     results[label] = {
@@ -296,7 +297,7 @@ def p2_region_link_hold(bench) -> None:
     bench.check(f"{label}: no node was declared dead", not declared, detail)
     bench.check(f"{label}: the node set is unchanged", nodes_before == nodes_after, detail)
     bench.check(f"{label}: the frozen source thawed within {THAW_S} s of the return", not frozen, detail)
-    bench.check(f"{label}: every client's character is in exactly one partition", all(places.values()), detail)
+    bench.check(f"{label}: every playing client's character is in exactly one partition", all(places.values()), detail)
     for c, o in outcome.items():
         if o["state"] == "disconnected":
             bench.kill_client(c)
