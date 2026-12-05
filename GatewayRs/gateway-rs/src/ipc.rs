@@ -184,6 +184,9 @@ pub struct Config {
     pub join_token: String,
     pub accept_all: bool,
     pub node_link_channels: u8,
+    /// SE-2220: the UDP payload cap of the node links when the region link's path MTU is below what
+    /// LiteNetLib sends without MTU discovery (`LinkMtu.Cap`). 0: the default MTU.
+    pub node_link_mtu: usize,
     /// SE-2194: how long a lost IPC keeps the clients (forwarding on the last routing state) before
     /// they are force-reconnected. 0: at once, as the local relay always does.
     pub hold_seconds: f64,

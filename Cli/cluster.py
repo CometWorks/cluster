@@ -278,6 +278,21 @@ RELAY_IPC_PORT = 27216
 #: A region relay's Direct Transport port on its host: 27116+B (the Gateway host's --listen default).
 DIRECT_PORT = 27116
 DEFAULT_HOLD_SECONDS = 180.0
+#: SE-2220 (Shared/Cluster/Transport/LinkMtu.cs): node links run LiteNetLib without MTU discovery, so a datagram
+#: carries at most 1024 bytes of payload; with IPv6 and UDP headers (48) it fits any path MTU of 1072 or more.
+LINK_PAYLOAD = 1024
+LINK_HEADERS = 48
+
+
+def link_mtu_warnings(spec: dict) -> list[str]:
+    """SE-2220: what network.regionLink.mtu costs. A path MTU below 1072 caps the node links that cross the
+    region link at mtu - 48 bytes per datagram (more fragments per message); at 1072 or more nothing changes."""
+    mtu = ((spec.get("network") or {}).get("regionLink") or {}).get("mtu")
+    if mtu is None or mtu - LINK_HEADERS >= LINK_PAYLOAD:
+        return []
+    return [f"network.regionLink.mtu {mtu:g} is below {LINK_PAYLOAD + LINK_HEADERS}: node links across the region"
+            f" link send at most {int(mtu) - LINK_HEADERS}-byte datagrams instead of {LINK_PAYLOAD}, so large"
+            " messages take more fragments; check the VPN's MTU"]
 
 
 def region_reserve_warnings(spec: dict, member_limit: int) -> list[str]:
@@ -547,6 +562,8 @@ def _validate_region_link(link, problems: list[str]) -> dict:
     out = {}
     for key, default, low, high in (("rttMs", 0, 0, 5000), ("mtu", None, 576, 9000), ("holdSeconds", DEFAULT_HOLD_SECONDS, 0, 3600)):
         value = link.get(key, default)
+        if key == "mtu" and value == 0 and not isinstance(value, bool):
+            value = None  # 0 means unset, as Quasar writes it (CometWorks/quasar#500)
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high):
             problems.append(f"network.regionLink.{key} must be a number {low}..{high}, not {value!r}")
             value = default
@@ -1509,6 +1526,10 @@ class Cluster:
             "CLUSTER_NODE_CONTROL_ENDPOINT": f"http://{address}:{control_port}",
             "CLUSTER_INTERNAL_NETWORKS": ",".join(self.config.topology()["network"]["internalNetworks"]),
         }
+        # SE-2220: the region link's path MTU; the node caps its node links when it is small (LinkMtu.Cap).
+        mtu = (self.config.topology()["network"].get("regionLink") or {}).get("mtu")
+        if mtu is not None:
+            env["CLUSTER_LINK_MTU"] = str(int(mtu))
         for name, key in (("CLUSTER_JOIN_TOKEN", "join.token"), ("CLUSTER_ADMIN_TOKEN", "admin.token")):
             value = self.config.read_secret(key)
             if not value:
@@ -1886,7 +1907,7 @@ class Cluster:
         print(f"[cluster] multi-host start from {source}: gateway {spec['gateway']}, "
               + ", ".join(f"{name} {entry['address']} {entry['serving']}+{entry['spares']}"
                           for name, entry in spec["hosts"].items()))
-        for warning in region_reserve_warnings(spec, self.config.member_limit):
+        for warning in link_mtu_warnings(spec) + region_reserve_warnings(spec, self.config.member_limit):
             print(f"[cluster] warning: {warning}")
         local_archive = archive_identity(ARCHIVE)
         for host in remote:
@@ -2071,7 +2092,7 @@ class Cluster:
         path.write_text(json.dumps({**extra, "relays": [
             {"id": g["host"], "region": g["region"], "ipcListen": g["ipcListen"], "steam": g["steam"],
              "direct": g["direct"], "serverName": g["serverName"], "holdSeconds": link["holdSeconds"],
-             "deadSeconds": link["deadSeconds"]} for g in relays]}, indent=1) + "\n")
+             "deadSeconds": link["deadSeconds"], "linkMtu": int(link["mtu"] or 0)} for g in relays]}, indent=1) + "\n")
         return args + ["--region-relays", str(path)]
 
     def gateway_rs_binary(self) -> Path:

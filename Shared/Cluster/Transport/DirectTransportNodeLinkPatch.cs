@@ -10,6 +10,14 @@ namespace ClusterPlugin;
 public static class DirectTransportNodeLinkPatch
 {
     private const byte Channels = 16;
+
+    /// <summary>SE-2220: <see cref="LinkMtu.Cap"/> of CLUSTER_LINK_MTU, the region link's path MTU; 0 without one.</summary>
+    internal static readonly int LinkMtuCap = int.TryParse(
+        Environment.GetEnvironmentVariable("CLUSTER_LINK_MTU"),
+        out int mtu
+    )
+        ? LinkMtu.Cap(mtu)
+        : 0;
     private static readonly ConditionalWeakTable<object, NodeLinkState<NetPeer>> States =
         new ConditionalWeakTable<object, NodeLinkState<NetPeer>>();
     private static readonly object GlobalSync = new object();
@@ -444,6 +452,9 @@ public static class DirectTransportNodeLinkPatch
             return false;
         }
         manager.ChannelsCount = Channels;
+        // SE-2220: a peer takes its MTU at Accept; the region link's path MTU caps it when it is small.
+        if (LinkMtuCap > 0)
+            manager.MtuOverride = LinkMtuCap;
         NetPeer peer = request.Accept();
         peer.Tag = 0uL;
         if (!nodeLink.TryConnect(peer, relayId))

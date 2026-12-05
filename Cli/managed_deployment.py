@@ -311,9 +311,14 @@ def region_layout(spec: dict, hosts: dict, ports: dict) -> dict | None:
     gateway_host = spec["gatewayHost"]
     home = host_regions[gateway_host]
     link = spec.get("regionLink") or {}
-    rtt, hold = link.get("rttMs", 0), link.get("holdSeconds", 180)
+    rtt, hold, mtu = link.get("rttMs", 0), link.get("holdSeconds", 180), link.get("mtu")
+    if mtu == 0 and not isinstance(mtu, bool):
+        mtu = None  # Quasar writes 0 for the cluster's default (CometWorks/quasar#500 ClusterRegionLink.Mtu)
     if not 0 <= rtt <= 2000 or not 10 <= hold <= 3600:
         raise ValueError("regionLink rttMs or holdSeconds out of range")
+    # SE-2220: the VPN's path MTU, as the hosts file's network.regionLink.mtu; the node links cap at it when small.
+    if mtu is not None and (isinstance(mtu, bool) or not isinstance(mtu, int) or not 576 <= mtu <= 9000):
+        raise ValueError("regionLink mtu must be an integer 576..9000")
     dead = max(10.0, 3 + 4 * rtt / 1000)  # Plan/MultiRegion.md §4.2, as cluster.py's hosts file
     # SE-2196 §12.2: the cross-region chat notice, the same keys as the hosts file's regionNotice.
     notice = spec.get("regionNotice")
@@ -352,10 +357,12 @@ def region_layout(spec: dict, hosts: dict, ports: dict) -> dict | None:
     # Quasar Host's runRoot (<state>/conversions/<32 hex>/runtime) alone can take 100.
     socket_path = "../gateway-relay.sock"
     return {"home": home, "relays": relays, "deadSeconds": dead, "ipcPorts": ipc_ports, "socket": socket_path,
+            "linkMtu": mtu or 0,
             "file": {"regions": regions, "hostRegions": host_regions, "regionLink": {"rttMs": round(rtt)},
                      **({"regionNotice": notice} if notice is not None else {}), "relays": [
                 {"id": host_id, "region": r["region"], "ipcListen": r["ipcListen"], "steam": r["steam"],
-                 "direct": r["direct"], "serverName": r["serverName"], "holdSeconds": hold, "deadSeconds": dead}
+                 "direct": r["direct"], "serverName": r["serverName"], "holdSeconds": hold, "deadSeconds": dead,
+                 "linkMtu": mtu or 0}
                 for host_id, r in sorted(relays.items())]}}
 
 
@@ -484,6 +491,8 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                 raise ValueError("sharedStorageRoot must be an absolute path")
             plain_path(shared)
             environment["CLUSTER_SHARED_ROOT"] = str(shared)
+        if layout and layout["linkMtu"]:
+            environment["CLUSTER_LINK_MTU"] = str(layout["linkMtu"])
         for network in spec["internalNetworks"]:
             ipaddress.ip_network(network)
         descriptions = []

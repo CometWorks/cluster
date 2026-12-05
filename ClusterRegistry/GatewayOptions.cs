@@ -441,7 +441,8 @@ internal sealed record RegionRelayOptions(
     IPEndPoint? Direct,
     string? ServerName,
     double HoldSeconds,
-    double DeadSeconds
+    double DeadSeconds,
+    int LinkMtu = 0
 )
 {
     /// <summary>Plan/MultiRegion.md §11: the link-loss hold window (decided on SE-2191).</summary>
@@ -513,7 +514,9 @@ internal sealed record RegionRelayOptions(
                     direct,
                     Optional(entry, "serverName"),
                     Number(entry, "holdSeconds", DefaultHoldSeconds),
-                    Number(entry, "deadSeconds", DefaultDeadSeconds)
+                    Number(entry, "deadSeconds", DefaultDeadSeconds),
+                    // SE-2220: the region link's path MTU (network.regionLink.mtu), 0 when not set.
+                    (int)Number(entry, "linkMtu", 0)
                 )
             );
         }
@@ -606,7 +609,9 @@ internal sealed record RegionPolicy(
         if (root.TryGetProperty("regionNotice", out System.Text.Json.JsonElement n))
         {
             notice = new RegionNoticeOptions(
-                n.TryGetProperty("enabled", out var enabled) ? enabled.GetBoolean() : notice.Enabled,
+                n.TryGetProperty("enabled", out var enabled)
+                    ? enabled.GetBoolean()
+                    : notice.Enabled,
                 Seconds(n, "delaySeconds", notice.DelaySeconds),
                 Seconds(n, "repeatSeconds", notice.RepeatSeconds),
                 n.TryGetProperty("awayText", out var away) && away.GetString() is { Length: > 0 } a
@@ -655,6 +660,7 @@ internal sealed record RegionNoticeOptions(
     bool Enabled = true,
     double DelaySeconds = 30,
     double RepeatSeconds = 600,
-    string AwayText = "You are in an area hosted in {region}. Your latency is higher until it moves to your region.",
+    string AwayText =
+        "You are in an area hosted in {region}. Your latency is higher until it moves to your region.",
     string BackText = "Your area is hosted in your region again."
 );

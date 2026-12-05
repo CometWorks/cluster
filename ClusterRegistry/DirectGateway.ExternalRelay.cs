@@ -340,6 +340,8 @@ internal sealed partial class DirectGateway
                 joinToken = _options.JoinToken ?? string.Empty,
                 acceptAll = _options.DirectFrontend,
                 nodeLinkChannels = NodeLinkChannels,
+                // SE-2220: the main relay's node links to region nodes cross the region link.
+                nodeLinkMtu = MainRelayLinkMtu(_options.RegionRelays),
             }
         );
         PushPaused(force: true);
@@ -1571,6 +1573,14 @@ internal sealed partial class DirectGateway
         }
         catch (IOException) { }
     }
+
+    /// <summary>SE-2220: the smallest cap any region's path MTU asks for, 0 when none does.</summary>
+    internal static int MainRelayLinkMtu(RegionRelayOptions[]? relays) =>
+        (relays ?? [])
+            .Select(relay => ClusterPlugin.LinkMtu.Cap(relay.LinkMtu))
+            .Where(cap => cap > 0)
+            .DefaultIfEmpty(0)
+            .Min();
 }
 
 /// <summary>A single thread that runs posted actions one at a time, in the order they were posted.</summary>

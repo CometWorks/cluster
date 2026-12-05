@@ -355,6 +355,7 @@ internal static partial class SelfTest
         ("voxel-reset", TestVoxelReset),
         ("voxel-compaction", TestVoxelCompaction),
         ("redeliver-policy", TestRedeliverPolicy),
+        ("link-mtu", TestLinkMtu),
         ("save-sequence-after-rollback", TestSaveSequenceAfterRollback),
         ("save-sequence-collision", TestSaveSequenceCollision),
         ("global-save-stale", TestGlobalSaveStale),
