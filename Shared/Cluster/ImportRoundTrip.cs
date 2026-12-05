@@ -722,6 +722,7 @@ internal static class ImportRoundTrip
             .Descendants("IsMaster")
             .Where(element => element.Parent?.Element("ConnectedEntityId") == null)
             .Remove();
+        NormalizeSe2291(document);
         document
             .Descendants("EnabledComponents")
             .Elements("string")
@@ -1300,6 +1301,109 @@ internal static class ImportRoundTrip
 
     private const string MesNpcDataKey = "29ffd684-13d7-4045-bf76-cd48bf80e36a";
     private const int MesLastChangeToDataField = 25;
+
+    /// <summary>ToolCore (workshop 3040438530) block storage: SessionFields.CompDataGuid, a ToolRepo message.</summary>
+    private const string ToolCoreCompDataKey = "75bbb4f5-4fb9-4230-aaaa-bb79c9811618";
+    private const int ToolCoreActivatedField = 1;
+
+    /// <summary>
+    /// SE-2291 (octahedron-test, 2026-12-05): fields a load re-derives, so no target can re-emit what the source wrote.
+    /// Each one failed every handover of the partitions holding a player's AI drones. Two of them, a few hundred meters
+    /// apart on different nodes and both HandoverBlocked, could not be co-located, and the player next to a drone saw only
+    /// its impostor.
+    /// </summary>
+    private static void NormalizeSe2291(XDocument document)
+    {
+        foreach (XElement block in document.Descendants("MyObjectBuilder_CubeBlock"))
+        {
+            string type = (string)block.Attribute(XsiType);
+            // MyOffensiveCombatBlock.Init clamps the saved scan interval to [5, 60] s, but the ingame and ModAPI setter
+            // (UpdateTargetInterval) does not, so a PB that sets 1 leaves a block that saves 1 and loads as 5. Compare what
+            // Init makes of it. A saved 0 loads as the definition's default, which the gate cannot see, so it stays as is.
+            if (type == "MyObjectBuilder_OffensiveCombatBlock")
+            {
+                XElement interval = block.Element("UpdateTargetInterval");
+                if (int.TryParse(interval?.Value, out int seconds) && seconds != 0)
+                    interval.Value = Math.Min(Math.Max(seconds, 5), 60)
+                        .ToString(CultureInfo.InvariantCulture);
+            }
+            // A rotor wraps its angle into [0, 2π) in its own update (MyMotorStator, MoveUp and MoveDown), and a load
+            // does it again. An unlimited rotor frozen just past a full turn wrote 6.32727 and came back as 0.04408; a
+            // rotor with limits 0..0 frozen at 6.28319 came back as 0. Either is the same pose, so compare the angle
+            // modulo a full turn.
+            if (
+                (
+                    type == "MyObjectBuilder_MotorStator"
+                    || type == "MyObjectBuilder_MotorAdvancedStator"
+                )
+                && block.Element("CurrentAngle") is XElement angle
+                && double.TryParse(
+                    angle.Value,
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double radians
+                )
+                && !double.IsNaN(radians)
+                && !double.IsInfinity(radians)
+            )
+            {
+                double wrapped = radians % (2 * Math.PI);
+                if (wrapped < 0)
+                    wrapped += 2 * Math.PI;
+                if (2 * Math.PI - wrapped < 1e-4)
+                    wrapped = 0;
+                angle.Value = wrapped.ToString("R", CultureInfo.InvariantCulture);
+            }
+        }
+        // A playing sound block saves a wall-clock reading: MySoundBlock writes the Stopwatch time since the sound started,
+        // and Init sets the start back from the saved value cut to whole seconds. The target re-emits that plus the time
+        // the import took (968.72 against 968.51 on a drone's looping sound). The cue, loop period and IsPlaying stay
+        // compared.
+        document
+            .Descendants("ElapsedSoundSeconds")
+            .Where(element =>
+                (string)element.Parent?.Attribute(XsiType) == "MyObjectBuilder_SoundBlock"
+            )
+            .Remove();
+        // An occupied ship controller or AI flight block is stamped with the node's own frame counter
+        // (MySession.GameplayFrameCounter in MyShipController and MyAutopilotComponent), and an autopilot the import
+        // switches back on stamps it again. Two nodes count frames from different starts, so the stamps never agree;
+        // they only order the controllers of one grid on one node.
+        document
+            .Descendants("OccupiedAt")
+            .Where(element => element.Parent?.Name == "MyObjectBuilder_CubeBlock")
+            .Remove();
+        // MyAutopilotWaypoint saves RelatedEntityWorldOffsetOriginal as RelatedEntityWorldOffset, but its builder
+        // constructor loads that into RelatedEntityWorldOffset only and leaves the original at zero, so a loaded waypoint
+        // saves 0 (864.9 against 0 on an Offensive Combat orbit waypoint). RelatedMatrixCurrent is the related entity's
+        // live world matrix whenever that entity is loaded, and a target grid keeps moving after the freeze. The
+        // waypoint's own matrix, coords and related entity stay compared.
+        foreach (
+            XElement waypoint in document
+                .Descendants("MyObjectBuilder_AutopilotWaypoint")
+                .Where(waypoint =>
+                    waypoint.Element("RelatedEntityId")?.Value is string id && id != "0"
+                )
+        )
+        {
+            waypoint.Elements("RelatedEntityWorldOffset").Remove();
+            waypoint.Elements("RelatedMatrixCurrent").Remove();
+        }
+        // ToolCore's ToolComp.Activated setter refuses true unless the block is already functional, powered and enabled.
+        // A load reads the storage before the grid's power is up, so an active tool always loads inactive, as it does
+        // on a server restart. Drop that one field of ToolCore's record; mode, action, targets and colour stay compared.
+        foreach (
+            XElement value in document
+                .Descendants("item")
+                .Where(item =>
+                    item.Parent?.Name == "dictionary"
+                    && item.Element("Key")?.Value == ToolCoreCompDataKey
+                )
+                .Elements("Value")
+        )
+            if (TryRemoveProtobufField(value.Value, ToolCoreActivatedField, out string stripped))
+                value.Value = stripped;
+    }
 
     /// <summary>
     /// A base64 protobuf message without the top-level field <paramref name="field"/>. False, and the value left
