@@ -228,6 +228,71 @@ class ManagedPreparationTest(unittest.TestCase):
                             self.assertEqual(concealment_default, {k: concealment[k] for k in ("configType", "configuration")})
                             settings = performance["configuration"]["values"]
                             self.assertEqual(expected, (settings["havokThreadCountMode"], settings["havokThreadCount"]))
+                # SE-2205: a two-region layout as Quasar writes it (SE-2198): the Gateway runs its main relay as
+                # gateway-rs beside it, the region host runs its region's relay over TCP to the Registry.
+                region_spec = json.loads(json.dumps(spec))
+                region_spec["directListen"] = "127.0.0.1:27116"
+                region_spec["hosts"][0]["region"], region_spec["hosts"][1]["region"] = "eu", "us"
+                region_spec["regions"] = {"eu": {"reserve": 4}, "us": {"reserve": 2, "displayName": "US East"}}
+                region_spec["gateways"] = [
+                    {"host": "host-1", "region": "eu", "steam": "0.0.0.0:27016", "direct": "127.0.0.1:27116",
+                     "serverName": "Test"},
+                    {"host": "host-2", "region": "us", "steam": "0.0.0.0:28000", "direct": "127.0.0.2:27116",
+                     "ipcListen": "127.0.0.1:29616", "serverName": "Test US East"}]
+                region_spec["regionLink"] = {"rttMs": 250, "mtu": 1380, "holdSeconds": 120}
+                region_spec["regionNotice"] = {"delaySeconds": 5, "repeatSeconds": 60}
+                region_path = base / "region-spec.json"
+                managed.write_json(region_path, region_spec)
+                region_sha = managed.digest(region_path)
+                gateway_bundle, region_bundle = (managed.read_json(Path(managed.prepare(
+                    root, region_path, region_sha, host, world, base / (host + "-region-config"))["manifest"]))
+                    for host in ("host-1", "host-2"))
+                socket = "../gateway-relay.sock"  # <runRoot>/gateway-relay.sock from <runRoot>/gateway and /relay
+                arguments = gateway_bundle["gateway"]["arguments"]
+                self.assertEqual(["--relay", "external", "--relay-socket", socket, "--region", "eu",
+                                  "--region-relays", str(base / "host-1-region-config/region-relays.json")],
+                                 arguments[arguments.index("--relay"):arguments.index("--relay") + 8])
+                self.assertEqual([29416, 29616], gateway_bundle["gateway"]["reservedPorts"])
+                self.assertEqual({"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",
+                                  "arguments": ["--socket", socket], "environment": {},
+                                  "reservedPorts": [27016, 27116]}, gateway_bundle["relay"])
+                self.assertEqual({"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",
+                                  "arguments": ["--ipc", "tcp://127.0.0.1:29616", "--gateway-id", "host-2",
+                                                "--region", "us", "--ipc-dead-seconds", "10.0"],
+                                  "environment": {}, "secretEnvironment": {"CLUSTER_RELAY_TOKEN": "JOIN_TOKEN"},
+                                  "reservedPorts": [28000, 27116]}, region_bundle["relay"])
+                self.assertIsNone(region_bundle["gateway"])
+                relays_file = managed.read_json(base / "host-1-region-config/region-relays.json")
+                self.assertEqual({"eu": "eu", "us": "us"}.items(), {
+                    "eu": relays_file["hostRegions"]["host-1"], "us": relays_file["hostRegions"]["host-2"]}.items())
+                self.assertEqual(region_spec["regions"], relays_file["regions"])
+                self.assertEqual({"rttMs": 250}, relays_file["regionLink"])  # SE-2199
+                self.assertEqual(region_spec["regionNotice"], relays_file["regionNotice"])
+                self.assertEqual([{"id": "host-2", "region": "us", "ipcListen": "127.0.0.1:29616",
+                                   "steam": "0.0.0.0:28000", "direct": "127.0.0.2:27116",
+                                   "serverName": "Test US East", "holdSeconds": 120, "deadSeconds": 10.0}],
+                                 relays_file["relays"])
+                self.assertNotIn("relay", managed.read_json(Path(results[0]["manifest"])))
+                bad = json.loads(json.dumps(region_spec))
+                bad["gateways"][1]["ipcListen"] = "127.0.0.1:29416"
+                region_path.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, "ipcListen port 29416 collides"):
+                    managed.prepare(root, region_path, managed.digest(region_path), "host-1", world,
+                                    base / "bad-region-config")
+                bad["gateways"][1]["ipcListen"] = "127.0.0.1:29616"
+                bad["regionNotice"] = {"delay": 5}
+                region_path.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, "regionNotice takes only"):
+                    managed.prepare(root, region_path, managed.digest(region_path), "host-1", world,
+                                    base / "bad-region-config")
+                del bad["regionNotice"]
+                bad["hosts"][1]["region"] = "mars"
+                region_path.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, "host host-2 is in no known region"):
+                    managed.prepare(root, region_path, managed.digest(region_path), "host-1", world,
+                                    base / "bad-region-config")
+                self.assertEqual(1, managed.read_json(
+                    Path(managed.__file__).with_name("deployment-capabilities.json"))["regions"])
                 modded_world = base / "modded-world"
                 shutil.copytree(world, modded_world)
                 (modded_world / "Sandbox.sbc").write_text(
