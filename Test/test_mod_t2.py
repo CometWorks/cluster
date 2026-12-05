@@ -227,6 +227,31 @@ class Multiregion(unittest.TestCase):
         self.assertFalse(any(t2.MULTIREGION.search(c) for c in ignored))
 
 
+class RunRoot(unittest.TestCase):
+    def test_only_the_instances_github_links_stay(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, cache = Path(temp) / "t2-1", Path(temp) / "cache"
+            (cache / "LinuxCompat/Bin").mkdir(parents=True)
+            for name in ("stock-magnetar", "wa-1-magnetar"):
+                (root / name / "Local").mkdir(parents=True)
+                (root / name / "GitHub").symlink_to(cache)
+                (root / name / "sources.xml").write_text("x")
+            (root / "wa-1-data/Saves").mkdir(parents=True)
+            (root / "wa-1.log").write_text("x")
+            t2.clean_run_root(root)
+            left = sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+            self.assertEqual(
+                left,
+                [
+                    "stock-magnetar",
+                    "stock-magnetar/GitHub",
+                    "wa-1-magnetar",
+                    "wa-1-magnetar/GitHub",
+                ],
+            )
+            self.assertTrue((cache / "LinuxCompat/Bin").is_dir())
+
+
 class Claims(unittest.TestCase):
     def test_takeover_only_from_a_dead_worker(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -48,7 +48,7 @@ for i in $(seq "$first" "$last"); do
         status=0
         "$tools/run-test.sh" se1 14 -- uv run python mod_t2_pilot.py "$corpus" "$results" \
             --catalog ../Docs/ModCorpus/verdicts.tsv "$@" || status=$?
-        rm -rf "$CLUSTER_TEST_ROOT"
+        # The run roots keep only the GitHub links the plugin cache records its assets through.
         "$tools/slot.sh" release "$slot" >/dev/null
         echo "worker $i (slot $slot) exited $status at $(date -u +%FT%TZ)"
         exit $status

@@ -692,6 +692,32 @@ def hold_for_multiregion(results):
     print("RESUME after", quiet / 60, "quiet minutes", flush=True)
 
 
+def clean_run_root(root):
+    """Delete a finished run root except each Magnetar instance's GitHub link. Magnetar's plugin
+    cache records its assets by absolute path through the instance that built it; were that path
+    gone, the next start would rebuild the plugin under the other workers' running servers.
+    """
+    if not root.is_dir():
+        return
+    for entry in root.iterdir():
+        if (
+            entry.name.endswith("-magnetar")
+            and entry.is_dir()
+            and not entry.is_symlink()
+        ):
+            for item in entry.iterdir():
+                if item.name == "GitHub" and item.is_symlink():
+                    continue
+                if item.is_dir() and not item.is_symlink():
+                    shutil.rmtree(item, ignore_errors=True)
+                else:
+                    item.unlink(missing_ok=True)
+        elif entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+
+
 def kill_leftovers(root):
     """Kill processes still running from this worker's own test root (its servers and Gateway
     live there; no other worker or session uses it)."""
@@ -769,7 +795,7 @@ def run_mod(corpus, results, mods, plugins, baseline=None):
             # A crashed start can leave its other processes running on this worker's ports.
             kill_leftovers(HOST.test_root)
             # The logs are in the results; the run root (worlds, node data) would fill the disk.
-            shutil.rmtree(bench.run_root, ignore_errors=True)
+            clean_run_root(bench.run_root)
     return facts, times
 
 
@@ -824,6 +850,7 @@ INFRA = re.compile(
     # compatibility plugin not finding its native libraries, and Harmony's patch sorter failing.
     r"|Missing native dependencies|PatchSortingWrapper\.GetHashCode"
     r"|Unable to load shared library '(?:lib)?Havok"
+    r"|Failed to load \w+ \([\w-]+\) because of an error: System\.Threading\.Tasks\.TaskCanceled"
     # A port of this worker still held by a process an earlier crashed run left behind.
     r"|Address already in use|a cluster is already up on"
 )
