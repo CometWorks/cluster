@@ -295,6 +295,11 @@ def _prepare_host(config: RigConfig, host: Remote, run_root: Path, package: Path
     local_cache = os.environ.get("MAGNETAR_GITHUB_CACHE", "")
     if local_cache and Path(local_cache).is_dir() and not shared:
         rsync(config, f"{local_cache}/", cache, host=host)
+        # The manifests name the bench's paths; point them at this host's copy, or a remote node
+        # downloads linux-compat again (hostenv.repoint_cached_assets).
+        quoted = shlex.quote(cache)
+        ssh(config, f"for m in {quoted}/*/manifest.xml; do [ -e \"$m\" ] && "
+                    f"sed -i -E 's#<Path>[^<]*/([^/<]+-[0-9a-f]{{8}}/)#<Path>'{quoted}'/\\1#g' \"$m\"; done; true", host=host)
     plugin = test_root / "test-plugin"
     if plugin.is_dir():  # the same absolute path on every host, so CLUSTER_EXTRA_PLUGINS carries over
         ssh(config, f"mkdir -p {shlex.quote(str(plugin))}", host=host)
