@@ -73,6 +73,7 @@ Environment-only:
 | `CLUSTER_ADMIN_TOKEN` | control-plane bearer token (manage scope) |
 | `CLUSTER_ADMIN_TOKENS` | path to the scoped admin token file (named query/manage tokens, SHA-256 at rest, re-read on change) — see `Docs/AdminAPI.md` |
 | `CLUSTER_JOIN_TOKEN_CURRENT` / `CLUSTER_JOIN_TOKEN_PREVIOUS` | join token rotation pair |
+| `MAGNETAR_WORLD_HEAP_LIMIT_MB` | SE-2277: GC heap limit of the `MagnetarWorld to-vanilla` run behind `/admin/v1/world-exports`, in MiB (default 4096); an explicit `DOTNET_GCHeapHardLimit` or `DOTNET_GCHeapHardLimitPercent` in the Gateway's environment wins |
 | `CLUSTER_START_ID` | T-0321: opaque id of the current `cluster start`, kept for a gateway-only restart. With it the gateway persists the start's join/admin tokens and a restart keeps accepting/presenting them, so running nodes are not rejected (and do not exit). Unset = nothing persisted |
 | `CLUSTER_START_CREDENTIALS` | where those tokens are kept (mode 0600); default `<registry>/../secrets/start-credentials.json`, outside the backed-up registry directory |
 | `CLUSTER_GATEWAY_HOST` | T-0321: the gateway host's hosts-file name. Nodes whose registered host differs are remote: they may not advertise loopback endpoints (refused at registration), and the network-window lease hold applies to them |
@@ -91,6 +92,9 @@ Environment-only:
 | `CLUSTER_SYNC_DISTANCE` | advertised sync distance |
 | `CLUSTER_DIRECT_TRANSPORT_VERSION` | optional guard: the Gateway refuses to start unless the DS in `SPACE_ENGINEERS_BIN64` is this game version |
 | `CLUSTER_HANDOVER_VALIDATION_ABORTS` | test hook: injected validation aborts |
+| `CLUSTER_COLOCATION_BLOCKED_LOG_SECONDS` | SE-2294: how often the `INCIDENT` line of a co-location blocked on both sides (HandoverBlocked) repeats per component (default 60) |
+| `CLUSTER_COLOCATION_BLOCKED_ALARM_SECONDS` | SE-2294: how long such a block may last with a client in the component before the Gateway logs `ALARM: co-location involving partition N ... has been blocked on both sides` (default 300, repeated hourly). The Cluster Monitor pages on it |
+| `CLUSTER_COLOCATION_BLOCKED_RETRY_SECONDS` | SE-2294: while a client is in such a component, how often the Gateway releases the backoff of the blocked members on the side with fewer clients, so a cleared residual is retried this soon instead of after up to an hour (default 60; `0` = off) |
 | `CLUSTER_HANDOVER_BLOCK_SWEEP_SECONDS` | SE-1185: how often the Gateway drops the handover blocks of partitions with no owner and no recovery running (default 30). A merge, split or archive that retires a blocked partition clears its block at once; the sweep catches the rest, such as a partition released by its node |
 | `CLUSTER_ROUTE_OVER_REPORT_GRACE_SECONDS` | how long a registry client route may outvote a node report that says the partition has no clients (default 120). Covers the switch-settling window; past it the node report wins, so a stale route can no longer pin a partition against every handover for the life of the cluster. Applies to both the automatic-handover scheduler and the clientless-handover guard. |
 | `CLUSTER_PERSIST_INTERVAL_SECONDS` | how long registry mutations may coalesce in memory before the changed rows are committed to `registry.db` (default 60; `0` = write-through, used by durability self-tests) — see `Docs/Gateway/StateDurability.md` |
