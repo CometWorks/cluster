@@ -1009,6 +1009,8 @@ def main():
                     out.write("\t".join(COLUMNS) + "\n")
                 out.write("\t".join(values) + "\n")
             print(row["rank"], row["id"], result, probes, flush=True)
+            # A finished claim has no owner, so no worker takes it over once this one exits.
+            (claims / row["id"] / "owner").unlink(missing_ok=True)
             if probes == "infra":
                 release(claims, row["id"])  # left for a rerun pass
             if hub_fetch_failed(folder):

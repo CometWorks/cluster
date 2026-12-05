@@ -6,6 +6,7 @@
 #   mod_t2_workers.sh N CORPUS RESULTS -- --queue ../Docs/ModCorpus/t2-queue.tsv --shard 0,1/3
 #
 # Environment: CLUSTER_PACKAGE (unpacked cluster release, default ../Build/dist/cluster-*),
+# MAGNETAR_GITHUB_CACHE (plugin cache of the workers, default ~/.cache/mod-t2/GitHub),
 # MAGNETAR_HOME when the host's default Magnetar is not the one to test, SE_RAM_FLOOR_GIB (16)
 # and MOD_T2_MIN_FREE_DISK_GB (50), the floors checked before every mod. Logs go to
 # RESULTS/worker-<slot>.log; a worker that stops on a floor or a hub problem says why there.
@@ -23,6 +24,15 @@ export CLUSTER_TEST_MIN_FREE_GB=$MOD_T2_MIN_FREE_DISK_GB
 export MOD_T2_RAM_GUARD="$tools/ram-guard.sh"
 export QUASAR_OPEN_BROWSER_ON_START=false
 export PATH=$HOME/.local/bin:$PATH
+# A plugin cache of their own: the host's shared one is also used by tests pinned to other hub
+# commits, and every start whose pin differs rebuilds the plugin in place, under running servers
+# (SE-1846: linux-compat lost its native libraries mid-start). Seeded from the shared one once.
+export MAGNETAR_GITHUB_CACHE=${MAGNETAR_GITHUB_CACHE:-$HOME/.cache/mod-t2/GitHub}
+shared=$HOME/.cache/Magnetar/Legacy/GitHub
+if [ ! -d "$MAGNETAR_GITHUB_CACHE" ] && [ -d "$shared" ]; then
+    mkdir -p "$(dirname "$MAGNETAR_GITHUB_CACHE")"
+    cp -a "$shared" "$MAGNETAR_GITHUB_CACHE"
+fi
 mkdir -p "$results"
 name=$(basename "$results")
 for i in $(seq 1 "$n"); do
