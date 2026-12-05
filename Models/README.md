@@ -12,6 +12,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | --- | --- |
 | [Handover](Handover/README.md) | The partition handover transaction, its abort and reconciliation paths, and partition ownership |
 | [NodeLifecycle](NodeLifecycle/README.md) | Node registration and epochs, heartbeats and leases, the lease sweep, fencing of a node the Registry gave up on, close and drain, respawn |
+| [SaveCatalog](SaveCatalog/README.md) | Save registration and its write fence, lineage, the covering set of a recovery, and retention |
 
 ## Running
 
