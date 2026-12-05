@@ -299,6 +299,18 @@ public static class ClusterModChannelService
         }
     }
 
+    /// <summary>
+    /// SE-1911: a mod message relayed to every other active node, ordered per channel (one per mod). Throws over the
+    /// channel quota or without a roster; <see cref="ModMessageRelay"/> logs that and the message stays local.
+    /// </summary>
+    internal static void Relay(string channel, long messageId, string payload)
+    {
+        TakeQuota(channel);
+        m_used = true;
+        foreach (string target in Roster().Others)
+            Enqueue(NewDelivery("relay", channel, payload, messageId, target));
+    }
+
     private static string Body(object[] parts, int index)
     {
         if (parts.Length <= index || parts[index] is not string body)
@@ -355,13 +367,19 @@ public static class ClusterModChannelService
             if (pending.Count == 0)
                 Buffered.Remove(sender);
         }
-        NoteChannel(delivery.Channel);
+        if (delivery.Kind != "relay")
+            NoteChannel(delivery.Channel);
         // The skipped messages are not coming: the order toward this sender broke, which is what a reset says.
         if (gap)
             Reset(delivery.Channel, "gap:" + delivery.Origin);
         foreach (ClusterModDelivery item in ready)
         {
             Interlocked.Increment(ref m_received);
+            if (item.Kind == "relay")
+            {
+                ModMessageRelay.Dispatch(item.Origin, item.CorrelationId, item.Payload);
+                continue;
+            }
             object[] handed = item.Kind switch
             {
                 "broadcast" => new object[]
@@ -554,7 +572,8 @@ public static class ClusterModChannelService
             }
             Interlocked.Increment(ref m_sent);
             RecordJournal(delivery, error);
-            if (error != null)
+            // A relayed message has no mod-channel user to fault: the journal line above is its record.
+            if (error != null && delivery.Kind != "relay")
                 FaultLater(delivery.Channel, error, delivery.CorrelationId);
         }
     }
@@ -1131,7 +1150,14 @@ public static class ClusterModChannelCodec
             || string.IsNullOrEmpty(delivery.Origin)
             || delivery.Origin.Length > 128
             || delivery.Kind
-                is not ("broadcast" or "request" or "response" or "to-node" or "to-owner")
+                is not (
+                    "broadcast"
+                    or "request"
+                    or "response"
+                    or "to-node"
+                    or "to-owner"
+                    or "relay"
+                )
             || string.IsNullOrEmpty(delivery.Channel)
             || delivery.Channel.Length > ClusterModChannelService.MaxChannelLength
             || delivery.Payload == null
