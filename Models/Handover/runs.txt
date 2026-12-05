@@ -1,0 +1,12 @@
+# <configuration> <module> <pass|violates:Property> <ci|manual>     (see ../README.md)
+Fixed.cfg                  Handover.tla pass                      ci
+FixedLive.cfg              Handover.tla pass                      ci
+Main.cfg                   Handover.tla pass                      ci
+MainLateImport.cfg         Handover.tla violates:NoCopyAfterThaw  ci
+MainStalePromotion.cfg     Handover.tla violates:NoThawAndCommit  ci
+MainRecoverThaw.cfg        Handover.tla violates:OneSimulating    ci
+MainLateCapture.cfg        Handover.tla violates:Unfreezes        ci
+FixedThreeNodes.cfg        Handover.tla pass                      manual
+FixedTwoTransfers.cfg      Handover.tla pass                      manual
+FixedLiveLarge.cfg         Handover.tla pass                      manual
+FixedLiveTwoTransfers.cfg  Handover.tla pass                      manual
