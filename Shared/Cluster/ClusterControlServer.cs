@@ -445,7 +445,9 @@ internal sealed partial class ClusterControlServer
             {
                 if (context.Request.HttpMethod == "PUT")
                 {
-                    using StreamReader reader = new StreamReader(context.Request.InputStream);
+                    using StreamReader reader = new StreamReader(
+                        new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                    );
                     string body = reader.ReadToEnd();
                     try
                     {
@@ -971,7 +973,9 @@ internal sealed partial class ClusterControlServer
                         ?? throw new ArgumentException("Missing entityId query parameter"),
                     CultureInfo.InvariantCulture
                 );
-                using StreamReader routeReader = new StreamReader(context.Request.InputStream);
+                using StreamReader routeReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 using JsonDocument routeBody = JsonDocument.Parse(routeReader.ReadToEnd());
                 Vector3D[] routePositions = routeBody
                     .RootElement.GetProperty("positions")
@@ -1097,7 +1101,7 @@ internal sealed partial class ClusterControlServer
             {
                 ClusterRespawnExecution request =
                     JsonSerializer.Deserialize<ClusterRespawnExecution>(
-                        context.Request.InputStream,
+                        ClusterProtocol.HttpListenerBodyRead.ReadAll(context),
                         new JsonSerializerOptions { PropertyNameCaseInsensitive = true }
                     ) ?? throw new ArgumentException("Request body is required");
                 ClusterSeams.BeforeRespawnExecute?.Invoke(request);
@@ -1192,7 +1196,18 @@ internal sealed partial class ClusterControlServer
                     context,
                     200,
                     "application/json",
-                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { delivered, identity, member, known, ready }))
+                    Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize(
+                            new
+                            {
+                                delivered,
+                                identity,
+                                member,
+                                known,
+                                ready,
+                            }
+                        )
+                    )
                 );
                 return;
             }
@@ -1462,7 +1477,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/spawn-execute", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader spawnReader = new StreamReader(context.Request.InputStream);
+                using StreamReader spawnReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 ClusterSpawnRequest spawnRequest = SpawnDirectorCodec.ReadRequest(
                     spawnReader.ReadToEnd()
                 );
@@ -1477,7 +1494,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/igc-deliver", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader igcReader = new StreamReader(context.Request.InputStream);
+                using StreamReader igcReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 ClusterIgcDelivery[] igcDeliveries = IgcDeliveryCodec.ReadRequest(
                     igcReader.ReadToEnd()
                 );
@@ -1507,7 +1526,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/mod-deliver", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader modReader = new StreamReader(context.Request.InputStream);
+                using StreamReader modReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 ClusterModDelivery modDelivery = ClusterModChannelCodec.Read(modReader.ReadToEnd());
                 string result = Invoke(() =>
                     JsonSerializer.Serialize(ClusterModChannelService.Deliver(modDelivery))
@@ -1648,7 +1669,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/encounter-execute", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader encounterReader = new StreamReader(context.Request.InputStream);
+                using StreamReader encounterReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 ClusterEncounterRequest encounterRequest = EncounterDirectorCodec.ReadRequest(
                     encounterReader.ReadToEnd()
                 );
@@ -1678,7 +1701,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/transfer-offer-execute", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader offerReader = new StreamReader(context.Request.InputStream);
+                using StreamReader offerReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 string offerPayload = offerReader.ReadToEnd();
                 string result = Invoke(() =>
                     JsonSerializer.Serialize(GridTransferService.ExecuteOffer(offerPayload))
@@ -1691,7 +1716,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/transfer-accept-execute", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader acceptReader = new StreamReader(context.Request.InputStream);
+                using StreamReader acceptReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 string acceptPayload = acceptReader.ReadToEnd();
                 string result = Invoke(() =>
                     JsonSerializer.Serialize(GridTransferService.ExecuteAccept(acceptPayload))
@@ -1775,7 +1802,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/drop-container-execute", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader dropReader = new StreamReader(context.Request.InputStream);
+                using StreamReader dropReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 ClusterDropContainerRequest dropRequest = DropContainerDirectorCodec.ReadRequest(
                     dropReader.ReadToEnd()
                 );
@@ -1948,10 +1977,8 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/voxel-journal/append", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using MemoryStream stream = new MemoryStream();
-                context.Request.InputStream.CopyTo(stream);
                 VoxelJournalCodec.Entry entry = VoxelJournalService.Instance.Accept(
-                    stream.ToArray()
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
                 );
                 WriteText(
                     context,
@@ -2654,16 +2681,9 @@ internal sealed partial class ClusterControlServer
                     const int limit = 512 * 1024 * 1024;
                     if (context.Request.ContentLength64 > limit)
                         throw new ArgumentException("Save upload exceeds 512 MiB");
-                    using var stream = new MemoryStream();
-                    byte[] chunk = new byte[65536];
-                    int read;
-                    while ((read = context.Request.InputStream.Read(chunk, 0, chunk.Length)) > 0)
-                    {
-                        if (stream.Length + read > limit)
-                            throw new ArgumentException("Save upload exceeds 512 MiB");
-                        stream.Write(chunk, 0, read);
-                    }
-                    source = PartitionSaveFile.Read(stream.ToArray());
+                    source = PartitionSaveFile.Read(
+                        ClusterProtocol.HttpListenerBodyRead.ReadAll(context, limit)
+                    );
                 }
                 else
                     source = m_persistence.ReadOfflineFinal(
@@ -2747,9 +2767,7 @@ internal sealed partial class ClusterControlServer
                 {
                     // Cross-host repair: the replacement save arrives as the request body instead of a
                     // node-local path.
-                    using MemoryStream repairStream = new MemoryStream();
-                    context.Request.InputStream.CopyTo(repairStream);
-                    repairBytes = repairStream.ToArray();
+                    repairBytes = ClusterProtocol.HttpListenerBodyRead.ReadAll(context);
                     if (repairBytes.Length == 0)
                         throw new ArgumentException(
                             "Missing path query parameter or uploaded save body"
@@ -2798,9 +2816,7 @@ internal sealed partial class ClusterControlServer
                     Write(context, 200, "application/json", Encoding.UTF8.GetBytes(closed));
                     return;
                 }
-                using MemoryStream restoreStream = new MemoryStream();
-                context.Request.InputStream.CopyTo(restoreStream);
-                byte[] restoreBytes = restoreStream.ToArray();
+                byte[] restoreBytes = ClusterProtocol.HttpListenerBodyRead.ReadAll(context);
                 if (restoreBytes.Length == 0)
                     throw new ArgumentException("Missing uploaded save body");
                 // collisions=strip imports without the sub-entities whose ids are already live. Absent, a
@@ -3042,7 +3058,9 @@ internal sealed partial class ClusterControlServer
             {
                 // A dormant spare's first inbound transfer: full frame rate before the phase runs.
                 ClusterRuntime.Wake();
-                using StreamReader reader = new StreamReader(context.Request.InputStream);
+                using StreamReader reader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 string state = reader.ReadToEnd();
                 Guid? transferId = OptionalTransferId(context);
                 ulong? partition = OptionalPartition(context, transferId);
@@ -3067,12 +3085,7 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/import", StringComparison.OrdinalIgnoreCase)
             )
             {
-                byte[] body;
-                using (MemoryStream ms = new MemoryStream())
-                {
-                    context.Request.InputStream.CopyTo(ms);
-                    body = ms.ToArray();
-                }
+                byte[] body = ClusterProtocol.HttpListenerBodyRead.ReadAll(context);
                 ulong partition = ulong.Parse(
                     context.Request.QueryString["partition"]
                         ?? throw new ArgumentException("Missing partition query parameter")
