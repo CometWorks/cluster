@@ -315,7 +315,8 @@ ids, not the whole world, so its memory does not grow with the world. Its exit c
 every partition came from its newest save; 5 when the world was written but some save files
 failed validation (torn, bad checksum, wrong envelope), so older copies stood in for them or
 their partitions are missing. The run prints how many and which; 3 on any other error, out of
-memory included, and then no world is left in the output folder (SE-2278).
+memory included, and then no world is left in the output folder (SE-2278). Like every command,
+it exits 2 on bad arguments and 4 when it finds no game content.
 
 ## SDK and authenticated loopback requirements
 
