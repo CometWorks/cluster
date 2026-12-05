@@ -1327,16 +1327,15 @@ internal static class ImportRoundTrip
                     interval.Value = Math.Min(Math.Max(seconds, 5), 60)
                         .ToString(CultureInfo.InvariantCulture);
             }
-            // An unlimited rotor keeps its angle in [0, 2π) only by wrapping it in its own update (MyMotorStator, MoveUp
-            // and MoveDown). A source frozen just past a full turn wrote 6.32727, and the target had wrapped it to
-            // 0.04408 by the validation: the same angle. A limited rotor is never wrapped and stays compared as saved.
+            // A rotor wraps its angle into [0, 2π) in its own update (MyMotorStator, MoveUp and MoveDown), and a load
+            // does it again. An unlimited rotor frozen just past a full turn wrote 6.32727 and came back as 0.04408; a
+            // rotor with limits 0..0 frozen at 6.28319 came back as 0. Either is the same pose, so compare the angle
+            // modulo a full turn.
             if (
                 (
                     type == "MyObjectBuilder_MotorStator"
                     || type == "MyObjectBuilder_MotorAdvancedStator"
                 )
-                && block.Element("MinAngle")?.Value == ""
-                && block.Element("MaxAngle")?.Value == ""
                 && block.Element("CurrentAngle") is XElement angle
                 && double.TryParse(
                     angle.Value,
@@ -1356,6 +1355,16 @@ internal static class ImportRoundTrip
                 angle.Value = wrapped.ToString("R", CultureInfo.InvariantCulture);
             }
         }
+        // A playing sound block saves a wall-clock reading: MySoundBlock writes the Stopwatch time since the sound started,
+        // and Init sets the start back from the saved value cut to whole seconds. The target re-emits that plus the time
+        // the import took (968.72 against 968.51 on a drone's looping sound). The cue, loop period and IsPlaying stay
+        // compared.
+        document
+            .Descendants("ElapsedSoundSeconds")
+            .Where(element =>
+                (string)element.Parent?.Attribute(XsiType) == "MyObjectBuilder_SoundBlock"
+            )
+            .Remove();
         // An occupied ship controller or AI flight block is stamped with the node's own frame counter
         // (MySession.GameplayFrameCounter in MyShipController and MyAutopilotComponent), and an autopilot the import
         // switches back on stamps it again. Two nodes count frames from different starts, so the stamps never agree;

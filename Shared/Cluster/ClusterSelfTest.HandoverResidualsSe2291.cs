@@ -15,6 +15,7 @@ internal static partial class ClusterSelfTest
         HandoverResidualsOccupiedAt();
         HandoverResidualsOrbitWaypoint();
         HandoverResidualsRotorTurn();
+        HandoverResidualsSoundClock();
         HandoverResidualsToolCoreActivated();
     }
 
@@ -154,12 +155,42 @@ internal static partial class ClusterSelfTest
             residuals.Count == 1 && residuals[0].Contains("/CurrentAngle"),
             "an unlimited rotor's angle must stay compared, got: " + DriftReport(residuals)
         );
-        const string limited = "<MinAngle>-6.3</MinAngle><MaxAngle>6.3</MaxAngle>";
-        residuals = BlockResiduals(Rotor("6.3272686", limited), Rotor("0.04408348", limited));
+        // Partition 142849's MotorStator 72057617660299949: limits 0..0, frozen at 6.2831855, loaded as 0.
+        const string locked = "<MinAngle>0</MinAngle><MaxAngle>0</MaxAngle>";
+        residuals = BlockResiduals(Rotor("6.2831855", locked), Rotor("0", locked));
+        Assert(
+            residuals.Count == 0,
+            "a rotor limited to 0..0 at 2π must compare as 0: " + DriftReport(residuals)
+        );
+        residuals = BlockResiduals(Rotor("0.5", locked), Rotor("0", locked));
         Assert(
             residuals.Count == 1 && residuals[0].Contains("/CurrentAngle"),
-            "a limited rotor is never wrapped, so its angle stays compared as saved, got: "
+            "a limited rotor's angle must stay compared, got: " + DriftReport(residuals)
+        );
+    }
+
+    /// <summary>Partition 145556's drone 72057618465733498: a looping sound block, 968.7191 against 968.51215.</summary>
+    private static void HandoverResidualsSoundClock()
+    {
+        string Sound(string elapsed, string cue = "DroneLoopSmall") =>
+            Block(
+                "SoundBlock",
+                "<CueName>"
+                    + cue
+                    + "</CueName><LoopPeriod>1800</LoopPeriod><IsPlaying>true</IsPlaying><ElapsedSoundSeconds>"
+                    + elapsed
+                    + "</ElapsedSoundSeconds>"
+            );
+        List<string> residuals = BlockResiduals(Sound("968.7191"), Sound("968.51215"));
+        Assert(
+            residuals.Count == 0,
+            "a sound block's wall-clock elapsed time must not be compared: "
                 + DriftReport(residuals)
+        );
+        residuals = BlockResiduals(Sound("968.7191"), Sound("968.51215", "OtherCue"));
+        Assert(
+            residuals.Count == 1 && residuals[0].Contains("/CueName"),
+            "the sound block's cue must stay compared, got: " + DriftReport(residuals)
         );
     }
 
