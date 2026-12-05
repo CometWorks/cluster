@@ -160,12 +160,11 @@ internal static class AccountingClock
             bool ok = false;
             try
             {
-                Sample sample = WaOutbox.Answer(
-                    Subsystem,
-                    () =>
-                        JsonSerializer.Deserialize<Sample>(
-                            GlobalStateChannel.SendCommand(Subsystem, "")
-                        )
+                // SE-2236: one attempt, as the blocking read made. A read needs no exactly-once retry, and the outbox's
+                // retry until answered held a drain forever when the WA never got the command: FreshFailed lets the
+                // drain fall back to the last durable clock, and a wake or a sweep asks again on its next pass.
+                Sample sample = JsonSerializer.Deserialize<Sample>(
+                    GlobalStateChannel.SendCommand(Subsystem, "")
                 );
                 Receive(sample, ClusterRuntime.AuthorityGeneration);
                 lock (Sync)

@@ -694,6 +694,7 @@ public static class ClusterRuntime
         MyBankingSystemPatch.Install();
         MyStoreBlockPatch.Install();
         StorePaymentJournal.Install();
+        WaOutbox.Install(); // SE-2236: commands a stop journaled go out again
         MyContractPatch.Install();
         MyFactionCollectionPatch.Install();
         ReplicationServerPatch.ClusterAuthorityGeneration = () => AuthorityGeneration;

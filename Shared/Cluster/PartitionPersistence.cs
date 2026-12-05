@@ -4707,10 +4707,14 @@ internal sealed partial class PartitionPersistence
                         )
                         && deadline.ValueKind == JsonValueKind.String
                     )
+                    {
                         Interlocked.Exchange(
                             ref m_forceDrainTicks,
                             deadline.GetDateTimeOffset().UtcTicks
                         );
+                        // SE-2236: past the force-drain deadline the WA outbox journals what it cannot send.
+                        WaOutbox.StopBy(deadline.GetDateTimeOffset().UtcDateTime);
+                    }
                     if (
                         heartbeat.RootElement.TryGetProperty(
                             "ClusterDraining",
@@ -4912,6 +4916,8 @@ internal sealed partial class PartitionPersistence
                             "[ClusterPlugin] drain finals registered; node Empty"
                         );
                         LingerUntilFinalsReplicated(client);
+                        // SE-2236: what the outbox still holds is sent or journaled for the next start, within a bound.
+                        WaOutbox.Flush(TimeSpan.FromSeconds(10));
                         m_exitRequested = true;
                         ClusterRuntime.ArmExitWatchdog("drain complete; node Empty");
                         return;

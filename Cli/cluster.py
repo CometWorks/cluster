@@ -1694,7 +1694,7 @@ class Cluster:
         gateway += self.config.gateway_args
         self._spawn("gateway", gateway, self._gateway_env())
         if external:
-            self._spawn_gateway_rs(binary, relay_socket)
+            self._ensure_gateway_rs(binary, relay_socket)
         # T-0320: a plain start applies the hosts file and runs the registry's node plan with fresh node
         # ids. An explicit node selection (the test bench's staged starts), Config.node_control=False
         # (the scenario bench) and a registry without node control keep the positional start below.
@@ -2124,6 +2124,13 @@ class Cluster:
         env = dict(os.environ)
         env.setdefault("ERROR_REPORTING_DIRECTORY", str(self.config.root / "diagnostics/runs/gateway-wrapper"))
         return self._spawn("gateway-rs", argv, env)
+
+    def _ensure_gateway_rs(self, binary: Path, socket_path: Path) -> None:
+        """SE-2236: gateway-rs outlives a Gateway that crashed and connects to the new one by itself. A second restart
+        loop beside it fought the first for the relay socket and the node links, and the nodes' frames to the World
+        Authority went to the relay the Gateway no longer listened to, so a start keeps the one that runs."""
+        if not self.gateway_rs_pids():
+            self._spawn_gateway_rs(binary, socket_path)
 
     def gateway_rs_pids(self) -> list[int]:
         """The gateway-rs restart loop and the binary of this run root (the socket path names it)."""
