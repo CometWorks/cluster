@@ -140,6 +140,7 @@ internal static class ClusterHttp
         {
             Stamp(request);
             long started = Stopwatch.GetTimestamp();
+            await TestLinkDelay.Delay().ConfigureAwait(false); // SE-2193
             HttpResponseMessage response = await base.SendAsync(request, cancellationToken)
                 .ConfigureAwait(false);
             string body = null;

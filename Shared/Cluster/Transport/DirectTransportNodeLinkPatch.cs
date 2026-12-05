@@ -473,7 +473,7 @@ public static class DirectTransportNodeLinkPatch
         else if (packet.Kind == NodeLinkMessage.Plugin)
             PluginMessageReceived?.Invoke(packet.Payload);
         else if (packet.Kind == NodeLinkMessage.Global)
-            GlobalMessageReceived?.Invoke(packet.Payload);
+            TestLinkDelay.Defer(() => GlobalMessageReceived?.Invoke(packet.Payload)); // SE-2193
         else if (nodeLink.Contains(packet.ClientId))
             enqueue(packet.Channel, packet.ClientId, packet.Payload);
         else

@@ -288,7 +288,23 @@ internal static partial class ContractLedger
         }
         lock (Sync)
             AcceptedHere.Remove(contractId);
-        Send(new Request("Withdraw", contractId, AcceptanceOperation: operation));
+        var withdraw = new Request("Withdraw", contractId, AcceptanceOperation: operation);
+        if (WaOutbox.Enabled)
+            WaOutbox.Enqueue(Subsystem, () => SendUntilAnswered(withdraw)); // SE-2193
+        else
+            Send(withdraw);
+    }
+
+    /// <summary>SE-2193, outbox worker: <see cref="Send"/> under one operation until the World Authority answers.</summary>
+    private static Result SendUntilAnswered(Request request)
+    {
+        Guid operation = Guid.NewGuid();
+        return WaOutbox.Answer(
+            Subsystem,
+            () =>
+                Send(request, operation, null)
+                ?? throw new TimeoutException("contract ledger unanswered")
+        );
     }
 
     private static bool TrySettle(MyContract contract, string kind, bool punishOwner)

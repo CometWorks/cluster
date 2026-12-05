@@ -82,6 +82,10 @@ public static class ClusterConfig
         // SE-1525: a store trade finishes against the node's banking replica and settles with the World Authority in the
         // background. false: every trade waits on the game thread for the WA to approve its debit, as before.
         ["store.asyncPayments"] = "true",
+        // SE-2193: a regular node's banking, faction and identity changes are decided against its replicas and sent to the
+        // World Authority in the background, in order, so its game thread never waits a round trip for the WA (a node on
+        // a remote host pays 200 ms or more for each). false: the game thread waits for every such command, as before.
+        ["wa.asyncCommands"] = "true",
         // SE-1909: a player's contract reservation at the World Authority that its origin has neither confirmed nor
         // released this long no longer blocks the offer or counts against the contract limit. A later confirmation
         // still installs the contract if nobody else took the offer in the meantime.

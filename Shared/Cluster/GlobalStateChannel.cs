@@ -326,6 +326,8 @@ public static class GlobalStateChannel
             bool answered = WaitThroughFreeze(pending.Task, timeoutMilliseconds);
             // SE-1883: a game thread waiting for the World Authority shows in the hitch line as wa_wait.
             HitchRecorder.Add(HitchRecorder.Bucket.WorldAuthorityWait, waitStarted);
+            if (!localAuthority)
+                GameThreadWaits.Note("wa:" + subsystem, waitStarted); // SE-2193
             if (!answered)
             {
                 Interlocked.Increment(ref m_timedOutCommands);
