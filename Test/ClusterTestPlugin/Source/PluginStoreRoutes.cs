@@ -22,8 +22,52 @@ internal static class PluginStoreRoutes
         public double heldMs { get; set; }
     }
 
+    // Frame times since the last reset: what a plugin's storage work costs the game thread
+    private static readonly Stopwatch FrameWatch = Stopwatch.StartNew();
+    private static readonly List<double> Frames = new();
+    private static double m_lastFrame;
+
+    public static void Update()
+    {
+        double now = FrameWatch.Elapsed.TotalMilliseconds;
+        lock (Frames)
+        {
+            if (m_lastFrame > 0 && Frames.Count < 200_000)
+                Frames.Add(now - m_lastFrame);
+            m_lastFrame = now;
+        }
+    }
+
     public static void Register()
     {
+        // GET /test-frames[?reset=true] - the frames since the last reset: count, the longest and the 99th percentile
+        // in ms. A game thread that waited for storage shows as one long frame.
+        TestRoutes.Add(
+            "GET",
+            "/test-frames",
+            context =>
+            {
+                double[] frames;
+                lock (Frames)
+                {
+                    frames = Frames.OrderBy(ms => ms).ToArray();
+                    if (context.Request.QueryString["reset"] == "true")
+                        Frames.Clear();
+                }
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new
+                    {
+                        frames = frames.Length,
+                        maxMs = frames.Length == 0 ? 0 : Math.Round(frames[frames.Length - 1], 1),
+                        p99Ms = frames.Length == 0
+                            ? 0
+                            : Math.Round(frames[(int)(frames.Length * 0.99)], 1),
+                    }
+                );
+            }
+        );
         // GET /plugin-store?op=get&key=K
         // GET /plugin-store?op=put&key=K&text=T[&version=V|absent]     (no version: any)
         // GET /plugin-store?op=append&key=K&tag=T&count=N               N compare-and-set appends of a line "T-i"

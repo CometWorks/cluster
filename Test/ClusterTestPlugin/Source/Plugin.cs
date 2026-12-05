@@ -39,6 +39,7 @@ public class Plugin : IPlugin
         WaCommandBurstRoutes.Update(); // SE-1228
         StorePaymentBurstRoutes.Update(); // SE-1883
         RemoteWorkloadRoutes.Update(); // SE-2193
+        PluginStoreRoutes.Update(); // SE-2282 frame times
     }
 
     public void Dispose() { }
