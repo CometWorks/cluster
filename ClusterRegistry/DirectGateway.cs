@@ -11606,12 +11606,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 {
                     try
                     {
-                        bool found = await PostCleanup(ClusterUrl(source, "thaw") + fence);
+                        // SE-2362: a source whose row moved on (its lease expired, another node recovered the
+                        // partition) is released, not thawed.
+                        string cleanup = SourceCleanup(registry, transferId);
+                        bool found = await PostCleanup(ClusterUrl(source, cleanup) + fence);
                         sourceHadNoCapture = !found;
                         LogTransfer(
                             transferId,
                             partition,
-                            found ? "source-thawed" : "source-thaw-not-found"
+                            found
+                                ? (cleanup == "thaw" ? "source-thawed" : "source-released-stale")
+                                : "source-thaw-not-found"
                         );
                     }
                     catch (Exception e)
@@ -12213,12 +12218,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 {
                     try
                     {
-                        bool found = await PostCleanup(ClusterUrl(source, "thaw") + fence);
+                        // SE-2362: a source whose row moved on (its lease expired, another node recovered the
+                        // partition) is released, not thawed.
+                        string cleanup = SourceCleanup(registry, transferId);
+                        bool found = await PostCleanup(ClusterUrl(source, cleanup) + fence);
                         sourceHadNoCapture = !found;
                         LogTransfer(
                             transferId,
                             partition,
-                            found ? "source-thawed" : "source-thaw-not-found"
+                            found
+                                ? (cleanup == "thaw" ? "source-thawed" : "source-released-stale")
+                                : "source-thaw-not-found"
                         );
                     }
                     catch (Exception e)
@@ -12514,8 +12524,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && target.Status is null or { Discarded: false, CommittedGeneration: 0 }
             )
                 await PostCleanup(ClusterUrl(targetControl!, "discard") + fence);
+            // SE-2362, SE-2327: the source's frozen copy thaws only while the row is still its own at the handover's
+            // generation and nothing was committed. Otherwise the Registry has moved past that copy (a recovery may
+            // already simulate the partition, or will from the saves), and a thaw makes two live copies until the
+            // source notices its fence. It is released (closed) instead.
             if (source.Status is { Released: false, Thawed: false })
-                await PostCleanup(ClusterUrl(sourceControl!, "thaw") + fence);
+                await PostCleanup(
+                    ClusterUrl(
+                        sourceControl!,
+                        handover.State != HandoverState.Committed && sourceGenerationCurrent
+                            ? "thaw"
+                            : "release"
+                    ) + fence
+                );
             registry.AbandonReconciliation(handover.Id);
         }
         LogTransfer(
@@ -12524,6 +12545,22 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             "restart-" + action.ToString().ToLowerInvariant()
         );
     }
+
+    /// <summary>
+    /// SE-2362: what a failed handover's cleanup sends its frozen source: "thaw" while the row is still the source's at
+    /// the handover's generation and nothing was committed, "release" once the Registry moved past that copy.
+    /// </summary>
+    private static string SourceCleanup(GatewayRegistry registry, string transferId) =>
+        registry.Get(transferId) is not { } handover
+        || handover.State != HandoverState.Committed
+            && registry.OwnedAt(
+                handover.Partition,
+                handover.SourceNode,
+                handover.SourceEpoch,
+                handover.SourceGeneration
+            )
+            ? "thaw"
+            : "release";
 
     /// <summary>SE-2235: since when reconciliation has waited on an unreachable live target, per handover id.</summary>
     private readonly ConcurrentDictionary<string, DateTimeOffset> _heldSources = new();
