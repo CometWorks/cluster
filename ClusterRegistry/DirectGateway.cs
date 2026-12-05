@@ -8160,7 +8160,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
                         GlobalFreeze: _globalFrozen,
                         WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
-                        LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(node.Host)
+                        LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(node.Host),
+                        RegionHostHoldSeconds: _registry.RegionHostHoldSecondsFor(node.Host)
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -14897,6 +14898,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         if (!_clients.TryRemove(new KeyValuePair<ulong, ClientSession>(session.ClientId, session)))
             return false;
         RecordLeft(session);
+        // SE-2310: a leave reaches every relay's browser row as fast as a join, not at the next 5 s refresh.
+        if (session.Credential != null)
+            SteamPublishDirty();
         lock (session.RelayLock)
         {
             NodeLink? link = session.Link;
@@ -15699,7 +15703,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool GlobalFreeze = false,
         bool WaSwap = false,
         // SE-2197: how long the node keeps the clients of a lost link to another host (0: not at all).
-        double LinkLossHoldSeconds = 0
+        double LinkLossHoldSeconds = 0,
+        // SE-2310: the node's region host window (0 on the main host): how long the WA keeps its online players.
+        double RegionHostHoldSeconds = 0
     );
 
     // SE-1076: ServerDataWanted asks the node for MyCachedServerItem.GetServerData() in its next heartbeat's ServerData

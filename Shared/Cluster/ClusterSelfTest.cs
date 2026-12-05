@@ -30,6 +30,13 @@ internal static partial class ClusterSelfTest
             "node-link-hold",
             () => NodeLinkHoldChecks.Run((ok, what) => Assert(ok, "node-link-hold: " + what))
         ),
+        (
+            "online-report-expiry",
+            () =>
+                OnlineReportExpiryChecks.Run(
+                    (ok, what) => Assert(ok, "online-report-expiry: " + what)
+                )
+        ),
         ("offline-save-sections", OfflineSaveSections),
         ("offline-solar-pivots", OfflineSolarPivots),
         ("drain-clock-fallback", DrainClockFallback),
