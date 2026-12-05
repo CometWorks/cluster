@@ -62,8 +62,25 @@ def _phases(bench, node: str, transfer: str) -> dict:
     return {"phases": out, "first": stamps[0] if stamps else None, "last": stamps[-1] if stamps else None}
 
 
+def _trace(bench) -> None:
+    """SE2331_TRACE=node-2:/path/out.nettrace: the runtime of that node writes a CPU sampling trace (EventPipe) for
+    the whole run, to see what an import's entity builds spend their time on. `dotnet-trace convert` reads it."""
+    spec = os.environ.get("SE2331_TRACE", "")
+    if not spec:
+        return
+    node, _, path = spec.partition(":")
+    bench.cluster.config.node_env_by_id.setdefault(node, {}).update({
+        "DOTNET_EnableEventPipe": "1",
+        "DOTNET_EventPipeOutputPath": path,
+        "DOTNET_EventPipeOutputStreaming": "1",
+        "DOTNET_EventPipeConfig": "Microsoft-DotNETCore-SampleProfiler:0:5,Microsoft-Windows-DotNETRuntime:4c14fccbd:5",
+    })
+    bench.record("trace", {"node": node, "path": path})
+
+
 def p2_region_big_handover(bench) -> None:
     """SE-2331, see the module docstring."""
+    _trace(bench)
     bench.start_cluster()
     nodes = {node.node_id: node for node in bench.cluster.config.nodes}
     bench.cluster.post("/automatic/pause")
