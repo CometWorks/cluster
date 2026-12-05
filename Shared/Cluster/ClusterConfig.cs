@@ -461,15 +461,16 @@ public static class ClusterConfig
         // (a dormant node runs at the full frame rate meanwhile) instead of 64 entries, 300-500 ms, twice a second.
         // Read per frame.
         ["voxel.applyMs"] = "8",
-        // SE-2326: bytes per second the voxel journal fetches of a node on a REGION host may use on the wire (compressed),
-        // 0 = no cap; main host nodes fetch over loopback and are never capped. Every node fetches every edit of every
-        // storage, and one that starts replays the journal since the last compaction (up to GBs late in the day), which
-        // saturated the region link. Fetches come compressed to about 8-10%, so 1 MiB/s is 10-13 MiB/s of entries, a
-        // catch-up of 3 GB in about 5 min, and a region host of five nodes stays under 5 MiB/s. Read per fetch.
-        ["voxel.regionFetchBytesPerSecond"] = "1048576",
-        // SE-2326: the same cap for a region node that holds or is loading partitions (a warm restart, a node back from a
-        // link cut). Its partitions wait for the catch-up, an idle spare's do not, so it gets four times the share.
-        ["voxel.regionFetchBusyBytesPerSecond"] = "4194304",
+        // SE-2326: the same before the node serves (its startup catch-up): nothing plays on it yet, so larger slices
+        // finish the replay sooner. The rehearsal's 27k-entry replay took 77 s of apply in 8 ms slices.
+        ["voxel.applyCatchUpMs"] = "50",
+        // SE-2326: bytes per second on the wire (compressed) the voxel journal fetches of a REGION host may use in all,
+        // 0 = no cap; main host nodes fetch over loopback and are never capped. The host's nodes that are behind split it
+        // (the Registry counts them, RegionFetchShare), so one node starting alone uses all of it. 5 MiB/s is the
+        // journal total the multi-region rehearsal's start ran at with no loss (five nodes at 1 MiB/s, 6-10 MB/s on the
+        // tunnel in all); 12-27 MB/s lost 10-35%. A late-day live journal (3.4 GB, about 300 MB compressed) takes a lone
+        // starter about a minute. Read per fetch.
+        ["voxel.regionFetchBytesPerSecond"] = "5242880",
         // SE-2326: how long a node whose voxel replica is behind the World Authority (more than 64 entries, or a storage
         // not drained yet) holds back its recovery claims so a caught-up node takes them. After this it claims anyway.
         ["voxel.behindClaimHoldSeconds"] = "120",

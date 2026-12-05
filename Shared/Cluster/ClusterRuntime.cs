@@ -1200,6 +1200,11 @@ public static class ClusterRuntime
                         ? linkLoss.GetDouble()
                         : 0;
                 // SE-2326: a region host's window (0 on the main host); its nodes cap their voxel journal fetches.
+                VoxelJournalService.RegionFetchShare =
+                    heartbeat.RootElement.TryGetProperty("RegionFetchShare", out JsonElement share)
+                    && share.ValueKind == JsonValueKind.Number
+                        ? Math.Max(1, share.GetInt32())
+                        : 1;
                 VoxelJournalService.RegionHostHoldSeconds =
                     heartbeat.RootElement.TryGetProperty(
                         "RegionHostHoldSeconds",

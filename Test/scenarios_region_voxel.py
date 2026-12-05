@@ -46,7 +46,7 @@ STEP = 40
 PASSES = int(os.environ.get("SE2326_PASSES", "12"))
 CUT_S = int(os.environ.get("SE2326_CUT_S", "20"))
 WRITERS = 4
-CAP = 1048576  # voxel.regionFetchBytesPerSecond's default
+CAP = 5242880  # voxel.regionFetchBytesPerSecond's default (the region host budget)
 # Phase 3's cap: low enough that the replay of phases 1-2 outlasts the old fixed 120 s catch-up wait.
 PHASE3_CAP = int(os.environ.get("SE2326_PHASE3_CAP", "65536"))
 SENT = re.compile(r"Sent (\d+) bytes")

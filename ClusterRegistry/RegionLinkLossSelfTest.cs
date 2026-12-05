@@ -393,6 +393,34 @@ internal static partial class SelfTest
                 NodeRegistration m1 = On("m1", "main"),
                     r1 = On("r1", "eu1"),
                     r2 = On("r2", "eu1");
+                // SE-2326: the region host's fetch budget is split among its nodes that are behind, at least 1.
+                Assert(
+                    DirectGateway.RegionFetchShare(
+                        registry.Nodes(),
+                        new Dictionary<string, bool>(),
+                        "eu1"
+                    ) == 1
+                        && DirectGateway.RegionFetchShare(
+                            registry.Nodes(),
+                            new Dictionary<string, bool> { ["r1"] = true },
+                            "eu1"
+                        ) == 1
+                        && DirectGateway.RegionFetchShare(
+                            registry.Nodes(),
+                            new Dictionary<string, bool>
+                            {
+                                ["r1"] = true,
+                                ["r2"] = true,
+                                ["m1"] = true,
+                            },
+                            "eu1"
+                        ) == 2
+                        && DirectGateway.RegionFetchShare(
+                            registry.Nodes(),
+                            new Dictionary<string, bool> { ["r1"] = true, ["r2"] = true },
+                            null
+                        ) == 1
+                );
                 registry.ClaimPartition(7, r1.Node, r1.Epoch, 0);
                 registry.ClaimPartition(8, r2.Node, r2.Epoch, 0);
                 registry.ClaimPartition(9, m1.Node, m1.Epoch, 0);

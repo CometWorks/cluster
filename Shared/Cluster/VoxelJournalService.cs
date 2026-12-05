@@ -226,9 +226,9 @@ internal sealed class VoxelJournalService
     /// </summary>
     public static double RegionHostHoldSeconds;
 
-    /// <summary>SE-2326: partitions this node holds or is loading, from its heartbeat. Above 0 the region fetch rate is
-    /// voxel.regionFetchBusyBytesPerSecond: those partitions wait on the catch-up, an idle node's do not.</summary>
-    public static int HeldPartitions;
+    /// <summary>SE-2326: how many nodes of this region host are behind, from the heartbeat (at least 1). They split
+    /// voxel.regionFetchBytesPerSecond.</summary>
+    public static int RegionFetchShare = 1;
 
     /// <summary>SE-2326: entries the World Authority holds past this node's applied watermarks, from the last tails read.</summary>
     private long m_lagEntries;
@@ -778,7 +778,10 @@ internal sealed class VoxelJournalService
     {
         if (m_inbound.IsEmpty)
             return;
-        double budgetMs = ClusterConfig.GetInt("voxel.applyMs");
+        // SE-2326: before it serves nothing plays on this node, so a catch-up applies in larger slices.
+        double budgetMs = ClusterConfig.GetInt(
+            ClusterRuntime.IsServing ? "voxel.applyMs" : "voxel.applyCatchUpMs"
+        );
         long start = Stopwatch.GetTimestamp();
         long limit = start + (long)(budgetMs * Stopwatch.Frequency / 1000);
         long last = start;
@@ -2572,10 +2575,10 @@ internal sealed class VoxelJournalService
                         // SE-2326: a catch-up across a region link stays under the node's journal byte rate.
                         int wait = m_fetchPacer.Spend(
                             wire.Length,
-                            RegionHostHoldSeconds <= 0 ? 0
-                                : Volatile.Read(ref HeldPartitions) > 0
-                                    ? ClusterConfig.GetInt("voxel.regionFetchBusyBytesPerSecond")
+                            RegionHostHoldSeconds <= 0
+                                ? 0
                                 : ClusterConfig.GetInt("voxel.regionFetchBytesPerSecond")
+                                    / Math.Max(1, Volatile.Read(ref RegionFetchShare))
                         );
                         if (wait > 0)
                         {
