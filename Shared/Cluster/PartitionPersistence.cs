@@ -943,6 +943,9 @@ internal sealed partial class PartitionPersistence
             // T-0354: not while its topology apply or claim is unanswered - a save of a merged layout under the kept
             // id, registered before the registry has the merge, would hold the other input's members a second time.
             .Where(candidate => !m_apply.IsPending(candidate.Id))
+            // SE-2311: nor while its recovery load is still adopting slices: the save would hold part of the content
+            // under the default generation 1, which the registry fences (145547 on live 2026-12-05 07:17:04Z).
+            .Where(candidate => !RecoveryLoading(candidate.Id))
             .Where(candidate =>
                 !m_fencedRegistrationRetry.TryGetValue(candidate.Id, out DateTime retry)
                 || retry <= now
@@ -1055,6 +1058,14 @@ internal sealed partial class PartitionPersistence
         lock (m_owned)
             return m_owned.TryGetValue(partition, out uint generation) ? generation : 0;
     }
+
+    /// <summary>
+    /// SE-2311: a recovery claim of <paramref name="partition"/> is granted to this node and its load has not completed.
+    /// A staged load (SE-1892) adopts members slice by slice before <see cref="CompleteRecovery"/>, so the partition is
+    /// in the layout with members, under the default local generation, for as long as the slices take.
+    /// </summary>
+    internal bool RecoveryLoading(ulong partition) =>
+        m_claimedPending.ContainsKey(partition) && OwnedGeneration(partition) == 0;
 
     /// <summary>T-0307 self-test: the live topology lock must read exactly this ownership.</summary>
     internal (bool Registry, ulong[] Owned) OwnershipSnapshot()
@@ -4480,11 +4491,6 @@ internal sealed partial class PartitionPersistence
                             .ToArray(),
                         ConfigRevision = ClusterConfig.Revision,
                         Ownerships = owned
-                            .Concat(
-                                HeartbeatOmitsPending
-                                    ? Array.Empty<KeyValuePair<ulong, uint>>()
-                                    : pendingClaims
-                            )
                             .Select(x => new
                             {
                                 Partition = x.Key,
@@ -4493,6 +4499,21 @@ internal sealed partial class PartitionPersistence
                                     ? members
                                     : 0,
                             })
+                            // SE-2311: a pending claim at zero members, whatever a staged load has adopted so far. The
+                            // registry ends an offline row on the first report WITH members (T-0193), and the Gateway
+                            // then handed over a partition whose load had not set its generation yet.
+                            .Concat(
+                                (
+                                    HeartbeatOmitsPending
+                                        ? Array.Empty<KeyValuePair<ulong, uint>>()
+                                        : pendingClaims
+                                ).Select(x => new
+                                {
+                                    Partition = x.Key,
+                                    Generation = x.Value,
+                                    Members = 0,
+                                })
+                            )
                             // At zero members, as a pending claim: it renews a lease and reports no content.
                             .Concat(
                                 expected.Select(x => new

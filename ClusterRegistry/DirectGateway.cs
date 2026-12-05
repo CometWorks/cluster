@@ -1092,9 +1092,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     List<ulong[]> trains = [];
                     List<Move> blockedPass = [];
                     bool moverHeld = false;
+                    // SE-2311: a partition whose offline row still stands is mid-load (or mid-unload) on its node: the
+                    // node reports its slices as they are adopted, before the load has set the generation the capture
+                    // checks. Held like a backoff, without counting a failure; the row drops once the load completes.
                     bool HeldMover(ulong id)
                     {
-                        if (!InHandoverBackoff(id))
+                        if (!InHandoverBackoff(id) && _registry?.IsOffline(id) != true)
                             return false;
                         moverHeld = true;
                         return true;

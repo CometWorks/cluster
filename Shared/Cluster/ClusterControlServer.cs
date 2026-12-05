@@ -3816,6 +3816,14 @@ internal sealed partial class ClusterControlServer
                         + partitionId
                         + " has an unanswered registry apply: capture refused"
             );
+        // SE-2311: a recovery load still adopting its slices has not set the partition's generation, so the check below
+        // refused the transfer with a 500 that counted toward the handover backoff. Nothing is frozen yet: 409, retry.
+        if (transferId.HasValue && m_persistence.RecoveryLoading(partitionId))
+            throw new RegistryApplyPendingException(
+                "Partition "
+                    + partitionId
+                    + " is still loading from its recovery claim: capture refused, retry"
+            );
         PartitionManager.Partition partition = m_partitions.Get(partitionId);
         // ClientPartitions lists every ONLINE player controlling an entity here, and a disconnected
         // player's body re-binds as an online player on every warm boot - which made any partition
