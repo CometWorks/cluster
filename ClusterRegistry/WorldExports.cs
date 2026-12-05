@@ -92,7 +92,11 @@ internal sealed partial class DirectGateway
                 .. _options.ExportDataRoots!,
             ];
             (int exitCode, string tail) = RunWorldTool(arguments, TimeSpan.FromMinutes(30));
-            if (exitCode != 0)
+            // Exit 5 (SE-2278): the world is written, but some saves failed validation and older
+            // copies stood in for them or their partitions are missing.
+            if (exitCode == 5)
+                warnings.Add("unreadableSavesSkipped");
+            else if (exitCode != 0)
             {
                 _registry.FailAdminOperation(
                     record.OperationId,
@@ -177,6 +181,14 @@ internal sealed partial class DirectGateway
             UseShellExecute = false,
         };
         start.ArgumentList.Add(_options.WorldTool!);
+        // SE-2277: a GC heap limit, so a tool that holds the world in memory again fails the
+        // export instead of taking the host down. An operator's own DOTNET_GCHeapHardLimit* wins.
+        if (
+            !start.Environment.ContainsKey("DOTNET_GCHeapHardLimit")
+            && !start.Environment.ContainsKey("DOTNET_GCHeapHardLimitPercent")
+        )
+            start.Environment["DOTNET_GCHeapHardLimit"] =
+                "0x" + (WorldToolHeapLimitMb() * 1024L * 1024).ToString("X");
         foreach (string argument in arguments)
             start.ArgumentList.Add(argument);
         using var process = Process.Start(start)!;
@@ -209,6 +221,17 @@ internal sealed partial class DirectGateway
         lock (tail)
             return (process.ExitCode, string.Join(" | ", tail));
     }
+
+    internal static long WorldToolHeapLimitMb() =>
+        long.TryParse(
+            Environment.GetEnvironmentVariable("MAGNETAR_WORLD_HEAP_LIMIT_MB"),
+            out long limit
+        )
+        && limit > 0
+            ? limit
+            : DefaultWorldToolHeapLimitMb;
+
+    internal const long DefaultWorldToolHeapLimitMb = 4096;
 
     /// <summary>Per-file SHA-256 plus a manifest hash over the sorted relative-path:hash lines.</summary>
     internal static (
