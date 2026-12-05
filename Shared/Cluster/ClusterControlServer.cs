@@ -381,6 +381,9 @@ internal sealed partial class ClusterControlServer
                                 detail = ClusterRuntime.NodeStateDetail,
                                 pid = Environment.ProcessId,
                                 attached = m_partitions != null,
+                                // SE-2345: owned partitions whose local saves the catalogue does not have.
+                                catalogueLag = m_persistence?.CatalogueLagging()
+                                    ?? Array.Empty<object>(),
                             }
                         )
                     )
@@ -3893,6 +3896,14 @@ internal sealed partial class ClusterControlServer
                     : "Partition "
                         + partitionId
                         + " has an unanswered registry apply: capture refused"
+            );
+        // SE-2311: a recovery load still adopting its slices has not set the partition's generation, so the check below
+        // refused the transfer with a 500 that counted toward the handover backoff. Nothing is frozen yet: 409, retry.
+        if (transferId.HasValue && m_persistence.RecoveryLoading(partitionId))
+            throw new RegistryApplyPendingException(
+                "Partition "
+                    + partitionId
+                    + " is still loading from its recovery claim: capture refused, retry"
             );
         PartitionManager.Partition partition = m_partitions.Get(partitionId);
         // ClientPartitions lists every ONLINE player controlling an entity here, and a disconnected
