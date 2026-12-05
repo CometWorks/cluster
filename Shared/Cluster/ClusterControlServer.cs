@@ -2899,6 +2899,14 @@ internal sealed partial class ClusterControlServer
                         out bool parsedClientless
                     ) && parsedClientless;
                 ulong[] expected = ParseClients(context.Request.QueryString["clients"]);
+                if (transferId.HasValue)
+                {
+                    PluginHandoverService.Split(state, out string preparedStates);
+                    VoxelJournalService.Instance?.ExpectFence(
+                        transferId.Value,
+                        PluginHandoverService.VoxelFence(preparedStates)
+                    );
+                }
                 InvokePhase(
                     "prepare_import",
                     transferId,
@@ -2948,6 +2956,9 @@ internal sealed partial class ClusterControlServer
                 Guid? transferId = OptionalTransferId(context);
                 uint? generation = OptionalGeneration(context, transferId);
                 int count = Import(body, partition, transferId, generation);
+                // SE-2263: the Gateway commits (thaws the grids) only after this answer.
+                if (transferId.HasValue)
+                    VoxelJournalService.Instance?.WaitForFence(transferId.Value, partition);
                 WriteText(context, 200, "imported " + count + " entities\n");
                 return;
             }
@@ -3913,7 +3924,9 @@ internal sealed partial class ClusterControlServer
                 pluginStates = PluginHandoverService.Leaving(
                     transfer.PluginGrids,
                     fast,
-                    transfer.Asleep
+                    transfer.Asleep,
+                    // SE-2263: after the freeze, so the drills have stopped cutting.
+                    VoxelJournalService.Instance?.CaptureFence(entities)
                 );
             }
             byte[] networkState = System.Text.Encoding.UTF8.GetBytes(
