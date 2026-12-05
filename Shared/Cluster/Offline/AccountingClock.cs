@@ -429,6 +429,8 @@ internal static class AccountingClock
 
     internal static Sample Proposal()
     {
+        if (ClusterSeams.AccountingClockHeld?.Invoke() == true)
+            return null;
         lock (Sync)
             return
                 fault != null

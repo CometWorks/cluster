@@ -57,6 +57,13 @@ public static class ClusterSeams
     public static volatile Action<uint, uint> BeforeGlobalSaveRegister;
 
     /// <summary>
+    /// SE-2231: true while the World Authority proposes no accounting clock sample. Each sample the Registry takes is a
+    /// commit of every pending row, about once a second, so a bench holds them to open the window in which a SIGKILL
+    /// of the Gateway loses registered saves, as a stalled World Authority would.
+    /// </summary>
+    public static volatile Func<bool> AccountingClockHeld;
+
+    /// <summary>
     /// SE-1124: runs on the control server's request thread before a switch target executes a respawn or a spawn preview
     /// (/cluster/respawn-execute), outside the game thread. A bench can split the medbay's partition here, between the
     /// Gateway's ownership check and the target's, or throw to have the target refuse the switch.
