@@ -37,6 +37,11 @@ internal sealed class RelayContext(
     /// <summary>Region relays only: UTC ticks the IPC was lost at; 0 while connected. Its sessions are held
     /// until <see cref="RegionRelayOptions.HoldSeconds"/> after it (§4.5).</summary>
     public long LostAtTicks;
+
+    /// <summary>SE-2364: UTC ticks the IPC last came back within its hold, and that hold's start. A loss soon after
+    /// the return continues that hold (<see cref="ClusterPlugin.LinkLossHold"/>).</summary>
+    public long BackAtTicks;
+    public long HeldSinceTicks;
     public bool SteamPublishDirty = true;
     public long NextSteamPublish;
 
@@ -137,7 +142,11 @@ internal sealed partial class DirectGateway
     private void OnRegionRelayReady(RelayContext relay)
     {
         RegionRelayOptions options = relay.Options!;
-        bool wasHeld = Interlocked.Exchange(ref relay.LostAtTicks, 0) != 0;
+        long heldSince = Interlocked.Exchange(ref relay.LostAtTicks, 0);
+        bool wasHeld = heldSince != 0;
+        if (wasHeld)
+            relay.HeldSinceTicks = heldSince;
+        Interlocked.Exchange(ref relay.BackAtTicks, wasHeld ? DateTimeOffset.UtcNow.UtcTicks : 0);
         Volatile.Write(ref relay.SteamServerId, 0UL);
         Interlocked.Exchange(ref relay.NextSteamIdentityPoll, 0);
         Console.WriteLine(
@@ -204,9 +213,22 @@ internal sealed partial class DirectGateway
         foreach (ManualResetEventSlim up in relay.Links.Values)
             up.Reset();
         int held = _clients.Values.Count(session => ReferenceEquals(session.Relay, relay));
-        Interlocked.Exchange(ref relay.LostAtTicks, DateTimeOffset.UtcNow.UtcTicks);
+        long now = DateTimeOffset.UtcNow.UtcTicks;
+        // SE-2364: a loss soon after a return from a hold continues that hold (one clock with the Registry's window).
+        long since = ClusterPlugin.LinkLossHold.Start(
+            now,
+            Interlocked.Read(ref relay.BackAtTicks),
+            relay.HeldSinceTicks
+        );
+        Interlocked.Exchange(ref relay.LostAtTicks, since);
         Console.WriteLine(
-            $"WARNING: region relay {relay.Id} ({relay.Region}) lost ({reason}); holding {held} session(s) for {relay.Options!.HoldSeconds:F0} s"
+            $"WARNING: region relay {relay.Id} ({relay.Region}) lost ({reason}); holding {held} session(s) for "
+                + (
+                    since == now
+                        ? $"{relay.Options!.HoldSeconds:F0} s"
+                        : $"the {Math.Max(0, relay.Options!.HoldSeconds - TimeSpan.FromTicks(now - since).TotalSeconds):F0} s "
+                            + "left of its hold (the link flapped: the hold continues, SE-2364)"
+                )
         );
         if (relay.Options.HoldSeconds <= 0)
             EndRegionHold(relay, "relay lost");
