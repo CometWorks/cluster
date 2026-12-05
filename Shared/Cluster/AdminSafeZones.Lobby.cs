@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Multiplayer;
+using Sandbox.Game;
 using Sandbox.Definitions;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
@@ -13,6 +15,7 @@ using VRage.Game;
 using VRage.Game.Components;
 using VRage.Game.Entity;
 using VRage.Game.ModAPI;
+using VRage.Network;
 using VRage.ObjectBuilders;
 using VRageMath;
 
@@ -181,6 +184,8 @@ internal static partial class AdminSafeZones
                 s_newest?.Generation == ClusterRuntime.AuthorityGeneration ? s_newest.Lobby : null;
         MySafeZone zone = null;
         bool ready = lobby != null && TryZone(lobby, out zone) && zone.Enabled;
+        TrackLobbySpawn(lobby);
+        ReleaseApprovedGuests();
         if (ClusterRuntime.LocalMilliseconds >= s_nextPadProbe)
         {
             s_nextPadProbe = ClusterRuntime.LocalMilliseconds + 1000;
@@ -193,36 +198,18 @@ internal static partial class AdminSafeZones
                 new MyDefinitionId(typeof(MyObjectBuilder_FunctionalBlock), PadSubtype),
                 out _
             );
+            // lobbySpawn=v1: the landing is always the chosen working respawn block. Without one there is none,
+            // and guests wait as for any other lobby that is not ready.
             Point landing = null;
             if (
                 ready
                 && s_padPolicyAvailable
-                && MyEntities.TryGetEntityById(lobby.Grid, out MyCubeGrid grid)
-                && grid.IsStatic
-                && !grid.MarkedForClose
-                && !ClusterRuntime.IsFrozen(grid.EntityId)
+                && s_spawnGrid is { IsStatic: true } grid
+                && grid.EntityId == lobby.Grid
+                && LobbySpawnPose(grid.EntityId) is { } spawn
+                && LandingNear(spawn.Translation, zone) is { } position
             )
-            {
-                var origin = grid.PositionComp.GetPosition();
-                // Prefer a clear spot at the station. A solid blueprint pivot can be deep inside the hull.
-                var up = grid.WorldMatrix.Up;
-                Vector3D? point = null;
-                foreach (var respawn in MyRespawnComponent.GetAllRespawns())
-                {
-                    if (respawn.Entity?.CubeGrid == grid && respawn.Entity.IsWorking)
-                        point = LandingNear(respawn.GetSpawnPosition().Translation, zone);
-                    if (point.HasValue)
-                        break;
-                }
-                point ??= LandingNear(origin + up * 2, zone)
-                    ?? LandingNear(
-                        grid.PositionComp.WorldAABB.Center
-                            + up * (grid.PositionComp.LocalAABB.HalfExtents.Y + 2),
-                        zone
-                    );
-                if (point is Vector3D position)
-                    landing = new(position.X, position.Y, position.Z);
-            }
+                landing = new(position.X, position.Y, position.Z);
             AccessLobby =
                 ready && s_padPolicyAvailable
                     ? new(lobby.Grid, ClusterRuntime.AuthorityGeneration, landing, lobby.MoveRevision)
@@ -265,16 +252,16 @@ internal static partial class AdminSafeZones
                     continue;
                 if (boundary == null || !target.HasValue)
                     continue;
-                player.SpawnAt(
-                    MatrixD.CreateWorld(
-                        target.Value,
-                        boundary.WorldMatrix.Forward,
-                        boundary.WorldMatrix.Up
-                    ),
-                    Vector3.Zero,
-                    null,
-                    null,
-                    findFreePlace: false
+                // The owner of the station spawns at the chosen block's pose. Ownership, share mode and faction never
+                // apply: this is no vanilla respawn, so the guest joins no faction and takes over no block.
+                var pose = LobbySpawnPose(guest.GridId) is { } spawn
+                    ? MatrixD.CreateWorld(target.Value, spawn.Forward, spawn.Up)
+                    : MatrixD.CreateWorld(target.Value, boundary.WorldMatrix.Forward, boundary.WorldMatrix.Up);
+                player.SpawnAt(pose, Vector3.Zero, null, null, findFreePlace: false);
+                // Vanilla's scripted spawn does the same: dismiss a respawn screen the client may still show.
+                MyMultiplayer.RaiseStaticEvent(
+                    (IMyEventOwner s) => MyVisualScriptLogicProvider.CloseRespawnScreen,
+                    new EndpointId(binding.Key)
                 );
                 continue;
             }
@@ -282,10 +269,10 @@ internal static partial class AdminSafeZones
                 seat.RemovePilot();
             if (character.IsOnLadder)
                 character.GetOffLadder();
-            var pose = character.WorldMatrix;
-            pose.Translation = target ?? arrival;
+            var moved = character.WorldMatrix;
+            moved.Translation = target ?? arrival;
             character.Physics?.ClearSpeed();
-            character.Teleport(pose);
+            character.Teleport(moved);
         }
     }
 

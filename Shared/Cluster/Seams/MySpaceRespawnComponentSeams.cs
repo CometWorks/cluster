@@ -20,6 +20,12 @@ public static class MySpaceRespawnComponentSeams
     /// </summary>
     public static Action<MyPlayer.PlayerId> ClusterCooldownChanged;
 
+    /// <summary>
+    /// Cluster seam (Shared/Patches/MySpaceRespawnComponentPatch.cs): runs before vanilla answers a client's respawn
+    /// request with <c>(sender, serialId)</c>. False skips vanilla: no respawn screen and no automatic respawn.
+    /// </summary>
+    public static Func<ulong, int, bool> ClusterRespawnScreenRequest;
+
     public static void ClusterVisitCooldowns(
         this MySpaceRespawnComponent self,
         ulong steamId,
