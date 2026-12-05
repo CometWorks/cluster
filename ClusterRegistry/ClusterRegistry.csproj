@@ -36,6 +36,8 @@
     <Compile Include="../Shared/Cluster/VoxelCompactionPolicy.cs" Link="Protocol/VoxelCompactionPolicy.cs" />
     <!-- T-0396: what a client-view adopt destroys before it re-delivers a replicable still on its way. -->
     <Compile Include="../Shared/Cluster/RedeliverPolicy.cs" Link="Protocol/RedeliverPolicy.cs" />
+    <!-- SE-2345: the node's save numbering rules, run against the real RegisterSave in the registry self-test. -->
+    <Compile Include="../Shared/Cluster/SaveSequencePolicy.cs" Link="Protocol/SaveSequencePolicy.cs" />
     <!-- T-0340: the per-host save store's paths and no-replace install, shared with both plugins. -->
     <Compile Include="../Shared/Cluster/HostSaveStore.cs" Link="Protocol/HostSaveStore.cs" />
     <!-- T-0340 step 5: the save-file worker and streaming, so the listener-latency test runs in the registry self-test. -->

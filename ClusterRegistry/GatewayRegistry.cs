@@ -4104,7 +4104,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                     || old.Checksum != checksum
                     || old.ClusterTime != clusterTime
                 )
-                    throw new RegistryConflictException(
+                    throw new SaveContentConflictException(
                         $"Save {id} is already registered differently"
                     );
                 if (old.Locations.Contains(location))
@@ -10183,6 +10183,12 @@ internal class RegistryConflictException(string message) : InvalidOperationExcep
 /// node's seed partition claimed under it). Thrown before anything changes. A 409 like any conflict; its name in the answer
 /// lets the node revert that change and make it again with a fresh id (RegistryApplyQueue.Outcome.IdRefused) instead of fencing.</summary>
 internal sealed class PartitionIdConflictException(string message)
+    : RegistryConflictException(message);
+
+/// <summary>SE-2345: a partition SaveId catalogued with other content. A 409 like any conflict; its name in the answer tells
+/// the node its sequence is taken (SaveSequencePolicy.ContentConflict), not that its ownership is fenced, so it moves on
+/// to a free number instead of counting the refusal toward closing the partition.</summary>
+internal sealed class SaveContentConflictException(string message)
     : RegistryConflictException(message);
 
 /// <summary>T-0354b: a handover refused because a registry request about the partition is unanswered on its source (a new
