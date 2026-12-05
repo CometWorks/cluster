@@ -141,10 +141,12 @@ the Registry makes the matching decision. The Quasar side is SE-2324.
 | S2 | `GenerationUnique` | A generation of a partition is granted once |
 | S3 | `MarkerOnlyWhenDown` | The marker exists only with phase Down |
 | S4 | `CleanMeansStopped` | Behind a clean marker no copy is live or frozen and no handover is open |
+| S4b | `CleanMeansNoHandover` | Behind a clean marker no handover record is open. Does not hold, see Findings |
 | S5 | `CleanStopSavesAll` | A clean stop loses nothing: the catalogue holds every partition's newest content, except what a crash or a kill destroyed before |
 | S6 | `WarmNeedsCleanMarker` | A warm start is taken only from a clean marker on a Down cluster |
 | S7 | `ProofKept` | Managed: a clean Down stays on disk until a new start generation consumes it |
 | S8 | `KillLosesNothing` | A Gateway kill makes no node discard content newer than the catalogue |
+| S8b | `KillKeepsCatalogue` | A Gateway kill loses no save row whose content no node holds any more |
 | S9 | `ReplayStable` | Starting twice on the same flushed state gives the same Registry state |
 | S10 | `AdmitOnlyServing` | Clients are admitted only in phase Serving (Degraded is Serving with reasons) |
 | L1 | `StopReachesDown` | A wanted stop reaches Down |
@@ -157,7 +159,50 @@ kill, the handover flow and reconciliation, the stop's steps and the Gateway's r
 Crashes, hangs, Gateway kills, stop and start requests, new handovers, simulation and periodic saves
 carry no fairness.
 
-RUNS
+## Runs
+
+2026-12-05, sirius (Linux), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. Two nodes, one
+partition, `MaxVersion` 1 in every run. Bounds are `MaxKills`, `MaxNodeCrashes`, `MaxHangs`,
+`MaxStops`, `MaxStarts`, `MaxHandovers`. The 21 CI runs take about 60 s together; the rows not marked
+CI are the manual runs.
+
+| Configuration | Variant | Bounds | Checks | Result | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Main.cfg` (CI) | managed | 0, 1, 0, 1, 1, 1 | 11 properties | pass | 4,146,350, 1,213,342 | 6 s |
+| `MainKill.cfg` (CI) | managed | 1, 0, 0, 1, 1, 1 | 5 properties | pass | 4,086,212, 1,197,922 | 6 s |
+| `MainKillTwoCopies.cfg` (CI) | managed | 1, 0, 0, 0, 0, 0 | OneSimulating | violated, as expected | 781, 379 | 0 s |
+| `MainKillGeneration.cfg` (CI) | managed | 1, 0, 0, 0, 0, 0 | GenerationUnique | violated, as expected | 629, 318 | 1 s |
+| `MainKillRollback.cfg` (CI) | managed | 1, 0, 0, 0, 0, 1 | KillLosesNothing | violated, as expected | 380, 237 | 0 s |
+| `MainKillFrozen.cfg` (CI) | managed | 1, 0, 0, 0, 0, 1 | Unfreezes | violated, as expected | 33,839, 12,958 | 1 s |
+| `MainLive.cfg` (CI) | managed | 0, 1, 0, 1, 0, 0 | 4 properties | pass | 544,317, 140,310 | 11 s |
+| `Fixed.cfg` (CI) | managed, `FlushOwnership` | 1, 0, 0, 1, 1, 1 | 9 properties | pass | 298,836, 103,289 | 1 s |
+| `FixedLive.cfg` (CI) | managed, `FlushOwnership` | 1, 0, 0, 1, 0, 1 | 4 properties | pass | 324,070, 89,161 | 7 s |
+| `NoDirtyCheck.cfg` (CI) | managed, `DirtyCheck` off | 0, 0, 1, 1, 1, 0 | WarmNeedsCleanMarker | violated, as expected | 5,917, 2,604 | 1 s |
+| `RespawnClears.cfg` (CI) | managed, `RespawnKeepsState` off | 0, 0, 0, 1, 1, 0 | ProofKept | violated, as expected | 622, 326 | 1 s |
+| `Unmanaged.cfg` (CI) | plain | 0, 1, 0, 1, 1, 0 | 8 properties | pass | 1,271,385, 376,169 | 2 s |
+| `UnmanagedAdmitsBoot.cfg` (CI) | plain | 0, 0, 0, 0, 0, 0 | AdmitOnlyServing | violated, as expected | violated in the initial state | 0 s |
+| `UnmanagedReplay.cfg` (CI) | plain | 0, 0, 0, 1, 1, 0 | ReplayStable | violated, as expected | 141, 87 | 1 s |
+| `UnmanagedRespawnBoot.cfg` (CI) | plain | 1, 0, 0, 0, 0, 0 | StartReachesServing | violated, as expected | 5,393, 2,141 | 1 s |
+| `MainOpenHandover.cfg` (CI) | managed | 0, 1, 1, 1, 1, 1 | CleanMeansNoHandover | violated, as expected | 181,365, 69,122 | 1 s |
+| `MainKillCleanRunning.cfg` (CI) | managed | 1, 0, 0, 1, 1, 1 | CleanMeansStopped | violated, as expected | 2,968, 1,472 | 1 s |
+| `MainKillFinal.cfg` (CI) | managed | 1, 0, 0, 1, 1, 1 | KillKeepsCatalogue | violated, as expected | 2,291, 1,153 | 0 s |
+| `FixedKill.cfg` (CI) | managed, `FlushOwnership` | 1, 0, 0, 0, 0, 1 | 11 properties | pass | 1,695, 681 | 1 s |
+| `UnmanagedKill.cfg` (CI) | plain | 1, 0, 0, 1, 1, 1 | MarkerOnlyWhenDown, WarmNeedsCleanMarker | pass | 14,008,791, 3,952,329 | 15 s |
+| `MainLiveRestart.cfg` (CI) | managed | 0, 0, 0, 1, 1, 0 | 4 properties | pass | 38,496, 13,278 | 2 s |
+| `MainLarge.cfg` | managed | 0, 1, 1, 1, 1, 1 | 11 properties | pass | 84,130,862, 23,413,795 | 95 s |
+| `FixedLarge.cfg` | managed, `FlushOwnership` | 1, 1, 1, 1, 1, 1 | 9 properties | pass | 148,004,495, 45,985,743 | 176 s |
+| `UnmanagedLarge.cfg` | plain | 0, 1, 1, 1, 1, 1 | 8 properties | pass | 136,876,286, 37,382,977 | 143 s |
+| `MainLiveLarge.cfg` | managed | 0, 1, 0, 1, 0, 1 | 4 properties | pass | 4,813,925, 1,121,940 | 88 s |
+
+The runs that list a number of properties check these:
+
+- `Main.cfg`, `MainLarge.cfg`, `FixedKill.cfg`: S1 to S10 with S8b, without S4b.
+- `Fixed.cfg`, `FixedLarge.cfg`: the same without S8 and S8b (see Findings).
+- `MainKill.cfg`: S3, S6, S7, S9, S10, the properties a kill leaves standing on `main`.
+- `Unmanaged.cfg`, `UnmanagedLarge.cfg`: S1 to S6, S8, S8b. `UnmanagedKill.cfg`: S3 and S6.
+- `MainLive.cfg`, `MainLiveLarge.cfg`, `MainLiveRestart.cfg`, `FixedLive.cfg`: L1 to L4.
+
+Safety configurations use node symmetry; the liveness ones do not.
 
 ## Findings
 
