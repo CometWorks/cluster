@@ -205,6 +205,8 @@ public static class AntennaGraphService
                 latest = m_entries;
             TryApplyEntries(latest);
         }
+        if (!ClusterRuntime.IsWorldAuthority)
+            HideColocationProxies();
         AntennaGraphEntry[] applied = null;
         lock (Sync)
             if (m_pointBackRevision != m_revision)
@@ -358,6 +360,8 @@ public static class AntennaGraphService
         foreach (Installed proxy in InstalledProxies.Values)
             proxy.Entity.Close();
         InstalledProxies.Clear();
+        m_colocationHidden.Clear();
+        m_colocationInsideSince.Clear();
         lock (Sync)
         {
             Reports.Clear();
@@ -737,7 +741,9 @@ public static class AntennaGraphService
     /// <summary>Installs, refreshes and closes this node's proxies so they mirror <paramref name="entries"/>; does not store them.</summary>
     private static void ApplyEntries(AntennaGraphEntry[] entries)
     {
-        var desired = entries.Where(x => x.Origin != Node).ToDictionary(x => x.AntennaEntityId);
+        var desired = entries
+            .Where(x => x.Origin != Node && !m_colocationHidden.Contains(x.AntennaEntityId))
+            .ToDictionary(x => x.AntennaEntityId);
         var closed = new List<long>();
         var installed = new List<long>();
         var installedHud = new List<string>();
@@ -1016,6 +1022,108 @@ public static class AntennaGraphService
     /// whether it broadcasts, its radius and the marker text. A disabled antenna or beacon leaves the graph
     /// entirely, so an entry that should have gone dark is visible here as one that is still listed.
     /// </summary>
+    // SE-2294: proxies of remote antennas inside this node's co-location zone, and since when each one is in it.
+    private static readonly HashSet<long> m_colocationHidden = new HashSet<long>();
+    private static readonly Dictionary<long, double> m_colocationInsideSince =
+        new Dictionary<long, double>();
+    private static double m_nextColocationCheck;
+    private const double ColocationCheckMilliseconds = 2000;
+
+    /// <summary>
+    /// SE-2294: a remote antenna within SyncDistance of a partition this node holds belongs to a grid that should be on
+    /// this node (the co-location invariant). A client here does not get that grid streamed, so its proxy is a HUD
+    /// signal marker over empty space: on the live octahedron-test (2026-12-05) "LRD Drone" 116.5 m from Viktor, the
+    /// drone itself on another node because co-location was blocked on both sides (SE-2291). Such a proxy is closed
+    /// once it has been inside the zone for antenna.proxyColocationHideSeconds, and installed again as soon as it
+    /// leaves it. A co-location that works brings the grid here within that grace and its real antenna replaces the
+    /// proxy anyway, so only a stuck one is hidden. While hidden it also relays nothing here; the grid is in direct
+    /// reach of everything near it, on its own node.
+    /// </summary>
+    private static void HideColocationProxies()
+    {
+        double now = ClusterRuntime.LocalMilliseconds;
+        if (now < m_nextColocationCheck)
+            return;
+        m_nextColocationCheck = now + ColocationCheckMilliseconds;
+        int graceSeconds = ClusterConfig.GetInt("antenna.proxyColocationHideSeconds");
+        if (graceSeconds <= 0 && m_colocationHidden.Count == 0)
+            return;
+        AntennaGraphEntry[] entries;
+        lock (Sync)
+            entries = m_entries;
+        var candidates = new List<(long, Vector3D)>();
+        foreach (KeyValuePair<long, Installed> proxy in InstalledProxies)
+            if (!proxy.Value.Entity.Closed)
+                candidates.Add((proxy.Key, proxy.Value.Entity.PositionComp.GetPosition()));
+        // A hidden one has no entity: its position is in its entry. Few, so parsing them costs nothing.
+        foreach (AntennaGraphEntry entry in entries)
+            if (m_colocationHidden.Contains(entry.AntennaEntityId) && entry.Origin != Node)
+                try
+                {
+                    candidates.Add(
+                        (entry.AntennaEntityId, AntennaGraphCodec.ReadBuilderShared(entry).Position)
+                    );
+                }
+                catch (Exception) { }
+        HashSet<long> hide =
+            graceSeconds <= 0
+                ? new HashSet<long>()
+                : ColocationHidden(
+                    candidates,
+                    Shared.Patches.MyProxyAntennaScanPatch.DistanceToLocalContent,
+                    Shared.Patches.MyLayersHelper.SyncDistance(),
+                    graceSeconds * 1000.0,
+                    now,
+                    m_colocationInsideSince
+                );
+        if (hide.SetEquals(m_colocationHidden))
+            return;
+        long[] hidden = hide.Except(m_colocationHidden).OrderBy(x => x).ToArray();
+        long[] shown = m_colocationHidden.Except(hide).OrderBy(x => x).ToArray();
+        m_colocationHidden.Clear();
+        m_colocationHidden.UnionWith(hide);
+        Console.WriteLine(
+            "[ClusterPlugin] antenna_proxies_colocation hidden=["
+                + string.Join(",", hidden)
+                + "] shown=["
+                + string.Join(",", shown)
+                + "] graceS="
+                + graceSeconds
+        );
+        TryApplyEntries(entries);
+    }
+
+    /// <summary>
+    /// SE-2294: which of <paramref name="remote"/> have been within <paramref name="zone"/> metres of local content for
+    /// at least <paramref name="graceMilliseconds"/>. <paramref name="insideSince"/> keeps when each entered the zone and
+    /// forgets the ones that left it or are gone.
+    /// </summary>
+    internal static HashSet<long> ColocationHidden(
+        IEnumerable<(long Antenna, Vector3D Position)> remote,
+        Func<Vector3D, double> distanceToLocal,
+        double zone,
+        double graceMilliseconds,
+        double now,
+        Dictionary<long, double> insideSince
+    )
+    {
+        var hide = new HashSet<long>();
+        var inside = new HashSet<long>();
+        foreach ((long antenna, Vector3D position) in remote)
+        {
+            if (distanceToLocal(position) >= zone)
+                continue;
+            inside.Add(antenna);
+            if (!insideSince.TryGetValue(antenna, out double since))
+                insideSince[antenna] = since = now;
+            if (now - since >= graceMilliseconds)
+                hide.Add(antenna);
+        }
+        foreach (long left in insideSince.Keys.Where(x => !inside.Contains(x)).ToArray())
+            insideSince.Remove(left);
+        return hide;
+    }
+
     public static object Describe()
     {
         AntennaGraphEntry[] entries;
@@ -1065,6 +1173,7 @@ public static class AntennaGraphService
                             infoName = builder?.InfoName,
                             hudTexts = builder?.HudParams?.Select(hud => hud?.Text).ToArray(),
                             proxy = InstalledProxies.ContainsKey(entry.AntennaEntityId),
+                            colocationHidden = m_colocationHidden.Contains(entry.AntennaEntityId),
                             pushedHud = PushedHud.TryGetValue(
                                 entry.AntennaEntityId,
                                 out Dictionary<long, string> pushed

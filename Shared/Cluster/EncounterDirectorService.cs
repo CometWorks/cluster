@@ -445,6 +445,14 @@ public static class EncounterDirectorService
         );
     }
 
+    /// <summary>
+    /// SE-2152: the entity belongs to a live global encounter (the station, its escorts, the Prototech Module on its
+    /// pad). Vanilla's removal timer ends those, so the cluster's own cleanups and the offline gate leave them alone.
+    /// </summary>
+    internal static bool IsEncounter(MyEntity entity) =>
+        entity.Components.TryGet<MyGlobalEncounterComponent>(out var encounter)
+        && encounter.RegisteredAsEncounter;
+
     /// <summary>SE-1921: this node's encounters, id -> the unix second vanilla's removal timer runs out (0 = none).</summary>
     internal static Dictionary<long, long> ActiveDeadlines()
     {

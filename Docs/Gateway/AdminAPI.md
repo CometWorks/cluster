@@ -55,19 +55,20 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `POST /admin/v1/nodes/{slot}/close` | graceful drain of the node a slot observes, with client handover and `forceAfterSeconds` deadline |
 | `POST /admin/v1/nodes/{slot}/kill` | provenance-bound force removal: the body must name the exact `node`+`epoch` the slot observes; the still-wanted slot respawns only after the executor reports the incumbent gone |
 | `POST /admin/v1/world-authority/move` | drains the current WA incarnation; the successor spawns via the NodePlan and takes a bumped authority generation |
+| `POST /admin/v1/world-authority/swap` | SE-2096: hands the WA to the warm standby with a short global freeze; body `{standby?, maxFreezeSeconds?}`; 409 when no standby waits, the WA is not serving or a node's build would fail its commands in the freeze; the operation's result has the phase times and `freezeMs` ([WorldAuthoritySwap.md](WorldAuthoritySwap.md)) |
 | `GET /admin/v1/clients` | stable player/session view: identity, admission state, admin flag, and the authoritative registry route (node/partition) when known |
 | `GET /admin/v1/players/moderation` | authoritative promotion entries `{userId, level, revision}` and active admission kick deadlines `{userId, expiresAt}`, including offline players |
 | `PUT /admin/v1/players/{userId}/promotion` | set `{level, expectedRevision}` through the current fenced World Authority; manage scope and `Idempotency-Key` required |
 | `DELETE /admin/v1/admission/kicks/{userId}` | clear this player's Gateway admission kick deadline; manage scope and `Idempotency-Key` required; bans are unchanged |
 | `POST /admin/v1/clients/{id}/kick` | punitive kick (arms the anti-flap cooldown) or, with `{"reconnect":true}`, a rescue reconnect that does not lock the player out |
 | `GET /admin/v1/admission/bans` | the effective admin ban set |
-| `POST /admin/v1/admission/bans` | ban `{userId}`; persisted to `admission-bans.json` under the registry dir (atomic rewrite, applied over the admission config at start), and the connected session is disconnected |
-| `DELETE /admin/v1/admission/bans/{userId}` | unban, persisted the same way |
+| `POST /admin/v1/admission/bans` | ban `{userId}`; persisted as an override in `admission-bans.json` under the registry dir (atomic rewrite, `{"banned":[...],"unbanned":[...]}`, applied over the admission config's `banned` at start), and the connected session is disconnected |
+| `DELETE /admin/v1/admission/bans/{userId}` | unban, persisted the same way; an unban of an id the admission config bans is kept in `unbanned`, so it survives a Gateway restart until an admin bans the id again. A file without `unbanned` (from an older Gateway) loads with no unbans; an older Gateway ignores `unbanned` |
 | `POST /admin/v1/chat` | cluster-global chat send `{message, sender}` routed through the World Authority (the single accept point); `sender` must be a real identity |
 | `GET /admin/v1/chat/history?cursor=N&limit=M` | accepted global chat captured at the WA, with `worldAuthorityEpoch` so a resuming reader knows when its cursor became stale (the ring restarts with the WA incarnation) |
 | `GET /admin/v1/ship-storage/takes` | the ship storage takes the World Authority holds (#1316): ship `id`, `owner`, `name`, `position` (terminal plus the ship's offset, near where vanilla pastes it), `takenBy` node, `take` id, `taken` (UTC; restarts with a WA restore), `fetched` and `stranded` (blueprint fetched and held 10 min: the WA log says `ship storage take stranded id=...`), with `worldAuthorityEpoch` |
 | `POST /admin/v1/ship-storage/takes/{id}/settle` | settle a stranded take `{take, action}` (#1316). Look for the grid first (named `name`, owned by `owner`, near `position`): `release` when it is not in the world, so the ship is listed again; `consume` when it is, so the ship is dropped. The WA refuses (`take_not_settled`) a take that is not the one held or not stranded yet; a Consume or Release its node sends later changes nothing |
-| `POST /admin/v1/world-exports` | full-world export as a durable operation: shells out to `MagnetarWorld to-vanilla`, checksums the output, atomically promotes it under the export root, and publishes an artifact descriptor. Requires `--world`, `--export-root`, `--export-data-roots`, and `MAGNETAR_WORLD_TOOL` (503 `exports_unconfigured` otherwise). Consistency is honest: `Quiescent` only when the cluster is Down behind a clean-shutdown snapshot with nothing dirty, otherwise `CrashConsistent` with an `onlineExportNotSnapshotPinned` warning |
+| `POST /admin/v1/world-exports` | full-world export as a durable operation: shells out to `MagnetarWorld to-vanilla`, checksums the output, atomically promotes it under the export root, and publishes an artifact descriptor. Requires `--world`, `--export-root`, `--export-data-roots`, and `MAGNETAR_WORLD_TOOL` (503 `exports_unconfigured` otherwise). Consistency is honest: `Quiescent` only when the cluster is Down behind a clean-shutdown snapshot with nothing dirty, otherwise `CrashConsistent` with an `onlineExportNotSnapshotPinned` warning. The tool runs under a GC heap limit (`MAGNETAR_WORLD_HEAP_LIMIT_MB`, default 4096), so it fails the export rather than take the host's memory. When the tool skipped unreadable saves (exit 5) the artifact is published with an `unreadableSavesSkipped` warning |
 | `POST /admin/v1/registry-backups` | consistent copy of the registry database for an online cluster backup, as a durable operation: pending registry mutations are written, then SQLite `VACUUM INTO` copies one read transaction from its own read-only connection while the registry keeps writing. The copy (`registry.db`) is published as a `ClusterRegistrySqlite` artifact under the export root, with the newest snapshot id. Requires only `--export-root` (503 `exports_unconfigured` otherwise); `ttlHours` defaults to 6. A backup that copies node data after this operation completes gets the state of a crash at the copy time: saves are write-once and catalogued only once complete, so every save the copy names is a whole file, and newer files are uncatalogued and ignored by recovery. Retention keeps every save the copy names on disk until the artifact is released (`DELETE /admin/v1/artifacts/{id}`) or expires, so the data copy finds them however many newer saves arrive meanwhile (#1275); the hold is in memory, a gateway restart ends it |
 | `GET /admin/v1/artifacts` / `GET /admin/v1/artifacts/{id}` | artifact descriptors: format, snapshot, consistency, created/expires, size, per-file SHA-256 + manifest hash, and `retrieval` (`SharedPath` with a scope-validated absolute path in v1; the discriminator already carries `HttpDownload`/`StorageUri` for later) |
 | `DELETE /admin/v1/artifacts/{id}` | explicit release (deletes the body, only ever inside the export root, and ends a registry backup's retention hold); TTL expiry cleans up as the fallback. `?backup=stored` says the backup that took this registry copy is stored and verified: only then does the NPC census `backupAt` move, which runs the nodes' bot ship cleanup (SE-1351) |
@@ -77,6 +78,9 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `POST /admin/v1/node-control/remove` | drain and stop the selected node; its host's target drops by one |
 | `POST /admin/v1/node-control/recycle` | drain and stop the selected node; a spare (or a new node) replaces it, the count is unchanged |
 | `POST /admin/v1/node-control/hosts-file` | the launcher's `start` applies the hosts file: every live node to the history, fresh ids for the whole plan |
+| `GET /admin/v1/roll` | the managed roll (SE-2095, ManagedDeployment.md "Roll"): `current` and `candidate` revisions, `state` (`Rolling`, `Rolled`, `Aborted`), steps done, the step in flight, the abort reason, the last health gates, and per regular slot the revision it is assigned to and runs; 409 `roll_unavailable` without a managed deployment |
+| `POST /admin/v1/roll` | start or resume a roll `{candidate}` onto a revision staged on every Host; 409 `roll_conflict` when the cluster is not Serving, has no hot spare or another candidate is recorded |
+| `POST /admin/v1/roll/abort` | stop the round where it is `{reason}`; a recycle already draining finishes; nothing is rolled back |
 | `GET /admin/v1/diag?depth=...` | the Orchestration §11.1 structured snapshot behind the versioned envelope and scope check; filters (`node`, `partition`, `player`, `entity`, `limit`, `cursor`) unchanged |
 | `POST /admin/v1/triggers/{task}` | run a maintenance task through the same code path as the scheduler; stable vocabulary `balance`, `save`, `split-sweep`, `membership-eval`, `conceal-eval`, `compact`, `catalog-gc`, `rotation-check`; scoping via `node`/`partition`/`unthrottled` query params joins the idempotency fingerprint |
 
@@ -312,8 +316,9 @@ Mutations (each takes `--key IDEMPOTENCY_KEY`, generated when omitted):
 `world-export [--ttl-hours H]`, `registry-backup [--ttl-hours H]`, `artifact-release ID`,
 `node-control-set HOST [--serving N] [--spares S] [--reason R] [--requested-by W]`,
 `node-control-remove SELECTOR [--now] [--drain-timeout S] [--reason R] [--requested-by W]`,
-`node-control-recycle SELECTOR [same options]`, `node-control-hosts-file FILE|-`
-(reads also include `artifacts`, `artifact ID`, `node-control` and
+`node-control-recycle SELECTOR [same options]`, `node-control-hosts-file FILE|-`,
+`roll-start CANDIDATE`, `roll-abort REASON`
+(reads also include `artifacts`, `artifact ID`, `node-control`, `roll` and
 `node-control-history [--limit M] [--cursor N] [--host H]`).
 Gateway JSON is printed
 unchanged on stdout; diagnostics go to stderr. `--url` overrides the env var,
@@ -367,8 +372,15 @@ The response is `PlayerAccessStatus` in the normal v1 envelope.
 The Gateway persists the admission policy in Registry storage before publication
 and checks it both on ticket validation and final admission. Stale enabled
 whitelists refuse new joins. Priority bypasses only the player cap; bans,
-cooldowns and whitelist remain authoritative. Fresh confirmed removals force a
-non-punitive reconnect; an infrastructure outage alone does not eject sessions.
+cooldowns and whitelist remain authoritative. Gateways advertising
+`playerAccessGrace: v1` accept an optional `kickDelaySeconds` from 1 to 300,
+defaulting to 30. With `playerAccessLobby: v1`, a player waiting for authorization
+enters the configured lobby whenever its station, zone and game node are ready.
+Guests can walk, chat and interact inside the zone. Authorization releases them
+during the same session. If the lobby is unavailable, a new player waits at the
+Gateway until the lobby becomes available, access is granted, or the delay
+expires. Confirmed revocations use the same lobby and delay. An infrastructure
+outage alone does not revoke a playing member's grant.
 
 The Gateway sends role grants to the World Authority through the fenced,
 journaled `promotion-access` command. Baselines, entitlements and expiry persist
