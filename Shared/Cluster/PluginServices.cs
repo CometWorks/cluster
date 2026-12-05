@@ -200,6 +200,30 @@ internal sealed class PluginServices
                 cancellationToken
             )
             .ConfigureAwait(false);
+        // SE-2096: while a World Authority swap freezes the global commands there is no World Authority to name;
+        // ask again once the new one serves. The Gateway holds the first lookups until the node knows.
+        var frozen = Stopwatch.StartNew();
+        while (
+            owner.Code == PluginResultCode.Unavailable
+            && target.Kind == PluginTargetKind.WorldAuthority
+            && GlobalStateChannel.FreezeHolds
+            && frozen.Elapsed < TimeSpan.FromSeconds(120)
+        )
+        {
+            await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+            if (GlobalStateChannel.Frozen)
+                continue;
+            owner = await ExecuteAsync(
+                    new PluginRequest
+                    {
+                        Action = "owner",
+                        Plugin = plugin,
+                        Target = target,
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
         if (owner.Code != PluginResultCode.Success)
             return owner;
         return await SendAsync(

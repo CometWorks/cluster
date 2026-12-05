@@ -4,6 +4,8 @@ using System.Linq;
 using System.Reflection;
 using Sandbox.Game.Entities;
 using Sandbox.Game.GameSystems;
+using VRage.Game.Components;
+using VRage.Game.Models;
 using VRageMath;
 
 namespace ClusterTestPlugin;
@@ -21,6 +23,59 @@ internal static class JumpTestRoutes
 
     public static void Register()
     {
+        // GET /jump-path-test?grid=&x=&y=&z= - SE-2258: the voxel maps on the line from the grid to that target, as
+        // the departure node's path check sees them: each one's bounds hit and whether the line meets its triangles
+        TestRoutes.Add(
+            "GET",
+            "/jump-path-test",
+            context =>
+            {
+                long gridId = long.Parse(
+                    TestRoutes.Query(context, "grid"),
+                    CultureInfo.InvariantCulture
+                );
+                Vector3D target = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        if (!MyEntities.TryGetEntityById(gridId, out MyCubeGrid grid))
+                            throw new ArgumentException("Unknown grid " + gridId);
+                        var line = new LineD(grid.WorldMatrix.Translation, target);
+                        var hits = new System.Collections.Generic.List<
+                            MyLineSegmentOverlapResult<MyVoxelBase>
+                        >();
+                        MyGamePruningStructure.GetVoxelMapsOverlappingRay(ref line, hits);
+                        return (object)
+                            new
+                            {
+                                voxels = MyEntities.GetEntities().OfType<MyVoxelBase>().Count(),
+                                hits = hits.Select(hit =>
+                                    {
+                                        hit.Element.GetIntersectionWithLine(
+                                            ref line,
+                                            out MyIntersectionResultLineTriangleEx? triangle,
+                                            IntersectionFlags.ALL_TRIANGLES
+                                        );
+                                        return new
+                                        {
+                                            id = hit.Element.EntityId,
+                                            name = hit.Element.StorageName,
+                                            distance = hit.Distance,
+                                            triangle = triangle.HasValue,
+                                        };
+                                    })
+                                    .ToArray(),
+                            };
+                    })
+                );
+            }
+        );
         // POST /jump-test?grid=&x=&y=&z= - the server-side jump request to that target: after the vanilla 10 s
         // charge the grid arrives where FindSuitableJumpLocation puts it. Answers the grid's position at the request.
         TestRoutes.Add(

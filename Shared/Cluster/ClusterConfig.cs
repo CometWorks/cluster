@@ -69,7 +69,7 @@ public static class ClusterConfig
         // SE-1382, read by the WORLD AUTHORITY every 2 s: one heap dump (dotnet-dump readable) when its managed heap first passes
         // heapDumpMb, and exit 6 when it passes heapLimitMb, so Host restarts it before it takes the host's memory. Its heap is
         // 1.2-1.7 GB in a 100-trader soak; the one that grew to 67 GB froze the host. 0 = off.
-        ["wa.heapDumpMb"] = "8192",
+        ["wa.heapDumpMb"] = "12288",
         ["wa.heapLimitMb"] = "16384",
         // HandoverDelta.md: the gateway presyncs the partition onto the target before the freeze and
         // the capture carries a field-level patch. presync.enabled is read by the GATEWAY (same
@@ -290,6 +290,10 @@ public static class ClusterConfig
         ["antenna.proxyScanDistantMultiplier"] = "60",
         ["antenna.proxyScanNearBandSyncDistances"] = "10",
         ["antenna.proxyScanFarBandSyncDistances"] = "100",
+        // SE-2294: a remote antenna's proxy closes once it has been this long within SyncDistance of a partition this
+        // node holds, where its grid should be co-located here but is not (co-location blocked), and comes back when it
+        // leaves. Without it the HUD marks a grid the client cannot see. 0 = off.
+        ["antenna.proxyColocationHideSeconds"] = "30",
         // T-0193 OFFLINE PARTITIONS (Plan/Partitioning.md §3.6). A partition this node owns goes offline -
         // Final save, registry row unowned, entities closed, no node hosting it -
         // once, for graceSeconds without a break, it has had no member that is awake or moving, no
@@ -374,6 +378,7 @@ public static class ClusterConfig
         // no big owner (container drops, debris, cut-off pieces) goes after unownedMinutes with no player or viewed camera
         // within unownedVisitRadius metres - a fly-by at the sync distance is not a visit - divided by gapRemovalFactor in a
         // gap band; 0 = never. A static one only with unownedStatic (the world's trade lane computers are static and ownerless).
+        // A grid of a live global encounter is never taken by this sweep or the wreck cleanup: vanilla's removal timer ends it.
         ["npc.sweepKeepFactions"] = "OCT",
         // At most sweepMaxRemovals top-level grids go per pass and node, the most overdue first; 0 = no limit.
         ["npc.sweepMaxRemovals"] = "50",
@@ -432,6 +437,12 @@ public static class ClusterConfig
         // markers last this long plus up to a minute); 0 = vanilla's (the drop system definition's 15 min). Read by the node at
         // each spawn and by the WA's marker sweep (5 s). A bench sets a few seconds so drops come and go within a lane.
         ["drops.lifetimeSeconds"] = "0",
+        // SE-2000 (GpsNameCapSweep), WORLD AUTHORITY: per player, at most maxPerName GPS entries of each name in cappedNames
+        // (a comma list, case-insensitive; empty = none). Over it, the oldest go first; the WA's first sweep after a boot
+        // also trims the backlog. The MES wreck encounters add a "Wreck Detector Ping" per broadcast and never remove it.
+        // 0 = no cap. Read every second.
+        ["gps.cappedNames"] = "Wreck Detector Ping",
+        ["gps.maxPerName"] = "5",
         // SE-1595 (VoxelResetService), WORLD AUTHORITY: voxel reset of mined voxels. A planet's 64-voxel cube, or a whole asteroid,
         // that nobody has edited for ageSeconds goes back to its generated shape and ore, unless a partition member (grid or
         // character, online or in an offline partition) is within gridMeters of it or an online player within playerMeters.
@@ -483,6 +494,10 @@ public static class ClusterConfig
         // partition unowned once its empty Final is catalogued, and the registry reaps the row. "false" restores
         // holding it, unreported, until the node's drain releases it.
         ["recovery.releaseEmpty"] = "true",
+        // SE-2039: a partition whose last member is destroyed (closed by anything but the cluster: a plugin, the trash,
+        // a grinder) gets an empty Final and is released, and the registry reaps the row. "false" restores keeping the
+        // row, unreported and with the save that still holds the member, until the node's drain releases it.
+        ["recovery.releaseDestroyed"] = "true",
         // SE-1892: "staged" builds a recovery's entities on the staged import's builders (import.stageWorkers) and Adds
         // them over frames of at most activatePerFrame entities in whole physical groups; the partition is owned and
         // its Final captured after the last one. "inline" restores creating every entity in the load frame.
@@ -790,6 +805,26 @@ public static class ClusterConfig
                         + ", got "
                         + value
                 );
+        // SE-2000: GPS names, a comma list; a name holds no comma and is at most as long as the game allows (32).
+        if (key == "gps.cappedNames")
+        {
+            List<string> names = new List<string>();
+            foreach (string raw in (value ?? string.Empty).Split(','))
+            {
+                string name = raw.Trim();
+                if (name.Length == 0)
+                    continue;
+                if (name.Length > 32)
+                    throw new ArgumentException(
+                        "Config key "
+                            + key
+                            + " expects GPS names of at most 32 characters, got "
+                            + raw
+                    );
+                names.Add(name);
+            }
+            return string.Join(",", names);
+        }
         // SE-1893: the voxel compaction's time of day (empty = no daily run) and time zone.
         if (key == "voxel.compactAt")
             try

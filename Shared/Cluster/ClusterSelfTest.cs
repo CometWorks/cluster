@@ -35,6 +35,7 @@ internal static partial class ClusterSelfTest
         ("membership-atomicity", MembershipAtomicity),
         ("membership-conga", MembershipConga),
         ("membership-pinning", MembershipPinning),
+        ("membership-emptied", MembershipEmptied),
         ("membership-revert", MembershipRevert),
         ("membership-held", MembershipHeld),
         ("membership-registry-hold", MembershipRegistryHold),
@@ -81,6 +82,7 @@ internal static partial class ClusterSelfTest
         ("maintenance-panel-pending", MaintenancePanelPending),
         ("handover-drift", HandoverDrift),
         ("handover-mod-state", HandoverModState),
+        ("antenna-colocation-hide", AntennaColocationHide),
         ("big-grid-compare", BigGridCompare),
         ("havok-disposed-world", HavokDisposedWorld),
         ("antenna-delta", AntennaDelta),
@@ -94,6 +96,7 @@ internal static partial class ClusterSelfTest
         ("network-id-lockfree", NetworkIdLockFree),
         ("gateway-pass-coalesce", GatewayPassCoalesce),
         ("inventory-message-ids", InventoryMessageIds),
+        ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
         ("activate-slices", ActivateSlices),
         ("import-activation-guard", ImportActivationGuardRules),
@@ -111,6 +114,7 @@ internal static partial class ClusterSelfTest
         ("meteor-lifetime", MeteorLifetimeRules),
         ("bot-ship-cleanup", BotShipCleanupRules),
         ("drop-cap", DropCapRules),
+        ("gps-name-cap", GpsNameCapRules), // SE-2000
         ("encounter-cap", EncounterCapRules),
         ("mod-message-to-server", ModMessageToServer),
         ("ledger-replay", LedgerReplay),
@@ -120,6 +124,7 @@ internal static partial class ClusterSelfTest
         ("store-payment-async", StorePaymentAsync), // SE-1525
         ("admin-player-markers", AdminPlayerMarkerRules),
         ("admin-menu", AdminMenuRules),
+        ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
     };
 
     /// <summary>
@@ -1205,6 +1210,48 @@ internal static partial class ClusterSelfTest
     /// whose entity has not reached the census yet (parallel entity init) must stay PINNED in its
     /// layout - not dissolve and then get a brand-new registered partition minted around it when
     /// the entity finally surfaces.
+    /// SE-2039: a layout whose members all left the census is dropped, and the pass says which: no lineage tells the
+    /// registry. A layout that merges away or only loses some members is not listed, and it is listed once.
+    private static void MembershipEmptied()
+    {
+        PartitionMembership membership = Fresh();
+        membership.Evaluate(new[] { At(1, 0), At(2, 1000), At(3, 50000), At(4, 100000) }, 0);
+        ulong pair = membership.Layouts.Single(layout => layout.Members.Contains(1)).Id;
+        ulong lone = membership.Layouts.Single(layout => layout.Members.Contains(3)).Id;
+        Assert(membership.Emptied.Count == 0, "the first pass empties nothing");
+
+        // One of two members leaves: the layout stays.
+        membership.Evaluate(new[] { At(1, 0), At(3, 50000), At(4, 100000) }, 1);
+        Assert(membership.Emptied.Count == 0, "a layout that keeps a member is not emptied");
+
+        // The only member of a layout leaves: dropped and listed, with the members it had.
+        PartitionMembership.Change[] changes = membership.Evaluate(
+            new[] { At(1, 0), At(4, 100000) },
+            2
+        );
+        Assert(changes.Length == 0, "an emptied layout is no topology change");
+        Assert(
+            membership.Emptied.Count == 1
+                && membership.Emptied[0].Id == lone
+                && membership.Emptied[0].Members.SequenceEqual(new long[] { 3 }),
+            "the emptied layout is listed as it stood"
+        );
+        Assert(
+            membership.Layouts.All(layout => layout.Id != lone),
+            "the emptied layout is dropped"
+        );
+
+        // Listed once: the next pass starts clean.
+        membership.Evaluate(new[] { At(1, 0), At(4, 100000) }, 3);
+        Assert(membership.Emptied.Count == 0, "an emptied layout is listed by one pass only");
+
+        // A merge retires a layout through lineage, not as emptied.
+        changes = membership.Evaluate(new[] { At(1, 0), At(4, 500) }, 100);
+        Assert(changes.Length == 1 && !changes[0].Split, "the two layouts merge");
+        Assert(membership.Emptied.Count == 0, "a merged layout is not emptied");
+        Assert(membership.Layouts.Count == 1 && pair != 0, "one layout is left");
+    }
+
     private static void MembershipPinning()
     {
         PartitionMembership membership = Fresh();
@@ -1609,6 +1656,65 @@ internal static partial class ClusterSelfTest
     /// T-0265: the per-client inventory delta counters travel with the client's view. The codec carries them
     /// (and still reads a state written without them), and the target's fresh counter is raised to the source's.
     /// </summary>
+    /// <summary>
+    /// SE-2228: a source holds its sends to a client from the capture's Prune on. Every way the handover can end for that
+    /// client lifts the hold for that client only: Resume (rolled back), Finish (released), and the client leaving the
+    /// node, which is also how a client held through a link loss (SE-2197) ends when its hold window runs out.
+    /// </summary>
+    private static void SuspendedClientSends()
+    {
+        var server = (VRage.Network.MyReplicationServer)
+            System.Runtime.Serialization.FormatterServices.GetUninitializedObject(
+                typeof(VRage.Network.MyReplicationServer)
+            );
+        typeof(VRage.Network.MyReplicationServer)
+            .GetField(
+                "m_clientStates",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+            )
+            .SetValue(
+                server,
+                new System.Collections.Concurrent.ConcurrentDictionary<
+                    VRage.Network.Endpoint,
+                    VRage.Network.MyClient
+                >()
+            );
+        var player = new VRage.Network.Endpoint(76561199500022280UL, 0);
+        var other = new VRage.Network.Endpoint(76561199500022281UL, 0);
+        Assert(
+            !ReplicationClientViewPatch.IsSuspended(server, player),
+            "a client is not held before a capture"
+        );
+        ReplicationClientViewPatch.SuspendForSelfTest(server, other);
+
+        ReplicationClientViewPatch.SuspendForSelfTest(server, player);
+        Assert(ReplicationClientViewPatch.IsSuspended(server, player), "the capture holds it");
+        ReplicationClientViewPatch.Resume(server, player);
+        Assert(
+            !ReplicationClientViewPatch.IsSuspended(server, player),
+            "a rollback (Resume) lifts the hold"
+        );
+
+        ReplicationClientViewPatch.SuspendForSelfTest(server, player);
+        ReplicationClientViewPatch.Finish(server, player);
+        Assert(
+            !ReplicationClientViewPatch.IsSuspended(server, player),
+            "a release (Finish) lifts the hold"
+        );
+
+        ReplicationClientViewPatch.SuspendForSelfTest(server, player);
+        SuspendedClientRemovePatch.Postfix(server, player);
+        Assert(
+            !ReplicationClientViewPatch.IsSuspended(server, player),
+            "the client leaving the node (RemoveClient, a link-loss hold that ran out) lifts the hold"
+        );
+        Assert(
+            ReplicationClientViewPatch.IsSuspended(server, other),
+            "another client's hold is untouched by all of that"
+        );
+        ReplicationClientViewPatch.Finish(server, other);
+    }
+
     private static void InventoryMessageIds()
     {
         ClientHandoverState state = new ClientHandoverState();
@@ -1951,6 +2057,58 @@ internal static partial class ClusterSelfTest
                 && delta.RemovedItems != null
                 && delta.RemovedItems.SequenceEqual(new[] { iron.ItemId }),
             "the target's next delta carries the difference to the client's items"
+        );
+
+        // SE-2010: an inventory re-delivered by the target (the client had not acknowledged it) starts again at
+        // message id 0 on both sides, so it takes the source's record of the client's items without its deltas.
+        var redelivered = Group();
+        var redeliveredData = redelivered.m_clientInventoryUpdate[endpoint];
+        Assert(
+            ReplicationClientViewPatch.ImportInventoryHeld(
+                new VRage.Network.IMyStateGroup[] { Group(), redelivered },
+                endpoint,
+                exported,
+                marked.Add,
+                unsent: false
+            ) == 1
+                && redeliveredData.FailedIncompletePackets.Count == 0
+                && redeliveredData.Dirty
+                && redeliveredData.ClientItems.Count == 1
+                && redeliveredData.ClientItems[0].Item.ItemId == iron.ItemId,
+            "a re-delivered inventory takes the source's record of the client's items, not its deltas"
+        );
+
+        // SE-2052: an inventory taken out of the client's view without a destroy keeps the node's record for when it
+        // comes back; a destroy sent to the client discards it.
+        var kept = Group();
+        var keptData = kept.m_clientInventoryUpdate[endpoint];
+        keptData.CurrentMessageId = 7;
+        keptData.ClientItems.Add(sourceData.ClientItems[0]);
+        keptData.ClientItems.Add(sourceData.ClientItems[0]);
+        keptData.ClientItemsSorted[iron.ItemId] = sourceData.ClientItems[0];
+        keptData.SendPackets[200] = sent;
+        InventoryViewKeep.Keep(kept, endpoint);
+        kept.m_clientInventoryUpdate.Remove(endpoint);
+        kept.CreateClientData(endpoint);
+        var back = kept.m_clientInventoryUpdate[endpoint];
+        Assert(
+            InventoryViewKeep.Restore(kept, endpoint)
+                && back.CurrentMessageId == 7
+                && back.Dirty
+                && back.ClientItems.Count == 1
+                && back.ClientItems[0].Item.ItemId == iron.ItemId
+                && back.FailedIncompletePackets.Count == 1,
+            "an inventory added back to a client's view continues the kept message ids and record, one row per item"
+        );
+        Assert(!InventoryViewKeep.Restore(kept, endpoint), "a kept record is put back once");
+        InventoryViewKeep.Keep(kept, endpoint);
+        InventoryViewKeep.Forget(kept, endpoint.Id);
+        kept.m_clientInventoryUpdate.Remove(endpoint);
+        kept.CreateClientData(endpoint);
+        Assert(
+            !InventoryViewKeep.Restore(kept, endpoint)
+                && kept.m_clientInventoryUpdate[endpoint].CurrentMessageId == 0,
+            "after a destroy sent to the client the inventory starts again at message id 0"
         );
     }
 

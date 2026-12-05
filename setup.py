@@ -44,14 +44,17 @@ USER_PROPS_TEMPLATE = """\
     <!-- Folder containing SpaceEngineersDedicated.exe (empty = auto-detect from Steam) -->
     <Dedicated64>{dedicated64}</Dedicated64>
 
-    <!-- Pulsar plugin loader folder used for automatic deployment (empty = auto-detect) -->
+    <!-- Pulsar plugin loader folder the client plugin deploys into (empty = auto-detect) -->
     <Pulsar></Pulsar>
 
     <!-- Magnetar installation folder, holds the launchers (empty = auto-detect) -->
     <Magnetar></Magnetar>
 
-    <!-- Magnetar config folder used for automatic deployment (empty = auto-detect) -->
+    <!-- Magnetar config folder the server plugins deploy into (empty = auto-detect) -->
     <MagnetarData></MagnetarData>
+
+    <!-- true = deploy into the folders above after every build (default: only with -t:Deploy) -->
+    <DeployPlugin>false</DeployPlugin>
   </PropertyGroup>
 </Project>
 """
