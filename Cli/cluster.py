@@ -3577,6 +3577,10 @@ class Cluster:
             if isinstance(state, dict) and state.get("state") not in healthy:
                 problems.append(f"{node.node_id} process is alive but reports {state.get('state')}"
                                 + (f" ({state.get('detail')})" if state.get("detail") else ""))
+            # SE-2345: saves written but not catalogued; recovery cannot use them.
+            for lag in (state.get("catalogueLag") or []) if isinstance(state, dict) else []:
+                problems.append(f"{node.node_id} partition {lag.get('partition')} generation {lag.get('generation')}:"
+                                f" newest catalogued save is {lag.get('lagSeconds')} s older than its newest local save")
         rows = {str(field(row, "node")): row for row in (field(registry, "nodes") or [])}
         for node in self.config.nodes:
             if node.node_id not in rows:
