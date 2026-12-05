@@ -56,7 +56,8 @@ internal sealed class PlayerAccessBook
                     DateTimeOffset.MinValue,
                     true,
                     true,
-                    []
+                    [],
+                    policy?.KickDelaySeconds ?? Admin.PlayerAccessPolicy.DefaultKickDelaySeconds
                 );
         }
         else if (policy is { Enabled: true, Whitelist: true })
@@ -90,7 +91,8 @@ internal sealed class PlayerAccessBook
                         DateTimeOffset.MinValue,
                         required is not null || launch.Whitelist,
                         required is not null || launch.Whitelist,
-                        []
+                        [],
+                        policy?.KickDelaySeconds ?? Admin.PlayerAccessPolicy.DefaultKickDelaySeconds
                     );
             }
         }
@@ -111,6 +113,17 @@ internal sealed class PlayerAccessBook
     }
 
     public bool Allows(ulong user, DateTimeOffset now) => CheckAdmission(user, now, out _);
+
+    public TimeSpan KickDelay
+    {
+        get
+        {
+            lock (sync)
+                return TimeSpan.FromSeconds(
+                    policy?.KickDelaySeconds ?? Admin.PlayerAccessPolicy.DefaultKickDelaySeconds
+                );
+        }
+    }
 
     public bool CheckAdmission(ulong user, DateTimeOffset now, out bool priority)
     {
@@ -234,6 +247,7 @@ internal sealed class PlayerAccessBook
             || value.IssuedAt > now.AddSeconds(30)
             || !loading && value.ExpiresAt <= now
             || value.ExpiresAt > value.IssuedAt.AddMinutes(2)
+            || value.KickDelaySeconds is < 1 or > Admin.PlayerAccessPolicy.MaxKickDelaySeconds
             || value.Players is null
             || value.Players.Length > 4096
             || value.Players.Any(p => p is null || p.SteamId == 0 || p.Promotion is < 0 or > 4)

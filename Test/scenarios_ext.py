@@ -2013,6 +2013,49 @@ def p3_hnd_stator(bench) -> None:
     bench.exercised(fixture="headless rotor, stale LimitsActive", directions="both")
 
 
+def p3_hnd_drone(bench) -> None:
+    """SE-2291 - a drone whose script set its Offensive Combat block's scan interval to 1 s crosses the §6.10 gate. The
+    ingame setter does not clamp, but every load clamps the saved value to [5, 60], so the import re-emits 5. On
+    octahedron-test that blocked every handover of a player's drones and of the Moon partition beside them, and the player
+    standing next to a drone saw only its impostor. Each leg sets the interval on the source, hands the partition over and
+    asserts zero residuals from the gate's log."""
+    from scenarios import _force_handover
+    bench.start_cluster()
+    bench.quiesce()
+    bench.cluster.post("/automatic/pause")
+    try:
+        spawned = bench.cluster.node("node-1", "/rich-test-spawn?kind=dronerig&x=892000&y=0&z=0", "POST")
+        bench.record("drone-fixture", spawned)
+        grid = spawned["grids"][0]["grid"]
+        partition = _wait_partition(bench, "node-1", grid)
+        for source, target in (("node-1", "node-2"), ("node-2", "node-1")):
+            bench.quiesce(timeout=120)
+            scripted = bench.cluster.node(source, f"/rich-test-act?grid={grid}&action=pb-scan-interval", "POST")
+            bench.record(f"{source}-pb-scan-interval", scripted)
+            try:
+                _force_handover(bench, source, target, partition)
+                _wait_arrival(bench, partition, target, timeout=120)
+                arrived = True
+            except ClusterError as error:
+                arrived = False
+                bench.record(f"{source}-{target}-error.txt", str(error))
+            residuals = _gate_residuals(bench, target, partition)
+            lines = _residual_lines(bench, partition)
+            bench.record(f"{source}-{target}-residuals.txt", "\n".join(lines))
+            bench.check(f"{source}->{target}: a scripted scan interval of {scripted['updateTargetInterval']} s passes the "
+                        "§6.10 gate with zero residuals",
+                        arrived and residuals == 0, f"residuals={residuals} " + " | ".join(lines[-4:]))
+            if not arrived:
+                break
+        bench.record("handover-diff-census", _handover_diff_census(bench))
+    finally:
+        try:
+            bench.cluster.post("/automatic/resume")
+        except ClusterError:
+            pass
+    bench.exercised(fixture="drone core, scripted Offensive Combat scan interval", directions="both")
+
+
 def p1_char_noident(bench) -> None:
     """SE-1583: a body whose owner identity the node does not hold survives the weapon position update, and an entity
     that throws out of its parallel update no longer stops the node."""
@@ -2031,6 +2074,7 @@ SCENARIOS_EXT = {
     "P3-HND-02": (p3_hnd_02, "transient interaction-state matrix", "3"),
     "P3-HND-DUMMY": (p3_hnd_dummy, "SE1-0225: a target dummy round-trips the gate, intact and destroyed", "3"),
     "P3-HND-STATOR": (p3_hnd_stator, "SE-1416: a headless rotor's stale LimitsActive passes the gate", "3"),
+    "P3-HND-DRONE": (p3_hnd_drone, "SE-2291: a drone's scripted combat scan interval passes the gate", "3"),
     "P3-HND-03": (p3_hnd_03, "validation-abort containment and HandoverBlocked", "3"),
     "P3-INF-01": (p3_inf_01, "run-root hygiene and stale-registry refusal", "2"),
     "P3-REC-01": (p3_rec_01, "fenced node fails fast, cluster reports it", "3"),

@@ -215,6 +215,7 @@ internal static partial class SelfTest
         ("managed-hot-spares", TestManagedHotSpares),
         ("managed-hung-node-kill", TestManagedHungNodeKill),
         ("managed-rotation", TestManagedRotation),
+        ("managed-roll", TestManagedRoll),
         ("managed-removed-slots", TestManagedRemovedSlots),
         ("managed-configuration-drift", TestManagedConfigurationDrift),
         ("managed-restore", TestManagedRestore),
@@ -224,15 +225,19 @@ internal static partial class SelfTest
         ("admin-auth", TestAdminAuth),
         ("admin-events", TestAdminEvents),
         ("admin-operations", TestAdminOperations),
+        ("down-wal-empty", TestDownWalEmpty),
         ("admin-fleet", TestAdminFleet),
         ("admin-lifecycle", TestAdminLifecycle),
         ("plugin-services", TestPluginServices),
         ("global-route", TestGlobalRoute),
+        ("wa-standby", TestStandby),
         ("client-placement", TestClientPlacement),
         ("plugin-persistence", TestPluginPersistence),
         ("admin-admission", TestAdminAdmission),
+        ("ban-overrides-restart", TestBanOverridesRestart),
         ("player-moderation", TestPlayerModeration),
         ("player-access", TestPlayerAccess),
+        ("player-access-grace", TestPlayerAccessGrace),
         ("node-moderation", TestNodeModeration),
         ("admin-artifacts", TestAdminArtifacts),
         ("registry-copy", TestRegistryCopy),
@@ -300,6 +305,7 @@ internal static partial class SelfTest
         ("node-scaling", TestNodeScaling),
         ("retiring-loading-client", TestRetiringLoadingClient),
         ("rotation-forced-close", TestRotationForcedClose),
+        ("colocation-blocked", TestColocationBlocked),
         ("node-control-ids", TestNodeControlIds),
         ("node-control-states", TestNodeControlStates),
         ("node-control-policy", TestNodeControlPolicy),
@@ -390,6 +396,7 @@ internal static partial class SelfTest
         ("replica-work-spread", TestReplicaWorkSpread),
         ("replica-queue", TestReplicaQueue),
         ("save-archive", TestSaveArchive),
+        ("snapshot-expiry", TestSnapshotExpiry),
         ("archive-retention", TestArchiveRetention),
         ("archive-retention-guards", TestArchiveRetentionGuards),
         ("archive-retention-first-sight", TestArchiveRetentionFirstSight),
@@ -415,6 +422,7 @@ internal static partial class SelfTest
         ("save-response-isolation", TestSaveResponseIsolation),
         ("lineage-cover-walk", TestLineageCoverWalk),
         ("lineage-same-pass", TestLineageSamePass),
+        ("deep-lineage-chain", TestDeepLineageChain),
         ("split-keeps-input-id", TestSplitKeepsInputId),
         ("partition-id-claimed-elsewhere", TestPartitionIdClaimedElsewhere),
         ("topology-transfer", TestTopologyTransfer),
@@ -1272,6 +1280,64 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>
+    /// SE-1967: Quasar's Host ends a Down Gateway with a kill, and the shutdown operation's completion and
+    /// later background flushes had reached the WAL after the Down checkpoint. The ring reset and stopped
+    /// backups then found registry.db-wal non-empty and refused. While Down, every write is checkpointed.
+    /// </summary>
+    private static void TestDownWalEmpty()
+    {
+        string directory = Path.Combine(
+            Path.GetTempPath(),
+            "cluster-gateway-down-wal-self-test-" + Guid.NewGuid()
+        );
+        string copy = Path.Combine(directory, "killed");
+        string wal = Path.Combine(directory, RegistryStore.FileName + "-wal");
+        long WalBytes() => File.Exists(wal) ? new FileInfo(wal).Length : 0;
+        string shutdownId;
+        try
+        {
+            using (var registry = new GatewayRegistry(directory, Admission))
+            {
+                AdminOperationRecord shutdown = registry.BeginAdminOperation(
+                    "shutdown",
+                    "grace=0",
+                    "quasar",
+                    "key-1",
+                    "cluster",
+                    out _
+                );
+                shutdownId = shutdown.OperationId;
+                registry.BeginShutdown(emergency: false, TimeSpan.Zero);
+                registry.CompleteShutdown(allowDirty: true);
+                Assert(WalBytes() == 0);
+                // What AdminShutdown does after the Down commit point, then the background flush tick.
+                registry.CompleteAdminOperation(
+                    shutdown.OperationId,
+                    new Dictionary<string, string> { ["phase"] = "Down" }
+                );
+                registry.Flush();
+                Assert(WalBytes() == 0);
+
+                // The files a kill leaves behind, read without the WAL as ring_reset.py reads them.
+                Directory.CreateDirectory(copy);
+                File.Copy(
+                    Path.Combine(directory, RegistryStore.FileName),
+                    Path.Combine(copy, RegistryStore.FileName)
+                );
+            }
+            using var killed = new GatewayRegistry(copy, Admission);
+            Assert(killed.Lifecycle().LastShutdown != null);
+            Assert(
+                killed.AdminOperationView(shutdownId)?.State == Admin.AdminOperationState.Succeeded
+            );
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
     private static void TestAdminOperations()
     {
         string directory = Path.Combine(
@@ -1605,31 +1671,30 @@ internal static partial class SelfTest
         {
             // Admin bans survive a restart: the store rewrites atomically and reloads.
             BanStore store = BanStore.Open(directory)!;
-            Assert(store.Load().Length == 0);
+            Assert(store.Load() == BanOverrides.None);
             var book = new AdmissionBook(new AdmissionSettings());
             book.Ban(76561198000000001, true);
             book.Ban(76561198000000002, true);
-            store.Save(book.BannedUsers());
+            store.Save(book.BanOverrides());
             Assert(
                 BanStore
                     .Open(directory)!
                     .Load()
-                    .SequenceEqual([76561198000000001UL, 76561198000000002UL])
+                    .Banned.SequenceEqual([76561198000000001UL, 76561198000000002UL])
             );
 
             var recovered = new AdmissionBook(new AdmissionSettings());
-            foreach (ulong banned in store.Load())
-                recovered.Ban(banned, true);
+            recovered.ApplyBanOverrides(store.Load());
             Assert(recovered.IsBanned(76561198000000001) && recovered.IsBanned(76561198000000002));
 
-            // Unban persists the shrunken set.
+            // Unban of an id the configuration does not ban persists the shrunken set and no unban override.
             recovered.Ban(76561198000000001, false);
-            store.Save(recovered.BannedUsers());
-            Assert(store.Load().SequenceEqual([76561198000000002UL]));
+            store.Save(recovered.BanOverrides());
+            Assert(store.Load() is { Banned: [76561198000000002UL], Unbanned: [] });
 
             // A corrupt store degrades to no admin bans instead of failing the start.
             File.WriteAllText(Path.Combine(directory, "admission-bans.json"), "{ not json");
-            Assert(BanStore.Open(directory)!.Load().Length == 0);
+            Assert(BanStore.Open(directory)!.Load() == BanOverrides.None);
         }
         finally
         {
@@ -6491,7 +6556,7 @@ internal static partial class SelfTest
                 [new(1, owner.Generation)],
                 simulationFrame: 1
             );
-            now += TimeSpan.FromSeconds(15);
+            now += TimeSpan.FromSeconds(45); // SimulationStallDrain (SE-2013)
             Assert(
                 registry
                     .Heartbeat(
@@ -6502,7 +6567,7 @@ internal static partial class SelfTest
                     )
                     .State == NodeState.Closed
             );
-            now += TimeSpan.FromSeconds(45);
+            now += TimeSpan.FromSeconds(45); // SimulationStallKill is 90 s after the last frame
             Assert(registry.ExpireLeases() == 1 && registry.GetPartitionOwner(1).Node == null);
         }
         finally
@@ -8736,6 +8801,79 @@ internal static partial class SelfTest
         RunMultiplexing(binary);
     }
 
+    private static void AnswerPlayerBinding(
+        ScriptedRelay relay,
+        string waEndpoint,
+        long generation,
+        ulong clientId,
+        ulong session
+    )
+    {
+        ReadOnlySpan<byte> command = relay.Read(RelayIpcType.NodeGlobal).Body.Span;
+        int endpointLength = BinaryPrimitives.ReadUInt16LittleEndian(command[1..]);
+        Assert(System.Text.Encoding.UTF8.GetString(command.Slice(3, endpointLength)) == waEndpoint);
+        using var envelope = System.Text.Json.JsonDocument.Parse(
+            command[(3 + endpointLength)..].ToArray()
+        );
+        System.Text.Json.JsonElement root = envelope.RootElement;
+        Assert(
+            root.GetProperty("Kind").GetString() == "Command"
+                && root.GetProperty("Subsystem").GetString() == "players"
+        );
+        using var request = System.Text.Json.JsonDocument.Parse(
+            root.GetProperty("Payload").GetString()!
+        );
+        System.Text.Json.JsonElement asked = request.RootElement;
+        string ready = System.Text.Json.JsonSerializer.Serialize(
+            new
+            {
+                AuthorityGeneration = generation,
+                ServiceName = asked.GetProperty("ServiceName").GetString(),
+                UserId = clientId,
+                OwnerId = asked.GetProperty("OwnerId").GetUInt64(),
+                SerialId = 0,
+                IsAdmin = asked.GetProperty("IsAdmin").GetBoolean(),
+                Identity = new
+                {
+                    IdentityId = 4242L + (long)session,
+                    Name = "Viktor",
+                    Model = "Default_Astronaut",
+                    HasColor = false,
+                    ColorX = 0f,
+                    ColorY = 0f,
+                    ColorZ = 0f,
+                    IsNpc = false,
+                },
+            }
+        );
+        byte[] response = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            new
+            {
+                Kind = "Response",
+                Generation = generation,
+                Subsystem = "players",
+                Sequence = root.GetProperty("Sequence").GetInt64(),
+                Origin = "wa",
+                Target = "$gateway",
+                Payload = System.Text.Json.JsonSerializer.Serialize(
+                    new
+                    {
+                        Success = true,
+                        Payload = ready,
+                        Error = "",
+                    }
+                ),
+                OperationId = root.GetProperty("OperationId").GetGuid(),
+            }
+        );
+        byte[] endpoint = System.Text.Encoding.UTF8.GetBytes(waEndpoint);
+        byte[] tunnel = new byte[3 + endpoint.Length + response.Length];
+        BinaryPrimitives.WriteUInt16LittleEndian(tunnel.AsSpan(1), (ushort)endpoint.Length);
+        endpoint.CopyTo(tunnel, 3);
+        response.CopyTo(tunnel, 3 + endpoint.Length);
+        relay.Send(RelayIpcType.NodeGlobal, 0, tunnel);
+    }
+
     /// <summary>
     /// gateway-rs's end of the relay socket, scripted: says Hello, heartbeats, answers EnsureLink with
     /// a connected LinkState, and reads the messages the Gateway sends.
@@ -9642,72 +9780,7 @@ internal static partial class SelfTest
                         owner = clientId,
                     }
                 );
-                ReadOnlySpan<byte> command = relay.Read(RelayIpcType.NodeGlobal).Body.Span;
-                int endpointLength = BinaryPrimitives.ReadUInt16LittleEndian(command[1..]);
-                Assert(
-                    System.Text.Encoding.UTF8.GetString(command.Slice(3, endpointLength))
-                        == waEndpoint
-                );
-                using var envelope = System.Text.Json.JsonDocument.Parse(
-                    command[(3 + endpointLength)..].ToArray()
-                );
-                System.Text.Json.JsonElement root = envelope.RootElement;
-                Assert(
-                    root.GetProperty("Kind").GetString() == "Command"
-                        && root.GetProperty("Subsystem").GetString() == "players"
-                );
-                using var request = System.Text.Json.JsonDocument.Parse(
-                    root.GetProperty("Payload").GetString()!
-                );
-                System.Text.Json.JsonElement asked = request.RootElement;
-                string ready = System.Text.Json.JsonSerializer.Serialize(
-                    new
-                    {
-                        AuthorityGeneration = generation,
-                        ServiceName = asked.GetProperty("ServiceName").GetString(),
-                        UserId = clientId,
-                        OwnerId = asked.GetProperty("OwnerId").GetUInt64(),
-                        SerialId = 0,
-                        IsAdmin = asked.GetProperty("IsAdmin").GetBoolean(),
-                        Identity = new
-                        {
-                            IdentityId = 4242L + (long)session,
-                            Name = "Viktor",
-                            Model = "Default_Astronaut",
-                            HasColor = false,
-                            ColorX = 0f,
-                            ColorY = 0f,
-                            ColorZ = 0f,
-                            IsNpc = false,
-                        },
-                    }
-                );
-                byte[] response = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
-                    new
-                    {
-                        Kind = "Response",
-                        Generation = generation,
-                        Subsystem = "players",
-                        Sequence = root.GetProperty("Sequence").GetInt64(),
-                        Origin = "wa",
-                        Target = "$gateway",
-                        Payload = System.Text.Json.JsonSerializer.Serialize(
-                            new
-                            {
-                                Success = true,
-                                Payload = ready,
-                                Error = "",
-                            }
-                        ),
-                        OperationId = root.GetProperty("OperationId").GetGuid(),
-                    }
-                );
-                byte[] endpoint = System.Text.Encoding.UTF8.GetBytes(waEndpoint);
-                byte[] tunnel = new byte[3 + endpoint.Length + response.Length];
-                BinaryPrimitives.WriteUInt16LittleEndian(tunnel.AsSpan(1), (ushort)endpoint.Length);
-                endpoint.CopyTo(tunnel, 3);
-                response.CopyTo(tunnel, 3 + endpoint.Length);
-                relay.Send(RelayIpcType.NodeGlobal, 0, tunnel);
+                AnswerPlayerBinding(relay, waEndpoint, generation, clientId, session);
             }
             bool Attach(RelayIpcMessage message, ulong clientId) =>
                 message.Json.GetProperty("kind").GetString() == "attach" && For(message, clientId);
@@ -10807,8 +10880,65 @@ internal static partial class SelfTest
                     registry.RegisterNode(valid with { WorldSettingsHash = "other" })
                 );
                 AssertConflict(() => registry.RegisterNode(valid with { SyncDistance = 2999 }));
+                // SE-2094: a contract that is sent is checked: one side must read what the other writes.
+                AssertConflict(() =>
+                    registry.RegisterNode(valid with { Compatibility = "handover-capture=3:3-3" })
+                );
+                AssertConflict(() => registry.RegisterNode(valid with { Compatibility = "junk" }));
+                Assert(ClusterProtocol.Compatibility.Refusal(null) != null); // a real Gateway requires one
+                Assert(
+                    ClusterProtocol.Compatibility.Refusal(ClusterProtocol.Compatibility.Own) == null
+                );
+                // The reader ships first: a build that reads 2-3 and still writes 2 runs next to this one,
+                // the build that then writes 3 does not.
+                string Bumped(int writes, int to) =>
+                    ClusterProtocol.Compatibility.Own.Replace(
+                        "handover-capture=2:2-2",
+                        $"handover-capture={writes}:2-{to}"
+                    );
+                Assert(Bumped(2, 3) != ClusterProtocol.Compatibility.Own);
+                Assert(ClusterProtocol.Compatibility.Refusal(Bumped(2, 3)) == null);
+                Assert(
+                    ClusterProtocol.Compatibility.Refusal(Bumped(3, 3))
+                        == "handover-capture: the node writes 3, the Gateway reads 2-2"
+                );
+                // A surface this build does not know is fine while the other side writes nothing on it.
+                Assert(
+                    ClusterProtocol.Compatibility.Refusal(
+                        ClusterProtocol.Compatibility.Own + ";new-thing=0:1-1"
+                    ) == null
+                );
+                Assert(
+                    ClusterProtocol.Compatibility.Refusal(
+                        ClusterProtocol.Compatibility.Own + ";new-thing=1:1-1"
+                    ) != null
+                );
+                // A surface the other side lacks, which this build writes.
+                Assert(ClusterProtocol.Compatibility.Refusal("registry-api=1:1-1") != null);
+                // The contract follows the constants it describes.
+                Assert(Surface("handover-capture").Writes == HandoverCapture.Format);
+                Assert(
+                    Surface("plugin-bus").Writes
+                        == new PluginSdk.Clustering.PluginRequest().Protocol
+                );
                 Assert(registry.Nodes().Length == 0);
-                registry.RegisterNode(valid);
+                // SE-2094: the contract a node joined with stays in its registration, and a Gateway build that
+                // cannot run next to a live node refuses to take over.
+                NodeRegistration joined = registry.RegisterNode(
+                    valid with
+                    {
+                        Compatibility = ClusterProtocol.Compatibility.Own,
+                    }
+                );
+                Assert(joined.Compatibility == ClusterProtocol.Compatibility.Own);
+                Assert(registry.AdoptionRefusal() == null);
+                joined.Compatibility = Bumped(3, 3);
+                Assert(
+                    registry.AdoptionRefusal()
+                        == "handover-capture: node node writes 3, this Gateway reads 2-2"
+                );
+                joined.LeaseExpires = DateTimeOffset.MinValue; // gone: a leftover of a full stop
+                Assert(registry.AdoptionRefusal() == null);
                 registry.RegisterNode(
                     Join(
                         "current",
@@ -11003,6 +11133,9 @@ internal static partial class SelfTest
                 )
         );
     }
+
+    private static ClusterProtocol.Compatibility.Surface Surface(string name) =>
+        ClusterProtocol.Compatibility.Surfaces.Single(x => x.Name == name);
 
     private static NodeJoinRequest Join(
         string node,
