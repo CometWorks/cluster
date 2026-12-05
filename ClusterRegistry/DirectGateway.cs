@@ -8066,6 +8066,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.AccessLobby,
                     request.RecoveryClaimsLoading
                 );
+                if (request.VoxelBehind is bool voxelBehind)
+                    _voxelBehind[node.Node] = voxelBehind;
                 if (!request.Liveness)
                     _registry.ReportRemoteUse(
                         request.Node,
@@ -8150,7 +8152,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
                         GlobalFreeze: _globalFrozen,
                         WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
-                        LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(node.Host)
+                        LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(node.Host),
+                        RegionHostHoldSeconds: _registry.RegionHostHoldSecondsFor(node.Host),
+                        RegionFetchShare: RegionFetchShare(
+                            _registry.Nodes(),
+                            _voxelBehind,
+                            node.Host
+                        )
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -15643,7 +15651,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         AccountingClockSample? AccountingClock = null,
         string? ServerData = null,
         AccessLobbyReport? AccessLobby = null,
-        ulong[]? RecoveryClaimsLoading = null
+        ulong[]? RecoveryClaimsLoading = null,
+        // SE-2326: the node's voxel replica is behind the World Authority (VoxelJournalService.Behind).
+        bool? VoxelBehind = null
     );
 
     /// <summary>A game-thread frame over the node's hitch threshold, with the handover phase that held it (§3).</summary>
@@ -15688,8 +15698,36 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool GlobalFreeze = false,
         bool WaSwap = false,
         // SE-2197: how long the node keeps the clients of a lost link to another host (0: not at all).
-        double LinkLossHoldSeconds = 0
+        double LinkLossHoldSeconds = 0,
+        // The node's region host window, 0 on the main host: a region host's nodes cap their voxel journal fetches (SE-2326).
+        double RegionHostHoldSeconds = 0,
+        // SE-2326: the region host's nodes catching up their voxel journal (at least 1); they split its fetch budget.
+        int RegionFetchShare = 1
     );
+
+    /// <summary>SE-2326: the last voxel replica state each node reported (VoxelBehind in its heartbeat).</summary>
+    private readonly ConcurrentDictionary<string, bool> _voxelBehind = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// SE-2326: how many active nodes on <paramref name="host"/> report their voxel replica behind, at least 1. A region
+    /// host's journal budget (voxel.regionFetchBytesPerSecond) is split among them, so a node that starts alone gets
+    /// all of it and the link carries the budget however many start at once.
+    /// </summary>
+    internal static int RegionFetchShare(
+        IEnumerable<NodeRegistration> nodes,
+        IReadOnlyDictionary<string, bool> behind,
+        string? host
+    ) =>
+        host == null
+            ? 1
+            : Math.Max(
+                1,
+                nodes.Count(x =>
+                    x.State == NodeState.Active
+                    && string.Equals(x.Host, host, StringComparison.OrdinalIgnoreCase)
+                    && behind.GetValueOrDefault(x.Node)
+                )
+            );
 
     // SE-1076: ServerDataWanted asks the node for MyCachedServerItem.GetServerData() in its next heartbeat's ServerData
     // (base64), which the Steam frontend publishes as the "sc" rules of the server details. A node without the field

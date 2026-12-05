@@ -212,6 +212,41 @@ internal sealed class VoxelJournalService
     /// (re)started 1-2 min earlier, against a 6-9% base rate.
     /// </summary>
     private const int MaxFetchPerPass = 512;
+
+    /// <summary>SE-2326: journal fetches of this node, on the wire and inflated, and the time the byte rate held them.</summary>
+    private long m_fetchResponses,
+        m_fetchWireBytes,
+        m_fetchRawBytes,
+        m_fetchPacedMs;
+    private readonly VoxelJournalWire.Pacer m_fetchPacer = new();
+
+    /// <summary>
+    /// SE-2326: this node's region host link-loss window from the Registry's heartbeat, 0 on the main host. Only a
+    /// region host's node caps its journal fetches (voxel.regionFetchBytesPerSecond).
+    /// </summary>
+    public static double RegionHostHoldSeconds;
+
+    /// <summary>SE-2326: how many nodes of this region host are behind, from the heartbeat (at least 1). They split
+    /// voxel.regionFetchBytesPerSecond.</summary>
+    public static int RegionFetchShare = 1;
+
+    /// <summary>SE-2326: entries the World Authority holds past this node's applied watermarks, from the last tails read.</summary>
+    private long m_lagEntries;
+
+    /// <summary>A lag up to this many entries is live traffic in flight, not a replica behind.</summary>
+    private const long BehindEntries = 64;
+
+    /// <summary>
+    /// SE-2326: this replica has not drained every storage once yet, or the World Authority holds more than
+    /// <see cref="BehindEntries"/> entries it has not applied. Not on the World Authority itself.
+    /// </summary>
+    public bool Behind =>
+        !ClusterRuntime.IsWorldAuthority
+        && (
+            Interlocked.Read(ref m_lagEntries) > BehindEntries
+            || !m_storages.Keys.All(m_drained.ContainsKey)
+            || !AsteroidSpawnService.Settled(m_storages.ContainsKey)
+        );
     private const int MaxInboundQueue = 1024;
 
     /// <summary>
@@ -744,7 +779,10 @@ internal sealed class VoxelJournalService
     {
         if (m_inbound.IsEmpty)
             return;
-        double budgetMs = ClusterConfig.GetInt("voxel.applyMs");
+        // SE-2326: before it serves nothing plays on this node, so a catch-up applies in larger slices.
+        double budgetMs = ClusterConfig.GetInt(
+            ClusterRuntime.IsServing ? "voxel.applyMs" : "voxel.applyCatchUpMs"
+        );
         long start = Stopwatch.GetTimestamp();
         long limit = start + (long)(budgetMs * Stopwatch.Frequency / 1000);
         long last = start;
@@ -911,6 +949,14 @@ internal sealed class VoxelJournalService
             new
             {
                 cutoutRelays = Interlocked.Read(ref m_cutoutRelays),
+                // SE-2326: what this node's journal fetches cost: responses, bytes on the wire and inflated, and the
+                // milliseconds voxel.fetchBytesPerSecond held them back.
+                fetchResponses = Interlocked.Read(ref m_fetchResponses),
+                fetchWireBytes = Interlocked.Read(ref m_fetchWireBytes),
+                fetchRawBytes = Interlocked.Read(ref m_fetchRawBytes),
+                fetchPacedMs = Interlocked.Read(ref m_fetchPacedMs),
+                lagEntries = Interlocked.Read(ref m_lagEntries),
+                behind = Behind,
                 // SE-1893, World Authority: the retained journal (stubs included), its payload bytes, and the
                 // superseded stubs among the entries.
                 retainedEntries,
@@ -2459,6 +2505,17 @@ internal sealed class VoxelJournalService
                 }
                 m_headRetrying = false;
                 Dictionary<string, long> tails = Tails(endpoint, generation);
+                if (tails != null)
+                    Interlocked.Exchange(
+                        ref m_lagEntries,
+                        m_storages
+                            .Keys.Select(storage =>
+                                tails.TryGetValue(storage, out long tail)
+                                    ? Math.Max(0, tail - m_applied.GetValueOrDefault(storage))
+                                    : 0
+                            )
+                            .Sum()
+                    );
                 foreach (string storage in m_storages.Keys)
                 {
                     // Drain: keep fetching until the World Authority answers 204 (caught up) or the queue
@@ -2497,6 +2554,7 @@ internal sealed class VoxelJournalService
                                     + cursor.ToString(CultureInfo.InvariantCulture)
                                     + "&max="
                                     + max.ToString(CultureInfo.InvariantCulture)
+                                    + "&z=1"
                             )
                             .GetAwaiter()
                             .GetResult();
@@ -2506,9 +2564,28 @@ internal sealed class VoxelJournalService
                             break;
                         }
                         response.EnsureSuccessStatusCode();
-                        List<VoxelJournalCodec.Entry> entries = ReadFetched(
-                            response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+                        byte[] wire = response
+                            .Content.ReadAsByteArrayAsync()
+                            .GetAwaiter()
+                            .GetResult();
+                        byte[] raw = VoxelJournalWire.Inflate(wire);
+                        Interlocked.Increment(ref m_fetchResponses);
+                        Interlocked.Add(ref m_fetchWireBytes, wire.Length);
+                        Interlocked.Add(ref m_fetchRawBytes, raw.Length);
+                        List<VoxelJournalCodec.Entry> entries = ReadFetched(raw);
+                        // SE-2326: a catch-up across a region link stays under the node's journal byte rate.
+                        int wait = m_fetchPacer.Spend(
+                            wire.Length,
+                            RegionHostHoldSeconds <= 0
+                                ? 0
+                                : ClusterConfig.GetInt("voxel.regionFetchBytesPerSecond")
+                                    / Math.Max(1, Volatile.Read(ref RegionFetchShare))
                         );
+                        if (wait > 0)
+                        {
+                            Interlocked.Add(ref m_fetchPacedMs, wait);
+                            Thread.Sleep(wait);
+                        }
                         foreach (VoxelJournalCodec.Entry entry in entries)
                         {
                             if (entry.AuthorityGeneration != generation)
@@ -2695,7 +2772,7 @@ internal sealed class VoxelJournalService
 
     /// <summary>
     /// True once every planet storage this node has loaded has been fetched to the World Authority's tail
-    /// at least once and nothing fetched is still waiting to be applied. True on the World Authority
+    /// at least once, every asteroid the cluster knows is loaded, and nothing fetched is still waiting to be applied. True on the World Authority
     /// itself, which has no replica to catch up, and on a world with no voxel storage at all; false
     /// while the first sweep of the ready session has not run yet.
     /// </summary>
@@ -2706,6 +2783,17 @@ internal sealed class VoxelJournalService
             if (ClusterRuntime.IsWorldAuthority)
                 return true;
             if (!m_inbound.IsEmpty)
+                return false;
+            // SE-2326: a storage the cluster has but this session has not loaded yet (a dispatched asteroid, a
+            // catalogued base still being installed) is behind too. Without this a node on an empty data root saw no
+            // storage, called itself caught up and served, then replayed the asteroid's whole journal (P2-REGION-VOXEL).
+            if (
+                !AsteroidSpawnService.Settled(m_storages.ContainsKey)
+                || m_bases.Keys.Any(storage =>
+                    AsteroidSpawnService.TryParse(storage) != null
+                    && !m_storages.ContainsKey(storage)
+                )
+            )
                 return false;
             // No storage after a full sweep of a ready session: the world has no planet and no
             // asteroid, so there is no replica to catch up (the packaged Cluster-Simple world).
@@ -2722,20 +2810,36 @@ internal sealed class VoxelJournalService
     /// them places imported grids against un-edited terrain, and they fall through to the core. The
     /// wait is bounded and fails open - a node that cannot reach the World Authority still serves.
     /// </summary>
-    public void WaitForCatchUp(TimeSpan timeout)
+    public void WaitForCatchUp(TimeSpan stall, TimeSpan max)
     {
         if (ClusterRuntime.IsWorldAuthority)
             return;
-        DateTime deadline = DateTime.UtcNow + timeout;
+        DateTime now = DateTime.UtcNow;
+        DateTime stallAt = now + stall;
+        DateTime hardAt = now + max;
+        long progress = -1;
         Console.WriteLine(
             string.Format(
                 CultureInfo.InvariantCulture,
-                "[ClusterPlugin] voxel_replica catch_up_wait=true timeout_s={0:F0}",
-                timeout.TotalSeconds
+                "[ClusterPlugin] voxel_replica catch_up_wait=true stall_s={0:F0} max_s={1:F0}",
+                stall.TotalSeconds,
+                max.TotalSeconds
             )
         );
-        while (!CaughtUp && DateTime.UtcNow < deadline)
+        // SE-2326: the stall timeout restarts on every fetched or applied entry. A capped replay across a region link
+        // takes minutes and is not a reason to serve on stale terrain; a World Authority that answers nothing is.
+        while (!CaughtUp && now < stallAt && now < hardAt)
+        {
             Thread.Sleep(250);
+            now = DateTime.UtcNow;
+            long seen =
+                Interlocked.Read(ref m_fetchRawBytes) + Interlocked.Read(ref m_appliedSinceStart);
+            if (seen != progress)
+            {
+                progress = seen;
+                stallAt = now + stall;
+            }
+        }
         string behind = string.Join(
             ",",
             m_storages.Keys.Where(storage => !m_drained.ContainsKey(storage))
@@ -2743,12 +2847,16 @@ internal sealed class VoxelJournalService
         Console.WriteLine(
             string.Format(
                 CultureInfo.InvariantCulture,
-                "[ClusterPlugin] voxel_replica catch_up_done=true caught_up={0} queued={1} behind={2} applied_since_start={3} after_s={4:F1}",
+                "[ClusterPlugin] voxel_replica catch_up_done=true caught_up={0} queued={1} behind={2} applied_since_start={3} after_s={4:F1} fetch_wire_bytes={5} ended={6}",
                 CaughtUp,
                 m_inbound.Count,
                 behind.Length == 0 ? "-" : behind,
                 Interlocked.Read(ref m_appliedSinceStart),
-                (DateTime.UtcNow - m_startedUtc).TotalSeconds
+                (DateTime.UtcNow - m_startedUtc).TotalSeconds,
+                Interlocked.Read(ref m_fetchWireBytes),
+                CaughtUp ? "caught_up"
+                    : now >= hardAt ? "max"
+                    : "stalled"
             )
         );
     }

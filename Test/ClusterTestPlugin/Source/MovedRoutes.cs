@@ -2950,7 +2950,19 @@ internal static class MovedRoutes
                     200,
                     "application/json",
                     Encoding.UTF8.GetBytes(
-                        Invoke(() => VoxelTestWrite(storage, min, size, content, material))
+                        Invoke(() =>
+                            VoxelTestWrite(
+                                storage,
+                                min,
+                                size,
+                                content,
+                                material,
+                                int.Parse(
+                                    context.Request.QueryString["noise"] ?? "0",
+                                    CultureInfo.InvariantCulture
+                                )
+                            )
+                        )
                     )
                 );
                 return;
