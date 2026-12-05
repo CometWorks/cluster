@@ -74,6 +74,7 @@
     <Publicize Include="VRage.Library" />
     <Publicize Include="VRage.Math" />
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyEntities.OnEntityAdd"/>
+    <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyEntities.OnEntityDelete"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyEntities.OnEntityRemove"/>
   </ItemGroup>
 </Project>

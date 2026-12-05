@@ -44,6 +44,7 @@ public static class RichTestHarness
             "mergepair" => SpawnMergePair(origin, builtBy),
             "grinderrig" => SpawnGrinderRig(origin, builtBy),
             "rotorrig" => SpawnRotorRig(origin, builtBy),
+            "dronerig" => SpawnDroneRig(origin, builtBy),
             "pistonrig" => SpawnPistonRig(origin, builtBy),
             "antennaship" => SpawnAntennaShip(origin, builtBy),
             "targetdummy" => SpawnTargetDummy(origin, builtBy),
@@ -313,6 +314,23 @@ public static class RichTestHarness
         return new List<MyEntity> { builtRig };
     }
 
+    /// <summary>
+    /// SE-2291: a powered drone core, an Offensive Combat block beside a remote control. Act("pb-scan-interval") sets
+    /// the block's scan interval the way a PB does, below the range its Init clamps a load to.
+    /// </summary>
+    private static List<MyEntity> SpawnDroneRig(Vector3D origin, long builtBy)
+    {
+        GridBuilder rig = new GridBuilder("cluster-drone-rig", origin, builtBy);
+        for (int x = 0; x <= 2; x++)
+            rig.Armor(x, -1, 0);
+        rig.Add<MyObjectBuilder_RemoteControl>("LargeBlockRemoteControl", 0, 0, 0);
+        rig.Add<MyObjectBuilder_OffensiveCombatBlock>("LargeOffensiveCombat", 1, 0, 0);
+        rig.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", 2, 0, 0);
+        MyEntity builtRig = rig.Build();
+        Fill<MyReactor>(builtRig, (NewItem<MyObjectBuilder_Ingot>("Uranium"), 10));
+        return new List<MyEntity> { builtRig };
+    }
+
     /// <summary>A powered piston extending under velocity: Act("top") creates the head subgrid.</summary>
     private static List<MyEntity> SpawnPistonRig(Vector3D origin, long builtBy)
     {
@@ -481,6 +499,21 @@ public static class RichTestHarness
                     limitsActive = (
                         (MyObjectBuilder_MotorStator)stator.GetObjectBuilderCubeBlock()
                     ).LimitsActive,
+                };
+            }
+            case "pb-scan-interval":
+            {
+                // SE-2291: a player's drone script set its Offensive Combat block's scan interval to 1 s through the
+                // ingame API, which does not clamp. The block saves 1, and every load clamps it to 5.
+                MyOffensiveCombatBlock combat = Fat<MyOffensiveCombatBlock>(grid);
+                ((Sandbox.ModAPI.Ingame.IMyOffensiveCombatBlock)combat).UpdateTargetInterval = 1;
+                return new
+                {
+                    grid = gridId,
+                    action,
+                    updateTargetInterval = (
+                        (MyObjectBuilder_OffensiveCombatBlock)combat.GetObjectBuilderCubeBlock()
+                    ).UpdateTargetInterval,
                 };
             }
             case "track":

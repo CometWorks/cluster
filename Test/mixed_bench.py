@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+"""Mixed-build bench (SE-2094): run two builds side by side in one test cluster.
+
+An online roll-out (SE-2093) replaces the nodes and the World Authority one at a time, so for a
+while two builds run in one cluster. This bench is the precondition for such a roll: it takes the
+build that runs now (``--old``) and the candidate (``--new``), both unpacked release packages, and
+
+1. compares their compatibility contracts (``compatibility`` in ``cli/deployment-capabilities.json``,
+   Docs/Compatibility.md): each build must read what the other writes, on every surface;
+2. runs scenarios with the Gateway on the old build and the nodes split between the two:
+
+   * ``MIX-HND-FWD`` / ``MIX-HND-BACK``  a client's partition is handed old -> new / new -> old;
+   * ``MIX-REC-FWD`` / ``MIX-REC-BACK``  a node dies and a node on the other build recovers its
+     partitions from the saves the dead one wrote;
+   * ``MIX-WA-ROLL`` / ``MIX-WA-BACK``   the World Authority on one build serves nodes on the other,
+     then restarts on the nodes' build and loads the global save the first one wrote;
+   * ``MIX-WA-STANDBY``                  SE-2096: the old World Authority hands over to a warm standby on the
+     new build with a short global freeze while the nodes keep sending global commands, then a standby on
+     the old build takes it back (the rollback). No command may fail; the freezes are measured.
+
+It prints ``MIXED-BUILD PASS <result file>`` or ``MIXED-BUILD FAIL <result file>`` and exits 0 only
+on a pass. The result file names both builds by the hash of their plugins, so a pass cannot be
+reused for another pair.
+
+``--expect-refusal`` is for a pair whose contracts do NOT match: the bench then passes when the
+Gateway refuses the new build's node and the old node keeps serving.
+
+``--old-extra`` / ``--new-extra`` add local plugins per build (``node:/path/Plugin`` or
+``wa:/path/Plugin``, as ``CLUSTER_EXTRA_PLUGINS``), to roll another plugin than the cluster's: give
+the same cluster package twice and the two builds of the plugin as extras, and name the two builds
+with ``--old-label`` / ``--new-label`` (the plugin's commits): the deploy tooling matches a result to
+a release by the cluster package's version, or by these labels when another component rolls.
+
+Usage::
+
+    uv run python mixed_bench.py --old ~/pkg/cluster-0.3.41 --new ~/pkg/cluster-0.3.42
+    uv run python mixed_bench.py --old A --new B MIX-HND-FWD          # a selection
+    uv run python mixed_bench.py --old A --new B --expect-refusal
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import random
+import sys
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+OLD, NEW = "old", "new"
+
+
+def contract(package: Path) -> dict | None:
+    """The package's compatibility contract, or None when the build declares none."""
+    path = package / "cli/deployment-capabilities.json"
+    return json.loads(path.read_text()).get("compatibility") if path.is_file() else None
+
+
+def mismatch(a: dict | None, b: dict | None, a_name: str = OLD, b_name: str = NEW) -> str | None:
+    """Why the two contracts may not run together, or None when each reads what the other writes.
+    The rule of Shared/Cluster/Compatibility.cs and of scripts/deploy-octahedron/compat.py."""
+    for side, name in ((a, a_name), (b, b_name)):
+        if not side or not isinstance(side.get("surfaces"), dict):
+            return f"the {name} build declares no compatibility contract"
+    for writer, reader, writer_name, reader_name in ((a, b, a_name, b_name), (b, a, b_name, a_name)):
+        for surface, written in writer["surfaces"].items():
+            if not written["writes"]:
+                continue
+            read = reader["surfaces"].get(surface)
+            if read is None:
+                return f"{surface}: {writer_name} writes {written['writes']}, {reader_name} does not know the surface"
+            low, high = read["reads"]
+            if not low <= written["writes"] <= high:
+                return f"{surface}: {writer_name} writes {written['writes']}, {reader_name} reads {low}-{high}"
+    return None
+
+
+def identity(package: Path, extras: list[str], label: str | None = None) -> dict:
+    """What names a build in the result: its manifest and the hash of every plugin file it loads."""
+    digest = hashlib.sha256()
+    roots = [package / "plugins"] + [Path(entry.partition(":")[2] or entry).expanduser() for entry in extras]
+    for root in roots:
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                digest.update(str(path.relative_to(root)).encode())
+                digest.update(path.read_bytes())
+    manifest = package / "manifest.json"
+    return {"package": str(package), "manifest": json.loads(manifest.read_text()) if manifest.is_file() else None,
+            "extras": extras, "label": label, "plugins": digest.hexdigest(), "compatibility": contract(package)}
+
+
+def _arguments(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("scenarios", nargs="*", help="scenario ids; default: all of them")
+    parser.add_argument("--old", required=True, help="unpacked package of the build that runs now (also the Gateway)")
+    parser.add_argument("--new", required=True, help="unpacked package of the candidate build")
+    parser.add_argument("--old-extra", action="append", default=[], help="extra local plugin of the old build")
+    parser.add_argument("--new-extra", action="append", default=[], help="extra local plugin of the new build")
+    parser.add_argument("--old-label", help="names the old build of the extras in the result, e.g. its commit")
+    parser.add_argument("--new-label", help="names the new build of the extras in the result")
+    parser.add_argument("--expect-refusal", action="store_true",
+                        help="the contracts must not match and the Gateway must refuse the new build")
+    parser.add_argument("--results", help="results directory (default CLUSTER_TEST_RESULTS/mixed-<run id>)")
+    parser.add_argument("--list", action="store_true", help="list the scenarios and exit")
+    return parser.parse_args(argv)
+
+
+ARGS = _arguments(sys.argv[1:]) if __name__ == "__main__" else None
+if ARGS is not None:
+    # The old package is the bench's package: its Gateway, CLI and tools run, as in a real roll. It must
+    # reach hostenv before anything imports it.
+    os.environ["CLUSTER_PACKAGE"] = str(Path(ARGS.old).expanduser().resolve())
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import doctor  # noqa: E402
+import run_suite  # noqa: E402
+from bench import HOST, run_scenario  # noqa: E402
+from cluster import ClusterError, wait_until  # noqa: E402
+from scenarios_core import CLIENT_ID, _character, _join, _lines, _no_reconnect, p1_manual  # noqa: E402
+from scenarios_recovery import p1_sav_05  # noqa: E402
+
+#: build name -> (plugin binaries folder, extra plugins per role); filled per scenario by main().
+BUILDS: dict[str, tuple[Path, dict[str, list[Path]]]] = {}
+
+
+def _extras(entries: list[str], base: dict[str, list[Path]]) -> dict[str, list[Path]]:
+    """The bench's own extras (the test plugin) plus one build's, in CLUSTER_EXTRA_PLUGINS syntax."""
+    plugins = {role: list(folders) for role, folders in base.items()}
+    for entry in entries:
+        role, separator, path = entry.partition(":")
+        roles = [role] if separator and role in plugins else list(plugins)
+        for name in roles:
+            plugins[name].append(Path(path if separator and role in plugins else entry).expanduser())
+    return plugins
+
+
+def assign(bench, builds: dict[str, str]) -> dict[str, str]:
+    """Make every node of this bench load the build ``builds`` names for it, at each start and
+    restart. The returned dict is live: change an entry, then restart that node.
+
+    The CLI installs one plugin folder for all nodes (Config.plugin_binaries). It rewrites a node's
+    Magnetar config at every start, through prepare_magnetar_config, so the folder is swapped there."""
+    cluster = bench.cluster
+    prepare = cluster.prepare_magnetar_config
+
+    def prepare_build(node):
+        cluster.config.plugin_binaries, cluster.config.extra_plugins = BUILDS[builds[node.node_id]]
+        return prepare(node)
+
+    cluster.prepare_magnetar_config = prepare_build
+    bench.exercised(builds=dict(builds))
+    return builds
+
+
+def _mixed(scenario, builds: dict[str, str]):
+    """An existing scenario, run with the nodes on the given builds."""
+
+    def run(bench) -> None:
+        assign(bench, builds)
+        scenario(bench)
+
+    return run
+
+
+def _balance(bench, node: str, owner: int):
+    try:
+        return bench.cluster.node(node, f"/banking-test-status?ownerId={owner}").get("balance")
+    except Exception:  # noqa: BLE001 - a node that does not answer yet is not at the balance
+        return None
+
+
+def _account(bench, label: str, creator: str, readers: tuple[str, ...], balance: int) -> int:
+    """A global command from ``creator`` to the WA, and the WA's broadcast back to ``readers``."""
+    owner = 920940000000000000 + random.randrange(1_000_000)
+    bench.cluster.node(creator, f"/banking-test-create?ownerId={owner}&balance={balance}", "POST")
+    for node in ("wa-1", *readers):
+        try:
+            wait_until(lambda: _balance(bench, node, owner) == balance, 60, f"{node} to hold the account")
+            reached = True
+        except ClusterError:
+            reached = False
+        bench.check(f"{label}: the account {creator} created reached {node}", reached, str(_balance(bench, node, owner)))
+    return owner
+
+
+def _wa_swap(first: str, nodes: str):
+    """The WA on ``first`` serves nodes on ``nodes``, then restarts on the nodes' build."""
+
+    def run(bench) -> None:
+        builds = assign(bench, {"wa-1": first, "node-1": nodes, "node-2": nodes})
+        api = _join(bench)
+        owner = _account(bench, f"WA {first}, nodes {nodes}", "node-1", ("node-1", "node-2"), 1000)
+
+        # A save that holds the account, written by the first build.
+        def saved():
+            operation = str(uuid.uuid4())
+            bench.cluster.node("node-1", f"/plugin-global-save?op={operation}&ms=25000")
+            return wait_until(lambda: bench.cluster.node("node-1", f"/plugin-global-save?op={operation}")["code"],
+                              55, "the answer to the save request") == "Success" or None
+
+        wait_until(saved, 180, f"a global save of the {first} WA")
+        before = bench.cluster.get("/registry/global-saves")
+        bench.record("global-saves-before", before)
+
+        builds["wa-1"] = nodes
+        started = time.time()
+        bench.cluster.restart_node("wa-1")
+        bench.cluster.wait_ready(nodes=["wa-1"])
+        try:
+            wait_until(lambda: _balance(bench, "wa-1", owner) == 1000, 120, "the restarted WA to hold the account")
+            kept = True
+        except ClusterError:
+            kept = False
+        bench.check(f"the {nodes} WA loaded the global state the {first} WA saved", kept, str(_balance(bench, "wa-1", owner)))
+        _account(bench, f"after the swap to {nodes}", "node-2", ("node-1", "node-2"), 2000)
+        bench.check("the client's character is alive after the WA swap", _character(api) is not None)
+        _no_reconnect(bench, "WA swap")
+        bench.exercised(waSwapSeconds=round(time.time() - started, 1))
+
+    return run
+
+
+def _standby(bench) -> str | None:
+    return (bench.cluster.get("/registry/world-authority/standby").get("Standby") or {}).get("Node")
+
+
+def _admin(bench, method: str, path: str, body: dict | None = None) -> dict:
+    headers = {"Idempotency-Key": str(uuid.uuid4())} if method != "GET" else None
+    return bench.cluster._request(method, "/admin/v1" + path, bench.cluster.config.gateway_control, 60,
+                                  body=body, headers=headers)["data"]
+
+
+class _Load:
+    """Global commands from the regular nodes while a swap runs, each timed: a journaled banking transfer
+    from each node in a loop (``/banking-test-command``, the asking node waits for the answer) and a plugin
+    global command (``ExecuteGlobalAsync``) from node-1, both off the node's one control listener
+    (``async=1``), and game-thread balance changes on both nodes (``/test-wa-command-burst``, the production
+    path and timeout: the node's simulation waits for each answer)."""
+
+    def __init__(self, bench, source: int, sink: int, burst: int):
+        self.bench, self.source, self.sink, self.burst = bench, source, sink, burst
+        self.stop = threading.Event()
+        self.rows: list[dict] = []
+        self.lock = threading.Lock()
+        self.threads = [threading.Thread(target=self._banking, args=(node,), daemon=True) for node in ("node-1", "node-2")]
+        self.threads.append(threading.Thread(target=self._plugin, daemon=True))
+
+    def _record(self, kind: str, node: str, started: float, ok: bool, detail: str) -> None:
+        with self.lock:
+            self.rows.append({"kind": kind, "node": node, "start": started, "ms": round((time.time() - started) * 1000),
+                              "ok": ok, "detail": detail[:200]})
+
+    def _outcome(self, node: str, op: str) -> dict:
+        """The outcome of a route started with async=1."""
+        deadline = time.time() + 180
+        while time.time() < deadline:
+            try:
+                # The node's one control listener is busy while a route waits on its frozen game thread: ask again.
+                answer = self.bench.cluster.node(node, f"/test-async-result?op={op}", timeout=30)
+            except Exception:  # noqa: BLE001
+                continue
+            if answer.get("done"):
+                return answer
+            time.sleep(0.1)
+        return {"error": "no outcome in 180 s"}
+
+    def _banking(self, node: str) -> None:
+        while not self.stop.is_set():
+            started, op = time.time(), str(uuid.uuid4())
+            try:
+                self.bench.cluster.node(node, f"/banking-test-command?from={self.source}&to={self.sink}&amount=1"
+                                              f"&operationId={op}&timeoutMs=5000&async=1", "POST", timeout=60)
+                outcome = self._outcome(node, op)
+                self._record("banking", node, started, (outcome.get("result") or {}).get("success") is True,
+                             json.dumps(outcome))
+            except Exception as error:  # noqa: BLE001 - a failed command is the finding
+                self._record("banking", node, started, False, str(error))
+            time.sleep(0.2)
+
+    def _plugin(self) -> None:
+        while not self.stop.is_set():
+            started, op = time.time(), str(uuid.uuid4())
+            try:
+                self.bench.cluster.node("node-1", f"/plugin-global?run=swap&op={op}&async=1", timeout=60)
+                outcome = self._outcome("node-1", op)
+                self._record("plugin", "node-1", started, (outcome.get("result") or {}).get("code") == "Success",
+                             json.dumps(outcome))
+            except Exception as error:  # noqa: BLE001
+                self._record("plugin", "node-1", started, False, str(error))
+            time.sleep(0.5)
+
+    def __enter__(self):
+        for node in ("node-1", "node-2"):
+            self.bench.cluster.node(node, f"/test-wa-command-burst?ownerId={self.burst}&ms=40000", "POST")
+        for thread in self.threads:
+            thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        for thread in self.threads:
+            thread.join(timeout=200)
+
+    def bursts(self) -> dict:
+        """Each node's game-thread burst, once it ended."""
+        return {node: wait_until(lambda node=node: (lambda row: row if row.get("done") else None)(
+                    self.bench.cluster.node(node, "/test-wa-command-burst")), 90, f"the burst on {node}")
+                for node in ("node-1", "node-2")}
+
+
+def _register_plugin_command(bench, node: str) -> bool:
+    try:
+        return bench.cluster.node(node, "/plugin-global?register=1", timeout=5).get("registered") is True
+    except Exception:  # noqa: BLE001 - not up yet
+        return False
+
+
+def _swap(bench, old: str, new: str, source: int, sink: int, burst: int, moved: int, label: str) -> int:
+    """One swap from the serving World Authority ``old`` to the standby ``new`` under load; returns how many
+    units the transfers have moved in all."""
+    wait_until(lambda: _standby(bench) == new, 300, f"{new} waiting as the standby World Authority")
+    started = time.time()
+    with _Load(bench, source, sink, burst) as load:
+        time.sleep(3)
+        operation = _admin(bench, "POST", "/world-authority/swap", {"standby": new})
+        # The test plugin registers its global command at runtime: register it on the new World Authority as
+        # soon as its control server answers, before the thaw sends it the queued commands.
+        registered = False
+        def done():
+            nonlocal registered
+            registered = registered or _register_plugin_command(bench, new)
+            row = _admin(bench, "GET", f"/operations/{operation['operationId']}")
+            return row if row["state"] in ("Succeeded", "Failed") else None
+        result = wait_until(done, 180, f"the swap {label}")
+        time.sleep(5)
+    rows = load.rows
+    bursts = load.bursts()
+    bench.record(f"swap-{label}", {"operation": result, "commands": rows, "bursts": bursts})
+    bench.check(f"{label}: no game-thread command failed or timed out",
+                all(row["failed"] == 0 and row["timedOut"] == 0 and row["sent"] > 0 for row in bursts.values()),
+                json.dumps(bursts))
+    phases = result.get("result") or {}
+    bench.check(f"{label}: the swap succeeded", result["state"] == "Succeeded", json.dumps(result)[:500])
+    freeze = int(phases.get("freezeMs", -1))
+    failed = [row for row in rows if not row["ok"]]
+    during = [row for row in rows if row["start"] >= started + 3]
+    held = [row for row in during if row["ms"] >= 1000]
+    bench.check(f"{label}: no global command failed ({len(rows)} sent, {len(during)} after the freeze began)",
+                not failed and len(during) > 0, json.dumps(failed[:5]))
+    bench.check(f"{label}: commands were held across the freeze, not refused", len(held) > 0,
+                f"{len(held)} held, slowest {max((row['ms'] for row in rows), default=0)} ms")
+    bench.check(f"{label}: the freeze took {freeze} ms", 0 < freeze <= 30000, json.dumps(phases))
+    moved += sum(1 for row in rows if row["kind"] == "banking" and row["ok"])
+    try:
+        wait_until(lambda: _balance(bench, new, sink) == 1 + moved, 60, f"{new} to hold every transfer")
+        exact = True
+    except ClusterError:
+        exact = False
+    bench.check(f"{label}: the new World Authority holds every transfer exactly once ({moved})", exact,
+                f"sink {_balance(bench, new, sink)}, source {_balance(bench, new, source)}")
+    process = bench.cluster.processes.get(old)
+    try:
+        code = process.wait(timeout=60) if process else None
+    except Exception:  # noqa: BLE001 - still running is the failure
+        code = "running"
+    bench.check(f"{label}: the old World Authority exited cleanly", code == 0, str(code))
+    bench.exercised(**{f"freezeMs {label}": freeze, f"phases {label}": phases, f"bursts {label}": bursts,
+                       f"commands {label}": len(rows), f"slowestMs {label}": max((row["ms"] for row in rows), default=0)})
+    return moved
+
+
+def wa_standby(bench) -> None:
+    """SE-2096: the old World Authority with nodes on the new build hands over to a warm standby on the new build,
+    then a standby on the old build takes it back. Global commands run on both nodes all along."""
+    cluster = bench.cluster
+    builds = assign(bench, {"wa-1": OLD, "wa-2": NEW, "node-1": NEW, "node-2": NEW})
+    api = _join(bench)
+    source = _account(bench, "swap source", "node-1", ("node-1", "node-2"), 1_000_000)
+    sink = _account(bench, "swap sink", "node-2", ("node-1", "node-2"), 1)
+    burst = _account(bench, "burst", "node-1", ("node-1", "node-2"), 1000)
+    wait_until(lambda: _register_plugin_command(bench, "wa-1"), 60, "the plugin command on wa-1")
+    spec = cluster.config.node_spec("wa-2", max(node.epoch for node in cluster.config.nodes) + 1, role="WA")
+    cluster.config.nodes.append(spec)
+    standby = {"CLUSTER_WA_STANDBY": "1"}
+    cluster.config.node_env_by_id["wa-2"] = standby
+    try:
+        cluster.start_node("wa-2")
+        moved = _swap(bench, "wa-1", "wa-2", source, sink, burst, 0, f"{OLD}->{NEW}")
+        builds["wa-1"] = OLD
+        cluster.config.node_env_by_id["wa-1"] = standby
+        cluster.start_node("wa-1")
+        _swap(bench, "wa-2", "wa-1", source, sink, burst, moved, f"{NEW}->{OLD}")
+        bench.check("the client's character is alive after both swaps", _character(api) is not None)
+        _no_reconnect(bench, "WA standby swaps")
+    finally:
+        cluster.config.nodes.remove(spec)
+        cluster.config.node_env_by_id.pop("wa-2", None)
+        cluster.config.node_env_by_id.pop("wa-1", None)
+
+
+def refused(bench) -> None:
+    """Contracts that do not match: the Gateway refuses the new build's node, the old one serves."""
+    assign(bench, {"wa-1": OLD, "node-1": OLD, "node-2": NEW})
+    bench.cluster.kill()
+    bench.cluster.prepare(wipe=True)
+    bench.cluster.start(["wa-1", "node-1"])
+    bench.cluster.wait_ready(nodes=["wa-1", "node-1"], serving=True)
+    process = bench.cluster.start_node("node-2")
+    pattern = r"Node admission rejected: compatibility: [^\"]+"
+    try:
+        line = wait_until(lambda: next(iter(_lines(bench, "node-2", pattern) + _lines(bench, "gateway", pattern)), None),
+                          300, "the admission refusal")
+    except ClusterError as error:
+        line = None
+        bench.check("the Gateway refused the new build's node", False, str(error))
+    if line:
+        bench.check("the Gateway refused the new build's node", True, line[-250:])
+    try:
+        process.wait(timeout=120)
+        exited = True
+    except Exception:  # noqa: BLE001 - still running is the failure
+        exited = False
+    bench.check("the refused node exited", exited)
+    registered = json.dumps(bench.cluster.get("/registry/nodes"))
+    bench.check("the refused node is not registered", '"node-2"' not in registered, registered[:300])
+    api = bench.start_client(CLIENT_ID)
+    bench.wait_spawned(CLIENT_ID)
+    bench.check("a client still plays on the old node", _character(api) is not None)
+
+
+def _pair(first: str) -> dict[str, str]:
+    """Source node-1 on ``first``, target node-2 on the other build; the WA stays on the old one."""
+    return {"wa-1": OLD, "node-1": first, "node-2": NEW if first == OLD else OLD}
+
+
+SCENARIOS = {
+    "MIX-HND-FWD": (_mixed(p1_manual, _pair(OLD)), "Handover of a client's partition, old -> new", "mix"),
+    "MIX-HND-BACK": (_mixed(p1_manual, _pair(NEW)), "Handover of a client's partition, new -> old", "mix"),
+    "MIX-REC-FWD": (_mixed(p1_sav_05, _pair(OLD)), "A new node recovers the saves of a dead old node", "mix"),
+    "MIX-REC-BACK": (_mixed(p1_sav_05, _pair(NEW)), "An old node recovers the saves of a dead new node", "mix"),
+    "MIX-WA-ROLL": (_wa_swap(OLD, NEW), "Old WA with new nodes, then the WA restarts on the new build", "mix"),
+    "MIX-WA-BACK": (_wa_swap(NEW, OLD), "New WA with old nodes, then the WA restarts on the old build", "mix"),
+    "MIX-WA-STANDBY": (wa_standby, "The WA swaps to a warm standby on the new build and back, under load", "mix"),
+}
+REFUSAL = {"MIX-REFUSED": (refused, "The Gateway refuses a build whose contract does not match", "mix")}
+
+
+def main(args: argparse.Namespace) -> int:
+    scenarios = REFUSAL if args.expect_refusal else SCENARIOS
+    if args.list:
+        for scenario, (_, title, _) in {**SCENARIOS, **REFUSAL}.items():
+            print(f"{scenario:13} {title}")
+        return 0
+    unknown = [scenario for scenario in args.scenarios if scenario not in scenarios]
+    if unknown:
+        print("unknown scenario(s): " + ", ".join(unknown) + " (see --list)", file=sys.stderr)
+        return 2
+    old, new = (Path(value).expanduser().resolve() for value in (args.old, args.new))
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+    results_root = Path(args.results).expanduser() if args.results else HOST.results / f"mixed-{run_id}"
+    results_root.mkdir(parents=True, exist_ok=True)
+    result_file = results_root / "mixed-bench.json"
+    result = {"run": run_id, "host": os.uname().nodename, "old": identity(old, args.old_extra, args.old_label),
+              "new": identity(new, args.new_extra, args.new_label), "expectRefusal": args.expect_refusal,
+              # A selection proves less than the whole bench: only a complete run may gate a roll.
+              "complete": not args.scenarios, "scenarios": [], "passed": False}
+    result["contract"] = mismatch(result["old"]["compatibility"], result["new"]["compatibility"])
+
+    def finish(passed: bool, reason: str = "") -> int:
+        result["passed"], result["reason"] = passed, reason
+        result_file.write_text(json.dumps(result, indent=2, default=str))
+        if reason:
+            print(reason)
+        print(f"MIXED-BUILD {'PASS' if passed else 'FAIL'} {result_file}")
+        return 0 if passed else 1
+
+    if args.expect_refusal and result["contract"] is None:
+        return finish(False, "the contracts match: nothing to refuse")
+    if not args.expect_refusal and result["contract"] is not None:
+        return finish(False, "the contracts do not match, no online roll: " + result["contract"])
+
+    report = doctor.check()
+    if report["failures"]:
+        return finish(False, "doctor: the host does not meet the contract: " + "; ".join(report["failures"]))
+    (results_root / "host.json").write_text(json.dumps(report, indent=2, default=str))
+
+    for scenario in args.scenarios or list(scenarios):
+        free = run_suite.free_gb()
+        if free < HOST.min_free_gb:
+            return finish(False, f"stopped before {scenario}: {free:.1f} GB available, below the {HOST.min_free_gb} GB floor")
+        function, title, tier = scenarios[scenario]
+
+        def with_builds(bench, function=function):
+            base = dict(bench.cluster.config.extra_plugins)  # the test plugin, built against the old package
+            BUILDS[OLD] = (old / "plugins", _extras(args.old_extra, base))
+            BUILDS[NEW] = (new / "plugins", _extras(args.new_extra, base))
+            function(bench)
+
+        outcome = run_scenario(with_builds, scenario, title, tier, results_root)
+        result["scenarios"].append({"scenario": scenario, "passed": outcome.passed, "seconds": outcome.seconds,
+                                    "error": outcome.error, "exercised": outcome.exercised,
+                                    "failed": [check.label for check in outcome.checks if not check.passed]})
+        print(f"{scenario}: {'PASS' if outcome.passed else 'FAIL'} ({outcome.seconds:.0f} s)", flush=True)
+        doctor.sweep_test_root()
+        time.sleep(3)
+    return finish(all(row["passed"] for row in result["scenarios"]))
+
+
+if __name__ == "__main__":
+    sys.exit(main(ARGS))

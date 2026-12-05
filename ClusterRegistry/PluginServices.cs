@@ -340,8 +340,30 @@ internal sealed partial class DirectGateway
             WriteJson(context, 413, new { error = "plugin request exceeds limit" });
             return;
         }
+        PluginRequest request = ReadJson<PluginRequest>(context);
+        // SE-2096: while a World Authority swap freezes the global commands, an owner lookup for the World
+        // Authority waits for the new one. A node holds its command meanwhile: it learns of the freeze from its
+        // heartbeat within a second, well inside the 3 s held here.
+        if (
+            _globalFrozen
+            && request?.Action == "owner"
+            && request.Target?.Kind == PluginTargetKind.WorldAuthority
+        )
+        {
+            WaitForThaw(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+            if (_globalFrozen)
+            {
+                WriteJson(
+                    context,
+                    200,
+                    PluginResult.Failure(PluginResultCode.Unavailable),
+                    redact: false
+                );
+                return;
+            }
+        }
         var result =
-            _registry?.PluginOperation(ReadJson<PluginRequest>(context))
+            _registry?.PluginOperation(request!)
             ?? PluginResult.Failure(PluginResultCode.Unavailable);
         WriteJson(context, 200, result, redact: false);
     }
