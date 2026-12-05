@@ -6,12 +6,17 @@ through the region relay; client 2 plays on node-2 (region host), client 3 on no
 same netem loss on every rig port as in P2-REGION-LINK-LOSS: the region relay's link to the Gateway is down, its clients
 stay connected to it.
 
-For a 60 s and a 150 s cut, each followed by the link's return:
+For a 60 s and a 150 s cut, each followed by the link's return (client 3 plays across the link: its region relay's
+node link to node-1 drops in the cut and comes back, the rehearsal's frozen cross-region players):
 - during the cut, past 45 s, the Gateway still lists both region relay sessions (relay ``held``);
 - no "Removed the session ... not connected" and no "unknown after reconnect" for them;
 - the relay's reconcile keeps both sessions (none ended on the relay, none removed);
 - afterwards clients 2 and 3 are in the game and move again, and the counts stay right: 1 client on the main relay,
   2 on the region relay, one session per player (SE-2310).
+
+Then a 60 s cut 0.3 s into a handover of client 3's partition to node-2: within 90 s of the return each region client
+moves again or is out of the game (a clean disconnect), never in the world with nothing arriving; one that was
+disconnected rejoins.
 
 Before SE-2330 the 60 s cut ended both region sessions at 45 s and the relay dropped them on its return.
 Knob: ``SE2330_CUTS`` (default ``60,150``).
@@ -34,6 +39,9 @@ from rigconfig import load
 
 CUTS = [int(s) for s in os.environ.get("SE2330_CUTS", "60,150").split(",") if s]
 GRACE_S = 45
+# The time after the link returns within which a held client plays again or is disconnected: the Gateway's
+# not-attached watchdog (30 s) plus a reconnect and slack.
+SETTLE_S = 90
 REGION_CLIENTS = (2, 3)
 REMOVED = r"Removed the session of client (\d+): its client connection is gone"
 UNKNOWN = r"unknown after reconnect|no longer serves it"
@@ -184,6 +192,67 @@ def p2_region_link_hold(bench) -> None:
             detail,
         )
         time.sleep(20)
+    # 3. A 60 s cut 0.3 s into a handover of client 3's partition from node-1 to the region host (the rehearsal's
+    # client mid-handover). Within the stated time after the return every region client is either playing (it moves)
+    # or cleanly disconnected (out of the game); none sits in the world with nothing arriving.
+    label = "60 s cut during a handover"
+    removed0 = len(_lines(bench, "gateway", REMOVED))
+    where = character_place(3)
+    answers: dict = {}
+
+    def hand():
+        try:
+            answers["ok"] = bench.cluster.post(
+                _handover_url(bench, where[1], source=where[0], target="node-2", client=3), timeout=300
+            )
+        except Exception as error:  # noqa: BLE001 - the cut may fail it; recorded
+            answers["error"] = str(error)[:300]
+
+    worker = threading.Thread(target=hand)
+    worker.start()
+    time.sleep(0.3)
+    netem.cut(config, True)
+    time.sleep(60)
+    netem.cut(config, False)
+    returned = time.time()
+    worker.join(320)
+    outcome: dict = {}
+    deadline = returned + SETTLE_S
+    while time.time() < deadline and len(outcome) < len(REGION_CLIENTS):
+        for c in REGION_CLIENTS:
+            if c in outcome:
+                continue
+            if not in_game(bench, c):
+                outcome[c] = {"state": "disconnected", "afterS": round(time.time() - returned, 1)}
+                continue
+            report = bench.move_probe(c)
+            if report["ran"] and report["legs"] and all(leg["moved"] for leg in report["legs"].values()):
+                outcome[c] = {"state": "playing", "afterS": round(time.time() - returned, 1)}
+        time.sleep(5)
+    for c in REGION_CLIENTS:
+        outcome.setdefault(c, {"state": "silent", "afterS": None})
+    results[label] = {
+        "handover": answers,
+        "from": where,
+        "outcome": outcome,
+        "removed": _lines(bench, "gateway", REMOVED)[removed0:][:5],
+        "forced": _lines(bench, "gateway", r"Force reconnect client|not attached .* after region relay")[-5:],
+    }
+    detail = json.dumps(results[label])
+    bench.check(
+        f"{label}: within {SETTLE_S} s of the return every region client plays again or is cleanly disconnected "
+        f"({ {c: o['state'] for c, o in outcome.items()} })",
+        all(o["state"] in ("playing", "disconnected") for o in outcome.values()),
+        detail,
+    )
+    for c, o in outcome.items():
+        if o["state"] == "disconnected":
+            bench.kill_client(c)
+            bench.start_client(c, remote_port=24157 + c, gateway=region_gateway)
+            bench.check(
+                f"{label}: client {c}, disconnected, rejoins through the region relay", bool(bench.wait_spawned(c))
+            )
+
     bench.record("link-hold", results)
     bench.exercised(holdSeconds=hold, cuts=CUTS)
 
@@ -193,7 +262,7 @@ p2_region_link_hold.regular_nodes = 3
 SCENARIOS_REGION_LINK_HOLD = {
     "P2-REGION-LINK-HOLD": (
         p2_region_link_hold,
-        "SE-2330: region relay players keep their sessions through 60 s and 150 s cuts inside the hold",
+        "SE-2330: region relay players through 60 s and 150 s cuts inside the hold, one with a handover in flight",
         "2",
     ),
 }
