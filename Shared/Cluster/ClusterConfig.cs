@@ -467,6 +467,12 @@ public static class ClusterConfig
         // saturated the region link. Fetches come compressed to about 8-10%, so 1 MiB/s is 10-13 MiB/s of entries, a
         // catch-up of 3 GB in about 5 min, and a region host of five nodes stays under 5 MiB/s. Read per fetch.
         ["voxel.regionFetchBytesPerSecond"] = "1048576",
+        // SE-2326: the same cap for a region node that holds or is loading partitions (a warm restart, a node back from a
+        // link cut). Its partitions wait for the catch-up, an idle spare's do not, so it gets four times the share.
+        ["voxel.regionFetchBusyBytesPerSecond"] = "4194304",
+        // SE-2326: how long a node whose voxel replica is behind the World Authority (more than 64 entries, or a storage
+        // not drained yet) holds back its recovery claims so a caught-up node takes them. After this it claims anyway.
+        ["voxel.behindClaimHoldSeconds"] = "120",
         // SE-1893, WORLD AUTHORITY: the voxel journal compaction. Every day at compactAt (HH:mm, empty = no daily run) on
         // the wall clock of compactTimeZone (an IANA id such as Europe/Stockholm, or UTC) the WA saves each storage that
         // has journal entries as a base, one storage per frame, and deletes the entries every active node has applied.

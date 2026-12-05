@@ -3031,18 +3031,11 @@ internal sealed partial class PartitionPersistence
         ReportUnregisteredFinals(client);
         // T-0053: do not announce Serving while the voxel replica is still replaying the journal.
         // Partitions imported onto un-edited terrain fall through it. Bounded, fails open.
+        // SE-2326: the timeout counts from the last progress, so a replay that is still arriving (a region node's,
+        // under voxel.regionFetchBytesPerSecond) is waited for, up to CLUSTER_VOXEL_CATCHUP_MAX_SECONDS in all.
         VoxelJournalService.Instance?.WaitForCatchUp(
-            TimeSpan.FromSeconds(
-                double.TryParse(
-                    Environment.GetEnvironmentVariable("CLUSTER_VOXEL_CATCHUP_SECONDS"),
-                    NumberStyles.Float,
-                    CultureInfo.InvariantCulture,
-                    out double catchUpSeconds
-                )
-                && catchUpSeconds >= 0
-                    ? catchUpSeconds
-                    : 120
-            )
+            TimeSpan.FromSeconds(EnvSeconds("CLUSTER_VOXEL_CATCHUP_SECONDS", 120)),
+            TimeSpan.FromSeconds(EnvSeconds("CLUSTER_VOXEL_CATCHUP_MAX_SECONDS", 1200))
         );
         m_registryReady = true;
         ClusterRuntime.SetNodeState("Serving");
@@ -3601,6 +3594,17 @@ internal sealed partial class PartitionPersistence
         return live;
     }
 
+    private static double EnvSeconds(string name, double fallback) =>
+        double.TryParse(
+            Environment.GetEnvironmentVariable(name),
+            NumberStyles.Float,
+            CultureInfo.InvariantCulture,
+            out double seconds
+        )
+        && seconds >= 0
+            ? seconds
+            : fallback;
+
     private void ReplicationLoop(HttpClient client)
     {
         while (!m_fenced && !m_exitRequested)
@@ -3650,6 +3654,7 @@ internal sealed partial class PartitionPersistence
                             || DateTime.UtcNow >= m_genericRecoveryAfter
                         )
                         && BelowRecoveryCapacity()
+                        && !VoxelBehindHoldsClaims()
                         && !m_closed
                     )
                     {
@@ -3881,6 +3886,28 @@ internal sealed partial class PartitionPersistence
             && AccountingClock.Ready
             && OfflineCompensation.ContentReady
             && SessionClockPatch.AppliedOffsetMilliseconds == TimeOfDayService.OffsetMilliseconds;
+
+    private DateTime m_voxelBehindSince = DateTime.MaxValue;
+
+    /// <summary>
+    /// SE-2326: a node whose voxel replica is behind the World Authority (back from a region link cut, say) claims no
+    /// recovery until it has caught up. A recovery onto stale terrain places the grids against un-edited voxels
+    /// (T-0053), and a player's edit there journals a range read from the stale storage. Another node claims instead.
+    /// Bounded by voxel.behindClaimHoldSeconds: a replica that stays behind that long claims anyway.
+    /// </summary>
+    private bool VoxelBehindHoldsClaims()
+    {
+        if (VoxelJournalService.Instance?.Behind != true)
+        {
+            m_voxelBehindSince = DateTime.MaxValue;
+            return false;
+        }
+        DateTime now = DateTime.UtcNow;
+        if (m_voxelBehindSince == DateTime.MaxValue)
+            m_voxelBehindSince = now;
+        return (now - m_voxelBehindSince).TotalSeconds
+            < ClusterConfig.GetInt("voxel.behindClaimHoldSeconds");
+    }
 
     private bool BelowRecoveryCapacity()
     {
@@ -4455,6 +4482,8 @@ internal sealed partial class PartitionPersistence
                     .ToArray()
                     .Where(pending => owned.All(o => o.Key != pending.Key))
                     .ToArray();
+                // SE-2326: a node that holds partitions catches its voxel journal up at the busy rate.
+                VoxelJournalService.HeldPartitions = owned.Length + pendingClaims.Length;
                 // T-0354: what a queued claim or topology apply makes this node's once the registry has applied it.
                 KeyValuePair<ulong, uint>[] expected = m_apply
                     .Expected()
