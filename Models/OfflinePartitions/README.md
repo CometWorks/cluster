@@ -123,6 +123,8 @@ Where the documents and the code differ, the model follows the code (`main` at `
   same over-credit as `FreshWindow` and is accepted in the code's comment.
 - The compensation cap, skipped profiles (content mismatch) and admin sun steps are left out.
 - The frames between the wake sample and the wake's commit are forfeited, as in the code.
+- A failed load gives the claim back and backs off; after `MaxFailedLoads` of them the partition is
+  held back for good, which stands for the quarantine of SE-1161 and keeps the generation bounded.
 
 ## Switches
 
@@ -161,18 +163,18 @@ All runs have 2 nodes, 1 offline transition, 1 load request and at most 1 failed
 
 | Configuration | Bounds and switches | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `Main.cfg` | `main`; 2 ticks, 1 save, 1 node crash, 1 lost answer | S3, S6, S7, S9 hold | 39,810,989, 9,506,343 | 43 s |
-| `Fixed.cfg` | the three fixes; same bounds | S1 to S9 hold | 27,605,204, 6,538,790 | 30 s |
-| `FixedLive.cfg` | the three fixes; 1 tick, no save, 1 node crash, 1 lost answer; no symmetry | L1 to L4 hold | 2,174,178, 583,308 | 64 s |
+| `Main.cfg` | `main`; 2 ticks, 1 save, 1 node crash, 1 lost answer | S3, S6, S7, S9 hold | 39,810,989, 9,506,343 | 38 s |
+| `Fixed.cfg` | the three fixes; same bounds | S1 to S9 hold | 28,405,684, 6,759,358 | 28 s |
+| `FixedLive.cfg` | the three fixes; 1 tick, no save, 1 node crash, 1 lost answer; no symmetry | L1 to L4 hold | 2,174,178, 583,308 | 65 s |
 | `FixedWaRestart.cfg` | the three fixes; 1 tick, 1 World Authority restart, no crash, nothing lost | S1 to S9 hold | 1,834,782, 433,864 | 3 s |
 | `MainLateClockReply.cfg` | `main`; 1 tick | S8 violated (SE-2211) | 546, 265 | 1 s |
-| `MainRefusedRetry.cfg` | `main`; 1 lost answer | S1 violated (F1) | 45,730, 15,608 | 1 s |
-| `MainSaveBeforeReport.cfg` | `main`; 1 save, 1 node crash | S5 violated (F2) | 81,181, 26,796 | 1 s |
-| `MainSkippedTick.cfg` | `main`; 1 tick, 1 save, 1 node crash | S4 violated (F2) | 327,930, 97,062 | 1 s |
-| `BranchFreshWindow.cfg` | `LateReplyIgnored`, `FreshWindow`; 2 ticks | S3 violated (F3) | 20,549, 8,540 | 1 s |
-| `FixedGatewayRestart.cfg` (manual) | the three fixes; `Fixed.cfg` plus 1 Gateway restart | S1 to S9 hold | 70,811,332, 15,313,375 | 76 s |
+| `MainRefusedRetry.cfg` | `main`; 1 lost answer | S1 violated (F1) | 46,888, 15,900 | 1 s |
+| `MainSaveBeforeReport.cfg` | `main`; 1 save, 1 node crash | S5 violated (F2) | 77,010, 25,527 | 1 s |
+| `MainSkippedTick.cfg` | `main`; 1 tick, 1 save, 1 node crash | S4 violated (F2) | 323,457, 95,531 | 1 s |
+| `BranchFreshWindow.cfg` | `LateReplyIgnored`, `FreshWindow`; 2 ticks | S3 violated (F3) | 26,532, 10,704 | 1 s |
+| `FixedGatewayRestart.cfg` (manual) | the three fixes; `Fixed.cfg` plus 1 Gateway restart | S1 to S9 hold | 70,811,332, 15,313,375 | 65 s |
 
-The CI set takes about two and a half minutes here. Not run: a second offline cycle (two
+The CI set takes about two and a quarter minutes here. Not run: a second offline cycle (two
 transitions, three ticks) and a World Authority restart together with crashes or lost answers. A
 first try at the second, at 2 ticks with one lost answer, passed 230 million distinct states
 without ending and was stopped. Liveness on `main` was not run either.
@@ -181,7 +183,7 @@ without ending and was stopped. Liveness on `main` was not run either.
 
 ### F1. A refused retry of a committed offer thaws a second live copy ([SE-2338](https://tasks.cometworks.se/tasks/SE-2338))
 
-`MainRefusedRetry.cfg`, 16 steps. Node A's offer is committed by the Registry, but A gets no verdict
+`MainRefusedRetry.cfg`, 17 steps. Node A's offer is committed by the Registry, but A gets no verdict
 and asks again with the members frozen. Before the retry arrives, demand loads the partition on node
 B, B reports it and the row is dropped. The retry no longer finds its row, `TakeOffline` refuses it
 because A is not the owner, and A takes the 409 as an ordinary refusal: `AbortOffline` thaws. A and
