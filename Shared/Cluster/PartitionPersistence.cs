@@ -898,6 +898,8 @@ internal sealed partial class PartitionPersistence
         // T-0193: before the drain gate, so a transition already in flight when the node is closed still
         // reaches its verdict (a committed offline row closes, anything else thaws and the drain takes it).
         UpdateOffline();
+        // SE-2039: before the drain gate too, or the drain's memberless release leaves the old save as the newest.
+        ReleaseDestroyed();
         if (m_closed)
         {
             UpdateDrain();
@@ -3885,7 +3887,6 @@ internal sealed partial class PartitionPersistence
 
     /// <summary>UtcNow ticks when the registry first reported this node Closed (T-0048 memberless release gate).</summary>
     private long m_closedAtTicks;
-    private long m_appliedConfigRevision = -1;
 
     /// <summary>
     /// Hands failed recovery claims back to the registry. T-0317: the registry refuses the release (409
@@ -4006,7 +4007,11 @@ internal sealed partial class PartitionPersistence
     /// catalogued (<see cref="ReleaseEmptyRecoveries"/>), and the registry reaps the row. Game thread, right after the
     /// close (the closing grid is out of the census already). Null when queued, else why not.
     /// </summary>
-    internal string ReleaseEmptied(ulong partition)
+    internal string ReleaseEmptied(
+        ulong partition,
+        string cause = "an admin grid delete",
+        string ticket = "#1334"
+    )
     {
         string blocker = EmptyReleaseBlocker(partition);
         if (blocker != null)
@@ -4026,9 +4031,52 @@ internal sealed partial class PartitionPersistence
                 + partition
                 + " generation "
                 + generation
-                + " is empty after an admin grid delete; it is released unowned once its empty Final is catalogued (#1334)"
+                + " is empty after "
+                + cause
+                + "; it is released unowned once its empty Final is catalogued ("
+                + ticket
+                + ")"
         );
         return null;
+    }
+
+    /// <summary>SE-2039: partitions whose last members were destroyed and whose empty Final could not be queued yet. Game thread.</summary>
+    private readonly HashSet<ulong> m_destroyedPartitions = new HashSet<ulong>();
+
+    /// <summary>
+    /// SE-2039: a partition whose last member is closed by anything but the cluster (a plugin such as the Hangar storing
+    /// a grid, the trash, a grinder, a death) is dropped by the next sweep and was never saved again. Its row stayed
+    /// here with the save that still holds the member as its newest; the drain released it, and the next recovery
+    /// loaded the member back: a grid in the Hangar and in the world. It now gets what an admin delete gets
+    /// (<see cref="ReleaseEmptied"/>): its empty Final, a release, and the registry reaps the row. Retried every frame
+    /// while a save or a registry request of the partition is in flight. Off with recovery.releaseDestroyed=false. Game thread.
+    /// </summary>
+    private void ReleaseDestroyed()
+    {
+        ulong[] destroyed = m_partitions.TakeDestroyed();
+        if (ClusterConfig.GetBool("recovery.releaseDestroyed"))
+            m_destroyedPartitions.UnionWith(destroyed);
+        else
+            m_destroyedPartitions.Clear();
+        if (
+            m_destroyedPartitions.Count == 0
+            || m_root == null
+            || m_fenced
+            || RegistryEnabled && !m_registryReady
+        )
+            return;
+        foreach (ulong partition in m_destroyedPartitions.ToArray())
+        {
+            // A cluster delete service queued it itself, or something arrived under the id since (a recovery, an import).
+            if (m_emptyRecoveries.ContainsKey(partition) || m_partitions.HasMembers(partition))
+            {
+                m_destroyedPartitions.Remove(partition);
+                continue;
+            }
+            string blocker = ReleaseEmptied(partition, "its last member was destroyed", "SE-2039");
+            if (blocker == null || !OwnsPartition(partition))
+                m_destroyedPartitions.Remove(partition);
+        }
     }
 
     internal enum EmptyRecoveryStep
@@ -4475,9 +4523,12 @@ internal sealed partial class PartitionPersistence
                         SimulationFrame = MySession.Static?.GameplayFrameCounter ?? -1,
                         SaveFailure = m_lastSaveFailure,
                         Quarantined = QuarantinedPartitionIds(),
+                        // SE-2013: a journal catch-up holds the game thread like a recovery load does, so the
+                        // registry gives it the same long stall budget.
                         RecoveryLoadsPending = m_recoveries.Count
                             + m_censusChecks.Count
-                            + Volatile.Read(ref m_recoveryLoadInFlight),
+                            + Volatile.Read(ref m_recoveryLoadInFlight)
+                            + (VoxelJournalService.Instance?.PendingApplies ?? 0),
                         // T-0059: registry Active is set at registration; placement must wait for Serving.
                         Serving = ClusterRuntime.IsServing,
                         DeploymentRevision = NodeProcessIdentity.Revision,
@@ -4489,21 +4540,11 @@ internal sealed partial class PartitionPersistence
                 double clockReceive = ClusterRuntime.LocalMilliseconds;
                 // §2: the gateway's handover-config document wins; a node that missed the PUT fan-out
                 // (or was relaunched) converges within one heartbeat by pulling it.
-                if (
-                    heartbeat.RootElement.TryGetProperty(
-                        "HandoverConfigRevision",
-                        out JsonElement configRevision
-                    )
-                    && configRevision.ValueKind == JsonValueKind.Number
-                    && configRevision.GetInt64() != m_appliedConfigRevision
-                )
-                {
-                    using JsonDocument config = Get(client, "/registry/handover-config");
-                    // Only latch the revision the node actually applied; latching it regardless turned
-                    // an unreadable document into a permanent, silent divergence (w22, 2026-08-21).
-                    if (ClusterRuntime.ApplyGatewayConfig(config.RootElement))
-                        m_appliedConfigRevision = configRevision.GetInt64();
-                }
+                ClusterRuntime.GatewayConfig.Offer(
+                    heartbeat.RootElement,
+                    () => Get(client, "/registry/handover-config"),
+                    ClusterRuntime.ApplyGatewayConfig
+                );
                 // T-0339 (design C): transfers only where the registry says it applies them; absent on an older registry.
                 m_partitions.RegistryTransfer =
                     !m_transferRefused
@@ -5155,7 +5196,24 @@ internal sealed partial class PartitionPersistence
 
     private readonly HashSet<string> m_foreignDeleteDirectives = new(StringComparer.Ordinal);
 
-    private void ApplyDeletes(HttpClient client) =>
+    private bool m_emptyFoldersSwept;
+
+    private void ApplyDeletes(HttpClient client)
+    {
+        // SE-2226: once per start, the empty partition folders earlier builds left behind (they never removed one).
+        if (!m_emptyFoldersSwept && m_root != null)
+        {
+            m_emptyFoldersSwept = true;
+            System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+            int removed = PartitionSaveFile.RemoveEmptyFolders(Path.Combine(m_root, "saves"));
+            MyLog.Default?.WriteLineAndConsole(
+                "[ClusterPlugin] retention removed "
+                    + removed
+                    + " empty partition folder(s) at start in "
+                    + watch.ElapsedMilliseconds
+                    + " ms"
+            );
+        }
         // T-0340: with the host store the save root is the host's store root - the registry hands this node its host's
         // deletes - and the node's own data dir stays a root: an unmoved save is still catalogued there, held by this node.
         ApplyRetentionDeletes(
@@ -5167,6 +5225,7 @@ internal sealed partial class PartitionPersistence
             m_root,
             m_foreignDeleteDirectives
         );
+    }
 
     /// <summary>
     /// The node side of retention: GET /registry/deletions for <paramref name="node"/>, delete each named file under
@@ -5218,6 +5277,9 @@ internal sealed partial class PartitionPersistence
                 continue;
             }
             File.Delete(location);
+            // SE-2226: the partition's folder goes with its last save; the host store's folders stay (other processes).
+            if (location.StartsWith(legacyRoot, StringComparison.Ordinal))
+                PartitionSaveFile.RemoveIfEmpty(Path.GetDirectoryName(location));
             string tombstone =
                 JsonSerializer.Serialize(
                     new
@@ -6051,15 +6113,19 @@ internal sealed partial class PartitionPersistence
             if (!m_hostStore)
                 File.Delete(final);
         }
-        Directory.CreateDirectory(Path.GetDirectoryName(final));
         string partial = m_hostStore
             ? ClusterProtocol.HostSaveStore.Partial(final, m_node)
             : final + ".part";
-        long offset = File.Exists(partial) ? new FileInfo(partial).Length : 0;
-        if (offset > size)
+        // SE-2226: the partial file holds the folder from here on, so retention cannot remove it under the download.
+        long offset;
+        using (FileStream held = PartitionSaveFile.CreateInFolder(partial, FileMode.OpenOrCreate))
         {
-            File.Delete(partial);
-            offset = 0;
+            offset = held.Length;
+            if (offset > size)
+            {
+                held.SetLength(0);
+                offset = 0;
+            }
         }
         if (offset != 0)
             MyLog.Default?.WriteLineAndConsole(
@@ -8023,10 +8089,11 @@ internal sealed partial class PartitionPersistence
             {
                 if (!File.Exists(stored))
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(stored));
                     string temporary = m_hostStore
                         ? ClusterProtocol.HostSaveStore.Temporary(stored, m_node)
                         : stored + ".tmp";
+                    // SE-2226: the temporary holds the folder until the copy replaces it.
+                    PartitionSaveFile.CreateInFolder(temporary, FileMode.Create).Dispose();
                     File.Copy(location, temporary, true);
                     // T-0340: in the host store a file another node installed meanwhile is the same assigned save.
                     if (m_hostStore)

@@ -16,6 +16,8 @@ internal sealed partial class DirectGateway
         Guid? operationId = null
     )
     {
+        // SE-2096: during a World Authority swap the command goes to the new one.
+        WaitForThaw(TimeSpan.FromSeconds(120)).GetAwaiter().GetResult();
         WorldAuthority authority = _registry!.WorldAuthority();
         if (authority.Node == null || authority.Generation <= 0)
             throw new InvalidOperationException("World Authority is unavailable.");

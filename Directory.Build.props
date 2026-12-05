@@ -18,6 +18,10 @@
          Local, Sources and Profiles (empty = auto-detect) -->
     <MagnetarData></MagnetarData>
 
+    <!-- Copy each plugin build into the Magnetar/Pulsar Local folder after every build
+         (default false: a plain build never deploys; -t:Deploy deploys on demand) -->
+    <DeployPlugin>false</DeployPlugin>
+
     <!-- Linux natives the Gateway links against (Steamworks.NET.dll, libsteam_api.so,
          libEOSSDK-Linux-Shipping.so), as laid out by Build/fetch-linux-dependencies.sh
          (empty = the script's default destination) -->
