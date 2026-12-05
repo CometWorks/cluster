@@ -30,6 +30,11 @@ internal static partial class ClusterSelfTest
             "node-link-hold",
             () => NodeLinkHoldChecks.Run((ok, what) => Assert(ok, "node-link-hold: " + what))
         ),
+        (
+            "voxel-journal-wire",
+            () =>
+                VoxelJournalWireChecks.Run((ok, what) => Assert(ok, "voxel-journal-wire: " + what))
+        ),
         ("offline-save-sections", OfflineSaveSections),
         ("offline-solar-pivots", OfflineSolarPivots),
         ("drain-clock-fallback", DrainClockFallback),

@@ -282,6 +282,13 @@ internal sealed partial class GatewayRegistry
         return hosts.Count == 0 ? 0 : hosts.Values.Max();
     }
 
+    /// <summary>
+    /// For a node's heartbeat answer: its region host's window, 0 on the main host. A region host's nodes cap their voxel
+    /// journal fetches (SE-2326).
+    /// </summary>
+    public double RegionHostHoldSecondsFor(string? host) =>
+        host != null && RegionLinkHosts.TryGetValue(host, out double hold) ? hold : 0;
+
     /// <summary>/admin/v1/regions: per region host its node link (up, held, lost) and the seconds its window has left.</summary>
     public IReadOnlyList<RegionLinkState> LinkLossStatus()
     {
