@@ -14,7 +14,8 @@ plays on node-1; automatic balancing is paused.
    client has a living character on node-2 and its session was never ended, node-2 let the held client go on the
    detach, and nothing on node-2 resumed the old binding.
 
-On package q this lost the client's character (no character and no respawn screen for 180 s).
+On package q this lost the client's character (no character and no respawn screen for 180 s). On 0.3.50 the paused
+line reached the re-adopted client only after the target came back; the scenario reads the client's chat for it.
 """
 
 from __future__ import annotations
@@ -30,6 +31,20 @@ from scenarios_core import _handover_url, _lines, _unadopted_clients
 HOLD_SECONDS = 60
 CLIENT = 1
 TARGET = "node-2"
+
+
+def _paused_line(api, after: int, timeout: float) -> float | None:
+    """When the client's chat showed the held-partition paused line (time.time()), or None within the timeout."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            messages = (api.get_chat_messages(after) or {}).get("messages") or []
+        except Exception:  # noqa: BLE001 - a failed read is retried until the deadline
+            messages = []
+        if any("is paused" in (m.get("Text") or "") for m in messages):
+            return time.time()
+        time.sleep(0.2)
+    return None
 
 
 def p2_freeze_rehandover(bench) -> None:
@@ -86,6 +101,8 @@ def p2_freeze_rehandover(bench) -> None:
             time.sleep(2)
             return None
 
+    api = bench.apis[CLIENT]
+    chat_from = (api.get_chat_messages(0) or {}).get("latest", 0)  # Remote logs chat from its first chat call on
     first["migrate"] = wait_until(migrate, 90, "the pinned migration to be accepted")
     wait_until(lambda: len(gateway_lines(rf"partition={partition} state=imported")) > imported_before or None, 60,
                "the first handover's import")
@@ -94,7 +111,12 @@ def p2_freeze_rehandover(bench) -> None:
     frozen_at = time.time()
     try:
         wait_until(lambda: len(gateway_lines(rf"partition={partition} state=source-readopted")) > readopted_before
-                   or None, 120, "the rollback's re-adopt on the source")
+                   or None, 120, "the rollback's re-adopt on the source", interval=0.2)
+        # SE-2199 (0.3.48/0.3.50 case 1, case 2): the paused line reaches the re-adopted client while the target is
+        # still frozen, not with the notice pass after it returns (42 s).
+        readopted_at = time.time()
+        paused = _paused_line(api, chat_from, 10)
+        first["pausedAfterReadoptS"] = None if paused is None else round(paused - readopted_at, 1)
         wait_until(lambda: len(gateway_lines(r"Node link \S+ (of region relay \S+ )?disconnected")) > link_down_before
                    or None, 90, "the Gateway's node link to the frozen target to time out")
         time.sleep(2)
@@ -112,6 +134,13 @@ def p2_freeze_rehandover(bench) -> None:
     attempts = []
     deadline = time.time() + 180
     while True:
+        # On two hosts the balancer can re-run the first, pinned migration about 1 s after the thaw and commit it
+        # before this step (mr-rig, 0.3.54, 220 ms): that is the next handover to the same target too.
+        now_on = place()
+        if now_on and now_on[0] == TARGET:
+            attempts.append("committed")
+            first["nextBy"] = "balancer"
+            break
         try:
             handover(source, TARGET, partition)
             attempts.append("committed")
@@ -140,6 +169,9 @@ def p2_freeze_rehandover(bench) -> None:
                 len(gateway_lines(rf"partition={partition} state=source-readopted")) > readopted_before,
                 json.dumps(first)[:300])
     bench.check("the client went back without the frozen target's detach ack", restored)
+    bench.check("the re-adopted client read the paused line within 2 s, while the target was frozen",
+                first.get("pausedAfterReadoptS") is not None and first["pausedAfterReadoptS"] <= 2,
+                str(first.get("pausedAfterReadoptS")))
     # Two paths, by a race on one host: after SIGCONT the node either times its old link out first and holds the
     # client (the rig's case, which lost the character before the fix), or reads the rollback's detach queued on that
     # link first and lets the client go at once.

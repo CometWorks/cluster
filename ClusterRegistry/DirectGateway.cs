@@ -544,6 +544,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
             // SE-2197: link-loss windows for the region hosts (relay hosts, CLUSTER_REGION_LINK_HOSTS).
             _registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(options.RegionRelays);
+            // SE-2235: a source held for an unreachable target waits at least the longest region link hold.
+            if (_registry.RegionLinkHosts.Count != 0)
+                HeldSourceFloor = TimeSpan.FromSeconds(
+                    Math.Max(HeldSourceFloor.TotalSeconds, _registry.RegionLinkHosts.Values.Max())
+                );
+            HeldPartitionChanged = HeldPartitionNotice;
             if (_registry.RegionLinkHosts.Count != 0)
                 Console.WriteLine(
                     "Region link loss: "
@@ -6581,6 +6587,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 EnsureCurrentClientSession(session);
                 source = session.Link;
+                session.AdoptedLink = null;
             }
             routeChangeStarted = true;
             if (source != null && !ReferenceEquals(source, target))
@@ -6741,8 +6748,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
     }
 
-    private bool FinishSwitching(ClientSession session, Action completion) =>
-        FinishSwitching(
+    private bool FinishSwitching(ClientSession session, Action completion)
+    {
+        bool healthy = FinishSwitching(
             session.RelayLock,
             () => RouteHealthy(session),
             () => EnsureAttachedBindingCurrent(session),
@@ -6755,6 +6763,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         + $"{failure.Message}; ending the switch as unhealthy"
                 )
         );
+        // SE-2199: the held-partition lines that waited for this switch, or that it overtook.
+        if (healthy)
+            HeldLinesAfterSwitch(session);
+        return healthy;
+    }
 
     /// <summary>
     /// The end of every backend switch: clears <c>SwitchingBackend</c> and runs <paramref name="completion"/> under
@@ -11080,6 +11093,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 );
                 adopt.EnsureSuccessStatusCode();
                 adoptedOnTarget.Add(each);
+                MarkAdopted(each);
             }
             LogTransfer(transferId, partition, "adopted");
 
@@ -11380,7 +11394,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // SE-2199 (mr-design's freeze case 1): the paused line went out 41 ms before the re-adopt, to a client
                 // that was no player on the source yet, and was lost. It goes out once the clients are back.
                 if (!targetFenced && captured)
-                    AnnounceHeld(transferId, partition);
+                    AnnounceHeld(transferId, partition, switchedSessions.Select(x => x.ClientId));
                 bool sourceHadNoCapture = false;
                 if (captured && targetFenced)
                 {
@@ -12211,6 +12225,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         if (
             TargetDiedMidHandover(handover, action, targetNodeLive)
             && !_declaredDeadTargets.TryRemove(handover.Id, out _)
+            && !registry.DiedOfLinkLoss(handover.TargetNode, handover.TargetEpoch)
         )
             registry.RecordValidationAbort(
                 handover.Partition,
@@ -12414,14 +12429,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     }
 
     /// <summary>The paused line of a held source, unless reconciliation released it meanwhile.</summary>
-    private void AnnounceHeld(string transferId, ulong partition)
+    private void AnnounceHeld(
+        string transferId,
+        ulong partition,
+        IEnumerable<ulong>? clients = null
+    )
     {
         lock (_heldPartitions)
             if (
                 _heldSources.ContainsKey(transferId)
                 && _heldPartitions.TryAdd(transferId, partition)
             )
-                RaiseHeld(partition, true);
+                RaiseHeld(partition, true, clients);
     }
 
     private void NoteReleased(string transferId)
@@ -12431,8 +12450,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 RaiseHeld(partition, false);
     }
 
-    private void RaiseHeld(ulong partition, bool held)
+    private void RaiseHeld(ulong partition, bool held, IEnumerable<ulong>? clients = null)
     {
+        if (clients != null)
+            NoteHeldClients(partition, clients);
         try
         {
             HeldPartitionChanged?.Invoke(partition, held);
@@ -12672,11 +12693,24 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     $"source adopt answered HTTP {(int)adopt.StatusCode}: "
                         + HandoverImportException.FirstLine(await adopt.Content.ReadAsStringAsync())
                 );
+            MarkAdopted(session);
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
         {
             throw new TimeoutException("the source did not take the client back in time");
         }
+    }
+
+    /// <summary>
+    /// SE-2199 (mr-design's package v): the client is a player on the node of its current link, although the handover
+    /// that took it there keeps its switch open until the commit or the rollback ends. A held-partition line can reach it
+    /// there now (the tee wait for a silent source, the re-adopt on a held source). The node's answer to the adopt is
+    /// the proof, not the relay's attach state (0.3.48: that lagged on every client linked to one of the nodes).
+    /// </summary>
+    private static void MarkAdopted(ClientSession session)
+    {
+        lock (session.RelayLock)
+            session.AdoptedLink = session.Link;
     }
 
     private async Task<bool> PostCleanup(string url)
@@ -14984,6 +15018,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public long AttachingIdentityId;
         public long AttachedAdmissionGeneration;
         public long AttachedIdentityId;
+
+        /// <summary>
+        /// SE-2199: the link of the node that adopted the client while its switch is still open; cleared by the next
+        /// switch. Guarded by RelayLock.
+        /// </summary>
+        public NodeLink? AdoptedLink;
         public bool SwitchingBackend
         {
             get => _switchingBackend;

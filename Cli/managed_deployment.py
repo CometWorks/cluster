@@ -283,7 +283,7 @@ def convert(root: Path, source: Path, destination: Path) -> dict:
 
 
 REGION_NOTICE_KEYS = frozenset({"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText",
-                                "reconnectGraceSeconds"})
+                                "pausedText", "resumedText", "reconnectGraceSeconds"})
 REGION_NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")
 
 
