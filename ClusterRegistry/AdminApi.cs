@@ -47,6 +47,8 @@ internal sealed partial class DirectGateway
         ["playerAccessLobby"] = "v1",
         ["lobbyAnchor"] = "v1",
         ["lobbyMove"] = "v1",
+        ["lobbyPartition"] = "v1",
+        ["lobbySpawn"] = "v1",
         ["offlinePartitions"] = "v1",
         ["roll"] = "v1",
     };
@@ -328,6 +330,16 @@ internal sealed partial class DirectGateway
         )
         {
             WriteAdminEnvelope(context, _registry.LobbyStatus());
+            return;
+        }
+        if (
+            path.Equals(
+                Admin.AdminProtocol.RoutePrefix + "/lobby/site",
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
+        {
+            WriteAdminEnvelope(context, PreviewLobbySite());
             return;
         }
         if (

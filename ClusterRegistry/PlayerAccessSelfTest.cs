@@ -288,18 +288,19 @@ internal static partial class SelfTest
                 null,
                 out _
             );
-            registry.ReserveLobby(op, new(0, grid, 21));
+            registry.ReserveLobby(op, new(0, grid, Position: new(100, 2, 0)));
             Assert(
                 registry.AcceptLobby(
-                    registry.PendingLobby!,
+                    registry.MarkLobbyDispatched(registry.PendingLobby!),
                     node,
                     new("ready", grid, 21, owner.Generation, "Lobby", 100, 2, 0, null)
                 )
             );
-            var report = new AccessLobbyReport(grid, authority.AuthorityGeneration, new(100, 3, 0));
+            // Placing the station is a relocation, so its node reports that relocation's revision.
+            var report = new AccessLobbyReport(grid, authority.AuthorityGeneration, new(100, 3, 0), MoveRevision: 1);
             void Report(AccessLobbyReport? status) =>
                 registry.Heartbeat(node.Node, node.Epoch, [], liveness: true, accessLobby: status);
-            Report(report with { MoveRevision = 1 });
+            Report(report with { MoveRevision = 0 });
             Assert(registry.ResolveAccessLobby(9) == null);
             Report(report with { Generation = 0 });
             Assert(registry.ResolveAccessLobby(9) == null);
