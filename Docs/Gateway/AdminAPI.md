@@ -406,10 +406,12 @@ The [lobby anchor contract](Lobby.md) defines the versioned read and write used 
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /admin/v1/lobby` | `LobbyStatus`: revision, nullable anchor (grid, live partition, name, position, `moveRevision`, `dedicated`), serving owner and state; query scope |
+| `GET /admin/v1/lobby` | `LobbyStatus`: revision, nullable anchor (grid, live partition, name, position, `moveRevision`, `dedicated`), serving owner, state and, with `lobbySpawn=v1`, the nullable guest landing `spawn`; query scope |
 | `PUT /admin/v1/lobby` | `LobbyUpdate`: an existing grid by ID or a blueprint, with an optional position; places the station alone in a dedicated lobby partition. Manage scope, `Idempotency-Key`, `expectedRevision` |
 | `GET /admin/v1/lobby/site` | `LobbySite`: the site an automatic placement would choose now, or null with the reason; query scope |
 
 `lobbyPartition=v1` advertises the dedicated partition, the optional position, the `lobby` flag of
-`PartitionSummary` and `GET /lobby/site`. Operation results and error codes are listed in
+`PartitionSummary` and `GET /lobby/site`. `lobbySpawn=v1` (contract 0.17.0) adds `LobbyStatus.spawn` and the
+`spawn*` keys of the `PUT /lobby` result: the respawn block guests land at, how it was chosen and what to fix
+([Lobby.md](Lobby.md#guest-landing)). Operation results and error codes are listed in
 [Lobby.md](Lobby.md#operation-results-and-errors).

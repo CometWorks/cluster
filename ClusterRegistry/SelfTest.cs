@@ -208,6 +208,7 @@ internal static partial class SelfTest
         ("admin-contract", TestAdminContract),
         ("client-diagnostics", TestClientDiagnostics),
         ("lobby-anchor", TestLobbyAnchor),
+        ("lobby-spawn", TestLobbySpawn),
         ("offline-admin", TestOfflineAdmin),
         ("executor-contract", TestExecutorContract),
         ("executor-spawning-receipt", TestExecutorSpawningBeforeReceipt),

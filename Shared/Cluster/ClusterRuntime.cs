@@ -1094,6 +1094,7 @@ public static class ClusterRuntime
                             LocalSendMilliseconds = clockSend,
                             Serving = IsServing,
                             AccessLobby = AdminSafeZones.AccessLobby,
+                            LobbySpawn = AdminSafeZones.LobbySpawn,
                             DeploymentRevision = NodeProcessIdentity.Revision,
                             ConfigurationVerified = NodeProcessIdentity.Verified,
                             ConfigurationFailure = NodeProcessIdentity.Failure,
