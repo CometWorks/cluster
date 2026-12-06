@@ -224,6 +224,7 @@ internal static partial class SelfTest
         ("managed-recovery", TestManagedRecovery),
         ("managed-recovery-update", TestManagedRecoveryUpdate),
         ("plugin-sdk-requirement", TestPluginSdkRequirement),
+        ("control-body-stall", TestControlBodyStall),
         ("admin-auth", TestAdminAuth),
         ("admin-events", TestAdminEvents),
         ("admin-operations", TestAdminOperations),
