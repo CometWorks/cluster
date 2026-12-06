@@ -41,6 +41,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness |
 | `GET /admin/v1/world-authority` | WA incarnation: node, epoch, authority generation, lease |
 | `GET /admin/v1/partitions` | read-only partition map (owner node/epoch/generation, lease, recovering, quarantined, retired, `lobby` for the partition in lobby mode) for the UI; partition mutations stay internal |
+| `GET /admin/v1/partitions/at?x=&y=&z=` | `PartitionAtPosition`: the partition (online or offline) whose envelope (D + m online, D offline) holds a world position, or the nearest one, with its node and the distance to the envelope; see [Partition at a position](#partition-at-a-position) |
 | `GET /admin/v1/snapshots` | snapshot manifests, newest first: kind, cluster time, partition/global/voxel coverage, dirty set |
 | `GET /admin/v1/recovery-readiness` | newest reconstructible snapshot, partition/global/voxel coverage, rollback exposure, replica-host floor, missing artifacts, Registry store durability (registry.db checkpoint time, commits, WAL bytes) |
 | `GET /admin/v1/events?cursor=N&limit=M` | ordered event/audit tail: phase changes, node lifecycle transitions, alarms, admin audit records. Resume with the returned `nextCursor`; a gap between the cursor and the first event means bounded retention truncated the tail |
@@ -302,7 +303,7 @@ CLUSTER_GATEWAY_URL=http://127.0.0.1:29416 \
 ```
 
 Reads: `health`, `capabilities`, `status`, `plan`, `recovery-readiness`, `nodes`,
-`world-authority`, `partitions`, `snapshots`, `config`, `clients`, `bans`,
+`world-authority`, `partitions`, `partition-at X Y Z`, `snapshots`, `config`, `clients`, `bans`,
 `chat-history [--cursor N] [--limit M]`, `ship-storage-takes`, `events [--cursor N] [--limit M]`,
 `operations [--limit M]`, `operation ID`,
 `diag [--depth D] [--node N] [--partition P] [--player S] [--entity E] [--limit M] [--cursor C]`.
@@ -336,7 +337,8 @@ when set. Exit codes are deterministic: `0` success, `2` usage, `3` authorizatio
   manifest, artifact store, TTL, scope-guarded delete), `lifecycle-request` (node-link
   protocol), and the node-control sections `node-control-ids`, `-states`, `-policy`,
   `-remove-recycle`, `-force`, `-history`, `-hosts-file`, `-selectors` (with the
-  node-control routes and the managed read-only case in `admin-contract` and `admin-operations`).
+  node-control routes and the managed read-only case in `admin-contract` and `admin-operations`),
+  and `partition-at` (the cover rules; its route and scope are checked in `offline-admin`).
 - `ClusterRegistry.Cli --self-test` asserts the parser, the exit-code table, and the
   **static parity sweep**: the CLI command registry maps 1:1 onto
   `AdminProtocol.Operations` and every spelling parses to its operation's method+route,
@@ -415,3 +417,30 @@ The [lobby anchor contract](Lobby.md) defines the versioned read and write used 
 `spawn*` keys of the `PUT /lobby` result: the respawn block guests land at, how it was chosen and what to fix
 ([Lobby.md](Lobby.md#guest-landing)). Operation results and error codes are listed in
 [Lobby.md](Lobby.md#operation-results-and-errors).
+
+## Partition at a position
+
+Contract 0.18.0 adds `features.partitionAt == "v1"` and `GET /admin/v1/partitions/at?x=&y=&z=` (query scope; world
+coordinates in metres). It answers which partition's neighbourhood holds a position, so a caller can act there (create
+a grid, inspect, clean up) on the node that already simulates it. A grid created anywhere belongs to its creating node
+first; when it lands inside another node's envelope, the co-location pass moves it a few seconds later.
+
+An online partition **covers** the position when the position is within the co-location envelope D + m (sync distance
+plus margin) of one of its member spheres. That is the gap the co-location pass measures between two partitions, taking
+the position as a point. An offline partition covers it within the sync distance D, the distance at which a static grid
+wakes it. A partition without member spheres (a node that predates them) is judged by its bounding sphere.
+The bounding sphere is not used otherwise, since a spread-out partition's sphere holds kilometres of empty space. The
+co-location pass also adds a closing-speed lookahead, so a fast partition may join a new grid from further out.
+
+Sources are the Gateway's last complete partition report pass and the offline partition rows:
+
+- An online partition uses the envelope of its node's report, and `node` is that node as of the pass (`ageSeconds`).
+- An offline partition has no `node`. A partition the pass lists while its offline row still stands is mid-load and
+  counts as online.
+- Among covering partitions an online one wins, since it is already simulated (a woken offline partition normally loads
+  on the node of the partition that woke it). Then the smallest `distance` wins, then the lower id.
+- When nothing covers, `partition` is the nearest one with `covered: false`, or null when no partition is known.
+
+`distance` is metres from the position to the envelope's edge (negative inside) and `envelope` the D + m or D applied.
+Errors: `invalid_arguments` 400 for a missing or non-finite coordinate, `partition_reports_unavailable` 503 before the
+first complete pass. CLI spelling: `partition-at X Y Z`.

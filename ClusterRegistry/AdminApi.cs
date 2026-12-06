@@ -50,6 +50,7 @@ internal sealed partial class DirectGateway
         ["lobbyPartition"] = "v1",
         ["lobbySpawn"] = "v1",
         ["offlinePartitions"] = "v1",
+        ["partitionAt"] = "v1",
         ["roll"] = "v1",
     };
 
@@ -241,6 +242,16 @@ internal sealed partial class DirectGateway
         )
         {
             WriteAdminEnvelope(context, _registry.AdminPartitions());
+            return;
+        }
+        if (
+            path.Equals(
+                Admin.AdminProtocol.RoutePrefix + "/partitions/at",
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
+        {
+            AdminPartitionAt(context);
             return;
         }
         if (
