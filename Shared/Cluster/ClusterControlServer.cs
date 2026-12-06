@@ -430,6 +430,9 @@ internal sealed partial class ClusterControlServer
                                 detail = ClusterRuntime.NodeStateDetail,
                                 pid = Environment.ProcessId,
                                 attached = m_partitions != null,
+                                // SE-2345: owned partitions whose local saves the catalogue does not have.
+                                catalogueLag = m_persistence?.CatalogueLagging()
+                                    ?? Array.Empty<object>(),
                             }
                         )
                     )
@@ -3121,6 +3124,9 @@ internal sealed partial class ClusterControlServer
                             ?? throw new ArgumentException("fetchFrom needs a sha256")
                     );
                 int count = Import(body, partition, transferId, generation);
+                // SE-2263: the Gateway commits (thaws the grids) only after this answer.
+                if (transferId.HasValue)
+                    VoxelJournalService.Instance?.WaitForFence(transferId.Value, partition);
                 WriteText(context, 200, "imported " + count + " entities\n");
                 return;
             }
@@ -4025,6 +4031,14 @@ internal sealed partial class ClusterControlServer
                         + partitionId
                         + " has an unanswered registry apply: capture refused"
             );
+        // SE-2311: a recovery load still adopting its slices has not set the partition's generation, so the check below
+        // refused the transfer with a 500 that counted toward the handover backoff. Nothing is frozen yet: 409, retry.
+        if (transferId.HasValue && m_persistence.RecoveryLoading(partitionId))
+            throw new RegistryApplyPendingException(
+                "Partition "
+                    + partitionId
+                    + " is still loading from its recovery claim: capture refused, retry"
+            );
         PartitionManager.Partition partition = m_partitions.Get(partitionId);
         // ClientPartitions lists every ONLINE player controlling an entity here, and a disconnected
         // player's body re-binds as an online player on every warm boot - which made any partition
@@ -4122,7 +4136,9 @@ internal sealed partial class ClusterControlServer
                 pluginStates = PluginHandoverService.Leaving(
                     transfer.PluginGrids,
                     fast,
-                    transfer.Asleep
+                    transfer.Asleep,
+                    // SE-2263: after the freeze, so the drills have stopped cutting.
+                    VoxelJournalService.Instance?.CaptureFence(entities)
                 );
             }
             byte[] networkState = System.Text.Encoding.UTF8.GetBytes(
@@ -7031,6 +7047,14 @@ internal sealed partial class ClusterControlServer
             bool.TryParse(context.Request.QueryString["clientless"], out bool parsedClientless)
             && parsedClientless;
         ulong[] expected = ParseClients(context.Request.QueryString["clients"]);
+        if (transferId.HasValue)
+        {
+            PluginHandoverService.Split(state, out string preparedStates);
+            VoxelJournalService.Instance?.ExpectFence(
+                transferId.Value,
+                PluginHandoverService.VoxelFence(preparedStates)
+            );
+        }
         InvokePhase(
             "prepare_import",
             transferId,
