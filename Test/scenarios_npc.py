@@ -21,10 +21,10 @@ One regular node + WA, no client. Probes far out, each alone in its partition (t
 #1379, one cleanup policy on the same sweep, by the big owners of each top-level grid:
 
 * ``P2-GRID-CLEANUP`` - one grid of each class, each alone in its partition, sweep every 5 s, npc.unvisitedMinutes=2,
-  cleanup.unownedMinutes=1, gapRemovalFactor=4, npc.sweepKeepFactions="OCT,RLWE" (RLWE stands in for the Octahedron's
-  OCT: the test world has no OCT faction). Never removed: KEEP (static, owned by RLWE's founder), PLAYER (owned by a
+  cleanup.unownedMinutes=1, gapRemovalFactor=4, npc.sweepKeepFactions="OCT,FCTM" (FCTM stands in for the Octahedron's
+  OCT: the test world has no OCT faction). Never removed: KEEP (static, owned by FCTM's founder), PLAYER (owned by a
   player identity), LANE (static, ownerless: the trade lane computers). After 120 s unvisited: MES (SPRT's founder, MES's
-  storage key), NOKEY (SPRT's founder, no key: a piece split off an MES grid) and FOREIGN (GCMU's founder). After 60 s:
+  storage key), NOKEY (SPRT's founder, no key: a piece split off an MES grid). FOREIGN (the non-default GCMU faction) stays. After 60 s:
   DROP (ownerless, dynamic). After 15 s: DEBRIS (ownerless, built by the player identity, inside the gap band). Never
   removed by the sweep (SE-2152): GE_STATION (SPRT's founder) and GE_MODULE (ownerless, dynamic), the two grids of one
   registered vanilla global encounter in the gap band, as a Factorum station and its Prototech Module; once the kept
@@ -118,7 +118,8 @@ def _count(bench, x: float, radius: float = 500) -> dict:
 
 
 def _spawn(bench, x: float, npc: bool) -> dict:
-    return bench.cluster.node(NODE, f"/trash-test-spawn?x={x}&y=0&z=0&static=false&blocks=8&npc={str(npc).lower()}", "POST")
+    owner = bench.cluster.node(NODE, "/faction-test-status?tag=SPRT")["founderId"] if npc else 0
+    return bench.cluster.node(NODE, f"/trash-test-spawn?x={x}&y=0&z=0&static=false&blocks=8&npc={str(npc).lower()}&owner={owner}", "POST")
 
 
 def _home(bench, grid: int) -> int:
@@ -222,12 +223,12 @@ CLEANUP_X = 1_200_000.0
 CLEANUP_SPACING = 40_000.0
 # name: (class, removal limit in s or None = never, spawn query)
 CLEANUP_PROBES = {
-    "KEEP": ("keep faction (OCT stand-in), static", None, "static=true&npc=true&owner={RLWE}"),
+    "KEEP": ("keep faction (OCT stand-in), static", None, "static=true&npc=true&owner={FCTM}"),
     "PLAYER": ("player-owned", None, "npc=true&owner={player}"),
     "LANE": ("ownerless, static (trade lane computer)", None, "static=true&builtBy=0"),
     "MES": ("MES-spawned (storage key)", 120, "npc=true&owner={SPRT}&mesKey=true"),
     "NOKEY": ("MES faction, no key (split-off piece)", 120, "npc=true&owner={SPRT}"),
-    "FOREIGN": ("foreign NPC faction", 120, "npc=true&owner={GCMU}"),
+    "FOREIGN": ("non-default NPC faction", None, "npc=true&owner={GCMU}"),
     "DROP": ("ownerless, dynamic (container drop)", 60, "builtBy=0"),
     "DEBRIS": ("ownerless, built by the player, in a gap band", 15, "builtBy={player}"),
     # SE-2152: the two grids of one global encounter, in the gap band: a Factorum station and its Prototech Module.
@@ -236,7 +237,7 @@ CLEANUP_PROBES = {
     # with no NPC-built block loses the flag at load, which drops it from the NPC claim system and strips its encounter.
     "GE_MODULE": ("global encounter, ownerless, dynamic", None, "builtBy={SPRT}&encounter={encounter}"),
 }
-CLEANUP_KINDS = {"KEEP": "keep", "LANE": "unowned", "MES": "npc", "NOKEY": "npc", "FOREIGN": "npc", "DROP": "unowned", "DEBRIS": "unowned",
+CLEANUP_KINDS = {"KEEP": "keep", "LANE": "unowned", "MES": "npc", "NOKEY": "npc", "FOREIGN": "keep", "DROP": "unowned", "DEBRIS": "unowned",
                  "GE_STATION": "npc", "GE_MODULE": "unowned"}
 ENCOUNTER_PROBES = ("GE_STATION", "GE_MODULE")
 LATE_SECONDS = 20  # one 5 s sweep + one 10 s unvisited step + slack
@@ -247,7 +248,7 @@ def p2_grid_cleanup(bench) -> None:
     selftest = bench.cluster.node(NODE, "/self-test?section=npc-census")
     bench.check("node self-test npc-census (kinds, removal rules, cleanup.* knobs)", selftest.get("ok") is True, json.dumps(selftest)[:300])
     bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false"}))
-    owners = {tag: bench.cluster.node(NODE, f"/faction-test-status?tag={tag}").get("founderId") for tag in ("SPRT", "GCMU", "RLWE")}
+    owners = {tag: bench.cluster.node(NODE, f"/faction-test-status?tag={tag}").get("founderId") for tag in ("SPRT", "GCMU", "FCTM")}
     owners["player"] = bench.cluster.node(NODE, "/identity-test-create?name=cluster-1379-player", "POST").get("identityId")
     bench.record("owners", owners)
     _require(bench, "setup: the factions' founders and the player identity exist", all(owners.values()), json.dumps(owners))
@@ -259,7 +260,7 @@ def p2_grid_cleanup(bench) -> None:
     bench.record("gap", bench.cluster.node(NODE, f"/npc-test-gap?minX={gap_min_x}", "POST"))
     # The rules are live before the first spawn, so each grid's unvisited count starts at its spawn.
     bench.record("config-sweep", bench.cluster.handover_config({
-        "npc.sweepSeconds": "5", "npc.unvisitedMinutes": "2", "npc.gapRemovalFactor": "4", "npc.sweepKeepFactions": "OCT,RLWE",
+        "npc.sweepSeconds": "5", "npc.unvisitedMinutes": "2", "npc.gapRemovalFactor": "4", "npc.sweepKeepFactions": "OCT,FCTM",
         "cleanup.unownedMinutes": "1"}))
     # The gateway's fan-out can reach the node tens of seconds later; a count that starts before the sweep runs makes
     # every gap removal late.
@@ -274,7 +275,7 @@ def p2_grid_cleanup(bench) -> None:
             fill["encounter"] = probes[name]["encounter"]
     bench.record("probes", probes)
     grids = {name: int(probe["grid"]) for name, probe in probes.items()}
-    expected_owner = {"KEEP": owners["RLWE"], "PLAYER": owners["player"], "MES": owners["SPRT"], "NOKEY": owners["SPRT"], "FOREIGN": owners["GCMU"],
+    expected_owner = {"KEEP": owners["FCTM"], "PLAYER": owners["player"], "MES": owners["SPRT"], "NOKEY": owners["SPRT"], "FOREIGN": owners["GCMU"],
                       "GE_STATION": owners["SPRT"]}
     shape = {name: probes[name].get("bigOwners") == ([expected_owner[name]] if name in expected_owner else []) for name in order}
     shape["MES key"] = probes["MES"].get("mesKey") is True and probes["NOKEY"].get("mesKey") is False
@@ -327,7 +328,7 @@ def p2_grid_cleanup(bench) -> None:
 
     def kept_counts() -> dict:
         rows = _grid_rows(bench)
-        return {name: rows.get(grids[name], {}).get("u") or 0 for name in ("KEEP", "LANE", *ENCOUNTER_PROBES)}
+        return {name: rows.get(grids[name], {}).get("u") or 0 for name in ("KEEP", "FOREIGN", "LANE", *ENCOUNTER_PROBES)}
     try:
         kept = wait_until(lambda: (lambda k: k if min(k.values()) >= overdue else None)(kept_counts()), 60, "the kept grids overdue in the census")
     except ClusterError:
@@ -367,7 +368,7 @@ WRECK_FAR = {
     "K_BIG": ("ownerless armor, 60 blocks", None, "builtBy=0&blocks=60"),
     "K_COSTLY": ("ownerless armor + 3 uncharged batteries (3 blocks not cheap)", None, "builtBy=0&batteries=3&charge=0"),
     "K_STATIC": ("ownerless armor, static", None, "builtBy=0&static=true"),
-    "K_KEEP": ("kept faction (OCT stand-in), dynamic", None, "npc=true&owner={RLWE}&charge=0"),
+    "K_KEEP": ("kept faction (OCT stand-in), dynamic", None, "npc=true&owner={FCTM}&charge=0"),
 }
 # Around a viewed camera (a player position with ClientId 0): (what, phase, query, metres from the camera along x, y).
 WRECK_NEAR = {
@@ -406,7 +407,7 @@ def p2_wreck_cleanup(bench) -> None:
     # The #1379 sweep and offlining off while the fixture is built; the node's sim ratio pinned at 1.0 (normal regime).
     bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false"}))
     bench.cluster.node(NODE, "/save-test?simRatio=1.0", "POST")
-    owners = {tag: bench.cluster.node(NODE, f"/faction-test-status?tag={tag}").get("founderId") for tag in ("SPRT", "RLWE")}
+    owners = {tag: bench.cluster.node(NODE, f"/faction-test-status?tag={tag}").get("founderId") for tag in ("SPRT", "FCTM")}
     owners["player"] = bench.cluster.node(NODE, "/identity-test-create?name=cluster-1390-player", "POST").get("identityId")
     bench.record("owners", owners)
     _require(bench, "setup: the factions' founders and the player identity exist", all(owners.values()), json.dumps(owners))
@@ -419,7 +420,7 @@ def p2_wreck_cleanup(bench) -> None:
                              for row in bench.cluster.node(NODE, "/position-registry")), 60)
     _require(bench, "setup: node-1's position registry holds the viewed camera", seen)
     bench.record("config-wreck", bench.cluster.handover_config({
-        "cleanup.wreckSeconds": str(WRECK_SECONDS), "npc.sweepKeepFactions": "OCT,RLWE"}))
+        "cleanup.wreckSeconds": str(WRECK_SECONDS), "npc.sweepKeepFactions": "OCT,FCTM"}))
     probes = {}
     for i, (name, (_, _, query)) in enumerate(WRECK_FAR.items()):
         q = query.format(**owners)

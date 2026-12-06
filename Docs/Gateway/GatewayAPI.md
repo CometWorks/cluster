@@ -81,7 +81,8 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   one row per entity id (online wins; `u` = seconds online with no player within `npc.visitRadius`, the smaller of
   two reports). `ageSeconds` = since that pass. 503 before the first complete pass. Every node polls it every 5 s
   and publishes `Count(x, y, z, radius)` in-process for the mod-mes plugin (`Shared/Cluster/NpcCensusService.cs`).
-  #1379: a row also has `k`, the node's cleanup kind (`keep` = a faction of `npc.sweepKeepFactions` or a trade station,
+  #1379: a row also has `k`, the node's cleanup kind (`keep` = a non-default faction, a faction with human members,
+  a faction listed in `npc.sweepKeepFactions`, or a protected trade station,
   `npc`, `unowned` = no big owner: drops, debris; absent from an older node), and `o: true` when it comes from an
   offline partition. `grids` holds the `unowned` rows too, so the cleanup rule's count survives a handover and an
   offline cycle; `online`, `offline` and `Count` count only the NPC rows.
