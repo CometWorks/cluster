@@ -166,8 +166,11 @@ Tick(n) ==
     /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, reqs,
                    live, up, fenced, reach, topo, cnt>>
 
-(* PartitionPersistence.QueueCapture / QueueHandoverTeeAsync: write the     *)
-(* save file and send its registration. A zombie does it too: its late flush.*)
+(* PartitionPersistence.QueueCaptured / QueueHandoverTeeAsync and WriteLoop: *)
+(* write the save file and send its registration. A zombie does it too: its *)
+(* late flush. The save takes the next sequence and keeps it whatever the   *)
+(* registry answers (SaveSequencePolicy.AfterSave, SE-2345): a number is    *)
+(* given back only when no file was written, which is no step here.         *)
 Capture(n, p, kind) ==
     /\ up[n] /\ live[n][p] # NoCopy
     /\ kind = "HandoverTee" => Owns(n, p) /\ cnt.handovers < MaxHandovers
@@ -182,12 +185,19 @@ Capture(n, p, kind) ==
     /\ cnt' = [cnt EXCEPT !.saves = @ + 1]
     /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, up, fenced, reach, topo>>
 
+\* SaveId: partition, generation and sequence name one save.
+SameId(x, y) == x.p = y.p /\ x.gen = y.gen /\ x.seq = y.seq
+\* What RegisterSave compares of a catalogued row (kind, size, checksum, cluster time).
+SameContent(x, y) == x.kind = y.kind /\ x.mem = y.mem /\ x.time = y.time
+
 (* GatewayRegistry.RegisterSave. The fence: the sender owns the partition   *)
-(* at exactly the save's generation. Then the sequence: later than every    *)
-(* catalogued one of that generation (a repeat of a catalogued row answers  *)
-(* with the row and changes nothing, so it is no step here).                *)
+(* at exactly the save's generation. A SaveId that is catalogued: with the  *)
+(* same content the row is the answer and nothing changes (no step here),   *)
+(* with other content it is refused (SaveContentConflictException, SE-2345).*)
+(* A new SaveId must be later than every catalogued one of its generation.  *)
 RegisterSave(r) ==
     /\ owner[r.p].node = r.node /\ owner[r.p].gen = r.gen
+    /\ ~\E s \in saves : SameId(s, r)
     /\ \A s \in SavesOf(saves, r.p) : s.gen = r.gen => s.seq < r.seq
     /\ saves' = saves \cup {[p |-> r.p, gen |-> r.gen, seq |-> r.seq, kind |-> r.kind,
                              time |-> r.time, mem |-> r.mem, node |-> r.node, holders |-> {r.node}]}
@@ -310,7 +320,9 @@ HandoverCommit(src, dst, tee) ==
 
 (* GatewayRegistry.ClaimRecoveries and PartitionPersistence.LoadRecovery in *)
 (* one step: an unowned, not retired partition with a cover goes to a       *)
-(* serving node, which loads the cover.                                     *)
+(* serving node, which loads the cover. The node saves and hands over       *)
+(* nothing of it before the load is complete (RecoveryLoading, SE-2311),    *)
+(* which is what lets claim and load be one step.                           *)
 Recover(n, p) ==
     /\ up[n] /\ ~fenced[n]
     /\ owner[p].gen > 0 /\ owner[p].node = None /\ p \notin retired
@@ -485,6 +497,12 @@ RetentionKeepsCovers ==
     [][(saves' # saves /\ saves' \subseteq saves /\ cnt' = cnt) =>
             /\ \A p \in Parts : SavesOf(saves, p) # {} => NewestOf(SavesOf(saves, p)) \in saves'
             /\ \A p \in Parts : Alive(p) => CoverEnts(saves', p) = CoverEnts(saves, p)]_vars
+
+(* S9. A SaveId names one content for good (SE-2345): no two save files,     *)
+(* catalogued or still on their way, share an id with different content.    *)
+SaveIdNamesOneContent ==
+    /\ \A x, y \in reqs : SameId(x, y) => x = y
+    /\ \A s \in saves : \A r \in reqs : SameId(s, r) => SameContent(s, r) /\ s.node = r.node
 
 \* S8. Monotonic history (invariant 4): a partition's generation never goes back.
 GenerationsGrow == [][\A p \in Parts : owner'[p].gen >= owner[p].gen]_vars

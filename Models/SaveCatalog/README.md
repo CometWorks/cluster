@@ -14,20 +14,22 @@ time the nodes stamp, and that order can differ from the order the registry appl
 - `clustering-plan/Plan/Persistence.md` §5.1 to §5.4, §5.6, §8.2 (invariants 1, 2 and 4), §8.3
 - `clustering-plan/Plan/Partitioning.md` §3.5 (split and merge bookkeeping)
 - `Docs/Gateway/StateDurability.md`
-- `ClusterRegistry/GatewayRegistry.cs`: `RegisterSave`, `RequireNewerSequence`, `ApplyLineage`,
+- `ClusterRegistry/GatewayRegistry.cs`: `RegisterSave`, `SaveContentConflictException`,
+  `RequireNewerSequence`, `ApplyLineage`,
   `IsTransfer`, `ResolveCover`, `EnterCoverHop`, `Newest`, `SplitOutputGeneration`,
   `ClaimRecoveries`, `PlanRetention`, `AcknowledgeDelete`, `ReleaseOwnership`, `RegisterHolder`
 - `ClusterRegistry/DirectGateway.cs`: `TeeCatalogued`
-- `Shared/Cluster/PartitionPersistence.cs`: `QueueCaptured`, `QueueHandoverTeeAsync`,
-  `ApplyTopology`, `LoadRecovery`
+- `Shared/Cluster/PartitionPersistence.cs`: `QueueCaptured`, `QueueHandoverTeeAsync`, `WriteLoop`,
+  `ReconcileSaveState`, `ApplyTopology`, `LoadRecovery`, `RecoveryLoading`
+- `Shared/Cluster/SaveSequencePolicy.cs`: `AfterSave`, `Resync`
 - `Shared/Cluster/PartitionMembership.cs`: `NextChangeTime`; `Shared/Cluster/ClusterClock.cs`
 
-Where the documents and the code differ, the model follows the code (`main` at `12466a7`):
+Where the documents and the code differ, the model follows the code (`main` at `4d84a7d`):
 
 | Document | Code |
 | --- | --- |
 | Persistence §5.2: the handover tee is accepted by its `transferId` while the handover record is live or committed, so a retry that races the commit is accepted | `RegisterSave` has one fence for every kind: the sender owns the partition at exactly the save's generation. It is checked before the repeat check, so a retried tee registration after the commit is refused even when the row exists. The Gateway commits only once the tee is catalogued (`tee-status`, `TeeCatalogued`), so nothing depends on the retry |
-| §5.2: sequences strictly increase | The same, but a gap is accepted (SE-819: the registry may have lost rows in an unclean stop). A repeat of a catalogued row adds its location |
+| §5.2: sequences strictly increase | The same, but a gap is accepted (SE-819: the registry may have lost rows in an unclean stop). A repeat of a catalogued row adds its location. The same id with other content is refused by name (`SaveContentConflictException`, SE-2345), and the node then continues past the catalogue's newest sequence (`Resync`) |
 | §5.3 fact 2: a split retires the parent id and creates new child ids | T-0339: a split may keep the parent's id for one output, one generation on. A save of that id from before the split is then the parent's state and is read through the split |
 | §5.3 fact 3: member churn between partitions is not in the lineage, dedup at load resolves it | T-0339 design C: a transfer is a lineage record (a split with two inputs and the same two ids as outputs), so churn is cut by member lists like a split |
 | §5.3: `cover(X, until)` takes saves "with (gen, seq) older than `until`" and operations by `opTime` | `Newest` and `EnterCoverHop` compare `ClusterTime` values everywhere except the kept-id rule, which compares generations. See [Findings](#findings) |
@@ -59,8 +61,8 @@ it at the copy's generation.
 
 | Action | Meaning | Code |
 | --- | --- | --- |
-| `Capture` | Write a save file (periodic or handover tee) and send its registration, stamped with the node's clock. A fenced node does it too: the zombie's late flush | `QueueCaptured`, `QueueHandoverTeeAsync` |
-| `RegisterSave` (step `Register`) | Catalogue a registration if the sender owns the partition at exactly its generation and the sequence is new | `RegisterSave`, `RequireNewerSequence` |
+| `Capture` | Write a save file (periodic or handover tee) under the next sequence and send its registration, stamped with the node's clock. The save keeps its number whatever the registry answers (SE-2345). A fenced node does it too: the zombie's late flush | `QueueCaptured`, `QueueHandoverTeeAsync`, `WriteLoop`, `SaveSequencePolicy.AfterSave` |
+| `RegisterSave` (step `Register`) | Catalogue a registration if the sender owns the partition at exactly its generation, its id is not catalogued and its sequence is later than every catalogued one of the generation | `RegisterSave`, `RequireNewerSequence` |
 | `Replicate` (step `ReplicaPush`) | Record a second holder of a partition's newest save | `ReplicaWork`, `RegisterHolder` |
 | `Split` (step `SplitAny`) | One input, two outputs with member lists. Either the input is retired and both outputs are new ids, or the first output keeps the input's id | `ApplyTopology`, `ApplyLineage` |
 | `Merge` | The absorbed partition is retired, the survivor moves one generation on | `ApplyLineage` |
@@ -94,14 +96,22 @@ commit: the tee's request stays in `reqs` after `HandoverCommit`, refused. Loss 
 - A lineage operation is one step. On the node the change is stamped in the membership pass and
   applied by a worker later; the layouts it touches are locked until the answer, so nothing is
   captured in between (T-0354).
-- Recovery claim and load are one step, and the load reads every file of the cover. The fallback
+- Recovery claim and load are one step, and the load reads every file of the cover. The node
+  neither saves nor hands over the partition while the load runs (`RecoveryLoading`, SE-2311), so
+  nothing can happen to the copy in between. The fallback
   list of a claim and the census screen that drops entities alive on another node (`LiveElsewhere`)
   are not modeled: the properties are about the cover the registry resolves.
+- A sequence is given back only when no file was written (`AfterSave`), which is no step here. No
+  step leaves a node's sequence behind the catalogue, so the refusal of a catalogued id with other
+  content and the node's `Resync` never happen; S9 checks that ids stay unique without them.
 - Retention deletes in one step. A row marked `PendingDelete` is already invisible to `Newest`.
-- `GatewayLosesSave` is the only effect of a Gateway restart here. Ownership rows and lineage
+- `GatewayLosesSave` is the only effect of a Gateway restart here. A Gateway swap (SE-2104) is a
+  clean stop and loses nothing. Ownership rows and lineage
   records are taken as durable. What the registry does after losing those is Models 5.
 - Copies of a zombie are not counted as owned. That a zombie stops is Models 2.
-- Not modeled: `Repair` imports, `AmendSave`, snapshots and pins, global saves, voxel bases and
+- Not modeled: startup claims of a node's own local saves (`ClaimPartition`, `LoadAssigned`), the
+  hold of recovery claims on a node whose voxel replica is behind (SE-2326), the voxel fence of a
+  handover (SE-2263), `Repair` imports, `AmendSave`, snapshots and pins, global saves, voxel bases and
   journals, the catalog rebuild from node disks (§5.7), the late-save report and its hold (T-0347),
   the lease holds (`NewerSaveHeld`), corrupt holders, the archive of retired partitions.
 - The anomaly windows of Persistence §8.3 are outside the properties: the model has no global state,
@@ -121,6 +131,7 @@ commit: the tee's request stays in `reqs` after `HandoverCommit`, refused. Loss 
 | S6 | `OneSavePerLineageNode` | §8.2 invariant 4: a cover holds at most one save per lineage node (a partition id between two splits that produced it) |
 | S7 | `RetentionKeepsCovers` | §5.6: retention never deletes the newest save of a partition and never changes what a recovery of any partition restores |
 | S8 | `GenerationsGrow` | §8.2 invariant 4: a generation never goes back |
+| S9 | `SaveIdNamesOneContent` | §5.2, SE-2345: no two save files, catalogued or on their way, share partition, generation and sequence with different content |
 
 No liveness property: the catalog has no loop of its own that must finish, a recovery that is never
 claimed is the node lifecycle's.
@@ -137,23 +148,23 @@ claimed is the node lifecycle's.
 
 ## Runs
 
-On sirius (Linux, 8 workers, 8 GB heap), 2026-12-05. Every configuration has 2 nodes, 3 entities,
-partitions 1 = {a, b} and 2 = {c}, at most 4 partition ids, node symmetry. "All" is S1 to S8.
+On sirius (Linux, 8 workers, 8 GB heap), 2026-12-06, against `main` at `4d84a7d`. Every configuration has 2 nodes, 3 entities,
+partitions 1 = {a, b} and 2 = {c}, at most 4 partition ids, node symmetry. "All" is S1 to S9.
 
 | Configuration | Variant and failures | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `Main.cfg` | `main`, stamps in event order. 2 saves, 1 split, 1 merge, 1 handover, 1 node crash | All hold | 3,976,641, 1,672,437 | 49 s |
-| `Fixed.cfg` | `GenCuts`, same bounds | All hold | 2,597,526, 1,078,213 | 32 s |
+| `Main.cfg` | `main`, stamps in event order. 2 saves, 1 split, 1 merge, 1 handover, 1 node crash | All hold | 3,976,641, 1,672,437 | 47 s |
+| `Fixed.cfg` | `GenCuts`, same bounds | All hold | 2,597,526, 1,078,213 | 29 s |
 | `MainClockTie.cfg` | `main`, one clock, ties. 1 save, 1 merge | `NoSavedLoss` violated in 4 steps | about 100 | 1 s |
 | `MainSkewMerge.cfg` | `main`, a clock per node. 1 save, 1 merge, 1 node crash | `NoSavedLoss` violated in 8 steps | about 7,700, 3,400 | 1 s |
 | `MainSkewSplit.cfg` | `main`, a clock per node. 1 save, 1 split, 1 node crash | `NewestSelected` violated in 7 steps | about 12,000, 5,600 | 1 s |
-| `MainSkewTwice.cfg` | `main`, a clock per node. 2 saves, 1 split, 1 merge, 1 handover, 1 node crash | `NoEntityTwice` violated in 13 steps | about 5,400,000, 2,400,000 | 28 s |
-| `MainTransfer.cfg` (manual) | `main`, event order. 2 saves, 1 split, 1 merge, 1 transfer, 1 node crash | All hold | 4,885,945, 2,221,967 | 109 s |
-| `MainHostLoss.cfg` (manual) | `main`, event order. 2 saves, 1 split, 1 merge, 1 handover, 1 host loss, replication | All hold | 6,011,172, 2,826,495 | 78 s |
-| `MainZombie.cfg` (manual) | `main`, event order. 2 saves, 1 split, 1 merge, 1 handover, 1 zombie, 1 lost Gateway row | All hold | 11,028,770, 4,040,746 | 121 s |
-| `FixedTransfer.cfg` (manual) | `GenCuts`, bounds of `MainTransfer.cfg` | All hold | 3,593,274, 1,613,223 | 81 s |
-| `FixedHostLoss.cfg` (manual) | `GenCuts`, bounds of `MainHostLoss.cfg` | All hold | 3,717,702, 1,753,381 | 46 s |
-| `FixedZombie.cfg` (manual) | `GenCuts`, bounds of `MainZombie.cfg` | All hold | 6,973,480, 2,499,969 | 81 s |
+| `MainSkewTwice.cfg` | `main`, a clock per node. 2 saves, 1 split, 1 merge, 1 handover, 1 node crash | `NoEntityTwice` violated in 13 steps | about 5,200,000, 2,300,000 | 23 s |
+| `MainTransfer.cfg` (manual) | `main`, event order. 2 saves, 1 split, 1 merge, 1 transfer, 1 node crash | All hold | 4,885,945, 2,221,967 | 93 s |
+| `MainHostLoss.cfg` (manual) | `main`, event order. 2 saves, 1 split, 1 merge, 1 handover, 1 host loss, replication | All hold | 6,011,172, 2,826,495 | 68 s |
+| `MainZombie.cfg` (manual) | `main`, event order. 2 saves, 1 split, 1 merge, 1 handover, 1 zombie, 1 lost Gateway row | All hold | 11,028,770, 4,040,746 | 111 s |
+| `FixedTransfer.cfg` (manual) | `GenCuts`, bounds of `MainTransfer.cfg` | All hold | 3,593,274, 1,613,223 | 74 s |
+| `FixedHostLoss.cfg` (manual) | `GenCuts`, bounds of `MainHostLoss.cfg` | All hold | 3,717,702, 1,753,381 | 43 s |
+| `FixedZombie.cfg` (manual) | `GenCuts`, bounds of `MainZombie.cfg` | All hold | 6,973,480, 2,499,969 | 68 s |
 
 The CI set (the first six) takes about 2 minutes here. A run that ends at a violation stops
 its workers at slightly different points, so its counts vary from run to run. With 3 saves instead of 2, `Main.cfg` did
@@ -182,11 +193,14 @@ the merge and the split case; its output is attached to the ticket. `Main.cfg` s
 right when the stamps follow the order of events, `Fixed*.cfg` that cutting by generations is right
 whatever the clocks do. `Docs/Gateway/StateDurability.md` rule 3 asks for exactly that.
 
-Seen while reading, not followed up:
+The defect is still in `main` at `4d84a7d`: `ResolveCover`, `EnterCoverHop` and `Newest` have not
+changed since the model was written.
 
-- `QueueHandoverTeeAsync` reserves the tee's sequence and notes that a periodic save queued before
-  the worker "takes the next number and may land first". `RequireNewerSequence` would then refuse
-  the tee, and the handover would abort. In the model that is a refused registration and no
-  violation.
+Seen while reading:
+
+- `QueueHandoverTeeAsync` notes that a periodic save queued after the tee reserved its sequence
+  "may land first". `RequireNewerSequence` would refuse the tee then. The periodic saver skips a
+  partition with frozen members, and a capture freezes them, so no such save is queued: the comment
+  is out of date, not the code.
 - A recovery claim offers every older save of a cover file's partition as a fallback, read through
   the same filter. The model's recovery reads the cover only.

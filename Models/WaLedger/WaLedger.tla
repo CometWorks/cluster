@@ -21,21 +21,25 @@ CONSTANTS
     Price,          \* amount of every payment
     MaxNodeCrashes, \* node process crashes in one behavior
     MaxWaCrashes,   \* World Authority crashes (each followed by its replacement) in one behavior
+    MaxWaSwaps,     \* planned swaps of the World Authority onto its warm standby (SE-2096, SE-2155)
+    MaxGwCrashes,   \* Gateway restarts that were not a Gateway swap: the command journal is lost
     MaxFailOpen,    \* answers the WA sends without the journal append (fail-open)
     MaxTimeouts,    \* blocking calls that give up before the answer (5 s in the code)
-    Pipelined       \* TRUE: several outbox entries in flight (SE-2204, not built). FALSE: one
+    Pipelined,      \* TRUE: several outbox entries in flight (SE-2204, not built). FALSE: one
+    SaveOnGwRestart \* TRUE: proposed fix, see README finding F5. FALSE: main.
 
 ASSUME /\ OpsPerNode \in Nat /\ Mode \in {"Sync", "Async"}
        /\ Kinds \subseteq {"Change", "Trade", "Saga"}
        /\ Start \in Nat /\ Price \in Nat \ {0}
        /\ MaxNodeCrashes \in Nat /\ MaxWaCrashes \in Nat /\ MaxFailOpen \in Nat
        /\ MaxTimeouts \in Nat
-       /\ Pipelined \in BOOLEAN
+       /\ Pipelined \in BOOLEAN /\ SaveOnGwRestart \in BOOLEAN
+       /\ MaxWaSwaps \in Nat /\ MaxGwCrashes \in Nat
 
 VARIABLES
     wa,             \* the WA's memory: balances, store debt and the command ledger
     waSave,         \* the newest recoverable global save: a copy of wa
-    journal,        \* the Registry's journal of the commands answered since that save
+    journal,        \* the Gateway's journal of the commands answered since that save (its memory)
     ver,            \* the WA's banking version; never repeats (the generation is its high half)
     msgs,           \* commands sent to the WA; never removed (late, duplicated, reordered)
     resp,           \* answers sent to the nodes; never removed
@@ -51,10 +55,10 @@ VARIABLES
     held,           \* node -> its store payment holds (SE-1525)
     rel,            \* node -> settled changes and holds waiting for the snapshot that carries them
     reported,       \* history: payment -> what its caller was told
-    nodeCrashes, waCrashes, failOpens, timeouts     \* failure budgets used
+    nodeCrashes, waCrashes, waSwaps, gwCrashes, failOpens, timeouts     \* budgets used
 
 vars == <<wa, waSave, journal, ver, msgs, resp, alive, kind, st, jr, q, rep, snapBal, applied,
-          pend, held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
+          pend, held, rel, reported, nodeCrashes, waCrashes, waSwaps, gwCrashes, failOpens, timeouts>>
 
 Ops == Nodes \X (1..OpsPerNode)
 LegNames == {"reserve", "refund", "credit"}
@@ -98,7 +102,7 @@ WaHandle(m, failOpen) ==
                /\ ~failOpen
                /\ wa.led[k] \in {"no", m.req}
                /\ Answer(m, wa.led[k] # "no")
-               /\ UNCHANGED <<wa, journal, ver, failOpens>>
+               /\ UNCHANGED <<waSwaps, gwCrashes, wa, journal, ver, failOpens>>
           ELSE LET ok == Ok(wa, m.req) IN
                /\ wa' = Record(Effect(wa, m.req), m, ok)
                /\ ver' = IF ok THEN ver + 1 ELSE ver
@@ -110,15 +114,19 @@ WaHandle(m, failOpen) ==
                                                          ok |-> ok])
                           /\ UNCHANGED failOpens
                /\ Answer(m, ok)
-    /\ UNCHANGED <<waSave, msgs, alive, kind, st, jr, q, rep, snapBal, applied, pend, held, rel,
+    /\ UNCHANGED <<waSwaps, gwCrashes, waSave, msgs, alive, kind, st, jr, q, rep, snapBal, applied,
+                   pend, held, rel,
                    reported, nodeCrashes, waCrashes, timeouts>>
 
 \* WorldAuthorityPersistence: a global save is registered; the journal before it is not needed.
+\* Also the save of a Gateway swap (Docs/Gateway/GatewaySwap.md), after which the new Gateway
+\* process starts with an empty journal.
 WaSave ==
     /\ waSave # wa \/ journal # <<>>
     /\ waSave' = wa
     /\ journal' = <<>>
-    /\ UNCHANGED <<wa, ver, msgs, resp, alive, kind, st, jr, q, rep, snapBal, applied, pend,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, ver, msgs, resp, alive, kind, st, jr, q, rep, snapBal,
+                   applied, pend,
                    held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 \* GlobalCommandJournal.ReplayRestored: each journaled command runs through its handler again and
@@ -135,8 +143,34 @@ WaCrash ==
     /\ waCrashes' = waCrashes + 1
     /\ wa' = Replay(waSave, journal)
     /\ ver' = ver + 1
-    /\ UNCHANGED <<waSave, journal, msgs, resp, alive, kind, st, jr, q, rep, snapBal, applied,
+    /\ UNCHANGED <<waSwaps, gwCrashes, waSave, journal, msgs, resp, alive, kind, st, jr, q, rep,
+                   snapBal, applied,
                    pend, held, rel, reported, nodeCrashes, failOpens, timeouts>>
+
+\* Docs/Gateway/WorldAuthoritySwap.md: the commands are frozen and settled, the WA writes its Final
+\* global save, and the standby is promoted under a new generation, restores the Final and replays
+\* the journal after it, which is empty. Frozen and resent commands are the same commands again.
+\* A standby promoted because the WA's lease lapsed is WaCrash.
+WaSwap ==
+    /\ waSwaps < MaxWaSwaps
+    /\ waSwaps' = waSwaps + 1
+    /\ waSave' = wa
+    /\ journal' = <<>>
+    /\ ver' = ver + 1
+    /\ UNCHANGED <<gwCrashes, wa, msgs, resp, alive, kind, st, jr, q, rep, snapBal, applied, pend,
+                   held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
+
+\* The Gateway process is replaced without a Gateway swap (a crash, a plain restart). Its journal
+\* was in memory only (GlobalJournal.cs). The WA keeps appending to the new process. With the
+\* proposed fix the WA writes a global save when it sees the new Gateway instance.
+GwCrash ==
+    /\ gwCrashes < MaxGwCrashes
+    /\ gwCrashes' = gwCrashes + 1
+    /\ journal' = <<>>
+    /\ waSave' = IF SaveOnGwRestart THEN wa ELSE waSave
+    /\ UNCHANGED <<waSwaps, wa, ver, msgs, resp, alive, kind, st, jr, q, rep, snapBal, applied,
+                   pend,
+                   held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 -----------------------------------------------------------------------------
 (* A node's game thread *)
@@ -154,7 +188,8 @@ StartChangeSync(op) ==
     /\ Mode = "Sync" /\ CanStart(op, "Change")
     /\ msgs' = msgs \cup {Cmd(op, "reserve", "debit")}
     /\ st' = [st EXCEPT ![op] = "wait"]
-    /\ UNCHANGED <<wa, waSave, journal, ver, resp, alive, jr, q, rep, snapBal, applied, pend,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, resp, alive, jr, q, rep, snapBal,
+                   applied, pend,
                    held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 \* The answer arrived: the caller gets it, and a yes is applied to the replica at once (SE-1488).
@@ -165,7 +200,8 @@ SyncChangeAnswer(op) ==
           /\ reported' = [reported EXCEPT ![op] = IF a.ok THEN "yes" ELSE "no"]
           /\ rep' = IF a.ok /\ rep[n] >= Price THEN [rep EXCEPT ![n] = @ - Price] ELSE rep
     /\ st' = [st EXCEPT ![op] = "done"]
-    /\ UNCHANGED <<wa, waSave, journal, ver, msgs, resp, alive, kind, jr, q, snapBal, applied,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, jr, q,
+                   snapBal, applied,
                    pend, held, rel, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 \* SendCommandCore: no answer in 5 s throws at the caller. The command may still reach the WA.
@@ -175,7 +211,8 @@ SyncChangeTimeout(op) ==
     /\ timeouts' = timeouts + 1
     /\ reported' = [reported EXCEPT ![op] = "unknown"]
     /\ st' = [st EXCEPT ![op] = "done"]
-    /\ UNCHANGED <<wa, waSave, journal, ver, msgs, resp, alive, kind, jr, q, rep, snapBal,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, jr, q,
+                   rep, snapBal,
                    applied, pend, held, rel, nodeCrashes, waCrashes, failOpens>>
 
 \* MyBankingSystemPatch.ChangeAsync: decided against the replica less this node's holds, applied
@@ -191,8 +228,9 @@ StartChangeAsync(op) ==
                /\ Enqueue(n, op, "async")
                /\ reported' = [reported EXCEPT ![op] = "yes"]
           ELSE /\ reported' = [reported EXCEPT ![op] = "no"]
-               /\ UNCHANGED <<rep, pend, jr, q>>
-    /\ UNCHANGED <<wa, waSave, journal, ver, msgs, resp, alive, snapBal, applied, held, rel,
+               /\ UNCHANGED <<waSwaps, gwCrashes, rep, pend, jr, q>>
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, snapBal,
+                   applied, held, rel,
                    nodeCrashes, waCrashes, failOpens, timeouts>>
 
 \* SE-1525, both modes: StorePaymentHolds.TryHold approves a store trade against the replica, the
@@ -207,8 +245,9 @@ StartTrade(op) ==
                /\ Enqueue(n, op, "async")
                /\ reported' = [reported EXCEPT ![op] = "yes"]
           ELSE /\ reported' = [reported EXCEPT ![op] = "no"]
-               /\ UNCHANGED <<held, jr, q>>
-    /\ UNCHANGED <<wa, waSave, journal, ver, msgs, resp, alive, rep, snapBal, applied, pend, rel,
+               /\ UNCHANGED <<waSwaps, gwCrashes, held, jr, q>>
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, rep, snapBal,
+                   applied, pend, rel,
                    nodeCrashes, waCrashes, failOpens, timeouts>>
 
 \* WorldAuthority.md 6.2, StorePaymentScope with a change delegate (the replica does not cover the
@@ -218,7 +257,8 @@ StartSaga(op) ==
     /\ jr' = [jr EXCEPT ![op] = "reserve"]
     /\ msgs' = msgs \cup {Cmd(op, "reserve", "debit")}
     /\ st' = [st EXCEPT ![op] = "wait"]
-    /\ UNCHANGED <<wa, waSave, journal, ver, resp, alive, q, rep, snapBal, applied, pend, held,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, resp, alive, q, rep, snapBal,
+                   applied, pend, held,
                    rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 \* The reserve was answered. Yes: the goods move and the credit is journaled (Commit), or the
@@ -240,7 +280,8 @@ SagaAnswer(op, goods) ==
                   /\ jr' = [jr EXCEPT ![op] = "closed"]
                   /\ reported' = [reported EXCEPT ![op] = "no"]
                   /\ UNCHANGED q
-    /\ UNCHANGED <<wa, waSave, journal, ver, msgs, resp, alive, kind, rep, snapBal, applied,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, rep,
+                   snapBal, applied,
                    pend, held, rel, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 \* SE-1226: no answer is not a refusal. The purchase is refused; the journal asks again in the
@@ -253,7 +294,8 @@ SagaTimeout(op) ==
     /\ Enqueue(n, op, "abandonU")
     /\ reported' = [reported EXCEPT ![op] = "no"]
     /\ st' = [st EXCEPT ![op] = "done"]
-    /\ UNCHANGED <<wa, waSave, journal, ver, msgs, resp, alive, kind, jr, rep, snapBal, applied,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, jr, rep,
+                   snapBal, applied,
                    pend, held, rel, nodeCrashes, waCrashes, failOpens>>
 
 -----------------------------------------------------------------------------
@@ -282,14 +324,16 @@ WorkerSend(n) ==
     /\ LET m == Cmd(Head(q[n]).op, HeadLeg(n)[1], HeadLeg(n)[2]) IN
           /\ m \notin msgs
           /\ msgs' = msgs \cup {m}
-    /\ UNCHANGED <<wa, waSave, journal, ver, resp, alive, kind, st, jr, q, rep, snapBal, applied,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, resp, alive, kind, st, jr, q, rep,
+                   snapBal, applied,
                    pend, held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 WorkerAnswer(n) ==
     /\ Working(n) /\ HeadLeg(n) # Done
     /\ \E a \in Answers(Head(q[n]).op, HeadLeg(n)[1]) :
           q' = [q EXCEPT ![n][1].r[HeadLeg(n)[1]] = IF a.ok THEN "yes" ELSE "no"]
-    /\ UNCHANGED <<wa, waSave, journal, ver, msgs, resp, alive, kind, st, jr, rep, snapBal,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st, jr,
+                   rep, snapBal,
                    applied, pend, held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 \* Every leg is answered: the entry is closed. A payment this process approved leaves a release
@@ -303,7 +347,8 @@ WorkerDone(n) ==
     /\ rel' = IF h.w = "async"
                  THEN [rel EXCEPT ![n] = @ \cup {[op |-> h.op, ver |-> ver]}]
                  ELSE rel
-    /\ UNCHANGED <<wa, waSave, journal, ver, msgs, resp, alive, kind, st, rep, snapBal, applied,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st, rep,
+                   snapBal, applied,
                    pend,
                    held, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
@@ -312,7 +357,8 @@ WorkerDone(n) ==
 WorkerRotate(n) ==
     /\ Pipelined /\ alive[n] /\ Len(q[n]) > 1
     /\ q' = [q EXCEPT ![n] = Append(Tail(@), Head(@))]
-    /\ UNCHANGED <<wa, waSave, journal, ver, msgs, resp, alive, kind, st, jr, rep, snapBal, applied,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st, jr,
+                   rep, snapBal, applied,
                    pend, held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 -----------------------------------------------------------------------------
@@ -336,7 +382,8 @@ NodeRefresh(n, fresh) ==
         /\ pend' = [pend EXCEPT ![n] = p]
         /\ held' = [held EXCEPT ![n] = @ - Price * Cardinality({x \in go : kind[x.op] = "Trade"})]
         /\ rep' = IF (fresh \/ p # pend[n]) /\ shown >= 0 THEN [rep EXCEPT ![n] = shown] ELSE rep
-        /\ UNCHANGED <<wa, waSave, journal, ver, msgs, resp, alive, kind, st, jr, q, reported,
+        /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st,
+                       jr, q, reported,
                        nodeCrashes, waCrashes, failOpens, timeouts>>
 
 -----------------------------------------------------------------------------
@@ -353,7 +400,8 @@ NodeCrash(n) ==
     /\ rel' = [rel EXCEPT ![n] = {}]
     \* A call the game thread was waiting in dies with the process.
     /\ st' = [op \in Ops |-> IF NodeOf(op) = n /\ st[op] = "wait" THEN "done" ELSE st[op]]
-    /\ UNCHANGED <<wa, waSave, journal, ver, msgs, resp, kind, jr, rep, snapBal, applied, reported,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, kind, jr, rep, snapBal,
+                   applied, reported,
                    waCrashes, failOpens, timeouts>>
 
 \* StorePaymentJournal.Reconcile: the open entries of the journal, back in the outbox.
@@ -375,7 +423,8 @@ NodeRestart(n) ==
     /\ rep' = [rep EXCEPT ![n] = wa.bal]
     /\ snapBal' = [snapBal EXCEPT ![n] = wa.bal]
     /\ applied' = [applied EXCEPT ![n] = ver]
-    /\ UNCHANGED <<wa, waSave, journal, ver, msgs, resp, kind, st, jr, pend, held, rel, reported,
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, kind, st, jr, pend,
+                   held, rel, reported,
                    nodeCrashes, waCrashes, failOpens, timeouts>>
 
 -----------------------------------------------------------------------------
@@ -397,12 +446,15 @@ Init ==
     /\ held = [n \in Nodes |-> 0]
     /\ rel = [n \in Nodes |-> {}]
     /\ reported = [op \in Ops |-> "none"]
-    /\ nodeCrashes = 0 /\ waCrashes = 0 /\ failOpens = 0 /\ timeouts = 0
+    /\ nodeCrashes = 0 /\ waCrashes = 0 /\ waSwaps = 0 /\ gwCrashes = 0
+    /\ failOpens = 0 /\ timeouts = 0
 
 Next ==
     \/ \E m \in msgs, f \in BOOLEAN : WaHandle(m, f)
     \/ WaSave
     \/ WaCrash
+    \/ WaSwap
+    \/ GwCrash
     \/ \E op \in Ops :
           \/ StartChangeSync(op) \/ SyncChangeAnswer(op) \/ SyncChangeTimeout(op)
           \/ StartChangeAsync(op) \/ StartTrade(op)
