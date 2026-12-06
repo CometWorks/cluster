@@ -123,21 +123,23 @@ public static class MyPlayerCollectionPatch
     }
 
     public static bool RespawnRequestPrefix(MyPlayerCollection.RespawnMsg msg) =>
-        AccessLobbyFor(MyEventContext.Current.Sender.Value) == null
+        GuestRespawnScreenRequest(MyEventContext.Current.Sender.Value, msg.PlayerSerialId)
         && RespawnRegistryService.RouteExactRespawn(msg);
 
-    /// <summary>
-    /// An access guest never sees the respawn screen and never respawns automatically, whatever the world settings: the
-    /// lobby spawns them at its landing (AdminSafeZones.UpdateAccessLobby) on joining and after every death. Only a
-    /// living body is reclaimed, as vanilla would. Everyone else gets vanilla's answer.
-    /// </summary>
+    // Both vanilla client paths request a respawn. Keep the request through player creation
+    // and CLIENT_READY, even if they arrive in a different order. Only the lobby chooses the body.
+    internal static readonly GuestRespawnRequests GuestRespawns = new();
+
     private static bool GuestRespawnScreenRequest(ulong sender, int serialId)
     {
-        if (AccessLobbyFor(sender) == null)
-            return true;
-        if (MySession.Static.Players.GetPlayerById(new MyPlayer.PlayerId(sender, serialId)) is { Identity: not null } player)
-            SpaceEngineers.Game.World.MySpaceRespawnComponent.TryFindExistingCharacter(player);
-        return false;
+        lock (SnapshotSync)
+        {
+            if (AccessLobbyFor(sender) == null)
+                return true;
+            if (serialId == 0)
+                GuestRespawns.Request(sender);
+            return false;
+        }
     }
 
     /// <summary>Guests whose binding a replacement attach removed: approved, so vanilla answers their next respawn.</summary>
@@ -158,7 +160,10 @@ public static class MyPlayerCollectionPatch
             return;
         var guests = new Dictionary<ulong, PlayerAccessLobby>(s_accessGuests);
         if (lobby == null)
+        {
             guests.Remove(client);
+            GuestRespawns.Clear(client);
+        }
         else
             guests[client] = lobby;
         s_accessGuests = guests;
