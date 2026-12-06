@@ -44,3 +44,7 @@ Package `0.17.0` adds capability `lobbySpawn=v1`: `LobbySpawn` and `LobbySpawnBl
 `LobbyStatus.Spawn`, and `spawn*` keys in the `PUT /admin/v1/lobby` operation result (`LobbySpawn.WriteTo` and
 `LobbySpawn.FromOperationResult`). Guests land at a working respawn block on the lobby station; an administrator marks
 the primary one with `[lobby-spawn]` in its Custom Data. See `Docs/Gateway/Lobby.md` "Guest landing".
+
+Package `0.18.0` adds capability `partitionAt=v1`: `PartitionAtPosition` for `GET /admin/v1/partitions/at?x=&y=&z=`,
+the partition (online or offline) whose envelope holds a world position, or the nearest one, with its
+node and the distance to the envelope. See `Docs/Gateway/AdminAPI.md` "Partition at a position".
