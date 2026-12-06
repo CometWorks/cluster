@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 
 namespace ClusterPlugin;
 
@@ -21,7 +22,10 @@ namespace ClusterPlugin;
 /// copy; with none yet the append fails and the node retries it.
 /// </para>
 /// </summary>
-internal sealed class VoxelEpochFence(Func<VoxelEpochFence.Row[]> fetch, Func<long> milliseconds = null)
+internal sealed class VoxelEpochFence(
+    Func<VoxelEpochFence.Row[]> fetch,
+    Func<long> milliseconds = null
+)
 {
     internal readonly record struct Row(string Node, long Epoch, bool Dead, long DeadEpoch);
 
@@ -29,30 +33,36 @@ internal sealed class VoxelEpochFence(Func<VoxelEpochFence.Row[]> fetch, Func<lo
 
     private readonly Func<long> m_milliseconds =
         milliseconds ?? (() => (long)(Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency));
-    private readonly object m_sync = new();
-    private Dictionary<string, Row> m_rows;
+    private volatile Dictionary<string, Row> m_rows;
     private long m_read;
+    private int m_reading;
 
     public bool Refuses(string node, long epoch)
     {
         if (string.IsNullOrEmpty(node) || epoch <= 0)
             return false;
-        lock (m_sync)
-        {
-            long now = m_milliseconds();
-            // A failed read is not retried for MaxAge either, so a Gateway outage costs one request a second.
-            if (m_rows == null || now - m_read >= MaxAge.TotalMilliseconds)
+        long now = m_milliseconds();
+        // One caller reads; the others go on with the last copy, so a slow Gateway holds up one append, not all of
+        // them. A failed read is not retried for MaxAge either. With no copy yet the read's error fails the append.
+        if (
+            (m_rows == null || now - Interlocked.Read(ref m_read) >= MaxAge.TotalMilliseconds)
+            && Interlocked.Exchange(ref m_reading, 1) == 0
+        )
+            try
             {
-                m_read = now;
-                try
-                {
-                    m_rows = fetch().ToDictionary(x => x.Node, StringComparer.Ordinal);
-                }
-                catch (Exception) when (m_rows != null) { }
+                Interlocked.Exchange(ref m_read, now);
+                m_rows = fetch().ToDictionary(x => x.Node, StringComparer.Ordinal);
             }
-            return m_rows.TryGetValue(node, out Row row)
-                && (epoch <= row.DeadEpoch || epoch == row.Epoch && row.Dead);
-        }
+            catch (Exception) when (m_rows != null) { }
+            finally
+            {
+                Volatile.Write(ref m_reading, 0);
+            }
+        Dictionary<string, Row> rows =
+            m_rows
+            ?? throw new InvalidOperationException("The Registry's node rows are not read yet");
+        return rows.TryGetValue(node, out Row row)
+            && (epoch <= row.DeadEpoch || epoch == row.Epoch && row.Dead);
     }
 
     /// <summary>The rows of <c>/registry/nodes</c>. State is a number there (2 is Dead); a name is read too.</summary>
