@@ -376,8 +376,8 @@ public static class ClusterConfig
         ["npc.visitRadius"] = "auto",
         ["npc.gapRemovalFactor"] = "4",
         // #1379, the cleanup policy of the same sweep. Never removed: a grid with a big owner that is not an NPC identity
-        // (players, pilots), a grid with a big owner in a faction whose tag is in npc.sweepKeepFactions (comma list; the
-        // Octahedron stations' OCT), and with keepTradeStations a faction trade station. Every other NPC-owned grid, MES
+        // (players, pilots), an NPC big owner in a non-default faction or one with a human member, the lobby station,
+        // factions listed in npc.sweepKeepFactions, and with keepTradeStations a faction trade station. Other NPC grids, MES
         // spawned or not (a piece split off an MES grid loses MES's storage key), goes by the npc.* rule above. A grid with
         // no big owner (container drops, debris, cut-off pieces) goes after unownedMinutes with no player or viewed camera
         // within unownedVisitRadius metres - a fly-by at the sync distance is not a visit - divided by gapRemovalFactor in a
