@@ -29,6 +29,7 @@ this build writes and the range it reads:
 | `registry-store` | the registry's files, which the next Gateway build reads |
 | `plugin-bus` | plugin bus requests and messages (`PluginProtocol.cs`) |
 | `global-freeze` | no format but a behavior, `Writes` 0: a node that reads 1 holds its World Authority commands through a swap's freeze ([WorldAuthoritySwap.md](Gateway/WorldAuthoritySwap.md)); the Gateway refuses a swap while a node without it runs |
+| `gateway-swap` | a behavior, `Writes` 0: a node that reads 1 keeps its World Authority commands while the Gateway process is replaced, and sends the unanswered ones again to the new one ([GatewaySwap.md](Gateway/GatewaySwap.md)); the Gateway refuses a Gateway swap while a node without it runs |
 
 The game's own serialization inside a save or a handover (object builders, the replication type
 table) is not a surface here. It belongs to the game and Magnetar build, which must be identical on
@@ -52,7 +53,8 @@ only while the other side writes nothing on it (`Writes` 0).
 - **When a Gateway starts.** The registry keeps the contract each node joined with. A Gateway that starts
   over nodes with a live lease (an update of the Gateway by quick reconnect, SE-2104) checks them with the
   same rule and refuses to start when one does not match: `This Gateway build cannot take over the running
-  nodes: ...`. Registrations left by a full stop have no live lease and are not checked.
+  nodes: ...`. Registrations left by a full stop have no live lease and are not checked. A Gateway swap checks the
+  new build's contract against this Gateway and every live node before it starts, so a refusal changes nothing.
 - **In the release package.** `ClusterRegistry --compatibility` prints the contract as JSON, and
   `Build/release.sh` writes it into `cli/deployment-capabilities.json` as `compatibility`. The deploy
   tooling compares the packages of the running and the candidate release with the same rule before it
@@ -109,7 +111,8 @@ check is the tooling's and the bench's (`--old-extra` / `--new-extra`).
 
 ## What the contract does not cover
 
-- Client connections. A Gateway update disconnects every client; they reconnect (SE-2104).
+- Client connections. A Gateway update by swap disconnects every client once; they reconnect
+  ([GatewaySwap.md](Gateway/GatewaySwap.md)).
 - Game, Magnetar and loader updates, and anything else admission already requires to be identical.
 - Behavior. Two builds can read each other's data and still disagree about what to do with it. That is
   what the mixed-build bench and the soak after each roll step are for.

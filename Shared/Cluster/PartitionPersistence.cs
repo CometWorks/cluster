@@ -103,6 +103,10 @@ internal sealed partial class PartitionPersistence
     private readonly ConcurrentDictionary<ulong, DateTime> m_fencedRegistrationRetry =
         new ConcurrentDictionary<ulong, DateTime>();
     private const double FencedRegistrationRetrySeconds = 5;
+
+    // SE-2345: the last "save sequence collision" alarm per partition (ticks), once a minute.
+    private readonly ConcurrentDictionary<ulong, long> m_collisionLogged =
+        new ConcurrentDictionary<ulong, long>();
     private readonly ConcurrentDictionary<ulong, byte> m_fencedKeptLogged =
         new ConcurrentDictionary<ulong, byte>();
     private readonly ConcurrentQueue<ulong> m_fencedOrphans = new ConcurrentQueue<ulong>();
@@ -469,7 +473,7 @@ internal sealed partial class PartitionPersistence
         // node's own world file streaming in, and one sweep at first Update proved too early - the
         // entities materialize over the following frames. Sweep every frame of that window.
         if (RegistryEnabled && !m_registryReady)
-            DropWorldFileEntities(spareAssigned: m_startupClaimsHeld);
+            DropWorldFileEntities(spareAssigned: m_startupClaimsHeld, m_bootLoaded);
         if (!m_loaded)
         {
             LoadAssigned();
@@ -949,6 +953,9 @@ internal sealed partial class PartitionPersistence
             // T-0354: not while its topology apply or claim is unanswered - a save of a merged layout under the kept
             // id, registered before the registry has the merge, would hold the other input's members a second time.
             .Where(candidate => !m_apply.IsPending(candidate.Id))
+            // SE-2311: nor while its recovery load is still adopting slices: the save would hold part of the content
+            // under the default generation 1, which the registry fences (145547 on live 2026-12-05 07:17:04Z).
+            .Where(candidate => !RecoveryLoading(candidate.Id))
             .Where(candidate =>
                 !m_fencedRegistrationRetry.TryGetValue(candidate.Id, out DateTime retry)
                 || retry <= now
@@ -1061,6 +1068,14 @@ internal sealed partial class PartitionPersistence
         lock (m_owned)
             return m_owned.TryGetValue(partition, out uint generation) ? generation : 0;
     }
+
+    /// <summary>
+    /// SE-2311: a recovery claim of <paramref name="partition"/> is granted to this node and its load has not completed.
+    /// A staged load (SE-1892) adopts members slice by slice before <see cref="CompleteRecovery"/>, so the partition is
+    /// in the layout with members, under the default local generation, for as long as the slices take.
+    /// </summary>
+    internal bool RecoveryLoading(ulong partition) =>
+        m_claimedPending.ContainsKey(partition) && OwnedGeneration(partition) == 0;
 
     /// <summary>T-0307 self-test: the live topology lock must read exactly this ownership.</summary>
     internal (bool Registry, ulong[] Owned) OwnershipSnapshot()
@@ -1195,7 +1210,7 @@ internal sealed partial class PartitionPersistence
     /// line with the World Authority's set (<see cref="AdminSafeZones"/>). A block's zone goes; it lives with
     /// its block (<see cref="BlockSafeZones"/>).
     /// </summary>
-    private static void DropWorldFileEntities(bool spareAssigned)
+    private static void DropWorldFileEntities(bool spareAssigned, HashSet<long> bootLoaded)
     {
         MyEntity[] dynamicEntities = MyEntities
             .GetEntities()
@@ -1204,6 +1219,7 @@ internal sealed partial class PartitionPersistence
                 && entity is not MySafeZone { SafeZoneBlockId: 0 }
                 && !entity.MarkedForClose
                 && !(spareAssigned && IsFenceTainted(entity.EntityId))
+                && !bootLoaded.Contains(entity.EntityId)
             )
             .ToArray();
         ClusterCloseScope.Run(() =>
@@ -1219,6 +1235,13 @@ internal sealed partial class PartitionPersistence
                     + " dynamic entities loaded from the node world file; cluster content loads from catalogued saves"
             );
     }
+
+    /// <summary>
+    /// SE-2326: what this node's assigned saves loaded at boot. The world-file sweep runs until the registry is ready,
+    /// which is after the voxel catch-up wait; a wait longer than a frame closed the startup partitions' content once
+    /// their startup claim had untainted it (P1-HND-03: node-1 reported none of its two seed partitions). Game thread.
+    /// </summary>
+    private readonly HashSet<long> m_bootLoaded = new();
 
     private void LoadAssigned()
     {
@@ -1413,7 +1436,10 @@ internal sealed partial class PartitionPersistence
                 .Select(entity => entity.EntityId)
                 .ToArray();
             foreach (MyObjectBuilder_EntityBase entity in entities)
+            {
                 s_fenceTainted[entity.EntityId] = 0;
+                m_bootLoaded.Add(entity.EntityId);
+            }
             // SAY SO. This path had no success line at all - its only possible output was "concealed
             // partition" or "assigned save skipped entity" - so a startup that loaded a partition's
             // content and one that silently loaded nothing produced identical logs. On T-0207 that
@@ -3031,18 +3057,11 @@ internal sealed partial class PartitionPersistence
         ReportUnregisteredFinals(client);
         // T-0053: do not announce Serving while the voxel replica is still replaying the journal.
         // Partitions imported onto un-edited terrain fall through it. Bounded, fails open.
+        // SE-2326: the timeout counts from the last progress, so a long replay is waited for, up to
+        // CLUSTER_VOXEL_CATCHUP_MAX_SECONDS in all; a World Authority that answers nothing still fails it open.
         VoxelJournalService.Instance?.WaitForCatchUp(
-            TimeSpan.FromSeconds(
-                double.TryParse(
-                    Environment.GetEnvironmentVariable("CLUSTER_VOXEL_CATCHUP_SECONDS"),
-                    NumberStyles.Float,
-                    CultureInfo.InvariantCulture,
-                    out double catchUpSeconds
-                )
-                && catchUpSeconds >= 0
-                    ? catchUpSeconds
-                    : 120
-            )
+            TimeSpan.FromSeconds(EnvSeconds("CLUSTER_VOXEL_CATCHUP_SECONDS", 120)),
+            TimeSpan.FromSeconds(EnvSeconds("CLUSTER_VOXEL_CATCHUP_MAX_SECONDS", 1200))
         );
         m_registryReady = true;
         ClusterRuntime.SetNodeState("Serving");
@@ -3650,6 +3669,7 @@ internal sealed partial class PartitionPersistence
                             || DateTime.UtcNow >= m_genericRecoveryAfter
                         )
                         && BelowRecoveryCapacity()
+                        && !VoxelBehindHoldsClaims()
                         && !m_closed
                     )
                     {
@@ -3881,6 +3901,39 @@ internal sealed partial class PartitionPersistence
             && AccountingClock.Ready
             && OfflineCompensation.ContentReady
             && SessionClockPatch.AppliedOffsetMilliseconds == TimeOfDayService.OffsetMilliseconds;
+
+    private static double EnvSeconds(string name, double fallback) =>
+        double.TryParse(
+            Environment.GetEnvironmentVariable(name),
+            NumberStyles.Float,
+            CultureInfo.InvariantCulture,
+            out double seconds
+        )
+        && seconds >= 0
+            ? seconds
+            : fallback;
+
+    private DateTime m_voxelBehindSince = DateTime.MaxValue;
+
+    /// <summary>
+    /// SE-2326: a node whose voxel replica is behind the World Authority claims no recovery until it has caught up. A
+    /// recovery onto stale terrain places the grids against un-edited voxels (T-0053), and a player's edit there
+    /// journals a range read from the stale storage. Another node claims instead. Bounded by
+    /// voxel.behindClaimHoldSeconds: a replica that stays behind that long claims anyway.
+    /// </summary>
+    private bool VoxelBehindHoldsClaims()
+    {
+        if (VoxelJournalService.Instance?.Behind != true)
+        {
+            m_voxelBehindSince = DateTime.MaxValue;
+            return false;
+        }
+        DateTime now = DateTime.UtcNow;
+        if (m_voxelBehindSince == DateTime.MaxValue)
+            m_voxelBehindSince = now;
+        return (now - m_voxelBehindSince).TotalSeconds
+            < ClusterConfig.GetInt("voxel.behindClaimHoldSeconds");
+    }
 
     private bool BelowRecoveryCapacity()
     {
@@ -4487,11 +4540,6 @@ internal sealed partial class PartitionPersistence
                             .ToArray(),
                         ConfigRevision = ClusterConfig.Revision,
                         Ownerships = owned
-                            .Concat(
-                                HeartbeatOmitsPending
-                                    ? Array.Empty<KeyValuePair<ulong, uint>>()
-                                    : pendingClaims
-                            )
                             .Select(x => new
                             {
                                 Partition = x.Key,
@@ -4500,6 +4548,21 @@ internal sealed partial class PartitionPersistence
                                     ? members
                                     : 0,
                             })
+                            // SE-2311: a pending claim at zero members, whatever a staged load has adopted so far. The
+                            // registry ends an offline row on the first report WITH members (T-0193), and the Gateway
+                            // then handed over a partition whose load had not set its generation yet.
+                            .Concat(
+                                (
+                                    HeartbeatOmitsPending
+                                        ? Array.Empty<KeyValuePair<ulong, uint>>()
+                                        : pendingClaims
+                                ).Select(x => new
+                                {
+                                    Partition = x.Key,
+                                    Generation = x.Value,
+                                    Members = 0,
+                                })
+                            )
                             // At zero members, as a pending claim: it renews a lease and reports no content.
                             .Concat(
                                 expected.Select(x => new
@@ -7830,8 +7893,13 @@ internal sealed partial class PartitionPersistence
         {
             lock (state)
             {
+                // SE-2345: never written nor sent. A handover tee may have reserved a newer number meanwhile; that one stays.
                 if (presetFile == null)
-                    state.Sequence--;
+                    state.Sequence = SaveSequencePolicy.AfterSave(
+                        state.Sequence,
+                        pending.Sequence,
+                        written: false
+                    );
                 state.Pending = false;
                 state.ActiveSave = null;
             }
@@ -7906,6 +7974,7 @@ internal sealed partial class PartitionPersistence
         foreach (PendingSave save in m_saves.GetConsumingEnumerable())
         {
             m_writing = true;
+            bool written = false;
             while (true)
             {
                 save.Attempts++;
@@ -7951,6 +8020,8 @@ internal sealed partial class PartitionPersistence
                         durable,
                         m_hostStore ? m_node : null
                     );
+                    written = true;
+                    NoteWritten(save);
                     parsed = PartitionSaveFile.ReadFile(path);
                     string manifest =
                         JsonSerializer.Serialize(
@@ -8081,15 +8152,67 @@ internal sealed partial class PartitionPersistence
             {
                 completedState.Pending = false;
                 completedState.ActiveSave = null;
-                // A journaled Final keeps its slot: the file under that sequence is the one the journal names.
-                if (!save.Succeeded && !save.LocalOnly && completedState.Sequence == save.Sequence)
-                    completedState.Sequence--;
+                // SE-2345: a written save keeps its number whatever the registry answered. Its registration may have been
+                // catalogued with the answer lost; given back, the next capture rewrote that SaveId with other content and
+                // every save after it was refused "already registered differently" until the stop.
+                lock (completedState)
+                    completedState.Sequence = SaveSequencePolicy.AfterSave(
+                        completedState.Sequence,
+                        save.Sequence,
+                        written
+                    );
             }
             if (m_localStop && save.Kind == "Final" && (save.Succeeded || save.LocalOnly))
                 m_localFinals[save.PartitionId] = 0;
             save.Completed.Set();
             m_writing = false;
         }
+    }
+
+    private void NoteWritten(PendingSave save)
+    {
+        if (
+            !m_state.TryGetValue(save.PartitionId, out State state)
+            || state.Generation != save.Generation
+        )
+            return;
+        state.LastWrittenUtc = DateTime.UtcNow;
+        if (state.FirstWrittenUtc == default)
+            state.FirstWrittenUtc = state.LastWrittenUtc;
+    }
+
+    /// <summary>
+    /// SE-2345 self-check: the owned partitions whose newest local save is more than three save intervals ahead of the
+    /// newest one the registry catalogued - saves written but missing from the catalogue, which recovery cannot use.
+    /// Reported by /node-state (catalogueLag), so `cluster status` lists them among its problems.
+    /// </summary>
+    internal object[] CatalogueLagging()
+    {
+        ulong[] owned;
+        lock (m_owned)
+            owned = m_owned.Keys.ToArray();
+        var lagging = new List<object>();
+        foreach (ulong id in owned.OrderBy(id => id))
+        {
+            if (!m_state.TryGetValue(id, out State state))
+                continue;
+            double lag = SaveSequencePolicy.CatalogueLagSeconds(
+                state.LastWrittenUtc,
+                state.LastCataloguedUtc,
+                state.FirstWrittenUtc
+            );
+            if (SaveSequencePolicy.CatalogueLags(lag, SaveSchedulePolicy.MaxRollbackSeconds))
+                lagging.Add(
+                    new
+                    {
+                        partition = id,
+                        generation = state.Generation,
+                        sequence = state.Sequence,
+                        lagSeconds = Math.Round(lag),
+                    }
+                );
+        }
+        return lagging.ToArray();
     }
 
     private static readonly string[] SaveKindNames =
@@ -8266,15 +8389,20 @@ internal sealed partial class PartitionPersistence
                         maxSequence = Math.Max(maxSequence, id.GetProperty("Sequence").GetInt64());
                 }
             bool changed = false;
-            if (
-                m_state.TryGetValue(partitionId, out State state)
-                && (state.Generation != (uint)ownerGeneration || state.Sequence < (uint)maxSequence)
-            )
-            {
-                state.Generation = checked((uint)ownerGeneration);
-                state.Sequence = checked((uint)maxSequence);
-                changed = true;
-            }
+            if (m_state.TryGetValue(partitionId, out State state))
+                lock (state)
+                {
+                    uint sequence =
+                        state.Generation == (uint)ownerGeneration
+                            ? SaveSequencePolicy.Resync(state.Sequence, maxSequence)
+                            : checked((uint)maxSequence);
+                    if (state.Generation != (uint)ownerGeneration || state.Sequence != sequence)
+                    {
+                        state.Generation = checked((uint)ownerGeneration);
+                        state.Sequence = sequence;
+                        changed = true;
+                    }
+                }
             lock (m_owned)
                 if (
                     m_owned.TryGetValue(partitionId, out uint generation)
@@ -8671,6 +8799,42 @@ internal sealed partial class PartitionPersistence
         catch (Exception exception)
         {
             if (
+                exception is HttpRequestException collision
+                && collision.StatusCode == HttpStatusCode.Conflict
+                && SaveSequencePolicy.IsContentConflict(collision.Message)
+            )
+            {
+                // SE-2345: the SaveId is catalogued with other content - the node's sequence trails the catalogue. Not an
+                // ownership fence: no strikes toward closing the partition. Resync from the catalogue; the next capture
+                // (the drain's Final too) takes the next free number.
+                save.LastError = SecretRedactor.Redact(exception.Message);
+                m_fencedRegistrationRetry[save.PartitionId] = DateTime.UtcNow.AddSeconds(
+                    FencedRegistrationRetrySeconds
+                );
+                ReconcileSaveState(save.PartitionId);
+                long now = DateTime.UtcNow.Ticks;
+                m_collisionLogged.TryGetValue(save.PartitionId, out long logged);
+                if (RegistryHoldPolicy.LogDue(ref logged, now, TimeSpan.TicksPerMinute))
+                {
+                    m_collisionLogged[save.PartitionId] = logged;
+                    uint next = m_state.TryGetValue(save.PartitionId, out State resynced)
+                        ? resynced.Sequence + 1
+                        : save.Sequence + 1;
+                    MyLog.Default?.WriteLineAndConsole(
+                        "[ClusterPlugin] ALARM save sequence collision: partition "
+                            + save.PartitionId
+                            + " generation "
+                            + save.Generation
+                            + " sequence "
+                            + save.Sequence
+                            + " already catalogued with other content; continuing at "
+                            + next
+                            + " (logged once a minute)"
+                    );
+                }
+                return false;
+            }
+            if (
                 exception is HttpRequestException request
                 && request.StatusCode == HttpStatusCode.Conflict
             )
@@ -8763,6 +8927,11 @@ internal sealed partial class PartitionPersistence
         public bool Pending;
         public PendingSave ActiveSave;
         public DateTime LastCataloguedUtc;
+
+        /// <summary>SE-2345: when this node wrote its newest and its first save file of the partition, for the catalogue-lag
+        /// self-check (<see cref="CatalogueLagging"/>).</summary>
+        public DateTime LastWrittenUtc;
+        public DateTime FirstWrittenUtc;
         public long LastCataloguedClusterTime;
         public double CaptureMilliseconds;
         public double SerializeMilliseconds;
