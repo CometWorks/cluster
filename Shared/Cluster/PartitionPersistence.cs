@@ -4069,7 +4069,7 @@ internal sealed partial class PartitionPersistence
     /// </summary>
     internal string ReleaseEmptied(
         ulong partition,
-        string cause = "an admin grid delete",
+        string cause,
         string ticket = "#1334"
     )
     {
