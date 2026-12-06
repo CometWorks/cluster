@@ -218,6 +218,7 @@ class Multiregion(unittest.TestCase):
             "bash /x/Test2366/multiregion/netns-bed.sh /var/tmp/bed /var/tmp/runs",
             "python run_suite.py P2-REMOTE-JOIN",
             "python run_suite.py P2-THREE-REGIONS",
+            "/x/.se-test/SE-2276/phase3/magnetar/MagnetarInterim.bin -config /var/tmp/se2276/wa-1",
         ]
         ignored = [
             "python run_suite.py --package se1host/package/se2362 P1-REC-14 P3-HND-03",

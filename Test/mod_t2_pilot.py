@@ -645,6 +645,8 @@ def write_tsv(path, columns, rows):
 MULTIREGION = re.compile(
     r"multiregion/(?:rig|netns-bed|netem|wgtunnel)|netns-bed\.sh|netem\.py|wgtunnel\.py"
     r"|P2-(?:REGION|REMOTE|THREE)"
+    # Rehearsals that run a region over the WireGuard tunnel from their own tools (SE-2276).
+    r"|SE-2276/phase3|/var/tmp/se2276"
 )
 
 
