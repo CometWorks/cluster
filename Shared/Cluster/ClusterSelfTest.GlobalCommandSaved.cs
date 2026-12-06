@@ -50,6 +50,8 @@ internal static partial class ClusterSelfTest
             "an id the ledger keeps nothing for is NotFound"
         );
         GlobalStateChannel.FailDurableWaits();
+        // The fault reaches the async wait through a pool-thread continuation.
+        Task.WhenAny(saved, Task.Delay(5000)).Wait();
         Check(saved.IsFaulted, "the wait faults when the World Authority stops serving");
     }
 }

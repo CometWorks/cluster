@@ -76,8 +76,8 @@ The WA looks the id up in its command ledger. `Success` means a recoverable glob
 besides the WA, as for the [durable commands](StateDurability.md)) holds the command's outcome and what its handler did
 before it. The WA asks for that save at once and concurrent waits share it, so the wait is about one save; meanwhile it
 holds one of the WA's 128 in-flight plugin requests. `NotFound` means the ledger keeps no outcome for that id: it never
-ran, a WA crash lost it, or it left the 4096 latest. A stopping WA answers `Unavailable`; a fenced WA and one whose
-saves keep failing never answer. Retry with the same id.
+ran, a WA crash lost it, or it left the 4096 latest. A stopping WA answers `Unavailable`, and so does one whose saves
+keep failing, after 60 s; a fenced WA exits and answers nothing. After `Unavailable` or `Timeout`, wait again.
 
 The reserved command `cluster.global-save` waits for a save of everything before it instead, from a node or the WA:
 

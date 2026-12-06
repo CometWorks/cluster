@@ -98,7 +98,7 @@ internal static class PluginGlobalRoutes
             }
         );
         // GET /plugin-global-saved?op=GUID[&async=1] - wait up to 15 s until a global save holds the command's outcome for
-        // op (UntilGlobalCommandSavedAsync). {code}.
+        // op (UntilGlobalCommandSavedAsync). {code}. Use async=1 on the WA: its listener serves the save to the nodes.
         TestRoutes.Add(
             "GET",
             "/plugin-global-saved",

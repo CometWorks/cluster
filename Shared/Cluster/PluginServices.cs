@@ -398,6 +398,7 @@ internal sealed class PluginServices
 
     // The second signal of a global command (UntilGlobalCommandSavedAsync): Success once a recoverable global save holds
     // its ledger entry, on the terms of the cluster's own durable commands (#1270); NotFound when the ledger keeps none.
+    // Bounded: a WA whose saves keep failing frees the request slot (the caller sees Unavailable).
     public async Task<PluginResultCode> UntilSavedAsync(
         string plugin,
         string command,
@@ -407,7 +408,10 @@ internal sealed class PluginServices
         long order = GlobalCommandLedger.OrderOf(Subsystem(plugin, command), operationId);
         if (order == 0)
             return PluginResultCode.NotFound;
-        await GlobalStateChannel.UntilDurable(order).ConfigureAwait(false);
+        await GlobalStateChannel
+            .UntilDurable(order)
+            .WaitAsync(TimeSpan.FromSeconds(60))
+            .ConfigureAwait(false);
         return PluginResultCode.Success;
     }
 
