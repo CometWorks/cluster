@@ -1,0 +1,25 @@
+16:57:35 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=begun atMs=0
+16:57:35 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=captured atMs=46 sectorBytes=2944 clients=1 clientStateB
+16:57:35 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=prepared atMs=48 with=import prepareBytes=4030
+16:57:35 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=tee-durable atMs=50
+16:57:36 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=imported atMs=1468
+16:57:36 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=sessions-attached atMs=1469
+16:57:37 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=adopt-ready atMs=1761
+16:57:37 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=adopted atMs=1761
+16:57:37 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=target-traffic-ready atMs=1761
+16:57:37 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=active atMs=1762
+16:57:37 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=committed atMs=1762
+16:57:37 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=target-committed atMs=2030
+16:57:37 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=unfrozen atMs=2031
+16:57:37 handover transferId=0ed22feb-3f97-4703-8117-1cf990b171f9 partition=3 state=released atMs=2031
+16:57:51 handover transferId=0734e039-b116-4674-88d4-030fd7b58e38 partition=3 state=begun atMs=0
+16:57:51 handover transferId=0734e039-b116-4674-88d4-030fd7b58e38 partition=3 state=captured atMs=268 sectorBytes=2945 clients=1 clientState
+16:57:51 handover transferId=0734e039-b116-4674-88d4-030fd7b58e38 partition=3 state=prepared atMs=268 with=import prepareBytes=4098
+16:57:51 handover transferId=0734e039-b116-4674-88d4-030fd7b58e38 partition=3 state=imported atMs=348
+16:57:51 handover transferId=0734e039-b116-4674-88d4-030fd7b58e38 partition=3 state=sessions-attached atMs=512
+16:57:51 handover transferId=0734e039-b116-4674-88d4-030fd7b58e38 partition=3 state=adopt-ready atMs=569
+16:57:51 handover transferId=0734e039-b116-4674-88d4-030fd7b58e38 partition=3 state=adopted atMs=569
+16:57:51 handover transferId=0734e039-b116-4674-88d4-030fd7b58e38 partition=3 state=target-traffic-ready atMs=569
+16:58:38 lease expired partition=3 node=node-2 epoch=1 generation=3 leaseExpires=2026-12-04T15:58:08.0777626+00:00 now=2026-12-04T15:58:38.2
+16:58:52 handover transferId=0734e039-b116-4674-88d4-030fd7b58e38 partition=3 state=discarded atMs=60697
+16:59:09 handover transferId=0734e039-b116-4674-88d4-030fd7b58e38 partition=3 state=restart-recover atMs=78016
