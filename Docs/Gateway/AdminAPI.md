@@ -40,7 +40,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `GET /admin/v1/plan` | Registry-published NodePlan: slot goals, spawn observations, incumbent actions, failure/retry state |
 | `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness |
 | `GET /admin/v1/world-authority` | WA incarnation: node, epoch, authority generation, lease |
-| `GET /admin/v1/partitions` | read-only partition map (owner node/epoch/generation, lease, recovering, quarantined, retired) for the UI; partition mutations stay internal |
+| `GET /admin/v1/partitions` | read-only partition map (owner node/epoch/generation, lease, recovering, quarantined, retired, `lobby` for the partition in lobby mode) for the UI; partition mutations stay internal |
 | `GET /admin/v1/snapshots` | snapshot manifests, newest first: kind, cluster time, partition/global/voxel coverage, dirty set |
 | `GET /admin/v1/recovery-readiness` | newest reconstructible snapshot, partition/global/voxel coverage, rollback exposure, replica-host floor, missing artifacts, Registry store durability (registry.db checkpoint time, commits, WAL bytes) |
 | `GET /admin/v1/events?cursor=N&limit=M` | ordered event/audit tail: phase changes, node lifecycle transitions, alarms, admin audit records. Resume with the returned `nextCursor`; a gap between the cursor and the first event means bounded retention truncated the tail |
@@ -56,6 +56,8 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `POST /admin/v1/nodes/{slot}/close` | graceful drain of the node a slot observes, with client handover and `forceAfterSeconds` deadline |
 | `POST /admin/v1/nodes/{slot}/kill` | provenance-bound force removal: the body must name the exact `node`+`epoch` the slot observes; the still-wanted slot respawns only after the executor reports the incumbent gone |
 | `POST /admin/v1/world-authority/move` | drains the current WA incarnation; the successor spawns via the NodePlan and takes a bumped authority generation |
+| `POST /admin/v1/gateway/swap` | SE-2104: replaces this Gateway process by another build with a short global freeze; body `{revision?, compatibility?, maxFreezeSeconds?}`; 409 when the WA is not serving, a node's build would fail its commands while the Gateway is away, or the new build's contract does not match; the process exits with 0 once the operation is complete ([GatewaySwap.md](GatewaySwap.md)) |
+| `GET /admin/v1/gateway/swap` | SE-2104: this process (`instance`), whether a swap runs or the commands are frozen, the deployment's and the Gateway's revision, and the last swap's phases with `freezeMs` |
 | `POST /admin/v1/world-authority/swap` | SE-2096: hands the WA to the warm standby with a short global freeze; body `{standby?, maxFreezeSeconds?}`; 409 when no standby waits, the WA is not serving or a node's build would fail its commands in the freeze; the operation's result has the phase times and `freezeMs` ([WorldAuthoritySwap.md](WorldAuthoritySwap.md)) |
 | `GET /admin/v1/clients` | stable player/session view: identity, admission state, admin flag, and the authoritative registry route (node/partition) when known |
 | `GET /admin/v1/players/moderation` | authoritative promotion entries `{userId, level, revision}` and active admission kick deadlines `{userId, expiresAt}`, including offline players |
@@ -404,3 +406,15 @@ package lacking that capability while this cluster has an enabled access policy.
 ## Lobby anchor
 
 The [lobby anchor contract](Lobby.md) defines the versioned read and write used by Quasar's Partitions view.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /admin/v1/lobby` | `LobbyStatus`: revision, nullable anchor (grid, live partition, name, position, `moveRevision`, `dedicated`), serving owner, state and, with `lobbySpawn=v1`, the nullable guest landing `spawn`; query scope |
+| `PUT /admin/v1/lobby` | `LobbyUpdate`: an existing grid by ID or a blueprint, with an optional position; places the station alone in a dedicated lobby partition. Manage scope, `Idempotency-Key`, `expectedRevision` |
+| `GET /admin/v1/lobby/site` | `LobbySite`: the site an automatic placement would choose now, or null with the reason; query scope |
+
+`lobbyPartition=v1` advertises the dedicated partition, the optional position, the `lobby` flag of
+`PartitionSummary` and `GET /lobby/site`. `lobbySpawn=v1` (contract 0.17.0) adds `LobbyStatus.spawn` and the
+`spawn*` keys of the `PUT /lobby` result: the respawn block guests land at, how it was chosen and what to fix
+([Lobby.md](Lobby.md#guest-landing)). Operation results and error codes are listed in
+[Lobby.md](Lobby.md#operation-results-and-errors).

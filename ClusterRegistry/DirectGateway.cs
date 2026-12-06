@@ -520,6 +520,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     ["regionLink.rttMs"] = rttMs.ToString(CultureInfo.InvariantCulture),
                 }
             );
+        // SE-2104: started by a Gateway swap; frozen before any node link can bring a frame.
+        ResumeGatewaySwap();
         if (_registry != null)
         {
             _registry.EventSink = (type, target, data) =>
@@ -1179,9 +1181,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     List<ulong[]> trains = [];
                     List<Move> blockedPass = [];
                     bool moverHeld = false;
+                    // SE-2311: a partition whose offline row still stands is mid-load (or mid-unload) on its node: the
+                    // node reports its slices as they are adopted, before the load has set the generation the capture
+                    // checks. Held like a backoff, without counting a failure; the row drops once the load completes.
                     bool HeldMover(ulong id)
                     {
-                        if (!InHandoverBackoff(id))
+                        if (!InHandoverBackoff(id) && _registry?.IsOffline(id) != true)
                             return false;
                         moverHeld = true;
                         return true;
@@ -1334,9 +1339,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 .Select(p => p.Id)
                                 .Where(id => !heavy.Contains(id)),
                         ];
+                        // Lobby mode: balancing leaves the dedicated lobby partition where its guests are, unless its node
+                        // is heavy and being evacuated.
+                        ulong lobbyPartition = _registry?.LobbyPartition() ?? 0;
+                        bool Pinned(ulong id) =>
+                            InHandoverBackoff(id)
+                            || (id != 0 && id == lobbyPartition && !evacuees.Contains(id));
                         bool Held(ulong id)
                         {
-                            if (InHandoverBackoff(id))
+                            if (Pinned(id))
                                 return true;
                             if (evacuees.Contains(id) || !RecentlyArrived(id, reported, model))
                                 return false;
@@ -1375,7 +1386,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         planNodes,
                                         gapModel,
                                         routed,
-                                        InHandoverBackoff,
+                                        Pinned,
                                         ValidationBlocked,
                                         MigrationPinned,
                                         fullPlan: true,
@@ -1470,7 +1481,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         planNodes,
                                         gapModel,
                                         routed,
-                                        InHandoverBackoff,
+                                        Pinned,
                                         ValidationBlocked,
                                         MigrationPinned,
                                         fullPlan: false,
@@ -2840,6 +2851,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             bool clientlessToMove =
                 migrating
                 && members.Any(m => m.OnSource == homeIsTarget && m.Partition.Clients.Length == 0);
+            // SE-2388: no pull onto a saturated home node from an unsaturated one while the pair is still outside the sync
+            // distance (the invariant; the engage distance is the margin above it). On live 2026-12-05 seven neighbours of
+            // the AS2-BunkHouse base were pulled onto local-node-0 at 1.1M sim-us/s, and each such move also kept the
+            // balancer from starting that pass (RebalanceMayStart). Once the balancer sheds the base, they co-locate
+            // wherever it lands; a pair that closes inside the sync distance co-locates at once, as always.
+            bool holdOffSaturatedHome =
+                !migrating
+                && model.Saturated(homeIsTarget ? loadTarget : loadSource)
+                && !model.Saturated(homeIsTarget ? loadSource : loadTarget);
             foreach ((PartitionInfo partition, bool onSource) in members)
             {
                 if (onSource != homeIsTarget)
@@ -2860,6 +2880,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         rawGap = MinGap(partition, other);
                     }
                 }
+                if (holdOffSaturatedHome && gap >= source.SyncDistance)
+                    continue;
                 if (gap == double.MaxValue)
                 {
                     if (!migrating)
@@ -2946,7 +2968,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool Free = false,
         bool Content = false,
         // SE-2195: ms a move to each node pays for leaving a region the unit wants more (RegionPenalty); null = none.
-        double[]? RegionPenalty = null
+        double[]? RegionPenalty = null,
+        bool Shed = false,
+        bool ShedClientBound = false
     );
 
     /// <summary>
@@ -3441,6 +3465,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // clients, and a cluster-wide gate released every pilot on every node for it.
         long evenSplit = (nodeClientLoad.Sum() + nodes.Length - 1) / nodes.Length;
         int clientBoundCount = 0;
+        // SE-2388: each node's effective over measured load (>= 1), the share of its slowness a shed component may carry.
+        double[] slowness = new double[nodes.Length];
         for (int n = 0; n < nodes.Length; n++)
         {
             PartitionReport report = nodes[n].Report;
@@ -3450,6 +3476,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             long overhead = EffectiveNodeLoad(report, simLoad) - measured;
             if (overhead > 0)
                 components.Add(new PlacementComponent([], n, overhead, 0, false));
+            // SE-2388: on a saturated node the client rule below gives way (CostModel.SaturatedNodeLoad).
+            bool saturated = simLoad && model.Saturated(measured + Math.Max(overhead, 0));
+            slowness[n] =
+                measured > 0
+                    ? Math.Max(1.0, (measured + Math.Max(overhead, 0)) / (double)measured)
+                    : 1.0;
             (PartitionInfo Partition, bool OnSource)[] all = report
                 .Partitions.Select(p => (p, true))
                 .ToArray();
@@ -3457,6 +3489,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // node's merge distance D, under the 4000 m envelope) into 21-24-partition components of 230-290 s estimated
             // lag, which the planner could only move whole and so never moved.
             int[] labels = Components(all, report.SyncDistance + report.Margin, model, units: true);
+            // SE-2388: the client-bearing unit with the most load on a saturated node, the one the node may shed.
+            int? shedUnit = saturated
+                ? Enumerable
+                    .Range(0, all.Length)
+                    .GroupBy(i => labels[i])
+                    .Where(g => g.Any(i => ClientCount(all[i].Partition, routed) > 0))
+                    .OrderByDescending(g => g.Sum(i => PartitionLoad(all[i].Partition, simLoad)))
+                    .Select(g => (int?)g.Key)
+                    .FirstOrDefault()
+                : null;
             foreach (
                 IGrouping<int, int> group in Enumerable.Range(0, all.Length).GroupBy(i => labels[i])
             )
@@ -3508,6 +3550,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         model.ClientBoundMaxMembers > 0
                         && members.Sum(m => m.MemberCount) > model.ClientBoundMaxMembers
                     );
+                // SE-2388: the biggest client-bearing unit on a saturated node is a load unit too, but only for a move whose
+                // target stays below the load floor (Shed, checked per candidate below). Its pilots pay one migration;
+                // everyone on the node is paying the saturation. The pilots' own ships keep the T-0074 rule.
+                bool shed = !isLoadUnit && group.Key == shedUnit;
+                bool shedClientBound = shed && nodeClientLoad[n] <= evenSplit;
+                isLoadUnit |= shed;
                 bool clientBound = !isLoadUnit && nodeClientLoad[n] <= evenSplit;
                 if (clientBound && movable && !inFlight)
                     clientBoundCount++;
@@ -3544,7 +3592,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         isHeavy,
                         movable && !inFlight,
                         pcu > 0 || clients > 0,
-                        RegionPenalty(members, n, regions, model)
+                        RegionPenalty(members, n, regions, model),
+                        shed,
+                        shedClientBound
                     )
                 );
             }
@@ -3752,7 +3802,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool budgeted =
             overBudget is { Count: > 0 }
             && Math.Max(worstDeviation, worstClientDeviation) < model.BudgetUnderDeviation;
-        List<(int Tier, double Score, long TargetLoad, RebalancePlan Plan)> candidates = [];
+        List<(
+            int Tier,
+            long Relief,
+            double Score,
+            long TargetLoad,
+            RebalancePlan Plan
+        )> candidates = [];
         foreach (int i in moves)
         {
             int s = components[i].Node,
@@ -3780,24 +3836,38 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 continue;
             }
             long reduction = oldOverload - Overload(adjusted);
+            // SE-2388: a client-bearing component sheds off a saturated node only onto a target that stays below the floor
+            // even if the component takes its share of the source's slowness along (load x effective / measured): a base
+            // that is itself what slows any node down would only carry the saturation from node to node, as #1454's hub
+            // did. Its pilots sit through the whole estimated lag, so the load it takes off the saturated node also has to
+            // pay for that lag as a client move must (ClientMinGainPerLagSecond over the mean node load; SE-1134's Alpha
+            // Station, 58k for a 15 s freeze of 3 pilots, stays). Otherwise it is the client move it always was.
+            bool asLoadUnit =
+                components[i].LoadUnit
+                && (
+                    !components[i].Shed
+                    || load[t] + components[i].Load * slowness[s]
+                        < (
+                            model.BalanceMinPeakLoad > 0
+                                ? model.BalanceMinPeakLoad
+                                : model.SaturatedNodeLoad
+                        )
+                        && components[i].Load / Math.Max(meanLoad, 1.0)
+                            >= model.ClientMinGainPerLagSecond * components[i].CostMs / 1000
+                );
+            // Without the saturation it was client-bound, not movable at all.
+            if (!asLoadUnit && components[i].ShedClientBound)
+                continue;
             // Same audience weighting as the optimizer in both tiers: the stall is experienced by
             // every client on the receiving node.
             // A component carrying a client is only ever a CLIENT move (tier 2): its load is the
             // pilot's ship and leaves with it (T-0074), so it never pays for a route switch with
             // load; it moves when it evens the client split and the load picture tolerates it.
+            // SE-2388: the one exception is the shed above, the biggest such unit on a saturated node.
             // T-0393: a load move whose gain is inside the noise does not qualify for tier 1 (it may still be a client move).
             bool belowGain =
-                components[i].LoadUnit
-                && reduction > 0
-                && newPeak <= oldPeak
-                && reduction < minLoadGain;
-            if (
-                floorHeld
-                || !components[i].LoadUnit
-                || reduction <= 0
-                || newPeak > oldPeak
-                || belowGain
-            ) // tier 1: never trade peak for spread
+                asLoadUnit && reduction > 0 && newPeak <= oldPeak && reduction < minLoadGain;
+            if (floorHeld || !asLoadUnit || reduction <= 0 || newPeak > oldPeak || belowGain) // tier 1: never trade peak for spread
             {
                 // Tier 2 - a move that helps only the CLIENT dimension (Viktor 2026-08-24: clients
                 // are load too). Eligible while it strictly reduces client over-optimal load and
@@ -3856,6 +3926,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 candidates.Add(
                     (
                         2,
+                        0,
                         clScore,
                         load[t],
                         new RebalancePlan(
@@ -3889,9 +3960,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     + (components[i].CostMs + model.HitchMsPerMove) * (1 + nodeClientLoad[t])
                     + (components[i].RegionPenalty?[t] ?? 0)
                 );
+            // SE-2388: a load move off a saturated node ranks by the load it takes off, biggest first, whatever its lag: the
+            // pebbles that scored above the base on lag kept local-node-0 at 1.1M sim-us/s for 9 minutes, one per pass.
+            long relief = simLoad && model.Saturated(load[s]) ? components[i].Load : 0;
             candidates.Add(
                 (
                     1,
+                    relief,
                     score,
                     load[t],
                     new RebalancePlan(
@@ -3924,6 +3999,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         foreach (
             var c in candidates
                 .OrderBy(c => c.Tier)
+                .ThenByDescending(c => c.Relief)
                 .ThenByDescending(c => c.Score)
                 .ThenBy(c => c.TargetLoad)
         )
@@ -7504,11 +7580,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 // SE-2096: the standby World Authority asks here until a swap promotes it; GET shows it.
-                if (context.Request.HttpMethod == "POST")
+                // SE-2155: a stopping cluster tells it to end, so it exits cleanly instead of being refused.
+                if (context.Request.HttpMethod == "POST" && _registry.StandbyStops)
+                    WriteJson(context, 200, new { Promote = false, Stop = true });
+                else if (context.Request.HttpMethod == "POST")
                     WriteJson(
                         context,
                         200,
-                        new { Promote = _registry.StandbyPoll(ReadJson<NodeJoinRequest>(context)) }
+                        new
+                        {
+                            Promote = _registry.StandbyPoll(ReadJson<NodeJoinRequest>(context)),
+                            Stop = false,
+                        }
                     );
                 else
                     WriteJson(
@@ -8068,6 +8151,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.ConfigurationFailure,
                     request.Liveness,
                     request.AccessLobby,
+                    request.LobbySpawn,
                     request.RecoveryClaimsLoading
                 );
                 if (!request.Liveness)
@@ -8154,6 +8238,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
                         GlobalFreeze: _globalFrozen,
                         WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
+                        GatewayInstance: GatewayInstanceId,
                         LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(node.Host)
                     )
                 );
@@ -15692,6 +15777,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         AccountingClockSample? AccountingClock = null,
         string? ServerData = null,
         AccessLobbyReport? AccessLobby = null,
+        LobbySpawnReport? LobbySpawn = null,
         ulong[]? RecoveryClaimsLoading = null
     );
 
@@ -15736,6 +15822,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // the World Authority a swap closed it, so it exits once its Final is registered.
         bool GlobalFreeze = false,
         bool WaSwap = false,
+        // SE-2104: this Gateway process. A node that sees another one while frozen sends its unanswered commands again.
+        string? GatewayInstance = null,
         // SE-2197: how long the node keeps the clients of a lost link to another host (0: not at all).
         double LinkLossHoldSeconds = 0
     );
