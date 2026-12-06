@@ -88,16 +88,28 @@ internal static class PluginHandoverService
     /// </summary>
     public const string AsleepKey = "cluster.asleep";
 
+    /// <summary>
+    /// SE-2263: the source's voxel fence (VoxelJournalService.CaptureFence), under entity id 0, which no grid has. The
+    /// target waits for it after the import. A build without the key ignores it: no member has id 0.
+    /// </summary>
+    public const string VoxelFenceKey = "cluster.voxelFence";
+
+    private const string FenceHolder = "0";
+
     /// <summary>Source, at capture: every plugin's state per grid as JSON {grid: {plugin: base64}}, or null.
-    /// FAST adds the cluster's fast-member entries (<see cref="FastKey"/>), ASLEEP the sleeping grids (<see cref="AsleepKey"/>).</summary>
+    /// FAST adds the cluster's fast-member entries (<see cref="FastKey"/>), ASLEEP the sleeping grids (<see cref="AsleepKey"/>),
+    /// VOXELFENCE the voxel fence (<see cref="VoxelFenceKey"/>).</summary>
     public static string Leaving(
         HashSet<long> grids,
         IReadOnlyDictionary<long, double> fast = null,
-        IEnumerable<long> asleep = null
+        IEnumerable<long> asleep = null,
+        byte[] voxelFence = null
     )
     {
         var handlers = Snapshot();
         var states = new Dictionary<string, Dictionary<string, byte[]>>();
+        if (voxelFence != null)
+            states[FenceHolder] = new Dictionary<string, byte[]> { [VoxelFenceKey] = voxelFence };
         foreach ((long id, double speed) in fast ?? new Dictionary<long, double>())
             states[id.ToString()] = new Dictionary<string, byte[]>
             {
@@ -180,6 +192,31 @@ internal static class PluginHandoverService
             Console.WriteLine("[ClusterPlugin] fast arrivals unreadable: " + error.Message);
         }
         return fast;
+    }
+
+    /// <summary>Target: the source's voxel fence (<see cref="VoxelFenceKey"/>), or null.</summary>
+    public static byte[] VoxelFence(string pluginStates)
+    {
+        if (string.IsNullOrEmpty(pluginStates))
+            return null;
+        try
+        {
+            var states = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, byte[]>>>(
+                pluginStates
+            );
+            return
+                states != null
+                && states.TryGetValue(FenceHolder, out var own)
+                && own != null
+                && own.TryGetValue(VoxelFenceKey, out byte[] fence)
+                ? fence
+                : null;
+        }
+        catch (Exception error)
+        {
+            Console.WriteLine("[ClusterPlugin] voxel fence unreadable: " + error.Message);
+            return null;
+        }
     }
 
     /// <summary>Target: the grids the source had asleep (<see cref="AsleepKey"/>).</summary>

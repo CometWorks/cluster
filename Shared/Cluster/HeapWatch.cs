@@ -9,7 +9,7 @@ namespace ClusterPlugin;
 /// SE-1382: the World Authority's managed heap grew from 1.5 to 67 GB in 70 minutes and froze its host, every node with it,
 /// and the process left no evidence of what held the memory. This watch writes one heap dump when the heap first passes
 /// wa.heapDumpMb, and ends the process (exit 6) when it passes wa.heapLimitMb, so Host restarts a WA that still fits in
-/// memory instead of the host swapping to a standstill.
+/// memory instead of the host swapping to a standstill. Both marks apply to the live heap after a full collection (SE-2392).
 /// </summary>
 internal static class HeapWatch
 {
@@ -32,6 +32,58 @@ internal static class HeapWatch
         return Step.None;
     }
 
+    /// <summary>SE-2392: at most one forced full collection per this interval.</summary>
+    internal static readonly TimeSpan CollectEvery = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// SE-2392: GC.GetTotalMemory(false) counts dead objects until a gen2 collection reaches them, and a World Authority
+    /// start allocates and drops about 10 GB of voxel buffers in two minutes (17.4 GB counted, 6.8 GB live), so the
+    /// count alone ended healthy starts. A count past a mark only triggers a full collection (<paramref name="liveMb"/>,
+    /// at most once per <see cref="CollectEvery"/>); the live heap after it decides. <paramref name="heapMb"/> is the
+    /// figure that decided.
+    /// </summary>
+    internal static Step Check(
+        long countedMb,
+        Func<long> liveMb,
+        int dumpMb,
+        int limitMb,
+        bool dumped,
+        DateTime now,
+        ref DateTime nextCollect,
+        out long heapMb
+    )
+    {
+        heapMb = countedMb;
+        if (Decide(countedMb, dumpMb, limitMb, dumped) == Step.None || now < nextCollect)
+            return Step.None;
+        nextCollect = now + CollectEvery;
+        heapMb = liveMb();
+        return Decide(heapMb, dumpMb, limitMb, dumped);
+    }
+
+    /// <summary>A blocking full collection that also compacts the large object heap; the heap size after it, in MB.</summary>
+    private static long CollectLive()
+    {
+        long counted = GC.GetTotalMemory(false) / MB;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System
+            .Runtime
+            .GCLargeObjectHeapCompactionMode
+            .CompactOnce;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        long live = GC.GetTotalMemory(false) / MB;
+        Log(
+            "managed heap "
+                + counted
+                + " MB counted, "
+                + live
+                + " MB live after a full collection ("
+                + watch.ElapsedMilliseconds
+                + " ms)"
+        );
+        return live;
+    }
+
     private static int m_started;
 
     internal static void Start()
@@ -44,18 +96,22 @@ internal static class HeapWatch
     private static void Watch()
     {
         bool dumped = false;
+        DateTime nextCollect = DateTime.MinValue;
         while (true)
         {
             Thread.Sleep(2000);
             if (!ClusterRuntime.IsWorldAuthority)
                 continue;
-            long heapMb = GC.GetTotalMemory(false) / MB;
             switch (
-                Decide(
-                    heapMb,
+                Check(
+                    GC.GetTotalMemory(false) / MB,
+                    CollectLive,
                     ClusterConfig.GetInt("wa.heapDumpMb"),
                     ClusterConfig.GetInt("wa.heapLimitMb"),
-                    dumped
+                    dumped,
+                    DateTime.UtcNow,
+                    ref nextCollect,
+                    out long heapMb
                 )
             )
             {
