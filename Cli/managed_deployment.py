@@ -507,7 +507,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                 shared = shared or run / "plugin-shared"
                 listens = ["--listen", listen] + ([] if address.is_loopback else ["--listen", f"127.0.0.1:{endpoint(listen)}"])
                 storage = {"executable": "Package/gateway-rs/cluster-storage", "workingDirectory": "{runRoot}",
-                    "arguments": ["serve", "--root", str(shared), *listens,
+                    "arguments": ["serve", "--root", str(shared), *listens, "--registry", "http://" + spec["gatewayControl"],
                                   *(part for network in spec["internalNetworks"] for part in ("--allow", network))],
                     "environment": {}, "secretEnvironment": {"CLUSTER_STORAGE_TOKEN": join_ref},
                     "reservedPorts": [endpoint(listen)]}

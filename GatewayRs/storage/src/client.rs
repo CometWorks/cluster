@@ -108,6 +108,11 @@ impl Client {
         self.receive(id, None)
     }
 
+    /// Says which node epoch this connection belongs to; its writes are then checked against the Registry.
+    pub fn identify(&mut self, node: &str, epoch: u64) -> Answer<()> {
+        Ok(self.call(kind::IDENTIFY, &Out::default().str(node).u64(epoch).0)?.map(|_| ()))
+    }
+
     pub fn ping(&mut self) -> Answer<()> {
         Ok(self.call(kind::PING, &[])?.map(|_| ()))
     }

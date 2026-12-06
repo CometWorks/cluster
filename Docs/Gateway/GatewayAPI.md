@@ -32,6 +32,8 @@ operator contract for Quasar and automation is `/admin/v1` — see `Docs/AdminAP
 State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
 
 - **Nodes**: `GET|POST /registry/nodes`, `POST /registry/nodes/heartbeat`,
+  `GET /registry/nodes/member` (200 while a node epoch is Active or draining, 409 once it is not: the
+  storage service's question before a node's write, SE-2446),
   `POST /registry/nodes/close`, `POST /registry/nodes/empty`, `GET|POST /registry/node-plan`,
   `POST /registry/executors/heartbeat`
 - **Online node scaling** (T-0312, NodeScaling.md; DEPRECATED by node control, T-0320 NodeControl.md and the

@@ -2224,9 +2224,11 @@ class Cluster:
 
     def storage_command(self, binary: Path) -> list[str]:
         """Loopback for this host's nodes and, in a multi-host start, the Gateway host's cluster address for
-        the others, open to the internal networks only."""
+        the others, open to the internal networks only. SE-2446: it asks the Registry (--registry) before a
+        node's write, so a node declared Dead writes nothing between its link's return and its own 409."""
         port = self.config.storage_endpoint.rpartition(":")[2]
-        command = [str(binary), "serve", "--root", str(self.config.storage_root), "--listen", f"127.0.0.1:{port}"]
+        command = [str(binary), "serve", "--root", str(self.config.storage_root), "--listen", f"127.0.0.1:{port}",
+                   "--registry", f"http://{self.config.gateway_bind}"]
         topology = self.config.topology()
         if topology is not None:
             command += ["--listen", self.config.storage_endpoint]

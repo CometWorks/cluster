@@ -40,6 +40,7 @@ internal sealed class StorageClient : ISharedStoreProvider, IDisposable
         UploadChunk = 10,
         UploadCommit = 11,
         Batch = 12,
+        IdentifyNode = 14,
         ReplyFrame = 0x80,
         DataFrame = 0x81;
 
@@ -51,6 +52,7 @@ internal sealed class StorageClient : ISharedStoreProvider, IDisposable
         TooLarge = 4,
         NoSpace = 5,
         Invalid = 6,
+        Fenced = 9,
         Unreachable = 100,
         TimedOut = 101;
 
@@ -68,9 +70,11 @@ internal sealed class StorageClient : ISharedStoreProvider, IDisposable
 
     // Chunk failures of staged uploads, reported when the upload is committed.
     private readonly ConcurrentDictionary<Guid, byte> failedUploads = new();
+    private readonly Action<string> log;
 
     internal StorageClient(string host, int port, string token, string name, Action<string> log)
     {
+        this.log = log;
         control = new Connection(this, host, port, token, name + " control", log);
         bulk = new Connection(this, host, port, token, name + " bulk", log);
     }
@@ -98,6 +102,39 @@ internal sealed class StorageClient : ISharedStoreProvider, IDisposable
 
     internal bool IsConnected => control.Up && bulk.Up;
 
+    // Node id and registry epoch as the body of Identify; null until the node has registered.
+    private volatile byte[] identity;
+    private volatile bool fenced;
+
+    /// <summary>True once this node was fenced: every call answers <see cref="StoreCode.Unavailable"/>.</summary>
+    internal bool IsFenced => fenced;
+
+    /// <summary>
+    /// SE-2446: tells the service which node epoch this is, now and after every reconnect. The service
+    /// then asks the Registry before each write and refuses it once that epoch is dead.
+    /// </summary>
+    internal void IdentifyAs(string node, long epoch)
+    {
+        identity = new Body().Str(node).U64((ulong)epoch).Bytes();
+        control.Identify();
+        bulk.Identify();
+    }
+
+    /// <summary>
+    /// SE-2446: the Registry rejected this node for good, or the service refused a write because of it.
+    /// Nothing leaves this node any more: what a fenced node would store belongs to a timeline the
+    /// cluster rolled back. Calls answer Unavailable at once, with the reason as the detail.
+    /// </summary>
+    internal void Fence(string reason)
+    {
+        if (fenced)
+            return;
+        fenced = true;
+        log?.Invoke("shared store closed, this node is fenced: " + reason);
+        control.Fence();
+        bulk.Fence();
+    }
+
     /// <summary>Round trip of the last ping on the record connection, in milliseconds; -1 before the first.</summary>
     internal double LastPingMilliseconds => control.LastPingMilliseconds;
 
@@ -114,6 +151,7 @@ internal sealed class StorageClient : ISharedStoreProvider, IDisposable
     }
 
     private static readonly Reply Down = new Reply { Status = Unreachable };
+    private static readonly Reply Refused = new Reply { Status = Fenced };
 
     private sealed class Pending
     {
@@ -177,11 +215,28 @@ internal sealed class StorageClient : ISharedStoreProvider, IDisposable
             catch (Exception) { }
         }
 
-        private void FailPending()
+        private void FailPending(Reply with = null)
         {
             foreach (uint id in pending.Keys)
                 if (pending.TryRemove(id, out Pending waiting))
-                    Complete(waiting, Down);
+                    Complete(waiting, with ?? Down);
+        }
+
+        /// <summary>Answers what is in flight as refused; later calls never reach the wire.</summary>
+        public void Fence() => FailPending(Refused);
+
+        // The identity the service of this connection was last told.
+        private byte[] identified;
+
+        /// <summary>Sends the node's identity when this connection has not sent it yet.</summary>
+        public void Identify()
+        {
+            byte[] identity = owner.identity;
+            if (identity == null || !Up || ReferenceEquals(identity, Volatile.Read(ref identified)))
+                return;
+            Volatile.Write(ref identified, identity);
+            // A service from before SE-2446 answers Invalid and goes on without the check.
+            _ = Send(IdentifyNode, identity, new Pending());
         }
 
         private static void Complete(Pending waiting, Reply reply)
@@ -223,7 +278,18 @@ internal sealed class StorageClient : ISharedStoreProvider, IDisposable
                                 + (body.Length > 0 ? body[0] : 255)
                                 + ")"
                         );
+                    // Before the first call of the connection, so no write of an identified node goes unchecked.
+                    byte[] identity = owner.identity;
+                    Volatile.Write(ref identified, identity);
+                    if (identity != null)
+                    {
+                        await WriteFrame(IdentifyNode, 0, identity, null, 0, 0)
+                            .ConfigureAwait(false);
+                        await ReadFrame(head).ConfigureAwait(false);
+                    }
                     Up = true;
+                    // The node registered while this connection said hello.
+                    Identify();
                     if (reportedDown)
                         log?.Invoke($"storage {name}: connected to {host}:{port}");
                     reportedDown = false;
@@ -246,6 +312,10 @@ internal sealed class StorageClient : ISharedStoreProvider, IDisposable
                         {
                             var rest = new byte[body.Length - 1];
                             Buffer.BlockCopy(body, 1, rest, 0, rest.Length);
+                            if (body[0] == Fenced)
+                                owner.Fence(
+                                    "the storage service refused a write of a dead node epoch"
+                                );
                             Complete(waiting, new Reply { Status = body[0], Body = rest });
                         }
                     }
@@ -375,9 +445,9 @@ internal sealed class StorageClient : ISharedStoreProvider, IDisposable
             int tailCount = 0
         )
         {
-            if (!Up)
+            if (!Up || owner.fenced)
             {
-                Complete(waiting, Down);
+                Complete(waiting, owner.fenced ? Refused : Down);
                 return false;
             }
             uint id = unchecked((uint)Interlocked.Increment(ref nextId));
@@ -502,6 +572,9 @@ internal sealed class StorageClient : ISharedStoreProvider, IDisposable
     private static DateTime FromMilliseconds(long milliseconds) =>
         new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(milliseconds);
 
+    internal const string FencedDetail =
+        "this node is fenced: the cluster no longer accepts what it stores";
+
     private static StoreCode Code(byte status) =>
         status switch
         {
@@ -513,7 +586,8 @@ internal sealed class StorageClient : ISharedStoreProvider, IDisposable
             NoSpace => StoreCode.NoSpace,
             Invalid => StoreCode.Invalid,
             TimedOut => StoreCode.Timeout,
-            // Unauthorized and internal errors of the service are not the caller's to handle.
+            // Unauthorized and internal errors of the service are not the caller's to handle. Neither is a
+            // fence (SE-2446) or a write the Registry gave no verdict on: both read as storage out of reach.
             _ => StoreCode.Unavailable,
         };
 
@@ -531,7 +605,8 @@ internal sealed class StorageClient : ISharedStoreProvider, IDisposable
                     skip + 2,
                     Math.Min(BitConverter.ToUInt16(reply.Body, skip), reply.Body.Length - skip - 2)
                 )
-                : null;
+            : reply.Status == Fenced ? FencedDetail
+            : null;
         return new StoreResult(Code(reply.Status), version, failedOp: failedOp, detail: detail);
     }
 

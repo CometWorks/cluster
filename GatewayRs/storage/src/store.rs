@@ -53,6 +53,10 @@ pub enum Fail {
     Unauthorized,
     Invalid(&'static str),
     Internal(String),
+    /// The caller's node epoch is dead at the Registry (SE-2446).
+    Fenced,
+    /// The Registry gave no verdict on the caller.
+    Unavailable,
 }
 
 impl From<io::Error> for Fail {

@@ -142,6 +142,7 @@ internal static partial class ClusterSelfTest
         ("wa-outbox-stop", WaOutboxStop), // SE-2236
         ("wa-outbox-fence", WaOutboxFence), // SE-2366
         ("voxel-outbox-fence", VoxelOutboxFence), // SE-2445
+        ("storage-fence", StorageFence), // SE-2446
         ("admin-player-markers", AdminPlayerMarkerRules),
         ("admin-menu", AdminMenuRules),
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036

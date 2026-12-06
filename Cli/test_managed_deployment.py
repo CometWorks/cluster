@@ -275,6 +275,7 @@ class ManagedPreparationTest(unittest.TestCase):
                 shared_root = main_bundle["runtimeRoot"] + "/plugin-shared"
                 self.assertEqual({"executable": "Package/gateway-rs/cluster-storage", "workingDirectory": "{runRoot}",
                                   "arguments": ["serve", "--root", shared_root, "--listen", "127.0.0.1:27316",
+                                                "--registry", "http://" + storage_spec["gatewayControl"],
                                                 *(part for network in storage_spec["internalNetworks"] for part in ("--allow", network))],
                                   "environment": {}, "secretEnvironment": {"CLUSTER_STORAGE_TOKEN": "JOIN_TOKEN"},
                                   "reservedPorts": [27316]}, main_bundle["storage"])

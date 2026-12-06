@@ -7503,6 +7503,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 WriteJson(context, 200, _registry.Status());
                 return;
             }
+            // SE-2446: the storage service's question before a node's write. 200 a member, 409 not (any more).
+            if (
+                _registry != null
+                && context.Request.HttpMethod == "GET"
+                && path.Equals("/registry/nodes/member", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                bool member = _registry.IsMember(
+                    Required(context, "node"),
+                    long.Parse(Required(context, "epoch"))
+                );
+                WriteJson(context, member ? 200 : 409, new { member });
+                return;
+            }
             if (
                 _registry != null
                 && context.Request.HttpMethod == "POST"

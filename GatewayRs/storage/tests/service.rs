@@ -1,12 +1,15 @@
 //! End-to-end tests of the storage service over TCP (SE-2282).
 
+use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cluster_storage::client::{Client, Refused};
+use cluster_storage::registry::Registry;
 use cluster_storage::server::Server;
 use cluster_storage::store::{Limits, Op, Store};
 use cluster_storage::wire::{Condition, Status, UploadId};
@@ -33,7 +36,14 @@ fn limits() -> Limits {
 
 /// An in-process server on a free loopback port.
 fn serve(root: &Path, token: &str, limits: Limits) -> (Arc<Server>, SocketAddr) {
-    let server = Arc::new(Server::new(Store::open(root, limits).unwrap(), token.to_string(), Vec::new()));
+    serve_checked(root, token, limits, None)
+}
+
+/// The same, asking `registry` about the nodes that identify themselves.
+fn serve_checked(root: &Path, token: &str, limits: Limits, registry: Option<SocketAddr>) -> (Arc<Server>, SocketAddr) {
+    let mut server = Server::new(Store::open(root, limits).unwrap(), token.to_string(), Vec::new());
+    server.registry = registry.map(|address| Registry::parse(&format!("http://{address}"), "join".to_string()).unwrap());
+    let server = Arc::new(server);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let serving = server.clone();
@@ -461,4 +471,96 @@ fn memory_stays_bounded() {
     println!("resident: {idle:.1} MiB with 20,000 entries indexed, {busy:.1} MiB after four parallel 34 MB uploads and downloads");
     assert!(idle < 24.0, "{idle} MiB idle");
     assert!(busy < 48.0, "{busy} MiB busy");
+}
+
+/// Stands in for the Registry's membership route: 409 for the node epochs in `dead`, 200 for the rest.
+/// `answer` replaces the status when it is not 0; 1 closes the connection without an answer.
+struct FakeRegistry {
+    address: SocketAddr,
+    dead: Arc<Mutex<Vec<String>>>,
+    answer: Arc<AtomicU16>,
+    asked: Arc<AtomicUsize>,
+}
+
+impl FakeRegistry {
+    fn start() -> FakeRegistry {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let registry = FakeRegistry { address: listener.local_addr().unwrap(), dead: Default::default(), answer: Default::default(), asked: Default::default() };
+        let (dead, answer, asked) = (registry.dead.clone(), registry.answer.clone(), registry.asked.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (dead, answer, asked) = (dead.clone(), answer.clone(), asked.clone());
+                std::thread::spawn(move || {
+                    let mut output = stream.try_clone().unwrap();
+                    let mut lines = BufReader::new(stream).lines();
+                    while let Some(Ok(request)) = lines.next() {
+                        let authorized = lines.by_ref().map_while(Result::ok).take_while(|line| !line.is_empty()).fold(false, |found, line| found | (line == "Authorization: Bearer join"));
+                        asked.fetch_add(1, Ordering::Relaxed);
+                        let status = match answer.load(Ordering::Relaxed) {
+                            1 => return,
+                            0 if !authorized => 401,
+                            0 if dead.lock().unwrap().iter().any(|who| request.contains(who.as_str())) => 409,
+                            0 => 200,
+                            other => other,
+                        };
+                        let body = "{\"member\":true}";
+                        if write!(output, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        registry
+    }
+}
+
+/// SE-2446: a region node the Registry declared Dead behind a cut link has its storage connection back
+/// before it hears its own 409. Its writes must not land: they come from a rolled-back timeline.
+#[test]
+fn a_node_epoch_the_registry_declared_dead_cannot_write() {
+    let root = root("fence");
+    let registry = FakeRegistry::start();
+    let (server, address) = serve_checked(&root, "", limits(), Some(registry.address));
+    let fenced = |answer| matches!(answer, Ok(Err(Refused(Status::Fenced, _))));
+    let mut node = connect(address);
+    node.identify("node 2", 7).unwrap().unwrap();
+    let mut tool = connect(address);
+    let home = node.put("plugins/e/Homes/1.xml", Condition::Absent, b"<Homes at='7'/>").unwrap().expect("a member writes");
+    assert_eq!(registry.asked.load(Ordering::Relaxed), 1, "one question per write, none for the identification");
+
+    // The link is cut, the Registry declares the epoch dead and its partitions are recovered elsewhere.
+    // The link returns: the storage connection works again, the node has not heard its 409 yet.
+    registry.dead.lock().unwrap().push("node=node%202&epoch=7 ".to_string());
+    assert!(fenced(node.put("plugins/e/Homes/1.xml", Condition::Version(home), b"<Homes rolled-back='1'/>").map(|r| r.map(|_| ()))), "put");
+    assert!(fenced(node.put("plugins/e/Homes/2.xml", Condition::Any, b"<Homes rolled-back='1'/>").map(|r| r.map(|_| ()))), "unconditional put");
+    assert!(fenced(node.delete("plugins/e/Homes/1.xml", Condition::Any)), "delete");
+    assert!(fenced(node.batch(&[Op::Put { key: "plugins/e/Homes/3.xml", condition: Condition::Any, data: b"x" }]).map(|r| r.map(|_| ()))), "batch");
+    let grid = blob(300_000, 1);
+    assert!(fenced(node.upload(id(1), "plugins/h/GridBlobs/1/a.sbc", Condition::Any, &grid, false).map(|r| r.map(|_| ()))), "blob commit");
+    let asked = registry.asked.load(Ordering::Relaxed);
+    assert!(fenced(node.put("plugins/e/Homes/1.xml", Condition::Any, b"again").map(|r| r.map(|_| ()))));
+    assert_eq!(registry.asked.load(Ordering::Relaxed), asked, "a dead epoch is not asked about again");
+    // It may still read, and nothing it sent landed.
+    assert_eq!(node.get("plugins/e/Homes/1.xml", None).unwrap().unwrap(), (home, b"<Homes at='7'/>".to_vec()));
+    assert_eq!(tool.list_all("plugins/", false).unwrap().unwrap().len(), 1);
+    assert!(server.stats().contains("\"fencedWrites\":6"), "{}", server.stats());
+
+    // The node's next incarnation, another node and an operator's tool are not held back.
+    let mut next = connect(address);
+    next.identify("node 2", 8).unwrap().unwrap();
+    next.put("plugins/e/Homes/1.xml", Condition::Version(home), b"<Homes at='8'/>").unwrap().expect("the next epoch writes");
+    tool.put("plugins/e/Homes/9.xml", Condition::Any, b"tool").unwrap().expect("a caller that is no node writes");
+
+    // No verdict is no write: the Registry answers an error, or closes the connection.
+    for answer in [503, 401, 1] {
+        registry.answer.store(answer, Ordering::Relaxed);
+        assert!(matches!(next.put("plugins/e/Homes/1.xml", Condition::Any, b"unverified"), Ok(Err(Refused(Status::Unavailable, _)))), "answer {answer}");
+    }
+    // A Registry from before the question (404) cannot fence: the service behaves as it did.
+    registry.answer.store(404, Ordering::Relaxed);
+    next.put("plugins/e/Homes/1.xml", Condition::Any, b"<Homes at='8' n='2'/>").unwrap().expect("an older Registry does not stop writes");
+    // And it recovers when the Registry is back.
+    registry.answer.store(0, Ordering::Relaxed);
+    next.delete("plugins/e/Homes/9.xml", Condition::Any).unwrap().expect("a member writes again");
 }

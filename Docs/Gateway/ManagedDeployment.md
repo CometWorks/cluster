@@ -364,9 +364,10 @@ Release capability `storageService: 1` declares the shared storage service
 (`<address>:<port>` of the Gateway host inside `internalNetworks`) gets it: the Gateway host's
 bundle has a `storage` entry (executable, arguments, `secretEnvironment` with
 `CLUSTER_STORAGE_TOKEN`, `reservedPorts`) that the Host starts and restarts like the `relay`
-entry, serving `sharedStorageRoot` or `<runRoot>/plugin-shared`. Every node gets
-`CLUSTER_STORAGE`, and only the Gateway host's nodes get `CLUSTER_SHARED_ROOT`. Without
-`storageListen` nothing changes.
+entry, serving `sharedStorageRoot` or `<runRoot>/plugin-shared`. Its arguments name the Gateway's
+control address (`--registry http://<gatewayControl>`), which it asks before a node's write
+(SE-2446). Every node gets `CLUSTER_STORAGE`, and only the Gateway host's nodes get
+`CLUSTER_SHARED_ROOT`. Without `storageListen` nothing changes.
 
 Bundles declare `storageFormats` for world, Registry and plugin records. Host activation
 and restore require equal nonempty format maps. Format changes require an explicit
