@@ -1203,17 +1203,20 @@ public static class GlobalStateChannel
     /// <summary>SE-2104, from every heartbeat: the Gateway process that answered. Another one inside a freeze is a
     /// Gateway swap. Behind gateway-rs the node link stays up through it while the frames sent meanwhile were dropped,
     /// so the unanswered commands go again here as well as when a link comes back: at every heartbeat until the new
-    /// Gateway thaws, since its relay may not have been connected yet. A command that arrives twice is answered once.</summary>
+    /// Gateway thaws, since its relay may not have been connected yet. A command that arrives twice is answered once.
+    /// SE-2409: a node whose first heartbeat from the new Gateway already says thawed (the new process linked every node
+    /// within a second) still sends them once; it used to drop the swap without sending, and the command timed out.</summary>
     internal static void GatewayInstanceSeen(string instance)
     {
         string previous = Interlocked.Exchange(ref m_gatewayInstance, instance);
-        if (previous != null && previous != instance && FreezeHolds)
+        bool swapped = previous != null && previous != instance && FreezeHolds;
+        if (swapped)
             m_swappedGateway = true;
         if (!m_swappedGateway)
             return;
-        if (m_frozen)
+        if (m_frozen || swapped)
             ResendUnanswered("gateway_instance");
-        else
+        if (!m_frozen)
             m_swappedGateway = false;
     }
 
