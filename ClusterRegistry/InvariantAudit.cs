@@ -24,6 +24,10 @@ internal sealed record InvariantAuditView(long Total, InvariantViolation[] Activ
 ///   recovery copy for at most one heartbeat; past <see cref="DuplicateGrace"/> it is a copy no protocol step will end -
 ///   the content is simulated twice and the two copies diverge (T-0249/T-0291/T-0307 class). The report is
 ///   generation-blind on purpose: a node holding a copy under an OLD generation is exactly the stale copy to catch.
+///   One exception (SE-2407): the source of a committed handover whose release is still pending (the record is not
+///   reconciled yet: the Gateway retries the release or its restart reconciliation does) is not counted as a holder
+///   for up to <see cref="ReleasingGrace"/>. A source hung in its release keeps reporting its frozen copy until the
+///   release runs, and the Gateway ends that by itself; a console line says "source still releasing" once.
 /// * abandoned: an unowned row (not recovering, not retired, not offline) whose newest saves are reachable stays unclaimed
 ///   for <see cref="AbandonedGrace"/> while at least one serving regular node is up: every claimant skipped it (the T-0295
 ///   "someone else has it" shape), so its content is out of the world with nobody bound to bring it back. The stranded
@@ -40,6 +44,9 @@ internal sealed partial class GatewayRegistry
     /// <summary>Self-test switch for the earned red of invariant-audit: off, a liveness heartbeat's empty list is an ownership report again.</summary>
     internal static bool LivenessIsNoReport = true;
     internal static TimeSpan AbandonedGrace = Seconds("CLUSTER_AUDIT_ABANDONED_SECONDS", 600);
+
+    /// <summary>SE-2407: how long a releasing source's report is not counted; past it the duplicate grace starts.</summary>
+    internal static TimeSpan ReleasingGrace = Seconds("CLUSTER_AUDIT_RELEASING_SECONDS", 300);
 
     private static TimeSpan Seconds(string variable, double fallback) =>
         TimeSpan.FromSeconds(
@@ -58,6 +65,7 @@ internal sealed partial class GatewayRegistry
     private readonly Dictionary<string, (long Epoch, ulong[] Partitions)> _reportedWithMembers = [];
     private readonly Dictionary<ulong, DateTimeOffset> _duplicateSince = [];
     private readonly Dictionary<ulong, DateTimeOffset> _abandonedSince = [];
+    private readonly Dictionary<ulong, DateTimeOffset> _releasingSince = [];
     private readonly Dictionary<(string Kind, ulong Partition), InvariantViolation> _violations =
     [];
     private long _violationsTotal;
@@ -120,14 +128,23 @@ internal sealed partial class GatewayRegistry
         )
             _reportedWithMembers.Remove(node);
 
+        HashSet<ulong> releasing = [];
         HashSet<ulong> duplicated =
         [
             .. _reportedWithMembers
-                .Values.SelectMany(x => x.Partitions)
+                .SelectMany(x =>
+                    x.Value.Partitions.Where(partition =>
+                        !SourceStillReleasing(partition, x.Key, x.Value.Epoch, now, releasing)
+                    )
+                )
                 .GroupBy(x => x)
                 .Where(group => group.Count() > 1)
                 .Select(group => group.Key),
         ];
+        foreach (
+            ulong partition in _releasingSince.Keys.Where(x => !releasing.Contains(x)).ToArray()
+        )
+            _releasingSince.Remove(partition);
         Track(
             "duplicate",
             duplicated,
@@ -177,6 +194,41 @@ internal sealed partial class GatewayRegistry
             partition =>
                 $"unowned, not recovering and not offline, with {SavesOf(partition).Count(Reachable)} reachable save(s), while serving nodes are up"
         );
+    }
+
+    /// <summary>
+    /// SE-2407: whether this report is the source of a committed handover of the partition whose release is still
+    /// pending, and still inside <see cref="ReleasingGrace"/>. Notes the partition in <paramref name="releasing"/> and
+    /// says so once per episode.
+    /// </summary>
+    private bool SourceStillReleasing(
+        ulong partition,
+        string node,
+        long epoch,
+        DateTimeOffset now,
+        HashSet<ulong> releasing
+    )
+    {
+        HandoverRecord? handover = _handoversByPartition
+            .GetValueOrDefault(partition)
+            ?.FirstOrDefault(x =>
+                x.State == HandoverState.Committed
+                && !x.Reconciled
+                && x.SourceNode == node
+                && x.SourceEpoch == epoch
+            );
+        if (handover == null)
+            return false;
+        releasing.Add(partition);
+        if (!_releasingSince.TryGetValue(partition, out DateTimeOffset first))
+        {
+            _releasingSince[partition] = first = now;
+            Console.WriteLine(
+                $"invariant audit: partition {partition} reported by {node}, the source still releasing it after handover "
+                    + $"{handover.Id} to {handover.TargetNode}; not a duplicate holder for up to {ReleasingGrace.TotalSeconds:F0}s"
+            );
+        }
+        return now - first < ReleasingGrace;
     }
 
     private void Track(
