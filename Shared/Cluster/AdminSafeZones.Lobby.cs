@@ -47,6 +47,20 @@ internal static partial class AdminSafeZones
     internal static bool CanAttachGuest(PlayerAccessLobby guest) =>
         AccessLobby is { } ready && ready.GridId == guest.GridId && ready.MoveRevision == guest.MoveRevision;
 
+    // A station can be temporarily unready for arrivals and still be the registered lobby.
+    internal static string LobbyCleanupBlocker(long grid)
+    {
+        lock (Gate)
+            return LobbyCleanupBlocker(grid, s_newest, ClusterRuntime.AuthorityGeneration);
+    }
+
+    internal static string LobbyCleanupBlocker(long grid, Set snapshot, long generation)
+    {
+        if (snapshot == null || snapshot.Generation != generation)
+            return "awaiting lobby state";
+        return snapshot.Lobby?.Grid == grid ? "lobby station" : null;
+    }
+
     internal static void ReceiveLobbyAnchor(JsonElement value)
     {
         s_desired = value.ValueKind == JsonValueKind.Null ? NoAnchor : value.Deserialize<Anchor>();
@@ -228,6 +242,14 @@ internal static partial class AdminSafeZones
             var guest = binding.Value;
             var boundary = ready && lobby.Grid == guest.GridId ? zone : null;
             var arrival = new Vector3D(guest.X, guest.Y, guest.Z);
+            bool spawnRequested = MyPlayerCollectionPatch.GuestRespawns.Ready(
+                binding.Key, ReplicationServerPatch.IsClientReady(binding.Key)
+            );
+            if (spawnRequested && SpaceEngineers.Game.World.MySpaceRespawnComponent.TryFindExistingCharacter(player))
+            {
+                MyPlayerCollectionPatch.GuestRespawns.Clear(binding.Key);
+                spawnRequested = false;
+            }
             var character = player.Character;
             if (character is { IsDead: false })
             {
@@ -241,23 +263,30 @@ internal static partial class AdminSafeZones
                 arrival = boundary.PositionComp.GetPosition();
             // The station owner checked this landing. On another node the station itself is
             // absent; the Gateway records a directed move so co-location brings the character to it.
-            var target = LandingNear(arrival, boundary);
             if (character == null || character.IsDead)
             {
                 // A reconnect or handover must let the native respawn path reclaim the saved body.
                 if (
-                    player.SavedCharacters.Any(saved => !saved.IsDead)
+                    !spawnRequested || player.SavedCharacters.Any(saved => !saved.IsDead)
                     || character == null && guest.AwaitExistingCharacter
                 )
                     continue;
-                if (boundary == null || !target.HasValue)
+                if (boundary == null || !CanAttachGuest(guest))
                     continue;
-                // The owner of the station spawns at the chosen block's pose. Ownership, share mode and faction never
-                // apply: this is no vanilla respawn, so the guest joins no faction and takes over no block.
-                var pose = LobbySpawnPose(guest.GridId) is { } spawn
-                    ? MatrixD.CreateWorld(target.Value, spawn.Forward, spawn.Up)
-                    : MatrixD.CreateWorld(target.Value, boundary.WorldMatrix.Forward, boundary.WorldMatrix.Up);
+                var spawn = LobbySpawnPose(guest.GridId);
+                // The owner always checks the block again. A guest already on another node
+                // (e.g. access revoked while playing) uses the station owner's reported landing.
+                if (s_spawnGrid != null && !spawn.HasValue)
+                    continue;
+                if (LandingNear(spawn?.Translation ?? arrival, boundary) is not { } landing)
+                    continue;
+                var orientation = spawn ?? boundary.WorldMatrix;
+                var pose = MatrixD.CreateWorld(landing, orientation.Forward, orientation.Up);
                 player.SpawnAt(pose, Vector3.Zero, null, null, findFreePlace: false);
+                if (player.Character is not { IsDead: false } spawned)
+                    continue;
+                MyPlayerCollectionPatch.GuestRespawns.Clear(binding.Key);
+                MySession.SendVicinityInformation(spawned.EntityId, new EndpointId(binding.Key));
                 // Vanilla's scripted spawn does the same: dismiss a respawn screen the client may still show.
                 MyMultiplayer.RaiseStaticEvent(
                     (IMyEventOwner s) => MyVisualScriptLogicProvider.CloseRespawnScreen,
@@ -270,7 +299,7 @@ internal static partial class AdminSafeZones
             if (character.IsOnLadder)
                 character.GetOffLadder();
             var moved = character.WorldMatrix;
-            moved.Translation = target ?? arrival;
+            moved.Translation = LandingNear(arrival, boundary) ?? arrival;
             character.Physics?.ClearSpeed();
             character.Teleport(moved);
         }
