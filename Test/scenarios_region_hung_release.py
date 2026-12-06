@@ -13,8 +13,10 @@ joins through the main relay. Client 2's partition is handed from node-2 to node
 After each: no "INVARIANT VIOLATION duplicate" on the Gateway (the registry's audit: two nodes report the partition with
 members for longer than 30 s), the handover committed or was aborted and retried, client 2 plays again or is cleanly
 disconnected and rejoins, and its character is in exactly one partition. For "after" the woken source must also hold the
-partition with every member frozen until its release takes them (its own /test-partition-frozen view, polled from the commit on), register no save of it
-after its pre-commit tee save, and get no client resolved to it; the handover ends ``released`` or ``restart-complete``.
+partition with every member frozen until its release takes them, register no save of it after its pre-commit tee save,
+and get no client resolved to it; the handover ends ``released`` or ``restart-complete``. The stall is the test route
+/test-stall-then-look, whose stalled frame records what the source holds the moment it wakes, before anything queued
+behind it (the release) runs; /test-partition-frozen then follows the source until its release.
 
 Knobs: ``SE2330_STALL_S`` (default 60), ``SE2330_CASES`` (default ``after,across``). A case may carry its own stall:
 ``after@25`` wakes the source 25 s in, inside the Gateway's release retry and restart.
@@ -127,18 +129,19 @@ def p2_region_hung_release(bench) -> None:
             )
         return where
 
-    def stall_source(seconds: int) -> dict:
+    def on_source(path: str) -> str:
         # Over ssh on the region host: the node control port is cut with the link.
         control = _nodes(bench)["node-2"].control
         token = bench.cluster.config.admin_token()
-        script = f"curl -s -m 10 -H 'Authorization: Bearer {token}' 'http://{control}/cluster/game-thread-stall?ms={seconds * 1000}'"
+        script = f"curl -s -m 10 -H 'Authorization: Bearer {token}' 'http://{control}/cluster{path}'"
+        return multiregion.ssh(config, script, timeout=30, check=False)
+
+    def stall_source(seconds: int, partition: int) -> dict:
         try:
-            return {
-                "answer": multiregion.ssh(config, script, timeout=30, check=False)[
-                    :200
-                ],
-                "at": time.time(),
-            }
+            answer = on_source(
+                f"/test-stall-then-look?ms={seconds * 1000}&partition={partition}"
+            )
+            return {"answer": answer[:200], "at": time.time()}
         except Exception as error:  # noqa: BLE001 - recorded
             return {"error": str(error)[:200], "at": time.time()}
 
@@ -195,7 +198,7 @@ def p2_region_hung_release(bench) -> None:
 
     def watch_source(partition: int, seen: list, stop: threading.Event) -> None:
         # The source's own view of the partition from its wake to its release. The route runs on the game thread,
-        # so it answers only once the stall ends: the first answer is what the woken source holds.
+        # so it answers only once the stall ends.
         deadline = time.time() + 240
         while time.time() < deadline and not stop.is_set():
             view = _quietly(
@@ -246,7 +249,7 @@ def p2_region_hung_release(bench) -> None:
                 worker = handover(where, second)
                 prepared = tail.wait(rf"partition={where[1]} state=prepared", 60)
                 result["prepared"] = (prepared or "")[:200]
-                result["stall"] = stall_source(stall_s) if prepared else None
+                result["stall"] = stall_source(stall_s, where[1]) if prepared else None
                 transfer = (
                     re.search(r"transferId=(\S+)", prepared or "") or [None, None]
                 )[1]
@@ -269,7 +272,14 @@ def p2_region_hung_release(bench) -> None:
                 if committed:
                     watcher.join(260)
                 stop.set()
+                # What the source held the moment its stall ended, recorded inside the stalled frame itself.
+                look = _quietly(
+                    lambda: json.loads(on_source("/test-stall-look")).get("look")
+                )
+                result["sourceAtWake"] = look or {}
                 result["sourceView"] = seen[:20]
+                if transfer:
+                    tail.wait(rf"{transfer} .*state=(released|restart-\S+)", 120)
                 with tail.path.open("r", errors="replace") as handle:
                     handle.seek(after_commit)
                     later = handle.read().splitlines()
@@ -297,7 +307,7 @@ def p2_region_hung_release(bench) -> None:
             worker = handover(where, answers)
             prepared = tail.wait(rf"partition={where[1]} state=prepared", 60)
             result["prepared"] = (prepared or "")[:200]
-            result["stall"] = stall_source(stall_s) if prepared else None
+            result["stall"] = stall_source(stall_s, where[1]) if prepared else None
             netem.cut(config, True)
             time.sleep(CUT_S)
             netem.cut(config, False)
@@ -339,7 +349,10 @@ def p2_region_hung_release(bench) -> None:
             view = result["sourceView"]
             bench.check(
                 f"{case}: the woken source held every member frozen until its release took them",
-                bool(view)
+                result["sourceAtWake"].get("members", 0) > 0
+                and result["sourceAtWake"].get("frozen")
+                == result["sourceAtWake"].get("members")
+                and bool(view)
                 and all(v["frozen"] == v["members"] for v in view)
                 and not view[-1]["members"],
                 detail,
