@@ -65,7 +65,15 @@ the stop gets its partition released instead, so the next start loads it with no
 nothing more than for any other partition. The plugin has to register again after that start. Needs PluginSdk contract 1.1.
 
 A plugin's global command (`ExecuteGlobalAsync`) is answered at once, so a World Authority crash can roll it back after
-the answer. To act only on what a replacement WA would still know, run the reserved command after it, from a node or the WA:
+the answer. A command registered with `durable: true` (PluginSdk contract 1.2) is not: its answer, and any replay of it,
+waits until a recoverable global save holds its outcome, as for the [durable commands](StateDurability.md). The WA asks
+for that save at once and concurrent commands share it, so the wait is about one save. A Conflict answers at once. While
+it waits, the answer holds one of the WA's 128 in-flight plugin requests. A WA that stops meanwhile answers `Unavailable`;
+a fenced one exits and answers nothing, and one whose saves keep failing does not answer until a save lands. Either way,
+retry with the same operation id.
+
+For a command registered the plain way, a plugin that must act only on what a replacement WA would still know runs the
+reserved command after it, from a node or the WA:
 
 ```csharp
 var reply = await client.ExecuteGlobalAsync("cluster.global-save", null, operationId, timeout);
@@ -74,8 +82,9 @@ var reply = await client.ExecuteGlobalAsync("cluster.global-save", null, operati
 `Success` means a recoverable global save (registered, held by a node besides the WA, as for the
 [durable commands](StateDurability.md)) holds all the WA did before the command arrived, in any plugin. It needs no
 registration and asks for that save; other commands don't wait for it. `Timeout` and the like say nothing: retry with the
-same operation id, which keeps its place, because a new id waits for a newer save. A fenced WA and a WA whose saves fail
-never answer. `Unsupported` is a cluster from before this command. A cluster with no global saves answers at once.
+same operation id, which keeps its place, because a new id waits for a newer save. A stopping WA answers `Unavailable`;
+a fenced WA and a WA whose saves fail never answer. `Unsupported` is a cluster from before this command. A cluster with
+no global saves answers at once.
 
 CLI-launched unmanaged clusters have no executor node plan. Plugin stop/restart requests
 therefore return `Unavailable`; operators use the cluster CLI to stop/restart that fleet.

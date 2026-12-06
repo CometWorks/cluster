@@ -206,8 +206,9 @@ disagreeing for good. So the WA answers a command only when it is recoverable wi
 
 * **Durable** (ship storage, contracts, admin safe zones; #1270): the answer waits for a global save that holds the
   command and that a regular node has replicated, 0.6-8 s. These commands are rare and none blocks a game thread.
-* **Plugin commands** (`ExecuteGlobalAsync`): not held. They are answered at once and may not outlive a WA crash. A
-  plugin that must know runs the reserved command `cluster.global-save` afterwards: see [PluginServices.md](PluginServices.md).
+* **Plugin commands** (`ExecuteGlobalAsync`): held as the durable ones are when the plugin registered the command with
+  `durable: true`. Otherwise answered at once, and they may not outlive a WA crash; a plugin that must know runs the
+  reserved command `cluster.global-save` afterwards. See [PluginServices.md](PluginServices.md).
 * **Journaled** (banking, factions, identities, player bindings, time of day; #1318): frequent, and banking and
   identity commands block the asking node's game thread, so the WA appends the command to the registry's
   `/registry/global-journal` and answers once the append is acknowledged, one round trip. A replacement replays the

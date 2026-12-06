@@ -18,8 +18,9 @@ internal static class PluginGlobalRoutes
 
     public static void Register()
     {
-        // GET /plugin-global[?register=1][&run=TEXT&op=GUID] - register the command here (idempotent); run it (it
-        // executes on the WA) with operation id op. {node, registered, runs, result:{code, payload, error}}.
+        // GET /plugin-global[?register=1[&durable=1]][&run=TEXT&op=GUID] - register the command here (idempotent; durable:
+        // answered once a global save holds it); run it (it executes on the WA) with operation id op.
+        // {node, registered, runs, result:{code, payload, error}}.
         TestRoutes.Add(
             "GET",
             "/plugin-global",
@@ -38,7 +39,8 @@ internal static class PluginGlobalRoutes
                                         + Interlocked.Increment(ref runs)
                                         + ":"
                                         + Encoding.UTF8.GetString(payload ?? Array.Empty<byte>())
-                                )
+                                ),
+                            durable: context.Request.QueryString["durable"] == "1"
                         );
                 object result = null;
                 string run = context.Request.QueryString["run"];

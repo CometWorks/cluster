@@ -957,6 +957,54 @@ def suite_sdk_09(bench) -> None:
     bench.exercised(route="held -> no answer, killed -> gone; answered, killed -> kept; retry; refused -> no answer")
 
 
+def suite_sdk_13(bench) -> None:
+    """A plugin global command registered with durable: true is answered only once a recoverable global save holds it.
+
+    With saves running, it succeeds. With the WA's saves held before registration, the answer waits for the hold; a
+    replay of the operation id gives the first outcome without running the command again. The WA self-test
+    plugin-durable-command checks the provider calls the SDK makes: a replay waits too, a Conflict does not, and the
+    waits fault when the WA stops serving (FailDurableWaits, called directly). A WA stopped mid-wait is not driven here."""
+    bench.start_cluster(nodes=["node-1", "wa-1"])
+    cluster = bench.cluster
+    _plugin_services_ready(bench, ["node-1", "wa-1"])
+    reg = cluster.node("wa-1", "/plugin-global?register=1&durable=1", timeout=60)
+    bench.check("wa-1 registers the durable command", reg.get("registered") is True, json.dumps(reg))
+    wait_until(lambda: cluster.get("/registry/global-saves") or None, 180, "the first global save")
+    report: dict = {}
+
+    def run(op: str, text: str) -> dict:
+        """The outcome of one ExecuteGlobalAsync from node-1, off its control listener: {result: {code}, ms}."""
+        cluster.node("node-1", f"/plugin-global?run={text}&op={op}&async=1", timeout=60)
+        outcome = wait_until(lambda: (lambda reply: reply if reply.get("done") else None)(
+            cluster.node("node-1", f"/test-async-result?op={op}")), 60, f"the answer to {op}")
+        report[text] = outcome
+        return outcome
+
+    saved = run(str(uuid.uuid4()), "alpha")
+    bench.check("with saves running, the command succeeds", (saved.get("result") or {}).get("code") == "Success",
+                json.dumps(saved))
+    hold_ms = 5000
+    cluster.node("wa-1", f"/global-save-register-hold?ms={hold_ms}", "POST")
+    op = str(uuid.uuid4())
+    held = run(op, "beta")
+    bench.check("with saves held, the answer waits for the hold",
+                (held.get("result") or {}).get("code") == "Success" and held.get("ms", 0) >= hold_ms * 0.9, json.dumps(held))
+    replay = cluster.node("node-1", f"/plugin-global?run=beta&op={op}", timeout=60)["result"] or {}
+    bench.check("a replay gives the first outcome", replay.get("code") == "Success" and replay.get("payload") == "wa-1:2:beta",
+                json.dumps(replay))
+    runs = cluster.node("wa-1", "/plugin-global")["runs"]
+    bench.check("the WA handler ran exactly twice", runs == 2, str(runs))
+    try:
+        result = cluster.node("wa-1", "/self-test?section=plugin-durable-command")
+    except Exception as error:  # noqa: BLE001
+        result = {"ok": False, "error": str(error)[:400]}
+    report["selfTest"] = result
+    bench.check("WA self-test plugin-durable-command: a replay waits, a Conflict does not, the waits fault when the WA stops serving",
+                result.get("ok") is True and "plugin-durable-command" in (result.get("ran") or []), json.dumps(result)[:400])
+    bench.record("durable-global-command", report)
+    bench.exercised(holdMs=hold_ms, waSelfTestSections=["plugin-durable-command"])
+
+
 SCENARIOS_SUITE = {
     "SUITE-TPL-01": (suite_tpl_01, "test utility plugin: test routes installed, product surface intact without it", "1"),
     "SUITE-SDK-01": (suite_sdk_01, "PluginSdk shared directory: one folder seen by two nodes and the WA (T-0256)", "1"),
@@ -969,6 +1017,7 @@ SCENARIOS_SUITE = {
     "SUITE-SDK-10": (suite_sdk_10, "PluginSdk offline blocker: a plugin keeps a partition online with no player near, across a move and a restart (SE-903)", "1"),
     "SUITE-SDK-11": (suite_sdk_11, "PluginSdk offline blocker: a cluster stop keeps its partition out of the offline table, so the start loads it (SE-904)", "1"),
     "SUITE-SDK-09": (suite_sdk_09, "plugin global command cluster.global-save: answered only when a recoverable global save holds what came before (SE-865)", "1"),
+    "SUITE-SDK-13": (suite_sdk_13, "durable plugin global command: answered only once a recoverable global save holds it", "1"),
     "SUITE-SDK-12": (suite_sdk_12, "plugin bus: a burst of messages near the payload limit is answered Success, every one (SE-1853)", "1"),
     "SUITE-SDK-08": (suite_sdk_08, "plugin bus: no Fenced answer from a healthy node, at any point of its update, in a burst, in a long frame (SE-852)", "1"),
 }

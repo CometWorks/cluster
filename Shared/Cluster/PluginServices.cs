@@ -21,7 +21,7 @@ internal sealed class PluginServices
         IPluginClusterOfflineProvider,
         IPluginClusterClockProvider,
         IPluginClusterEventProvider,
-        IPluginGlobalCommandLedger,
+        IPluginDurableGlobalCommandLedger,
         IClusterLifecycleProvider,
         IClusterNodeLink,
         IDisposable
@@ -371,8 +371,9 @@ internal sealed class PluginServices
         Func<byte[], byte[]> handler
     )
     {
+        string subsystem = Subsystem(plugin, command);
         var result = GlobalCommandLedger.Execute(
-            Subsystem(plugin, command),
+            subsystem,
             operationId,
             Convert.ToBase64String(payload ?? Array.Empty<byte>()),
             () =>
@@ -380,8 +381,10 @@ internal sealed class PluginServices
                     true,
                     Convert.ToBase64String(handler(payload) ?? Array.Empty<byte>()),
                     string.Empty
-                )
+                ),
+            out long order
         );
+        t_executed = (subsystem, operationId, order);
         if (result.Success)
             return new PluginGlobalCommandResult
             {
@@ -394,6 +397,24 @@ internal sealed class PluginServices
             Code = conflict ? PluginResultCode.Conflict : PluginResultCode.Invalid,
             Error = result.Error,
         };
+    }
+
+    // The ledger order Execute gave its last call on this thread (0: it recorded nothing, a Conflict), for UntilSavedAsync.
+    [ThreadStatic]
+    private static (string Subsystem, Guid OperationId, long Order) t_executed;
+
+    // A durable command (RegisterGlobalCommand durable: true): the SDK calls this right after Execute on the same thread,
+    // and answers once the save that holds the result is recoverable, as the cluster's own durable commands do (#1270).
+    public Task UntilSavedAsync(string plugin, string command, Guid operationId)
+    {
+        var executed = t_executed;
+        t_executed = default;
+        return
+            executed.Subsystem == Subsystem(plugin, command) && executed.OperationId == operationId
+            ? GlobalStateChannel.UntilDurable(executed.Order)
+            : Task.FromException(
+                new InvalidOperationException("UntilSavedAsync without its Execute on this thread")
+            );
     }
 
     private static string Subsystem(string plugin, string command) =>
@@ -900,7 +921,10 @@ internal sealed class PluginServices
                 RaiseOwnershipEvents(previousContext, context);
             previousContext = context;
             if (!context.Available)
+            {
                 FailPending();
+                GlobalStateChannel.FailDurableWaits();
+            }
             if (ownershipChanged)
                 diagnostics.OwnershipChanged();
             ContextChanged?.Invoke();
@@ -920,6 +944,7 @@ internal sealed class PluginServices
     {
         disposed = true;
         FailPending();
+        GlobalStateChannel.FailDurableWaits();
         handlers.Dispose();
         client.Dispose();
         DirectTransportNodeLinkPatch.PluginMessageReceived -= Receive;
