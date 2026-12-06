@@ -68,6 +68,7 @@ internal static class TestRoutes
         GpsTestRoutes.Register(); // #1405 GPS requests and table digests per node
         DuplicateTestHarness.Register();
         PluginStorageRoutes.Register();
+        PluginStoreRoutes.Register(); // SE-2282 the shared store through the storage service
         PluginBroadcastRoutes.Register();
         PluginViewRoutes.Register();
         PluginHandoverRoutes.Register();
