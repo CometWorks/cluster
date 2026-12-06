@@ -234,6 +234,7 @@ internal static partial class SelfTest
         ("global-route", TestGlobalRoute),
         ("wa-standby", TestStandby),
         ("gateway-swap", TestGatewaySwap),
+        ("thaw-disconnected-link", TestThawDisconnectedLink),
         ("client-placement", TestClientPlacement),
         ("plugin-persistence", TestPluginPersistence),
         ("admin-admission", TestAdminAdmission),
