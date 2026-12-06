@@ -50,6 +50,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -738,6 +739,21 @@ def kill_leftovers(root):
                 pass
 
 
+def abort_on_multiregion(done, seen, every=60):
+    """While a mod runs: check for a multi-region test every minute; once one shows up, note it
+    in ``seen`` and keep killing this worker's servers until ``done`` is set, so the test gets
+    the host's timing to itself. The mod then counts as infra and is left for a rerun.
+    """
+    while not done.wait(every):
+        what = multiregion_seen()
+        if what:
+            seen.append(what)
+            print("ABORT multi-region test:", what, flush=True)
+            while not done.wait(min(5, every)):
+                kill_leftovers(HOST.test_root)
+            return
+
+
 def run_mod(corpus, results, mods, plugins, baseline=None):
     """Observe ``mods`` (dependencies first) on standalone and cluster; return (facts, times)."""
     name = "T2-" + (mods[-1] if mods else "VANILLA")
@@ -1067,9 +1083,7 @@ def main():
         return
     # An empty folder is missing too: the world would load without the mod (SE-1846).
     missing = [
-        r["id"]
-        for r in mods
-        if not any((args.corpus / "244850" / r["id"]).glob("*"))
+        r["id"] for r in mods if not any((args.corpus / "244850" / r["id"]).glob("*"))
     ]
     if missing:
         raise SystemExit(
@@ -1102,10 +1116,25 @@ def main():
             if not claim(claims, row["id"]):
                 continue  # another worker on this results folder has it, or it is done
             folder = args.results / f"T2-{row['id']}"
-            facts, times = run_mod(
-                args.corpus, args.results, requirements(requires, row["id"]), plugins
+            done, seen = threading.Event(), []
+            watch = threading.Thread(
+                target=abort_on_multiregion, args=(done, seen), daemon=True
             )
+            watch.start()
+            try:
+                facts, times = run_mod(
+                    args.corpus,
+                    args.results,
+                    requirements(requires, row["id"]),
+                    plugins,
+                )
+            finally:
+                done.set()
+                watch.join()
             result, probes, detail, soft = verdict(facts, baseline, folder)
+            if seen:
+                result, probes, soft = "ERROR", "infra", ""
+                detail = f"aborted: a multi-region test started on the host ({seen[0][:80]}); rerun"
             values = [
                 row["rank"],
                 row["id"],

@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -226,6 +227,22 @@ class Multiregion(unittest.TestCase):
         ]
         self.assertTrue(all(t2.MULTIREGION.search(c) for c in found))
         self.assertFalse(any(t2.MULTIREGION.search(c) for c in ignored))
+
+    def test_a_test_starting_mid_mod_aborts_it(self):
+        kills, seen, done = [], [], threading.Event()
+        found = iter([None, "netns-bed.sh /var/tmp/bed"])
+        with patch.object(t2, "multiregion_seen", lambda: next(found)), patch.object(
+            t2, "kill_leftovers", lambda root: kills.append(root) or done.set()
+        ):
+            t2.abort_on_multiregion(done, seen, every=0.01)
+        self.assertEqual(seen, ["netns-bed.sh /var/tmp/bed"])
+        self.assertEqual(len(kills), 1)
+
+    def test_a_quiet_mod_is_not_aborted(self):
+        seen, done = [], threading.Event()
+        done.set()
+        t2.abort_on_multiregion(done, seen, every=0.01)
+        self.assertEqual(seen, [])
 
 
 class RunRoot(unittest.TestCase):
