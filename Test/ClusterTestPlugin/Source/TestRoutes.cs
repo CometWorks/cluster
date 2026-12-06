@@ -69,6 +69,7 @@ internal static class TestRoutes
         DuplicateTestHarness.Register();
         PluginStorageRoutes.Register();
         PluginBroadcastRoutes.Register();
+        PartitionFreezeRoutes.Register();
         PluginViewRoutes.Register();
         PluginHandoverRoutes.Register();
         PluginOfflineRoutes.Register();
