@@ -734,7 +734,10 @@ public static class ClusterRuntime
         m_control.Start(port);
         ConfigureNetworkIds();
         if (IsClustered)
+        {
             PluginServices.Start();
+            StartSharedStore();
+        }
         if (
             !string.IsNullOrWhiteSpace(
                 Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
@@ -873,6 +876,38 @@ public static class ClusterRuntime
             LogNodeLine("[ClusterPlugin] ERROR: gateway config rejected: " + exception.Message);
             return false;
         }
+    }
+
+    /// <summary>
+    /// SE-2282: where the launcher announces a storage service (CLUSTER_STORAGE), plugins' SharedStore
+    /// calls go to it through <see cref="StorageClient"/>, from every host. Without the variable the
+    /// SDK keeps its file backend on CLUSTER_SHARED_ROOT.
+    /// </summary>
+    private static void StartSharedStore()
+    {
+        string endpoint = Environment.GetEnvironmentVariable(
+            PluginSdk.Storage.PluginStorage.StorageServiceVariable
+        );
+        if (string.IsNullOrWhiteSpace(endpoint))
+            return;
+        string token = Environment.GetEnvironmentVariable("CLUSTER_STORAGE_TOKEN");
+        StorageClient client = StorageClient.Parse(
+            endpoint,
+            string.IsNullOrWhiteSpace(token) ? RegistryToken : token,
+            Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? "node",
+            line => LogNodeLine("[ClusterPlugin] " + line)
+        );
+        if (client == null || !PluginSdk.Storage.PluginStorage.RegisterStoreProvider(client))
+        {
+            client?.Dispose();
+            LogNodeLine(
+                "[ClusterPlugin] ERROR: shared store not started (CLUSTER_STORAGE=\""
+                    + endpoint
+                    + "\"); plugins' storage calls answer Unavailable"
+            );
+            return;
+        }
+        LogNodeLine("[ClusterPlugin] shared store: storage service at " + endpoint);
     }
 
     /// <summary>The join token this node presents to the registry.</summary>
