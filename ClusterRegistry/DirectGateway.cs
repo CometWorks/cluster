@@ -15390,6 +15390,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         /// makes it a player there; null after an attach to another link.</summary>
         public NodeLink? ConnectReplayedOn;
         public GatewayPacket? ClientConnectedPacket;
+        public (GuestHomeProbe Probe, Task<bool?> Result)? GuestHomeCheck;
         public long PlayerAccessDeadline;
         public volatile PlayerAccessLobby? AccessLobby;
         public long AccessBindingRevision;
