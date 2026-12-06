@@ -12,11 +12,11 @@ namespace ClusterProtocol;
 /// stops arriving.
 /// </summary>
 /// <remarks>
-/// The node control server handles one request at a time on its listen thread. A region link cut in the middle of an
-/// import left node-2 reading a body whose sender had already given up: the sender's close was lost in the cut, the
-/// node never sends on that connection while it reads, so it never learns the peer is gone. Every later control
-/// request queued behind it, the Gateway's transfer probes found node-2 unreachable although it heartbeated, and after
-/// 180 s it was declared dead (msi bed 2026-12-05 11:41Z). A read that makes no progress for
+/// The node control server handles one request at a time on its listen thread. When the sender of a request body
+/// goes away mid-body without the close reaching the node (a Gateway crash or restart, a network cut), the node waits
+/// for the rest forever: it never sends on that connection while it reads, so it never learns the peer is gone. Every
+/// later control request queues behind it, the node answers nothing while it still heartbeats, and the Gateway ends up
+/// declaring it dead (a region link cut in the middle of an import, 2026-12-05). A read that makes no progress for
 /// <see cref="StallTimeout"/> now aborts the connection, which ends the blocked read with an exception.
 /// </remarks>
 public static class HttpListenerBodyRead
