@@ -357,6 +357,24 @@ def run(bench) -> None:
         reply,
     )
 
+    # The admin grid census says the same without asking the nodes: online rows with their node, offline with the freeze
+    def census() -> list[dict] | None:
+        """The player's grids once the census has the woken one online"""
+        grids = cluster.get(f"/admin/v1/grids?owner={identity}")["data"]["grids"]
+        return grids if any(g["name"] == NEW and not g["offline"] for g in grids) else None
+
+    grids = wait_until(census, 60, f"{NEW} online in the grid census")
+    rows = {grid["name"]: grid for grid in grids}
+    bench.check(
+        "the admin grid census has each grid once, online on its node or offline with its freeze",
+        len(grids) == 4
+        and set(rows) == {NEAR, FAR, OLD, NEW}
+        and all(rows[name]["node"] in NODES for name in (NEAR, NEW))
+        and rows[OLD]["offline"] is True
+        and rows[OLD]["offlineAt"] is not None,
+        str(rows),
+    )
+
     # A node that doesn't answer: the list says so and leaves the marker of the grid it can't see
     _last, last_position = spawn(home, LAST, 110_000)
     grids_list()

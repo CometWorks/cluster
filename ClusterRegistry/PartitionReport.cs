@@ -67,7 +67,10 @@ internal sealed record PartitionInfo(
     // #1354: the partition's NPC grids, for the cluster-wide NPC census (NpcCensus.cs). Null from a node
     // that predates the field.
     [property: JsonPropertyName("npc")] NpcGrid[]? Npc = null,
-    [property: JsonPropertyName("remoteUsers")] ulong[]? RemoteUsers = null
+    [property: JsonPropertyName("remoteUsers")] ulong[]? RemoteUsers = null,
+    // The partition's grids as offline rows without the costly facts, for the grid census (GridCensus.cs). Null from a
+    // node that predates the field.
+    [property: JsonPropertyName("grids")] OfflineGrid[]? Grids = null
 );
 
 internal sealed record PartitionSphere(

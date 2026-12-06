@@ -41,6 +41,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness |
 | `GET /admin/v1/world-authority` | WA incarnation: node, epoch, authority generation, lease |
 | `GET /admin/v1/partitions` | read-only partition map (owner node/epoch/generation, lease, recovering, quarantined, retired, `lobby` for the partition in lobby mode) for the UI; partition mutations stay internal |
+| `GET /admin/v1/grids?owner=&partition=` | the grid census: every grid, online and in offline partitions, by big owner and partition; see [Grid census](#grid-census) |
 | `GET /admin/v1/snapshots` | snapshot manifests, newest first: kind, cluster time, partition/global/voxel coverage, dirty set |
 | `GET /admin/v1/recovery-readiness` | newest reconstructible snapshot, partition/global/voxel coverage, rollback exposure, replica-host floor, missing artifacts, Registry store durability (registry.db checkpoint time, commits, WAL bytes) |
 | `GET /admin/v1/events?cursor=N&limit=M` | ordered event/audit tail: phase changes, node lifecycle transitions, alarms, admin audit records. Resume with the returned `nextCursor`; a gap between the cursor and the first event means bounded retention truncated the tail |
@@ -166,6 +167,33 @@ CLI spellings: `offline-partitions`, `offline-details NODE PARTITION`, `offline-
 (last takes `--key`); profile uses `trigger profile --node OWNER --partition P`.
 `--self-test offline-admin` checks HTTP auth/scopes, exact routing, read-only state,
 finite hours, CAS/replay, legacy nodes and audit using a private fake node.
+
+## Grid census
+
+Contract package 0.18.0 adds `GET /admin/v1/grids` and `features.gridCensus == "v1"`; wire protocol stays 1. Query
+scope. DTOs are in `GridCensusContract.cs`.
+
+```text
+GridCensus    { ageSeconds, unknown, grids: GridCensusRow[] }
+GridCensusRow { id, name?, large, static, blocks, x, y, z, owners[], partition, node?, offline, offlineAt?,
+                massKg?, group?, functional?, powered?, station? }
+```
+
+- One row per grid, subgrids included; `owners` are the big owners. A player's grids are `?owner=<identity id>`.
+- Online rows come from the last complete partition report pass, where every node lists the grids of each partition
+  it owns, and carry the reporting `node` and positions in whole metres. `ageSeconds` is the age of that pass.
+- Offline rows come from the offline partitions' rows (`offline: true`), as they were at the freeze (`offlineAt`), with
+  the facts the freeze recorded (`massKg`, `group`, `functional`, `powered`, `station`; null when not recorded, and
+  always null online).
+- `unknown` counts the partitions whose grids are not known: offline ones not read from their Final yet, and online
+  ones on a node that predates the census. The answer is incomplete while it is not 0.
+- A grid online and in an offline row (a load the table has not caught up with), or reported by two nodes at once (a
+  handover between their reports), is listed once, online and from the first node. `owner` (an identity id) and
+  `partition` filter the merged rows, so a stale offline row never answers for a grid online elsewhere.
+- 503 `census_unavailable` until the Gateway has a complete report pass; 400 `invalid_arguments` for a bad filter.
+
+CLI: `grids [--owner IDENTITY] [--partition P]`. `--self-test grid-census` checks the report rows, the merge and the
+route.
 
 ## Node control
 
@@ -302,7 +330,7 @@ CLUSTER_GATEWAY_URL=http://127.0.0.1:29416 \
 ```
 
 Reads: `health`, `capabilities`, `status`, `plan`, `recovery-readiness`, `nodes`,
-`world-authority`, `partitions`, `snapshots`, `config`, `clients`, `bans`,
+`world-authority`, `partitions`, `grids [--owner IDENTITY] [--partition P]`, `snapshots`, `config`, `clients`, `bans`,
 `chat-history [--cursor N] [--limit M]`, `ship-storage-takes`, `events [--cursor N] [--limit M]`,
 `operations [--limit M]`, `operation ID`,
 `diag [--depth D] [--node N] [--partition P] [--player S] [--entity E] [--limit M] [--cursor C]`.

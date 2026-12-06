@@ -13,7 +13,7 @@ internal static class Program
         Usage: ClusterRegistry.Cli [--url URL] [--timeout SECONDS] COMMAND
         Reads:     health | capabilities | status | plan | recovery-readiness | nodes
                    | world-authority | partitions | snapshots | config | clients | bans | player-moderation
-                   | lobby | lobby-site
+                   | lobby | lobby-site | grids [--owner IDENTITY] [--partition P]
                    | chat-history [--cursor N] [--limit M] | ship-storage-takes | artifacts | artifact ID
                    | events [--cursor N] [--limit M] | operations [--limit M] | operation ID
                    | diag [--depth D] [--node N] [--partition P] [--player S] [--entity E]
@@ -77,6 +77,7 @@ internal static class Program
         ("lobby-set {file}", "PUT /admin/v1/lobby", []),
         ("lobby-site", "GET /admin/v1/lobby/site", []),
         ("partitions", "GET /admin/v1/partitions", []),
+        ("grids", "GET /admin/v1/grids", []),
         ("offline-partitions", "GET /admin/v1/offline/partitions", []),
         ("offline-details {node} {partition}", "GET /admin/v1/offline/details", []),
         ("offline-cache", "GET /admin/v1/offline/cache", []),
@@ -371,6 +372,16 @@ internal static class Program
                     Query: "?unthrottled=true",
                     Body: "{}"
                 }
+            || CliOptions.Parse([
+                "--url",
+                "http://127.0.0.1:28016",
+                "grids",
+                "--partition",
+                "9",
+                "--owner",
+                "2000",
+            ])
+                is not { Command: "grids", Method: "GET", Query: "?partition=9&owner=2000" }
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "clients"])
                 is not { Command: "clients", Method: "GET" }
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "bans"])
@@ -618,7 +629,8 @@ internal static class Program
                 node = null,
                 partition = null,
                 player = null,
-                entity = null;
+                entity = null,
+                owner = null;
             string? host = null,
                 reason = null,
                 requestedBy = null;
@@ -720,6 +732,8 @@ internal static class Program
                     player = args[++i];
                 else if (args[i] == "--entity" && i + 1 < args.Length)
                     entity = args[++i];
+                else if (args[i] == "--owner" && i + 1 < args.Length)
+                    owner = args[++i];
                 else if (args[i] == "--host" && i + 1 < args.Length)
                     host = args[++i];
                 else if (args[i] == "--reason" && i + 1 < args.Length)
@@ -773,6 +787,7 @@ internal static class Program
                             or "nodes"
                             or "world-authority"
                             or "partitions"
+                            or "grids"
                             or "snapshots"
                             or "rotation"
                             or "rotation-set"
@@ -856,7 +871,8 @@ internal static class Program
                     && command != "node-control-set"
                     && (reason != null || requestedBy != null)
                 || command is not ("diag" or "trigger" or "client-diagnostics") && node != null
-                || command is not ("diag" or "trigger") && partition != null
+                || command is not ("diag" or "trigger" or "grids") && partition != null
+                || command != "grids" && owner != null
                 || command != "diag" && (depth != null || player != null || entity != null)
                 || command != "trigger" && unthrottled
                 || command != "kick" && reconnect
@@ -1222,6 +1238,7 @@ internal static class Program
                     : Array.Empty<string>(),
                 .. player is { } s ? [$"player={Uri.EscapeDataString(s)}"] : Array.Empty<string>(),
                 .. entity is { } e ? [$"entity={Uri.EscapeDataString(e)}"] : Array.Empty<string>(),
+                .. owner is { } o ? [$"owner={Uri.EscapeDataString(o)}"] : Array.Empty<string>(),
                 .. host is { } h ? [$"host={Uri.EscapeDataString(h)}"] : Array.Empty<string>(),
                 .. hours is { } oh
                     ? [$"hours={oh.ToString("R", CultureInfo.InvariantCulture)}"]

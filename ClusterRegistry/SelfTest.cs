@@ -432,6 +432,7 @@ internal static partial class SelfTest
         ("remote-use", TestRemoteUse),
         ("npc-census", TestNpcCensus),
         ("offline-grids", TestOfflineGrids),
+        ("grid-census", TestGridCensus),
         ("drain-offline", TestDrainOffline),
         ("recovery-homed-elsewhere", TestRecoveryHomedElsewhere),
         ("recovery-home-versions", TestRecoveryHomeVersions),
