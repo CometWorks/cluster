@@ -39,7 +39,17 @@ Models/Traces/validate.py OUT [--per-run]               # OUT/results.json, TLC 
 ```
 
 `MODELS_HEAP` (default 1g), `MODELS_STATE_DIR` and `MODELS_TLC_LOCK` (a lock file, so that only one
-TLC runs at a time on a shared machine) are read by `validate.py`.
+TLC runs at a time on a shared machine) are read by `validate.py`. `MODELS_JOBS` is the number of
+shapes checked at the same time, each by its own one-worker TLC of about 1 GB. `MODELS_MAX_FAILURES`
+(default 2) is the largest failure budget tried.
+
+For many traces, split the shapes over several machines. Copy `Models` and `OUT` to each, run one
+shard on each, copy the `results.I-N.json` files back into `OUT` and merge them:
+
+```
+MODELS_JOBS=10 Models/Traces/validate.py OUT --shard 1/3    # on the first of three machines
+Models/Traces/validate.py OUT --merge [--per-run]           # the summary over all shards
+```
 
 ## Events
 
@@ -89,7 +99,8 @@ States outside the model are dropped by the converter and counted in its output:
 (`sessions-attached`, `adopt-ready`, `adopted`, `target-traffic-ready`, `unfrozen`,
 `source-restored`, `source-readopted`), the durable tee (`tee-*`), the capture pause. `prepared` with `with=import` is dropped too: builds
 that send the prepare together with the import log it before the call, so it says nothing about the
-target.
+target. A handover with that line is checked with the model's `MergedCalls` switch on, and the
+target's `prepare_import` phase, a part of its import there, is not an event.
 
 ## How a trace is checked
 
@@ -97,7 +108,7 @@ An episode is the run of handovers of one partition from a `begun` to the point 
 transfer begun so far is settled (`released`, `aborted` or `restart-*`). Each episode starts from
 the model's initial state. Episodes with the same events in the same order are one shape, with the
 transfers numbered and the nodes renamed in order of appearance, and each shape is checked once
-(82 shapes for the 6,496 handovers of the rig results).
+(78 shapes for the 6,723 handovers of the rig results).
 
 `Handover/HandoverTrace.tla` extends the model with a cursor into the Gateway's events and one into
 each node's events. A step is a step of the model that is the next event of one of the logs, or one
@@ -110,8 +121,9 @@ middle of a handover (the rigs keep the tail of long logs) is left out for that 
 
 TLC searches for a behavior that consumes every event. `validate.py` tries, in this order:
 
-1. the model as it is on `main`, then with the PR 263 switch (`LateImportFence`), each with a
-   failure budget of 0, then 1, then 2 node crashes, Gateway crashes and timeouts;
+1. the model as it is on `main`, then with the PR 263 switch (`LateImportFence`), then with PR 308's
+   as well (`RecoverReleases`), each with a failure budget of 0, then 1, then 2 node crashes,
+   Gateway crashes and timeouts;
 2. the same with `ZombieLapse`: a running node may lose its lease. This is outside the Handover
    model, which takes a node whose lease lapsed as stopped. A cut region link does exactly that,
    and the multi-region rig runs are full of them.
@@ -136,6 +148,9 @@ Limits of this check:
 - Each episode starts from the initial state, so what an earlier, settled handover left behind on a
   node is not carried over.
 - A Gateway restart is not read from the log; TLC may insert one when the budget allows it.
+- A rejection costs the whole ladder. With node logs that is seconds. A trace of Gateway events
+  only that the model rejects takes hours at a failure budget of 2, which is why `test.sh` runs
+  with `MODELS_MAX_FAILURES=0`.
 
 ## From a counterexample to a rig scenario
 
@@ -172,32 +187,44 @@ loses an answer becomes a late request, which is what a rig can do.
 
 ## Results
 
-Checked on 2026-12-05 on Linux with TLC 2.19, against the model of this branch.
+Checked on 2026-12-06 on Linux with TLC 2.19, against the model of this branch (it follows cluster
+`main` at 4d84a7d and has the `MergedCalls` switch).
 
 | Input | Handovers | Accepted | UNSAFE | REJECTED |
 | --- | --- | --- | --- | --- |
-| Rig results in `~/cluster-test-results`: 897 runs, 472 of them with handovers, 82 shapes | 6,496 | 6,476 | 3 | 17 |
+| Rig results in `~/cluster-test-results`: 902 runs, 477 of them with handovers, 78 shapes | 6,723 | 6,703 | 9 | 11 |
 | Live cluster logs: one `gateway.log` (2026-11-14, 11.7 hours) and four `host.log` files (2026-11-06 to 2026-11-14), 4 shapes | 3,904 | 3,904 | 0 | 0 |
 
-Of the rig handovers 6,455 are explained by the model as on `main` without any failure, 12 need the
-PR 263 switch (their runs log `source-held`), 9 need one failure, and 3 need a running node that
-loses its lease. Every live handover is explained by `main` without a failure. The live logs are
-Gateway events only, and two of the host logs cover the same morning, so some of their handovers
-are counted twice. No log of a full live day is on this machine.
+Of the rig handovers 6,669 are explained by the model as on `main` without any failure, 25 need the
+PR 263 switch (their runs log `source-held`), and 9 need one failure. Every live handover is
+explained by `main` without a failure. The live logs are Gateway events only, and two of the host
+logs cover the same morning, so some of their handovers are counted twice. No log of a full live
+day is on this machine.
 
-The 3 UNSAFE handovers are one fault of the code,
-[SE-2362](https://tasks.cometworks.se/tasks/SE-2362): the source's lease expires during the
-handover, another node recovers the partition, and the cleanup then thaws the frozen source, so two
-nodes simulate the partition until the source's fenced exit (S1). The runs are
-`se2199acc/mr-hosts-on-wg1420-20261204-155442Z/P2-REGION-DEAD-HANDOVER`, the same scenario in
-`...-195741Z`, and `se2199notice/20261204-163558Z/P2-FREEZE-TEE-WAIT`.
+The rig shapes were checked as three shards on three machines, 8 to 12 at a time, in about 3
+minutes. The first validation, on 2026-12-05 against the model before `MergedCalls`, rejected 17
+handovers of `P2-REGION-LINK-LOSS` because the builds of the multi-region runs send the prepare and
+the import as one call. With the switch the model follows 6 of them, and the other 11 stop one step
+later.
 
-The 17 REJECTED handovers are a gap of the model, all in `P2-REGION-LINK-LOSS` of the multi-region
-runs of 2026-12-04. These builds send the prepare and the import to the target as one call
-(`prepared with=import` on the Gateway). The region link is cut, the Gateway gives up, and the
-target handles the call 30 s later: prepare and import in one go. In the model the import is a
-second request that the Gateway sends only after the prepare was answered, so an import after an
-unanswered prepare has no behavior. In the 6 oldest of them (runs started before 11:00 UTC) the
-source was already thawed when the target imported, which is the late import PR 263 fences; the 11
-newer ones hold the source frozen (`source-held`) until the target discarded.
+The 9 UNSAFE handovers are two faults of the code, both filed:
 
+- 3 are [SE-2362](https://tasks.cometworks.se/tasks/SE-2362): the source's lease expires during the
+  handover, another node recovers the partition, and the cleanup then thaws the frozen source, so
+  two nodes simulate the partition until the source's fenced exit (S1). The runs are
+  `se2199acc/mr-hosts-on-wg1420-20261204-155442Z/P2-REGION-DEAD-HANDOVER`, the same scenario in
+  `...-195741Z`, and `se2199notice/20261204-163558Z/P2-FREEZE-TEE-WAIT`.
+- 6 are [SE-2235](https://tasks.cometworks.se/tasks/SE-2235), the late import that PR 263 fences:
+  `P2-REGION-LINK-LOSS` in six runs of 2026-12-04 started before 11:00 UTC, whose builds were from
+  before the fix. The region link is cut after the capture, the Gateway gives up on the combined
+  call and thaws the source, and the target imports the body about 30 s later (S5). The Gateway
+  then has the target discard the copy.
+
+The 11 REJECTED handovers are a gap of the model: `P2-REGION-LINK-LOSS` in the runs of 2026-12-04
+from 13:22 UTC on, with the fix of PR 263. The Gateway gives up on the combined call, cannot reach
+the target for the discard, and logs `source-held` 20 s after `begun`: the Registry refuses to
+fence the target because the target has claimed its grant. The target's import is logged 9 s after
+that, when the link is back, and then its discard and the source's thaw. In the model the target
+claims the grant and imports in one step (`HImport`), so `source-held` cannot come before the
+import. The code did the safe thing here: the source stayed frozen until the target had discarded.
+The model needs the claim as a step of its own to follow these runs.

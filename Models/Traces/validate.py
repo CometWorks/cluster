@@ -11,8 +11,9 @@ Exit code 1 when a trace was rejected. --shard I/N checks every Nth shape and wr
 results.I-N.json, for runs spread over several machines; --merge prints the summary over them.
 
 Environment: MODELS_HEAP (default 1g), MODELS_STATE_DIR (default OUT_DIR/tlc), MODELS_JOBS (shapes
-checked at a time, default 1), MODELS_TLC_LOCK (a lock file: TLC runs under flock on it, for
-machines where several sessions share the cores).
+checked at a time, default 1), MODELS_MAX_FAILURES (largest failure budget tried, default 2),
+MODELS_TLC_LOCK (a lock file: TLC runs under flock on it, for machines where several sessions share
+the cores).
 """
 
 import json
@@ -37,7 +38,8 @@ VARIANTS = [
         dict(LateImportFence="TRUE", RecoverReleases="TRUE", CaptureFence="FALSE"),
     ),
 ]
-FAILURE_BUDGETS = [0, 1, 2]
+# MODELS_MAX_FAILURES caps the budget: a rejected trace without node logs takes hours at 2.
+FAILURE_BUDGETS = range(int(os.environ.get("MODELS_MAX_FAILURES", "2")) + 1)
 # Every combination, the cheapest explanation first: inside the model before a running node that
 # loses its lease (ZombieLapse), few failures before many.
 LADDER = [
@@ -161,7 +163,7 @@ def stuck_at(shape, out):
     """The events each log would have had next at the longest prefix TLC reached."""
     reached = re.findall(r'<<"progress", (\d+), (.*?)>>', out.replace("\n", " "))
     gw_done, node_done = (int(reached[-1][0]), reached[-1][1]) if reached else (0, "")
-    counts = {n: int(c) for n, c in re.findall(r'"(\w+)" :> (\d+)', node_done)}
+    counts = {n: int(c) for n, c in re.findall(r'"?(\w+)"? (?::>|\|->) (\d+)', node_done)}
     waiting = []
     if gw_done < len(shape["gw"]):
         waiting.append(
