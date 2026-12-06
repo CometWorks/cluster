@@ -45,6 +45,15 @@ records them on 16 threads through `EntityEventRegistryPatch.Recording` while th
 and closes listeners of its own, replays them on the game thread, and prints PASS when nothing threw,
 no worker wrote the registry and every listener is registered. About a second, no game process.
 
+Entity GPS bindings (SE-2387) have one too:
+`dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/GpsBinding/GpsBindingChecks.csproj`
+runs a node's GPS table re-add 200 times for 50 identities on a real `MyEntity`, with the production
+`ToGps` and `From`. With `MyGpsPatch` on, the entity keeps one OnClose handler per stored GPS; with
+it off (the known positive) it piles up 10,050 and its close takes hundreds of milliseconds. It also
+checks that a GPS table doesn't count an entity GPS's coordinate drift as a change. About a second.
+In a real cluster, `P2-GPS-BIND` sends 30 GPS tables to the node holding a drop and checks that its
+container's OnClose handlers don't grow.
+
 The suite deploys a cluster from an unpacked **release package** (the `ClusterForLinux-<version>`
 that `Build/release.sh` produces), joins headless clients to it, and asserts against structured
 state: the Gateway's `diag` snapshot, the Ownership Registry, node control routes, process logs and

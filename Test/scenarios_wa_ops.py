@@ -14,6 +14,8 @@ node-1 (``_join``):
   carried with the grid (#1391); ``P2-DROP-REMOVAL-RED`` is the same with the carry off and must outlive it;
 * ``P2-DROP-GPS`` - a drop's GPS marker leaves the World Authority and every node with the drop, also after a handover,
   and the WA keeps at most ``drops.maxActive`` markers (SE-1146);
+* ``P2-GPS-BIND`` - a node that holds a drop applies GPS tables from the WA without piling OnClose handlers on the
+  drop's container (SE-2387);
 * ``P2-DROP-CAP`` - at most ``drops.maxActive`` container drops are active cluster-wide (#1443): skipped, not queued,
   at the cap; replaced when one despawns; the knob live; an offline drop counted until its vanilla deadline; 0 = no cap;
 * ``P2-WA-06c`` - the WA is SIGKILLed holding a cross-node respawn arbitration: the respawn fails
@@ -1469,6 +1471,84 @@ def p2_drop_gps(bench) -> None:
                     leg3={"grids": [first_grid, second_grid], "markers": [first, second]})
 
 
+# -- P2-GPS-BIND an entity GPS stays bound once, however many GPS tables (SE-2387) -------------------------
+
+
+GPS_BIND_TABLES = 30
+
+
+def p2_gps_bind(bench) -> None:
+    """SE-2387: on the live cluster closing a global encounter grid or a drop container froze a node for up to 412 s,
+    running tens of thousands of entity GPS OnClose handlers. The node holding the entity re-added its GPS for every
+    identity on every GPS table from the WA, because the coordinates there follow the entity and the WA's stay where it
+    was added, and each re-add bound the GPS twice and unbound it once. A strong drop spawns on a node, the WA publishes
+    GPS_BIND_TABLES tables (one test GPS added per table), and the container's OnClose handlers must not grow. Every
+    wait is seconds long."""
+    bench.cluster.config.world_template = _pod_world(bench)
+    _join(bench)
+    identity = _client_identity(bench)
+    mapped = _poll(lambda: "error" not in _try(bench.cluster.get, f"/registry/client-routes?client={CLIENT_ID}"),
+                   HANDOVER_TIMEOUT)
+    _require(bench, "the registry mapped the client before the drop", bool(mapped))
+    bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false",
+                                                                 "drops.maxActive": "0"}))
+
+    def grids(node: str) -> set:
+        return set(_try(bench.cluster.node, node, "/drop-container-grids").get("grids") or [])
+
+    before = {node: grids(node) for node in ("node-1", "node-2")}
+    dispatch = bench.cluster.node("wa-1", f"/drop-container-dispatch?identity={identity}&competitive=true", "POST")
+    bench.record("dispatch", dispatch)
+    _require(bench, "the WA dispatched a strong drop", dispatch.get("Spawned") is True, json.dumps(dispatch))
+    found: dict = {}
+
+    def bound() -> bool:
+        for node in ("node-1", "node-2"):
+            for grid in grids(node) - before[node]:
+                for marker, row in (_drop_markers(bench, node) or {}).items():
+                    if row.get("onClose", -1) > 0 and marker in (_drop_markers(bench, "wa-1") or {}):
+                        found.update(node=node, grid=grid, marker=marker)
+                        return True
+        return False
+
+    _require(bench, "the drop spawned on a node that holds its container and its marker", bool(_poll(bound, 60)),
+             json.dumps(found))
+    node, grid, marker = found["node"], found["grid"], found["marker"]
+
+    def row() -> dict:
+        return (_drop_markers(bench, node) or {}).get(marker) or {}
+
+    def sequence() -> int:
+        state = _try(bench.cluster.node, node, "/global-state")
+        return next((x.get("sequence") or 0 for x in state.get("subsystems") or [] if x.get("subsystem") == "gps"), 0)
+
+    time.sleep(2)  # the container falls under its parachute, away from where the WA's copy of the marker stays
+    start = row()
+    bench.record("start", start)
+    seen, tables = sequence(), 0
+    for _ in range(GPS_BIND_TABLES):
+        bench.cluster.node("wa-1", "/gps-test-bulk?count=1&bytes=1", "POST")
+        applied = _poll(lambda: (now := sequence()) > seen and now, 10, interval=0.1)
+        if not applied:
+            break
+        seen, tables = applied, tables + 1
+    end = row()
+    bench.record("end", {"tables": tables, "row": end})
+    bench.check(f"{node} applied {GPS_BIND_TABLES} GPS tables from the WA", tables == GPS_BIND_TABLES, f"{tables}")
+    bench.check(
+        f"the container's OnClose handlers stayed at {start.get('onClose')} through {tables} tables "
+        f"({start.get('identities')} identities hold the marker)",
+        end.get("onClose") == start.get("onClose"), json.dumps({"start": start, "end": end}))
+
+    hitches_before = len(_lines(bench, node, r"hitch ms="))
+    bench.cluster.node(node, f"/drop-test-deadline?grid={grid}&seconds=1", "POST")
+    gone = _poll(lambda: grid not in grids(node), 30, interval=0.5)
+    bench.check(f"the drop despawned on {node}", bool(gone))
+    # A record, not a check: at bench scale even the leak costs microseconds (Test/GpsBinding times it at scale)
+    bench.record("despawn-hitches", _lines(bench, node, r"hitch ms=")[hitches_before:])
+    bench.exercised(node=node, grid=grid, marker=marker, tables=tables, start=start, end=end)
+
+
 # -- P2-DROP-CAP the cluster-wide drop cap (#1443) --------------------------------------------------
 
 
@@ -1896,6 +1976,7 @@ SCENARIOS_WA_OPS = {
     "P2-DROP-REMOVAL": (p2_drop_removal, "#1391: a handed-over drop container despawns at its carried deadline", "3"),
     "P2-DROP-REMOVAL-RED": (p2_drop_removal_red, "#1391: the same with CLUSTER_DROP_REMOVAL_HANDOVER=0 outlives it", "3"),
     "P2-DROP-GPS": (p2_drop_gps, "SE-1146: a drop's GPS marker leaves the WA and every node with the drop; drops.maxActive caps markers", "3"),
+    "P2-GPS-BIND": (p2_gps_bind, "SE-2387: a node's GPS tables from the WA never pile handlers on an entity GPS's entity", "3"),
     "P2-DROP-CAP": (p2_drop_cap, "#1443: at most drops.maxActive container drops active cluster-wide, offline ones included", "3"),
     "P2-WA-NODE-WAIT": (p2_wa_node_wait, "SE-1228: the WA's game thread never waits on a node whose game thread waits on the WA", "3"),
     "P2-WA-REP-BURST": (p2_wa_rep_burst, "SE-1280: 1,000 reputation writes in one node frame never wait on the WA", "3"),
