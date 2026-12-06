@@ -17,6 +17,10 @@ build that runs now (``--old``) and the candidate (``--new``), both unpacked rel
    * ``MIX-WA-STANDBY``                  SE-2096: the old World Authority hands over to a warm standby on the
      new build with a short global freeze while the nodes keep sending global commands, then a standby on
      the old build takes it back (the rollback). No command may fail; the freezes are measured.
+   * ``MIX-GW-SWAP``                     SE-2104: the Gateway process is replaced by the new build with a short
+     global freeze (POST /admin/v1/gateway/swap) while the nodes send global commands and two clients play,
+     then swapped back. No node restarts, no command fails, both clients come back to their characters on
+     their own; the freeze and each client's outage are measured.
 
 It prints ``MIXED-BUILD PASS <result file>`` or ``MIXED-BUILD FAIL <result file>`` and exits 0 only
 on a pass. The result file names both builds by the hash of their plugins, so a pass cannot be
@@ -119,7 +123,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import doctor  # noqa: E402
 import run_suite  # noqa: E402
-from bench import HOST, run_scenario  # noqa: E402
+from bench import HOST, LEGACY_REMOTE_PORT, run_scenario  # noqa: E402
+from clients import REMOTE_PASSWORD, REMOTE_USER  # noqa: E402
+from se_remote import RemoteAPI  # noqa: E402
 from cluster import ClusterError, wait_until  # noqa: E402
 from scenarios_core import CLIENT_ID, _character, _join, _lines, _no_reconnect, p1_manual  # noqa: E402
 from scenarios_recovery import p1_sav_05  # noqa: E402
@@ -403,6 +409,152 @@ def wa_standby(bench) -> None:
         cluster.config.node_env_by_id.pop("wa-1", None)
 
 
+def _contract_text(package: Path) -> str:
+    """The build's contract as the Gateway reads it (name=writes:from-to;...)."""
+    surfaces = contract(package)["surfaces"]
+    return ";".join(f"{name}={row['writes']}:{row['reads'][0]}-{row['reads'][1]}" for name, row in surfaces.items())
+
+
+class _Watch:
+    """Each client's character, polled while the Gateway is swapped: when it was last seen before the swap,
+    when it came back (alive, in game), and what the client showed meanwhile."""
+
+    def __init__(self, bench, clients: list[int]):
+        self.bench, self.clients = bench, clients
+        # Short calls of its own: the bench's client calls wait up to 180 s, longer than the outage it measures.
+        self.apis = {client: RemoteAPI(bench.apis[client].base_url, username=REMOTE_USER, password=REMOTE_PASSWORD,
+                                       timeout=3) for client in clients}
+        self.stop = threading.Event()
+        self.rows = {client: {"lostAt": None, "backAt": None, "screens": set()} for client in clients}
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self) -> None:
+        while not self.stop.is_set():
+            for client in self.clients:
+                row = self.rows[client]
+                try:
+                    character = self.apis[client].get_character()
+                except Exception:  # noqa: BLE001 - busy while the client reconnects
+                    character = None
+                alive = bool(character) and character.get("state") != "dead"
+                if not alive and row["lostAt"] is None:
+                    row["lostAt"] = time.time()
+                if alive and row["lostAt"] is not None and row["backAt"] is None:
+                    row["backAt"] = time.time()
+                if not alive:
+                    try:
+                        row["screens"].update(s.get("type") for s in self.apis[client].list_screens())
+                    except Exception:  # noqa: BLE001 - the Remote API is busy while the client reloads
+                        pass
+            time.sleep(0.25)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.thread.join(timeout=10)
+
+
+def _gateway_swap(bench, launch: dict, source: int, sink: int, burst: int, moved: int, clients: list[int],
+                  to: str, label: str) -> int:
+    """One Gateway swap onto the build ``to`` under load, as Quasar.Host runs it: the swap's old process exits,
+    the new one starts on the same arguments (without --paused, as a managed Gateway) from the other package."""
+    cluster = bench.cluster
+    nodes = ("wa-1", "node-1", "node-2")
+    pids = {node: cluster.processes[node].pid for node in nodes}
+    before = _admin(bench, "GET", "/gateway/swap")
+    package = Path(BUILDS[to][0]).parent
+    dll = str(package / "registry/ClusterRegistry.dll")
+    argv = [dll if arg.endswith("registry/ClusterRegistry.dll") else arg for arg in launch["argv"] if arg != "--paused"]
+    started = time.time()
+    with _Watch(bench, clients) as watch, _Load(bench, source, sink, burst) as load:
+        time.sleep(3)
+        operation = _admin(bench, "POST", "/gateway/swap", {"compatibility": _contract_text(package)})
+        code = cluster.processes["gateway"].wait(timeout=60)
+        exited = time.time()
+        cluster._spawn("gateway", argv, launch["env"])
+        def thawed():
+            try:
+                row = _admin(bench, "GET", "/gateway/swap")
+            except Exception:  # noqa: BLE001 - not listening yet
+                return None
+            return row if row["instance"] != before["instance"] and not row["frozen"] and not row["running"] else None
+
+        status = wait_until(thawed, 60, f"the {label} Gateway to thaw", interval=0.2)
+        respawned = time.time()
+        result = _admin(bench, "GET", f"/operations/{operation['operationId']}")
+        wait_until(lambda: all(row["backAt"] for row in watch.rows.values()), 240,
+                   f"every client back in its character after the {label} swap")
+        time.sleep(5)
+    rows, bursts = load.rows, load.bursts()
+    phases = status.get("lastSwap") or {}
+    outages = {client: round(row["backAt"] - row["lostAt"], 1) if row["backAt"] and row["lostAt"] else None
+               for client, row in watch.rows.items()}
+    bench.record(f"gw-swap-{label}", {"operation": result, "status": status, "commands": rows, "bursts": bursts,
+                                     "clients": {c: {**row, "screens": sorted(filter(None, row["screens"]))}
+                                                 for c, row in watch.rows.items()},
+                                     "exitedS": round(exited - started, 1), "respawnedS": round(respawned - started, 1)})
+    bench.check(f"{label}: the swap succeeded and the old Gateway exited with 0",
+                result["state"] == "Succeeded" and code == 0, f"exit {code} {json.dumps(result)[:400]}")
+    bench.check(f"{label}: the new Gateway resumed the freeze and thawed with every node linked",
+                phases.get("linksBack") == "true" and int(phases.get("freezeMs", -1)) > 0, json.dumps(phases))
+    bench.check(f"{label}: no node restarted",
+                all(cluster.processes[node].pid == pid and cluster.processes[node].poll() is None
+                    for node, pid in pids.items()), json.dumps(pids))
+    bench.check(f"{label}: no game-thread command failed or timed out",
+                all(row["failed"] == 0 and row["timedOut"] == 0 and row["sent"] > 0 for row in bursts.values()),
+                json.dumps(bursts))
+    failed = [row for row in rows if not row["ok"]]
+    held = [row for row in rows if row["start"] >= started + 3 and row["ms"] >= 1000]
+    bench.check(f"{label}: no global command failed ({len(rows)} sent)", not failed and rows, json.dumps(failed[:5]))
+    bench.check(f"{label}: commands were held across the swap, not refused", len(held) > 0,
+                f"{len(held)} held, slowest {max((row['ms'] for row in rows), default=0)} ms")
+    moved += sum(1 for row in rows if row["kind"] == "banking" and row["ok"])
+    try:
+        wait_until(lambda: _balance(bench, "wa-1", sink) == 1 + moved, 60, "the World Authority to hold every transfer")
+        exact = True
+    except ClusterError:
+        exact = False
+    bench.check(f"{label}: the World Authority holds every transfer exactly once ({moved})", exact,
+                f"sink {_balance(bench, 'wa-1', sink)}")
+    bench.check(f"{label}: every client is back in its character on its own",
+                all(outage is not None for outage in outages.values()), json.dumps(outages))
+    bench.exercised(**{f"freezeMs {label}": phases.get("freezeMs"), f"phases {label}": phases,
+                       f"clientOutageS {label}": outages, f"commands {label}": len(rows),
+                       f"slowestMs {label}": max((row["ms"] for row in rows), default=0)})
+    return moved
+
+
+def gateway_swap(bench) -> None:
+    """SE-2104: the Gateway on the old build is swapped onto the new build under load with two clients in game,
+    then back. The nodes and the World Authority run the new build throughout."""
+    cluster = bench.cluster
+    assign(bench, {"wa-1": NEW, "node-1": NEW, "node-2": NEW})
+    launch: dict = {}
+    spawn = cluster._spawn
+
+    def capture(name, argv, env, cwd=None):
+        if name == "gateway" and not launch:
+            launch.update(argv=list(argv), env=dict(env))
+        return spawn(name, argv, env, cwd)
+
+    cluster._spawn = capture
+    api = _join(bench)
+    second = CLIENT_ID + 1
+    bench.start_client(second, remote_port=LEGACY_REMOTE_PORT + 1)
+    bench.wait_spawned(second)
+    clients = [CLIENT_ID, second]
+    source = _account(bench, "swap source", "node-1", ("node-1", "node-2"), 1_000_000)
+    sink = _account(bench, "swap sink", "node-2", ("node-1", "node-2"), 1)
+    burst = _account(bench, "burst", "node-1", ("node-1", "node-2"), 1000)
+    wait_until(lambda: _register_plugin_command(bench, "wa-1"), 60, "the plugin command on wa-1")
+    moved = _gateway_swap(bench, launch, source, sink, burst, 0, clients, NEW, f"{OLD}->{NEW}")
+    _gateway_swap(bench, launch, source, sink, burst, moved, clients, OLD, f"{NEW}->{OLD}")
+    bench.check("the first client's character is alive after both swaps", _character(api) is not None)
+
+
 def refused(bench) -> None:
     """Contracts that do not match: the Gateway refuses the new build's node, the old one serves."""
     assign(bench, {"wa-1": OLD, "node-1": OLD, "node-2": NEW})
@@ -446,6 +598,7 @@ SCENARIOS = {
     "MIX-WA-ROLL": (_wa_swap(OLD, NEW), "Old WA with new nodes, then the WA restarts on the new build", "mix"),
     "MIX-WA-BACK": (_wa_swap(NEW, OLD), "New WA with old nodes, then the WA restarts on the old build", "mix"),
     "MIX-WA-STANDBY": (wa_standby, "The WA swaps to a warm standby on the new build and back, under load", "mix"),
+    "MIX-GW-SWAP": (gateway_swap, "The Gateway is swapped onto the new build and back, under load, two clients", "mix"),
 }
 REFUSAL = {"MIX-REFUSED": (refused, "The Gateway refuses a build whose contract does not match", "mix")}
 
