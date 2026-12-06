@@ -3,11 +3,15 @@ Main.cfg                 WaLedger.tla pass                         ci
 MainSagaTimeout.cfg      WaLedger.tla pass                         ci
 MainLateDebit.cfg        WaLedger.tla violates:RefusedIsFree       ci
 MainTradeTwoWinners.cfg  WaLedger.tla violates:OneWinner           ci
+MainGatewayRestartLost.cfg     WaLedger.tla violates:SettledIsCharged  ci
+MainGatewayRestartDiverges.cfg WaLedger.tla violates:LedgerBalanced    ci
+MainGatewayRestartFixed.cfg    WaLedger.tla pass                       ci
 AsyncTwoWinners.cfg      WaLedger.tla violates:OneWinner           ci
 AsyncClawback.cfg        WaLedger.tla violates:NoDebt              ci
 Async.cfg                WaLedger.tla pass                         ci
 AsyncFailOpenLost.cfg    WaLedger.tla violates:SettledIsCharged    ci
 AsyncReplayDiverges.cfg  WaLedger.tla violates:LedgerBalanced      ci
+AsyncGatewayRestartFixed.cfg   WaLedger.tla pass                       ci
 AsyncPipelined.cfg       WaLedger.tla pass                         manual
 MainLive.cfg             WaLedger.tla pass                         ci
 AsyncLive.cfg            WaLedger.tla pass                         ci
