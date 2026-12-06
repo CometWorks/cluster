@@ -407,6 +407,8 @@ internal static class BotShipCleaner
             ?? new HashSet<MyCubeGrid> { root };
         foreach (MyCubeGrid grid in group)
         {
+            if (AdminSafeZones.LobbyCleanupBlocker(grid.EntityId) is { } lobby)
+                return lobby;
             if (grid.Closed || grid.MarkedForClose)
                 return "closing";
             if (
@@ -660,7 +662,7 @@ internal static class BotShipCleaner
             mode == Mode.On
             && emptied
             && count > 0
-            && persistence.ReleaseEmptied(partition.Id) is { } failed
+            && persistence.ReleaseEmptied(partition.Id, "bot ship cleanup") is { } failed
         )
             Console.WriteLine(
                 "[ClusterPlugin] bot ship cleanup emptied partition "
