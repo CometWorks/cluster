@@ -173,9 +173,28 @@ Run on sirius (Linux), 8 workers, 8 GB heap, 2026-12-06.
 
 | Configuration | Bounds (cuts, transfers, crashes, Gateway restarts) | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-@@RUNS@@
+| `Stack.cfg` (ci) | 2, 1, 1, 0 | S1, S2, S4 to S10 hold | 166,906,703 / 27,701,440 | 91 s |
+| `StackLive.cfg` (ci) | 1, 1, 0, 0 | L1 to L6 hold | 190,641 / 39,036 | 6 s |
+| `StackEndedHoldFlap.cfg` (ci) | 2, 0, 0, 0 | violates S3 `NoClientOnZombie` (F5) | 15,185 / 4,932 | 1 s |
+| `StackCrashWindowFlap.cfg` (ci) | 1, 0, 1, 0 | violates S3 `NoClientOnZombie` (F5) | 57,037 / 18,029 | 1 s |
+| `Fixed.cfg` (ci) | 2, 1, 1, 0 | S1 to S10 hold | 138,283,422 / 22,978,288 | 77 s |
+| `FixedRestart.cfg` (ci) | 2, 0, 0, 1 | S1 to S10 hold | 887,842 / 149,114 | 1 s |
+| `FixedLive.cfg` (ci) | 1, 1, 0, 0 | L1 to L6 hold | 190,641 / 39,036 | 6 s |
+| `MainLateImport.cfg` (ci) | 2, 1, 0, 0; `LateImportFence` off | violates S5 `NoCopyAfterThaw` | 485 / 271 | 1 s |
+| `IntegrationFlapZombie.cfg` (ci) | 2, 0, 0, 0; `OneHoldClock` and `HoldFollowsWindow` off | violates S3 `NoClientOnZombie` | 4,858 / 1,607 | 1 s |
+| `IntegrationZombieCommand.cfg` (ci) | 2, 0, 0, 0; `AuthorityFence` off | violates S4 `NoZombieWrite` | 2,801 / 1,109 | 1 s |
+| `IntegrationCapInWindow.cfg` (ci) | 2, 1, 0, 0; `CapFromWindow` off | violates S7 `NoDeadInsideWindow` | 22,197 / 7,718 | 1 s |
+| `IntegrationRestartRollback.cfg` (ci) | 2, 0, 0, 1; `WindowDurable` off | violates S8 `RollbackBound` | 54,408 / 15,576 | 1 s |
+| `IntegrationReaper.cfg` (ci) | 2, 0, 0, 0; `ReaperSkipsHeld` off | violates S6 `KeptInsideHold` | 871 / 395 | 1 s |
+| `IntegrationStuckClient.cfg` (ci) | 1, 0, 0, 0; `RegionReattach` off | violates L3 `SessionsSettle` | 8,911 / 2,052 | 1 s |
+| `IntegrationStaleThaw.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off | violates S10 `NoStaleCopy` | 13,844 / 6,205 | 1 s |
+| `IntegrationStaleThawCopies.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off, S1 only | violates S1 `OneLiveCopy` | 40,449 / 16,843 | 1 s |
+| `StackLarge.cfg` (manual) | 2, 1, 1, 1 | S1, S2, S4 to S10 hold | 549,142,689 / 87,138,982 | 290 s |
+| `FixedLarge.cfg` (manual) | 2, 1, 1, 1 | S1 to S10 hold | 441,921,907 / 70,512,317 | 237 s |
+| `FixedLiveCrash.cfg` (manual) | 1, 1, 1, 0 | L1 to L6 hold | 12,005,478 / 2,092,866 | 325 s |
+| `FixedLiveLarge.cfg` (manual) | 2, 1, 0, 0 | L1 to L6 hold | 6,027,403 / 1,045,100 | 153 s |
 
-The CI set takes about 2 minutes on sirius.
+The CI set takes about 189 s of TLC time on sirius, a little over 3 minutes with start-up.
 
 ## Changes since d9593e9
 
