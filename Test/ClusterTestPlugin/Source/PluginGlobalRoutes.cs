@@ -18,9 +18,8 @@ internal static class PluginGlobalRoutes
 
     public static void Register()
     {
-        // GET /plugin-global[?register=1[&durable=1]][&run=TEXT&op=GUID] - register the command here (idempotent; durable:
-        // answered once a global save holds it); run it (it executes on the WA) with operation id op.
-        // {node, registered, runs, result:{code, payload, error}}.
+        // GET /plugin-global[?register=1][&run=TEXT&op=GUID] - register the command here (idempotent); run it (it
+        // executes on the WA) with operation id op. {node, registered, runs, result:{code, payload, error}}.
         TestRoutes.Add(
             "GET",
             "/plugin-global",
@@ -39,8 +38,7 @@ internal static class PluginGlobalRoutes
                                         + Interlocked.Increment(ref runs)
                                         + ":"
                                         + Encoding.UTF8.GetString(payload ?? Array.Empty<byte>())
-                                ),
-                            durable: context.Request.QueryString["durable"] == "1"
+                                )
                         );
                 object result = null;
                 string run = context.Request.QueryString["run"];
@@ -97,6 +95,32 @@ internal static class PluginGlobalRoutes
                         result,
                     }
                 );
+            }
+        );
+        // GET /plugin-global-saved?op=GUID[&async=1] - wait up to 15 s until a global save holds the command's outcome for
+        // op (UntilGlobalCommandSavedAsync). {code}.
+        TestRoutes.Add(
+            "GET",
+            "/plugin-global-saved",
+            context =>
+            {
+                string operation = TestRoutes.Query(context, "op");
+                object Saved() =>
+                    new
+                    {
+                        code = PluginCluster
+                            .ForPlugin(PluginStorageRoutes.OwnId())
+                            .UntilGlobalCommandSavedAsync(
+                                Command,
+                                Guid.Parse(operation),
+                                TimeSpan.FromSeconds(15)
+                            )
+                            .GetAwaiter()
+                            .GetResult()
+                            .Code.ToString(),
+                    };
+                if (!TestRoutes.StartAsync(context, operation, Saved))
+                    TestRoutes.Json(context, 200, Saved());
             }
         );
         // GET /plugin-global-save?op=GUID[&ms=N] - SE-865: with ms, start waiting up to N ms for a recoverable global save

@@ -65,15 +65,21 @@ the stop gets its partition released instead, so the next start loads it with no
 nothing more than for any other partition. The plugin has to register again after that start. Needs PluginSdk contract 1.1.
 
 A plugin's global command (`ExecuteGlobalAsync`) is answered at once, so a World Authority crash can roll it back after
-the answer. A command registered with `durable: true` (PluginSdk contract 1.2) is not: its answer, and any replay of it,
-waits until a recoverable global save holds its outcome, as for the [durable commands](StateDurability.md). The WA asks
-for that save at once and concurrent commands share it, so the wait is about one save. A Conflict answers at once. While
-it waits, the answer holds one of the WA's 128 in-flight plugin requests. A WA that stops meanwhile answers `Unavailable`;
-a fenced one exits and answers nothing, and one whose saves keep failing does not answer until a save lands. Either way,
-retry with the same operation id.
+the answer. To act only on what a replacement WA would still know, wait for the save after the answer (PluginSdk contract
+1.2), with the command and operation id:
 
-For a command registered the plain way, a plugin that must act only on what a replacement WA would still know runs the
-reserved command after it, from a node or the WA:
+```csharp
+var saved = await client.UntilGlobalCommandSavedAsync(command, operationId, timeout);
+```
+
+The WA looks the id up in its command ledger. `Success` means a recoverable global save (registered, held by a node
+besides the WA, as for the [durable commands](StateDurability.md)) holds the command's outcome and what its handler did
+before it. The WA asks for that save at once and concurrent waits share it, so the wait is about one save; meanwhile it
+holds one of the WA's 128 in-flight plugin requests. `NotFound` means the ledger keeps no outcome for that id: it never
+ran, a WA crash lost it, or it left the 4096 latest. A stopping WA answers `Unavailable`; a fenced WA and one whose
+saves keep failing never answer. Retry with the same id.
+
+The reserved command `cluster.global-save` waits for a save of everything before it instead, from a node or the WA:
 
 ```csharp
 var reply = await client.ExecuteGlobalAsync("cluster.global-save", null, operationId, timeout);

@@ -371,9 +371,8 @@ internal sealed class PluginServices
         Func<byte[], byte[]> handler
     )
     {
-        string subsystem = Subsystem(plugin, command);
         var result = GlobalCommandLedger.Execute(
-            subsystem,
+            Subsystem(plugin, command),
             operationId,
             Convert.ToBase64String(payload ?? Array.Empty<byte>()),
             () =>
@@ -381,10 +380,8 @@ internal sealed class PluginServices
                     true,
                     Convert.ToBase64String(handler(payload) ?? Array.Empty<byte>()),
                     string.Empty
-                ),
-            out long order
+                )
         );
-        t_executed = (subsystem, operationId, order);
         if (result.Success)
             return new PluginGlobalCommandResult
             {
@@ -399,22 +396,19 @@ internal sealed class PluginServices
         };
     }
 
-    // The ledger order Execute gave its last call on this thread (0: it recorded nothing, a Conflict), for UntilSavedAsync.
-    [ThreadStatic]
-    private static (string Subsystem, Guid OperationId, long Order) t_executed;
-
-    // A durable command (RegisterGlobalCommand durable: true): the SDK calls this right after Execute on the same thread,
-    // and answers once the save that holds the result is recoverable, as the cluster's own durable commands do (#1270).
-    public Task UntilSavedAsync(string plugin, string command, Guid operationId)
+    // The second signal of a global command (UntilGlobalCommandSavedAsync): Success once a recoverable global save holds
+    // its ledger entry, on the terms of the cluster's own durable commands (#1270); NotFound when the ledger keeps none.
+    public async Task<PluginResultCode> UntilSavedAsync(
+        string plugin,
+        string command,
+        Guid operationId
+    )
     {
-        var executed = t_executed;
-        t_executed = default;
-        return
-            executed.Subsystem == Subsystem(plugin, command) && executed.OperationId == operationId
-            ? GlobalStateChannel.UntilDurable(executed.Order)
-            : Task.FromException(
-                new InvalidOperationException("UntilSavedAsync without its Execute on this thread")
-            );
+        long order = GlobalCommandLedger.OrderOf(Subsystem(plugin, command), operationId);
+        if (order == 0)
+            return PluginResultCode.NotFound;
+        await GlobalStateChannel.UntilDurable(order).ConfigureAwait(false);
+        return PluginResultCode.Success;
     }
 
     private static string Subsystem(string plugin, string command) =>
