@@ -1,0 +1,80 @@
+# Gateway update by quick reconnect (SE-2104)
+
+An online roll-out (SE-2093) moves the nodes onto a new build by rotation and the World Authority by a swap
+([WorldAuthoritySwap.md](WorldAuthoritySwap.md)). The Gateway can't be handed over like that: it holds every
+client connection. A Gateway swap replaces the Gateway process by another build within seconds while the nodes and
+the World Authority keep running. Every client reconnects once, and its character waits in the world meanwhile.
+
+## What has to survive
+
+- **The nodes.** They already ride out a Gateway restart: the registry is on disk, the restarted Gateway reuses the
+  start generation and holds lease expiry for a lease TTL, and a node keeps simulating while the Gateway is away.
+- **The global commands.** The command journal lives in the Gateway's memory only, and a command in flight to the
+  World Authority goes through the Gateway. A swap therefore freezes the commands, has the World Authority write a
+  global save after the last one, and the nodes send their unanswered commands again to the new process.
+- **The clients.** Their connections end with the process. The old Gateway sends each one the "host left" control
+  message before it exits, so the client reconnects by itself.
+
+## The swap
+
+`POST /admin/v1/gateway/swap` (`{revision?, compatibility?, maxFreezeSeconds?}`, default 30 s, at most 40 s)
+refuses with 409, changing nothing, unless the World Authority serves and every regular node keeps its commands
+through a swap (`gateway-swap` in its contract, [Compatibility.md](../Compatibility.md)). With `compatibility`, the
+contract of the new build, it also refuses when that build would not run next to this Gateway's registry or next to
+any live node. Then it runs as an operation:
+
+1. **Freeze**, as in a World Authority swap: the regular nodes' frames for the World Authority are queued and the
+   heartbeat says `GlobalFreeze`, so the nodes hold their commands.
+2. **Settle**, 1 s: the commands at the World Authority are answered.
+3. **Save.** The Gateway asks the World Authority for a global save (`/cluster/global-save-capture`) and waits until
+   it is registered and a node besides the World Authority holds a copy. Nothing in the journal is newer.
+4. **Hand over.** With `revision`, the registry records that the next Gateway may start this start generation from
+   the bundle of that revision (`GatewayRevision`, [ManagedDeployment.md](ManagedDeployment.md)). The Gateway writes
+   `gateway-swap.json` beside the registry, completes the operation, checkpoints the registry, sends every client the
+   reconnect message and exits with 0. The frames it queued are dropped.
+5. **Restart.** The supervisor starts the new build. Quasar.Host does that as soon as the old process exits, having
+   verified the new bundle while the old one ran.
+6. **Resume.** The new Gateway reads `gateway-swap.json` before any node link comes up and starts frozen. It thaws
+   once the World Authority serves and every Active regular node is linked again, at the latest when the freeze limit,
+   counted from step 1, runs out. Then it deletes the marker.
+
+A node sees the new process by its `GatewayInstance` in the heartbeat. While the freeze holds, it sends its
+unanswered commands again at every heartbeat of the new Gateway and whenever its link comes back. A command it
+could not send because the link was down waits for that as well. The World Authority answers a repeated operation
+id once ([StateDurability.md](StateDurability.md)), so a command that arrives twice still runs once.
+
+`GET /admin/v1/gateway/swap` shows this process (`instance`), whether a swap runs or the commands are frozen, the
+deployment's revision, the revision the Gateway was swapped onto, and the last swap's phases in ms since the freeze
+(`settledMs`, `savedMs`, `replicatedMs`, `exitMs`, then `startedMs` and `thawedMs` from the new process;
+`freezeMs` is the whole freeze). The Gateway logs `gateway_swap exiting ...` and `gateway_swap thawed ...`.
+
+If something fails before step 4 the Gateway thaws and keeps running. If the new build refuses to take over (its
+own check, [Compatibility.md](../Compatibility.md)) or does not come up, the supervisor starts the old build again,
+which resumes the freeze the same way.
+
+## The swap back
+
+The rollback is the same operation onto the old build. A Gateway that starts the generation from the deployment's
+own bundle clears `GatewayRevision`, so the candidate needs a new swap before it may start again. A full-stop update
+starts a new generation, which clears it too.
+
+## Clients
+
+The "host left" message is the vanilla one: a client returns to the main menu and joins again by itself. A Direct
+Transport client reaches the new process at the same address. A Steam client rejoins the GameServer's SteamID, which
+an anonymous logon changes with every process. Set `CLUSTER_STEAM_LOGIN_TOKEN` to a Steam game server login token
+(created for app 244850 at steamcommunity.com/dev/managegameservers) and the GameServer keeps its SteamID across a
+swap. Without one, a Steam player rejoins through the server list. Behind gateway-rs (`--relay external`) the
+GameServer lives in gateway-rs, which a swap of ClusterRegistry alone does not restart.
+
+The players hear of it from the caller before the swap: on production the 5, 2 and 1 minute warnings and the
+"happening now" message of SE-2112, announcing a quick reconnect, not a downtime.
+
+## Test
+
+`Test/mixed_bench.py MIX-GW-SWAP` runs the World Authority and both nodes on the new build with the Gateway on the
+old one and two clients in game. It swaps the Gateway onto the new build while both nodes send journaled banking
+transfers, plugin global commands and game-thread banking bursts, then back. It starts the next Gateway process the
+way Quasar.Host does, and checks that the swap succeeded, the old process exited with 0, the new one thawed with every
+node linked, no node restarted, no command failed and some were held, the World Authority holds every transfer exactly
+once, and both clients are back in their characters without help. It records the freeze and each client's outage.
