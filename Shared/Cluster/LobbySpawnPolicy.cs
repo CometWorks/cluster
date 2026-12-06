@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -25,6 +26,17 @@ internal sealed record LobbySpawnState(
     string? Warning,
     LobbySpawnBlockState[]? Blocks = null
 );
+
+/// <summary>The native request can arrive before the player's replication endpoint is ready.
+/// Retain it until the node supplies a body or the guest binding ends.</summary>
+internal sealed class GuestRespawnRequests
+{
+    private readonly ConcurrentDictionary<ulong, byte> pending = new();
+
+    internal void Request(ulong client) => pending[client] = 0;
+    internal bool Ready(ulong client, bool worldReady) => worldReady && pending.ContainsKey(client);
+    internal void Clear(ulong client) => pending.TryRemove(client, out _);
+}
 
 /// <summary>
 /// lobbySpawn=v1: which respawn block guests waiting for whitelist approval land at. The landing is always a working
