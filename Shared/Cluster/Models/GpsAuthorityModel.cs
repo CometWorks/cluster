@@ -23,7 +23,17 @@ public sealed record GpsAuthorityEntry(
     bool IsObjective,
     long ContractId,
     bool IsGlobalEncounterGps
-);
+)
+{
+    /// <summary>
+    /// SE-2387: true when a replica holding <paramref name="held"/> already has what this snapshot entry wants. An
+    /// entity GPS's coordinates follow its entity on the node that holds it, while the World Authority keeps those of
+    /// its add, so they differ for good and are not a change: re-adding such an entry on every table bound the GPS to
+    /// its entity again each time and piled up handlers on it.
+    /// </summary>
+    public bool HeldAs(GpsAuthorityEntry held) =>
+        this == held || (EntityId != 0 && this == held with { X = this.X, Y = this.Y, Z = this.Z });
+}
 
 public sealed record GpsAuthoritySnapshot(GpsAuthorityEntry[] Entries);
 
