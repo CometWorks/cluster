@@ -1522,7 +1522,11 @@ def p2_gps_bind(bench) -> None:
         state = _try(bench.cluster.node, node, "/global-state")
         return next((x.get("sequence") or 0 for x in state.get("subsystems") or [] if x.get("subsystem") == "gps"), 0)
 
-    time.sleep(2)  # the container falls under its parachute, away from where the WA's copy of the marker stays
+    # The drop coasts at 5 m/s, as an encounter flies or a drop falls on live: the node's copy of the marker follows the
+    # container, the WA's stays where it was added, so every table differs in the coordinates
+    push = bench.cluster.node(node, f"/fast-test-velocity?entity={grid}&vx=5&vy=0&vz=0", "POST")
+    bench.record("push", push)
+    _require(bench, "the drop coasts at 5 m/s", "error" not in push, json.dumps(push))
     start = row()
     bench.record("start", start)
     seen, tables = sequence(), 0
