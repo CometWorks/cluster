@@ -102,6 +102,22 @@ internal static partial class ClusterSelfTest
             UnvisitedNpcSweeper.RemovalLimitSeconds(30, 0.5, inGap: true) == 1800,
             "a factor below 1 never lengthens the gap limit"
         );
+        Check(
+            NpcCensusService.SweepableFaction(true, true)
+                && !NpcCensusService.SweepableFaction(true, false)
+                && !NpcCensusService.SweepableFaction(false, true)
+                && !NpcCensusService.SweepableFaction(null, true),
+            "only a default faction made up entirely of NPCs is eligible for the NPC sweep"
+        );
+        var lobby = new AdminSafeZones.Set(3, 1, [], new(101, 202, []));
+        Check(
+            AdminSafeZones.LobbyCleanupBlocker(101, lobby, 3) != null
+                && AdminSafeZones.LobbyCleanupBlocker(102, lobby, 3) == null
+                && AdminSafeZones.LobbyCleanupBlocker(101, lobby with { Lobby = null }, 3) == null
+                && AdminSafeZones.LobbyCleanupBlocker(101, null, 3) != null
+                && AdminSafeZones.LobbyCleanupBlocker(102, lobby, 4) != null,
+            "cleanup waits for the current authority snapshot and protects the registered lobby grid"
+        );
         // #1379: which rule takes which kind (npc 30 min, unowned 5 min, a static unowned grid only when asked, kept never).
         Check(
             UnvisitedNpcSweeper.RemovalMinutes(

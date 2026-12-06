@@ -17,6 +17,18 @@ internal static partial class SelfTest
         static LobbySpawnBlockState Block(long id, bool working = true, bool marked = false, string? fault = null) =>
             new(id, "Medical " + id, "MedicalRoom/LargeMedicalRoom", working, marked, working ? null : fault ?? "unpowered");
 
+        var requests = new GuestRespawnRequests();
+        Assert(!requests.Ready(9, worldReady: true));
+        requests.Request(9);
+        requests.Request(9);
+        Assert(!requests.Ready(9, worldReady: false));
+        Assert(!requests.Ready(10, worldReady: true));
+        Assert(requests.Ready(9, worldReady: true));
+        requests.Clear(9); // body supplied, approval, or detach
+        Assert(!requests.Ready(9, worldReady: true));
+        requests.Request(9); // next death or reconnect
+        Assert(requests.Ready(9, worldReady: true));
+
         // The marker is one whole line of Custom Data, any case, surrounding whitespace ignored.
         Assert(LobbySpawnPolicy.IsMarked("[lobby-spawn]"));
         Assert(LobbySpawnPolicy.IsMarked("notes\r\n  [LOBBY-Spawn]  \r\nmore"));
