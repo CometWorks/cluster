@@ -22,6 +22,7 @@ from pathlib import Path
 GW_LINE = re.compile(r"handover transferId=(\S+) partition=(\d+) state=(\S+)")
 LEASE_LINE = re.compile(r"lease expired partition=(\d+) node=(\S+) epoch=(\d+) generation=(\d+)")
 NODE_LINE = re.compile(r"handover_phase transferId=(\S+) partition=(\d+) phase=(\w+)(.*)")
+RECOVER_LINE = re.compile(r"recovery claimed partition (\d+) ")
 NODE_FILE = re.compile(r"^(node-\d+)\.log")
 CLOCK = re.compile(r"(?:^|[ \]])(\d\d):(\d\d):(\d\d)(\.\d+)?")
 
@@ -34,6 +35,14 @@ def clock(line):
     """Seconds since midnight of the line's first time of day, None without one."""
     m = CLOCK.search(line[:60])
     return m and int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]) + float(m[4] or 0)
+
+
+def zone_offset(node_time, gateway_time):
+    """The whole quarter hours a node's clock is ahead of the Gateway's: a region host in another
+    time zone, or one log in UTC and the other in local time."""
+    if node_time is None or gateway_time is None:
+        return 0
+    return round(((node_time - gateway_time + 43200) % 86400 - 43200) / 900) * 900
 
 
 def earlier(a, b):
@@ -97,21 +106,36 @@ def read_run(gateway, node_logs):
         for line in lines:
             if m := GW_LINE.search(line):
                 transfer, partition, state = m.groups()
-                if state in GW_STATES:
+                if state == "prepared" and " with=import" in line:
+                    # Builds that send the prepare with the import log this before the call.
+                    dropped["prepared with=import"] += 1
+                elif state in GW_STATES:
                     gw[partition].append((state, transfer, clock(line)))
                 else:
                     dropped[state] += 1
             elif m := LEASE_LINE.search(line):
                 gw[m.group(1)].append(("lease-expired", m.group(2), clock(line)))
-    node = defaultdict(lambda: defaultdict(list))  # transfer -> node -> [kind]
+    begun = {t: at for events in gw.values() for kind, t, at in events if kind == "begun"}
+    node = defaultdict(lambda: defaultdict(list))  # transfer -> node -> [(kind, time, line)]
+    recovered = defaultdict(list)  # partition -> [(node, time, line)]
     for log in node_logs:
         name = NODE_FILE.match(log.name).group(1)
+        offset, claims = None, []
         with open(log, errors="replace") as lines:
-            for line in lines:
+            for number, line in enumerate(lines):
+                if m := RECOVER_LINE.search(line):
+                    claims.append((m.group(1), clock(line), number))
+                    continue
                 m = NODE_LINE.search(line)
                 if not m or m.group(3) not in NODE_PHASES or " error=" in m.group(4):
                     continue
-                node[m.group(1)][name].append((NODE_PHASES[m.group(3)], clock(line)))
+                at = clock(line)
+                if offset is None and m.group(1) in begun:
+                    offset = zone_offset(at, begun[m.group(1)])
+                at = at if at is None else at - (offset or 0)
+                node[m.group(1)][name].append((NODE_PHASES[m.group(3)], at, number))
+        for partition, at, number in claims:
+            recovered[partition].append((name, at if at is None else at - (offset or 0), number))
 
     episodes = []
     for partition, events in gw.items():
@@ -136,6 +160,7 @@ def read_run(gateway, node_logs):
             if kind in SETTLED:
                 open_transfers.discard(subject)
     for episode in episodes:
+        cut = set()
         for transfer in episode["transfers"]:
             for name, kinds in node.get(transfer, {}).items():
                 # A handover starts with capture on its source and prepare on its target. A log
@@ -143,8 +168,21 @@ def read_run(gateway, node_logs):
                 # and a node with a cut log cannot be held to "every change is logged".
                 if kinds[0][0] not in ("capture", "prepare"):
                     dropped["(node log cut: " + name + ")"] += 1
+                    cut.add(name)
                     continue
-                episode["node"].setdefault(name, []).extend((k, transfer, at) for k, at in kinds)
+                episode["node"].setdefault(name, []).extend(
+                    (number, k, transfer, at) for k, at, number in kinds
+                )
+        # A recovery of the partition while the handover is open: the node's "recovery claimed".
+        first, last = episode["gw"][0][2], episode["gw"][-1][2]
+        for name, at, number in recovered.get(episode["partition"], []):
+            if name not in cut and None not in (at, first, last):
+                if 0 < (at - first) % 86400 < 43200 and 0 < (last - at) % 86400 < 43200:
+                    episode["node"].setdefault(name, []).append((number, "recover", None, at))
+        episode["node"] = {
+            name: [event[1:] for event in sorted(events, key=lambda e: e[0])]
+            for name, events in episode["node"].items()
+        }
     return episodes, dropped
 
 
@@ -163,7 +201,7 @@ def shape_of(episode):
         node_name(n): [
             [
                 k,
-                transfer_no[t],
+                transfer_no.get(t, 0),
                 sum(earlier(g, at) for g in times),
                 len(times) - sum(earlier(at, g) for g in times),
             ]

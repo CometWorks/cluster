@@ -63,10 +63,12 @@ Gateway(ev) ==
           [] ev.e = "lease-expired" -> Expire(ev.n)
 
 \* A handler's log line: the request is handled by this node and leaves the record as the phase says.
+\* "recover" is the node's "recovery claimed" line for the partition.
 Handled(n, ev) ==
-    \E m \in msgs :
+    /\ ev.lo <= i /\ i <= ev.hi
+    /\ IF ev.e = "recover" THEN Recover(n) ELSE
+       \E m \in msgs :
         /\ m.to = n /\ m.t = ev.t /\ m.type = ev.e
-        /\ ev.lo <= i /\ i <= ev.hi
         /\ Deliver(m)
         /\ CASE ev.e = "capture" -> HCapture(m) /\ srcT'[n][ev.t] = "captured"
              [] ev.e = "prepare" -> HPrepare(m) /\ tgtT'[n][ev.t] \in {"prepared", "imported"}
@@ -103,7 +105,8 @@ Unlogged ==
     \/ \E t \in T : Reconcile(t) \/ RcLossy(t)
     \/ RcSend \/ RcAck \/ RcFailHard \/ RcFailSpurious
     \/ \E n \in Nodes : NodeCrash(n) \/ LeaseLapse(n) \/ Expire(n) \/ NodeRestart(n)
-                            \/ Recover(n) \/ FencedPurge(n) \/ ZombieLeaseLapse(n)
+                            \/ FencedPurge(n) \/ ZombieLeaseLapse(n)
+                            \/ (n \notin Logged /\ Recover(n))
     \/ GatewayCrash
 
 Consumed(jj) ==
@@ -142,5 +145,8 @@ NotAccepted == ~(i = Len(GwTrace) /\ \A n \in Nodes : j[n] = Len(NodeTrace[n]))
 Safe ==
     /\ OneSimulating /\ CommitNeedsRegistry /\ NoThawAndCommit /\ RegistryKnowsLive
     /\ NoCopyAfterThaw
+
+\* TLC checks an invariant also on a state the constraint discards, so the safety pass uses this.
+NotAcceptedSafely == NotAccepted \/ ~Safe
 
 =============================================================================

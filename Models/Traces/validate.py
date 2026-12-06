@@ -81,8 +81,12 @@ def config(shape, switches, failures, zombie, safe):
     return "\n".join(
         ["SPECIFICATION TraceSpec", "CONSTANTS"]
         + [f"    {k} = {v}" for k, v in constants.items()]
-        + ["CHECK_DEADLOCK FALSE", "INVARIANT NotAccepted"]
-        + (["CONSTRAINT Safe"] if safe else [])
+        + ["CHECK_DEADLOCK FALSE"]
+        + (
+            ["INVARIANT NotAcceptedSafely", "CONSTRAINT Safe"]
+            if safe
+            else ["INVARIANT NotAccepted"]
+        )
         + [""]
     )
 
@@ -123,7 +127,7 @@ def check(shape, work, jar):
             config(shape, switches, failures, zombie, accepted is not None)
         )
         out = run_tlc(work, jar)
-        if "Invariant NotAccepted is violated" in out:
+        if "Invariant NotAccepted" in out:
             if accepted is not None:
                 return dict(accepted, safe=True)
             accepted = dict(
@@ -131,7 +135,7 @@ def check(shape, work, jar):
             )
             shutil.copy(work / "tlc.log", work / "accepted.log")
             (work / "Trace.cfg").write_text(config(shape, switches, failures, zombie, True))
-            if "Invariant NotAccepted is violated" in run_tlc(work, jar):
+            if "Invariant NotAccepted" in run_tlc(work, jar):
                 return dict(accepted, safe=True)
         elif "Model checking completed. No error has been found." not in out:
             return dict(accepted=False, error=f"TLC failed, see {work / 'tlc.log'}")
