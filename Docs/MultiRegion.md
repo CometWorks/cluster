@@ -314,6 +314,8 @@ its sessions, held clients are re-attached and frozen players continue. Balancin
 30 s of quiet. A cut within those 30 s continues the old window, so a flapping link cannot hold a
 host forever. Nothing is lost. The window is kept with the Registry state, so a Gateway restart
 during a cut neither ends nor restarts it ([SE-2367](https://tasks.cometworks.se/tasks/SE-2367)).
+The Registry writes the window to disk at once when it opens, resumes or runs out, so this holds
+after a Gateway crash as well ([SE-2444](https://tasks.cometworks.se/tasks/SE-2444)).
 
 Size `holdSeconds` for the cuts the link really has, including planned ones such as a home
 connection that goes down for a minute or two every night. The window ends about 10 s plus
