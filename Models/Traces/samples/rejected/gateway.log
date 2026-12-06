@@ -1,0 +1,7 @@
+12:00:00 handover transferId=00000000-0000-0000-0000-000000000001 partition=1 state=begun atMs=0
+12:00:00 handover transferId=00000000-0000-0000-0000-000000000001 partition=1 state=captured atMs=10
+12:00:00 handover transferId=00000000-0000-0000-0000-000000000001 partition=1 state=prepared atMs=20
+12:00:00 handover transferId=00000000-0000-0000-0000-000000000001 partition=1 state=imported atMs=30
+12:00:00 handover transferId=00000000-0000-0000-0000-000000000001 partition=1 state=released atMs=40
+12:00:00 handover transferId=00000000-0000-0000-0000-000000000001 partition=1 state=active atMs=50
+12:00:00 handover transferId=00000000-0000-0000-0000-000000000001 partition=1 state=committed atMs=60
