@@ -29,3 +29,4 @@ MainSwapKill.cfg ClusterPhases pass ci
 MainSwapLive.cfg ClusterPhases pass ci
 UnmanagedSwap.cfg ClusterPhases pass ci
 UnmanagedSwapBoot.cfg ClusterPhases violates:StartReachesServing ci
+MainSwapNoLoss.cfg ClusterPhases pass ci

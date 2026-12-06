@@ -102,9 +102,8 @@ Lost(n, P, r) ==
 
 \* A node discards the last copy of content ahead of the catalogue. After a Gateway kill that is
 \* the kill's doing (the Registry forgot why the node holds it); before one, a node failure's.
-\* A Gateway swap counts like a kill here, so a swap that cost content would show in killLost.
 Discarded(P) ==
-    IF cnt.kills + cnt.swaps > 0
+    IF cnt.kills > 0
     THEN killLost' = killLost \cup P /\ UNCHANGED crashLost
     ELSE crashLost' = crashLost \cup P /\ UNCHANGED killLost
 
@@ -657,6 +656,11 @@ AdmitOnlyServing == AdmissionOpen => reg.phase = "Serving"
 SwapAuthorized ==
     Managed => /\ sw.bundle = "cand" => disk.grev = "cand"
                /\ gwUp /\ sw.bundle = "own" => reg.grev = "none"
+
+\* S13. No partition lost progress or a save row. Holds only where nothing fails: it is checked with
+\* Gateway swaps as the only disturbance, to show that a swap, also one in the middle of a handover,
+\* costs nothing.
+NoLoss == crashLost = {} /\ killLost = {} /\ rowLost = {}
 
 \* S12. While gateway-swap.json exists, the Gateway is away or holds the global commands frozen.
 SwapMarkerHeld == sw.mark => ~gwUp \/ sw.frozen
