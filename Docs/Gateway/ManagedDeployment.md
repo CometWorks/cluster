@@ -166,9 +166,15 @@ serve; Quasar checks the capability before it writes a spare into a specificatio
 
 A roll moves the regular nodes onto a candidate revision one at a time while the cluster keeps serving. Quasar
 prepares the candidate as a whole new bundle that differs from the deployment in one component (the cluster's node
-plugins, one other plugin, or a plugin's configuration), stages it on every Host next to the active bundle, and then
-starts the roll here. The Gateway and the World Authority keep running on the deployment's revision; the Gateway, mods,
-the world seed and the Dedicated Server still need the full-stop update.
+plugins, one other plugin, a plugin's configuration, or one world mod), stages it on every Host next to the active
+bundle, and then starts the roll here. The Gateway and the World Authority keep running on the deployment's revision;
+the Gateway, the world seed, the world's mod list and the Dedicated Server still need the full-stop update.
+
+A mod rolls (SE-2154) only when the world keeps its mod list and the new mod build changes nothing but scripts and
+client assets, since nodes on both revisions must agree on definitions, models and world data. Host refreshes a slot's
+`data/Mods` from the bundle the slot spawns from, so a node on the candidate loads the new build and a node started on
+the deployment's revision again (a rollback) loads the old one. Clients and the World Authority see the mod list in
+the world's settings, which a roll leaves alone.
 
 `POST /admin/v1/roll {candidate}` records the candidate in the registry state (`ManagedRoll`), so a Gateway restart
 continues the round. From then on admission accepts both revisions: a node whose `CLUSTER_CONFIG_HASH` and canonical
