@@ -8,9 +8,9 @@ using System.Xml;
 using Sandbox;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Definitions;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
-using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
@@ -99,7 +99,10 @@ internal sealed partial class ClusterControlServer
 
     private static LobbyResult ApplyLobbyAnchor(LobbyRequest request)
     {
-        if (request == null || request.Mode is not ("inspect" or "create" or "move" or "locate" or "probe"))
+        if (
+            request == null
+            || request.Mode is not ("inspect" or "create" or "move" or "locate" or "probe")
+        )
             return new("invalid", "Specify inspect, locate, probe, create or move.");
         if (
             request.Epoch <= 0
@@ -218,7 +221,10 @@ internal sealed partial class ClusterControlServer
                 || m_partitions.HoldTopology
                 || m_partitions.Peek(partition).HasPending
             )
-                return new("conflict", "The station needs a stable, owned partition before moving.");
+                return new(
+                    "conflict",
+                    "The station needs a stable, owned partition before moving."
+                );
             return MoveLobbyStation(grid, request);
         }
         string status = "pending",
@@ -314,7 +320,10 @@ internal sealed partial class ClusterControlServer
             nearby.Clear();
             MyEntities.GetTopMostEntitiesInBox(ref there, nearby);
             if (nearby.Any(entity => entity != grid))
-                return new("invalid", "The station's bounds at the new site intersect an existing world entity.");
+                return new(
+                    "invalid",
+                    "The station's bounds at the new site intersect an existing world entity."
+                );
         }
 
         if (!grid.IsStatic)
