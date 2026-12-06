@@ -2847,6 +2847,7 @@ internal sealed partial class PartitionPersistence
                     m_endpoint
                 );
                 m_nodeEpoch = node.RootElement.GetProperty("Epoch").GetInt64();
+                ClusterRuntime.IdentifySharedStore(m_nodeEpoch);
             }
             catch (Exception exception)
             {
@@ -4067,11 +4068,7 @@ internal sealed partial class PartitionPersistence
     /// catalogued (<see cref="ReleaseEmptyRecoveries"/>), and the registry reaps the row. Game thread, right after the
     /// close (the closing grid is out of the census already). Null when queued, else why not.
     /// </summary>
-    internal string ReleaseEmptied(
-        ulong partition,
-        string cause,
-        string ticket = "#1334"
-    )
+    internal string ReleaseEmptied(ulong partition, string cause, string ticket = "#1334")
     {
         string blocker = EmptyReleaseBlocker(partition);
         if (blocker != null)
@@ -4974,6 +4971,7 @@ internal sealed partial class PartitionPersistence
                 m_fenced = true;
                 m_disconnectForFence = true;
                 WaOutbox.Fence("registry epoch fenced"); // SE-2366
+                ClusterRuntime.FenceSharedStore("registry epoch fenced"); // SE-2446
                 lock (m_owned)
                     foreach (
                         KeyValuePair<ulong, uint> partition in m_owned
@@ -5185,6 +5183,7 @@ internal sealed partial class PartitionPersistence
         m_fenced = true;
         m_disconnectForFence = true;
         WaOutbox.Fence(reason); // SE-2366
+        ClusterRuntime.FenceSharedStore(reason); // SE-2446
         lock (m_owned)
             foreach (
                 KeyValuePair<ulong, uint> partition in m_owned

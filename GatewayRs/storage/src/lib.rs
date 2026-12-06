@@ -4,6 +4,7 @@
 //! listings from an index, streamed blobs.
 
 pub mod client;
+pub mod registry;
 pub mod server;
 pub mod store;
 pub mod wire;

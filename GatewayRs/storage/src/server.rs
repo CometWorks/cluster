@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::registry::{Link, Registry, Verdict};
 use crate::store::{Fail, Got, Op, Store};
 use crate::wire::{self, CHUNK, In, MAX_RECORD, Malformed, Out, PROTOCOL, Status, kind};
 
@@ -48,12 +49,26 @@ pub struct Server {
     pub token: String,
     /// Peers outside these networks are dropped; loopback always passes.
     pub allow: Vec<Network>,
+    /// Where to ask whether a node that identified itself is still a member (SE-2446). Without it,
+    /// and for callers that did not identify themselves (operator tools, older nodes), nothing is checked.
+    pub registry: Option<Registry>,
+    fenced: AtomicU64,
     calls: [Call; kind::COUNT],
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
     connections: AtomicU64,
     refused: AtomicU64,
     started: Instant,
+}
+
+/// What a connection said about its caller, and its line to the Registry.
+#[derive(Default)]
+struct Caller {
+    /// Node id and registry epoch, from `Identify`.
+    node: Option<(String, u64)>,
+    /// The Registry called this epoch dead. An epoch never comes back, so it is not asked again.
+    fenced: bool,
+    link: Link,
 }
 
 /// Compares without an early exit, so timing does not reveal how much of a guess matched.
@@ -69,6 +84,8 @@ fn fail_reply(fail: Fail) -> (Status, Vec<u8>) {
         Fail::NoSpace => (Status::NoSpace, Vec::new()),
         Fail::Unauthorized => (Status::Unauthorized, Vec::new()),
         Fail::Invalid(what) => (Status::Invalid, Out::default().str(what).0),
+        Fail::Fenced => (Status::Fenced, Vec::new()),
+        Fail::Unavailable => (Status::Unavailable, Vec::new()),
         Fail::Internal(error) => {
             eprintln!("ERROR: {error}");
             (Status::Internal, Out::default().str(&error.chars().take(200).collect::<String>()).0)
@@ -97,6 +114,8 @@ impl Server {
             store,
             token,
             allow,
+            registry: None,
+            fenced: AtomicU64::new(0),
             calls: Default::default(),
             bytes_in: AtomicU64::new(0),
             bytes_out: AtomicU64::new(0),
@@ -148,6 +167,7 @@ impl Server {
         let mut input = BufReader::with_capacity(64 << 10, stream);
         let mut body = Vec::new();
         let mut greeted = false;
+        let mut caller = Caller::default();
         while let Some((kind, id)) = wire::read_frame(&mut input, &mut body)? {
             self.bytes_in.fetch_add(body.len() as u64 + 9, Ordering::Relaxed);
             let started = Instant::now();
@@ -156,7 +176,7 @@ impl Server {
             } else if !greeted {
                 Err(Fail::Unauthorized)
             } else {
-                self.request(kind, id, &body, &mut output)
+                self.request(kind, id, &body, &mut output, &mut caller)
             };
             greeted |= kind == kind::HELLO && result.is_ok();
             let internal = matches!(result, Err(Fail::Internal(_)));
@@ -206,12 +226,38 @@ impl Server {
         Ok(Out::default().str(concat!("cluster-storage ", env!("CARGO_PKG_VERSION"))).u32(MAX_RECORD as u32).u32(CHUNK as u32).0)
     }
 
-    fn request(&self, kind: u8, id: u32, body: &[u8], output: &mut TcpStream) -> Result<Option<Vec<u8>>, Fail> {
+    /// A write of a node that said who it is goes through only while the Registry counts that epoch as a
+    /// member. No verdict (the Registry is restarting or does not answer in time) refuses the write as
+    /// unavailable: the caller tries again, as it does when its link is down.
+    fn admit(&self, caller: &mut Caller) -> Result<(), Fail> {
+        let (Some(registry), Some((node, epoch))) = (&self.registry, &caller.node) else { return Ok(()) };
+        if !caller.fenced {
+            match registry.verdict(&mut caller.link, node, *epoch) {
+                Ok(Verdict::Member | Verdict::NoAnswer) => return Ok(()),
+                Ok(Verdict::Dead) => {
+                    eprintln!("fenced {node} epoch {epoch}: the Registry no longer has it as a member; its writes are refused");
+                    caller.fenced = true;
+                }
+                Err(error) => {
+                    eprintln!("no verdict on {node} epoch {epoch} from the Registry ({error}); write refused as unavailable");
+                    return Err(Fail::Unavailable);
+                }
+            }
+        }
+        self.fenced.fetch_add(1, Ordering::Relaxed);
+        Err(Fail::Fenced)
+    }
+
+    fn request(&self, kind: u8, id: u32, body: &[u8], output: &mut TcpStream, caller: &mut Caller) -> Result<Option<Vec<u8>>, Fail> {
         let mut input = In(body);
         let store = &self.store;
         let out = Out::default();
         let reply = match kind {
             kind::PING => out,
+            kind::IDENTIFY => {
+                *caller = Caller { node: Some((input.str()?.to_string(), input.u64()?)), ..Caller::default() };
+                out
+            }
             kind::GET => {
                 let key = input.str()?;
                 let unless = if input.u8()? != 0 { Some(input.array()?) } else { None };
@@ -228,11 +274,13 @@ impl Server {
                 out.raw(&version).i64(modified_ms).u64(size)
             }
             kind::PUT | kind::DELETE | kind::UPLOAD_COMMIT => {
+                self.admit(caller)?;
                 let op = read_op(kind, &mut input)?;
                 let versions = store.execute(&[op], false).map_err(|(_, fail)| fail)?;
                 out.raw(&versions[0])
             }
             kind::BATCH => {
+                self.admit(caller)?;
                 let count = input.u16()? as usize;
                 let mut ops = Vec::with_capacity(count.min(1024));
                 for _ in 0..count {
@@ -295,13 +343,14 @@ impl Server {
             })
             .collect();
         format!(
-            "{{\"build\":\"cluster-storage {}\",\"uptimeSeconds\":{},\"entries\":{},\"openUploads\":{},\"connections\":{},\"refused\":{},\"bytesIn\":{},\"bytesOut\":{},\"residentBytes\":{},\"namespaces\":{{{}}},\"calls\":{{{}}}}}",
+            "{{\"build\":\"cluster-storage {}\",\"uptimeSeconds\":{},\"entries\":{},\"openUploads\":{},\"connections\":{},\"refused\":{},\"fencedWrites\":{},\"bytesIn\":{},\"bytesOut\":{},\"residentBytes\":{},\"namespaces\":{{{}}},\"calls\":{{{}}}}}",
             env!("CARGO_PKG_VERSION"),
             self.started.elapsed().as_secs(),
             self.store.entries(),
             self.store.open_uploads(),
             load(&self.connections),
             load(&self.refused),
+            load(&self.fenced),
             load(&self.bytes_in),
             load(&self.bytes_out),
             resident_bytes(),

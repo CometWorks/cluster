@@ -907,8 +907,23 @@ public static class ClusterRuntime
             );
             return;
         }
+        s_sharedStore = client;
+        if (RegistryNodeEpoch != 0)
+            IdentifySharedStore(RegistryNodeEpoch);
         LogNodeLine("[ClusterPlugin] shared store: storage service at " + endpoint);
     }
+
+    private static StorageClient s_sharedStore;
+
+    /// <summary>SE-2446: the storage service checks the writes of this node epoch against the Registry.</summary>
+    internal static void IdentifySharedStore(long epoch) =>
+        s_sharedStore?.IdentifyAs(
+            Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? "node",
+            epoch
+        );
+
+    /// <summary>SE-2446: a fenced node stores nothing more; its plugins' calls answer Unavailable.</summary>
+    internal static void FenceSharedStore(string reason) => s_sharedStore?.Fence(reason);
 
     /// <summary>The join token this node presents to the registry.</summary>
     internal static string RegistryToken =>
@@ -996,6 +1011,7 @@ public static class ClusterRuntime
                     endpoint
                 );
                 RegistryNodeEpoch = registration.RootElement.GetProperty("Epoch").GetInt64();
+                IdentifySharedStore(RegistryNodeEpoch);
                 HostStore = HostStoreFrom(
                     registration.RootElement,
                     Environment.GetEnvironmentVariable("CLUSTER_DATA_ROOT")

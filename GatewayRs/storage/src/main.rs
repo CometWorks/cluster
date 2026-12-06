@@ -8,17 +8,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cluster_storage::client::Client;
+use cluster_storage::registry::Registry;
 use cluster_storage::server::{Network, Server};
 use cluster_storage::store::{Limits, Op, Store};
 use cluster_storage::wire::Condition;
 
 fn usage() -> ! {
     eprintln!("usage: cluster-storage serve --root DIR --listen HOST:PORT [--listen HOST:PORT]... [--allow NETWORK]...");
-    eprintln!("           [--trash-hours H] [--rescan-seconds S] [--min-free-gib G] [--max-blob-mib M] [--quota-gib G]");
+    eprintln!("           [--registry URL] [--trash-hours H] [--rescan-seconds S] [--min-free-gib G] [--max-blob-mib M] [--quota-gib G]");
     eprintln!("       cluster-storage stats|ls PREFIX|get KEY|put KEY|rm KEY|upload KEY|download KEY|bench PREFIX  --endpoint HOST:PORT");
     eprintln!("  --root     the shared directory (the cluster's plugin-shared folder)");
     eprintln!("  --listen   loopback and the cluster address of the main host; never a public interface");
     eprintln!("  --allow    networks whose peers may connect (the cluster's internalNetworks); loopback always may");
+    eprintln!("  --registry the Registry's control address (http://HOST:PORT); a node it no longer has as a member cannot write");
     eprintln!("  The token comes from CLUSTER_STORAGE_TOKEN, CLUSTER_JOIN_TOKEN_CURRENT or CLUSTER_JOIN_TOKEN.");
     eprintln!("  put and upload read standard input; get and download write standard output.");
     std::process::exit(64);
@@ -39,6 +41,7 @@ fn serve(mut args: impl Iterator<Item = String>) {
     let mut allow = Vec::new();
     let mut limits = Limits::default();
     let mut rescan = 600u64;
+    let mut registry: Option<String> = None;
     while let Some(arg) = args.next() {
         let value = args.next().unwrap_or_else(|| usage());
         let number = || value.parse::<u64>().unwrap_or_else(|_| usage());
@@ -46,6 +49,7 @@ fn serve(mut args: impl Iterator<Item = String>) {
             "--root" => root = Some(value.into()),
             "--listen" => listen.push(value.parse().unwrap_or_else(|_| usage())),
             "--allow" => allow.push(Network::parse(&value).unwrap_or_else(|| usage())),
+            "--registry" => registry = Some(value),
             "--trash-hours" => limits.trash_seconds = number() * 3600,
             "--rescan-seconds" => rescan = number(),
             "--min-free-gib" => limits.min_free = number() << 30,
@@ -62,7 +66,12 @@ fn serve(mut args: impl Iterator<Item = String>) {
     let started = Instant::now();
     let store = Store::open(&root, limits).unwrap_or_else(|error| fail(format!("{}: {error}", root.display())));
     eprintln!("cluster-storage {}: {} entries under {} indexed in {} ms", env!("CARGO_PKG_VERSION"), store.entries(), root.display(), started.elapsed().as_millis());
-    let server = Arc::new(Server::new(store, token, allow));
+    let mut server = Server::new(store, token.clone(), allow);
+    if let Some(url) = registry {
+        server.registry = Some(Registry::parse(&url, token).unwrap_or_else(|| fail(format!("--registry {url}: not http://HOST:PORT"))));
+        eprintln!("node writes are checked against the Registry at {url}");
+    }
+    let server = Arc::new(server);
     let mut accepting = Vec::new();
     for address in listen {
         let listener = TcpListener::bind(address).unwrap_or_else(|error| fail(format!("{address}: {error}")));

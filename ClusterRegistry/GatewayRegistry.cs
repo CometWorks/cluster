@@ -2234,6 +2234,20 @@ internal sealed partial class GatewayRegistry : IDisposable
     private readonly HashSet<(string Node, long Epoch)> _declaredDead = [];
 
     /// <summary>
+    /// SE-2446: whether a node epoch is still a member, Active or draining. The storage service asks before it
+    /// takes a node's write: a node declared Dead behind a cut link reaches the service again before its own
+    /// heartbeat brings it the 409, and what it writes then is from a timeline already rolled back. A row with
+    /// another epoch is the node's next incarnation, so the old one is no member either.
+    /// </summary>
+    public bool IsMember(string node, long epoch)
+    {
+        lock (_lock)
+            return _state.Nodes.TryGetValue(node, out NodeRegistration? row)
+                && row.Epoch == epoch
+                && row.State != NodeState.Dead;
+    }
+
+    /// <summary>
     /// SE-2235: ends a node epoch that still holds its lease but cannot be reached, so whatever it was about to do
     /// fails at the Registry (grant validation, handover commit) and its partitions are recovered elsewhere. Used for
     /// the target of a handover whose source has been held frozen past its cap. False when that epoch is not live.

@@ -306,7 +306,7 @@ class NodeEnvironmentTest(Fixture):
         self.assertEqual(
             instance.storage_command(Path("/pkg/cluster-storage")),
             ["/pkg/cluster-storage", "serve", "--root", str(self.root / "shared"), "--listen", "127.0.0.1:27316",
-             "--listen", "192.168.1.20:27316", "--allow", "192.168.1.0/24"])
+             "--registry", "http://192.168.1.20:29416", "--listen", "192.168.1.20:27316", "--allow", "192.168.1.0/24"])
         with patch.dict(os.environ, {"CLUSTER_STORAGE_SERVICE": "off"}):
             env = self.env_of(instance)
             self.assertNotIn("CLUSTER_STORAGE", env)
@@ -357,7 +357,8 @@ class NodeEnvironmentTest(Fixture):
         self.assertEqual(env["CLUSTER_STORAGE"], "tcp://127.0.0.1:27316")
         instance = self.make()
         self.assertEqual(instance.storage_command(Path("/pkg/cluster-storage")),
-                         ["/pkg/cluster-storage", "serve", "--root", str(self.root / "shared"), "--listen", "127.0.0.1:27316"])
+                         ["/pkg/cluster-storage", "serve", "--root", str(self.root / "shared"), "--listen", "127.0.0.1:27316",
+                          "--registry", "http://127.0.0.1:29416"])
         for key in ("CLUSTER_CONTROL_BIND", "CLUSTER_NODE_CONTROL_ENDPOINT", "CLUSTER_INTERNAL_NETWORKS", "CLUSTER_ADMIN_TOKEN"):
             self.assertFalse(env.get(key), f"{key} set in a single-host node environment")
 

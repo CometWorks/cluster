@@ -29,13 +29,15 @@ pub mod kind {
     pub const UPLOAD_COMMIT: u8 = 11;
     pub const BATCH: u8 = 12;
     pub const STATS: u8 = 13;
+    /// A node says who it is: its id and registry epoch (SE-2446). A build from before it answers `Invalid`.
+    pub const IDENTIFY: u8 = 14;
     /// One past the largest request kind.
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 15;
     pub const REPLY: u8 = 0x80;
     /// A piece of a `Read` answer; the `REPLY` with the same id ends the stream.
     pub const DATA: u8 = 0x81;
     pub const NAMES: [&str; COUNT] = [
-        "", "hello", "ping", "get", "stat", "put", "delete", "list", "read", "uploadBegin", "uploadChunk", "uploadCommit", "batch", "stats",
+        "", "hello", "ping", "get", "stat", "put", "delete", "list", "read", "uploadBegin", "uploadChunk", "uploadCommit", "batch", "stats", "identify",
     ];
 }
 
@@ -51,12 +53,16 @@ pub enum Status {
     Invalid = 6,
     Unauthorized = 7,
     Internal = 8,
+    /// The Registry no longer counts the caller's node epoch as a member: nothing it writes is accepted.
+    Fenced = 9,
+    /// The Registry did not say whether the caller is still a member; the write was not tried.
+    Unavailable = 10,
 }
 
 impl Status {
     pub fn from_u8(value: u8) -> Option<Status> {
         use Status::*;
-        [Ok, NotFound, Conflict, NotModified, TooLarge, NoSpace, Invalid, Unauthorized, Internal].into_iter().find(|s| *s as u8 == value)
+        [Ok, NotFound, Conflict, NotModified, TooLarge, NoSpace, Invalid, Unauthorized, Internal, Fenced, Unavailable].into_iter().find(|s| *s as u8 == value)
     }
 }
 

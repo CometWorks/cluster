@@ -48,22 +48,28 @@ int FreePort()
 }
 
 int serverPort = FreePort();
-Process StartServer()
+Process StartServer(int? onPort = null, string serveRoot = null, string registry = null)
 {
+    int port = onPort ?? serverPort;
     var start = new ProcessStartInfo(binary) { RedirectStandardError = true };
     foreach (
         string arg in new[]
         {
             "serve",
             "--root",
-            root,
+            serveRoot ?? root,
             "--listen",
-            "127.0.0.1:" + serverPort,
+            "127.0.0.1:" + port,
             "--min-free-gib",
             "0",
         }
     )
         start.ArgumentList.Add(arg);
+    if (registry != null)
+    {
+        start.ArgumentList.Add("--registry");
+        start.ArgumentList.Add(registry);
+    }
     start.Environment["CLUSTER_STORAGE_TOKEN"] = "check-token";
     Process process = Process.Start(start)!;
     process.ErrorDataReceived += (_, _) => { };
@@ -73,7 +79,7 @@ Process StartServer()
         try
         {
             using var probe = new TcpClient();
-            probe.Connect(IPAddress.Loopback, serverPort);
+            probe.Connect(IPAddress.Loopback, port);
             return process;
         }
         catch (SocketException)
@@ -756,6 +762,142 @@ try
     intruder.Dispose();
     node1.Dispose();
     node2.Dispose();
+
+    // --- SE-2446: a node epoch the Registry declared dead cannot write, and its store closes.
+    // A region node declared Dead behind a cut link has its storage connection back before its heartbeat
+    // brings the 409. The service asks the Registry (a stand-in here) before each write of a node.
+    var deadEpochs = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+    int asked = 0;
+    int registryPort = FreePort();
+    using var registry = new HttpListener();
+    registry.Prefixes.Add($"http://127.0.0.1:{registryPort}/");
+    registry.Start();
+    _ = Task.Run(async () =>
+    {
+        try
+        {
+            while (true)
+            {
+                HttpListenerContext context = await registry.GetContextAsync();
+                Interlocked.Increment(ref asked);
+                string who =
+                    context.Request.QueryString["node"]
+                    + "/"
+                    + context.Request.QueryString["epoch"];
+                context.Response.StatusCode =
+                    context.Request.Url!.AbsolutePath != "/registry/nodes/member"
+                    || context.Request.Headers["Authorization"] != "Bearer check-token"
+                        ? 400
+                    : deadEpochs.ContainsKey(who) ? 409
+                    : 200;
+                context.Response.Close();
+            }
+        }
+        catch (Exception) { }
+    });
+    int fencePort = FreePort();
+    string fenceRoot = Path.Combine(scratch, "fence-root");
+    Directory.CreateDirectory(fenceRoot);
+    Process fenceServer = StartServer(fencePort, fenceRoot, "http://127.0.0.1:" + registryPort);
+    try
+    {
+        StorageClient Member(string name, string node, long epoch)
+        {
+            var client = new StorageClient("127.0.0.1", fencePort, "check-token", name, _ => { });
+            client.IdentifyAs(node, epoch);
+            return client;
+        }
+        Task<StoreResult> Home(StorageClient client, string text, StoreCondition condition) =>
+            client.BatchAsync(
+                new[] { StoreOp.Put("plugins/e/Homes/1.xml", Bytes(text), condition) },
+                default
+            );
+        StorageClient region = Member("region node", "node-2", 7);
+        StorageClient main = Member("main node", "node-1", 3);
+        await WaitConnected(region);
+        await WaitConnected(main);
+        StoreResult home = await Home(region, "<Homes at='7'/>", StoreCondition.Absent);
+        Check(
+            home.Code == StoreCode.Ok && asked == 1,
+            $"a member's write goes through once the Registry was asked ({home.Code}, asked {asked}x)"
+        );
+
+        deadEpochs["node-2/7"] = true;
+        StoreResult zombie = await Home(
+            region,
+            "<Homes rolled-back='1'/>",
+            StoreCondition.IfVersion(home.Version)
+        );
+        Check(
+            zombie.Code == StoreCode.Unavailable
+                && zombie.Detail == StorageClient.FencedDetail
+                && region.IsFenced,
+            $"a dead epoch's write is refused and closes its store: {zombie.Code} \"{zombie.Detail}\""
+        );
+        int askedAtFence = asked;
+        StoreResult zombieRetry = await Home(
+            region,
+            "<Homes rolled-back='2'/>",
+            StoreCondition.Any
+        );
+        Check(
+            zombieRetry.Code == StoreCode.Unavailable && asked == askedAtFence,
+            "its retries never reach the service"
+        );
+        Check(
+            File.ReadAllText(Path.Combine(fenceRoot, "plugins/e/Homes/1.xml")) == "<Homes at='7'/>",
+            "the record is as the cluster last had it"
+        );
+        StoreResult other = await Home(
+            main,
+            "<Homes at='7' by='node-1'/>",
+            StoreCondition.IfVersion(home.Version)
+        );
+        Check(other.Code == StoreCode.Ok && !main.IsFenced, "another node keeps writing");
+        StorageClient reborn = Member("node-2 again", "node-2", 8);
+        await WaitConnected(reborn);
+        StoreResult next = await Home(reborn, "<Homes at='8'/>", StoreCondition.Any);
+        Check(next.Code == StoreCode.Ok, "the node's next epoch writes: " + next.Code);
+
+        // The identity goes out again on a new connection: after a service restart the check still holds.
+        fenceServer.Kill();
+        fenceServer.WaitForExit();
+        fenceServer = StartServer(fencePort, fenceRoot, "http://127.0.0.1:" + registryPort);
+        await Task.Delay(1500);
+        await WaitConnected(main, 15);
+        deadEpochs["node-1/3"] = true;
+        StoreResult late = await Home(main, "<Homes rolled-back='3'/>", StoreCondition.Any);
+        Check(
+            late.Code == StoreCode.Unavailable && main.IsFenced,
+            "a reconnected node is still known by its epoch: " + late.Code
+        );
+
+        // The node hears its 409 first (FenceForRejection): nothing more leaves it.
+        int askedBefore = asked;
+        reborn.Fence("check");
+        StoreResult rejected = await Home(reborn, "<Homes rolled-back='4'/>", StoreCondition.Any);
+        StoreResult rejectedRead = await reborn.GetAsync("plugins/e/Homes/1.xml", null, default);
+        Check(
+            rejected.Code == StoreCode.Unavailable
+                && rejectedRead.Code == StoreCode.Unavailable
+                && asked == askedBefore
+                && File.ReadAllText(Path.Combine(fenceRoot, "plugins/e/Homes/1.xml"))
+                    == "<Homes at='8'/>",
+            "a fenced node's store answers Unavailable without a call"
+        );
+        region.Dispose();
+        main.Dispose();
+        reborn.Dispose();
+    }
+    finally
+    {
+        try
+        {
+            fenceServer.Kill();
+            fenceServer.WaitForExit();
+        }
+        catch (InvalidOperationException) { }
+    }
 }
 finally
 {

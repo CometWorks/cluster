@@ -79,9 +79,10 @@ id, so a connection is multiplexed. Strings are `[u16 length][UTF-8]`, byte stri
 | 11 UploadCommit | upload id, key, condition, size, SHA-256 | version |
 | 12 Batch | ops of kind 5, 6, 11 | versions; on failure the op's index first |
 | 13 Stats | | JSON: calls, bytes, entries and bytes per namespace, memory |
+| 14 Identify | node id, registry epoch (u64) | |
 
 Statuses: 0 Ok, 1 NotFound, 2 Conflict, 3 NotModified, 4 TooLarge, 5 NoSpace, 6 Invalid,
-7 Unauthorized, 8 Internal.
+7 Unauthorized, 8 Internal, 9 Fenced, 10 Unavailable.
 
 ## Client behavior
 
@@ -141,15 +142,61 @@ Region nodes' calls answer `Unavailable` within 6 seconds, then at once, for as 
 down. A plugin refuses the player's command and changes nothing: a Hangar save leaves the grid in
 the world. Main-host nodes are not affected. After a takeover the main host owns the region's
 grids and reaches the storage locally. When the link returns the client reconnects within seconds.
+If the Registry declared the node Dead meanwhile, the service refuses what it writes from then on
+(next section).
+
+## A node the Registry declared dead
+
+Compare-and-set stops lost updates. It does not stop a write from a timeline the cluster rolled
+back. A region node behind a cut link is declared Dead and its partitions are recovered from their
+saves elsewhere. When the link returns, the node's storage connection is back about three seconds
+before its heartbeat brings it the 409 that ends it, and a home, a hangar entry or a grid backup it
+stores in that time describes a world that no longer exists (SE-2446).
+
+So a node says who it is, and the service asks the Registry before it takes a write:
+
+- After its hello, and again when it registers, `StorageClient` sends `Identify` with the node id and
+  the epoch the Registry gave it, on both connections and after every reconnect.
+- `cluster-storage serve --registry http://HOST:PORT` (set by `cluster start` and by a managed
+  deployment's `storage` entry) asks `GET /registry/nodes/member?node=&epoch=` before every Put,
+  Delete, UploadCommit and Batch of an identified connection, with its token as the bearer token. It is
+  one request on a kept-alive connection within the main host, 2 seconds at most.
+- 200: the write goes on. 409 (the epoch is Dead, or the node has a newer epoch): the write answers
+  `Fenced`, the connection is not asked about again, and `fencedWrites` in `stats` counts it. Anything
+  else, or no answer: `Unavailable`, nothing is written, and the next write asks again. Reads and
+  listings are never checked.
+- `StorageClient` closes for good at the first `Fenced` answer, and when the node is fenced by the
+  Registry itself (`FenceForRejection`, the heartbeat's 409): from then on every call, reads too,
+  answers at once without touching the wire.
+
+A plugin sees `StoreCode.Unavailable` in both cases, the code it already gets while the link is
+down, with the detail `this node is fenced: the cluster no longer accepts what it stores`. The
+PluginSdk contract is unchanged. A fenced node ends itself at its next update, and its exit watchdog
+ends it after 60 seconds if that does not happen, so nothing retries for longer than that.
+
+A connection that never identifies itself is not checked: the operator's `cluster-storage` verbs, the
+test rigs, and nodes of a build from before this. A service from before this answers `Invalid` to
+`Identify` and a Registry from before it answers 404 to the question; both then behave as before, so
+old and new builds of nodes, service and Gateway run together during an online roll, without the fence
+until all three have it. A World Authority identifies itself like a node.
+
+While the Gateway process is down (a Gateway update, a crash) nodes' writes answer `Unavailable`
+until it answers again. Reads go on.
 
 ## Tests
 
 - `cargo test -p cluster-storage` (in `GatewayRs`): compare-and-set, two nodes saving and loading
   one player's hangar at once, batches, kill in the middle of an upload and resume, 20,000 entries
-  listed from the index, quota and free space, token and key checks, memory bound.
+  listed from the index, quota and free space, token and key checks, memory bound, and a node epoch
+  the Registry declared dead (a stand-in Registry): its writes refused, its next epoch and an
+  operator's tool not, no verdict and an older Registry.
 - `Test/StorageClient` (`dotnet run -c Release`): the C# client against the real service through a
   proxy that delays (138 ms round trip by default) and cuts the link; prints the latency of each
-  plugin operation.
+  plugin operation. Its last section runs a second service with `--registry` against a stand-in
+  Registry: a dead epoch's write closes the client, and the identity survives a service restart.
+- Node self-test `storage-fence` (`/self-test?section=storage-fence`): `StorageClient` against a
+  stand-in service; nothing reaches the wire after a refused write or a fence. Registry self-test
+  `authority-fence` covers the membership answer.
 - `Cli/test_storage.py`: start, restart after a kill, replacement and end under `cluster.py`.
 - `P2-REGION-STORAGE` on the multi-region rig (`Test/scenarios_region_storage.py`, no client): real nodes
   on two hosts with the delay on, through the test plugin's `/plugin-store` routes. It measures every
