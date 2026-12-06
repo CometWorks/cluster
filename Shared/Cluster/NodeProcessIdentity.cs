@@ -9,6 +9,7 @@ namespace ClusterPlugin;
 internal static class NodeProcessIdentity
 {
     private static bool registered;
+    private static bool standby;
     private static volatile bool ready;
     private static long nextCheck;
     private static volatile string failure;
@@ -22,6 +23,17 @@ internal static class NodeProcessIdentity
     {
         Publish(false);
         registered = true;
+        standby = false;
+    }
+
+    /// <summary>
+    /// SE-2155: a warm standby World Authority is parked before it registers. Its receipt says so (epoch 0), so the
+    /// Host keeps it running past its ready deadline instead of killing it as a node that never became ready.
+    /// </summary>
+    internal static void Standby()
+    {
+        Publish(false, standby: true);
+        standby = true;
     }
 
     internal static void Ready()
@@ -58,11 +70,11 @@ internal static class NodeProcessIdentity
     /// </summary>
     internal static void Exiting(int code)
     {
-        if (!registered)
+        if (!registered && !standby)
             return;
         try
         {
-            Publish(ready, code);
+            Publish(ready, code, standby);
         }
         catch (Exception exception)
             when (exception
@@ -72,7 +84,7 @@ internal static class NodeProcessIdentity
             ) { }
     }
 
-    private static void Publish(bool gameReady, int? exitCode = null)
+    private static void Publish(bool gameReady, int? exitCode = null, bool standby = false)
     {
         string path = Environment.GetEnvironmentVariable("CLUSTER_PROCESS_IDENTITY_PATH");
         if (string.IsNullOrEmpty(path))
@@ -84,7 +96,7 @@ internal static class NodeProcessIdentity
                 throw new InvalidOperationException(name + " is required for managed admission");
             return value;
         }
-        if (!Path.IsPathFullyQualified(path) || ClusterRuntime.RegistryNodeEpoch <= 0)
+        if (!Path.IsPathFullyQualified(path) || !standby && ClusterRuntime.RegistryNodeEpoch <= 0)
             throw new InvalidOperationException(
                 "Managed identity path or Registry incarnation is invalid"
             );
@@ -96,13 +108,14 @@ internal static class NodeProcessIdentity
                 slotKey = Required("CLUSTER_SLOT_ID"),
                 attemptKey = Required("CLUSTER_LAUNCH_ATTEMPT"),
                 nodeId = Required("CLUSTER_NODE_ID"),
-                epoch = ClusterRuntime.RegistryNodeEpoch,
+                epoch = standby ? 0 : ClusterRuntime.RegistryNodeEpoch,
                 endpoint = Required("CLUSTER_NODE_ENDPOINT"),
                 processId = Process.GetCurrentProcess().Id,
                 deploymentRevision = Required("CLUSTER_DEPLOYMENT_REVISION"),
                 ready = gameReady,
                 failure,
                 exitCode,
+                standby,
             }
         );
         string temporary = path + ".tmp";
