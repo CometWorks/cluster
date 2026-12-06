@@ -42,7 +42,7 @@ TLC's log of each run, with the counterexample, is at `$MODELS_STATE_DIR/<Model>
 `get-tlc.sh` downloads `tla2tools.jar` into `Models/.tools/` (ignored by git) and checks its SHA-256.
 The version and the hash are pinned at the top of that script; change both to upgrade.
 
-CI runs `Models/check.sh` on every pull request that touches `Models/` (`.github/workflows/models.yml`).
+CI runs `Models/check.sh <Model>`, one job per model folder, on every pull request that touches `Models/` (`.github/workflows/models.yml`).
 
 ## Conventions
 
