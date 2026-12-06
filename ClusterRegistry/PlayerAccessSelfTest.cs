@@ -316,9 +316,12 @@ internal static partial class SelfTest
                 }
             );
             relay.Read(RelayIpcType.JoinAnswer, m => m.Correlation == 9);
-            Report(report);
+            using var homeControl = new HttpListener();
+            string controlUrl = "http://127.0.0.1:" + FreeTcpPort();
+            homeControl.Prefixes.Add(controlUrl + "/");
+            homeControl.Start();
             var home = registry.RegisterNode(
-                Join("home", "127.0.0.1:" + FreeUdpPort(), Guid.NewGuid())
+                Join("home", "127.0.0.1:" + FreeUdpPort(), Guid.NewGuid()) with { ControlEndpoint = controlUrl }
             );
             registry.Heartbeat(home.Node, home.Epoch, []);
             var homeOwner = registry.ClaimPartition(22, home.Node, home.Epoch, 0);
@@ -333,8 +336,10 @@ internal static partial class SelfTest
                 0,
                 0
             );
+            registry.SetCharacterHome(9, 4245, 789, 22, home.Node, home.Epoch, homeOwner.Generation, 0, 0);
+            Report(report);
             var lobbyRoute = registry.ResolveAccessLobby(10)!.Value.Route;
-            Assert(registry.ResolveAccessLobbyJoin(10, lobbyRoute, grid) == null);
+            Assert(registry.ResolveAccessLobbyJoin(10, lobbyRoute, grid, _ => throw new Exception()) == null);
             registry.Heartbeat(
                 home.Node,
                 home.Epoch,
@@ -345,9 +350,54 @@ internal static partial class SelfTest
                     Landing = null,
                 }
             );
-            Assert(registry.ResolveAccessLobbyJoin(10, lobbyRoute, grid)?.Node == home.Node);
+            Assert(registry.ResolveAccessLobbyJoin(10, lobbyRoute, grid, _ => null) == null);
+            var reclaim = registry.ResolveAccessLobbyJoin(10, lobbyRoute, grid, probe =>
+            {
+                Assert(probe.Route.Partition == 22 && probe.Route.Generation == homeOwner.Generation);
+                Assert(probe.Route.Epoch == home.Epoch && probe.Home.Entity == 456);
+                return true;
+            });
+            Assert(reclaim is { AwaitCharacter: true } && reclaim.Value.Route.Node == home.Node);
+            // CJ: the partition is still owned and contains a ship, but the owner found no body or pilot.
+            registry.RouteClient(10, 22, 111); // Last controlled the grid in this partition.
+            var fresh = registry.ResolveAccessLobbyJoin(10, lobbyRoute, grid, _ => false);
+            Assert(fresh == (lobbyRoute, false));
+            Assert(registry.GetClientPartition(10) == null);
+            Assert(registry.RoutedPartition(10) == lobbyRoute.Partition);
+            Assert(registry.GetCharacterHome(10)?.Entity == 456);
+            // Exercise the real join with the owner's reply. A delayed negative from a previous
+            // home version must be ignored, even when the owner and partition stayed the same.
+            void AnswerProbe(long character, Action? beforeReply = null)
+            {
+                while (true)
+                {
+                    var context = homeControl.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(4)).GetAwaiter().GetResult();
+                    if (context.Request.Url!.AbsolutePath != "/cluster/lobby-anchor")
+                    {
+                        context.Response.StatusCode = 404;
+                        context.Response.Close();
+                        continue;
+                    }
+                    using var request = System.Text.Json.JsonDocument.Parse(context.Request.InputStream);
+                    Assert(request.RootElement.GetProperty("mode").GetString() == "guest-home");
+                    Assert(request.RootElement.GetProperty("character").GetInt64() == character);
+                    Assert(request.RootElement.GetProperty("generation").GetInt64() == homeOwner.Generation);
+                    beforeReply?.Invoke();
+                    context.Response.ContentType = "application/json";
+                    context.Response.Close("{\"status\":\"absent\"}"u8.ToArray(), false);
+                    return;
+                }
+            }
+            AnswerProbe(789, () =>
+            {
+                var old = registry.GetCharacterHome(9)!;
+                registry.SetCharacterHome(9, 4245, 790, 22, home.Node, home.Epoch, homeOwner.Generation,
+                    old.Version, old.WriteRevision);
+            });
+            AnswerProbe(790);
+            homeControl.Stop();
             AnswerPlayerBinding(relay, wa, authority.AuthorityGeneration, 9, 3);
-            void ExpectBinding(bool guest)
+            void ExpectBinding(bool guest, bool awaitCharacter = false)
             {
                 var attach = relay.Read(RelayIpcType.NodeFrame, m =>
                     m.Json.GetProperty("kind").GetString() == "attach"
@@ -362,6 +412,7 @@ internal static partial class SelfTest
                     guest
                         ? binding.GetProperty("GridId").GetInt64() == grid
                             && binding.GetProperty("Y").GetDouble() == 3
+                            && binding.GetProperty("AwaitExistingCharacter").GetBoolean() == awaitCharacter
                         : binding.ValueKind == System.Text.Json.JsonValueKind.Null
                 );
                 relay.Send(
@@ -393,7 +444,7 @@ internal static partial class SelfTest
             ExpectBinding(false);
             book.PlayerAccess.Apply(policy with { Revision = 4 }, target);
             gateway.RecheckConnectedPlayerAccess();
-            ExpectBinding(true);
+            ExpectBinding(true, awaitCharacter: true);
             Report(null);
             Thread.Sleep(1000);
             Report(report);

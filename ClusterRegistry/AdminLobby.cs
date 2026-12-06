@@ -36,6 +36,8 @@ internal sealed record LobbyNodeReply(
     Admin.LobbySpawn? Spawn = null
 );
 
+internal sealed record GuestHomeProbe(ClientRoute Route, string Control, CharacterHome Home, long PlacementEntity);
+
 internal sealed partial class GatewayRegistry
 {
     internal LobbyIntent? PendingLobby
@@ -160,25 +162,53 @@ internal sealed partial class GatewayRegistry
                 && !IsRetired(LiveHomePartition(home));
     }
 
-    internal ClientRoute? ResolveAccessLobbyJoin(ulong client, ClientRoute lobbyRoute, long grid)
+    internal (ClientRoute Route, bool AwaitCharacter)? ResolveAccessLobbyJoin(
+        ulong client,
+        ClientRoute lobbyRoute,
+        long grid,
+        Func<GuestHomeProbe, bool?> hasLivingBody
+    )
     {
         lock (_lock)
         {
+            var home = _state.CharacterHomes.GetValueOrDefault(client);
+            ulong homePartition = home == null ? 0 : LiveHomePartition(home);
             ClientPartition? location = _state.ClientPartitions.GetValueOrDefault(client);
-            if (
-                (location == null || IsRetired(location.Partition))
-                && _state.CharacterHomes.TryGetValue(client, out var home)
-            )
-                location = new ClientPartition(LiveHomePartition(home), home.Entity);
+            if ((location == null || IsRetired(location.Partition)) && home != null)
+                location = new ClientPartition(homePartition, home.Entity);
             if (location == null || IsRetired(location.Partition))
-                return lobbyRoute;
+                return (lobbyRoute, false);
             try
             {
                 var route = ResolveClientRoute(client, location);
-                if (!LobbyNodeReady(_state.Nodes[route.Node], grid))
+                var node = _state.Nodes[route.Node];
+                if (!LobbyNodeReady(node, grid))
                     return null;
+                if (home != null && location.Partition == homePartition)
+                {
+                    if (node.ControlEndpoint == null || home.PendingReap != null)
+                        return null;
+                    // Re-resolved each pass. An answer for an earlier body, owner or generation
+                    // cannot authorize spawning a replacement after recovery or a handover.
+                    bool? present = hasLivingBody(new(route, node.ControlEndpoint, home, location.Entity));
+                    if (!present.HasValue)
+                        return null;
+                    if (!present.Value)
+                    {
+                        // A previous cockpit/control placement would otherwise override _joining
+                        // and the away-from-body check would disconnect the lobby session.
+                        if (_state.ClientPartitions.Remove(client))
+                            Persist();
+                        Console.WriteLine(
+                            $"Guest {client}: {node.Node} confirmed character {home.Entity} absent from"
+                            + $" home partition {homePartition}; joining lobby partition {lobbyRoute.Partition}"
+                        );
+                        _joining[client] = (lobbyRoute.Partition, _clock() + JoiningPlacementTtl);
+                        return (lobbyRoute, false);
+                    }
+                }
                 _joining[client] = (route.Partition, _clock() + JoiningPlacementTtl);
-                return route;
+                return (route, home != null && !IsRetired(homePartition));
             }
             catch (Exception error)
                 when (error is RegistryBusyException or RegistryConflictException)
@@ -546,10 +576,12 @@ internal sealed partial class DirectGateway
             sites = pos == null ? intent.Sites?.Select(site => new[] { site.X, site.Y, site.Z }).ToArray() : null,
             dedicated = true,
         };
-        string url = ClusterUrl(
-            node.ControlEndpoint!.Replace("http://", string.Empty),
-            "lobby-anchor"
-        );
+        return await SendLobbyRequest(node.ControlEndpoint!, request);
+    }
+
+    private async Task<LobbyNodeReply> SendLobbyRequest(string control, object request)
+    {
+        string url = ClusterUrl(StripScheme(control), "lobby-anchor");
         // HttpListener requires a known length for this endpoint.
         using var content = new ByteArrayContent(
             JsonSerializer.SerializeToUtf8Bytes(request, AdminJson)
