@@ -229,7 +229,19 @@ internal sealed record CostModel(
     long RegionKeepPlayersMaxLoad = 900_000,
     // Clients that weigh 0 for regions (bots run beside the main host and are not latency sensitive): the sebot range.
     ulong RegionIgnoreClientIdsFrom = 76561202000000000,
-    ulong RegionIgnoreClientIdsTo = 76561202999999999
+    ulong RegionIgnoreClientIdsTo = 76561202999999999,
+    // SE-2388 (2026-12-05, octahedron-test live): a node at or above this load, in sim-us/s, is saturated - it is short of
+    // game-thread time (1e6 is one second per second) and every player on it lags. A drain put the AS2-BunkHouse base
+    // (190 grids, 1-2 pilots, ~300k sim-us/s) on local-node-0, which then ran at 1.03-1.14M (sim 0.5-0.9) for 9 minutes:
+    // a client-bearing component is never a load unit (T-0074, ClientBoundMaxMembers 0 since T-0391), so the balancer
+    // moved only 12-52k pebbles off it until the client split happened to tip. On a saturated node the client-bearing
+    // unit with the most load (below HeavyClients) is a load unit, but only toward a target that stays below the load
+    // floor (BalanceMinPeakLoad, or this value without a floor) with the unit's share of the node's slowness, and only if
+    // the load it takes off pays for its lag at ClientMinGainPerLagSecond, as a client move must; load moves
+    // off a saturated node rank by the load they take off, not by their lag. Co-location also leaves a neighbour off a
+    // saturated home node while the pair is still outside the sync distance. Heavy components keep their pin.
+    // 0 = off: every decision is bit-identical. Live-tunable through POST /balance/cost-model.
+    double SaturatedNodeLoad = 0
 )
 {
     /// <summary>#1454: whether a component carrying <paramref name="clients"/> is heavy, given whether it was heavy on the
@@ -243,6 +255,10 @@ internal sealed record CostModel(
                     ? Math.Min(HeavyReleaseClients, HeavyClients)
                     : HeavyClients
             );
+
+    /// <summary>SE-2388: whether a node at <paramref name="load"/> sim-us/s is saturated (<see cref="SaturatedNodeLoad"/>).
+    /// Always false while SaturatedNodeLoad is 0.</summary>
+    public bool Saturated(double load) => SaturatedNodeLoad > 0 && load >= SaturatedNodeLoad;
 
     /// <summary>T-0393: the gate threshold while balancing is active (see <see cref="BalanceLowWater"/>). A method, not a
     /// property: a property would serialize into GET /balance/cost-model as a field an override silently cannot set.</summary>
@@ -359,6 +375,8 @@ internal sealed record CostModel(
             RegionHysteresis = 0.5,
             RegionConfirmSeconds = 120,
             RegionMinDwellSeconds = 600,
+            // SE-2388: a node short of game-thread time sheds its biggest client-bearing component first.
+            SaturatedNodeLoad = 1_000_000,
         };
 
     public static CostModel Load(string? path)

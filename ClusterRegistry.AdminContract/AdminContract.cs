@@ -24,6 +24,7 @@ public static class AdminProtocol
         "GET /admin/v1/partitions",
         "GET /admin/v1/lobby",
         "PUT /admin/v1/lobby",
+        "GET /admin/v1/lobby/site",
         "GET /admin/v1/offline/partitions",
         "GET /admin/v1/offline/details",
         "GET /admin/v1/offline/cache",
@@ -184,6 +185,33 @@ public sealed record WorldAuthorityMoveRequest(double? ForceAfterSeconds = null)
 public sealed record WorldAuthoritySwapRequest(
     string? Standby = null,
     double? MaxFreezeSeconds = null
+);
+
+/// <summary>
+/// SE-2104: replace the Gateway process by another build with a short global freeze. <c>Revision</c> is the managed
+/// deployment revision of the bundle the next Gateway starts from (null: the same one); <c>Compatibility</c> its build's
+/// contract (<c>ClusterRegistry --compatibility</c>), checked against this Gateway and every live node before anything
+/// changes. The global commands are frozen for at most <c>MaxFreezeSeconds</c> (default 30, at most 40), counted from the
+/// freeze to the new Gateway's thaw.
+/// </summary>
+public sealed record GatewaySwapRequest(
+    string? Revision = null,
+    string? Compatibility = null,
+    double? MaxFreezeSeconds = null
+);
+
+/// <summary>
+/// SE-2104: this Gateway process (<c>Instance</c> changes with every process), whether a swap runs or the global commands
+/// are frozen, the deployment's revision and the one this Gateway was swapped onto (null: the deployment's own), and the
+/// phases of the last swap this process ended or resumed (<c>freezeMs</c> once thawed).
+/// </summary>
+public sealed record GatewaySwapStatus(
+    string Instance,
+    bool Running,
+    bool Frozen,
+    string? DeploymentRevision,
+    string? GatewayRevision,
+    IReadOnlyDictionary<string, string>? LastSwap
 );
 
 /// <summary>One desired node slot: the registry-owned policy the executor actualizes.</summary>
@@ -411,7 +439,9 @@ public sealed record PartitionSummary(
     bool Offline = false,
     long? OfflineGameFrame = null,
     OfflineGroupSummary[]? ProfileGroups = null,
-    ulong[]? RemoteUsers = null
+    ulong[]? RemoteUsers = null,
+    // lobbyPartition=v1: this partition holds the dedicated lobby station and runs in lobby mode.
+    bool Lobby = false
 );
 
 public enum AdminSnapshotKind
