@@ -90,6 +90,13 @@ def p2_region_authority_fence(bench) -> None:
         rows = answer.get("data", answer).get("linkLoss") or []
         return next((row for row in rows if row.get("host") == host), {})
 
+    # SE-2445: the node's voxel outbox keeps the writing epoch across a restart and drops everything at a fence.
+    selftest = _try(lambda: bench.cluster.node("node-1", "/self-test?section=voxel-outbox-fence"), {}) or {}
+    bench.check(
+        "SE-2445: node self-test voxel-outbox-fence",
+        selftest.get("ok") is True and selftest.get("ran") == ["voxel-outbox-fence"],
+        json.dumps(selftest)[:300],
+    )
     # SE-2445: an asteroid every node holds, and the WA's hash of the cube node-2 writes during the cut.
     storage = bench.cluster.node(
         "wa-1", f"/voxel-test-spawn-asteroid?x={ASTEROID}&y={ASTEROID}&z={ASTEROID}&radius=60&seed=23", "POST"
