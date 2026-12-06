@@ -414,6 +414,7 @@ internal static partial class SelfTest
         ("stranded-partition", TestStrandedPartition),
         ("failed-recovery-backoff", TestFailedRecoveryBackoff),
         ("invariant-audit", TestInvariantAudit),
+        ("invariant-audit-releasing", TestInvariantAuditReleasingSource),
         ("route-over-report", TestRouteOverReport),
         ("drain-sources", TestDrainSources),
         ("session-away-from-body", TestSessionsAwayFromBody),
