@@ -67,6 +67,15 @@ It exits when the swap ends, so the next standby is a new process on the old bui
 That is the rollback (SE-2097): swap back to it. Until the release is confirmed the old bundle stays
 staged.
 
+## Under Quasar (SE-2155)
+
+A managed deployment gets the standby as a second World Authority slot
+([ManagedDeployment.md](ManagedDeployment.md) "Standby World Authority"); Quasar stages it with
+`standby-world-authority-preparation`. Both slots start as standbys and the first one is promoted. A roll
+restarts the parked standby on the candidate, so the swap moves the World Authority onto the candidate, and
+the old slot comes back as the standby on the deployment's revision. A stopping cluster answers the standby's
+poll with `Stop`, so it ends with exit code 0 instead of a refusal.
+
 ## Test
 
 `Test/mixed_bench.py MIX-WA-STANDBY` swaps a WA on the old build to a standby on the new build, then to
