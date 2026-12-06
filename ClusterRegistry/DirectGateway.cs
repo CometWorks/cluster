@@ -14385,6 +14385,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public NodeLink? AttachingLink;
         public NodeLink? DetachingLink;
         public GatewayPacket? ClientConnectedPacket;
+        public (GuestHomeProbe Probe, Task<bool?> Result)? GuestHomeCheck;
         public long PlayerAccessDeadline;
         public volatile PlayerAccessLobby? AccessLobby;
         public long AccessBindingRevision;
