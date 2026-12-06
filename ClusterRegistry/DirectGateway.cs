@@ -519,6 +519,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     ["regionLink.rttMs"] = rttMs.ToString(CultureInfo.InvariantCulture),
                 }
             );
+        // SE-2104: started by a Gateway swap; frozen before any node link can bring a frame.
+        ResumeGatewaySwap();
         if (_registry != null)
         {
             _registry.EventSink = (type, target, data) =>
@@ -7531,11 +7533,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 // SE-2096: the standby World Authority asks here until a swap promotes it; GET shows it.
-                if (context.Request.HttpMethod == "POST")
+                // SE-2155: a stopping cluster tells it to end, so it exits cleanly instead of being refused.
+                if (context.Request.HttpMethod == "POST" && _registry.StandbyStops)
+                    WriteJson(context, 200, new { Promote = false, Stop = true });
+                else if (context.Request.HttpMethod == "POST")
                     WriteJson(
                         context,
                         200,
-                        new { Promote = _registry.StandbyPoll(ReadJson<NodeJoinRequest>(context)) }
+                        new
+                        {
+                            Promote = _registry.StandbyPoll(ReadJson<NodeJoinRequest>(context)),
+                            Stop = false,
+                        }
                     );
                 else
                     WriteJson(
@@ -8182,6 +8191,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
                         GlobalFreeze: _globalFrozen,
                         WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
+                        GatewayInstance: GatewayInstanceId,
                         LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(node.Host)
                     )
                 );
@@ -15374,6 +15384,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // the World Authority a swap closed it, so it exits once its Final is registered.
         bool GlobalFreeze = false,
         bool WaSwap = false,
+        // SE-2104: this Gateway process. A node that sees another one while frozen sends its unanswered commands again.
+        string? GatewayInstance = null,
         // SE-2197: how long the node keeps the clients of a lost link to another host (0: not at all).
         double LinkLossHoldSeconds = 0
     );
