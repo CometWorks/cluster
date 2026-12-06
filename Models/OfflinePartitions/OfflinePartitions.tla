@@ -266,7 +266,7 @@ Abort(n) ==
     /\ off' = [off EXCEPT ![n] = OffIdle]
 
 \* The Final is catalogued (or refused, when the node is not the owner any more), then the offer
-\* is posted.
+\* is posted. A save id names one content for good (SE-2345): nextSave is never given back.
 SaveCatalogued(n) ==
     /\ alive[n] /\ off[n].phase = "Saving"
     /\ IF regUp[n] /\ Owns(n, off[n].final.gen)
@@ -284,7 +284,7 @@ SaveCatalogued(n) ==
                    doubleEver, lateRefusedEver, owed>>
 
 \* POST /registry/partitions/offline and TakeOffline. The Registry may refuse an offer for a
-\* reason outside the model (a player near, remote use, a pinned migration).
+\* reason outside the model (a player near, remote use, a pinned migration, the lobby partition).
 RegHandleOffer(n) ==
     /\ offer[n].st = "sent"
     /\ regUp[n] /\ offer[n].inc = inc[n]
@@ -329,8 +329,8 @@ OfferLost(n) ==
 -----------------------------------------------------------------------------
 (* Demand and the wake *)
 
-\* RequestOfflineLoad: demand aims a directed load at node n. A fresh call-up reservation of
-\* another node stands.
+\* RequestOfflineLoad: demand (an approach, a join, a call-up, the lobby kept awake) aims a
+\* directed load at node n. A fresh call-up reservation of another node stands.
 Demand(n, callUp) ==
     /\ Offline /\ reg.owner = NoNode
     /\ regUp[n]
@@ -350,7 +350,8 @@ ReqExpires ==
                    wa, now, nextSave, used, doubleEver, lateRefusedEver, owed>>
 
 \* The recovery claim. An offline row is handed out only to the node its fresh request names;
-\* an unowned partition without a row goes to any node that asks (generic recovery).
+\* an unowned partition without a row goes to any node that asks (generic recovery). A node whose
+\* voxel replica is behind asks for no claim for up to 120 s (SE-2326): the step is only later.
 Claim(n) ==
     /\ alive[n] /\ regUp[n]
     /\ wake[n].phase = "None" /\ copy[n].st = "none"
@@ -377,7 +378,9 @@ WakeBegin(n) ==
                    nextSave, used, doubleEver, lateRefusedEver, owed>>
 
 \* The commit on the game thread: the profile is settled from its freeze frame to the wake
-\* frame, and the entities are created.
+\* frame, and the entities are created. A staged load adopts them over several frames; this step
+\* is its last slice and CompleteRecovery. Until then the node reports the claim at zero members
+\* (SE-2311), which is why RegHeartbeat needs a copy.
 WakeCommit(n) ==
     /\ alive[n] /\ wake[n].phase = "Ready"
     /\ LET s == wake[n].save
@@ -402,7 +405,7 @@ NodeSave(n) ==
     /\ UNCHANGED <<req, regUp, inc, alive, copy, off, offer, wake, ask, hb, committed, authGen,
                    wa, now, doubleEver, lateRefusedEver, owed>>
 
-\* The owner's heartbeat reports the partition with members: the offline row ends.
+\* The owner's heartbeat reports the loaded partition with members: the offline row ends.
 RegHeartbeat(n) ==
     /\ Holds(n) /\ regUp[n] /\ Owns(n, copy[n].gen)
     /\ reg # Loaded(reg)

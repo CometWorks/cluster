@@ -18,6 +18,9 @@ and get no client resolved to it; the handover ends ``released`` or ``restart-co
 /test-stall-then-look, whose stalled frame records what the source holds the moment it wakes, before anything queued
 behind it (the release) runs; /test-partition-frozen then follows the source until its release.
 
+The source is the region host's serving node at the start of each case, read from the registry: an "after" case may
+end ``restart-complete``, and node control then replaces node-2 on the region host (node-3).
+
 Knobs: ``SE2330_STALL_S`` (default 60), ``SE2330_CASES`` (default ``after,across``). A case may carry its own stall:
 ``after@25`` wakes the source 25 s in, inside the Gateway's release retry and restart.
 """
@@ -111,6 +114,30 @@ def p2_region_hung_release(bench) -> None:
         rows = bench.entity_owner(bench.diag("entities"), entity) if entity else []
         return rows[0] if len(rows) == 1 else None
 
+    remote = config.remotes[0].side.address
+
+    def region_node() -> str:
+        # The registry's Active node on the region host, with endpoints from both hosts' current node sets.
+        def find():
+            bench.cluster.config.nodes = multiregion.node_specs(
+                bench.cluster, bench.run_root
+            )
+            active = {
+                row["Node"]
+                for row in bench.cluster.get("/registry/nodes")
+                if row.get("State") in (0, "Active")
+            }
+            found = [
+                spec.node_id
+                for spec in bench.cluster.config.nodes
+                if spec.role != "WA"
+                and spec.node_id in active
+                and spec.control.startswith(remote + ":")
+            ]
+            return found[0] if len(found) == 1 else None
+
+        return wait_until(find, 300, "the region host's serving node")
+
     def move_to(node: str) -> tuple:
         where = wait_until(
             lambda: place(CLIENT), 120, f"client {CLIENT}'s character owner"
@@ -131,7 +158,7 @@ def p2_region_hung_release(bench) -> None:
 
     def on_source(path: str) -> str:
         # Over ssh on the region host: the node control port is cut with the link.
-        control = _nodes(bench)["node-2"].control
+        control = _nodes(bench)[source].control
         token = bench.cluster.config.admin_token()
         script = f"curl -s -m 10 -H 'Authorization: Bearer {token}' 'http://{control}/cluster{path}'"
         return multiregion.ssh(config, script, timeout=30, check=False)
@@ -150,7 +177,7 @@ def p2_region_hung_release(bench) -> None:
             try:
                 answers["ok"] = bench.cluster.post(
                     _handover_url(
-                        bench, where[1], source="node-2", target="node-1", client=CLIENT
+                        bench, where[1], source=source, target="node-1", client=CLIENT
                     ),
                     timeout=400,
                 )
@@ -203,7 +230,7 @@ def p2_region_hung_release(bench) -> None:
         while time.time() < deadline and not stop.is_set():
             view = _quietly(
                 lambda: bench.cluster.node(
-                    "node-2", f"/test-partition-frozen?partition={partition}", timeout=5
+                    source, f"/test-partition-frozen?partition={partition}", timeout=5
                 )
             )
             if view is not None:
@@ -215,7 +242,7 @@ def p2_region_hung_release(bench) -> None:
     def source_saves(partition: int) -> list[str]:
         return _lines(
             bench,
-            "node-2",
+            source,
             rf"partition save registered: partition {partition} generation",
         )
 
@@ -224,11 +251,13 @@ def p2_region_hung_release(bench) -> None:
     for case in CASES:
         kind, _, given = case.partition("@")
         stall_s = int(given) if given else STALL_S
-        where = move_to("node-2")
+        source = region_node()
+        where = move_to(source)
+        result: dict = {"source": source}
         bench.quiesce(timeout=120)
         duplicates0 = len(_lines(bench, "gateway", DUPLICATE))
         tail = _GatewayTail(bench)
-        result: dict = {"from": where}
+        result["from"] = where
         if kind == "after":
             first: dict = {}
             worker = handover(where, first)
@@ -243,7 +272,7 @@ def p2_region_hung_release(bench) -> None:
                 lambda: place(CLIENT), 120, "client 2's character after the cut"
             )
             result["afterCut"] = where
-            if where[0] == "node-2":
+            if where[0] == source:
                 second: dict = {}
                 tail = _GatewayTail(bench)
                 worker = handover(where, second)
@@ -291,7 +320,7 @@ def p2_region_hung_release(bench) -> None:
                 result["resolvedToSource"] = [
                     line[:160]
                     for line in later
-                    if re.search(rf"partition {where[1]} to node-2 ", line)
+                    if re.search(rf"partition {where[1]} to {source} ", line)
                 ][:5]
                 saves = source_saves(where[1])
                 tee = max(

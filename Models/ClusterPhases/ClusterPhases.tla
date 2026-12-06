@@ -21,6 +21,7 @@ CONSTANTS
     MaxStops,           \* stop requests
     MaxStarts,          \* cluster starts after the first
     MaxHandovers,
+    MaxSwaps,           \* Gateway swaps (SE-2104): the Gateway process is replaced while the nodes run
     DirtyCheck,         \* TRUE: main. FALSE: a marker with dirty entries counts as clean (SE-209's defect)
     RespawnKeepsState,  \* TRUE: main. FALSE: a respawn on the same start generation clears the marker (SE-208's kind)
     FlushOwnership      \* FALSE: main. TRUE: proposed fix, ownership changes and handover Begin are commit points
@@ -40,6 +41,8 @@ VARIABLES
     goal,       \* what the operator or Quasar wants: "on", "off" (graceful stop), "kill" (emergency stop)
     hostGen,    \* start generation the Host passes to the Gateway (managed)
     hostRecover,\* the Host authorized a stopped-fleet recovery for hostGen
+    sw,         \* Gateway swap: the bundle the supervisor starts the Gateway from ("own": the deployment's,
+                \* "cand": a candidate's), the gateway-swap.json marker, the global commands held frozen
     cnt,        \* failure and operator budgets used
     \* history, never read by an action's guard:
     topVer,     \* highest content version any node ever simulated
@@ -50,7 +53,7 @@ VARIABLES
     warmOK,     \* the last warm/recovery decision saw a clean marker on a Down cluster
     cleanDown   \* the cluster stopped clean and no new start generation consumed that yet
 
-vars == <<reg, disk, gwUp, flow, hb, up, nep, hung, live, ver, frozen, goal, hostGen, hostRecover,
+vars == <<reg, disk, gwUp, flow, hb, up, nep, hung, live, ver, frozen, goal, sw, hostGen, hostRecover,
           cnt, topVer, granted, crashLost, killLost, rowLost, warmOK, cleanDown>>
 nodeVars == <<up, nep, hung, live, ver, frozen>>
 hist == <<topVer, granted, crashLost, killLost, rowLost, warmOK, cleanDown>>
@@ -59,7 +62,7 @@ NoHand == [st |-> "none", src |-> NoNode, tgt |-> NoNode, se |-> 0, te |-> 0, g 
 Unowned(g) == [n |-> NoNode, ep |-> 0, g |-> g]
 
 InitReg ==
-    [phase |-> "Boot", startup |-> "Recovery", marker |-> "none", sgen |-> 1,
+    [phase |-> "Boot", startup |-> "Recovery", marker |-> "none", sgen |-> 1, grev |-> "none",
      node |-> [n \in Nodes |-> [st |-> "None", ep |-> 0]],
      shut |-> {},
      owner |-> [p \in Parts |-> Unowned(0)],
@@ -74,7 +77,9 @@ Init ==
     /\ ver = [n \in Nodes |-> [p \in Parts |-> 0]]
     /\ frozen = {}
     /\ goal = "on" /\ hostGen = 1 /\ hostRecover = FALSE
-    /\ cnt = [kills |-> 0, crashes |-> 0, hangs |-> 0, stops |-> 0, starts |-> 0, handovers |-> 0, exits |-> 0]
+    /\ sw = [bundle |-> "own", mark |-> FALSE, frozen |-> FALSE]
+    /\ cnt = [kills |-> 0, crashes |-> 0, hangs |-> 0, stops |-> 0, starts |-> 0, handovers |-> 0,
+              exits |-> 0, swaps |-> 0]
     /\ topVer = [p \in Parts |-> 0] /\ granted = {}
     /\ crashLost = {} /\ killLost = {} /\ rowLost = {} /\ warmOK = FALSE /\ cleanDown = FALSE
 
@@ -119,7 +124,7 @@ Drop(n, P) ==
 NodeStart(n) ==
     /\ gwUp /\ ~up[n] /\ goal = "on" /\ reg.phase \in {"Boot", "Serving"}
     /\ up' = [up EXCEPT ![n] = TRUE]
-    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, nep, hung, live, ver, frozen, goal, hostGen,
+    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, nep, hung, live, ver, frozen, goal, sw, hostGen,
                    hostRecover, cnt, hist>>
 
 \* GatewayRegistry.RegisterNode. A plain Gateway leaves Bootstrapping at the first registration.
@@ -131,14 +136,14 @@ NodeRegister(n) ==
                                !.phase = IF ~Managed /\ @ = "Boot" THEN "Serving" ELSE @])
         /\ nep' = [nep EXCEPT ![n] = e]
     /\ hb' = hb \cup {n}
-    /\ UNCHANGED <<gwUp, flow, up, hung, live, ver, frozen, goal, hostGen, hostRecover, cnt, hist>>
+    /\ UNCHANGED <<gwUp, flow, up, hung, live, ver, frozen, goal, sw, hostGen, hostRecover, cnt, hist>>
 
 \* GatewayRegistry.AdvanceManagedReadiness: every slot's node is registered, Active and proven ready.
 ManagedServing ==
     /\ gwUp /\ Managed /\ reg.phase = "Boot"
     /\ \A n \in Nodes : Registered(n) /\ reg.node[n].st = "Active" /\ n \in hb
     /\ Persist([reg EXCEPT !.phase = "Serving"])
-    /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, hostGen, hostRecover, cnt, hist>>
+    /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, sw, hostGen, hostRecover, cnt, hist>>
 
 \* GatewayRegistry.Heartbeat and the node's RegistryLoop. A row with another epoch, or a Dead one,
 \* fences the node: it discards what it holds and exits. Otherwise the reply lists the node's rows,
@@ -161,7 +166,7 @@ Heartbeat(n) ==
                 /\ Drop(n, gone)
                 /\ hb' = hb \cup {n}
                 /\ UNCHANGED <<up, nep>>
-    /\ UNCHANGED <<reg, disk, gwUp, flow, hung, goal, hostGen, hostRecover, cnt,
+    /\ UNCHANGED <<reg, disk, gwUp, flow, hung, goal, sw, hostGen, hostRecover, cnt,
                    topVer, granted, rowLost, warmOK, cleanDown>>
 
 \* GatewayRegistry.ClaimPartition and the node's recovery load of the newest catalogued save.
@@ -174,14 +179,14 @@ Claim(n, p) ==
         /\ live' = [live EXCEPT ![n][p] = o.g + 1]
         /\ ver' = [ver EXCEPT ![n][p] = reg.save[p].ver]
         /\ granted' = granted \cup {<<p, o.g + 1, n, nep[n]>>}
-    /\ UNCHANGED <<gwUp, flow, hb, up, nep, hung, frozen, goal, hostGen, hostRecover, cnt,
+    /\ UNCHANGED <<gwUp, flow, hb, up, nep, hung, frozen, goal, sw, hostGen, hostRecover, cnt,
                    topVer, crashLost, killLost, rowLost, warmOK, cleanDown>>
 
 Simulate(n, p) ==
     /\ Answers(n) /\ Simulating(n, p) /\ ver[n][p] < MaxVersion
     /\ ver' = [ver EXCEPT ![n][p] = @ + 1]
     /\ topVer' = [topVer EXCEPT ![p] = IF ver[n][p] + 1 > @ THEN ver[n][p] + 1 ELSE @]
-    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, up, nep, hung, live, frozen, goal, hostGen,
+    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, up, nep, hung, live, frozen, goal, sw, hostGen,
                    hostRecover, cnt, granted, crashLost, killLost, rowLost, warmOK, cleanDown>>
 
 Owns(n, p) == reg.owner[p] = [n |-> n, ep |-> nep[n], g |-> live[n][p]]
@@ -191,7 +196,7 @@ Save(n, p) ==
     /\ gwUp /\ Registered(n) /\ Simulating(n, p) /\ Owns(n, p)
     /\ ver[n][p] # reg.save[p].ver
     /\ Persist([reg EXCEPT !.save[p] = [ver |-> ver[n][p], final |-> FALSE]])
-    /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, hostGen, hostRecover, cnt, hist>>
+    /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, sw, hostGen, hostRecover, cnt, hist>>
 
 \* A Closed node registers the Final of a partition and releases it (drain finals, ReleasePartition).
 DrainFinal(n, p) ==
@@ -200,7 +205,7 @@ DrainFinal(n, p) ==
     /\ Own([reg EXCEPT !.save[p] = [ver |-> ver[n][p], final |-> TRUE],
                        !.owner[p] = Unowned(@.g + 1)])
     /\ Drop(n, {p})
-    /\ UNCHANGED <<gwUp, flow, hb, up, nep, hung, goal, hostGen, hostRecover, cnt, hist>>
+    /\ UNCHANGED <<gwUp, flow, hb, up, nep, hung, goal, sw, hostGen, hostRecover, cnt, hist>>
 
 \* GatewayRegistry.MarkEmpty; the node exits.
 MarkEmpty(n) ==
@@ -209,7 +214,7 @@ MarkEmpty(n) ==
     /\ Persist([reg EXCEPT !.node[n].st = "Empty"])
     /\ up' = [up EXCEPT ![n] = FALSE]
     /\ nep' = [nep EXCEPT ![n] = 0]
-    /\ UNCHANGED <<gwUp, flow, hb, hung, live, ver, frozen, goal, hostGen, hostRecover, cnt, hist>>
+    /\ UNCHANGED <<gwUp, flow, hb, hung, live, ver, frozen, goal, sw, hostGen, hostRecover, cnt, hist>>
 
 Stop(n) ==
     /\ up' = [up EXCEPT ![n] = FALSE]
@@ -222,14 +227,14 @@ NodeCrash(n) ==
     /\ up[n] /\ cnt.crashes < MaxNodeCrashes
     /\ cnt' = [cnt EXCEPT !.crashes = @ + 1]
     /\ Stop(n)
-    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, goal, hostGen, hostRecover,
+    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, goal, sw, hostGen, hostRecover,
                    topVer, granted, killLost, rowLost, warmOK, cleanDown>>
 
 NodeHang(n) ==
     /\ up[n] /\ nep[n] > 0 /\ n \notin hung /\ cnt.hangs < MaxHangs
     /\ cnt' = [cnt EXCEPT !.hangs = @ + 1]
     /\ hung' = hung \cup {n}
-    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, up, nep, live, ver, frozen, goal, hostGen,
+    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, up, nep, live, ver, frozen, goal, sw, hostGen,
                    hostRecover, hist>>
 
 \* The executor kills a hung node (PlanKillOfHungNode) or a draining one at its force-drain
@@ -239,7 +244,7 @@ ForceKill(n) ==
     /\ \/ n \in hung
        \/ reg.phase = "Draining" /\ reg.node[n].st = "Closed" /\ reg.node[n].ep = nep[n]
     /\ Stop(n)
-    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, goal, hostGen, hostRecover, cnt,
+    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, goal, sw, hostGen, hostRecover, cnt,
                    topVer, granted, killLost, rowLost, warmOK, cleanDown>>
 
 -----------------------------------------------------------------------------
@@ -256,7 +261,7 @@ Expire(n) ==
             !.node[n].st = "Dead",
             !.owner = [p \in Parts |->
                 IF @[p].n = n /\ @[p].ep = reg.node[n].ep THEN Unowned(@[p].g + 1) ELSE @[p]]])
-    /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, hostGen, hostRecover, cnt, hist>>
+    /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, sw, hostGen, hostRecover, cnt, hist>>
 
 \* ExpireLeases, the partition lease: the owner answers but does not report the partition at the
 \* row's generation, and no handover holds the row.
@@ -269,7 +274,7 @@ PartitionExpire(p) ==
         /\ live[o.n][p] # o.g
         /\ reg.hand[p].st = "none"
         /\ Own([reg EXCEPT !.owner[p] = Unowned(o.g + 1)])
-    /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, hostGen, hostRecover, cnt, hist>>
+    /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, sw, hostGen, hostRecover, cnt, hist>>
 
 -----------------------------------------------------------------------------
 \* Handover, reduced from the Handover model: Begin (the source is frozen), Commit (the row moves and
@@ -287,7 +292,7 @@ HBegin(p, t) ==
         /\ frozen' = frozen \cup {<<o.n, p>>}
     /\ flow' = flow \cup {p}
     /\ cnt' = [cnt EXCEPT !.handovers = @ + 1]
-    /\ UNCHANGED <<gwUp, hb, up, nep, hung, live, ver, goal, hostGen, hostRecover, hist>>
+    /\ UNCHANGED <<gwUp, hb, up, nep, hung, live, ver, goal, sw, hostGen, hostRecover, hist>>
 
 CanCommit(p) ==
     LET h == reg.hand[p] IN
@@ -304,7 +309,7 @@ HCommit(p) ==
         /\ live' = [live EXCEPT ![h.tgt][p] = h.g + 1]
         /\ ver' = [ver EXCEPT ![h.tgt][p] = ver[h.src][p]]
         /\ granted' = granted \cup {<<p, h.g + 1, h.tgt, h.te>>}
-    /\ UNCHANGED <<gwUp, flow, hb, up, nep, hung, frozen, goal, hostGen, hostRecover, cnt,
+    /\ UNCHANGED <<gwUp, flow, hb, up, nep, hung, frozen, goal, sw, hostGen, hostRecover, cnt,
                    topVer, crashLost, killLost, rowLost, warmOK, cleanDown>>
 
 \* The source's release and FinalizeReconciliation.
@@ -316,7 +321,7 @@ HRelease(p) ==
         ELSE UNCHANGED <<live, ver, frozen, crashLost>>
     /\ Persist([reg EXCEPT !.hand[p] = NoHand])
     /\ flow' = flow \ {p}
-    /\ UNCHANGED <<gwUp, hb, up, nep, hung, goal, hostGen, hostRecover, cnt,
+    /\ UNCHANGED <<gwUp, hb, up, nep, hung, goal, sw, hostGen, hostRecover, cnt,
                    topVer, granted, killLost, rowLost, warmOK, cleanDown>>
 
 \* The flow's abort path once the commit can no longer happen (a node closed, stopped or died).
@@ -325,7 +330,7 @@ HAbort(p) ==
     /\ frozen' = frozen \ {<<reg.hand[p].src, p>>}
     /\ Persist([reg EXCEPT !.hand[p] = NoHand])
     /\ flow' = flow \ {p}
-    /\ UNCHANGED <<gwUp, hb, up, nep, hung, live, ver, goal, hostGen, hostRecover, cnt, hist>>
+    /\ UNCHANGED <<gwUp, hb, up, nep, hung, live, ver, goal, sw, hostGen, hostRecover, cnt, hist>>
 
 \* DirectGateway.ReconcileHandover for a record no flow drives (after a Gateway restart).
 \* DecideReconciliation: Wait while a recorded incarnation is alive and silent; a Begun record is
@@ -359,7 +364,7 @@ Reconcile(p) ==
                 /\ frozen' = frozen \ {<<h.src, p>>}
                 /\ UNCHANGED ver
                 /\ Persist([reg EXCEPT !.hand[p] = NoHand])
-    /\ UNCHANGED <<gwUp, flow, hb, up, nep, hung, goal, hostGen, hostRecover, cnt,
+    /\ UNCHANGED <<gwUp, flow, hb, up, nep, hung, goal, sw, hostGen, hostRecover, cnt,
                    topVer, granted, rowLost, warmOK, cleanDown>>
 
 -----------------------------------------------------------------------------
@@ -370,7 +375,7 @@ RequestStop(kind) ==
     /\ \/ goal = "on" /\ cnt.stops < MaxStops /\ cnt' = [cnt EXCEPT !.stops = @ + 1]
        \/ goal = "off" /\ kind = "kill" /\ UNCHANGED cnt
     /\ goal' = kind
-    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, nodeVars, hostGen, hostRecover, hist>>
+    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, nodeVars, sw, hostGen, hostRecover, hist>>
 
 \* GatewayRegistry.BeginShutdown. The requester asks again after a Gateway restart forgot the stop.
 BeginShutdown ==
@@ -380,7 +385,7 @@ BeginShutdown ==
             !.phase = "Draining",
             !.shut = @ \cup closing,
             !.node = [n \in Nodes |-> IF n \in closing THEN [@[n] EXCEPT !.st = "Closed"] ELSE @[n]]])
-    /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, hostGen, hostRecover, cnt, hist>>
+    /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, sw, hostGen, hostRecover, cnt, hist>>
 
 AnyLive == \E n \in Nodes : reg.node[n].st \in {"Active", "Closed"}
 \* ShutdownDirtyState: an owned partition whose newest catalogued save is not a Final.
@@ -401,7 +406,7 @@ CompleteShutdown ==
     /\ LET dirty == DirtyParts # {} \/ \E n \in reg.shut : reg.node[n].st # "Empty" IN
         /\ Commit([reg EXCEPT !.phase = "Down", !.marker = IF dirty THEN "dirty" ELSE "clean"])
         /\ cleanDown' = ~dirty
-    /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, hostGen, hostRecover, cnt,
+    /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, sw, hostGen, hostRecover, cnt,
                    topVer, granted, crashLost, killLost, rowLost, warmOK>>
 
 -----------------------------------------------------------------------------
@@ -411,7 +416,7 @@ CompleteShutdown ==
 Flush ==
     /\ gwUp /\ reg # disk
     /\ disk' = reg
-    /\ UNCHANGED <<reg, gwUp, flow, hb, nodeVars, goal, hostGen, hostRecover, cnt, hist>>
+    /\ UNCHANGED <<reg, gwUp, flow, hb, nodeVars, goal, sw, hostGen, hostRecover, cnt, hist>>
 
 \* SIGKILL, a crash or a power loss: what was not flushed is gone.
 GatewayKill ==
@@ -422,6 +427,7 @@ GatewayKill ==
     /\ rowLost' = rowLost \cup
            {p \in Parts : /\ disk.save[p].ver < reg.save[p].ver
                           /\ \A n \in Nodes : ~(live[n][p] > 0 /\ ver[n][p] >= reg.save[p].ver)}
+    /\ sw' = [sw EXCEPT !.frozen = FALSE]   \* the marker file stays
     /\ UNCHANGED <<disk, nodeVars, goal, hostGen, hostRecover,
                    topVer, granted, crashLost, killLost, warmOK, cleanDown>>
 
@@ -430,13 +436,44 @@ GatewayExit ==
     /\ gwUp /\ reg.phase = "Down" /\ cnt.exits <= cnt.starts
     /\ cnt' = [cnt EXCEPT !.exits = @ + 1]
     /\ gwUp' = FALSE /\ disk' = reg /\ flow' = {} /\ hb' = {}
+    /\ sw' = [sw EXCEPT !.frozen = FALSE]
     /\ UNCHANGED <<reg, nodeVars, goal, hostGen, hostRecover, hist>>
+
+\* DirectGateway.RunGatewaySwap (SE-2104), from the freeze to the exit as one step: the commands at
+\* the World Authority are settled and saved (not modeled), a candidate revision is authorized
+\* (AuthorizeGatewayRevision, a commit point), gateway-swap.json is written, the Registry is
+\* checkpointed and the process exits with 0; Dispose flushes what came in after the checkpoint.
+\* Refused unless the World Authority serves, which it does not while Draining or Down. A plain
+\* Gateway can be swapped too, without a revision. A swap that fails earlier changes nothing.
+GatewaySwap(rev) ==
+    /\ gwUp /\ ~sw.frozen /\ cnt.swaps < MaxSwaps
+    /\ reg.phase \in {"Boot", "Serving"}
+    /\ Managed \/ rev = "own"
+    /\ Commit([reg EXCEPT !.grev = IF rev = "cand" THEN "cand" ELSE @])
+    /\ gwUp' = FALSE /\ flow' = {} /\ hb' = {}
+    /\ sw' = [bundle |-> rev, mark |-> TRUE, frozen |-> FALSE]
+    /\ cnt' = [cnt EXCEPT !.swaps = @ + 1]
+    /\ UNCHANGED <<nodeVars, goal, hostGen, hostRecover, hist>>
+
+\* ResumeGatewaySwap's thread: the World Authority and every Active regular node are linked again,
+\* or the freeze limit ran out. The global commands thaw and the marker is deleted.
+SwapThaw ==
+    /\ gwUp /\ sw.frozen
+    /\ sw' = [sw EXCEPT !.mark = FALSE, !.frozen = FALSE]
+    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, nodeVars, goal, hostGen, hostRecover, cnt, hist>>
+
+\* The candidate build refuses to take over or does not come up: the supervisor starts the
+\* deployment's own build again (GatewaySwap.md).
+SwapFallback ==
+    /\ ~gwUp /\ sw.bundle = "cand"
+    /\ sw' = [sw EXCEPT !.bundle = "own"]
+    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, nodeVars, goal, hostGen, hostRecover, cnt, hist>>
 
 IsWarm(m) == IF DirtyCheck THEN m = "clean" ELSE m # "none"
 
 \* The marker is consumed: GatewayRegistry constructor (plain) and InitializeManagedDeployment.
 Consumed(d, kind) ==
-    [d EXCEPT !.startup = kind, !.marker = "none", !.shut = {}, !.phase = "Boot"]
+    [d EXCEPT !.startup = kind, !.marker = "none", !.shut = {}, !.phase = "Boot", !.grev = "none"]
 
 \* FenceManagedIncarnations: a stopped-fleet recovery voids every node, row and open handover.
 Fenced(d) ==
@@ -446,9 +483,10 @@ Fenced(d) ==
         !.hand = [p \in Parts |-> NoHand]]
 
 Respawn(d) == Managed /\ d.sgen = hostGen
+\* InitializeManagedDeployment: the same generation from another bundle only if a swap authorized it.
 CanStart(d) ==
     \/ ~Managed
-    \/ Respawn(d)
+    \/ Respawn(d) /\ (sw.bundle = "own" \/ d.grev = "cand")
     \/ hostRecover
     \/ d.phase = "Down" /\ IsWarm(d.marker)
 
@@ -457,7 +495,9 @@ Boot(d) ==
     IF ~Managed \/ (Respawn(d) /\ ~RespawnKeepsState)
     THEN LET r == Consumed(d, IF IsWarm(d.marker) THEN "Warm" ELSE "Recovery") IN
          [mem |-> r, dsk |-> IF d.marker # "none" THEN r ELSE d]
-    ELSE IF Respawn(d) THEN [mem |-> d, dsk |-> d]
+    ELSE IF Respawn(d)
+    THEN \* back on the deployment's own bundle (the swap back): the authorization is cleared, at once
+         LET r == IF sw.bundle = "own" THEN [d EXCEPT !.grev = "none"] ELSE d IN [mem |-> r, dsk |-> r]
     ELSE LET r == IF hostRecover
                   THEN [Consumed(Fenced(d), "Recovery") EXCEPT !.sgen = hostGen]
                   ELSE [Consumed(d, "Warm") EXCEPT !.sgen = hostGen] IN
@@ -471,6 +511,7 @@ GatewayStart ==
         /\ warmOK' = IF decided THEN disk.marker = "clean" /\ disk.phase = "Down" ELSE warmOK
         /\ cleanDown' = IF Managed /\ ~Respawn(disk) THEN FALSE ELSE cleanDown
     /\ gwUp' = TRUE /\ flow' = {} /\ hb' = {}
+    /\ sw' = [sw EXCEPT !.frozen = sw.mark]   \* ResumeGatewaySwap: frozen from the marker
     /\ UNCHANGED <<nodeVars, goal, hostGen, hostRecover, cnt, topVer, granted, crashLost, killLost, rowLost>>
 
 \* The operator or Quasar starts the stopped cluster again; a managed start gets a new generation.
@@ -480,6 +521,7 @@ HostStart ==
     /\ goal' = "on"
     /\ hostGen' = IF Managed THEN hostGen + 1 ELSE hostGen
     /\ hostRecover' = FALSE
+    /\ sw' = [sw EXCEPT !.bundle = "own"]   \* a new generation starts from its deployment's own bundle
     /\ UNCHANGED <<reg, disk, gwUp, flow, hb, nodeVars, hist>>
 
 \* The Registry refused the new generation (no clean Down). The Host stops every node and
@@ -490,7 +532,7 @@ HostRecover ==
     /\ up' = [n \in Nodes |-> FALSE] /\ nep' = [n \in Nodes |-> 0] /\ hung' = {}
     /\ live' = [n \in Nodes |-> [p \in Parts |-> 0]] /\ frozen' = {}
     /\ crashLost' = crashLost \cup UNION {Lost(n, Parts, reg) : n \in Nodes}
-    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, ver, goal, hostGen, cnt,
+    /\ UNCHANGED <<reg, disk, gwUp, flow, hb, ver, goal, sw, hostGen, cnt,
                    topVer, granted, killLost, rowLost, warmOK, cleanDown>>
 
 -----------------------------------------------------------------------------
@@ -504,6 +546,7 @@ Next ==
     \/ ManagedServing \/ BeginShutdown \/ CompleteShutdown
     \/ RequestStop("off") \/ RequestStop("kill")
     \/ Flush \/ GatewayKill \/ GatewayExit \/ GatewayStart \/ HostStart \/ HostRecover
+    \/ GatewaySwap("own") \/ GatewaySwap("cand") \/ SwapThaw \/ SwapFallback
 
 Spec == Init /\ [][Next]_vars
 
@@ -519,7 +562,7 @@ FairSpec ==
         /\ WF_vars(PartitionExpire(p)) /\ WF_vars(HCommit(p)) /\ WF_vars(HRelease(p))
         /\ WF_vars(HAbort(p)) /\ WF_vars(Reconcile(p))
     /\ WF_vars(ManagedServing) /\ WF_vars(BeginShutdown) /\ WF_vars(CompleteShutdown)
-    /\ WF_vars(GatewayStart) /\ WF_vars(HostRecover)
+    /\ WF_vars(GatewayStart) /\ WF_vars(HostRecover) /\ WF_vars(SwapThaw)
 
 -----------------------------------------------------------------------------
 NodeSymmetry == Permutations(Nodes)
@@ -528,7 +571,7 @@ RegOK(r) ==
     /\ r.phase \in {"Boot", "Serving", "Draining", "Down"}
     /\ r.startup \in {"Warm", "Recovery"}
     /\ r.marker \in {"none", "clean", "dirty"}
-    /\ r.sgen \in Nat
+    /\ r.sgen \in Nat /\ r.grev \in {"none", "cand"}
     /\ \A n \in Nodes : r.node[n].st \in {"None", "Active", "Closed", "Empty", "Dead"}
                         /\ r.node[n].ep \in Nat
     /\ r.shut \subseteq Nodes
@@ -544,6 +587,7 @@ TypeOK ==
     /\ live \in [Nodes -> [Parts -> Nat]] /\ ver \in [Nodes -> [Parts -> 0..MaxVersion]]
     /\ frozen \subseteq Nodes \X Parts
     /\ goal \in {"on", "off", "kill"} /\ hostGen \in Nat /\ hostRecover \in BOOLEAN
+    /\ sw \in [bundle : {"own", "cand"}, mark : BOOLEAN, frozen : BOOLEAN]
     /\ crashLost \subseteq Parts /\ killLost \subseteq Parts /\ rowLost \subseteq Parts
     /\ warmOK \in BOOLEAN /\ cleanDown \in BOOLEAN
 
@@ -607,6 +651,24 @@ AdmissionOpen ==
 \* S10. Clients are admitted only while the cluster serves (Degraded is Serving with reasons).
 AdmitOnlyServing == AdmissionOpen => reg.phase = "Serving"
 
+\* S11 (managed). The Gateway runs a candidate's bundle only with that revision authorized on disk,
+\* so a kill does not strand it; back on its own bundle the authorization is gone.
+SwapAuthorized ==
+    Managed => /\ sw.bundle = "cand" => disk.grev = "cand"
+               /\ gwUp /\ sw.bundle = "own" => reg.grev = "none"
+
+\* S13. No partition lost progress or a save row. Holds only where nothing fails: it is checked with
+\* Gateway swaps as the only disturbance, to show that a swap, also one in the middle of a handover,
+\* costs nothing.
+NoLoss == crashLost = {} /\ killLost = {} /\ rowLost = {}
+
+\* S12. While gateway-swap.json exists, the Gateway is away or holds the global commands frozen.
+SwapMarkerHeld == sw.mark => ~gwUp \/ sw.frozen
+
+\* GatewayRegistry.StandbyStops (SE-2155): the answer that ends a parked standby World Authority.
+\* Not used by an action; SE-2324 builds on it.
+StandbyStops == reg.phase \in {"Draining", "Down"}
+
 \* L1. A requested stop reaches Down, unless the cluster is wanted again first.
 StopReachesDown == (goal \in {"off", "kill"}) ~> (reg.phase = "Down" \/ goal = "on")
 
@@ -619,5 +681,8 @@ Unfreezes == \A n \in Nodes, p \in Parts : (<<n, p>> \in frozen) ~> (<<n, p>> \n
 \* L4. A partition of a wanted cluster is simulated again.
 Recovers ==
     \A p \in Parts : (goal = "on") ~> ((\E n \in Nodes : Simulating(n, p)) \/ goal # "on")
+
+\* L5. A Gateway swap ends: the next Gateway process thaws the commands and deletes the marker.
+SwapThaws == sw.mark ~> ~sw.mark
 
 =============================================================================
