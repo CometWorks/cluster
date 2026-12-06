@@ -1209,6 +1209,19 @@ public static class GlobalStateChannel
         }
     }
 
+    /// <summary>
+    /// SE-2326: whether this node holds a World Authority snapshot of <paramref name="subsystem"/> (always on the World
+    /// Authority itself). A node that has not received one yet does not know the subsystem's state, only that it is
+    /// empty so far.
+    /// </summary>
+    public static bool SnapshotReceived(string subsystem)
+    {
+        if (ClusterRuntime.IsWorldAuthority)
+            return true;
+        lock (Sync)
+            return States.TryGetValue(subsystem, out SubsystemState state) && state.Snapshots > 0;
+    }
+
     private static SubsystemState State(string subsystem, long generation)
     {
         if (

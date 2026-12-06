@@ -448,6 +448,13 @@ public static class ClusterConfig
         // (a dormant node runs at the full frame rate meanwhile) instead of 64 entries, 300-500 ms, twice a second.
         // Read per frame.
         ["voxel.applyMs"] = "8",
+        // SE-2326: the same before the node serves (its startup catch-up): nothing plays on it yet, so larger slices
+        // finish the replay sooner. A 27k-entry replay took 77 s of apply in 8 ms slices.
+        ["voxel.applyCatchUpMs"] = "50",
+        // SE-2326: how long a node whose voxel replica is behind the World Authority (more than 64 entries, a storage not
+        // drained yet, or an asteroid not loaded yet) holds back its recovery claims so a caught-up node takes them.
+        // After this it claims anyway.
+        ["voxel.behindClaimHoldSeconds"] = "120",
         // SE-1893, WORLD AUTHORITY: the voxel journal compaction. Every day at compactAt (HH:mm, empty = no daily run) on
         // the wall clock of compactTimeZone (an IANA id such as Europe/Stockholm, or UTC) the WA saves each storage that
         // has journal entries as a base, one storage per frame, and deletes the entries every active node has applied.
