@@ -77,6 +77,12 @@ registration and asks for that save; other commands don't wait for it. `Timeout`
 same operation id, which keeps its place, because a new id waits for a newer save. A fenced WA and a WA whose saves fail
 never answer. `Unsupported` is a cluster from before this command. A cluster with no global saves answers at once.
 
+`LocatePointAsync` asks the Gateway which partition covers a point (plugin operation `locate`), by the
+[partition at a position](AdminAPI.md#partition-at-a-position) rule over its last complete partition report pass.
+`Online` names the partition's ready owner, which a `RequestAsync` to the partition reaches; `Offline` names only the
+partition. A covering online partition with no ready owner, or no complete pass in the last 15 s, answers
+`Unavailable`, never `None`. Needs PluginSdk contract 1.2.
+
 CLI-launched unmanaged clusters have no executor node plan. Plugin stop/restart requests
 therefore return `Unavailable`; operators use the cluster CLI to stop/restart that fleet.
 

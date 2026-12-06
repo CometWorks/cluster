@@ -1,5 +1,6 @@
 using System.Text.Json;
 using PluginSdk.Clustering;
+using Admin = CometWorks.ClusterGateway.AdminContract.V1;
 
 namespace ClusterRegistry;
 
@@ -13,7 +14,12 @@ internal sealed record PluginLifecycleOutcome(
 
 internal sealed partial class GatewayRegistry
 {
-    internal PluginResult PluginOperation(PluginRequest request)
+    /// <param name="partitionAt">The partition at a position for "locate" (DirectGateway.PartitionAtNow), null when
+    /// unknown. Called under _lock; it takes the gateway's _offlineWakeAsked lock, which never waits for _lock.</param>
+    internal PluginResult PluginOperation(
+        PluginRequest request,
+        Func<double, double, double, Admin.PartitionAtPosition?>? partitionAt = null
+    )
     {
         lock (_lock)
         {
@@ -44,6 +50,8 @@ internal sealed partial class GatewayRegistry
                 return ValidatePluginDispatch(request);
             if (request.Action == "nodes")
                 return PluginNodes();
+            if (request.Action == "locate")
+                return LocatePluginPoint(request.Payload, partitionAt);
             var replay = _state.PluginStore.Replay(request);
             if (replay is not null)
                 return replay;
@@ -200,6 +208,67 @@ internal sealed partial class GatewayRegistry
             Code = PluginResultCode.Success,
             Payload = JsonSerializer.SerializeToUtf8Bytes(nodes),
         };
+    }
+
+    private sealed record PluginPoint(double? X, double? Y, double? Z);
+
+    // As IsFastPartition: a pass older than a few report intervals may have missed a partition moving in.
+    private const double LocateMaxAgeSeconds = 15;
+
+    /// <summary>
+    /// PluginSdk LocatePointAsync: the partition covering the position in the payload, JSON {X, Y, Z}. Answers JSON
+    /// {Coverage: "Online"|"Offline"|"None", Partition, Node} (PluginSdk PluginPointCoverage by name): covered per
+    /// partitionAt=v1, Node the owner's when Online. Unavailable without a complete report pass from the last
+    /// LocateMaxAgeSeconds, and for an online partition with no ready owner, since a wrong None would let the caller
+    /// act where another node simulates.
+    /// </summary>
+    private PluginResult LocatePluginPoint(
+        byte[]? payload,
+        Func<double, double, double, Admin.PartitionAtPosition?>? partitionAt
+    )
+    {
+        PluginPoint? point;
+        try
+        {
+            point = JsonSerializer.Deserialize<PluginPoint>(payload ?? []);
+        }
+        catch (JsonException)
+        {
+            point = null;
+        }
+        if (
+            point is not { X: double x, Y: double y, Z: double z }
+            || !double.IsFinite(x)
+            || !double.IsFinite(y)
+            || !double.IsFinite(z)
+        )
+            return PluginResult.Failure(PluginResultCode.Invalid);
+        if (partitionAt?.Invoke(x, y, z) is not { AgeSeconds: <= LocateMaxAgeSeconds } found)
+            return PluginResult.Failure(PluginResultCode.Unavailable);
+        if (found is not { Covered: true, Partition: ulong covering })
+            return Placement("None", 0, null);
+        if (found.Offline)
+            return Placement("Offline", covering, null);
+        var owner = ResolvePluginOwner(
+            new PluginTarget { Kind = PluginTargetKind.Partition, Partition = covering }
+        );
+        return owner.Code == PluginResultCode.Success
+            ? Placement("Online", covering, owner.Owner.Node)
+            : PluginResult.Failure(PluginResultCode.Unavailable);
+
+        static PluginResult Placement(string coverage, ulong partition, string? node) =>
+            new()
+            {
+                Code = PluginResultCode.Success,
+                Payload = JsonSerializer.SerializeToUtf8Bytes(
+                    new
+                    {
+                        Coverage = coverage,
+                        Partition = partition,
+                        Node = node,
+                    }
+                ),
+            };
     }
 
     private PluginResult ValidatePluginDispatch(PluginRequest request)
@@ -363,7 +432,7 @@ internal sealed partial class DirectGateway
             }
         }
         var result =
-            _registry?.PluginOperation(request!)
+            _registry?.PluginOperation(request!, PartitionAtNow)
             ?? PluginResult.Failure(PluginResultCode.Unavailable);
         WriteJson(context, 200, result, redact: false);
     }
