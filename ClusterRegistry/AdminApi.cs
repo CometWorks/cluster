@@ -51,6 +51,7 @@ internal sealed partial class DirectGateway
         ["lobbySpawn"] = "v1",
         ["offlinePartitions"] = "v1",
         ["roll"] = "v1",
+        ["gatewaySwap"] = "v1",
     };
 
     /// <summary>
@@ -261,6 +262,16 @@ internal sealed partial class DirectGateway
         )
         {
             WriteAdminEnvelope(context, _registry.RotationStatus());
+            return;
+        }
+        if (
+            path.Equals(
+                Admin.AdminProtocol.RoutePrefix + "/gateway/swap",
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
+        {
+            WriteAdminEnvelope(context, GatewaySwapStatus());
             return;
         }
         if (

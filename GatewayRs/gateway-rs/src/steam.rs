@@ -148,7 +148,11 @@ impl RealSteam {
         server.set_bot_player_count(0);
         server.set_game_data(&version);
         server.set_key_value("CONSOLE_COMPATIBLE", "0");
-        server.log_on_anonymous();
+        // SE-2104: a login token keeps the GameServer's SteamID across processes (see SteamFrontend.cs).
+        match std::env::var("CLUSTER_STEAM_LOGIN_TOKEN") {
+            Ok(token) if !token.is_empty() => server.log_on(&token),
+            _ => server.log_on_anonymous(),
+        }
         server.set_advertise_server_active(true);
         // SAFETY: Init succeeded, so the accessor returns the live interface.
         let raw = unsafe { steamworks_sys::SteamAPI_SteamGameServer_v015() };

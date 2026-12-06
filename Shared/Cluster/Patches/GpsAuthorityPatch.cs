@@ -396,13 +396,13 @@ public static class GpsAuthorityPatch
             foreach (var item in current)
                 if (
                     !wanted.TryGetValue(item.Key, out GpsAuthorityEntry entry)
-                    || entry != item.Value.Entry
+                    || !entry.HeldAs(item.Value.Entry)
                 )
                     MySession.Static.Gpss.SendDeleteGpsRequest(item.Key.Item1, item.Key.Item2);
             foreach (var item in wanted)
                 if (
                     !current.TryGetValue(item.Key, out var existing)
-                    || existing.Entry != item.Value
+                    || !item.Value.HeldAs(existing.Entry)
                 )
                 {
                     MyGps gps = ToGps(item.Value);
