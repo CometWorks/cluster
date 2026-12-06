@@ -234,6 +234,7 @@ internal static partial class SelfTest
         ("plugin-services", TestPluginServices),
         ("global-route", TestGlobalRoute),
         ("authority-fence", TestAuthorityFence),
+        ("voxel-epoch-fence", TestVoxelEpochFence),
         ("wa-standby", TestStandby),
         ("gateway-swap", TestGatewaySwap),
         ("client-placement", TestClientPlacement),
