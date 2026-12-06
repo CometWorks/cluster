@@ -47,6 +47,20 @@ internal static partial class AdminSafeZones
     internal static bool CanAttachGuest(PlayerAccessLobby guest) =>
         AccessLobby is { } ready && ready.GridId == guest.GridId && ready.MoveRevision == guest.MoveRevision;
 
+    // A station can be temporarily unready for arrivals and still be the registered lobby.
+    internal static string LobbyCleanupBlocker(long grid)
+    {
+        lock (Gate)
+            return LobbyCleanupBlocker(grid, s_newest, ClusterRuntime.AuthorityGeneration);
+    }
+
+    internal static string LobbyCleanupBlocker(long grid, Set snapshot, long generation)
+    {
+        if (snapshot == null || snapshot.Generation != generation)
+            return "awaiting lobby state";
+        return snapshot.Lobby?.Grid == grid ? "lobby station" : null;
+    }
+
     internal static void ReceiveLobbyAnchor(JsonElement value)
     {
         s_desired = value.ValueKind == JsonValueKind.Null ? NoAnchor : value.Deserialize<Anchor>();
