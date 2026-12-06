@@ -262,6 +262,8 @@ Sweep ==
 
 \* The stall kill of ExpireLeases: the node heartbeats, its simulation frame has not moved for
 \* SimulationStallKill. Dead and released in one pass, with a fresh lease. The node may run on.
+\* PR 303 (SE-2330) names one more way to it: a node that heartbeat and answered no control request
+\* was declared dead after 180 s. A request body that stops arriving no longer makes a node deaf.
 StallKill(n) ==
     /\ gwUp /\ Leased(n)
     /\ stallKills < MaxStallKills
@@ -286,6 +288,8 @@ CloseNode(n) ==
 \* ClaimRecoveries and ClaimPartition (the replication loop and the startup claim): an Active node
 \* is given the row unless a live owner holds it. On main the node does not look at what it holds
 \* itself; with StaleCopyFence it closes an older copy of the partition when the claim is granted.
+\* A node may hold its recovery claims back (at capacity; its voxel replica behind the World
+\* Authority, SE-2326, for a bounded time). Claim carries no fairness, so that is a behavior here.
 Claim(n) ==
     /\ proc[n] = "Up" /\ mode[n] # "frozen" /\ Reach(n)
     /\ claim[n] = 0
@@ -299,7 +303,8 @@ Claim(n) ==
     /\ UNCHANGED Budgets
 
 \* The game thread loads the claimed partition from its newest save. Entities it still has from
-\* an older copy are kept and adopted (create-if-absent).
+\* an older copy are kept and adopted (create-if-absent). Until the load completes the node saves
+\* nothing of the partition, refuses its capture and reports the claim without members (SE-2311).
 Load(n) ==
     /\ proc[n] \in Registered /\ mode[n] = "ok"
     /\ claim[n] > 0
@@ -315,7 +320,8 @@ SaveAccepted(n) ==
     /\ OwnedAt(n, epoch[n], live[n])
 
 \* A refused save registration is the other way a running node learns that its copy is stale:
-\* the fenced-orphan purge closes it.
+\* the fenced-orphan purge closes it. Only a refusal for ownership counts: a SaveId that is
+\* catalogued with other content is refused too, and the node moves on to a free number (SE-2345).
 SaveRefused(n) ==
     /\ proc[n] \in Registered /\ mode[n] = "ok" /\ Reach(n)
     /\ live[n] > 0
@@ -396,6 +402,8 @@ LinkRestore(n) ==
     /\ UNCHANGED <<rnode, rpart, gwUp, backoff, proc, epoch, live, claim, hold, quiet, mode>>
     /\ UNCHANGED Budgets
 
+\* The Gateway process stops: a crash, a restart, or a Gateway swap onto another build (SE-2104),
+\* which exits on purpose and is started again within seconds.
 GatewayCrash ==
     /\ gwUp
     /\ gwCrashes < MaxGatewayCrashes
