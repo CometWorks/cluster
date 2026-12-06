@@ -201,10 +201,11 @@ The models promise nothing there.
 
 ## Runs
 
-On sirius (Linux), 8 workers, 8 GB heap, 2026-12-06 (all 30 runs of `runs.txt`). Every configuration has 2 nodes. `WaLedger.tla`
-runs have one payment per node, `Start = 5` and `Price = 3` unless noted. "nc", "wc": node and WA
-crashes allowed. The CI set of both modules (27 runs) takes about 100 s here. A run that expects a violation
-stops at the first counterexample, so its state counts change a little from run to run.
+On sirius (Linux), 8 workers, 8 GB heap, 2026-12-06 (all 30 runs of `runs.txt`). Every configuration
+has 2 nodes. `WaLedger.tla` runs have one payment per node, `Start = 5` and `Price = 3` unless
+noted. "nc", "wc": node and WA crashes allowed. The CI set of both modules (27 runs) takes about 100
+s here. A run that expects a violation stops at the first counterexample, so its state counts change
+a little from run to run.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
@@ -243,7 +244,8 @@ stops at the first counterexample, so its state counts change a little from run 
 45 million distinct states), so the pipelined check covers balance changes without crashes only.
 
 Switches: `SettleJournal` and `SettleByOwner` in `WaContracts.tla` are the proposed fixes of F3 and
-F4, and `SaveOnGwRestart` in `WaLedger.tla` that of F5 (`FALSE` is the code). `Pipelined` in `WaLedger.tla` is SE-2204, which is not built.
+F4, and `SaveOnGwRestart` in `WaLedger.tla` that of F5 (`FALSE` is the code). `Pipelined` in
+`WaLedger.tla` is SE-2204, which is not built.
 
 ## Findings
 
@@ -251,41 +253,43 @@ F1, F3 and F4 were read again on `main` at `4d84a7d`: the files they are in did 
 three still stand. The resend of SE-2104 does not touch F1, because outside a freeze the blocking
 call still times out and is not sent again.
 
-**[SE-2223](https://tasks.cometworks.se/tasks/SE-2223), two winners for concurrent cross-node debits.** Allowed by the asynchronous protocol as
-built, not an implementation fault. `AsyncTwoWinners.cfg`: both nodes approve the debit against
-their replicas in two steps and both callers are told yes (S4). `AsyncClawback.cfg` continues: the
-WA admits one reserve, refuses the other, and the `Collect` takes what is left and books the rest
-as debt. With `Start = 5` and `Price = 3` that is 2 collected and 1 owed; the P2-WA-00 log of the
-integration run shows the same with 100 and 60: `reserved=True` on one node and
-`reserved=False ... clawback=True collected=40 debt=20` on the other. S1, S2, S3, S5 and S6 hold
-in `Async.cfg`: no money is created, and both debits are charged. `main` gives one winner for
-plain balance changes (`Main.cfg`), and two for store trades since SE-1525
-(`MainTradeTwoWinners.cfg`): SE-2193 extended that rule to every balance change. The account
-leases of MultiRegion §8 would have kept one winner and were not built.
+**[SE-2223](https://tasks.cometworks.se/tasks/SE-2223), two winners for concurrent cross-node
+debits.** Allowed by the asynchronous protocol as built, not an implementation fault.
+`AsyncTwoWinners.cfg`: both nodes approve the debit against their replicas in two steps and both
+callers are told yes (S4). `AsyncClawback.cfg` continues: the WA admits one reserve, refuses the
+other, and the `Collect` takes what is left and books the rest as debt. With `Start = 5` and `Price
+= 3` that is 2 collected and 1 owed; the P2-WA-00 log of the integration run shows the same with 100
+and 60: `reserved=True` on one node and `reserved=False ... clawback=True collected=40 debt=20` on
+the other. S1, S2, S3, S5 and S6 hold in `Async.cfg`: no money is created, and both debits are
+charged. `main` gives one winner for plain balance changes (`Main.cfg`), and two for store trades
+since SE-1525 (`MainTradeTwoWinners.cfg`): SE-2193 extended that rule to every balance change. The
+account leases of MultiRegion §8 would have kept one winner and were not built.
 
-**F1, a blocking balance change that times out can still apply (`main`).** `MainLateDebit.cfg`,
-S6. The caller gets a `TimeoutException`, the WA applies the debit later. Real on `main`:
+**F1, a blocking balance change that times out can still apply (`main`).** `MainLateDebit.cfg`, S6.
+The caller gets a `TimeoutException`, the WA applies the debit later. Real on `main`:
 `ChangeBalancePrefix` sends once under a new id. SE-1226 fixed this for store payments only
-(`MainSagaTimeout.cfg` passes). Gone with `wa.asyncCommands`. Ticket [SE-2333](https://tasks.cometworks.se/tasks/SE-2333).
+(`MainSagaTimeout.cfg` passes). Gone with `wa.asyncCommands`. Ticket
+[SE-2333](https://tasks.cometworks.se/tasks/SE-2333).
 
 **F5, a Gateway restart leaves a journal with a hole.** `MainGatewayRestartLost.cfg`, S5, and
 `MainGatewayRestartDiverges.cfg`, S2. After a Gateway restart that was not a swap the journal is
 empty and the WA is not told. It keeps appending, and if it dies before its next global save the
 replacement replays only the commands after the restart, on balances that miss the ones before.
-Losing those is the documented trade (`GlobalJournal.cs`: the journal does not outlive the
-Gateway); replaying the tail is not: a debit recorded as refused applies, with no warning
-(`DroppedThrough` is 0 in the new process). From code reading. Proposed fix `SaveOnGwRestart`: the
-WA saves when it sees a new Gateway instance. Ticket [SE-2414](https://tasks.cometworks.se/tasks/SE-2414).
+Losing those is the documented trade (`GlobalJournal.cs`: the journal does not outlive the Gateway);
+replaying the tail is not: a debit recorded as refused applies, with no warning (`DroppedThrough` is
+0 in the new process). From code reading. Proposed fix `SaveOnGwRestart`: the WA saves when it sees
+a new Gateway instance. Ticket [SE-2414](https://tasks.cometworks.se/tasks/SE-2414).
 
 **F2, a fail-open answer followed by a WA crash.** Known and accepted in the code
 (`GlobalCommandJournal`: "an effect the WA applied but the node never heard of is worse than the
-rare WA death the journal covers"). A Gateway that is away makes every append in that time
-fail open; a Gateway swap avoids that with its freeze and its save. `AsyncFailOpenLost.cfg`, S5: the payment was told yes, closed
-on the node, and the replacement WA does not know it. `AsyncReplayDiverges.cfg`, S2: the replay
-runs a later command's handler on a balance that misses the lost debit, so a debit recorded as
-refused applies, and the ledger keeps the recorded "no". In that trace the sum still comes out
-(the replayed debit stands in for the lost one); the WA logs `replay_diverged`. No ticket; noted
-on [SE-2212](https://tasks.cometworks.se/tasks/SE-2212), which is about that counter.
+rare WA death the journal covers"). A Gateway that is away makes every append in that time fail
+open; a Gateway swap avoids that with its freeze and its save. `AsyncFailOpenLost.cfg`, S5: the
+payment was told yes, closed on the node, and the replacement WA does not know it.
+`AsyncReplayDiverges.cfg`, S2: the replay runs a later command's handler on a balance that misses
+the lost debit, so a debit recorded as refused applies, and the ledger keeps the recorded "no". In
+that trace the sum still comes out (the replayed debit stands in for the lost one); the WA logs
+`replay_diverged`. No ticket; noted on [SE-2212](https://tasks.cometworks.se/tasks/SE-2212), which
+is about that counter.
 
 **F3, a node crash after the WA admitted a Finish loses the reward (`main`).**
 `ContractsMainLostReward.cfg`, L1. The WA settles and forgets the contract; the transition that
