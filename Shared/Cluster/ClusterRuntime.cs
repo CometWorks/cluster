@@ -1179,10 +1179,20 @@ public static class ClusterRuntime
                 if (IsWorldAuthority && closed)
                     m_worldAuthorityPersistence?.RequestShutdown();
                 if (!m_isWorldAuthority)
+                {
                     GlobalStateChannel.SetFrozen(
                         heartbeat.RootElement.TryGetProperty("GlobalFreeze", out JsonElement frozen)
                             && frozen.ValueKind == JsonValueKind.True
                     );
+                    if (
+                        heartbeat.RootElement.TryGetProperty(
+                            "GatewayInstance",
+                            out JsonElement instance
+                        )
+                        && instance.ValueKind == JsonValueKind.String
+                    )
+                        GlobalStateChannel.GatewayInstanceSeen(instance.GetString());
+                }
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AuthorityMilliseconds",
