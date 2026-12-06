@@ -129,6 +129,24 @@ configuration, holds nothing and runs dormant (4 Hz) until it is needed.
   a released slot is served through a live node of that slot's host when it comes back. Rows of slots still in the
   inventory stay (#1210).
 
+### Standby World Authority (SE-2155)
+
+The inventory may hold a second World Authority slot, the warm standby of
+[WorldAuthoritySwap.md](WorldAuthoritySwap.md). `prepare` then starts both World Authority slots with
+`CLUSTER_WA_STANDBY=1`: both park before they register, the first one to ask is promoted because no World Authority
+serves yet, and the other one waits. A failover or a swap moves the World Authority to whichever slot holds the
+standby, so neither slot is the World Authority for good. The cluster serves once every regular slot and one World
+Authority slot serve; the standby never registers until it is promoted. A third World Authority slot is refused.
+
+While parked, the standby's receipt (below) has epoch 0 and `standby: true`, and Host keeps the process past its
+ready deadline; once the standby registers, the deadline counts from then. A roll's start assigns the candidate to
+every World Authority slot that does not hold the World Authority, so Host restarts the parked standby on the
+candidate. After a swap the old World Authority exits with 0 and its slot comes back as the next standby on the
+revision it is assigned, the deployment's: the way back. When the cluster stops, the Gateway answers the standby's
+next poll with `Stop`, and it exits with 0.
+
+Release capability `managedStandbyWorldAuthority: 1` declares this. Quasar checks it before it adds the slot.
+
 ### Rotation (SE-1168)
 
 The Gateway recycles the regular nodes of a managed deployment itself: a node process grows the longer it runs, and no
@@ -287,7 +305,8 @@ The runtime atomically publishes `CLUSTER_PROCESS_IDENTITY_PATH` after registrat
 readiness. Its receipt binds cluster, slot, launch attempt, PID, node, Registry epoch,
 deployment revision, readiness and failure. Right before a plugin-decided exit (finished
 drain, empty World Authority, fence) the runtime writes the receipt once more with the exit
-code, so the Host can report a clean exit (code 0) as `Gone` instead of `Failed`. `CLUSTER_NODE_EPOCH` remains a catalog slot,
+code, so the Host can report a clean exit (code 0) as `Gone` instead of `Failed`. A parked standby World
+Authority publishes a receipt before it registers, with epoch 0 and `standby: true` (SE-2155). `CLUSTER_NODE_EPOCH` remains a catalog slot,
 never a Registry incarnation. Canonical SDK configuration is checked before readiness
 and periodically on the game thread. Drift removes eligibility and asks Registry to
 drain; Host executes the resulting fenced stop rather than inventing a restart policy.

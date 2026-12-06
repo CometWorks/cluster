@@ -217,6 +217,7 @@ internal static partial class SelfTest
         ("managed-hung-node-kill", TestManagedHungNodeKill),
         ("managed-rotation", TestManagedRotation),
         ("managed-roll", TestManagedRoll),
+        ("managed-standby", TestManagedStandby),
         ("managed-removed-slots", TestManagedRemovedSlots),
         ("managed-configuration-drift", TestManagedConfigurationDrift),
         ("managed-restore", TestManagedRestore),

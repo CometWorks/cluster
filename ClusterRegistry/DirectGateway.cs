@@ -7245,11 +7245,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 // SE-2096: the standby World Authority asks here until a swap promotes it; GET shows it.
-                if (context.Request.HttpMethod == "POST")
+                // SE-2155: a stopping cluster tells it to end, so it exits cleanly instead of being refused.
+                if (context.Request.HttpMethod == "POST" && _registry.StandbyStops)
+                    WriteJson(context, 200, new { Promote = false, Stop = true });
+                else if (context.Request.HttpMethod == "POST")
                     WriteJson(
                         context,
                         200,
-                        new { Promote = _registry.StandbyPoll(ReadJson<NodeJoinRequest>(context)) }
+                        new
+                        {
+                            Promote = _registry.StandbyPoll(ReadJson<NodeJoinRequest>(context)),
+                            Stop = false,
+                        }
                     );
                 else
                     WriteJson(
