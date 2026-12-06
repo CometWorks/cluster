@@ -40,8 +40,8 @@ any live node. Then it runs as an operation:
 
 A node sees the new process by its `GatewayInstance` in the heartbeat. While the freeze holds, it sends its
 unanswered commands again at every heartbeat of the new Gateway and whenever its link comes back. A command it
-could not send because the link was down waits for that as well. The World Authority answers a repeated operation
-id once ([StateDurability.md](StateDurability.md)), so a command that arrives twice still runs once.
+could not send because the link was down waits for that as well. The World Authority's ledger replays the first
+result for a repeated operation id, so a command that arrives twice still runs once.
 
 `GET /admin/v1/gateway/swap` shows this process (`instance`), whether a swap runs or the commands are frozen, the
 deployment's revision, the revision the Gateway was swapped onto, and the last swap's phases in ms since the freeze
@@ -60,12 +60,19 @@ starts a new generation, which clears it too.
 
 ## Clients
 
-The "host left" message is the vanilla one: a client returns to the main menu and joins again by itself. A Direct
-Transport client reaches the new process at the same address. A Steam client rejoins the GameServer's SteamID, which
-an anonymous logon changes with every process. Set `CLUSTER_STEAM_LOGIN_TOKEN` to a Steam game server login token
-(created for app 244850 at steamcommunity.com/dev/managegameservers) and the GameServer keeps its SteamID across a
-swap. Without one, a Steam player rejoins through the server list. Behind gateway-rs (`--relay external`) the
-GameServer lives in gateway-rs, which a swap of ClusterRegistry alone does not restart.
+Every client drops back to the main menu and joins again by itself:
+
+- **Direct Transport.** The client sees its link close, waits 5 s at the main menu and joins the same address,
+  which the new process serves (Direct Transport 1.1.3.0, `DirectClient` rejoin). Measured on the bench below.
+- **Steam.** The old Gateway sends the vanilla "host left" message. The game's `MyGuiScreenServerReconnector` pings
+  the last session's address and joins whatever GameServer answers there, so a new SteamID after an anonymous logon
+  does not stop it. With `CLUSTER_STEAM_LOGIN_TOKEN`, a Steam game server login token created for app 244850 at
+  steamcommunity.com/dev/managegameservers, the GameServer keeps its SteamID across a swap, which keeps the players'
+  favorites and server history pointing at it. Not yet tried with Steam clients: the test hosts have no Steam
+  client slot.
+
+Behind gateway-rs (`--relay external`) the clients' connections and the GameServer live in gateway-rs, which a
+swap of ClusterRegistry alone does not restart.
 
 The players hear of it from the caller before the swap: on production the 5, 2 and 1 minute warnings and the
 "happening now" message of SE-2112, announcing a quick reconnect, not a downtime.
@@ -77,4 +84,13 @@ old one and two clients in game. It swaps the Gateway onto the new build while b
 transfers, plugin global commands and game-thread banking bursts, then back. It starts the next Gateway process the
 way Quasar.Host does, and checks that the swap succeeded, the old process exited with 0, the new one thawed with every
 node linked, no node restarted, no command failed and some were held, the World Authority holds every transfer exactly
-once, and both clients are back in their characters without help. It records the freeze and each client's outage.
+once, and both clients are back in their characters without help. It records the freeze and each client's outage:
+from its world unloading to its world loaded again with the character alive.
+
+On factory@nas (2026-12-06, cluster 0.3.49 against the same build with a changed Gateway log line, Direct Transport
+1.1.3.0) both swaps passed. The global commands were frozen for 4.0 s and 4.2 s, of which the global save and its
+copy took about 0.5 s and the old process exited 2 s after the freeze; the new process started 3.1 to 3.4 s after it
+and thawed within 1 s. The Gateway admitted the clients again 5 to 6 s after the swap began. Each client was back in
+its character 45.7 to 48.4 s after its world unloaded: the 5 s rejoin delay, then reloading the world on a busy test
+host. The Gateway held 4 to 8 frames; each node sent its 2 unanswered commands again, on relinking and on the new
+process's heartbeat, and the World Authority still ran each once. No command failed.

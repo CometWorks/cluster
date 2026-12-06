@@ -425,36 +425,51 @@ class _Watch:
         self.apis = {client: RemoteAPI(bench.apis[client].base_url, username=REMOTE_USER, password=REMOTE_PASSWORD,
                                        timeout=3) for client in clients}
         self.stop = threading.Event()
-        self.rows = {client: {"lostAt": None, "backAt": None, "screens": set()} for client in clients}
-        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.rows = {client: {"lostAt": None, "backAt": None, "screens": set(), "last": None} for client in clients}
+        # One thread per client: a client reloading its world stalls its calls for seconds, which must not hide
+        # another client's outage.
+        self.threads = [threading.Thread(target=self._run, args=(client,), daemon=True) for client in clients]
 
-    def _run(self) -> None:
+    def _run(self, client: int) -> None:
+        row, previous = self.rows[client], None
         while not self.stop.is_set():
-            for client in self.clients:
-                row = self.rows[client]
-                try:
-                    character = self.apis[client].get_character()
-                except Exception:  # noqa: BLE001 - busy while the client reconnects
-                    character = None
-                alive = bool(character) and character.get("state") != "dead"
-                if not alive and row["lostAt"] is None:
+            try:
+                # In game: the world loaded (a loading client already reports its character) and the character lives.
+                state = self.apis[client].get_state()
+                character = self.apis[client].get_character() if state.get("ready") else None
+                row["last"] = {"ready": state.get("ready"), "state": character and character.get("state")}
+                # A new session starts its frame counter again: a reload that fell between two polls.
+                frames, row["frames"] = state.get("frameCounter"), state.get("frameCounter")
+                if frames is not None and previous is not None and frames < previous and row["lostAt"] is None:
                     row["lostAt"] = time.time()
-                if alive and row["lostAt"] is not None and row["backAt"] is None:
-                    row["backAt"] = time.time()
-                if not alive:
-                    try:
-                        row["screens"].update(s.get("type") for s in self.apis[client].list_screens())
-                    except Exception:  # noqa: BLE001 - the Remote API is busy while the client reloads
-                        pass
+                previous = frames if frames is not None else previous
+            except Exception as error:  # noqa: BLE001 - busy while the client reconnects
+                character = None
+                row["last"] = type(error).__name__
+            alive = bool(character) and character.get("state") != "dead"
+            if not alive and row["lostAt"] is None:
+                row["lostAt"] = time.time()
+            if alive and row["lostAt"] is not None and row["backAt"] is None:
+                row["backAt"] = time.time()
+            if not alive:
+                try:
+                    row["screens"].update(s.get("type") for s in self.apis[client].list_screens())
+                except Exception:  # noqa: BLE001 - the Remote API is busy while the client reloads
+                    pass
             time.sleep(0.25)
 
     def __enter__(self):
-        self.thread.start()
+        for thread in self.threads:
+            thread.start()
         return self
 
     def __exit__(self, *_):
         self.stop.set()
-        self.thread.join(timeout=10)
+        for thread in self.threads:
+            thread.join(timeout=10)
+
+    def report(self) -> dict:
+        return {c: {**row, "screens": sorted(filter(None, row["screens"]))} for c, row in self.rows.items()}
 
 
 def _gateway_swap(bench, launch: dict, source: int, sink: int, burst: int, moved: int, clients: list[int],
@@ -485,8 +500,12 @@ def _gateway_swap(bench, launch: dict, source: int, sink: int, burst: int, moved
         status = wait_until(thawed, 60, f"the {label} Gateway to thaw", interval=0.2)
         respawned = time.time()
         result = _admin(bench, "GET", f"/operations/{operation['operationId']}")
-        wait_until(lambda: all(row["backAt"] for row in watch.rows.values()), 240,
-                   f"every client back in its character after the {label} swap")
+        try:
+            wait_until(lambda: all(row["backAt"] for row in watch.rows.values()), 240,
+                       f"every client back in its character after the {label} swap")
+        except ClusterError:
+            print(f"  clients after the {label} swap: {json.dumps(watch.report())}", flush=True)
+            raise
         time.sleep(5)
     rows, bursts = load.rows, load.bursts()
     phases = status.get("lastSwap") or {}
