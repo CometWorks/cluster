@@ -24,6 +24,10 @@ internal sealed class ManagedRollState
     /// <summary>SE-2097: once Confirmed, the revision the deployment had before. A Host that has not promoted the
     /// candidate yet still polls with it, and a Gateway restarted from its old bundle reads it from there.</summary>
     public string? From { get; set; }
+
+    /// <summary>SE-2097 with SE-2104: confirmed without a round, a Gateway swapped onto a candidate whose change is the
+    /// Gateway's alone. The nodes keep running <see cref="From"/>, so it stays admitted until they restart.</summary>
+    public bool GatewayOnly { get; set; }
 }
 
 /// <summary>The step in flight. The baselines are the in-memory counters when it started: a Gateway restart zeroes the
@@ -87,6 +91,10 @@ internal sealed partial class GatewayRegistry
             revision == _state.ManagedDeployment?.Revision
             || _state.ManagedRoll is { State: not Admin.RollState.RolledBack } roll
                 && revision == roll.Candidate
+            // SE-2104: the nodes run on after a confirmed Gateway-only swap.
+            || _state.ManagedRoll
+                is { State: Admin.RollState.Confirmed, GatewayOnly: true } gatewayOnly
+                && revision == gatewayOnly.From
         );
 
     /// <summary>SE-2097: the revision the round moves the regular slots to: the candidate, or back to the
@@ -304,8 +312,18 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
         {
-            if (_state.ManagedRoll is { State: Admin.RollState.Confirmed })
+            if (
+                _state.ManagedRoll is { State: Admin.RollState.Confirmed } confirmed
+                && (_state.GatewayRevision == null || _state.GatewayRevision == confirmed.Candidate)
+            )
                 return RollStatusCore();
+            if (
+                _state.GatewayRevision is { } swapped
+                && _state.ManagedRoll
+                    is null
+                        or { State: Admin.RollState.Confirmed or Admin.RollState.RolledBack }
+            )
+                return ConfirmGatewaySwap(swapped, actor);
             if (_state.ManagedRoll is not { State: Admin.RollState.Rolled, Back: false } roll)
                 throw new RegistryConflictException(
                     _state.ManagedRoll is { } other
@@ -325,6 +343,9 @@ internal sealed partial class GatewayRegistry
             _state.NodePlanUpdated = now;
             roll.State = Admin.RollState.Confirmed;
             roll.EndedAt = now;
+            // SE-2104: a Gateway swapped onto the candidate runs the deployment's own revision now.
+            if (_state.GatewayRevision == roll.Candidate)
+                _state.GatewayRevision = null;
             Emit(
                 "roll.confirmed",
                 data: new Dictionary<string, string>
@@ -341,6 +362,48 @@ internal sealed partial class GatewayRegistry
             Flush();
             return RollStatusCore();
         }
+    }
+
+    /// <summary>SE-2097 with SE-2104: the Gateway was swapped onto a candidate whose change is the Gateway's alone, so
+    /// no round ran. Its revision becomes the deployment's; the nodes keep running the old one, which stays admitted
+    /// (<see cref="ManagedRollState.GatewayOnly"/>), and each slot spawns from the candidate from now on. Caller holds
+    /// _lock.</summary>
+    private Admin.RollStatus ConfirmGatewaySwap(string swapped, string actor)
+    {
+        DateTimeOffset now = _clock();
+        ManagedDeployment deployment = _state.ManagedDeployment!;
+        var roll = new ManagedRollState
+        {
+            Candidate = swapped,
+            State = Admin.RollState.Confirmed,
+            StartedBy = actor,
+            StartedAt = now,
+            EndedAt = now,
+            From = deployment.Revision,
+            GatewayOnly = true,
+        };
+        _state.ManagedRoll = roll;
+        _state.ManagedDeployment = deployment with { Revision = swapped };
+        foreach (NodeSlotPlan plan in _state.NodePlan.Values)
+            plan.Revision = swapped;
+        _state.NodePlanUpdated = now;
+        _state.GatewayRevision = null;
+        Emit(
+            "roll.confirmed",
+            data: new Dictionary<string, string>
+            {
+                ["revision"] = swapped,
+                ["from"] = roll.From,
+                ["actor"] = actor,
+                ["gatewayOnly"] = "true",
+            }
+        );
+        Console.WriteLine(
+            $"Roll: the Gateway's {swapped} confirmed as the deployment's revision, replacing {roll.From} ({actor})"
+        );
+        Persist();
+        Flush();
+        return RollStatusCore();
     }
 
     public Admin.RollStatus RollStatus()

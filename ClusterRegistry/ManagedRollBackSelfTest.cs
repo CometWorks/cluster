@@ -185,10 +185,16 @@ internal static partial class SelfTest
                 Conflicts(() => fleet.Registry.RollBack(new("why"), "self-test")),
                 "a rollback waits for the World Authority to swap back"
             );
+            // SE-2104: the Gateway was swapped onto the candidate too.
+            fleet.Registry.AuthorizeGatewayRevision(candidate);
             status = fleet.Registry.ConfirmRoll("self-test");
             Check(
                 status is { State: Admin.RollState.Confirmed, Current: candidate, From: current },
                 $"the candidate is confirmed: {status.State} {status.Current} from {status.From}"
+            );
+            Check(
+                fleet.Registry.GatewayRevision == null,
+                "the swapped Gateway runs the deployment's own revision now"
             );
             Check(
                 fleet.Registry.AdminNodePlan().All(x => x.Revision == candidate),

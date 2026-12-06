@@ -946,7 +946,12 @@ internal sealed partial class GatewayRegistry : IDisposable
             _state.ManagedRoll is { State: not Admin.RollState.RolledBack } roll
                 ? roll.Candidate
                 : null,
-            _state.ManagedDeployment?.Revision
+            _state.ManagedDeployment?.Revision,
+            // SE-2104: after a confirmed Gateway-only swap the nodes still run the revision before it.
+            _state.ManagedRoll
+                is { State: Admin.RollState.Confirmed, GatewayOnly: true } gatewayOnly
+                ? gatewayOnly.From
+                : null
         );
         RequireReachableFromGateway(request);
     }
