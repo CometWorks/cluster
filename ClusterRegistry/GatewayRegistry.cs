@@ -1027,6 +1027,16 @@ internal sealed partial class GatewayRegistry : IDisposable
         }
     }
 
+    /// <summary>SE-2155: the cluster stops, so a waiting standby World Authority ends instead of asking again.</summary>
+    public bool StandbyStops
+    {
+        get
+        {
+            lock (_lock)
+                return _state.Phase is ClusterPhase.Draining or ClusterPhase.Down;
+        }
+    }
+
     /// <summary>The World Authority is closed and still writing its Final: its successor waits for it.</summary>
     private bool WorldAuthorityDraining() =>
         _state.WorldAuthority.Node is { } node
@@ -6820,12 +6830,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 reasonCodes,
                 _clock(),
                 _state.ManagedDeployment?.Revision,
-                _state.ManagedDeployment is { } managed
-                    && managed.Slots.All(slot =>
-                        _state.Nodes.TryGetValue(slot.Node, out var ready)
-                        && ready.Serving
-                        && ManagedNodeReady(ready)
-                    )
+                _state.ManagedDeployment is { } managed && ManagedSlotsServe(managed)
             );
         }
     }
@@ -9580,6 +9585,10 @@ internal sealed partial class GatewayRegistry : IDisposable
 
         /// <summary>SE-2095: the roll round onto a candidate revision, if one is recorded (ManagedRoll.cs).</summary>
         public ManagedRollState? ManagedRoll { get; set; }
+
+        /// <summary>SE-2104: the revision whose bundle the running Gateway was swapped onto, null on the deployment's
+        /// own (ManagedDeployment.cs). An optional field: a Gateway build before it ignores it.</summary>
+        public string? GatewayRevision { get; set; }
     }
 }
 
