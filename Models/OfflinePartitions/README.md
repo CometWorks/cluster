@@ -192,22 +192,23 @@ failures, demand, the choice to go offline, saves and the passing of time are no
 ## Runs
 
 All runs have 2 nodes, 1 offline transition, 1 load request and at most 1 failed load. On sirius
-(Linux, 8 workers, 8 GB heap), 2026-12-05:
+(Linux, 8 workers, 8 GB heap), 2026-12-06, against `main` at `4d84a7d`:
 
 | Configuration | Bounds and switches | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
 | `Main.cfg` | `main`; 2 ticks, 1 save, 1 node crash, 1 lost answer | S3, S6, S7, S9 hold | 39,810,989, 9,506,343 | 38 s |
-| `Fixed.cfg` | the three fixes; same bounds | S1 to S9 hold | 28,405,684, 6,759,358 | 28 s |
-| `FixedLive.cfg` | the three fixes; 1 tick, no save, 1 node crash, 1 lost answer; no symmetry | L1 to L4 hold | 2,174,178, 583,308 | 65 s |
+| `Fixed.cfg` | the three fixes; same bounds | S1 to S9 hold | 28,405,684, 6,759,358 | 29 s |
+| `FixedLive.cfg` | the three fixes; 1 tick, no save, 1 node crash, 1 lost answer; no symmetry | L1 to L4 hold | 2,174,178, 583,308 | 59 s |
 | `FixedWaRestart.cfg` | the three fixes; 1 tick, 1 World Authority restart, no crash, nothing lost | S1 to S9 hold | 1,834,782, 433,864 | 3 s |
-| `MainLateClockReply.cfg` | `main`; 1 tick | S8 violated (SE-2211) | 546, 265 | 1 s |
-| `MainRefusedRetry.cfg` | `main`; 1 lost answer | S1 violated (F1) | 46,888, 15,900 | 1 s |
-| `MainSaveBeforeReport.cfg` | `main`; 1 save, 1 node crash | S5 violated (F2) | 77,010, 25,527 | 1 s |
-| `MainSkippedTick.cfg` | `main`; 1 tick, 1 save, 1 node crash | S4 violated (F2) | 323,457, 95,531 | 1 s |
-| `BranchFreshWindow.cfg` | `LateReplyIgnored`, `FreshWindow`; 2 ticks | S3 violated (F3) | 26,532, 10,704 | 1 s |
-| `FixedGatewayRestart.cfg` (manual) | the three fixes; `Fixed.cfg` plus 1 Gateway restart | S1 to S9 hold | 70,811,332, 15,313,375 | 65 s |
+| `MainLateClockReply.cfg` | `main`; 1 tick | S8 violated (SE-2211) | 428, 227 | 1 s |
+| `MainRefusedRetry.cfg` | `main`; 1 lost answer | S1 violated (F1) | 44,479, 15,001 | 1 s |
+| `MainSaveBeforeReport.cfg` | `main`; 1 save, 1 node crash | S5 violated (F2) | 87,681, 28,882 | 1 s |
+| `MainSkippedTick.cfg` | `main`; 1 tick, 1 save, 1 node crash | S4 violated (F2) | 323,037, 95,534 | 1 s |
+| `BranchFreshWindow.cfg` | `LateReplyIgnored`, `FreshWindow`; 2 ticks | S3 violated (F3) | 22,800, 9,346 | 1 s |
+| `FixedGatewayRestart.cfg` (manual) | the three fixes; `Fixed.cfg` plus 1 Gateway restart | S1 to S9 hold | 70,811,332, 15,313,375 | 66 s |
 
-The CI set takes about two and a quarter minutes here. Not run: a second offline cycle (two
+The passing runs have the state counts of 2026-12-05; a run that ends at a violation stops at a
+different count each time. The CI set takes about two and a quarter minutes here. Not run: a second offline cycle (two
 transitions, three ticks) and a World Authority restart together with crashes or lost answers. A
 first try at the second, at 2 ticks with one lost answer, passed 230 million distinct states
 without ending and was stopped. Liveness on `main` was not run either.
