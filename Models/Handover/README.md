@@ -6,7 +6,9 @@ reconciliation pass that settles what the flow left behind, and the transfer rec
 the target keep. It is the clientless fenced handover; client switching is left out.
 
 The model reproduces [SE-2235](https://tasks.cometworks.se/tasks/SE-2235) on `main` and found two
-more defects, listed under [Findings](#findings).
+more defects, listed under [Findings](#findings). It describes `main` at `4d84a7d` (2026-12-06);
+[What changed since the model was written](#what-changed-since-the-model-was-written) lists what
+that update looked at.
 
 ## Sources
 
@@ -19,10 +21,13 @@ more defects, listed under [Findings](#findings).
   `DecideReconciliation`
 - `Shared/Cluster/ClusterControlServer.cs`: `Capture`, `PrepareImport`, `Import`, `Commit`, `Discard`,
   `ThawSource`, `ReleaseBegin`, `Status`
-- The SE-2235 fix: [cluster PR 263](https://github.com/CometWorks/cluster/pull/263), not merged when
-  the model was written
+- `Shared/Cluster/VoxelJournalService.Fence.cs`: `CaptureFence`, `ExpectFence`, `WaitForFence`
+- Fixes and changes that are not on `main`, each behind a switch:
+  [cluster PR 263](https://github.com/CometWorks/cluster/pull/263) (SE-2235),
+  [cluster PR 308](https://github.com/CometWorks/cluster/pull/308) (SE-2327, SE-2362), and the merged
+  calls of SE-2221 on the multi-region stack (`se-2189-multi-region-integration`)
 
-Where the documents and the code differ, the model follows the code (`main` at `12466a7`):
+Where the documents and the code differ, the model follows the code (`main` at `4d84a7d`):
 
 | Document | Code |
 | --- | --- |
@@ -56,13 +61,13 @@ one partition.
 
 | Action | Meaning | Code |
 | --- | --- | --- |
-| `GwBegin` | Record the handover as Begun, ask the source to capture | `GatewayRegistry.Begin`, `FencedCapture` |
+| `GwBegin` | Record the handover as Begun, ask the source to capture. Which partition moves where and when (balancing, co-location, the shed of a saturated node, no move of the lobby partition or of a partition whose offline row stands) is left open: any owned partition may move to any Active node | `GatewayRegistry.Begin`, `FencedCapture` |
 | `GwCaptured`, `GwPrepared` | Issue a grant, send prepare-import, then import | `IssueGrant`, `PostGranted`, `ImportWithFallback` |
 | `GwImported`, `GwCommit` | `Activate`, then `Commit`: the row moves to the target at generation + 1 | `GatewayRegistry.Activate`, `Commit` |
 | `GwTargetCommitted`, `GwReleased` | Target commit answered, source release answered, record finalized | `PostCommittedWithRetry`, `FinalizeReconciliation` |
 | `GwGiveUpCommitted` | A failure after the commit cleans up nothing | the `catch` of `FencedClientlessHandover` with `committed` |
 | `GwFail`, `GwDiscardAcked`, `GwDiscardFailed`, `GwThawAcked`, `GwThawFailed` | Abort path before the commit: discard on the target, thaw on the source, `Abort` when both were answered. `main` thaws even when the discard failed; with the fix the Registry fences the target or the source stays frozen | the `catch` of `FencedClientlessHandover`, `GatewayRegistry.Abort`, `FenceTarget` (PR 263) |
-| `OnCapture` ... `OnRelease` | A node handles a request in flight | `ClusterControlServer` handlers, `GatewayRegistry.ValidateGrant` |
+| `OnCapture` ... `OnRelease` | A node handles a request in flight. The capture also refuses, with nothing frozen, while a recovery load or a Registry request of the partition is pending; the import answers only after the voxel fence wait (up to `voxel.fenceSeconds`, 5 s), which fails open | `ClusterControlServer` handlers, `GatewayRegistry.ValidateGrant`, `VoxelJournalService.WaitForFence` |
 | `Reconcile`, `RcLossy` | Probe both nodes and decide Wait, Abort, Complete or Recover | `ReconcileHandover`, `DecideReconciliation` |
 | `RcSend`, `RcAck`, `RcDone` | Make the decided calls in order, then `Abort`, `FinalizeReconciliation` or `AbandonReconciliation` | `ReconcileHandover` |
 | `RcFailHard`, `RcFailSpurious` | The pass ends on a refused call, a stopped node or a timeout; the next pass starts over | the `catch` in `ReconcileHandovers` |
@@ -70,7 +75,7 @@ one partition.
 | `LeaseLapse`, `Expire` | The Registry sees the lease of a stopped node lapse, then marks it Dead and releases its row at generation + 1 | `ExpireLeases` |
 | `Recover` | A live node claims the released row and loads the partition | `ClaimPartition`, Orchestration §9.1 |
 | `FencedPurge` | A node that is not the Registry's owner at its generation closes its copy | the fenced-orphan purge in `PartitionPersistence` |
-| `GatewayCrash` | The Gateway restarts: grants and the running flow are gone, the Registry keeps its state | Orchestration §9.5 |
+| `GatewayCrash` | The Gateway restarts: grants and the running flow are gone, the Registry keeps its state. A Gateway swap is the same step: it checkpoints the Registry and does not wait for a running handover | Orchestration §9.5, `GatewaySwap.cs` (`RunGatewaySwap`) |
 
 One Gateway activity runs at a time (`gw` and `rc` exclude each other), as the `_rotation` semaphore
 does for handovers and the automatic pass.
@@ -89,6 +94,9 @@ does for handovers and the automatic pass.
 - Recovery is one step, without the save catalog (Models 3).
 - The reconciliation probe reads the node's record in the step that decides. The calls that follow
   are ordinary requests, so they can be late.
+- Handlers run in any order. A node's control server handles one request at a time in arrival order,
+  so on one node a later request never overtakes an earlier one that has arrived; the model allows
+  that too, which covers a request that is still on the network.
 - An answer is the newest one of its kind. A new call forgets the previous answer, so a caller never
   acts on an answer from before its own call.
 - Not modeled: clients and the route switch, presync and delta capture, `HandoverBlocked` (it only
@@ -100,7 +108,8 @@ does for handovers and the automatic pass.
 | Constant | `FALSE` | `TRUE` |
 | --- | --- | --- |
 | `LateImportFence` | `main` | The SE-2235 fix of PR 263: a presented grant claims the transfer, `FenceTarget`, grant validation refuses a fenced or settled record, a discard of an unknown transfer leaves a tombstone, reconciliation discards on "unknown transfer" too, the source is thawed only once the target was discarded or fenced |
-| `RecoverReleases` | `main` | Proposed fix of F1: reconciliation's Recover of a committed handover releases the frozen source instead of thawing it |
+| `RecoverReleases` | `main` | The fix of F1 in PR 308: reconciliation's Recover releases a frozen source instead of thawing it when the handover is committed or the row is no longer the source's at its generation |
+| `MergedCalls` | `main` | SE-2221 on the multi-region stack: the prepare rides in the import call (one grant, the target prepares and imports in one step), and the source's release goes out together with the target's commit |
 | `CaptureFence` | `main` | Proposed fix of F2: a thaw of an unknown transfer leaves a tombstone on the source that refuses a later capture, and reconciliation sends that thaw when the source does not know the transfer |
 
 ## Properties
@@ -123,23 +132,28 @@ each kind of failure is bounded by its constant.
 
 ## Runs
 
-2026-12-05, sirius (Linux), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. Constants are nodes,
+2026-12-06, sirius (Linux), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. Constants are nodes,
 `MaxTransfers`, `MaxNodeCrashes`, `MaxGatewayCrashes`, `MaxSpuriousFails`. The rows not marked CI are
-the manual runs. "All fixes" has the three switches on; the `Main...` runs that expect a violation have only the named switch off.
+the manual runs. "All fixes" has `LateImportFence`, `RecoverReleases` and `CaptureFence` on, and
+`MergedCalls` is off unless named; the `Main...` runs that expect a violation have only the named
+fix off.
 
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
 | `Fixed.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 3,342,585, 731,373 | 4 s |
-| `FixedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes | L1 to L3 | pass | 831,532, 161,926 | 19 s |
-| `Main.cfg` (CI) | 2, 1, 2, 1, 1 | all off (`main`) | S2, S6 | pass | 4,666,267, 968,041 | 6 s |
-| `MainLateImport.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S5 | violated in 10 steps | 8,336, 3,123 | 1 s |
-| `MainStalePromotion.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S3 | violated in 14 steps | 49,977, 15,048 | 1 s |
-| `MainRecoverThaw.cfg` (CI) | 2, 1, 1, 1, 1 | `RecoverReleases` off | S1 | violated in 16 steps | 163,578, 41,204 | 1 s |
-| `MainLateCapture.cfg` (CI) | 2, 1, 1, 1, 1 | `CaptureFence` off | L2 | violated | 109,237, 33,906 | 4 s |
+| `FixedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes | L1 to L3 | pass | 831,532, 161,926 | 20 s |
+| `Main.cfg` (CI) | 2, 1, 2, 1, 1 | all off (`main`) | S2, S6 | pass | 4,666,267, 968,041 | 5 s |
+| `MainLateImport.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S5 | violated in 10 steps | 6,479, 2,546 | 1 s |
+| `MainStalePromotion.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S3 | violated in 14 steps | 59,209, 17,759 | 1 s |
+| `MainRecoverThaw.cfg` (CI) | 2, 1, 1, 1, 1 | `RecoverReleases` off | S1 | violated in 16 steps | 155,117, 39,490 | 1 s |
+| `MainLateCapture.cfg` (CI) | 2, 1, 1, 1, 1 | `CaptureFence` off | L2 | violated | 319,477, 80,832 | 4 s |
+| `FixedMerged.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes, `MergedCalls` | S1 to S6 | pass | 1,883,665, 431,513 | 2 s |
+| `FixedMergedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes, `MergedCalls` | L1 to L3 | pass | 461,844, 97,338 | 11 s |
+| `MainMergedLateImport.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off, `MergedCalls` | S5 | violated in 8 steps | 1,625, 766 | 1 s |
 | `FixedThreeNodes.cfg` | 3, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 8,880,340, 1,704,807 | 11 s |
-| `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | all fixes | S1 to S6 | pass | 126,556,248, 16,285,603 | 155 s |
-| `FixedLiveLarge.cfg` | 2, 1, 2, 1, 2 | all fixes | L1 to L3 | pass | 10,927,248, 2,323,014 | 278 s |
-| `FixedLiveTwoTransfers.cfg` | 2, 2, 1, 0, 0 | all fixes | L1 to L3 | pass | 19,102,206, 2,656,104 | 1,092 s |
+| `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | all fixes | S1 to S6 | pass | 126,556,248, 16,285,603 | 151 s |
+| `FixedLiveLarge.cfg` | 2, 1, 2, 1, 2 | all fixes | L1 to L3 | pass | 10,927,248, 2,323,014 | 255 s |
+| `FixedLiveTwoTransfers.cfg` | 2, 2, 1, 0, 0 | all fixes | L1 to L3 | pass | 19,102,206, 2,656,104 | 1,529 s on msi |
 
 The safety runs use node symmetry. The state counts of the runs that end in a violation vary a
 little between runs, and so does the order of independent steps in their traces.
@@ -147,6 +161,31 @@ little between runs, and so does the order of independent steps in their traces.
 With one switch off and the other two on, each variant violates only the properties named here:
 `LateImportFence` S3 and S5, `RecoverReleases` S1, S3 and S4, `CaptureFence` L2. On `main` S2 and S6
 hold within these bounds.
+
+## What changed since the model was written
+
+The model was written against `main` at `12466a7` and checked again against `4d84a7d` on 2026-12-06.
+The handover transaction did not change: `Begin`, `IssueGrant`, `ValidateGrant`, `Activate`, `Commit`,
+`Abort`, the two reconciliation ends, `FencedClientlessHandover`, `ReconcileHandover` and
+`DecideReconciliation` are as they were, and so are the node's `Discard`, `Commit`, `ThawSource` and
+release. PR 263 and PR 308 are still open, so their switches stay.
+
+| Change on `main` | Effect on the model |
+| --- | --- |
+| SE-2263 (PR 284): the source adds a voxel fence to the capture, the target waits for it after the import, up to 5 s, before it answers | None on the state: the copy is imported before the wait and the wait fails open. The import's answer comes later, which the model already allows. Actions table updated |
+| SE-2311 (PR 298): no handover while the partition's offline row stands; a capture during a recovery load is refused with 409 | A scheduling guard and a refusal with nothing frozen; both are behaviors `GwBegin` and `GwFail` already have |
+| SE-2388 (PR 313), lobby partition (PR 289): which unit the balancer moves | Scheduling only |
+| SE-2326 (PR 302): no recovery claim before the node's voxel replica caught up | A guard on `Recover`, which the model leaves open |
+| SE-2407 (PR 327): the duplicate audit does not count the source of a committed, unreconciled handover for 300 s | The audit relies on that source being frozen. That is S4 and S1; on `main` they fail (F1), see there |
+| SE-2330 (PR 303): a request whose body stops arriving for 15 s is closed | A stalled import or prepare body is now dropped by the node. A request that is only late is still handled |
+| SE-2104 (PR 324): Gateway swap | A planned `GatewayCrash`; it does not wait for a running handover. Actions table updated |
+| SE-2345 (PR 293), SE-2155 (PR 325) and the rest | Outside this model: save sequence numbers (Models 3), the standby World Authority, GPS, heap watch |
+
+Added with this update: the `MergedCalls` switch. The trace validation of
+[SE-2325](https://tasks.cometworks.se/tasks/SE-2325) rejected 17 rig handovers of multi-region builds
+in which a late import call prepared and imported in one step. `main` sends two calls; the multi-region
+stack sends one (SE-2221). With `MergedCalls` and `LateImportFence` off, the late import of SE-2235
+takes 8 steps instead of 10 (`MainMergedLateImport.cfg`): no prepare has to reach the target first. `RecoverReleases` now follows PR 308.
 
 ## Findings
 
@@ -180,7 +219,14 @@ two live copies until the source's fenced-orphan purge closes one. Partitioning 
 ("the frozen copies never thaw").
 
 Code: `ReconcileHandover`, the last branch (`source.Status is { Released: false, Thawed: false }`
-leads to `thaw` for a committed record too). Checked by reading; not replayed on a rig.
+leads to `thaw` for a committed record too). Reproduced by the self-test `stale-source-release` and
+fixed in PR 308, which is not merged; `main` at `4d84a7d` still has it.
+
+Since SE-2407 the Registry's duplicate audit skips the source of a committed handover that is not
+reconciled yet, for up to 300 s, because such a source is expected to hold a frozen copy. If the pass
+that sent this thaw fails before `AbandonReconciliation` (the thaw's answer is lost), the record stays
+committed and unreconciled while the source runs, and the audit says nothing about the second copy
+until a later pass ends the record: one pass normally, longer while the source does not answer.
 
 ### F2. A capture that arrives after the abort freezes the source for good (L2)
 
@@ -195,7 +241,10 @@ generation, not the handover's state. The request has to overtake nothing on the
 to be late, as the import body of SE-2235 was (34 s over a cut region link).
 
 Checked by reading; not replayed on a rig. What a later handover of the same partition does with the
-frozen members is not known.
+frozen members is not known. The node's control server handles requests one at a time in arrival
+order, so a capture that already reached the node is handled before a later thaw or probe: the
+capture has to be late on the network, a cut or slow link. A Gateway swap during the capture call
+takes the Gateway-restart path of the trace.
 
 ### Not filed
 
