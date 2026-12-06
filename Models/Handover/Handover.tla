@@ -16,13 +16,15 @@ CONSTANTS
     MaxGatewayCrashes,  \* Gateway (Registry) process crashes in one behavior
     MaxSpuriousFails,   \* reconciliation passes that fail for no visible reason (timeouts)
     LateImportFence,    \* TRUE: the SE-2235 fix (cluster PR 263). FALSE: main.
-    RecoverReleases,    \* TRUE: proposed fix, see README finding F1. FALSE: main.
-    CaptureFence        \* TRUE: proposed fix, see README finding F2. FALSE: main.
+    RecoverReleases,    \* TRUE: the SE-2327 fix (cluster PR 308). FALSE: main.
+    CaptureFence,       \* TRUE: proposed fix, see README finding F2. FALSE: main.
+    MergedCalls         \* TRUE: SE-2221 (multi-region stack): the prepare rides in the import call
+                        \* and the release goes out with the target's commit. FALSE: main.
 
 ASSUME /\ MaxTransfers \in Nat /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat
        /\ MaxSpuriousFails \in Nat
        /\ LateImportFence \in BOOLEAN /\ RecoverReleases \in BOOLEAN
-       /\ CaptureFence \in BOOLEAN
+       /\ CaptureFence \in BOOLEAN /\ MergedCalls \in BOOLEAN
 
 VARIABLES
     reg,            \* the Registry's durable state: ownership row, node rows, handover records
@@ -80,6 +82,12 @@ Send(type, t, to, e, g) ==
     /\ msgs' = msgs \cup {Req(type, t, to, e, g)}
     /\ resps' = {r \in resps : ~(r.type = type /\ r.t = t /\ r.from = to)}
 
+\* Two calls that go out together.
+SendBoth(a, b) ==
+    /\ msgs' = msgs \cup {a, b}
+    /\ resps' = {r \in resps : /\ ~(r.type = a.type /\ r.t = a.t /\ r.from = a.to)
+                                /\ ~(r.type = b.type /\ r.t = b.t /\ r.from = b.to)}
+
 Answered(type, t, from, ok) == [type |-> type, t |-> t, from |-> from, ok |-> ok] \in resps
 
 Reply(m, ok) ==
@@ -129,15 +137,18 @@ HPrepare(m) ==
                    /\ UNCHANGED <<reg, grants, tgtT>>
         /\ UNCHANGED <<live, srcT, thawedEver>>
 
+\* With MergedCalls the import call carries the prepare, so an unknown transfer is imported too.
+Importable == IF MergedCalls THEN {"none", "prepared"} ELSE {"prepared"}
+
 HImport(m) ==
     LET n == m.to
         t == m.t
     IN  /\ m.type = "import"
         /\ IF GrantValid(t, "import", n)
               THEN /\ UseGrant(t, "import")
-                   /\ tgtT' = IF tgtT[n][t] = "prepared"
+                   /\ tgtT' = IF tgtT[n][t] \in Importable
                                  THEN [tgtT EXCEPT ![n][t] = "imported"] ELSE tgtT
-                   /\ Reply(m, tgtT[n][t] \in {"prepared", "imported"})
+                   /\ Reply(m, tgtT[n][t] \in Importable \cup {"imported"})
               ELSE /\ Reply(m, FALSE)
                    /\ UNCHANGED <<reg, grants, tgtT>>
         /\ UNCHANGED <<live, srcT, thawedEver>>
@@ -243,9 +254,13 @@ GwCaptured ==
     IN  /\ gw.phase = "Capture"
         /\ Answered("capture", t, r.src, TRUE)
         /\ CanGrant(t)
-        /\ grants' = grants \cup {<<t, "prepare">>}
-        /\ Send("prepare", t, r.dst, r.dstEpoch, r.gen)
-        /\ gw' = [gw EXCEPT !.phase = "Prepare"]
+        /\ IF MergedCalls
+              THEN /\ grants' = grants \cup {<<t, "import">>}
+                   /\ Send("import", t, r.dst, r.dstEpoch, r.gen)
+                   /\ gw' = [gw EXCEPT !.phase = "Import"]
+              ELSE /\ grants' = grants \cup {<<t, "prepare">>}
+                   /\ Send("prepare", t, r.dst, r.dstEpoch, r.gen)
+                   /\ gw' = [gw EXCEPT !.phase = "Prepare"]
         /\ UNCHANGED <<reg, nextT, committedEver>>
         /\ GwUnchanged
 
@@ -294,7 +309,10 @@ GwCommit ==
         /\ CanCommit(t)
         /\ SetReg(RegCommit(t))
         /\ committedEver' = committedEver \cup {t}
-        /\ Send("commit", t, r.dst, r.dstEpoch, r.gen + 1)
+        /\ IF MergedCalls
+              THEN SendBoth(Req("commit", t, r.dst, r.dstEpoch, r.gen + 1),
+                            Req("release", t, r.src, r.srcEpoch, r.gen))
+              ELSE Send("commit", t, r.dst, r.dstEpoch, r.gen + 1)
         /\ gw' = [gw EXCEPT !.phase = "TargetCommit"]
         /\ UNCHANGED <<grants, nextT>>
         /\ GwUnchanged
@@ -304,7 +322,9 @@ GwTargetCommitted ==
         r == reg.rec[t]
     IN  /\ gw.phase = "TargetCommit"
         /\ Answered("commit", t, r.dst, TRUE)
-        /\ Send("release", t, r.src, r.srcEpoch, r.gen)
+        /\ IF MergedCalls
+              THEN UNCHANGED <<msgs, resps>>
+              ELSE Send("release", t, r.src, r.srcEpoch, r.gen)
         /\ gw' = [gw EXCEPT !.phase = "Release"]
         /\ UNCHANGED <<reg, grants, nextT, committedEver>>
         /\ GwUnchanged
@@ -435,7 +455,8 @@ ReconcileStart(t, srcReach, tgtReach) ==
         thaw == IF srcSt = "captured" \/ (CaptureFence /\ srcSt = "none")
                    THEN <<Call("thaw", s, r.srcEpoch, r.gen)>> ELSE <<>>
         \* main thaws the frozen source of a committed handover whose target is lost (F1)
-        settleSource == IF RecoverReleases /\ r.state = "Committed" /\ srcSt = "captured"
+        settleSource == IF /\ RecoverReleases /\ srcSt = "captured"
+                           /\ (r.state = "Committed" \/ ~genCurrent)
                            THEN <<Call("release", s, r.srcEpoch, r.gen)>> ELSE thaw
         todo == CASE act = "abort" ->
                         (IF discardOnAbort THEN discard ELSE <<>>) \o thaw

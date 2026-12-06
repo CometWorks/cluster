@@ -21,23 +21,26 @@ The model found two defects on `main` and reproduces
 - `clustering-plan/Plan/Partitioning.md` §3.6, `Plan/OfflineCallUp.md` §3.1, §3.3, §3.6,
   `Plan/OfflineCompensation.md`
 - `ClusterRegistry/OfflinePartitions.cs`: `TakeOffline`, `FlushOfflineCommit`, `RequestOfflineLoad`,
-  `DirectedOfflineLoads`, `DropOfflineRow`, `SettleOfflineRows`, `HandleOfflineRoutes`
+  `DirectedOfflineLoads`, `DropOfflineRow`, `SettleOfflineRows`, `HandleOfflineRoutes`;
+  `ClusterRegistry/AdminLobby.cs`: `KeepLobbyAwake`, `LobbyPartition`
 - `ClusterRegistry/GatewayRegistry.cs`: `ClaimRecoveries`, `Heartbeat`, `RegisterSave`,
   `ReleaseOwnership`, `ReleasePartition`, `ExpireLeases`, `RegisterNode`
 - `ClusterRegistry/AccountingClock.cs`: `GatewayRegistry.AccountingClock`
 - `Shared/Cluster/PartitionPersistence.Offline.cs`: `BeginOffline`, `ProgressOffline`,
   `StartOfflinePost`, `FinishOffline`, `AbortOffline`
 - `Shared/Cluster/PartitionPersistence.cs`: `LoadRecovery`, `RegistryLoop`, `Update` (the lost
-  ownership queue), `ReleaseFailedRecoveries`; `PartitionPersistence.StagedRecovery.cs`:
-  `AdoptRecovered`, `FailRecovery`
+  ownership queue), `ReleaseFailedRecoveries`, `RecoveryLoading`, `VoxelBehindHoldsClaims`;
+  `PartitionPersistence.StagedRecovery.cs`: `AdoptRecovered`, `CompleteRecovery`, `FailRecovery`;
+  `SaveSequencePolicy.cs`
 - `Shared/Cluster/Offline/AccountingClock.cs`: `ReadFresh`, `Receive`, `Read`, `Ready`, `Update`,
   `Proposal`; `OfflineCompensation.cs`: `CaptureFor`, `BeginWake`, `Apply`
 - Concealment (the pinned accounting core): `AccountingApi.Capture`, `AccountingEngine.BeginWake`,
   for where the clock is read
 - The SE-2211 and SE-2202 changes: [cluster PR 255](https://github.com/CometWorks/cluster/pull/255),
-  not merged when the model was written
+  still open on 2026-12-06
 
-Where the documents and the code differ, the model follows the code (`main` at `12466a7`):
+Where the documents and the code differ, the model follows the code (`main` at `4d84a7d`; written
+against `12466a7`, see [Code changes followed](#code-changes-followed)):
 
 | Document | Code |
 | --- | --- |
@@ -46,6 +49,24 @@ Where the documents and the code differ, the model follows the code (`main` at `
 | AccountingClock.md: "Wrong world/epoch, backwards work, future generation and missing history refuse settlement before any group mutates" | The refusal is an exception out of `AccountingClock.Receive`. In a freeze it leaves the partition online (`BeginOffline`'s catch). In a wake it fails the recovery: the claim is released with `failed=true` and backs off (`FailRecovery`). In the heartbeat it fails that beat. SE-2211 names only the freeze |
 | OfflinePartitions.md: the wake frame "is the one taken at the start" of the wake | So the frames between that sample and the commit on the game thread are forfeited. The model has the same gap and does not count it as a skipped tick |
 | Partitioning §3.6: the offline row is the Registry's record of the state | `row.Save` is written once, in `TakeOffline`. `RegisterSave` neither reads nor updates the row |
+| OfflinePartitions.md lists the admission refusals (a player near, a route, remote use) | The Gateway also refuses the dedicated lobby partition (`Docs/Gateway/Lobby.md`). The node does not know which partition that is: it freezes it, registers a Final and thaws on the 409 every `offline.retrySeconds` (300 s) while nobody is near |
+
+## Code changes followed
+
+The model was written against `main` at `12466a7` and read again at `4d84a7d` (2026-12-06). What
+changed in the code it covers:
+
+| Change | In the model |
+| --- | --- |
+| SE-2311 ([PR 298](https://github.com/CometWorks/cluster/pull/298)): a claim still loading is reported at zero members, so the offline row ends only once the load completed; no periodic save and no handover capture meanwhile | `RegHeartbeat` already needed a loaded copy. Before the change a staged load's first slices ended the row; the model never had that. F2's window now follows every load, staged ones too |
+| SE-2345 ([PR 293](https://github.com/CometWorks/cluster/pull/293)): a save id is never reused for other content | As `nextSave` always was |
+| SE-2326 ([PR 302](https://github.com/CometWorks/cluster/pull/302)): no recovery claim from a node whose voxel replica is behind, for up to 120 s | `Claim` may happen at any later time. Finding F4 |
+| Lobby partition ([PR 289](https://github.com/CometWorks/cluster/pull/289)): the Gateway refuses to take it offline and requests its load when it finds it offline | A refusal of `RegHandleOffer`, a `Demand`. Finding F5 |
+| SE-2104 ([PR 324](https://github.com/CometWorks/cluster/pull/324)): Gateway swap | Lost answers; the Registry is checkpointed first |
+| SE-2263, SE-2388, SE-2155, SE-2330, SE-2407 | Handover, balancing, the standby World Authority, node control requests and the audit: outside this model |
+
+`Offline.cs` on the node, `TakeOffline`, `RegisterSave` and the accounting clock did not change, so
+F1, F2 and SE-2211 stand as they were. No switch changed and the state space is the same.
 
 ## Actors and state
 
@@ -83,16 +104,16 @@ Where the documents and the code differ, the model follows the code (`main` at `
 | `FreezeNow` | PR 255 only: the freeze, some frames after the sample | `EnsureFresh`, `ReadFresh` |
 | `AskTimeout` | The query or its reply is lost | the 10 s timeout of `GlobalStateChannel.SendCommand` |
 | `SaveCatalogued` | The Final is registered, then the offer is posted. A refused registration aborts | `ProgressOffline`, `RegisterSave`, `StartOfflinePost` |
-| `RegHandleOffer` | The Registry answers the offer: the same row again, a new row, or a refusal | `HandleOfflineRoutes`, `TakeOffline` |
+| `RegHandleOffer` | The Registry answers the offer: the same row again, a new row, or a refusal | `HandleOfflineRoutes` (its refusals, the lobby partition among them), `TakeOffline` |
 | `OfferReturns` | Accepted: close the entities. Refused: thaw | `FinishOffline`, `AbortOffline` |
 | `OfferLost` | No verdict: ask again with the members frozen | `ProgressOffline`, `OfflineAnswer.Unavailable` |
-| `Demand` | Demand aims a directed load at a node | `RequestOfflineLoad`, `WakeOfflinePartitions`, `RemotePullService` |
+| `Demand` | Demand aims a directed load at a node | `RequestOfflineLoad`, `WakeOfflinePartitions`, `RemotePullService`, `KeepLobbyAwake` |
 | `ReqExpires` | The request is not re-asserted for 60 s | `OfflineLoadRequestTtl` |
-| `Claim` | The recovery claim: a directed one for an offline row, any node for an unowned partition without a row | `ClaimRecoveries`, `DirectedOfflineLoads` |
+| `Claim` | The recovery claim: a directed one for an offline row, any node for an unowned partition without a row | `RegistryLoop` (not while `VoxelBehindHoldsClaims`), `ClaimRecoveries`, `DirectedOfflineLoads` |
 | `WakeBegin` | Read the save; with a profile, wait for a ready clock and ask for the wake frame | `LoadRecovery`, `OfflineLoadReady`, `BeginWake` |
-| `WakeCommit` | Settle the profile from its freeze frame to the wake frame and create the entities | `LoadRecovery`, `OfflineCompensation.Apply` |
-| `NodeSave` | A save of the live copy is registered, without a profile | `AdoptRecovered` (the Final right after a load), the periodic capture, `RegisterSave` |
-| `RegHeartbeat` | The owner reports the partition with members: the row ends | `Heartbeat`, `DropOfflineRow("loaded on ...")` |
+| `WakeCommit` | Settle the profile from its freeze frame to the wake frame and create the entities. For a staged load this is the last slice | `LoadRecovery`, `OfflineCompensation.Apply`, `AdoptRecovered`, `CompleteRecovery` |
+| `NodeSave` | A save of the live copy is registered, without a profile, under an id of its own | `AdoptRecovered` (the Final right after a load), the periodic capture (none while `RecoveryLoading`), `RegisterSave`, `SaveSequencePolicy` |
+| `RegHeartbeat` | The owner reports the loaded partition with members: the row ends. A claim still loading is reported at zero members | `RegistryLoop` (`Ownerships`), `Heartbeat`, `DropOfflineRow("loaded on ...")` |
 | `RegSettle` | A row claimed 5 minutes ago and never reported is dropped | `SettleOfflineRows` |
 | `NodePurge` | The heartbeat answer does not list the partition: close the copy, forget the claim | `RegistryLoop`, the `m_lostOwnership` queue in `Update` |
 | `ReleaseFailed` | The node gives back a claim whose load failed | `ReleaseFailedRecoveries`, `ReleasePartition` |
@@ -103,7 +124,7 @@ Where the documents and the code differ, the model follows the code (`main` at `
 
 - One partition. Merges, splits and the geometry of the admission check are left out: the Registry
   may refuse any offer (`RegHandleOffer`'s third branch), which stands for a player near, remote
-  use or a pinned migration.
+  use, a pinned migration or the lobby partition.
 - A node whose lease lapsed has stopped (Models 2). The only stale copy in this model is the one a
   refused offer leaves behind.
 - Registry writes are durable when made, except the load request. The recovery claim and the row
@@ -123,6 +144,18 @@ Where the documents and the code differ, the model follows the code (`main` at `
   same over-credit as `FreshWindow` and is accepted in the code's comment.
 - The compensation cap, skipped profiles (content mismatch) and admin sun steps are left out.
 - The frames between the wake sample and the wake's commit are forfeited, as in the code.
+- A load is one step. A staged load (SE-1892) adopts its entities over several frames, takes no
+  periodic save and reports zero members until it completes (SE-2311), so nothing in this model
+  sees it half done. The Gateway holding handovers of a partition whose row still stands (SE-2311)
+  belongs to the handover model.
+- A node whose voxel replica is behind asks for no recovery claim for up to 120 s (SE-2326). The
+  model lets `Claim` happen at any later time, which covers it; see finding F4 for what the hold
+  costs a directed load.
+- The Final's registration is one step. A registration whose answer is lost, or that passes the
+  120 s the transition waits for it, leaves the Final catalogued and the partition thawed: the same
+  state as a refused offer. A save id is never used for other content (SE-2345), as `nextSave` here.
+- A Gateway swap (SE-2104) checkpoints the Registry before the old process exits, so it loses no
+  row, claim or load request. To this model it is lost answers (`OfferLost`, `AskTimeout`).
 - A failed load gives the claim back and backs off; after `MaxFailedLoads` of them the partition is
   held back for good, which stands for the quarantine of SE-1161 and keeps the generation bounded.
 
@@ -159,22 +192,23 @@ failures, demand, the choice to go offline, saves and the passing of time are no
 ## Runs
 
 All runs have 2 nodes, 1 offline transition, 1 load request and at most 1 failed load. On sirius
-(Linux, 8 workers, 8 GB heap), 2026-12-05:
+(Linux, 8 workers, 8 GB heap), 2026-12-06, against `main` at `4d84a7d`:
 
 | Configuration | Bounds and switches | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
 | `Main.cfg` | `main`; 2 ticks, 1 save, 1 node crash, 1 lost answer | S3, S6, S7, S9 hold | 39,810,989, 9,506,343 | 38 s |
-| `Fixed.cfg` | the three fixes; same bounds | S1 to S9 hold | 28,405,684, 6,759,358 | 28 s |
-| `FixedLive.cfg` | the three fixes; 1 tick, no save, 1 node crash, 1 lost answer; no symmetry | L1 to L4 hold | 2,174,178, 583,308 | 65 s |
+| `Fixed.cfg` | the three fixes; same bounds | S1 to S9 hold | 28,405,684, 6,759,358 | 29 s |
+| `FixedLive.cfg` | the three fixes; 1 tick, no save, 1 node crash, 1 lost answer; no symmetry | L1 to L4 hold | 2,174,178, 583,308 | 59 s |
 | `FixedWaRestart.cfg` | the three fixes; 1 tick, 1 World Authority restart, no crash, nothing lost | S1 to S9 hold | 1,834,782, 433,864 | 3 s |
-| `MainLateClockReply.cfg` | `main`; 1 tick | S8 violated (SE-2211) | 546, 265 | 1 s |
-| `MainRefusedRetry.cfg` | `main`; 1 lost answer | S1 violated (F1) | 46,888, 15,900 | 1 s |
-| `MainSaveBeforeReport.cfg` | `main`; 1 save, 1 node crash | S5 violated (F2) | 77,010, 25,527 | 1 s |
-| `MainSkippedTick.cfg` | `main`; 1 tick, 1 save, 1 node crash | S4 violated (F2) | 323,457, 95,531 | 1 s |
-| `BranchFreshWindow.cfg` | `LateReplyIgnored`, `FreshWindow`; 2 ticks | S3 violated (F3) | 26,532, 10,704 | 1 s |
-| `FixedGatewayRestart.cfg` (manual) | the three fixes; `Fixed.cfg` plus 1 Gateway restart | S1 to S9 hold | 70,811,332, 15,313,375 | 65 s |
+| `MainLateClockReply.cfg` | `main`; 1 tick | S8 violated (SE-2211) | 428, 227 | 1 s |
+| `MainRefusedRetry.cfg` | `main`; 1 lost answer | S1 violated (F1) | 44,479, 15,001 | 1 s |
+| `MainSaveBeforeReport.cfg` | `main`; 1 save, 1 node crash | S5 violated (F2) | 87,681, 28,882 | 1 s |
+| `MainSkippedTick.cfg` | `main`; 1 tick, 1 save, 1 node crash | S4 violated (F2) | 323,037, 95,534 | 1 s |
+| `BranchFreshWindow.cfg` | `LateReplyIgnored`, `FreshWindow`; 2 ticks | S3 violated (F3) | 22,800, 9,346 | 1 s |
+| `FixedGatewayRestart.cfg` (manual) | the three fixes; `Fixed.cfg` plus 1 Gateway restart | S1 to S9 hold | 70,811,332, 15,313,375 | 66 s |
 
-The CI set takes about two and a quarter minutes here. Not run: a second offline cycle (two
+The passing runs have the state counts of 2026-12-05; a run that ends at a violation stops at a
+different count each time. The CI set takes about two and a quarter minutes here. Not run: a second offline cycle (two
 transitions, three ticks) and a World Authority restart together with crashes or lost answers. A
 first try at the second, at 2 ticks with one lost answer, passed 230 million distinct states
 without ending and was stopped. Liveness on `main` was not run either.
@@ -227,6 +261,27 @@ The over-credit is at most the 2 s window plus the round trip per offline transi
 the drain's fallback to the last heartbeat's clock already accepts (SE-1091). It is listed here
 because SE-2202 says a cached sample "would change the accounting semantics" and the pull request
 does not mention the window. Reported as a comment on SE-2202; no ticket.
+
+### F4. A directed load waits out the voxel hold of its target ([SE-2412](https://tasks.cometworks.se/tasks/SE-2412), code reading)
+
+Not a TLC result: the model has no time. Since SE-2326 a node whose voxel replica is behind (more
+than 64 journal entries, a storage not drained, an asteroid not loaded yet) skips its whole claim
+request for up to `voxel.behindClaimHoldSeconds` (120 s), "so a caught-up node takes them". That
+holds for a generic recovery. An offline row is handed only to the node its request names
+(`DirectedOfflineLoads`), the Registry does not know the node is behind (`CanTakeOfflineLoad`
+asks for `Serving`), and an approach names the player's own node. So the partition a player flies
+toward, joins into or calls up can stay offline for up to two minutes while every other node is
+free to load it. In the model this is `Claim` taking long; L3 and L4 do not bound it.
+
+### F5. The idle lobby partition is frozen and saved every 5 minutes for nothing ([SE-2413](https://tasks.cometworks.se/tasks/SE-2413), code reading)
+
+Not a TLC result either. The Gateway refuses the lobby partition's offline offer, but the offer is
+the last step: by then the node has read a fresh clock on the game thread, frozen the members and
+registered a Final with an unpaid profile. `OfflineBlocker` on the node has no lobby rule, so with
+no player within `offline.quietMeters` it tries again every `offline.retrySeconds` (300 s). Each
+round is `BeginOffline`, `SaveCatalogued`, a refused `RegHandleOffer` and a thaw in this model:
+safe (S1 to S9 hold through refusals), but the station is frozen for the length of a save and its
+newest save carries a profile until the next periodic one.
 
 ### SE-2211 reproduced
 
