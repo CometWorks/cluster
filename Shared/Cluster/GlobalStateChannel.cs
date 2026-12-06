@@ -56,7 +56,13 @@ public static class GlobalStateChannel
         long,
         TaskCompletionSource<GlobalCommandResult>
     > PendingCommands = new Dictionary<long, TaskCompletionSource<GlobalCommandResult>>();
+
+    // SE-2104: the commands sent to a World Authority over the node link and not answered yet. A Gateway swap replaces
+    // the Gateway process while they wait: those it held are gone with it, so they go again once the link is back.
+    private static readonly Dictionary<long, Envelope> UnansweredCommands =
+        new Dictionary<long, Envelope>();
     private static long m_commandSequence;
+    private static long m_resentCommands;
     private static long m_linkEpoch;
     private static long m_resyncGeneration;
     private static long m_received;
@@ -320,8 +326,14 @@ public static class GlobalStateChannel
                     AuthorityQueue.Enqueue(command);
                 }
             }
-            else if (!TrySend(command))
-                throw new InvalidOperationException("Global-state node link is disconnected");
+            else
+            {
+                lock (Sync)
+                    UnansweredCommands[sequence] = command;
+                // SE-2104: during a freeze the link may be down for a Gateway swap; the command goes once it is back.
+                if (!TrySend(command) && !m_frozen)
+                    throw new InvalidOperationException("Global-state node link is disconnected");
+            }
             long waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             bool answered = WaitThroughFreeze(pending.Task, timeoutMilliseconds);
             // SE-1883: a game thread waiting for the World Authority shows in the hitch line as wa_wait.
@@ -342,7 +354,10 @@ public static class GlobalStateChannel
         finally
         {
             lock (Sync)
+            {
                 PendingCommands.Remove(sequence);
+                UnansweredCommands.Remove(sequence);
+            }
         }
     }
 
@@ -542,6 +557,7 @@ public static class GlobalStateChannel
                 received = m_received,
                 rejected = m_rejected,
                 pendingCommands = PendingCommands.Count,
+                resentCommands = Interlocked.Read(ref m_resentCommands),
                 pendingResync = PendingResync.OrderBy(x => x).ToArray(),
                 queuedAuthorityMessages = AuthorityQueue.Count,
                 queuedReplicaMessages = ReplicaQueue.Count,
@@ -1183,10 +1199,50 @@ public static class GlobalStateChannel
         }
     }
 
+    private static string m_gatewayInstance;
+    private static volatile bool m_swappedGateway;
+
+    /// <summary>SE-2104, from every heartbeat: the Gateway process that answered. Another one inside a freeze is a
+    /// Gateway swap. Behind gateway-rs the node link stays up through it while the frames sent meanwhile were dropped,
+    /// so the unanswered commands go again here as well as when a link comes back: at every heartbeat until the new
+    /// Gateway thaws, since its relay may not have been connected yet. A command that arrives twice is answered once.</summary>
+    internal static void GatewayInstanceSeen(string instance)
+    {
+        string previous = Interlocked.Exchange(ref m_gatewayInstance, instance);
+        if (previous != null && previous != instance && FreezeHolds)
+            m_swappedGateway = true;
+        if (!m_swappedGateway)
+            return;
+        if (m_frozen)
+            ResendUnanswered("gateway_instance");
+        else
+            m_swappedGateway = false;
+    }
+
+    private static void ResendUnanswered(string reason)
+    {
+        Envelope[] resend;
+        lock (Sync)
+            resend = UnansweredCommands.Values.ToArray();
+        if (resend.Length == 0)
+            return;
+        int sent = resend.Count(TrySend);
+        Interlocked.Add(ref m_resentCommands, sent);
+        Console.WriteLine(
+            "[ClusterPlugin] global_freeze resent_commands="
+                + sent
+                + " unanswered="
+                + resend.Length
+                + " reason="
+                + reason
+        );
+    }
+
     private static void LinkChanged(bool connected)
     {
         if (ClusterRuntime.IsWorldAuthority)
             return;
+        bool resend;
         lock (Sync)
         {
             m_linkEpoch++;
@@ -1196,7 +1252,11 @@ public static class GlobalStateChannel
             foreach (string subsystem in SnapshotHandlers.Keys)
                 PendingResync.Add(subsystem);
             m_nextResync = 0;
+            // SE-2104: a link back inside a freeze is a Gateway swap. The old Gateway held these and exited.
+            resend = FreezeHolds;
         }
+        if (resend)
+            ResendUnanswered("link");
     }
 
     private static void RequestResync(string subsystem, long generation)
@@ -1209,6 +1269,19 @@ public static class GlobalStateChannel
             PendingResync.Add(subsystem);
             m_nextResync = 0;
         }
+    }
+
+    /// <summary>
+    /// SE-2326: whether this node holds a World Authority snapshot of <paramref name="subsystem"/> (always on the World
+    /// Authority itself). A node that has not received one yet does not know the subsystem's state, only that it is
+    /// empty so far.
+    /// </summary>
+    public static bool SnapshotReceived(string subsystem)
+    {
+        if (ClusterRuntime.IsWorldAuthority)
+            return true;
+        lock (Sync)
+            return States.TryGetValue(subsystem, out SubsystemState state) && state.Snapshots > 0;
     }
 
     private static SubsystemState State(string subsystem, long generation)

@@ -2006,7 +2006,13 @@ internal static partial class SelfTest
         );
 
         CostModel live = CostModel.Deployed();
-        CostModel before = live with { SimRatioSustainSeconds = 0, ClientMinGainPerLagSecond = 0 };
+        // SE-2388's saturated-node rule postdates SE-1134 too: the pre-SE-1134 planner had none.
+        CostModel before = live with
+        {
+            SimRatioSustainSeconds = 0,
+            ClientMinGainPerLagSecond = 0,
+            SaturatedNodeLoad = 0,
+        };
         // (a) Known positive: the pre-SE-1134 planner moves Alpha off node-0 on the one 0.78 sample (VOID otherwise).
         var dip = PaceRatioDipShape(0.78);
         RebalancePlan[] old = ChooseRebalancePlans(
