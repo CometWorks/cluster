@@ -56,9 +56,11 @@ public static class GlobalStateChannel
         long,
         TaskCompletionSource<GlobalCommandResult>
     > PendingCommands = new Dictionary<long, TaskCompletionSource<GlobalCommandResult>>();
+
     // SE-2104: the commands sent to a World Authority over the node link and not answered yet. A Gateway swap replaces
     // the Gateway process while they wait: those it held are gone with it, so they go again once the link is back.
-    private static readonly Dictionary<long, Envelope> UnansweredCommands = new Dictionary<long, Envelope>();
+    private static readonly Dictionary<long, Envelope> UnansweredCommands =
+        new Dictionary<long, Envelope>();
     private static long m_commandSequence;
     private static long m_resentCommands;
     private static long m_linkEpoch;

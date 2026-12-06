@@ -130,8 +130,8 @@ internal sealed partial class DirectGateway
                 candidate,
                 "this Gateway",
                 "the new Gateway"
-            )
-            is { } own
+            ) is
+            { } own
         )
             return "compatibility: " + own;
         foreach (NodeRegistration node in live)
@@ -363,8 +363,9 @@ internal sealed partial class DirectGateway
         WorldAuthority authority = _registry!.WorldAuthority();
         NodeRegistration[] nodes = _registry.Nodes();
         bool Linked(NodeRegistration node) =>
-            GetNodeLink(EndpointParser.Parse(node.Endpoint, DirectTransportConstants.DefaultPort))
-                .IsConnected;
+            GetNodeLink(
+                EndpointParser.Parse(node.Endpoint, DirectTransportConstants.DefaultPort)
+            ).IsConnected;
         return nodes.Any(node =>
                 node.Node == authority.Node
                 && node.Epoch == authority.Epoch

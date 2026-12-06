@@ -245,7 +245,9 @@ internal sealed partial class GatewayRegistry
         {
             ManagedDeployment deployment =
                 _state.ManagedDeployment
-                ?? throw new RegistryConflictException("A Gateway swap needs a managed deployment.");
+                ?? throw new RegistryConflictException(
+                    "A Gateway swap needs a managed deployment."
+                );
             if (revision != deployment.Revision)
                 _state.GatewayRevision = revision;
             Persist();

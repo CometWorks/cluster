@@ -46,7 +46,10 @@ internal static partial class SelfTest
             using (GatewayRegistry registry = Open(deployment))
             {
                 registry.AuthorizeGatewayRevision(candidate.Revision);
-                Check(registry.GatewayRevision == candidate.Revision, "the swap records the revision");
+                Check(
+                    registry.GatewayRevision == candidate.Revision,
+                    "the swap records the revision"
+                );
             }
             using (GatewayRegistry registry = Open(candidate))
             {
@@ -71,7 +74,14 @@ internal static partial class SelfTest
                     Open(
                             candidate with
                             {
-                                Slots = [.. deployment.Slots.Take(1), deployment.Slots[1] with { Host = "host-2" }],
+                                Slots =
+                                [
+                                    .. deployment.Slots.Take(1),
+                                    deployment.Slots[1] with
+                                    {
+                                        Host = "host-2",
+                                    },
+                                ],
                             }
                         )
                         .Dispose()
