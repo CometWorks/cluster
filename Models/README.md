@@ -44,6 +44,14 @@ The version and the hash are pinned at the top of that script; change both to up
 
 CI runs `Models/check.sh <Model>`, one job per model folder, on every pull request that touches `Models/` (`.github/workflows/models.yml`).
 
+## Keeping the models current
+
+A model is only worth its runs while it describes the code on `main`. A PR that changes code a model
+covers (each model's README maps its variables and actions to code locations) updates the model, its
+configurations and that map in the same PR. Use the model to validate the change too: model the new
+behavior first, run `Models/check.sh <Model> --all`, and treat an unexpected violation as a defect in
+the change. CI only runs the models when `Models/` changes, so a code-only PR gets no model check.
+
 ## Conventions
 
 Layout:
