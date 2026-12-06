@@ -24,3 +24,8 @@ MainLarge.cfg ClusterPhases pass manual
 FixedLarge.cfg ClusterPhases pass manual
 UnmanagedLarge.cfg ClusterPhases pass manual
 MainLiveLarge.cfg ClusterPhases pass manual
+MainSwap.cfg ClusterPhases pass ci
+MainSwapKill.cfg ClusterPhases pass ci
+MainSwapLive.cfg ClusterPhases pass ci
+UnmanagedSwap.cfg ClusterPhases pass ci
+UnmanagedSwapBoot.cfg ClusterPhases violates:StartReachesServing ci
