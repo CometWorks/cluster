@@ -8991,11 +8991,18 @@ internal static partial class SelfTest
                 _socket.Send(frame);
         }
 
-        public RelayIpcMessage Read(ushort wanted, Func<RelayIpcMessage, bool>? match = null)
+        public RelayIpcMessage Read(ushort wanted, Func<RelayIpcMessage, bool>? match = null) =>
+            Read(wanted, match, 10);
+
+        public RelayIpcMessage Read(
+            ushort wanted,
+            Func<RelayIpcMessage, bool>? match,
+            double seconds
+        )
         {
             byte[] buffer = new byte[RelayIpcServer.MaximumMessage];
             Stopwatch waited = Stopwatch.StartNew();
-            while (waited.Elapsed < TimeSpan.FromSeconds(10))
+            while (waited.Elapsed < TimeSpan.FromSeconds(seconds))
             {
                 int read = _socket.Receive(buffer);
                 var message = new RelayIpcMessage(
