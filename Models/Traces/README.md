@@ -197,7 +197,7 @@ runs of 2026-12-04. These builds send the prepare and the import to the target a
 (`prepared with=import` on the Gateway). The region link is cut, the Gateway gives up, and the
 target handles the call 30 s later: prepare and import in one go. In the model the import is a
 second request that the Gateway sends only after the prepare was answered, so an import after an
-unanswered prepare has no behavior. In the 6 oldest of them (builds up to 2026-12-04 11:00 UTC) the
+unanswered prepare has no behavior. In the 6 oldest of them (runs started before 11:00 UTC) the
 source was already thawed when the target imported, which is the late import PR 263 fences; the 11
 newer ones hold the source frozen (`source-held`) until the target discarded.
 
