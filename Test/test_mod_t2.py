@@ -244,6 +244,44 @@ class Multiregion(unittest.TestCase):
         t2.abort_on_multiregion(done, seen, every=0.01)
         self.assertEqual(seen, [])
 
+    def test_a_worker_runs_more_than_one_mod(self):
+        # SE-1846: the abort watcher's event once shadowed the finished-id set, and every
+        # worker died with a TypeError after its first mod.
+        with tempfile.TemporaryDirectory() as temp:
+            corpus, results, queue = (
+                Path(temp, "corpus"),
+                Path(temp, "r"),
+                Path(temp, "q.tsv"),
+            )
+            ids = ["11", "22"]
+            for i in ids:
+                (corpus / "244850" / i).mkdir(parents=True)
+                (corpus / "244850" / i / "mod.sbc").touch()
+            (corpus / "catalogue.tsv").write_text("id\trequires\n11\t\n22\t\n")
+            queue.write_text("rank\tid\ttitle\tverdict\n1\t11\ta\tA\n2\t22\tb\tA\n")
+            argv = [
+                "mod_t2_pilot.py",
+                str(corpus),
+                str(results),
+                "--catalog",
+                str(queue),
+            ]
+            argv += ["--queue", str(queue)]
+            stubs = {
+                "preflight": lambda r: None,
+                "build_plugin": lambda name, d: d,
+                "make_baseline": lambda *a: {},
+                "hold_for_multiregion": lambda r: None,
+                "disk_guard": lambda *a: None,
+                "multiregion_seen": lambda: None,
+                "run_mod": lambda *a: ({}, {}),
+                "verdict": lambda *a: ("SAME", "", "", ""),
+                "hub_fetch_failed": lambda f: False,
+            }
+            with patch("sys.argv", argv), patch.multiple(t2, **stubs):
+                t2.main()
+            self.assertEqual([r["id"] for r in t2.read_tsv(results / "t2.tsv")], ids)
+
 
 class RunRoot(unittest.TestCase):
     def test_only_the_instances_github_links_stay(self):

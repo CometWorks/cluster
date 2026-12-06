@@ -1116,9 +1116,9 @@ def main():
             if not claim(claims, row["id"]):
                 continue  # another worker on this results folder has it, or it is done
             folder = args.results / f"T2-{row['id']}"
-            done, seen = threading.Event(), []
+            finished, seen = threading.Event(), []
             watch = threading.Thread(
-                target=abort_on_multiregion, args=(done, seen), daemon=True
+                target=abort_on_multiregion, args=(finished, seen), daemon=True
             )
             watch.start()
             try:
@@ -1129,7 +1129,7 @@ def main():
                     plugins,
                 )
             finally:
-                done.set()
+                finished.set()
                 watch.join()
             result, probes, detail, soft = verdict(facts, baseline, folder)
             if seen:
