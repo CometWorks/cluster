@@ -379,8 +379,9 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
     if len(hosts) != len(spec["hosts"]) or host_id not in hosts or spec["gatewayHost"] not in hosts:
         raise ValueError("invalid host inventory")
     nodes = spec["nodes"]
-    if not 2 <= len(nodes) <= 256 or sum(node["role"] == "WA" for node in nodes) != 1:
-        raise ValueError("deployment requires regular nodes and exactly one World Authority")
+    authorities = sum(node["role"] == "WA" for node in nodes)
+    if not 2 <= len(nodes) <= 256 or authorities not in (1, 2):
+        raise ValueError("deployment requires regular nodes and one World Authority, or two with a warm standby")
     if len({name(node["slotKey"]) for node in nodes}) != len(nodes) or len({name(node["nodeId"]) for node in nodes}) != len(nodes):
         raise ValueError("duplicate node or slot")
     if len({node["catalogSlot"] for node in nodes}) != len(nodes):
@@ -553,7 +554,10 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                     "CLUSTER_CONTROL_BIND": node["control"].rpartition(":")[0].strip("[]"),
                     "CLUSTER_CONTROL_PORT": str(endpoint(node["control"])), "CLUSTER_NODE_EPOCH": str(node["catalogSlot"]),
                     "CLUSTER_DATA_ROOT": str(slot_dir / "data"), "CLUSTER_PLUGIN_CONFIGURATION": str(destination / config_relative / "canonical.json"),
-                    "CLUSTER_PLUGIN_CONFIGURATION_SHA256": digest(canonical)},
+                    "CLUSTER_PLUGIN_CONFIGURATION_SHA256": digest(canonical),
+                    # SE-2155: with two World Authority slots both start as the warm standby; the first one to ask
+                    # is promoted because no World Authority serves yet, the other one waits for a swap or failover.
+                    **({"CLUSTER_WA_STANDBY": "1"} if role == "wa" and authorities == 2 else {})},
                 "secretEnvironment": {"CLUSTER_JOIN_TOKEN": join_ref, "CLUSTER_ADMIN_TOKEN": admin_ref},
                 "reservedPorts": [endpoint(node["backend"]), endpoint(node["control"])], "readyTimeoutSeconds": 600})
         gateway = None
