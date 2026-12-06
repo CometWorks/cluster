@@ -411,6 +411,11 @@ internal static class PbTestHarness
                 foreach (MyProgrammableBlock pb in grid.GetFatBlocks<MyProgrammableBlock>())
                     pb.ChangeOwner(other, MyOwnershipShareModeEnum.Faction);
                 return new { op };
+            case "enable":
+                // SE-2391: turn the PBs a quota took off back on, as their player would
+                foreach (MyProgrammableBlock pb in grid.GetFatBlocks<MyProgrammableBlock>())
+                    pb.Enabled = true;
+                return new { op };
             default:
                 throw new ArgumentException("Unknown op " + op);
         }

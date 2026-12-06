@@ -129,6 +129,24 @@ configuration, holds nothing and runs dormant (4 Hz) until it is needed.
   a released slot is served through a live node of that slot's host when it comes back. Rows of slots still in the
   inventory stay (#1210).
 
+### Standby World Authority (SE-2155)
+
+The inventory may hold a second World Authority slot, the warm standby of
+[WorldAuthoritySwap.md](WorldAuthoritySwap.md). `prepare` then starts both World Authority slots with
+`CLUSTER_WA_STANDBY=1`: both park before they register, the first one to ask is promoted because no World Authority
+serves yet, and the other one waits. A failover or a swap moves the World Authority to whichever slot holds the
+standby, so neither slot is the World Authority for good. The cluster serves once every regular slot and one World
+Authority slot serve; the standby never registers until it is promoted. A third World Authority slot is refused.
+
+While parked, the standby's receipt (below) has epoch 0 and `standby: true`, and Host keeps the process past its
+ready deadline; once the standby registers, the deadline counts from then. A roll's start assigns the candidate to
+every World Authority slot that does not hold the World Authority, so Host restarts the parked standby on the
+candidate. After a swap the old World Authority exits with 0 and its slot comes back as the next standby on the
+revision it is assigned, the deployment's: the way back. When the cluster stops, the Gateway answers the standby's
+next poll with `Stop`, and it exits with 0.
+
+Release capability `managedStandbyWorldAuthority: 1` declares this. Quasar checks it before it adds the slot.
+
 ### Rotation (SE-1168)
 
 The Gateway recycles the regular nodes of a managed deployment itself: a node process grows the longer it runs, and no
@@ -166,9 +184,23 @@ serve; Quasar checks the capability before it writes a spare into a specificatio
 
 A roll moves the regular nodes onto a candidate revision one at a time while the cluster keeps serving. Quasar
 prepares the candidate as a whole new bundle that differs from the deployment in one component (the cluster's node
-plugins, one other plugin, or a plugin's configuration), stages it on every Host next to the active bundle, and then
-starts the roll here. The Gateway and the World Authority keep running on the deployment's revision; the Gateway, mods,
-the world seed and the Dedicated Server still need the full-stop update.
+plugins, one other plugin, a plugin's configuration, or one world mod), stages it on every Host next to the active
+bundle, and then starts the roll here. The Gateway and the World Authority keep running on the deployment's revision;
+the world seed, the world's mod list and the Dedicated Server still need the full-stop update. The World Authority
+moves by a swap ([WorldAuthoritySwap.md](WorldAuthoritySwap.md)) and the Gateway by a Gateway swap
+([GatewaySwap.md](GatewaySwap.md)).
+
+A mod rolls (SE-2154) only when the world keeps its mod list and the new mod build changes nothing but scripts and
+client assets, since nodes on both revisions must agree on definitions, models and world data. Host refreshes a slot's
+`data/Mods` from the bundle the slot spawns from, so a node on the candidate loads the new build and a node started on
+the deployment's revision again (a rollback) loads the old one. Clients and the World Authority see the mod list in
+the world's settings, which a roll leaves alone.
+
+A Gateway swap starts the next Gateway from the candidate's bundle, whose `managed.json` names the candidate revision
+under the same start generation. The swap records that revision as `GatewayRevision` in the registry first; a Gateway
+started with it keeps the deployment's revision for the nodes and their admission. Any other revision under the same
+generation is still refused. A Gateway started from the deployment's own bundle clears `GatewayRevision`, and so does a
+new generation.
 
 `POST /admin/v1/roll {candidate}` records the candidate in the registry state (`ManagedRoll`), so a Gateway restart
 continues the round. From then on admission accepts both revisions: a node whose `CLUSTER_CONFIG_HASH` and canonical
@@ -273,7 +305,8 @@ The runtime atomically publishes `CLUSTER_PROCESS_IDENTITY_PATH` after registrat
 readiness. Its receipt binds cluster, slot, launch attempt, PID, node, Registry epoch,
 deployment revision, readiness and failure. Right before a plugin-decided exit (finished
 drain, empty World Authority, fence) the runtime writes the receipt once more with the exit
-code, so the Host can report a clean exit (code 0) as `Gone` instead of `Failed`. `CLUSTER_NODE_EPOCH` remains a catalog slot,
+code, so the Host can report a clean exit (code 0) as `Gone` instead of `Failed`. A parked standby World
+Authority publishes a receipt before it registers, with epoch 0 and `standby: true` (SE-2155). `CLUSTER_NODE_EPOCH` remains a catalog slot,
 never a Registry incarnation. Canonical SDK configuration is checked before readiness
 and periodically on the game thread. Drift removes eligibility and asks Registry to
 drain; Host executes the resulting fenced stop rather than inventing a restart policy.
