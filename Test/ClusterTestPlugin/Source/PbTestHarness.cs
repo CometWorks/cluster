@@ -8,13 +8,16 @@ using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.EntityComponents;
 using Sandbox.Game.Multiplayer;
 using Sandbox.ModAPI;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Game.ObjectBuilders.ComponentSystem;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
+using VRage.Serialization;
 using VRageMath;
 
 namespace ClusterTestPlugin;
@@ -23,12 +26,22 @@ namespace ClusterTestPlugin;
 /// SE-855 test seam: programmable blocks that really run scripts on a node, for testing the Performance plugin's
 /// parallel PB phase on a cluster (scenarios_pb_worker.py). A station is a line of armor with a battery on each end,
 /// an antenna, an LCD, lights and the PBs, so that razing the middle of the line splits it in two working grids.
+/// SE-2383 (pb_offline_scenario.py) spawns PBs disabled or with an argument and custom data, reads them back with their
+/// UpdateFrequency, and takes the same station as XML (/pb-test-builder) for a stock server's world.
 /// </summary>
 internal static class PbTestHarness
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    private sealed record PbSpec(string Name, string Program, string Storage);
+    /// <summary>SE-2383: Enabled, Argument (the terminal's run argument) and CustomData default to on and empty.</summary>
+    private sealed record PbSpec(
+        string Name,
+        string Program,
+        string Storage,
+        bool? Enabled = null,
+        string Argument = null,
+        string CustomData = null
+    );
 
     private sealed record StationSpec(
         string Name,
@@ -41,6 +54,7 @@ internal static class PbTestHarness
     private static readonly FieldInfo Instance = Field("m_instance");
     private static readonly FieldInfo Termination = Field("m_terminationReason");
     private static readonly FieldInfo ProgramData = Field("m_programData");
+    private static readonly FieldInfo ScriptComponent = Field("m_scriptComponent");
     private static readonly MethodInfo Recompile = typeof(MyProgrammableBlock).GetMethod(
         "Recompile",
         BindingFlags.NonPublic | BindingFlags.Instance
@@ -60,6 +74,23 @@ internal static class PbTestHarness
                     JsonSerializer.Deserialize<StationSpec>(TestRoutes.Body(context), JsonOptions)
                     ?? throw new ArgumentException("Missing spawn body");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Spawn(spec)));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/pb-test-builder",
+            context =>
+            {
+                StationSpec spec =
+                    JsonSerializer.Deserialize<StationSpec>(TestRoutes.Body(context), JsonOptions)
+                    ?? throw new ArgumentException("Missing spawn body");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        new { xml = Serialize(Build(spec, Vector3D.Zero)) }
+                    )
+                );
             }
         );
         TestRoutes.Add(
@@ -103,6 +134,26 @@ internal static class PbTestHarness
         );
     }
 
+    /// <summary>A terminal block's custom data, where vanilla keeps it: its mod storage under the terminal's key.</summary>
+    private static MyObjectBuilder_ComponentContainer CustomData(string text)
+    {
+        var storage =
+            MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_ModStorageComponent>();
+        storage.Storage = new SerializableDictionary<Guid, string>
+        {
+            [new Guid("74DE02B3-27F9-4960-B1C4-27351F2B06D1")] = text,
+        };
+        var container = new MyObjectBuilder_ComponentContainer();
+        container.Components.Add(
+            new MyObjectBuilder_ComponentContainer.ComponentData
+            {
+                TypeId = "MyModStorageComponentBase",
+                Component = storage,
+            }
+        );
+        return container;
+    }
+
     private static T Block<T>(string subtype, int x, int y, long owner, string name = null)
         where T : MyObjectBuilder_CubeBlock, new()
     {
@@ -132,7 +183,28 @@ internal static class PbTestHarness
                 : Vector3D.Normalize(reference - planet.PositionComp.GetPosition());
         Vector3D position =
             reference + up * 20000.0 + Vector3D.CalculatePerpendicularVector(up) * spec.Lateral;
+        MyObjectBuilder_CubeGrid builder = Build(spec, position);
+        MyEntity spawned =
+            MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
+            ?? throw new InvalidOperationException("Could not spawn the station");
+        return new
+        {
+            grid = spawned.EntityId,
+            length = builder.CubeBlocks.Count(b => b.Min.Y == 0),
+        };
+    }
 
+    /// <summary>SE-2383: the station as a sector object, for a stock server's world (the reference save/reload).</summary>
+    private static string Serialize(MyObjectBuilder_CubeGrid builder)
+    {
+        builder.EntityId = MyEntityIdentifier.AllocateId();
+        using var stream = new System.IO.MemoryStream();
+        MyObjectBuilderSerializerKeen.SerializeXML(stream, builder);
+        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private static MyObjectBuilder_CubeGrid Build(StationSpec spec, Vector3D position)
+    {
         var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
         builder.GridSizeEnum = MyCubeSize.Large;
         builder.IsStatic = true;
@@ -202,9 +274,12 @@ internal static class PbTestHarness
                 spec.Owner,
                 pb.Name
             );
-            block.Enabled = true;
+            block.Enabled = pb.Enabled ?? true;
             block.Program = pb.Program;
             block.Storage = pb.Storage ?? "";
+            block.DefaultRunArgument = pb.Argument;
+            if (pb.CustomData != null)
+                block.ComponentContainer = CustomData(pb.CustomData);
             builder.CubeBlocks.Add(block);
         }
 
@@ -218,10 +293,7 @@ internal static class PbTestHarness
         panel.Enabled = true;
         builder.CubeBlocks.Add(panel);
 
-        MyEntity spawned =
-            MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
-            ?? throw new InvalidOperationException("Could not spawn the station");
-        return new { grid = spawned.EntityId, length };
+        return builder;
     }
 
     private static object State() =>
@@ -244,6 +316,11 @@ internal static class PbTestHarness
                     customData = pb.CustomData,
                     info = pb.DetailedInfo?.ToString(),
                     storage = ((IMyProgrammableBlock)pb).StorageData,
+                    enabled = pb.Enabled,
+                    argument = pb.TerminalRunArgument,
+                    frequency = (
+                        ScriptComponent.GetValue(pb) as MyIngameScriptComponent
+                    )?.UpdateFrequency.ToString(),
                 })
                 .ToArray(),
             grids = MyEntities
@@ -333,6 +410,11 @@ internal static class PbTestHarness
             case "owner":
                 foreach (MyProgrammableBlock pb in grid.GetFatBlocks<MyProgrammableBlock>())
                     pb.ChangeOwner(other, MyOwnershipShareModeEnum.Faction);
+                return new { op };
+            case "enable":
+                // SE-2391: turn the PBs a quota took off back on, as their player would
+                foreach (MyProgrammableBlock pb in grid.GetFatBlocks<MyProgrammableBlock>())
+                    pb.Enabled = true;
                 return new { op };
             default:
                 throw new ArgumentException("Unknown op " + op);
