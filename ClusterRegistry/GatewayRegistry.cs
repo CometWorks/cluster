@@ -939,8 +939,15 @@ internal sealed partial class GatewayRegistry : IDisposable
             );
         if (_state.Phase is ClusterPhase.Draining or ClusterPhase.Down)
             throw new RegistryConflictException("Cluster admission is closed");
-        // SE-2095: during a roll the candidate's nodes carry its revision as their config hash.
-        _admission.Validate(request, _state.ManagedRoll?.Candidate);
+        // SE-2095: during a roll the candidate's nodes carry its revision as their config hash. SE-2097: not once the
+        // round rolled back; and after a confirm the deployment's revision is no longer the Gateway's own.
+        _admission.Validate(
+            request,
+            _state.ManagedRoll is { State: not Admin.RollState.RolledBack } roll
+                ? roll.Candidate
+                : null,
+            _state.ManagedDeployment?.Revision
+        );
         RequireReachableFromGateway(request);
     }
 
@@ -10339,7 +10346,7 @@ internal sealed class NodeAdmission
         };
     }
 
-    public void Validate(NodeJoinRequest request, string? alsoAdmittedConfigHash = null)
+    public void Validate(NodeJoinRequest request, params string?[] alsoAdmittedConfigHashes)
     {
         if (!AcceptsToken(request.Token ?? string.Empty))
             Reject("join token");
@@ -10349,13 +10356,9 @@ internal sealed class NodeAdmission
             Reject("world identity");
         if (
             !string.Equals(request.ClusterConfigHash, _clusterConfigHash, StringComparison.Ordinal)
-            && (
-                alsoAdmittedConfigHash == null
-                || !string.Equals(
-                    request.ClusterConfigHash,
-                    alsoAdmittedConfigHash,
-                    StringComparison.Ordinal
-                )
+            && !alsoAdmittedConfigHashes.Any(hash =>
+                hash != null
+                && string.Equals(request.ClusterConfigHash, hash, StringComparison.Ordinal)
             )
         )
             Reject("cluster config hash");
