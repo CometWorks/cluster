@@ -48,3 +48,7 @@ the primary one with `[lobby-spawn]` in its Custom Data. See `Docs/Gateway/Lobby
 Package `0.18.0` adds capability `partitionAt=v1`: `PartitionAtPosition` for `GET /admin/v1/partitions/at?x=&y=&z=`,
 the partition (online or offline) whose envelope holds a world position, or the nearest one, with its
 node and the distance to the envelope. See `Docs/Gateway/AdminAPI.md` "Partition at a position".
+
+Package `0.19.0` adds `GridCensusContract.cs` and capability `gridCensus=v1`: `GET /admin/v1/grids?owner=&partition=`
+answers `GridCensus`, every grid online (from the last complete partition report pass) and in offline partitions (as at
+their freeze), one `GridCensusRow` per grid. See `Docs/Gateway/AdminAPI.md` "Grid census".

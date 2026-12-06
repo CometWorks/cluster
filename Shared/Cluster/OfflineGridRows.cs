@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text;
+using System.Text.Json;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
@@ -59,6 +62,43 @@ internal static class OfflineGridRows
                     };
             })
             .ToArray();
+    }
+
+    /// <summary>
+    /// Game thread: the partition report's "grids" (PartitionManager.ReportJson) for the registry's grid census
+    /// (ClusterRegistry/GridCensus.cs): the live grids among the members as the rows above without the costly facts.
+    /// Whole metres.
+    /// </summary>
+    public static string RowsJson(IEnumerable<long> members)
+    {
+        StringBuilder rows = null;
+        foreach (long member in members)
+        {
+            if (
+                !MyEntities.TryGetEntityById(member, out MyEntity entity)
+                || entity is not MyCubeGrid grid
+                || grid.Closed
+                || grid.MarkedForClose
+            )
+                continue;
+            VRageMath.Vector3D position = grid.PositionComp.GetPosition();
+            (rows ??= new StringBuilder())
+                .Append(rows.Length == 0 ? "" : ",")
+                .AppendFormat(
+                    CultureInfo.InvariantCulture,
+                    "{{\"id\":{0},\"n\":{1},\"l\":{2},\"s\":{3},\"b\":{4},\"x\":{5:F0},\"y\":{6:F0},\"z\":{7:F0},\"o\":[{8}]}}",
+                    grid.EntityId,
+                    JsonSerializer.Serialize(grid.DisplayName),
+                    grid.GridSizeEnum == MyCubeSize.Large ? "true" : "false",
+                    grid.IsStatic ? "true" : "false",
+                    grid.BlocksCount,
+                    position.X,
+                    position.Y,
+                    position.Z,
+                    string.Join(',', grid.BigOwners)
+                );
+        }
+        return rows?.ToString() ?? string.Empty;
     }
 
     private static bool Producing(MyTerminalBlock block) =>

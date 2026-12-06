@@ -476,6 +476,7 @@ internal static partial class SelfTest
         ("npc-census", TestNpcCensus),
         ("partition-at", TestPartitionAt),
         ("offline-grids", TestOfflineGrids),
+        ("grid-census", TestGridCensus),
         ("drain-offline", TestDrainOffline),
         ("recovery-homed-elsewhere", TestRecoveryHomedElsewhere),
         ("recovery-home-versions", TestRecoveryHomeVersions),

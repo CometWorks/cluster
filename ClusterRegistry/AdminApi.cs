@@ -53,6 +53,7 @@ internal sealed partial class DirectGateway
         ["partitionAt"] = "v1",
         ["roll"] = "v1",
         ["regions"] = "v1",
+        ["gridCensus"] = "v1",
         ["gatewaySwap"] = "v1",
     };
 
@@ -265,6 +266,16 @@ internal sealed partial class DirectGateway
         )
         {
             AdminPartitionAt(context);
+            return;
+        }
+        if (
+            path.Equals(
+                Admin.AdminProtocol.RoutePrefix + "/grids",
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
+        {
+            AdminGrids(context);
             return;
         }
         if (

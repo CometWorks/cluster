@@ -23,6 +23,7 @@ public static class AdminProtocol
         "GET /admin/v1/world-authority",
         "GET /admin/v1/partitions",
         "GET /admin/v1/partitions/at",
+        "GET /admin/v1/grids",
         "GET /admin/v1/lobby",
         "PUT /admin/v1/lobby",
         "GET /admin/v1/lobby/site",

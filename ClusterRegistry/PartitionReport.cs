@@ -70,7 +70,10 @@ internal sealed record PartitionInfo(
     [property: JsonPropertyName("remoteUsers")] ulong[]? RemoteUsers = null,
     // SE-2195: the top owners of the partition's grids as [steamId, pcu] rows (at most 4), for region
     // affinity (Plan/MultiRegion.md §6.1). Null from a node that predates the field.
-    [property: JsonPropertyName("owners")] ulong[][]? Owners = null
+    [property: JsonPropertyName("owners")] ulong[][]? Owners = null,
+    // The partition's grids as offline rows without the costly facts, for the grid census (GridCensus.cs). Null from a
+    // node that predates the field.
+    [property: JsonPropertyName("grids")] OfflineGrid[]? Grids = null
 );
 
 internal sealed record PartitionSphere(
