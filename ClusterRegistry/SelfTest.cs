@@ -217,6 +217,7 @@ internal static partial class SelfTest
         ("managed-hung-node-kill", TestManagedHungNodeKill),
         ("managed-rotation", TestManagedRotation),
         ("managed-roll", TestManagedRoll),
+        ("managed-standby", TestManagedStandby),
         ("managed-removed-slots", TestManagedRemovedSlots),
         ("managed-configuration-drift", TestManagedConfigurationDrift),
         ("managed-restore", TestManagedRestore),
@@ -234,6 +235,7 @@ internal static partial class SelfTest
         ("global-route", TestGlobalRoute),
         ("authority-fence", TestAuthorityFence),
         ("wa-standby", TestStandby),
+        ("gateway-swap", TestGatewaySwap),
         ("client-placement", TestClientPlacement),
         ("plugin-persistence", TestPluginPersistence),
         ("admin-admission", TestAdminAdmission),
@@ -327,6 +329,7 @@ internal static partial class SelfTest
         ("retiring-loading-client", TestRetiringLoadingClient),
         ("rotation-forced-close", TestRotationForcedClose),
         ("colocation-blocked", TestColocationBlocked),
+        ("saturated-shed", TestSaturatedShed),
         ("node-control-ids", TestNodeControlIds),
         ("node-control-states", TestNodeControlStates),
         ("node-control-policy", TestNodeControlPolicy),
@@ -449,6 +452,7 @@ internal static partial class SelfTest
         ("stranded-partition", TestStrandedPartition),
         ("failed-recovery-backoff", TestFailedRecoveryBackoff),
         ("invariant-audit", TestInvariantAudit),
+        ("invariant-audit-releasing", TestInvariantAuditReleasingSource),
         ("route-over-report", TestRouteOverReport),
         ("drain-sources", TestDrainSources),
         ("drain-marks", TestDrainMarks),
@@ -8999,11 +9003,18 @@ internal static partial class SelfTest
                 _socket.Send(frame);
         }
 
-        public RelayIpcMessage Read(ushort wanted, Func<RelayIpcMessage, bool>? match = null)
+        public RelayIpcMessage Read(ushort wanted, Func<RelayIpcMessage, bool>? match = null) =>
+            Read(wanted, match, 10);
+
+        public RelayIpcMessage Read(
+            ushort wanted,
+            Func<RelayIpcMessage, bool>? match,
+            double seconds
+        )
         {
             byte[] buffer = new byte[RelayIpcServer.MaximumMessage];
             Stopwatch waited = Stopwatch.StartNew();
-            while (waited.Elapsed < TimeSpan.FromSeconds(10))
+            while (waited.Elapsed < TimeSpan.FromSeconds(seconds))
             {
                 int read = _socket.Receive(buffer);
                 var message = new RelayIpcMessage(

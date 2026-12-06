@@ -604,7 +604,13 @@ internal static partial class SelfTest
         // Lost for longer than the hold: its player leaves the main row once the hold ends.
         region.Dispose();
         lost.Restart();
-        main.Read(RelayIpcType.SteamPublish, m => !Players(m.Json).Contains($"{visitor}:"));
+        // Wait as long as the assert below allows: the hold, then up to 1 s for the 1 Hz sweep that ends it and
+        // 1 s for the 1 Hz row push lands at about HoldSeconds + 2, right at Read's default 10 s (SE-2406).
+        main.Read(
+            RelayIpcType.SteamPublish,
+            m => !Players(m.Json).Contains($"{visitor}:"),
+            HoldSeconds + 3
+        );
         double ended = lost.Elapsed.TotalSeconds;
         Note($"lost past the hold: its player left the main row after {ended:F1} s");
         Assert(ended >= HoldSeconds - 1.5 && ended < HoldSeconds + 3);

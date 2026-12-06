@@ -226,13 +226,19 @@ registry lock.
 * **duplicate**: two live incarnations report the same partition WITH members in their latest heartbeats for
   more than 30 s (`CLUSTER_AUDIT_DUPLICATE_SECONDS`). Generation-blind on purpose: a stale copy under an old
   generation is the case to catch (F1/T-0297, T-0307 class). A handover overlaps for about a second.
+  The source of a committed handover whose record is not reconciled yet (its release is pending: the Gateway
+  retries it, then its restart reconciliation does) is not counted as a holder for up to 5 min
+  (`CLUSTER_AUDIT_RELEASING_SECONDS`), with one console line "the source still releasing it" (SE-2407). A source
+  whose game thread hangs in the release keeps reporting its frozen copy, and the Gateway's reconciliation ends
+  it after about a minute. Past the 5 min, or once the record is reconciled, the report counts again.
 * **abandoned**: an unowned row, not recovering, not retired, not offline, with a reachable save, unclaimed for
   10 min (`CLUSTER_AUDIT_ABANDONED_SECONDS`) while a serving regular is up: the section 4 invariant ("abandoned
   by all", T-0295). Stranded rows (no reachable holder) stay with the stranded sweep (ReapUnrecoverable).
 
 Each episode is reported once (event `invariant.violation`, console `INVARIANT VIOLATION <kind>: partition P`),
 listed in `/diag` `registry.invariants` while it holds, and `invariant restored` when it clears; cluster-status
-prints an INVARIANT VIOLATIONS section. Self-test `invariant-audit` (red earned with the audit call removed).
+prints an INVARIANT VIOLATIONS section. Self-tests `invariant-audit` (red earned with the audit call removed) and
+`invariant-audit-releasing` (red earned with the releasing exemption off).
 Not covered: one entity in two DIFFERENT partitions (reports carry member counts, not entity ids), and content
 lost inside an owned partition (an empty Final). The duplicate grace rests on the heartbeat building ownerships
 from `m_owned` plus recovery claims (PartitionPersistence.RegistryLoop): a handover target reports only after

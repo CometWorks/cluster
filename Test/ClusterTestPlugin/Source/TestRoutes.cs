@@ -70,6 +70,7 @@ internal static class TestRoutes
         PluginStorageRoutes.Register();
         PluginStoreRoutes.Register(); // SE-2282 the shared store through the storage service
         PluginBroadcastRoutes.Register();
+        PartitionFreezeRoutes.Register();
         PluginViewRoutes.Register();
         PluginHandoverRoutes.Register();
         PluginOfflineRoutes.Register();
@@ -126,6 +127,7 @@ internal static class TestRoutes
         HeapHoldRoutes.Register(); // SE-1615 managed heap held past the World Authority's wa.heapLimitMb
         AdminSyncRoutes.Register(); // SE-1596 Alt-F10 trash settings and admin weather changes made on a node
         HelmetTestRoutes.Register(); // SE-1976 the server's copy of a client's helmet
+        VoxelFenceRoutes.Register(); // SE-2263 a grid in a fresh pit under a planet surface across a handover
         AddAsyncResultRoute(); // SE-2096 the outcome of a route started with async=1
     }
 

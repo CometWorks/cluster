@@ -281,7 +281,8 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scenarios", nargs="*", help="scenario ids (default: --set)")
     parser.add_argument("--delay", choices=("on", "off", "real"),
-                        help="apply the netem delay for the run; real: a real long link, no netem, latency measured only")
+                        help="apply the netem delay for the run; real: a real long link, no netem, latency measured only "
+                        "(with CLUSTER_MR_REAL_CUT=1 a 0 ms netem tree, which the cut scenarios need)")
     parser.add_argument("--set", choices=("core", "all"), default="core", help="scenario set without ids (core)")
     parser.add_argument(
         "--bed",
@@ -333,6 +334,12 @@ def main(argv: list[str]) -> int:
                 *argv,
             ],
         )
+    # A cut is a netem change (100 % loss), so a real link gets a 0 ms tree for scenarios that cut it, such as
+    # P2-REGION-LINK-HOLD. The suite's own netem calls load the config again: the zeros go through the environment.
+    realcut = real and os.environ.get("CLUSTER_MR_REAL_CUT") == "1"
+    if realcut:
+        for name in ("DELAY_MS", "JITTER_MS", "REMOTE_PAIR_DELAY_MS", "REMOTE_PAIR_JITTER_MS"):
+            os.environ["CLUSTER_MR_" + name] = "0"
     config = load()
     netns = os.environ.get("CLUSTER_MR_BED") == "netns"
     selection = args.scenarios or (CORE if args.set == "core" else [])
@@ -371,9 +378,9 @@ def main(argv: list[str]) -> int:
     suite = None
     code = 1
     try:
-        if not real:  # no qdisc on a real link, and none to clear
+        if not real or realcut:  # no qdisc on a real link without the cut tree, and none to clear
             netem.clear(config)
-        if delay:
+        if delay or realcut:
             netem.apply(config)
             lease.start()
         ok, before = netem.verify(config, delayed=delay, real=real)
@@ -428,7 +435,7 @@ def main(argv: list[str]) -> int:
         after = {}
     finally:
         lease.stopped.set()
-        if not real and not netem.clear(config):
+        if (not real or realcut) and not netem.clear(config):
             print("[rig] WARNING: the delay is still set on a host; run `multiregion/netem.py clear`")
     summary = summarize(results)
     (results / "multiregion-summary.json").write_text(json.dumps(summary, indent=1))
