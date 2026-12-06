@@ -116,6 +116,7 @@ internal static partial class ClusterSelfTest
         ("activate-slices", ActivateSlices),
         ("import-activation-guard", ImportActivationGuardRules),
         ("activate-pacing", ActivatePacing),
+        ("plain-build", PlainBuildPatches),
         ("import-add-diag", ImportAddDiagRules),
         ("residual-shape", ResidualShapeRules),
         ("prepare-scope", PrepareScopeRules),
