@@ -76,7 +76,7 @@ internal sealed partial class GatewayRegistry
             || deployment.StartGeneration == Guid.Empty
             || deployment.Slots is null
             || deployment.Slots.Length is < 2 or > 256
-            || deployment.Slots.Count(slot => slot.Role == NodeRole.WA) != 1
+            || deployment.Slots.Count(slot => slot.Role == NodeRole.WA) is < 1 or > 2 // SE-2155: a second one is the warm standby
             || !deployment.Slots.Any(slot => slot.Role == NodeRole.Regular)
             || deployment.Slots.Any(slot =>
                 string.IsNullOrWhiteSpace(slot.Host)
@@ -382,11 +382,7 @@ internal sealed partial class GatewayRegistry
         if (
             _state.ManagedDeployment is { } deployment
             && _state.Phase == ClusterPhase.Bootstrapping
-            && deployment.Slots.All(slot =>
-                _state.Nodes.TryGetValue(slot.Node, out var node)
-                && node.Serving
-                && ManagedNodeReady(node)
-            )
+            && ManagedSlotsServe(deployment)
         )
         {
             _state.Phase = ClusterPhase.Serving;
@@ -397,6 +393,15 @@ internal sealed partial class GatewayRegistry
             Persist();
         }
     }
+
+    // SE-2155: every regular slot and the World Authority serve. A second World Authority slot is the standby,
+    // which never registers until a swap or failover promotes it.
+    private bool ManagedSlotsServe(ManagedDeployment deployment) =>
+        deployment.Slots.Where(slot => slot.Role == NodeRole.Regular).All(SlotServes)
+        && deployment.Slots.Where(slot => slot.Role == NodeRole.WA).Any(SlotServes);
+
+    private bool SlotServes(ManagedSlot slot) =>
+        _state.Nodes.TryGetValue(slot.Node, out var node) && node.Serving && ManagedNodeReady(node);
 
     private bool ManagedNodeReady(NodeRegistration node) =>
         _state.ManagedDeployment is not { } deployment
