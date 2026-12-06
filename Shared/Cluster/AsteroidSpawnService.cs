@@ -93,6 +93,15 @@ internal static class AsteroidSpawnService
     /// asteroid on it. A node that starts on an empty data root learns a dispatched asteroid only from that list, and
     /// its voxel catch-up has nothing to wait for until the asteroid is in the session.
     /// </summary>
+    /// <summary>SE-2326: the node has the World Authority's list and is still loading an asteroid on it.</summary>
+    internal static bool Loading(Func<string, bool> loaded)
+    {
+        if (!GlobalStateChannel.SnapshotReceived(Subsystem))
+            return false;
+        lock (Sync)
+            return !Specs.All(loaded);
+    }
+
     internal static bool Settled(Func<string, bool> loaded)
     {
         if (!GlobalStateChannel.SnapshotReceived(Subsystem))

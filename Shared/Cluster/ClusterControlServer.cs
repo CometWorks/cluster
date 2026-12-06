@@ -430,6 +430,9 @@ internal sealed partial class ClusterControlServer
                                 detail = ClusterRuntime.NodeStateDetail,
                                 pid = Environment.ProcessId,
                                 attached = m_partitions != null,
+                                // SE-2345: owned partitions whose local saves the catalogue does not have.
+                                catalogueLag = m_persistence?.CatalogueLagging()
+                                    ?? Array.Empty<object>(),
                             }
                         )
                     )
@@ -445,7 +448,9 @@ internal sealed partial class ClusterControlServer
             {
                 if (context.Request.HttpMethod == "PUT")
                 {
-                    using StreamReader reader = new StreamReader(context.Request.InputStream);
+                    using StreamReader reader = new StreamReader(
+                        new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                    );
                     string body = reader.ReadToEnd();
                     try
                     {
@@ -971,7 +976,9 @@ internal sealed partial class ClusterControlServer
                         ?? throw new ArgumentException("Missing entityId query parameter"),
                     CultureInfo.InvariantCulture
                 );
-                using StreamReader routeReader = new StreamReader(context.Request.InputStream);
+                using StreamReader routeReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 using JsonDocument routeBody = JsonDocument.Parse(routeReader.ReadToEnd());
                 Vector3D[] routePositions = routeBody
                     .RootElement.GetProperty("positions")
@@ -1097,7 +1104,7 @@ internal sealed partial class ClusterControlServer
             {
                 ClusterRespawnExecution request =
                     JsonSerializer.Deserialize<ClusterRespawnExecution>(
-                        context.Request.InputStream,
+                        ClusterProtocol.HttpListenerBodyRead.ReadAll(context),
                         new JsonSerializerOptions { PropertyNameCaseInsensitive = true }
                     ) ?? throw new ArgumentException("Request body is required");
                 ClusterSeams.BeforeRespawnExecute?.Invoke(request);
@@ -1462,7 +1469,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/spawn-execute", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader spawnReader = new StreamReader(context.Request.InputStream);
+                using StreamReader spawnReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 ClusterSpawnRequest spawnRequest = SpawnDirectorCodec.ReadRequest(
                     spawnReader.ReadToEnd()
                 );
@@ -1477,7 +1486,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/igc-deliver", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader igcReader = new StreamReader(context.Request.InputStream);
+                using StreamReader igcReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 ClusterIgcDelivery[] igcDeliveries = IgcDeliveryCodec.ReadRequest(
                     igcReader.ReadToEnd()
                 );
@@ -1507,7 +1518,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/mod-deliver", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader modReader = new StreamReader(context.Request.InputStream);
+                using StreamReader modReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 ClusterModDelivery modDelivery = ClusterModChannelCodec.Read(modReader.ReadToEnd());
                 string result = Invoke(() =>
                     JsonSerializer.Serialize(ClusterModChannelService.Deliver(modDelivery))
@@ -1648,7 +1661,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/encounter-execute", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader encounterReader = new StreamReader(context.Request.InputStream);
+                using StreamReader encounterReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 ClusterEncounterRequest encounterRequest = EncounterDirectorCodec.ReadRequest(
                     encounterReader.ReadToEnd()
                 );
@@ -1678,7 +1693,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/transfer-offer-execute", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader offerReader = new StreamReader(context.Request.InputStream);
+                using StreamReader offerReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 string offerPayload = offerReader.ReadToEnd();
                 string result = Invoke(() =>
                     JsonSerializer.Serialize(GridTransferService.ExecuteOffer(offerPayload))
@@ -1691,7 +1708,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/transfer-accept-execute", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader acceptReader = new StreamReader(context.Request.InputStream);
+                using StreamReader acceptReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 string acceptPayload = acceptReader.ReadToEnd();
                 string result = Invoke(() =>
                     JsonSerializer.Serialize(GridTransferService.ExecuteAccept(acceptPayload))
@@ -1775,7 +1794,9 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/drop-container-execute", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using StreamReader dropReader = new StreamReader(context.Request.InputStream);
+                using StreamReader dropReader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 ClusterDropContainerRequest dropRequest = DropContainerDirectorCodec.ReadRequest(
                     dropReader.ReadToEnd()
                 );
@@ -1948,10 +1969,8 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/voxel-journal/append", StringComparison.OrdinalIgnoreCase)
             )
             {
-                using MemoryStream stream = new MemoryStream();
-                context.Request.InputStream.CopyTo(stream);
                 VoxelJournalCodec.Entry entry = VoxelJournalService.Instance.Accept(
-                    stream.ToArray()
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
                 );
                 WriteText(
                     context,
@@ -2654,16 +2673,9 @@ internal sealed partial class ClusterControlServer
                     const int limit = 512 * 1024 * 1024;
                     if (context.Request.ContentLength64 > limit)
                         throw new ArgumentException("Save upload exceeds 512 MiB");
-                    using var stream = new MemoryStream();
-                    byte[] chunk = new byte[65536];
-                    int read;
-                    while ((read = context.Request.InputStream.Read(chunk, 0, chunk.Length)) > 0)
-                    {
-                        if (stream.Length + read > limit)
-                            throw new ArgumentException("Save upload exceeds 512 MiB");
-                        stream.Write(chunk, 0, read);
-                    }
-                    source = PartitionSaveFile.Read(stream.ToArray());
+                    source = PartitionSaveFile.Read(
+                        ClusterProtocol.HttpListenerBodyRead.ReadAll(context, limit)
+                    );
                 }
                 else
                     source = m_persistence.ReadOfflineFinal(
@@ -2747,9 +2759,7 @@ internal sealed partial class ClusterControlServer
                 {
                     // Cross-host repair: the replacement save arrives as the request body instead of a
                     // node-local path.
-                    using MemoryStream repairStream = new MemoryStream();
-                    context.Request.InputStream.CopyTo(repairStream);
-                    repairBytes = repairStream.ToArray();
+                    repairBytes = ClusterProtocol.HttpListenerBodyRead.ReadAll(context);
                     if (repairBytes.Length == 0)
                         throw new ArgumentException(
                             "Missing path query parameter or uploaded save body"
@@ -2798,9 +2808,7 @@ internal sealed partial class ClusterControlServer
                     Write(context, 200, "application/json", Encoding.UTF8.GetBytes(closed));
                     return;
                 }
-                using MemoryStream restoreStream = new MemoryStream();
-                context.Request.InputStream.CopyTo(restoreStream);
-                byte[] restoreBytes = restoreStream.ToArray();
+                byte[] restoreBytes = ClusterProtocol.HttpListenerBodyRead.ReadAll(context);
                 if (restoreBytes.Length == 0)
                     throw new ArgumentException("Missing uploaded save body");
                 // collisions=strip imports without the sub-entities whose ids are already live. Absent, a
@@ -3042,7 +3050,9 @@ internal sealed partial class ClusterControlServer
             {
                 // A dormant spare's first inbound transfer: full frame rate before the phase runs.
                 ClusterRuntime.Wake();
-                using StreamReader reader = new StreamReader(context.Request.InputStream);
+                using StreamReader reader = new StreamReader(
+                    new MemoryStream(ClusterProtocol.HttpListenerBodyRead.ReadAll(context))
+                );
                 string state = reader.ReadToEnd();
                 Guid? transferId = OptionalTransferId(context);
                 ulong? partition = OptionalPartition(context, transferId);
@@ -3067,12 +3077,7 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/import", StringComparison.OrdinalIgnoreCase)
             )
             {
-                byte[] body;
-                using (MemoryStream ms = new MemoryStream())
-                {
-                    context.Request.InputStream.CopyTo(ms);
-                    body = ms.ToArray();
-                }
+                byte[] body = ClusterProtocol.HttpListenerBodyRead.ReadAll(context);
                 ulong partition = ulong.Parse(
                     context.Request.QueryString["partition"]
                         ?? throw new ArgumentException("Missing partition query parameter")
@@ -3111,6 +3116,9 @@ internal sealed partial class ClusterControlServer
                             ?? throw new ArgumentException("fetchFrom needs a sha256")
                     );
                 int count = Import(body, partition, transferId, generation);
+                // SE-2263: the Gateway commits (thaws the grids) only after this answer.
+                if (transferId.HasValue)
+                    VoxelJournalService.Instance?.WaitForFence(transferId.Value, partition);
                 WriteText(context, 200, "imported " + count + " entities\n");
                 return;
             }
@@ -4032,6 +4040,14 @@ internal sealed partial class ClusterControlServer
                         + partitionId
                         + " has an unanswered registry apply: capture refused"
             );
+        // SE-2311: a recovery load still adopting its slices has not set the partition's generation, so the check below
+        // refused the transfer with a 500 that counted toward the handover backoff. Nothing is frozen yet: 409, retry.
+        if (transferId.HasValue && m_persistence.RecoveryLoading(partitionId))
+            throw new RegistryApplyPendingException(
+                "Partition "
+                    + partitionId
+                    + " is still loading from its recovery claim: capture refused, retry"
+            );
         PartitionManager.Partition partition = m_partitions.Get(partitionId);
         // ClientPartitions lists every ONLINE player controlling an entity here, and a disconnected
         // player's body re-binds as an online player on every warm boot - which made any partition
@@ -4129,7 +4145,9 @@ internal sealed partial class ClusterControlServer
                 pluginStates = PluginHandoverService.Leaving(
                     transfer.PluginGrids,
                     fast,
-                    transfer.Asleep
+                    transfer.Asleep,
+                    // SE-2263: after the freeze, so the drills have stopped cutting.
+                    VoxelJournalService.Instance?.CaptureFence(entities)
                 );
             }
             byte[] networkState = System.Text.Encoding.UTF8.GetBytes(
@@ -7038,6 +7056,14 @@ internal sealed partial class ClusterControlServer
             bool.TryParse(context.Request.QueryString["clientless"], out bool parsedClientless)
             && parsedClientless;
         ulong[] expected = ParseClients(context.Request.QueryString["clients"]);
+        if (transferId.HasValue)
+        {
+            PluginHandoverService.Split(state, out string preparedStates);
+            VoxelJournalService.Instance?.ExpectFence(
+                transferId.Value,
+                PluginHandoverService.VoxelFence(preparedStates)
+            );
+        }
         InvokePhase(
             "prepare_import",
             transferId,

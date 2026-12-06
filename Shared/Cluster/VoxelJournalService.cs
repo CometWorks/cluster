@@ -23,7 +23,7 @@ using VRageMath;
 
 namespace ClusterPlugin;
 
-internal sealed class VoxelJournalService
+internal sealed partial class VoxelJournalService
 {
     private readonly object m_lock = new();
     private readonly Dictionary<string, SortedDictionary<long, VoxelJournalCodec.Entry>> m_entries =
@@ -233,12 +233,16 @@ internal sealed class VoxelJournalService
     /// <summary>SE-2326: entries the World Authority holds past this node's applied watermarks, from the last tails read.</summary>
     private long m_lagEntries;
 
+    /// <summary>SE-2326: journal entries fetched since start; with the applied count, the catch-up wait's progress.</summary>
+    private long m_fetchedSinceStart;
+
     /// <summary>A lag up to this many entries is live traffic in flight, not a replica behind.</summary>
     private const long BehindEntries = 64;
 
     /// <summary>
-    /// SE-2326: this replica has not drained every storage once yet, or the World Authority holds more than
-    /// <see cref="BehindEntries"/> entries it has not applied. Not on the World Authority itself.
+    /// SE-2326: this replica has not drained every storage once yet, the World Authority holds more than
+    /// <see cref="BehindEntries"/> entries it has not applied, or an asteroid the cluster knows is not loaded yet. Not
+    /// on the World Authority itself.
     /// </summary>
     public bool Behind =>
         !ClusterRuntime.IsWorldAuthority
@@ -247,6 +251,7 @@ internal sealed class VoxelJournalService
             || !m_storages.Keys.All(m_drained.ContainsKey)
             || !AsteroidSpawnService.Settled(m_storages.ContainsKey)
         );
+
     private const int MaxInboundQueue = 1024;
 
     /// <summary>
@@ -320,6 +325,7 @@ internal sealed class VoxelJournalService
         else
         {
             m_outbox = new VoxelOutbox(Path.Combine(m_root, "outbox"));
+            LoadQueuedOperations();
             LoadCatalogBases();
             new Thread(SyncLoop) { IsBackground = true, Name = "ClusterVoxelJournal" }.Start();
         }
@@ -549,11 +555,12 @@ internal sealed class VoxelJournalService
     /// for it is always a settled one, which is what the replicas converge to.
     /// </para>
     /// </summary>
-    private void FlushDirty()
+    private void FlushDirty(ISet<string> force = null)
     {
         (string Storage, DirtyRange Range)[] pending;
         lock (m_dirty)
             pending = m_dirty
+                .Where(entry => force == null || force.Contains(entry.Key))
                 .SelectMany(entry => entry.Value.Select(range => (entry.Key, range)))
                 .ToArray();
         foreach ((string storage, DirtyRange dirty) in pending)
@@ -588,7 +595,12 @@ internal sealed class VoxelJournalService
                 Convert.ToHexString(SHA256.HashData(content))
                 + Convert.ToHexString(SHA256.HashData(material));
             bool settled = expected != null && hash == expected;
-            bool publish = settled || ticks >= MaxDirtyTicks || count >= MaxDirtyVoxels;
+            // SE-2263: a handover capture publishes the ranges under the leaving grids now, settled or not.
+            bool publish =
+                settled
+                || ticks >= MaxDirtyTicks
+                || count >= MaxDirtyVoxels
+                || force?.Contains(storage) == true;
             lock (m_dirty)
             {
                 bool tracked =
@@ -714,6 +726,7 @@ internal sealed class VoxelJournalService
         try
         {
             m_outbox.Add(VoxelJournalCodec.Write(entry));
+            m_lastQueued[entry.StorageName] = entry.OperationId;
         }
         catch (Exception exception)
         {
@@ -955,6 +968,7 @@ internal sealed class VoxelJournalService
                 fetchWireBytes = Interlocked.Read(ref m_fetchWireBytes),
                 fetchRawBytes = Interlocked.Read(ref m_fetchRawBytes),
                 fetchPacedMs = Interlocked.Read(ref m_fetchPacedMs),
+                // SE-2326: how far this replica is behind the World Authority, and whether that holds it back.
                 lagEntries = Interlocked.Read(ref m_lagEntries),
                 behind = Behind,
                 // SE-1893, World Authority: the retained journal (stubs included), its payload bytes, and the
@@ -978,6 +992,7 @@ internal sealed class VoxelJournalService
                 // non-zero means this node's own edits are not returning and it will not fold them into its base.
                 liveSelfPending = m_liveSelfEdits.Count,
                 dirtyRanges = DirtyCount(),
+                fence = FenceStatus(),
                 applied = m_applied
                     .OrderBy(item => item.Key, StringComparer.Ordinal)
                     .ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal),
@@ -1883,6 +1898,7 @@ internal sealed class VoxelJournalService
             );
             m_applied[entry.StorageName] = entry.Sequence;
             m_skippedStorages[entry.StorageName] = 0;
+            NoteAppliedOperation(entry.OperationId);
             return;
         }
         // T-0364: a replay rebuilds a pristine storage, so this node's own entries are written too, and the
@@ -2001,6 +2017,7 @@ internal sealed class VoxelJournalService
             m_applying = false;
         }
         m_applied[entry.StorageName] = entry.Sequence;
+        NoteAppliedOperation(entry.OperationId);
         if (
             !m_appliedInstance.TryGetValue(entry.StorageName, out WeakReference<MyVoxelBase> known)
             || !known.TryGetTarget(out MyVoxelBase knownVoxel)
@@ -2494,6 +2511,10 @@ internal sealed class VoxelJournalService
                             .GetAwaiter()
                             .GetResult();
                         response.EnsureSuccessStatusCode();
+                        NoteAcknowledged(
+                            outbound,
+                            response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                        );
                     }
                     catch
                     {
@@ -2593,6 +2614,7 @@ internal sealed class VoxelJournalService
                             m_inbound.Enqueue(entry);
                             m_fetched[storage] = cursor = entry.Sequence;
                             fetched++;
+                            Interlocked.Increment(ref m_fetchedSinceStart);
                         }
                     }
                 }
@@ -2676,7 +2698,7 @@ internal sealed class VoxelJournalService
                         + SecretRedactor.Redact(exception.Message)
                 );
             }
-            Thread.Sleep(250);
+            WaitForNextPass();
         }
     }
 
@@ -2786,7 +2808,7 @@ internal sealed class VoxelJournalService
                 return false;
             // SE-2326: a storage the cluster has but this session has not loaded yet (a dispatched asteroid, a
             // catalogued base still being installed) is behind too. Without this a node on an empty data root saw no
-            // storage, called itself caught up and served, then replayed the asteroid's whole journal (P2-REGION-VOXEL).
+            // storage, called itself caught up and served, then replayed the asteroid's whole journal while serving.
             if (
                 !AsteroidSpawnService.Settled(m_storages.ContainsKey)
                 || m_bases.Keys.Any(storage =>
@@ -2833,8 +2855,11 @@ internal sealed class VoxelJournalService
             Thread.Sleep(250);
             now = DateTime.UtcNow;
             long seen =
-                Interlocked.Read(ref m_fetchRawBytes) + Interlocked.Read(ref m_appliedSinceStart);
-            if (seen != progress)
+                Interlocked.Read(ref m_fetchedSinceStart)
+                + Interlocked.Read(ref m_appliedSinceStart);
+            // A known asteroid still loading is local work, not a silent World Authority: no entry can be fetched
+            // for it before it is loaded, so the stall clock waits too (the max still bounds it).
+            if (seen != progress || AsteroidSpawnService.Loading(m_storages.ContainsKey))
             {
                 progress = seen;
                 stallAt = now + stall;
