@@ -38,6 +38,12 @@ public static class ClusterConfig
         // writes statics that overlapping builds corrupt (SE-1230, SE-1231, SE-1313); N>1 overlaps them
         // as vanilla's parallel world load does (faster for big partitions, not safe for such code).
         ["import.stageWorkers"] = "1",
+        // SE-2331: how many staged builds of plain grids (only base-game code in their Init, see PlainBuild) may run
+        // at once, beside the one-at-a-time builds of everything else. Up to 1 = off: every build takes its turn.
+        ["import.stagePlainWorkers"] = "1",
+        // Harmony ids, comma separated, of plugins whose patches may run on several builders at once. Performance:
+        // its patch on MyCubeGrid.AddCubeBlock only invalidates a conveyor cache behind a reader-writer lock.
+        ["import.stagePlainTrusted"] = "Performance",
         // T-0392, staged only: 0 = activate every staged entity in ONE game-thread frame (as before);
         // N>0 = at most N per frame (whole physical groups: rotor/piston/connector/landing gear never
         // split, a larger group is one frame), then a final frame for partition adopt, the remaining
@@ -744,6 +750,14 @@ public static class ClusterConfig
         "cleanup.wreckCheapComponents",
     };
 
+    // SE-2331: comma lists of Harmony ids (free text, they often hold dots); trimmed, blanks dropped, empty allowed.
+    // Without this set import.stagePlainTrusted fell through to the integer branch, its own default was refused and
+    // the node self-test and every read-back-and-PUT of a node's config failed.
+    private static readonly HashSet<string> HarmonyIds = new HashSet<string>
+    {
+        "import.stagePlainTrusted",
+    };
+
     internal static string Normalize(string key, string value)
     {
         string fallback = Defaults[key];
@@ -798,6 +812,14 @@ public static class ClusterConfig
             }
             return string.Join(",", tags);
         }
+        if (HarmonyIds.Contains(key))
+            return string.Join(
+                ",",
+                (value ?? string.Empty)
+                    .Split(',')
+                    .Select(id => id.Trim())
+                    .Where(id => id.Length > 0)
+            );
         if (Lists.TryGetValue(key, out string[] words))
         {
             List<string> items = new List<string>();

@@ -116,6 +116,7 @@ internal static partial class ClusterSelfTest
         ("activate-slices", ActivateSlices),
         ("import-activation-guard", ImportActivationGuardRules),
         ("activate-pacing", ActivatePacing),
+        ("plain-build", PlainBuildPatches),
         ("import-add-diag", ImportAddDiagRules),
         ("residual-shape", ResidualShapeRules),
         ("prepare-scope", PrepareScopeRules),
@@ -739,6 +740,16 @@ internal static partial class ClusterSelfTest
                 "default " + key + "=" + value + " normalizes to " + normalized
             );
         }
+        // SE-2331: a comma list of Harmony ids, trimmed, blanks dropped, empty allowed.
+        Assert(
+            ClusterConfig.Normalize("import.stagePlainTrusted", " Performance , ,com.example.Fix ")
+                == "Performance,com.example.Fix",
+            "import.stagePlainTrusted does not trim its Harmony ids"
+        );
+        Assert(
+            ClusterConfig.Normalize("import.stagePlainTrusted", "") == "",
+            "import.stagePlainTrusted refused an empty list"
+        );
         Assert(
             ClusterConfig.Normalize("fast.exitFraction", " 0.75 ") == "0.75",
             "decimal knob refused 0.75"
