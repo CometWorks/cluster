@@ -139,13 +139,25 @@ internal sealed partial class GatewayRegistry
         var previous = _state.ManagedDeployment;
         if (previous is not null && previous.StartGeneration == deployment.StartGeneration)
         {
-            if (
+            // SE-2104: a Gateway swapped onto a candidate bundle reads that bundle's manifest. The swap authorized its
+            // revision; the nodes keep the deployment's.
+            bool swapped =
                 previous.Revision != deployment.Revision
+                && deployment.Revision == _state.GatewayRevision;
+            if (
+                previous.Revision != deployment.Revision && !swapped
                 || !previous.Slots.SequenceEqual(deployment.Slots)
             )
                 throw new RegistryConflictException(
                     "A start generation cannot change deployment inputs."
                 );
+            if (!swapped && _state.GatewayRevision != null)
+            {
+                // Back on the deployment's own Gateway build (the swap back).
+                _state.GatewayRevision = null;
+                Persist();
+                Flush();
+            }
             return; // Preserve drains, failures, pending kills and operator changes.
         }
         bool recoveryStart = deployment.Recover && previous is not null;
@@ -196,11 +208,51 @@ internal sealed partial class GatewayRegistry
                 new(slot.SlotKey, slot.Host, slot.Role, NodeDesiredState.Wanted)
             );
         _state.ManagedDeployment = deployment;
+        _state.GatewayRevision = null;
         SeedManagedSpares(deployment);
         _state.ManagedProofs.Clear();
         _state.Phase = ClusterPhase.Bootstrapping;
         Persist();
         Flush();
+    }
+
+    /// <summary>The managed deployment's revision, the one its nodes run; null when unmanaged.</summary>
+    public string? ManagedDeploymentRevision
+    {
+        get
+        {
+            lock (_lock)
+                return _state.ManagedDeployment?.Revision;
+        }
+    }
+
+    /// <summary>SE-2104: the revision of the bundle the running Gateway was started from, when a Gateway swap put it on
+    /// another bundle than the deployment's; null on the deployment's own.</summary>
+    public string? GatewayRevision
+    {
+        get
+        {
+            lock (_lock)
+                return _state.GatewayRevision;
+        }
+    }
+
+    /// <summary>SE-2104, before a Gateway swap exits: the next Gateway may start this generation from the bundle of
+    /// <paramref name="revision"/>. The deployment's own revision needs no authorization.</summary>
+    public void AuthorizeGatewayRevision(string revision)
+    {
+        lock (_lock)
+        {
+            ManagedDeployment deployment =
+                _state.ManagedDeployment
+                ?? throw new RegistryConflictException(
+                    "A Gateway swap needs a managed deployment."
+                );
+            if (revision != deployment.Revision)
+                _state.GatewayRevision = revision;
+            Persist();
+            Flush();
+        }
     }
 
     /// <summary>

@@ -19,6 +19,9 @@ namespace ClusterRegistry;
 /// </summary>
 internal sealed class SteamFrontend : IDisposable
 {
+    /// <summary>SE-2104: a Steam game server login token (steamcommunity.com/dev/managegameservers, app 244850).</summary>
+    internal const string SteamLoginTokenVariable = "CLUSTER_STEAM_LOGIN_TOKEN";
+
     private const uint SpaceEngineersAppId = 244850;
 
     /// <summary>The DLCs the Gateway asks Steam about, see <see cref="KnownDlcs"/>.</summary>
@@ -174,7 +177,12 @@ internal sealed class SteamFrontend : IDisposable
         SteamGameServer.SetGameTags(_admission.GameTags(_version, _acceptAllTag));
         SteamGameServer.SetGameData(AdmissionBook.BuildNumber(_version));
         SteamGameServer.SetKeyValue("CONSOLE_COMPATIBLE", "0");
-        SteamGameServer.LogOnAnonymous();
+        // SE-2104: with a game server login token the GameServer keeps its SteamID across processes, so a Steam client's
+        // automatic reconnect after a Gateway swap finds it again; an anonymous logon gets a new one every time.
+        if (Environment.GetEnvironmentVariable(SteamLoginTokenVariable) is { Length: > 0 } token)
+            SteamGameServer.LogOn(token);
+        else
+            SteamGameServer.LogOnAnonymous();
         SteamGameServer.SetAdvertiseServerActive(true);
 
         _query = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);

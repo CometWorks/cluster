@@ -9487,6 +9487,10 @@ internal sealed partial class GatewayRegistry : IDisposable
 
         /// <summary>SE-2095: the roll round onto a candidate revision, if one is recorded (ManagedRoll.cs).</summary>
         public ManagedRollState? ManagedRoll { get; set; }
+
+        /// <summary>SE-2104: the revision whose bundle the running Gateway was swapped onto, null on the deployment's
+        /// own (ManagedDeployment.cs). An optional field: a Gateway build before it ignores it.</summary>
+        public string? GatewayRevision { get; set; }
     }
 }
 
