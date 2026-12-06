@@ -41,6 +41,7 @@ building, Magnetar registration, CLI controls, release packaging and debugging.
 | `Tools/MagnetarWorld` | World partitioning, verification and save conversion |
 | `Cli`, `Deploy`, `Build` | Manual operation, registration and packaging tools |
 | `Test` | Cluster scenario suite and focused checks |
+| `Models` | TLA+ models of the protocols, checked with TLC ([Models/README.md](Models/README.md)) |
 
 ## Documentation
 

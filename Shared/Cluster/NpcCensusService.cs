@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Sandbox.Definitions;
 using Sandbox.Engine.Physics;
 using Sandbox.Game.Entities;
 using Sandbox.Game.SessionComponents;
@@ -367,9 +368,13 @@ public static class NpcCensusService
         return m_keep = (tags, stations);
     }
 
+    // A mod's IsDefault faction follows the same rule as one from the base game.
+    internal static bool SweepableFaction(bool? isDefault, bool allMembersNpc) =>
+        isDefault == true && allMembersNpc;
+
     /// <summary>
     /// Player: a big owner that is not an NPC identity (a pilot, a player). Keep: a faction trade station, or a big owner
-    /// in a faction of npc.sweepKeepFactions. Npc: every other grid whose big owners are all NPC identities, MES spawned
+    /// in a protected faction (custom, has human members, or explicitly kept). Npc: other NPC-owned grids, MES spawned
     /// or not. Unowned: no big owner at all (container drops, debris, cut-off pieces).
     /// </summary>
     internal static GridKind KindOf(MyCubeGrid grid)
@@ -383,13 +388,21 @@ public static class NpcCensusService
         foreach (long owner in owners)
             if (!MySession.Static.Players.IdentityIsNpc(owner))
                 return GridKind.Player;
-        if (tags.Count != 0)
-            foreach (long owner in owners)
-                if (
-                    MySession.Static.Factions.GetPlayerFaction(owner)?.Tag is { } tag
-                    && tags.Contains(tag)
+        foreach (long owner in owners)
+        {
+            MyFaction faction = MySession.Static.Factions.GetPlayerFaction(owner);
+            if (
+                faction != null
+                && (
+                    tags.Contains(faction.Tag)
+                    || !SweepableFaction(
+                        MyDefinitionManager.Static.TryGetFactionDefinition(faction.Tag)?.IsDefault,
+                        faction.IsEveryoneNpc()
+                    )
                 )
-                    return GridKind.Keep;
+            )
+                return GridKind.Keep;
+        }
         return GridKind.Npc;
     }
 
