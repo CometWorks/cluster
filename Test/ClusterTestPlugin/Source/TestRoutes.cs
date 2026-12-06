@@ -70,6 +70,7 @@ internal static class TestRoutes
         PluginStorageRoutes.Register();
         PluginStoreRoutes.Register(); // SE-2282 the shared store through the storage service
         PluginBroadcastRoutes.Register();
+        PartitionFreezeRoutes.Register();
         PluginViewRoutes.Register();
         PluginHandoverRoutes.Register();
         PluginOfflineRoutes.Register();
