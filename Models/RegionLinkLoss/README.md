@@ -15,7 +15,9 @@ reduced to what a cut touches; their own models check them in full.
 - `clustering-plan` `Plan/MultiRegion.md` §4.5 (the relay when the Registry is unreachable), §9
   (the held handover source), §10 (timeouts), §11 (link loss, with its "As built" list). Read on
   the branch `se-2191-multi-region-design`.
-- The code of `se-2189-multi-region-integration` at d9593e9. It is not on `main`.
+- The code of `se-2189-multi-region-integration` at cedcd24 (the 0.3.59 candidate, 2026-12-06),
+  which has `main` at 4d84a7d merged. The multi-region code is not on `main`. The model was first
+  written from d9593e9 of the same branch; "Changes since d9593e9" below lists what moved.
   `LateImportFence = FALSE` is `main` for the one part both have (the handover's failure path).
 - Models this one is reduced from, each on its own branch until merged:
   - `Models/Handover` (SE-2315): the handover steps, `GwFail`, the reconciliation table.
@@ -31,11 +33,12 @@ reduced to what a cut touches; their own models check them in full.
 | --- | --- | --- |
 | Detection | No heartbeat from any node of the host and no message from its relay for 10 s (§11) | Node leases only: the window opens when a region node's lease has lapsed and no other node of its host was heard in the last half TTL. The relay's IPC plays no part (`GatewayRegistry.LinkLossHeld`) |
 | Start of the window | At the detection | At the lapsed lease's expiry time, one lease TTL after the last heartbeat. The relay starts its own hold 10 s after the cut (`control.rs`), so the two holds end a lease minus 10 s apart |
-| A cut soon after a return | "a cut inside that quiet continues the same window" | The Registry's window continues from its first opening. The relay's hold, the Gateway's hold of the relay's sessions and the node-side client hold start from zero at every loss (finding F1) |
-| The held handover source | "waits out the window like the target does" (§11) | The cap counts `holdSeconds` from the moment the source was held, which is before the window opened (finding F2) |
+| A cut soon after a return | "a cut inside that quiet continues the same window" | The Registry's window continues from its first opening. Since SE-2364 the relay's hold, the Gateway's hold of the relay's sessions and the node-side client hold continue their earlier hold by the same rule (`LinkLossHold.Start`, `hold_start`), each from its own loss and return times, not the Registry's |
+| The held handover source | "waits out the window like the target does" (§11) | The cap still counts `holdSeconds` from the moment the source was held, but since SE-2365 it does not fire while the window holds the target's lease (`LinkLossHolds`) |
 | Client front timeout | "client front timeout 120 s, longer than the window" | True for the rig's 30 s window, not for the 180 s default. Not modeled |
-| Sessions of a held relay | `relayHeld` per session, removed when the hold ends (§4.5) | One `LostAtTicks` per relay. The dead-session reaper removes the sessions after 45 s (SE-2330) |
-| The window's state | Not said | In the Gateway's memory only (`_linkLoss`): a Gateway restart forgets it (finding F4) |
+| Sessions of a held relay | `relayHeld` per session, removed when the hold ends (§4.5) | One `LostAtTicks` per relay; since SE-2330 the dead-session reaper skips the sessions of a relay whose `LostAtTicks` is set |
+| The window's state | Not said | In the Registry's persisted state since SE-2367 (`RegistryState.LinkLoss`, `LinkLossDead`). Leases are not: nothing expires for one lease TTL after a Gateway start (`_expiryHoldUntil`), so a restart near the window's end delays the takeover by up to one TTL |
+| A failed handover's frozen source | Thawed (§9) | Since SE-2362 released (closed) when the ownership row is no longer the source's at the handover's generation or the handover was committed (`SourceCleanup`) |
 
 ## Actors and state
 
@@ -53,8 +56,8 @@ reduced to what a cut touches; their own models check them in full.
 | `unsaved`, `lost` | Ticks simulated since a save reached the main host; the most a takeover threw away | §11 | `MainCopyMissing`, the replica queue |
 | `cl` | A client's session: playing, held or gone, its node and its relay | §4.5, §11 | `ClientSession`, gateway-rs sessions |
 | `gwHas` | The Gateway knows the session | §4.5 | `DirectGateway._clients` |
-| `rhold` | The region relay's IPC hold | §4.5 | gateway-rs `control.rs` (`hold_until`) |
-| `gwLost` | The Gateway's view of the lost relay | §4.5 | `RegionRelay.LostAtTicks`, `SweepRegionRelays` |
+| `rhold` | The region relay's IPC hold, and the ticks since it came back from one (`back`) | §4.5 | gateway-rs `control.rs` (`hold_until`, `hold_since`, `back`) |
+| `gwLost` | The Gateway's view of the lost relay, with the same `back` | §4.5 | `RelayContext.LostAtTicks`, `BackAtTicks`, `HeldSinceTicks`, `SweepRegionRelays` |
 
 ## Actions
 
@@ -65,21 +68,21 @@ reduced to what a cut touches; their own models check them in full.
 | `Sweep` | A lapsed lease opens the window, continues the old one, or (window run out) makes r Dead and releases its partition | §11 | `GatewayRegistry.ExpireLeases`, `LeaseHeld`, `LinkLossHeld` |
 | `Beat` | An accepted heartbeat: lease renewed, an open window closed, a copy the Registry does not have as r's closed | §11 | `GatewayRegistry.Heartbeat`, `LinkLossHeard`; the node's fenced-orphan purge |
 | `Fence409` | The heartbeat of a Dead epoch is refused; r drops everything and exits | §11 | `Heartbeat` ("is dead"), `PartitionPersistence.FenceForRejection` |
-| `ZombieCommand` | A Dead epoch's World Authority command is accepted after the return | | `DirectGateway.OnGlobalFrame` (no node state check), `WaOutbox.Answer` |
+| `ZombieCommand` | A Dead epoch's World Authority command is accepted after the return. Disabled by `AuthorityFence` | | the global frame check in `DirectGateway` (`source.State is not (Active or Closed)` refuses since SE-2366), `WaOutbox.Fence` |
 | `Crash`, `Restart` | r's process dies; cluster-hostd starts it as a new epoch | | |
-| `GwRestart` | The Gateway restarts and forgets the window | | `GatewayRegistry._linkLoss`, `_expiryHoldUntil` |
+| `GwRestart` | The Gateway restarts: leases start fresh, the window is kept (`WindowDurable`) or forgotten | | `RegistryState.LinkLoss`, `_expiryHoldUntil` |
 | `Save` | A save of the owner's copy reaches the main host | §11 | `MainCopyMissing`, `ReplicaQueue` |
 | `Recover` | The takeover: m claims the released partition from the save copies | §11 | the recovery claim path |
 | `PurgeM` | The fenced-orphan purge on m | | |
 | `GwBegin` ... `GwReleased`, `GwGiveUp`, `GwFail` | The handover and its failure path | §9 | `DirectGateway.RunHandover`, `FencedHandover` |
 | `OnImport` | The body reaches the target, possibly late; the grant is validated | §9 | `GatewayRegistry.ValidateGrant` |
-| `Reconcile` | One reconciliation pass; waits while an unreachable side has a live or held lease | §9, §11 | `DirectGateway.DecideReconciliation` |
-| `CapHeld` | The held-source cap declares the target Dead | §9 | `DirectGateway.CapHeldSource`, `GatewayRegistry.DeclareDead` |
-| `LinkTimeout` | The relay IPC and the node links across the cut time out: relay hold, Gateway hold, crossing clients held | §4.5, §11 | `control.rs` (`Inbound::Lost`), `OnRegionRelayLost`, `HoldForLinkLoss` |
+| `Reconcile` | One reconciliation pass; waits while an unreachable side has a live or held lease. A source the Registry moved past is released, not thawed (`StaleSourceRelease`) | §9, §11 | `DirectGateway.DecideReconciliation`, `SourceCleanup` |
+| `CapHeld` | The held-source cap declares the target Dead, unless the window holds it (`CapFromWindow`) | §9 | `DirectGateway.CapHeldSource`, `GatewayRegistry.LinkLossHolds`, `DeclareDead` |
+| `LinkTimeout` | The relay IPC and the node links across the cut time out: relay hold, Gateway hold, crossing clients held. A loss within `Quiet` of a return continues the earlier hold (`OneHoldClock`) | §4.5, §11 | `control.rs` (`Inbound::Lost`, `hold_start`), `OnRegionRelayLost`, `LinkLossHold.Start`, `HoldForLinkLoss` |
 | `RelayHoldEnd` | The relay's hold ends: its clients are force-reconnected | §4.5 | `control.rs` (`WorkerCmd::IpcLost`) |
 | `GwHoldEnd` | The Gateway's hold of the relay's sessions ends | §4.5 | `DirectGateway.EndRegionHold` |
-| `Reaper` | A session not connected for 45 s is removed | | `DirectGateway.ReapDeadClientSession`, `DeadClientGrace` |
-| `Reconnect` | The IPC is back: the relay's snapshot is reconciled | §4.5 | `DirectGateway.OnSessionsSnapshot` |
+| `Reaper` | A session not connected for 45 s is removed; not one of a held relay (`ReaperSkipsHeld`) | | `DirectGateway.ReapDeadClientSession`, `DeadClientGrace` |
+| `Reconnect` | The IPC is back: the relay's snapshot is reconciled, kept clients are attached again (`RegionReattach`) | §4.5 | `DirectGateway.OnSessionsSnapshot`, `OnRegionRelayReady`, `OnRegionLinkState` |
 | `MainBack` | A main-relay client of r is attached again, or reconnected when r is Dead | §11 | `HoldForLinkLoss`, `OnLinkConnected` |
 | `Rejoin` | A disconnected client joins again and is routed to the owner | | |
 
@@ -90,8 +93,12 @@ reduced to what a cut touches; their own models check them in full.
   therefore opens the window too, which the code does as well for a host with one node.
 - A node's lease and its partition leases are one lease (`RegionPartitionGrace` is not modeled).
 - m, the Gateway's host, the World Authority and the main relay do not fail, except for `GwRestart`,
-  which only forgets the window and the handover flow. Sessions across a Gateway restart belong to
-  the cluster phases model (SE-2319).
+  which resets the leases and the handover flow (and the window without `WindowDurable`). Sessions
+  across a Gateway restart, the swap by quick reconnect (SE-2104) and the late-save hold after a
+  restart belong to the cluster phases model (SE-2319).
+- The relay and the Gateway notice a loss and a return in the same step, and the Registry's first
+  heartbeat comes in the tick of the return. In the code these are separate events seconds apart
+  (see "Not modeled: the edges of the quiet period").
 - The link is up or down for everything at once: IPC, node links, control calls and save copies.
   Delay is a step that happens later; the import body is the one message kept in flight.
 - `Cut` starts between ticks, when nothing is due, so every timer of one cut starts from the same
@@ -100,7 +107,9 @@ reduced to what a cut touches; their own models check them in full.
   rollback bound depends on it: a link that is up only for moments lets heartbeats through and
   closes the window, but may not carry a save across.
 - The commit switches every session of the partition, held ones included. The node-side client
-  hold (`DirectTransportNodeLinkPatch`) and the hold's extra two minutes are not modeled.
+  hold (`DirectTransportNodeLinkPatch`), the hold's extra two minutes and the 30 s backstop that
+  reconnects a kept session which is not attached again (`WatchKeptSession`) are not modeled.
+- A released source drops its clients; in the code they follow the partition or reconnect.
 - Capture requests are not late here (SE-2328 is in the Handover model), and recovery is one step.
 - `OneLiveCopy` allows a second simulating copy on a Dead epoch. That is SE-2340, which the node
   lifecycle model reports: nothing stops a region node behind a cut, by design (§11, §15).

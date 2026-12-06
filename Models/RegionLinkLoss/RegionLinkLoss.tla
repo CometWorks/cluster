@@ -13,7 +13,9 @@
 (* order of their lengths and ties are explored both ways.                 *)
 (*                                                                         *)
 (* README.md maps the state and the actions to Plan/MultiRegion.md and to  *)
-(* the code of the multi-region integration branch.                        *)
+(* the code of the multi-region stack (se-2189-multi-region-integration at *)
+(* cedcd24). Every switch below is a fix that is in that code; FALSE gives *)
+(* the code before the fix.                                                *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -27,14 +29,17 @@ CONSTANTS
     MaxCuts,        \* link cuts in one behavior
     MaxTransfers,   \* handovers the Gateway may begin
     MaxCrashes,     \* crashes of the region node
-    MaxGwRestarts,  \* Gateway restarts (the window is in memory only)
-    LateImportFence,  \* TRUE: SE-2235 (PR 263), on the integration branch. FALSE: main.
-    ReaperSkipsHeld,  \* TRUE: SE-2330 (PR 288). FALSE: the integration branch.
-    RegionReattach,   \* TRUE: SE-2330 b (PR 288, 3cb1181). FALSE: the integration branch.
-    OneHoldClock,     \* TRUE: proposed, finding F1. FALSE: the integration branch.
-    CapFromWindow,    \* TRUE: proposed, finding F2. FALSE: the integration branch.
-    AuthorityFence,   \* TRUE: proposed, finding F3. FALSE: the integration branch.
-    WindowDurable     \* TRUE: proposed, finding F4. FALSE: the integration branch.
+    MaxGwRestarts,  \* Gateway restarts
+    LateImportFence,  \* SE-2235 (PR 263): a late import body is refused. FALSE: main.
+    ReaperSkipsHeld,  \* SE-2330 (PR 288): the session reaper leaves a held relay's sessions.
+    RegionReattach,   \* SE-2330 (PR 288): a kept client of a main-host node is attached again.
+    OneHoldClock,     \* SE-2364 (PR 306): a loss within Quiet of a return continues the hold.
+    CapFromWindow,    \* SE-2365 (PR 306): the held-source cap waits for the link-loss window.
+    AuthorityFence,   \* SE-2366 (PR 307): a Dead node's World Authority commands are refused.
+    WindowDurable,    \* SE-2367 (PR 309): the window is in the Registry's persisted state.
+    StaleSourceRelease, \* SE-2362 (PR 308): a frozen source the Registry moved past is released.
+    EndedHoldContinues  \* Proposed (finding F5), FALSE in the code: a hold that ran out before
+                        \* the return is continued by a loss within Quiet too.
 
 ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in Nat /\ Detect \in Nat \ {0}
        /\ Reap \in Nat \ {0} /\ SaveEvery \in Nat \ {0}
@@ -42,6 +47,7 @@ ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in 
        /\ LateImportFence \in BOOLEAN /\ ReaperSkipsHeld \in BOOLEAN
        /\ RegionReattach \in BOOLEAN /\ OneHoldClock \in BOOLEAN /\ CapFromWindow \in BOOLEAN
        /\ AuthorityFence \in BOOLEAN /\ WindowDurable \in BOOLEAN
+       /\ StaleSourceRelease \in BOOLEAN /\ EndedHoldContinues \in BOOLEAN
 
 VARIABLES
     link,       \* the link between the hosts is up
@@ -59,8 +65,9 @@ VARIABLES
     cl,         \* client -> session: play, held or gone; the node; the relay
     gwHas,      \* client -> the Gateway knows its session
     cutAge,     \* ticks since the link went down
-    rhold,      \* the region relay's IPC hold: none, hold (with its age), over
-    gwLost,     \* the Gateway's view of the region relay's IPC: lost, and for how long
+    rhold,      \* the region relay's IPC hold: none, hold (with its age), over; and the ticks
+                \* since it came back from a hold (back; Quiet when there is none to continue)
+    gwLost,     \* the Gateway's view of the region relay's IPC: lost, for how long, and back
     budget,     \* failures used: cuts, transfers, crashes, Gateway restarts
     hist        \* history flags that the properties read
 
@@ -81,6 +88,8 @@ UnsavedCap == SaveEvery + TTL + 2 * Hold + 3
 NoRec == [state |-> "None", src |-> None, dst |-> None, srcEp |-> 0, dstEp |-> 0, gen |-> 0,
           claimed |-> FALSE, fenced |-> FALSE]
 NoWin == [st |-> "none", age |-> 0, since |-> 0, expired |-> FALSE]
+NoHold == [st |-> "none", age |-> 0, back |-> Quiet]
+NoLost == [on |-> FALSE, age |-> 0, back |-> Quiet]
 Row(n, e, g) == [node |-> n, ep |-> e, gen |-> g]
 
 -----------------------------------------------------------------------------
@@ -159,6 +168,11 @@ ReconcileDue ==
 Urgent == \/ SweepDue \/ ReconcileDue \/ SaveDue \/ BeatDue \/ FenceDue \/ DetectDue \/ RelayEndDue \/ GwEndDue
           \/ ReapDue \/ ReconnectDue \/ MainBackDue \/ CapDue
 
+\* A hold the link came back from keeps counting from its start for Quiet; then it is forgotten.
+Aged(h) == IF h.back >= Quiet THEN h
+           ELSE IF h.back + 1 >= Quiet THEN [h EXCEPT !.age = 0, !.back = Quiet]
+           ELSE [h EXCEPT !.age = Min(Hold, @ + 1), !.back = @ + 1]
+
 Tick ==
     /\ ~Urgent
     /\ reg' = [reg EXCEPT
@@ -169,8 +183,9 @@ Tick ==
     /\ unsaved' = IF reg.owner.node # None /\ Sim(reg.owner.node)
                      THEN Min(UnsavedCap, unsaved + 1) ELSE unsaved
     /\ cutAge' = IF link THEN 0 ELSE Min(Detect, cutAge + 1)
-    /\ rhold' = IF rhold.st = "hold" THEN [rhold EXCEPT !.age = Min(Hold, @ + 1)] ELSE rhold
-    /\ gwLost' = IF gwLost.on THEN [gwLost EXCEPT !.age = Min(Hold, @ + 1)] ELSE gwLost
+    /\ rhold' = IF rhold.st = "hold" THEN [rhold EXCEPT !.age = Min(Hold, @ + 1)]
+                ELSE IF rhold.st = "none" THEN Aged(rhold) ELSE rhold
+    /\ gwLost' = IF gwLost.on THEN [gwLost EXCEPT !.age = Min(Hold, @ + 1)] ELSE Aged(gwLost)
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, lost, cl, gwHas, budget, hist>>
 
 -----------------------------------------------------------------------------
@@ -271,12 +286,14 @@ Restart ==
     /\ UNCHANGED <<link, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas, cutAge,
                    rhold, gwLost, budget, hist>>
 
-\* The Gateway restarts. The window is a dictionary in memory and the leases start fresh; with
-\* WindowDurable both survive.
+\* The Gateway restarts. Nothing expires for one lease TTL after a start (_expiryHoldUntil), so
+\* the leases start fresh. Before SE-2367 the window was a dictionary in memory and was lost;
+\* now it is in the persisted state and keeps its first end.
 GwRestart ==
     /\ budget.restarts < MaxGwRestarts
     /\ budget' = [budget EXCEPT !.restarts = @ + 1]
-    /\ reg' = IF WindowDurable THEN reg ELSE [reg EXCEPT !.lease = 0, !.win = NoWin]
+    /\ reg' = IF WindowDurable THEN [reg EXCEPT !.lease = 0]
+                ELSE [reg EXCEPT !.lease = 0, !.win = NoWin]
     /\ gw' = "Idle"
     /\ held' = [on |-> FALSE, age |-> 0]
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, body, unsaved, lost, cl, gwHas, cutAge,
@@ -412,20 +429,24 @@ GwFail ==
         sr == Reach(s, r.srcEp)
         dr == Reach(d, r.dstEp)
         hold == LateImportFence /\ ~dr /\ r.claimed
+        \* SourceCleanup: "release" once the row is no longer the source's at this generation.
+        stale == StaleSourceRelease /\ ~OwnedAt(s, r.srcEp, r.gen)
     IN  /\ gw \in {"Capture", "Import"}
         /\ gw' = "Idle"
         /\ IF gw = "Capture"
               THEN /\ reg' = [reg EXCEPT !.rec.state = "Aborted"]
-                   /\ UNCHANGED <<frozen, staged, held, hist>>
+                   /\ UNCHANGED <<frozen, staged, held, hist, live, cl>>
               ELSE /\ staged' = IF dr /\ (staged[d] = "imported" \/ LateImportFence)
                                    THEN [staged EXCEPT ![d] = "discarded"] ELSE staged
                    /\ frozen' = IF sr /\ ~hold THEN Thawed(s) ELSE frozen
-                   /\ hist' = IF sr /\ ~hold THEN [hist EXCEPT !.thawed = TRUE] ELSE hist
+                   /\ live' = IF sr /\ ~hold /\ stale THEN [live EXCEPT ![s] = 0] ELSE live
+                   /\ cl' = IF sr /\ ~hold /\ stale THEN DropAt(s) ELSE cl
+                   /\ hist' = IF sr /\ ~hold /\ ~stale THEN [hist EXCEPT !.thawed = TRUE] ELSE hist
                    /\ held' = IF hold THEN [on |-> TRUE, age |-> 0] ELSE held
                    /\ reg' = [reg EXCEPT
                         !.rec.state = IF dr /\ sr THEN "Aborted" ELSE @,
                         !.rec.fenced = IF LateImportFence /\ ~dr /\ ~r.claimed THEN TRUE ELSE @]
-        /\ UNCHANGED <<live, body, cl, budget>>
+        /\ UNCHANGED <<body, budget>>
         /\ HoUnchanged
 
 \* One reconciliation pass over an open record (DecideReconciliation). It waits while a side
@@ -453,6 +474,10 @@ Reconcile ==
         discard == dr /\ (staged[d] = "imported" \/ (LateImportFence /\ staged[d] = "none"))
         expected == IF r.state = "Committed" THEN Row(d, r.dstEp, r.gen + 1)
                     ELSE Row(s, r.srcEp, r.gen)
+        \* SE-2362: the frozen copy thaws only while the row is still its own and nothing was
+        \* committed; otherwise it is released (closed).
+        rel == /\ StaleSourceRelease /\ sr /\ frozen[s]
+               /\ (r.state = "Committed" \/ ~genCurrent)
     IN  /\ ReconcileDue
         /\ held' = [on |-> FALSE, age |-> 0]
         /\ CASE act = "abort" ->
@@ -474,11 +499,13 @@ Reconcile ==
              [] act = "recover" ->
                     /\ staged' = IF discard THEN [staged EXCEPT ![d] = "discarded"] ELSE staged
                     /\ frozen' = IF sr THEN Thawed(s) ELSE frozen
-                    /\ hist' = IF sr /\ frozen[s] THEN [hist EXCEPT !.thawed = TRUE] ELSE hist
+                    /\ live' = IF rel THEN [live EXCEPT ![s] = 0] ELSE live
+                    /\ cl' = IF rel THEN DropAt(s) ELSE cl
+                    /\ hist' = IF sr /\ frozen[s] /\ ~rel THEN [hist EXCEPT !.thawed = TRUE]
+                               ELSE hist
                     /\ reg' = [reg EXCEPT
                             !.rec.state = IF @ = "Committed" THEN "Done" ELSE "Aborted",
                             !.owner = IF @ = expected THEN Row(None, 0, @.gen + 1) ELSE @]
-                    /\ UNCHANGED <<live, cl>>
         /\ UNCHANGED <<gw, body, budget>>
         /\ HoUnchanged
 
@@ -499,13 +526,15 @@ SessUnchanged == UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, 
                              lost, cutAge, budget>>
 
 \* The IPC of the region relay and the node links across the cut time out. The relay starts its
-\* hold, the Gateway notes the loss, and the clients that cross the cut are held.
+\* hold, the Gateway notes the loss, and the clients that cross the cut are held. A loss within
+\* Quiet of the return from a hold continues that hold from its start (LinkLossHold.Start,
+\* hold_start in control.rs): each side on its own clock, by its own loss and return.
 LinkTimeout ==
     /\ DetectDue
-    /\ rhold' = [st |-> "hold",
-                 age |-> IF OneHoldClock /\ reg.win.st = "resumed" /\ reg.win.since < Quiet
-                            THEN Min(Hold, reg.win.age + (TTL - Detect)) ELSE 0]
-    /\ gwLost' = [on |-> TRUE, age |-> 0]
+    /\ rhold' = [st |-> "hold", age |-> IF rhold.back < Quiet THEN rhold.age ELSE 0,
+                 back |-> Quiet]
+    /\ gwLost' = [on |-> TRUE, age |-> IF gwLost.back < Quiet THEN gwLost.age ELSE 0,
+                  back |-> Quiet]
     /\ cl' = [c \in Clients |->
                 IF cl[c].st = "play" /\ Cross(c) THEN [cl[c] EXCEPT !.st = "held"] ELSE cl[c]]
     /\ UNCHANGED <<gwHas, hist>>
@@ -536,7 +565,9 @@ Reaper ==
     /\ UNCHANGED <<cl, rhold, gwLost, hist>>
     /\ SessUnchanged
 
-\* The IPC is back: SessionsSnapshot and OnSessionsSnapshot. A session the Gateway no longer
+\* The IPC is back: SessionsSnapshot and OnSessionsSnapshot. A hold that had not run out is
+\* remembered for Quiet (back = 0); one that had run out is forgotten (hold_until is None at
+\* Ready, LostAtTicks was zeroed by the sweep), unless EndedHoldContinues. A session the Gateway no longer
 \* knows is ended on the relay; a session the relay lost is removed on the Gateway. A kept client
 \* of a main-host node is attached again only with the SE-2330 fix.
 Reconnect ==
@@ -550,8 +581,12 @@ Reconnect ==
     /\ hist' = [hist EXCEPT !.dropped = @ \/
                     (/\ rhold.st = "hold" /\ gwLost.age < Hold /\ ~hist.windowLost
                      /\ \E c \in Clients : cl[c].via = "region" /\ cl[c].st # "gone" /\ ~gwHas[c])]
-    /\ rhold' = [st |-> "none", age |-> 0]
-    /\ gwLost' = [on |-> FALSE, age |-> 0]
+    /\ rhold' = IF /\ OneHoldClock /\ Quiet > 0
+                   /\ rhold.st = "hold" \/ (EndedHoldContinues /\ rhold.st = "over")
+                   THEN [st |-> "none", age |-> rhold.age, back |-> 0] ELSE NoHold
+    /\ gwLost' = IF /\ OneHoldClock /\ Quiet > 0 /\ gwLost.on
+                    /\ gwLost.age < Hold \/ EndedHoldContinues
+                    THEN [on |-> FALSE, age |-> gwLost.age, back |-> 0] ELSE NoLost
     /\ SessUnchanged
 
 \* HoldForLinkLoss for a main-relay client of r: the link's return attaches it again, the node
@@ -600,8 +635,8 @@ Init ==
                                     via |-> IF c = "cm" THEN "main" ELSE "region"]]
         /\ gwHas = [c \in Clients |-> TRUE]
         /\ cutAge = 0
-        /\ rhold = [st |-> "none", age |-> 0]
-        /\ gwLost = [on |-> FALSE, age |-> 0]
+        /\ rhold = NoHold
+        /\ gwLost = NoLost
         /\ budget = [cuts |-> 0, transfers |-> 0, crashes |-> 0, restarts |-> 0]
         /\ hist = [thawed |-> FALSE, dropped |-> FALSE, zombieWrote |-> FALSE,
                    deadInWindow |-> FALSE, windowLost |-> FALSE]
@@ -676,11 +711,16 @@ KeptInsideHold == ~hist.dropped
 \* S7: inside the link-loss window no node of the region host is declared Dead.
 NoDeadInsideWindow == ~hist.deadInWindow
 
-\* S8: a takeover loses at most the save age, the lease that has to lapse and one window.
-RollbackBound == lost <= SaveEvery + TTL + Hold
+\* S8: a takeover loses at most the save age, the lease that has to lapse and one window, and
+\* one more lease per Gateway restart (nothing expires for a TTL after a start).
+RollbackBound == lost <= SaveEvery + TTL + Hold + budget.restarts * TTL
 
 \* S9: the commit point is the Registry's alone: a target is live only at a committed generation.
 CommitNeedsRegistry == live[R] > 0 /\ ~Zombie => reg.owner.gen >= live[R]
+
+\* S10: a node that is not a Dead epoch simulates only the copy the Registry has as its own
+\* (SE-2362: no thaw of a source the Registry moved past).
+NoStaleCopy == \A n \in Nodes : (Sim(n) /\ ~(n = R /\ Zombie)) => OwnedAt(n, IF n = M THEN 1 ELSE ep, live[n])
 
 \* L1: every window closes, by a return or by running out.
 WindowCloses == Held ~> ~Held

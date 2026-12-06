@@ -1,5 +1,9 @@
 # <configuration> <module> <pass|violates:Property> <ci|manual>     (see ../README.md)
+Stack.cfg                       RegionLinkLoss.tla pass                        ci
+StackLive.cfg                   RegionLinkLoss.tla pass                        ci
+StackEndedHoldFlap.cfg          RegionLinkLoss.tla violates:NoClientOnZombie   ci
 Fixed.cfg                       RegionLinkLoss.tla pass                        ci
+FixedRestart.cfg                RegionLinkLoss.tla pass                        ci
 FixedLive.cfg                   RegionLinkLoss.tla pass                        ci
 Integration.cfg                 RegionLinkLoss.tla pass                        ci
 MainLateImport.cfg              RegionLinkLoss.tla violates:NoCopyAfterThaw    ci
@@ -9,6 +13,8 @@ IntegrationCapInWindow.cfg      RegionLinkLoss.tla violates:NoDeadInsideWindow c
 IntegrationRestartRollback.cfg  RegionLinkLoss.tla violates:RollbackBound      ci
 IntegrationReaper.cfg           RegionLinkLoss.tla violates:KeptInsideHold     ci
 IntegrationStuckClient.cfg      RegionLinkLoss.tla violates:SessionsSettle     ci
+IntegrationStaleThaw.cfg        RegionLinkLoss.tla violates:NoStaleCopy        ci
+StackLarge.cfg                  RegionLinkLoss.tla pass                        manual
 FixedLarge.cfg                  RegionLinkLoss.tla pass                        manual
 IntegrationLarge.cfg            RegionLinkLoss.tla pass                        manual
 FixedLiveLarge.cfg              RegionLinkLoss.tla pass                        manual
