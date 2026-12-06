@@ -1186,10 +1186,20 @@ public static class ClusterRuntime
                 if (IsWorldAuthority && closed)
                     m_worldAuthorityPersistence?.RequestShutdown();
                 if (!m_isWorldAuthority)
+                {
                     GlobalStateChannel.SetFrozen(
                         heartbeat.RootElement.TryGetProperty("GlobalFreeze", out JsonElement frozen)
                             && frozen.ValueKind == JsonValueKind.True
                     );
+                    if (
+                        heartbeat.RootElement.TryGetProperty(
+                            "GatewayInstance",
+                            out JsonElement instance
+                        )
+                        && instance.ValueKind == JsonValueKind.String
+                    )
+                        GlobalStateChannel.GatewayInstanceSeen(instance.GetString());
+                }
                 // SE-2197: the Registry's link-loss window for this node; its node links hold clients that long.
                 DirectTransportNodeLinkPatch.LinkLossHoldSeconds =
                     heartbeat.RootElement.TryGetProperty(
@@ -1370,6 +1380,7 @@ public static class ClusterRuntime
     private static void WaitAsStandby(string gateway, string node, string endpoint)
     {
         SetNodeState("Standby");
+        NodeProcessIdentity.Standby();
         var parked = Stopwatch.StartNew();
         int failures = 0;
         while (true)
@@ -1384,6 +1395,16 @@ public static class ClusterRuntime
                     "/registry/world-authority/standby"
                 );
                 failures = 0;
+                // SE-2155: the cluster stops. A standby holds nothing, so it ends cleanly (an older Gateway refuses it).
+                if (
+                    answer.RootElement.TryGetProperty("Stop", out JsonElement stop)
+                    && stop.GetBoolean()
+                )
+                {
+                    SetNodeState("Stopped", "the cluster stops");
+                    NodeProcessIdentity.Exiting(0);
+                    Environment.Exit(0);
+                }
                 if (answer.RootElement.GetProperty("Promote").GetBoolean())
                 {
                     Console.WriteLine(
