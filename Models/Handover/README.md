@@ -132,22 +132,27 @@ each kind of failure is bounded by its constant.
 
 ## Runs
 
-2026-12-05, sirius (Linux), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. Constants are nodes,
+2026-12-06, sirius (Linux), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. Constants are nodes,
 `MaxTransfers`, `MaxNodeCrashes`, `MaxGatewayCrashes`, `MaxSpuriousFails`. The rows not marked CI are
-the manual runs. "All fixes" has the three switches on; the `Main...` runs that expect a violation have only the named switch off.
+the manual runs. "All fixes" has `LateImportFence`, `RecoverReleases` and `CaptureFence` on, and
+`MergedCalls` is off unless named; the `Main...` runs that expect a violation have only the named
+fix off.
 
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
 | `Fixed.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 3,342,585, 731,373 | 4 s |
-| `FixedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes | L1 to L3 | pass | 831,532, 161,926 | 19 s |
-| `Main.cfg` (CI) | 2, 1, 2, 1, 1 | all off (`main`) | S2, S6 | pass | 4,666,267, 968,041 | 6 s |
-| `MainLateImport.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S5 | violated in 10 steps | 8,336, 3,123 | 1 s |
-| `MainStalePromotion.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S3 | violated in 14 steps | 49,977, 15,048 | 1 s |
-| `MainRecoverThaw.cfg` (CI) | 2, 1, 1, 1, 1 | `RecoverReleases` off | S1 | violated in 16 steps | 163,578, 41,204 | 1 s |
-| `MainLateCapture.cfg` (CI) | 2, 1, 1, 1, 1 | `CaptureFence` off | L2 | violated | 109,237, 33,906 | 4 s |
+| `FixedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes | L1 to L3 | pass | 831,532, 161,926 | 20 s |
+| `Main.cfg` (CI) | 2, 1, 2, 1, 1 | all off (`main`) | S2, S6 | pass | 4,666,267, 968,041 | 5 s |
+| `MainLateImport.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S5 | violated in 10 steps | 6,479, 2,546 | 1 s |
+| `MainStalePromotion.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S3 | violated in 14 steps | 59,209, 17,759 | 1 s |
+| `MainRecoverThaw.cfg` (CI) | 2, 1, 1, 1, 1 | `RecoverReleases` off | S1 | violated in 16 steps | 155,117, 39,490 | 1 s |
+| `MainLateCapture.cfg` (CI) | 2, 1, 1, 1, 1 | `CaptureFence` off | L2 | violated | 319,477, 80,832 | 4 s |
+| `FixedMerged.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes, `MergedCalls` | S1 to S6 | pass | 1,883,665, 431,513 | 2 s |
+| `FixedMergedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes, `MergedCalls` | L1 to L3 | pass | 461,844, 97,338 | 11 s |
+| `MainMergedLateImport.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off, `MergedCalls` | S5 | violated in 8 steps | 1,625, 766 | 1 s |
 | `FixedThreeNodes.cfg` | 3, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 8,880,340, 1,704,807 | 11 s |
-| `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | all fixes | S1 to S6 | pass | 126,556,248, 16,285,603 | 155 s |
-| `FixedLiveLarge.cfg` | 2, 1, 2, 1, 2 | all fixes | L1 to L3 | pass | 10,927,248, 2,323,014 | 278 s |
+| `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | all fixes | S1 to S6 | pass | 126,556,248, 16,285,603 | 151 s |
+| `FixedLiveLarge.cfg` | 2, 1, 2, 1, 2 | all fixes | L1 to L3 | pass | 10,927,248, 2,323,014 | 255 s |
 | `FixedLiveTwoTransfers.cfg` | 2, 2, 1, 0, 0 | all fixes | L1 to L3 | pass | 19,102,206, 2,656,104 | 1,092 s |
 
 The safety runs use node symmetry. The state counts of the runs that end in a violation vary a
@@ -180,7 +185,7 @@ Added with this update: the `MergedCalls` switch. The trace validation of
 [SE-2325](https://tasks.cometworks.se/tasks/SE-2325) rejected 17 rig handovers of multi-region builds
 in which a late import call prepared and imported in one step. `main` sends two calls; the multi-region
 stack sends one (SE-2221). With `MergedCalls` and `LateImportFence` off, the late import of SE-2235
-needs one request fewer (`MainMergedLateImport.cfg`). `RecoverReleases` now follows PR 308.
+takes 8 steps instead of 10 (`MainMergedLateImport.cfg`): no prepare has to reach the target first. `RecoverReleases` now follows PR 308.
 
 ## Findings
 
