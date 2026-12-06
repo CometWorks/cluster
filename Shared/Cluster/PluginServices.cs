@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using PluginSdk;
 using PluginSdk.Clustering;
+using VRageMath;
 
 namespace ClusterPlugin;
 
@@ -21,6 +22,7 @@ internal sealed class PluginServices
         IPluginClusterOfflineProvider,
         IPluginClusterClockProvider,
         IPluginClusterEventProvider,
+        IPluginClusterLocateProvider,
         IPluginGlobalCommandLedger,
         IClusterLifecycleProvider,
         IClusterNodeLink,
@@ -495,6 +497,60 @@ internal sealed class PluginServices
         var (code, nodes) = await RosterAsync(EventsPlugin, cancellationToken)
             .ConfigureAwait(false);
         return code == PluginResultCode.Success ? nodes : null;
+    }
+
+    /// <summary>The partition covering a point, from the gateway's "locate" (partitionAt=v1); Code passes through.</summary>
+    public async Task<PluginPointPlacement> LocatePointAsync(
+        Vector3D position,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await ExecuteAsync(
+                new PluginRequest
+                {
+                    Action = "locate",
+                    Plugin = "cluster-locate",
+                    // Vector3D has fields, which System.Text.Json skips.
+                    Payload = JsonSerializer.SerializeToUtf8Bytes(
+                        new
+                        {
+                            position.X,
+                            position.Y,
+                            position.Z,
+                        }
+                    ),
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        if (result.Code != PluginResultCode.Success)
+            return PluginPointPlacement.Failure(result.Code);
+        try
+        {
+            using var reply = JsonDocument.Parse(result.Payload ?? Array.Empty<byte>());
+            var root = reply.RootElement;
+            if (
+                Enum.TryParse(
+                    root.GetProperty("Coverage").GetString(),
+                    out PluginPointCoverage coverage
+                )
+                && coverage
+                    is PluginPointCoverage.Online
+                        or PluginPointCoverage.Offline
+                        or PluginPointCoverage.None
+            )
+                return new PluginPointPlacement
+                {
+                    Code = PluginResultCode.Success,
+                    Coverage = coverage,
+                    Partition = root.GetProperty("Partition").GetUInt64(),
+                    Node = root.GetProperty("Node").GetString(),
+                };
+        }
+        catch
+        { /* A malformed reply is no answer. */
+        }
+        return PluginPointPlacement.Failure(PluginResultCode.Unavailable);
     }
 
     private void Raise(PluginClusterEvent change)

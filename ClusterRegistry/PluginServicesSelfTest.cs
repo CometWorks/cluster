@@ -132,10 +132,123 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>PluginSdk LocatePointAsync ("locate"): a covering online partition names its ready owner, an offline one
+    /// no node, and uncovered space is None. An online partition with no ready owner, or no recent complete report
+    /// pass, is Unavailable, never None; a payload that is not a finite {X, Y, Z} is Invalid.</summary>
+    private static void TestPluginLocate()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "plugin-locate-" + Guid.NewGuid());
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        try
+        {
+            using var registry = new GatewayRegistry(directory, Admission, () => now);
+            var first = Register(registry, "node-1", "127.0.0.1:28433", Guid.NewGuid());
+            registry.Heartbeat(first.Node, first.Epoch, [], serving: true);
+            registry.ClaimPartition(42, first.Node, first.Epoch, 0);
+            static PartitionInfo Online(ulong id, double x) =>
+                new(
+                    id,
+                    1,
+                    false,
+                    new PartitionSphere(x, 0, 0, 10),
+                    0,
+                    [],
+                    MemberSpheres:
+                    [
+                        [x, 0, 0, 10],
+                    ]
+                );
+            // 42 is node-1's; 43 is reported but has no owner in the registry; 44 is offline.
+            (DateTime, (string, PartitionReport)[]) pass = (
+                now.UtcDateTime,
+                [
+                    (
+                        "node-1",
+                        new PartitionReport(3000, 1000, [Online(42, 0), Online(43, 100_000)], 0)
+                    ),
+                ]
+            );
+            OfflinePartition[] offline =
+            [
+                new()
+                {
+                    Partition = 44,
+                    X = 50_000,
+                    Radius = 10,
+                    MemberSpheres =
+                    [
+                        [50_000, 0, 0, 10],
+                    ],
+                },
+            ];
+            PluginResult Locate(string payload, double? passAge = 0) =>
+                registry.PluginOperation(
+                    new PluginRequest
+                    {
+                        Plugin = "cluster-locate",
+                        Action = "locate",
+                        Node = first.Node,
+                        Incarnation = first.Epoch,
+                        Payload = System.Text.Encoding.UTF8.GetBytes(payload),
+                    },
+                    (x, y, z) =>
+                        passAge is { } age
+                            ? PartitionAt.Locate(
+                                x,
+                                y,
+                                z,
+                                now.UtcDateTime.AddSeconds(age),
+                                pass,
+                                offline,
+                                3000
+                            )
+                            : null
+                );
+            string Placement(double x)
+            {
+                var result = Locate($"{{\"X\":{x},\"Y\":0,\"Z\":0}}");
+                return result.Code == PluginResultCode.Success
+                    ? System.Text.Encoding.UTF8.GetString(result.Payload)
+                    : result.Code.ToString();
+            }
+
+            Assert(
+                Placement(1_000) == "{\"Coverage\":\"Online\",\"Partition\":42,\"Node\":\"node-1\"}"
+            );
+            Assert(
+                Placement(50_000) == "{\"Coverage\":\"Offline\",\"Partition\":44,\"Node\":null}"
+            );
+            Assert(Placement(1_000_000) == "{\"Coverage\":\"None\",\"Partition\":0,\"Node\":null}");
+            Assert(Placement(100_000) == "Unavailable"); // Covered online, but no ready owner.
+            foreach (double? age in new double?[] { null, 16 }) // No complete pass; a stale one.
+                Assert(
+                    Locate("{\"X\":1000000,\"Y\":0,\"Z\":0}", age).Code
+                        == PluginResultCode.Unavailable
+                );
+            foreach (
+                string malformed in new[]
+                {
+                    "",
+                    "null",
+                    "[0,0,0]",
+                    "{\"X\":0,\"Y\":0}",
+                    "{\"X\":\"0\",\"Y\":0,\"Z\":0}",
+                    "{\"X\":1e999,\"Y\":0,\"Z\":0}",
+                }
+            )
+                Assert(Locate(malformed).Code == PluginResultCode.Invalid);
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
     private static void TestPluginServices()
     {
         TestAdmissionDoesNotPauseRelay();
         TestPluginNodes();
+        TestPluginLocate();
         string directory = Path.Combine(Path.GetTempPath(), "plugin-registry-" + Guid.NewGuid());
         DateTimeOffset now = DateTimeOffset.UtcNow;
         PluginRequest write;
