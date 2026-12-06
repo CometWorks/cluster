@@ -119,7 +119,7 @@ internal sealed partial class GatewayRegistry
             if (!window.Expired)
             {
                 window.Expired = true;
-                Persist();
+                PersistLinkLoss();
                 Console.WriteLine(
                     $"link-loss: region host {host} stayed silent for the whole {hold:0.#} s window (opened {window.Opened:O}); "
                         + "its nodes' leases lapse now, they are declared Dead and the main host recovers their partitions from saves"
@@ -133,7 +133,7 @@ internal sealed partial class GatewayRegistry
                     !_state.Nodes.TryGetValue(x.Node, out NodeRegistration? row)
                     || row.Epoch != x.Epoch
                 );
-                Persist();
+                PersistLinkLoss();
             }
             return false;
         }
@@ -160,7 +160,7 @@ internal sealed partial class GatewayRegistry
                 ? window.Opened
                 : node.LeaseExpires;
         _state.LinkLoss[host] = new LinkLossWindow { Opened = opened };
-        Persist();
+        PersistLinkLoss();
         Console.WriteLine(
             $"link-loss: no heartbeat from any node of region host {host} for a lease TTL; holding their leases and "
                 + $"partitions for {hold:0.#} s from {opened:O}"
@@ -207,6 +207,18 @@ internal sealed partial class GatewayRegistry
                 && now < back + _leaseTtl
         );
 
+    /// <summary>
+    /// SE-2444: a window opening, resuming or running out, and an epoch it declares Dead, are commit points. Left to
+    /// the interval flush, a Gateway crash in the next minute would lose them, and the new process would open a full
+    /// window again. They are rare, so the flush costs nothing. Caller holds _lock.
+    /// </summary>
+    private void PersistLinkLoss()
+    {
+        Persist();
+        if (_dirty)
+            FlushState();
+    }
+
     /// <summary>A heartbeat of a node on a region host was accepted: its window, if open, closes. Caller holds _lock.</summary>
     private void LinkLossHeard(NodeRegistration node, DateTimeOffset now)
     {
@@ -217,7 +229,7 @@ internal sealed partial class GatewayRegistry
         )
             return;
         window.Resumed = now;
-        Persist();
+        PersistLinkLoss();
         Console.WriteLine(
             $"link-loss: region host {host} is back after {(now - window.Opened).TotalSeconds:0.#} s "
                 + (
