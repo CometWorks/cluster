@@ -1063,7 +1063,12 @@ def main():
         items = {i for r in mods for i in requirements(requires, r["id"])}
         print("catalogue.tsv", *sorted(f"244850/{i}" for i in items), sep="\n")
         return
-    missing = [r["id"] for r in mods if not (args.corpus / "244850" / r["id"]).is_dir()]
+    # An empty folder is missing too: the world would load without the mod (SE-1846).
+    missing = [
+        r["id"]
+        for r in mods
+        if not any((args.corpus / "244850" / r["id"]).glob("*"))
+    ]
     if missing:
         raise SystemExit(
             f"STOP: {len(missing)} mods not in the corpus, e.g. {missing[:5]}"
