@@ -1,0 +1,756 @@
+--------------------------- MODULE RegionLinkLoss ---------------------------
+(***************************************************************************)
+(* Multi-region link loss: a main host (Gateway, Registry, World           *)
+(* Authority, main relay, node m) and a region host (region relay, node r) *)
+(* joined by a link that can be cut and restored at any time. One          *)
+(* partition, one client on each relay.                                    *)
+(*                                                                         *)
+(* The model has a clock. Every timer of the hold is a small counter that  *)
+(* Tick advances: the node lease, the Registry's link-loss window, the     *)
+(* region relay's IPC hold, the Gateway's hold of that relay's sessions,   *)
+(* its dead-session reaper and the cap on a held handover source. Tick     *)
+(* waits for every step that is due (Urgent), so the timers fire in the    *)
+(* order of their lengths and ties are explored both ways.                 *)
+(*                                                                         *)
+(* README.md maps the state and the actions to Plan/MultiRegion.md and to  *)
+(* the code of the multi-region stack (se-2189-multi-region-integration at *)
+(* cedcd24). Every switch below is a fix that is in that code; FALSE gives *)
+(* the code before the fix.                                                *)
+(***************************************************************************)
+EXTENDS Naturals, FiniteSets, TLC
+
+CONSTANTS
+    TTL,            \* node lease, in ticks
+    Hold,           \* regionLink.holdSeconds: Registry window, relay hold, Gateway relay hold
+    Quiet,          \* LinkLossQuiet: a cut this soon after a return continues the window
+    Detect,         \* IPC and node link liveness: a cut is noticed after this many ticks
+    Reap,           \* DeadClientGrace of the Gateway's session reaper
+    SaveEvery,      \* a save reaches the main host at least this often while it can
+    MaxCuts,        \* link cuts in one behavior
+    MaxTransfers,   \* handovers the Gateway may begin
+    MaxCrashes,     \* crashes of the region node
+    MaxGwRestarts,  \* Gateway restarts
+    LateImportFence,  \* SE-2235 (PR 263): a late import body is refused. FALSE: main.
+    ReaperSkipsHeld,  \* SE-2330 (PR 288): the session reaper leaves a held relay's sessions.
+    RegionReattach,   \* SE-2330 (PR 288): a kept client of a main-host node is attached again.
+    OneHoldClock,     \* SE-2364 (PR 306): a loss within Quiet of a return continues the hold.
+    CapFromWindow,    \* SE-2365 (PR 306): the held-source cap waits for the link-loss window.
+    AuthorityFence,   \* SE-2366 (PR 307): a Dead node's World Authority commands are refused.
+    WindowDurable,    \* SE-2367 (PR 309): the window is in the Registry's persisted state.
+    StaleSourceRelease, \* SE-2362 (PR 308): a frozen source the Registry moved past is released.
+    HoldFollowsWindow   \* Proposed (finding F5), FALSE in the code: a loss within Quiet of the
+                        \* window's return counts the holds from the Registry's window.
+
+ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in Nat /\ Detect \in Nat \ {0}
+       /\ Reap \in Nat \ {0} /\ SaveEvery \in Nat \ {0}
+       /\ MaxCuts \in Nat /\ MaxTransfers \in Nat /\ MaxCrashes \in Nat /\ MaxGwRestarts \in Nat
+       /\ LateImportFence \in BOOLEAN /\ ReaperSkipsHeld \in BOOLEAN
+       /\ RegionReattach \in BOOLEAN /\ OneHoldClock \in BOOLEAN /\ CapFromWindow \in BOOLEAN
+       /\ AuthorityFence \in BOOLEAN /\ WindowDurable \in BOOLEAN
+       /\ StaleSourceRelease \in BOOLEAN /\ HoldFollowsWindow \in BOOLEAN
+
+VARIABLES
+    link,       \* the link between the hosts is up
+    reg,        \* the Registry: ownership row, r's node row and lease age, window, handover record
+    up,         \* r's process runs
+    ep,         \* epoch of r's current incarnation
+    live,       \* node -> generation at which it holds the partition, 0 if it does not
+    frozen,     \* node -> it is the captured source of the handover
+    staged,     \* node -> its copy as the handover's target: none, imported, discarded
+    gw,         \* phase of the Gateway's handover flow
+    body,       \* the import call with the body is in flight to the target
+    held,       \* source-held: the frozen source waits for a target that cannot be reached
+    unsaved,    \* ticks the owner simulated since a save reached the main host
+    lost,       \* history: the largest unsaved a takeover from saves threw away
+    cl,         \* client -> session: play, held or gone; the node; the relay
+    gwHas,      \* client -> the Gateway knows its session
+    cutAge,     \* ticks since the link went down
+    rhold,      \* the region relay's IPC hold: none, hold (with its age), over; and the ticks
+                \* since it came back from a hold (back; Quiet when there is none to continue)
+    gwLost,     \* the Gateway's view of the region relay's IPC: lost, for how long, and back
+    budget,     \* failures used: cuts, transfers, crashes, Gateway restarts
+    hist        \* history flags that the properties read
+
+vars == <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
+          cutAge, rhold, gwLost, budget, hist>>
+
+M == "m"
+R == "r"
+None == "none"
+Nodes == {M, R}
+Clients == {"cm", "cr"}
+
+Max(a, b) == IF a >= b THEN a ELSE b
+Min(a, b) == IF a <= b THEN a ELSE b
+Cap == Max(Hold, TTL)                       \* held-source cap: max(lease TTL, HeldSourceFloor)
+UnsavedCap == SaveEvery + TTL + 2 * Hold + 3
+
+NoRec == [state |-> "None", src |-> None, dst |-> None, srcEp |-> 0, dstEp |-> 0, gen |-> 0,
+          claimed |-> FALSE, fenced |-> FALSE]
+NoWin == [st |-> "none", age |-> 0, since |-> 0, expired |-> FALSE]
+NoHold == [st |-> "none", age |-> 0, back |-> Quiet]
+NoLost == [on |-> FALSE, age |-> 0, back |-> Quiet]
+Row(n, e, g) == [node |-> n, ep |-> e, gen |-> g]
+
+-----------------------------------------------------------------------------
+(* Registry reads *)
+
+Lapsed == reg.lease >= TTL
+\* LinkLossOpen: the window holds right now.
+Held == reg.win.st = "open" /\ reg.win.age < Hold
+\* A lapsed lease that nothing holds: the next read opens the window or expires the node.
+SweepDue == reg.rState = "Active" /\ Lapsed /\ ~Held
+\* LinkLossPause: balancing is paused while the window holds and for Quiet after a return.
+Paused == Held \/ (reg.win.st = "resumed" /\ reg.win.since < Quiet)
+
+EpochOf(n) == IF n = M THEN 1 ELSE reg.rEp
+NodeActive(n, e) == n = M \/ (reg.rEp = e /\ reg.rState = "Active")
+\* HasLiveNode: a held lease counts as live.
+NodeLive(n, e) == n = M \/ (reg.rEp = e /\ reg.rState = "Active" /\ (~Lapsed \/ Held))
+OwnedAt(n, e, g) == reg.owner = Row(n, e, g)
+
+\* A call to incarnation e of node n is answered.
+Reach(n, e) == n = M \/ (link /\ up /\ ep = e)
+Sim(n) == live[n] > 0 /\ ~frozen[n] /\ (n = M \/ up)
+\* r runs as an epoch the Registry has declared Dead.
+Zombie == up /\ (reg.rEp # ep \/ reg.rState = "Dead")
+
+\* The node row of r goes Dead; a partition it owns is released at the next generation.
+Dead(r) == [r EXCEPT !.rState = "Dead",
+                     !.owner = IF @.node = R /\ @.ep = r.rEp
+                                  THEN Row(None, 0, @.gen + 1) ELSE @]
+
+-----------------------------------------------------------------------------
+(* Clients *)
+
+Cross(c) == (cl[c].via = "main" /\ cl[c].at = R) \/ (cl[c].via = "region" /\ cl[c].at = M)
+Gone(c) == [cl[c] EXCEPT !.st = "gone"]
+\* Every client on node n loses its session there.
+DropAt(n) == [c \in Clients |-> IF cl[c].at = n /\ cl[c].st # "gone" THEN Gone(c) ELSE cl[c]]
+\* The clients of source s follow the partition to d where their relay reaches it.
+Switch(s, d) ==
+    [c \in Clients |->
+        IF cl[c].at = s /\ cl[c].st # "gone"
+           THEN IF link \/ (cl[c].via = "main" /\ d = M) \/ (cl[c].via = "region" /\ d = R)
+                   THEN [cl[c] EXCEPT !.at = d, !.st = "play"] ELSE Gone(c)
+           ELSE cl[c]]
+
+-----------------------------------------------------------------------------
+(* Time *)
+
+SaveDue == /\ unsaved >= SaveEvery /\ reg.owner.node # None /\ Sim(reg.owner.node)
+           /\ (reg.owner.node = M \/ link) /\ ~(reg.owner.node = R /\ Zombie)
+BeatDue == link /\ up /\ reg.rEp = ep /\ reg.rState = "Active"
+               /\ (reg.lease > 0 \/ reg.win.st = "open")
+FenceDue == link /\ Zombie
+DetectDue == ~link /\ cutAge >= Detect /\ rhold.st = "none" /\ ~gwLost.on
+RelayEndDue == rhold.st = "hold" /\ rhold.age >= Hold
+GwEndDue == gwLost.on /\ gwLost.age >= Hold /\ \E c \in Clients : cl[c].via = "region" /\ gwHas[c]
+ReapDue == /\ gwLost.on /\ gwLost.age >= Reap /\ ~ReaperSkipsHeld
+           /\ \E c \in Clients : cl[c].via = "region" /\ gwHas[c]
+ReconnectDue == link /\ (rhold.st # "none" \/ gwLost.on)
+MainBackDue == \E c \in Clients : /\ cl[c].via = "main" /\ cl[c].st = "held" /\ cl[c].at = R
+                                  /\ (reg.rState = "Dead" \/ (link /\ up /\ reg.rEp = ep))
+\* With CapFromWindow the cap waits while the target's host is inside its window.
+CapDue == /\ held.on /\ held.age >= Cap /\ gw = "Idle" /\ reg.rec.state = "Begun"
+          /\ CapFromWindow => ~Held
+          /\ reg.rec.dst = R /\ reg.rec.claimed /\ ~reg.rec.fenced
+          /\ ~Reach(R, reg.rec.dstEp) /\ NodeLive(R, reg.rec.dstEp)
+
+\* A reconciliation pass can act: neither side is unreachable with a live or held lease.
+ReconcileDue ==
+    LET r == reg.rec
+    IN  /\ gw = "Idle" /\ ~SweepDue
+        /\ r.state \in {"Begun", "Committed"}
+        /\ ~(~Reach(r.src, r.srcEp) /\ NodeLive(r.src, r.srcEp))
+        /\ ~(~Reach(r.dst, r.dstEp) /\ NodeLive(r.dst, r.dstEp))
+
+Urgent == \/ SweepDue \/ ReconcileDue \/ SaveDue \/ BeatDue \/ FenceDue \/ DetectDue \/ RelayEndDue \/ GwEndDue
+          \/ ReapDue \/ ReconnectDue \/ MainBackDue \/ CapDue
+
+\* A hold the link came back from keeps counting from its start for Quiet; then it is forgotten.
+Aged(h) == IF h.back >= Quiet THEN h
+           ELSE IF h.back + 1 >= Quiet THEN [h EXCEPT !.age = 0, !.back = Quiet]
+           ELSE [h EXCEPT !.age = Min(Hold, @ + 1), !.back = @ + 1]
+
+Tick ==
+    /\ ~Urgent
+    /\ reg' = [reg EXCEPT
+            !.lease = Min(TTL, @ + 1),
+            !.win.age = IF reg.win.st = "none" THEN @ ELSE Min(Hold, @ + 1),
+            !.win.since = IF reg.win.st = "resumed" THEN Min(Quiet, @ + 1) ELSE @]
+    /\ held' = IF held.on THEN [held EXCEPT !.age = Min(Cap, @ + 1)] ELSE held
+    /\ unsaved' = IF reg.owner.node # None /\ Sim(reg.owner.node)
+                     THEN Min(UnsavedCap, unsaved + 1) ELSE unsaved
+    /\ cutAge' = IF link THEN 0 ELSE Min(Detect, cutAge + 1)
+    /\ rhold' = IF rhold.st = "hold" THEN [rhold EXCEPT !.age = Min(Hold, @ + 1)]
+                ELSE IF rhold.st = "none" THEN Aged(rhold) ELSE rhold
+    /\ gwLost' = IF gwLost.on THEN [gwLost EXCEPT !.age = Min(Hold, @ + 1)] ELSE Aged(gwLost)
+    /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, lost, cl, gwHas, budget, hist>>
+
+-----------------------------------------------------------------------------
+(* The link *)
+
+\* A cut starts between ticks, when nothing is due.
+Cut ==
+    /\ link /\ ~Urgent
+    /\ budget.cuts < MaxCuts
+    /\ budget' = [budget EXCEPT !.cuts = @ + 1]
+    /\ link' = FALSE
+    /\ cutAge' = 0
+    /\ UNCHANGED <<reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
+                   rhold, gwLost, hist>>
+
+Heal ==
+    /\ ~link
+    /\ link' = TRUE
+    /\ cutAge' = 0
+    /\ UNCHANGED <<reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
+                   rhold, gwLost, budget, hist>>
+
+-----------------------------------------------------------------------------
+(* Registry: leases and the link-loss window *)
+
+\* ExpireLeases with LinkLossHeld. A lapsed lease opens the window; a cut within Quiet of the
+\* last return continues the old window from its first opening. A window that ran out makes the
+\* node Dead and releases its partition.
+Sweep ==
+    /\ SweepDue
+    /\ LET w == reg.win
+           continued == w.st = "resumed" /\ w.since < Quiet
+           w1 == IF w.st = "open" THEN w
+                 ELSE [st |-> "open", age |-> IF continued THEN w.age ELSE 0, since |-> 0,
+                       expired |-> FALSE]
+       IN  IF w1.age < Hold
+              THEN /\ reg' = [reg EXCEPT !.win = w1]
+                   /\ UNCHANGED hist
+              ELSE /\ reg' = Dead([reg EXCEPT !.win = [w1 EXCEPT !.expired = TRUE]])
+                   /\ hist' = [hist EXCEPT !.windowLost = TRUE]
+    /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
+                   cutAge, rhold, gwLost, budget>>
+
+\* An accepted heartbeat renews the lease, lapsed or not, and closes an open window
+\* (LinkLossHeard). The node closes a copy the Registry no longer has as its own.
+Beat ==
+    /\ BeatDue
+    /\ reg' = [reg EXCEPT !.lease = 0,
+                          !.win = IF @.st = "open"
+                                     THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
+    /\ LET purge == live[R] > 0 /\ ~frozen[R] /\ ~OwnedAt(R, ep, live[R])
+       IN  /\ live' = IF purge THEN [live EXCEPT ![R] = 0] ELSE live
+           /\ cl' = IF purge THEN DropAt(R) ELSE cl
+    /\ UNCHANGED <<link, up, ep, frozen, staged, gw, body, held, unsaved, lost, gwHas,
+                   cutAge, rhold, gwLost, budget, hist>>
+
+\* The heartbeat of a Dead epoch is answered 409: the node drops what it holds and exits.
+Fence409 ==
+    /\ FenceDue
+    /\ up' = FALSE
+    /\ live' = [live EXCEPT ![R] = 0]
+    /\ frozen' = [frozen EXCEPT ![R] = FALSE]
+    /\ staged' = [staged EXCEPT ![R] = "none"]
+    /\ cl' = DropAt(R)
+    /\ UNCHANGED <<link, reg, ep, gw, body, held, unsaved, lost, gwHas, cutAge, rhold, gwLost,
+                   budget, hist>>
+
+\* Between the return of the link and its 409 a Dead epoch sends a World Authority command
+\* through its relay. The Gateway and the Authority check the Authority's generation only.
+ZombieCommand ==
+    /\ link /\ Zombie /\ ~AuthorityFence
+    /\ ~hist.zombieWrote
+    /\ hist' = [hist EXCEPT !.zombieWrote = TRUE]
+    /\ UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl,
+                   gwHas, cutAge, rhold, gwLost, budget>>
+
+Crash ==
+    /\ up
+    /\ budget.crashes < MaxCrashes
+    /\ budget' = [budget EXCEPT !.crashes = @ + 1]
+    /\ up' = FALSE
+    /\ live' = [live EXCEPT ![R] = 0]
+    /\ frozen' = [frozen EXCEPT ![R] = FALSE]
+    /\ staged' = [staged EXCEPT ![R] = "none"]
+    /\ cl' = DropAt(R)
+    /\ UNCHANGED <<link, reg, ep, gw, body, held, unsaved, lost, gwHas, cutAge, rhold, gwLost,
+                   hist>>
+
+\* cluster-hostd starts r again as a spare. Registering needs the Registry; the old epoch is
+\* expired on the way.
+Restart ==
+    /\ ~up /\ link
+    /\ reg' = [Dead(reg) EXCEPT !.rEp = reg.rEp + 1, !.rState = "Active", !.lease = 0,
+                                !.win = IF @.st = "open"
+                                           THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
+    /\ ep' = reg.rEp + 1
+    /\ up' = TRUE
+    /\ UNCHANGED <<link, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas, cutAge,
+                   rhold, gwLost, budget, hist>>
+
+\* The Gateway restarts. Nothing expires for one lease TTL after a start (_expiryHoldUntil), so
+\* the leases start fresh. Before SE-2367 the window was a dictionary in memory and was lost;
+\* now it is in the persisted state and keeps its first end.
+GwRestart ==
+    /\ budget.restarts < MaxGwRestarts
+    /\ budget' = [budget EXCEPT !.restarts = @ + 1]
+    /\ reg' = IF WindowDurable THEN [reg EXCEPT !.lease = 0]
+                ELSE [reg EXCEPT !.lease = 0, !.win = NoWin]
+    /\ gw' = "Idle"
+    /\ held' = [on |-> FALSE, age |-> 0]
+    /\ UNCHANGED <<link, up, ep, live, frozen, staged, body, unsaved, lost, cl, gwHas, cutAge,
+                   rhold, gwLost, hist>>
+
+\* A save of the owner's copy reaches the main host.
+Save ==
+    /\ SaveDue
+    /\ unsaved' = 0
+    /\ UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, lost, cl, gwHas,
+                   cutAge, rhold, gwLost, budget, hist>>
+
+\* The takeover: m claims the released partition and loads it from the save copies on its host.
+Recover ==
+    /\ reg.owner.node = None /\ ~SweepDue
+    /\ gw = "Idle" /\ reg.rec.state \notin {"Begun", "Committed"}
+    /\ live[M] = 0 /\ ~frozen[M]
+    /\ reg' = [reg EXCEPT !.owner = Row(M, 1, @.gen)]
+    /\ live' = [live EXCEPT ![M] = reg.owner.gen]
+    /\ lost' = Max(lost, unsaved)
+    /\ unsaved' = 0
+    /\ UNCHANGED <<link, up, ep, frozen, staged, gw, body, held, cl, gwHas, cutAge, rhold,
+                   gwLost, budget, hist>>
+
+\* A restarted r claims the released partition again from the saves on its own host
+\* (ClaimPartition at startup: any active node may claim a row whose owner is not live). The
+\* main host's copy is as old as before.
+RecoverR ==
+    /\ reg.owner.node = None /\ ~SweepDue /\ ~BeatDue
+    /\ gw = "Idle" /\ reg.rec.state \notin {"Begun", "Committed"}
+    /\ link /\ up /\ reg.rEp = ep /\ reg.rState = "Active"
+    /\ live[R] = 0 /\ ~frozen[R] /\ staged[R] # "imported"
+    /\ reg' = [reg EXCEPT !.owner = Row(R, ep, @.gen)]
+    /\ live' = [live EXCEPT ![R] = reg.owner.gen]
+    /\ UNCHANGED <<link, up, ep, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas, cutAge,
+                   rhold, gwLost, budget, hist>>
+
+\* The fenced-orphan purge on m.
+PurgeM ==
+    /\ live[M] > 0 /\ ~frozen[M] /\ ~OwnedAt(M, 1, live[M])
+    /\ live' = [live EXCEPT ![M] = 0]
+    /\ cl' = DropAt(M)
+    /\ UNCHANGED <<link, reg, up, ep, frozen, staged, gw, body, held, unsaved, lost, gwHas,
+                   cutAge, rhold, gwLost, budget, hist>>
+
+-----------------------------------------------------------------------------
+(* The handover, reduced from Models/Handover: capture, import with the body, registry.Commit, *)
+(* the target's commit, the source's release, and the failure path with SE-2235's fence.       *)
+
+HoUnchanged == UNCHANGED <<link, up, ep, unsaved, lost, gwHas, cutAge, rhold, gwLost>>
+
+GwBegin(s, d) ==
+    /\ gw = "Idle" /\ s # d
+    /\ budget.transfers < MaxTransfers
+    /\ reg.rec.state \in {"None", "Aborted", "Done"}
+    /\ ~Paused /\ ~SweepDue /\ ~Lapsed
+    /\ ~BeatDue                                 \* the balancer plans from r's last report
+    /\ \A c \in Clients : cl[c].st # "held"      \* no handover of a held session starts
+    /\ reg.owner.node = s /\ NodeActive(s, reg.owner.ep) /\ NodeActive(d, EpochOf(d))
+    /\ budget' = [budget EXCEPT !.transfers = @ + 1]
+    /\ reg' = [reg EXCEPT !.rec = [NoRec EXCEPT !.state = "Begun", !.src = s, !.dst = d,
+                                                !.srcEp = reg.owner.ep, !.dstEp = EpochOf(d),
+                                                !.gen = reg.owner.gen]]
+    /\ gw' = "Capture"
+    /\ body' = FALSE
+    /\ hist' = [hist EXCEPT !.thawed = FALSE]
+    /\ UNCHANGED <<live, frozen, staged, held, cl>>
+    /\ HoUnchanged
+
+GwCaptured ==
+    LET r == reg.rec
+    IN  /\ gw = "Capture"
+        /\ Reach(r.src, r.srcEp) /\ live[r.src] = r.gen /\ ~frozen[r.src]
+        /\ frozen' = [frozen EXCEPT ![r.src] = TRUE]
+        /\ body' = TRUE
+        /\ gw' = "Import"
+        /\ UNCHANGED <<reg, live, staged, held, cl, budget, hist>>
+        /\ HoUnchanged
+
+\* The body reaches the target, at any later time. The target has its grant validated by the
+\* Registry; with the fix that claims the transfer, and a fenced or settled transfer is refused.
+OnImport ==
+    LET r == reg.rec
+        d == r.dst
+        valid == /\ NodeActive(d, r.dstEp) /\ staged[d] = "none"
+                 /\ LateImportFence => (~r.fenced /\ r.state = "Begun")
+    IN  /\ body /\ d # None /\ Reach(d, r.dstEp)
+        /\ body' = FALSE
+        /\ IF valid
+              THEN /\ staged' = [staged EXCEPT ![d] = "imported"]
+                   /\ reg' = IF LateImportFence THEN [reg EXCEPT !.rec.claimed = TRUE] ELSE reg
+              ELSE UNCHANGED <<staged, reg>>
+        /\ UNCHANGED <<live, frozen, gw, held, cl, budget, hist>>
+        /\ HoUnchanged
+
+\* registry.Activate and registry.Commit: the commit point.
+GwCommit ==
+    LET r == reg.rec
+    IN  /\ gw = "Import" /\ ~SweepDue
+        /\ staged[r.dst] = "imported" /\ Reach(r.dst, r.dstEp)
+        /\ r.state = "Begun" /\ NodeActive(r.dst, r.dstEp) /\ OwnedAt(r.src, r.srcEp, r.gen)
+        /\ reg' = [reg EXCEPT !.rec.state = "Committed",
+                              !.owner = Row(r.dst, r.dstEp, r.gen + 1)]
+        /\ gw' = "TargetCommit"
+        /\ UNCHANGED <<live, frozen, staged, body, held, cl, budget, hist>>
+        /\ HoUnchanged
+
+GwTargetCommitted ==
+    LET r == reg.rec
+    IN  /\ gw = "TargetCommit"
+        /\ Reach(r.dst, r.dstEp) /\ staged[r.dst] = "imported"
+        /\ live' = [live EXCEPT ![r.dst] = r.gen + 1]
+        /\ staged' = [staged EXCEPT ![r.dst] = "none"]
+        /\ cl' = Switch(r.src, r.dst)
+        /\ gw' = "Release"
+        /\ UNCHANGED <<reg, frozen, body, held, budget, hist>>
+        /\ HoUnchanged
+
+GwReleased ==
+    LET r == reg.rec
+    IN  /\ gw = "Release"
+        /\ Reach(r.src, r.srcEp)
+        /\ frozen' = [frozen EXCEPT ![r.src] = FALSE]
+        /\ live' = [live EXCEPT ![r.src] = 0]
+        /\ reg' = [reg EXCEPT !.rec.state = "Done"]
+        /\ gw' = "Idle"
+        /\ UNCHANGED <<staged, body, held, cl, budget, hist>>
+        /\ HoUnchanged
+
+\* After the commit a failure cleans up nothing: reconciliation finishes the handover.
+GwGiveUp ==
+    /\ gw \in {"TargetCommit", "Release"}
+    /\ gw' = "Idle"
+    /\ UNCHANGED <<reg, live, frozen, staged, body, held, cl, budget, hist>>
+    /\ HoUnchanged
+
+Thawed(s) == [frozen EXCEPT ![s] = FALSE]
+
+\* A timeout or an error before the commit. The discard goes to the target, then the thaw to
+\* the source. main thaws whether or not the discard arrived. With the fix an unanswered discard
+\* fences a target that has not claimed its import, and leaves the source frozen (source-held)
+\* for one that has.
+GwFail ==
+    LET r == reg.rec
+        s == r.src
+        d == r.dst
+        sr == Reach(s, r.srcEp)
+        dr == Reach(d, r.dstEp)
+        hold == LateImportFence /\ ~dr /\ r.claimed
+        \* SourceCleanup: "release" once the row is no longer the source's at this generation.
+        stale == StaleSourceRelease /\ ~OwnedAt(s, r.srcEp, r.gen)
+    IN  /\ gw \in {"Capture", "Import"}
+        /\ gw' = "Idle"
+        /\ IF gw = "Capture"
+              THEN /\ reg' = [reg EXCEPT !.rec.state = "Aborted"]
+                   /\ UNCHANGED <<frozen, staged, held, hist, live, cl>>
+              ELSE /\ staged' = IF dr /\ (staged[d] = "imported" \/ LateImportFence)
+                                   THEN [staged EXCEPT ![d] = "discarded"] ELSE staged
+                   /\ frozen' = IF sr /\ ~hold THEN Thawed(s) ELSE frozen
+                   /\ live' = IF sr /\ ~hold /\ stale THEN [live EXCEPT ![s] = 0] ELSE live
+                   /\ cl' = IF sr /\ ~hold /\ stale THEN DropAt(s) ELSE cl
+                   /\ hist' = IF sr /\ ~hold /\ ~stale THEN [hist EXCEPT !.thawed = TRUE] ELSE hist
+                   /\ held' = IF hold THEN [on |-> TRUE, age |-> 0] ELSE held
+                   /\ reg' = [reg EXCEPT
+                        !.rec.state = IF dr /\ sr THEN "Aborted" ELSE @,
+                        !.rec.fenced = IF LateImportFence /\ ~dr /\ ~r.claimed THEN TRUE ELSE @]
+        /\ UNCHANGED <<body, budget>>
+        /\ HoUnchanged
+
+\* One reconciliation pass over an open record (DecideReconciliation). It waits while a side
+\* that cannot be reached still has a live or held lease.
+Reconcile ==
+    LET r == reg.rec
+        s == r.src
+        d == r.dst
+        sr == Reach(s, r.srcEp)
+        dr == Reach(d, r.dstEp)
+        srcLive == NodeLive(s, r.srcEp)
+        tgtLive == NodeLive(d, r.dstEp)
+        genCurrent == OwnedAt(s, r.srcEp, r.gen)
+        tgtReady == /\ dr /\ NodeActive(d, r.dstEp)
+                    /\ (staged[d] = "imported" \/ live[d] = r.gen + 1)
+        tgtNone == dr /\ staged[d] = "none" /\ live[d] # r.gen + 1
+        srcViable == (genCurrent /\ srcLive) \/ (sr /\ live[s] = r.gen)
+        tgtOwnerLive == OwnedAt(d, r.dstEp, r.gen + 1) /\ tgtLive
+        act == IF r.state = "Committed"
+                  THEN IF tgtReady \/ (tgtOwnerLive /\ tgtNone) THEN "complete" ELSE "recover"
+                  ELSE IF ~genCurrent THEN "recover"
+                  ELSE IF srcViable THEN "abort"
+                  ELSE IF tgtReady THEN "complete"
+                  ELSE "recover"
+        discard == dr /\ (staged[d] = "imported" \/ (LateImportFence /\ staged[d] = "none"))
+        expected == IF r.state = "Committed" THEN Row(d, r.dstEp, r.gen + 1)
+                    ELSE Row(s, r.srcEp, r.gen)
+        \* SE-2362: the frozen copy thaws only while the row is still its own and nothing was
+        \* committed; otherwise it is released (closed).
+        rel == /\ StaleSourceRelease /\ sr /\ frozen[s]
+               /\ (r.state = "Committed" \/ ~genCurrent)
+    IN  /\ ReconcileDue
+        /\ held' = [on |-> FALSE, age |-> 0]
+        /\ CASE act = "abort" ->
+                    /\ staged' = IF discard THEN [staged EXCEPT ![d] = "discarded"] ELSE staged
+                    /\ frozen' = IF sr THEN Thawed(s) ELSE frozen
+                    /\ hist' = IF sr /\ frozen[s] THEN [hist EXCEPT !.thawed = TRUE] ELSE hist
+                    /\ reg' = [reg EXCEPT !.rec.state = "Aborted"]
+                    /\ UNCHANGED <<live, cl>>
+             [] act = "complete" ->
+                    /\ staged' = IF dr THEN [staged EXCEPT ![d] = "none"] ELSE staged
+                    /\ live' = [n \in Nodes |->
+                                    IF n = d /\ dr THEN r.gen + 1
+                                    ELSE IF n = s /\ sr THEN 0 ELSE live[n]]
+                    /\ frozen' = IF sr THEN Thawed(s) ELSE frozen
+                    /\ cl' = Switch(s, d)
+                    /\ reg' = [reg EXCEPT !.rec.state = "Done",
+                                          !.owner = Row(d, r.dstEp, r.gen + 1)]
+                    /\ UNCHANGED hist
+             [] act = "recover" ->
+                    /\ staged' = IF discard THEN [staged EXCEPT ![d] = "discarded"] ELSE staged
+                    /\ frozen' = IF sr THEN Thawed(s) ELSE frozen
+                    /\ live' = IF rel THEN [live EXCEPT ![s] = 0] ELSE live
+                    /\ cl' = IF rel THEN DropAt(s) ELSE cl
+                    /\ hist' = IF sr /\ frozen[s] /\ ~rel THEN [hist EXCEPT !.thawed = TRUE]
+                               ELSE hist
+                    /\ reg' = [reg EXCEPT
+                            !.rec.state = IF @ = "Committed" THEN "Done" ELSE "Aborted",
+                            !.owner = IF @ = expected THEN Row(None, 0, @.gen + 1) ELSE @]
+        /\ UNCHANGED <<gw, body, budget>>
+        /\ HoUnchanged
+
+\* CapHeldSource: a target that claimed its import, keeps its lease and cannot be reached is
+\* declared Dead when the source was held for the cap. DeclareDead passes the window's hold.
+CapHeld ==
+    /\ CapDue /\ ~SweepDue
+    /\ reg' = Dead(reg)
+    /\ held' = [on |-> FALSE, age |-> 0]
+    /\ hist' = [hist EXCEPT !.deadInWindow = @ \/ Held, !.windowLost = TRUE]
+    /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, unsaved, lost, cl, gwHas,
+                   cutAge, rhold, gwLost, budget>>
+
+-----------------------------------------------------------------------------
+(* Relays and sessions *)
+
+SessUnchanged == UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved,
+                             lost, cutAge, budget>>
+
+\* Proposed: where a hold counts from when the Registry would continue its window. The window
+\* opened TTL - Detect after a hold of the same cut, so the hold ends that much before it.
+WindowHoldAge == IF HoldFollowsWindow /\ reg.win.st = "resumed" /\ reg.win.since < Quiet
+                    THEN Min(Hold, reg.win.age + (TTL - Detect)) ELSE 0
+
+\* The IPC of the region relay and the node links across the cut time out. The relay starts its
+\* hold, the Gateway notes the loss, and the clients that cross the cut are held. A loss within
+\* Quiet of the return from a hold continues that hold from its start (LinkLossHold.Start,
+\* hold_start in control.rs): each side on its own clock, by its own loss and return.
+LinkTimeout ==
+    /\ DetectDue
+    /\ rhold' = [st |-> "hold", back |-> Quiet,
+                 age |-> Max(IF rhold.back < Quiet THEN rhold.age ELSE 0, WindowHoldAge)]
+    /\ gwLost' = [on |-> TRUE, back |-> Quiet,
+                  age |-> Max(IF gwLost.back < Quiet THEN gwLost.age ELSE 0, WindowHoldAge)]
+    /\ cl' = [c \in Clients |->
+                IF cl[c].st = "play" /\ Cross(c) THEN [cl[c] EXCEPT !.st = "held"] ELSE cl[c]]
+    /\ UNCHANGED <<gwHas, hist>>
+    /\ SessUnchanged
+
+\* The relay's hold ends without the Gateway: every client is force-reconnected.
+RelayHoldEnd ==
+    /\ RelayEndDue
+    /\ rhold' = [rhold EXCEPT !.st = "over"]
+    /\ cl' = [c \in Clients |->
+                IF cl[c].via = "region" /\ cl[c].st # "gone" THEN Gone(c) ELSE cl[c]]
+    /\ UNCHANGED <<gwHas, gwLost, hist>>
+    /\ SessUnchanged
+
+DropRegionSessions == gwHas' = [c \in Clients |-> gwHas[c] /\ cl[c].via # "region"]
+
+\* EndRegionHold: the Gateway's hold of the relay's sessions ends.
+GwHoldEnd ==
+    /\ GwEndDue
+    /\ DropRegionSessions
+    /\ UNCHANGED <<cl, rhold, gwLost, hist>>
+    /\ SessUnchanged
+
+\* ReapDeadClientSession: a session not connected for DeadClientGrace is removed.
+Reaper ==
+    /\ ReapDue
+    /\ DropRegionSessions
+    /\ UNCHANGED <<cl, rhold, gwLost, hist>>
+    /\ SessUnchanged
+
+\* The IPC is back: SessionsSnapshot and OnSessionsSnapshot. A hold that had not run out is
+\* remembered for Quiet (back = 0); one that had run out is forgotten (hold_until is None at
+\* Ready, LostAtTicks was zeroed by the sweep). A session the Gateway no longer
+\* knows is ended on the relay; a session the relay lost is removed on the Gateway. A kept client
+\* of a main-host node is attached again only with the SE-2330 fix.
+Reconnect ==
+    /\ ReconnectDue
+    /\ cl' = [c \in Clients |->
+                IF cl[c].via # "region" \/ cl[c].st = "gone" THEN cl[c]
+                ELSE IF ~gwHas[c] THEN Gone(c)
+                ELSE IF cl[c].st = "held" /\ RegionReattach THEN [cl[c] EXCEPT !.st = "play"]
+                ELSE cl[c]]
+    /\ gwHas' = [c \in Clients |-> gwHas[c] /\ ~(cl[c].via = "region" /\ cl[c].st = "gone")]
+    /\ hist' = [hist EXCEPT !.dropped = @ \/
+                    (/\ rhold.st = "hold" /\ gwLost.age < Hold /\ ~hist.windowLost
+                     /\ \E c \in Clients : cl[c].via = "region" /\ cl[c].st # "gone" /\ ~gwHas[c])]
+    /\ rhold' = IF OneHoldClock /\ Quiet > 0 /\ rhold.st = "hold"
+                   THEN [st |-> "none", age |-> rhold.age, back |-> 0] ELSE NoHold
+    /\ gwLost' = IF OneHoldClock /\ Quiet > 0 /\ gwLost.on /\ gwLost.age < Hold
+                    THEN [on |-> FALSE, age |-> gwLost.age, back |-> 0] ELSE NoLost
+    /\ SessUnchanged
+
+\* HoldForLinkLoss for a main-relay client of r: the link's return attaches it again, the node
+\* declared Dead reconnects it.
+MainBack ==
+    /\ \E c \in Clients :
+          /\ cl[c].via = "main" /\ cl[c].st = "held" /\ cl[c].at = R
+          /\ IF reg.rState = "Dead"
+                THEN cl' = [cl EXCEPT ![c] = Gone(c)]
+                ELSE /\ link /\ up /\ reg.rEp = ep
+                     /\ cl' = [cl EXCEPT ![c].st = "play"]
+    /\ UNCHANGED <<gwHas, rhold, gwLost, hist>>
+    /\ SessUnchanged
+
+\* A disconnected client joins again, through the main relay or a connected region relay, and
+\* is routed to the partition's owner.
+Rejoin(c, via) ==
+    LET n == reg.owner.node
+    IN  /\ cl[c].st = "gone"
+        /\ n # None /\ Sim(n) /\ ~SweepDue
+        /\ via = "region" => (rhold.st = "none" /\ ~gwLost.on /\ link)
+        /\ link \/ (via = "main" /\ n = M)
+        /\ cl' = [cl EXCEPT ![c] = [st |-> "play", at |-> n, via |-> via]]
+        /\ gwHas' = [gwHas EXCEPT ![c] = TRUE]
+        /\ UNCHANGED <<rhold, gwLost, hist>>
+        /\ SessUnchanged
+
+-----------------------------------------------------------------------------
+
+Init ==
+    \E o \in Nodes :
+        /\ link = TRUE
+        /\ reg = [owner |-> Row(o, 1, 1), rEp |-> 1, rState |-> "Active", lease |-> 0,
+                  win |-> NoWin, rec |-> NoRec]
+        /\ up = TRUE
+        /\ ep = 1
+        /\ live = [n \in Nodes |-> IF n = o THEN 1 ELSE 0]
+        /\ frozen = [n \in Nodes |-> FALSE]
+        /\ staged = [n \in Nodes |-> "none"]
+        /\ gw = "Idle"
+        /\ body = FALSE
+        /\ held = [on |-> FALSE, age |-> 0]
+        /\ unsaved = 0
+        /\ lost = 0
+        /\ cl = [c \in Clients |-> [st |-> "play", at |-> o,
+                                    via |-> IF c = "cm" THEN "main" ELSE "region"]]
+        /\ gwHas = [c \in Clients |-> TRUE]
+        /\ cutAge = 0
+        /\ rhold = NoHold
+        /\ gwLost = NoLost
+        /\ budget = [cuts |-> 0, transfers |-> 0, crashes |-> 0, restarts |-> 0]
+        /\ hist = [thawed |-> FALSE, dropped |-> FALSE, zombieWrote |-> FALSE,
+                   deadInWindow |-> FALSE, windowLost |-> FALSE]
+
+Handover == \/ \E s, d \in Nodes : GwBegin(s, d)
+            \/ GwCaptured \/ OnImport \/ GwCommit \/ GwTargetCommitted \/ GwReleased
+            \/ GwGiveUp \/ GwFail \/ Reconcile
+Sessions == LinkTimeout \/ RelayHoldEnd \/ GwHoldEnd \/ Reaper \/ Reconnect \/ MainBack
+RejoinAny == \E c \in Clients, via \in {"main", "region"} : Rejoin(c, via)
+
+Next == \/ Tick \/ Cut \/ Heal \/ Sweep \/ Beat \/ Fence409 \/ ZombieCommand \/ Crash \/ Restart
+        \/ GwRestart \/ Save \/ Recover \/ RecoverR \/ PurgeM \/ Handover \/ CapHeld \/ Sessions \/ RejoinAny
+
+Spec == Init /\ [][Next]_vars
+
+\* What the system keeps doing by itself. The link comes back by itself too (Heal); cuts, crashes
+\* and Gateway restarts are bounded and carry no fairness.
+Fairness ==
+    /\ WF_vars(Tick) /\ WF_vars(Heal) /\ WF_vars(Sweep) /\ WF_vars(Beat) /\ WF_vars(Fence409)
+    /\ WF_vars(Restart) /\ WF_vars(Save) /\ WF_vars(Recover \/ RecoverR) /\ WF_vars(PurgeM)
+    /\ WF_vars(GwCaptured) /\ WF_vars(OnImport) /\ WF_vars(GwCommit)
+    /\ WF_vars(GwTargetCommitted) /\ WF_vars(GwReleased) /\ WF_vars(GwFail \/ GwGiveUp)
+    /\ SF_vars(Reconcile) /\ WF_vars(CapHeld)
+    /\ WF_vars(LinkTimeout) /\ WF_vars(RelayHoldEnd) /\ WF_vars(GwHoldEnd) /\ WF_vars(Reaper)
+    /\ WF_vars(Reconnect) /\ WF_vars(MainBack) /\ SF_vars(RejoinAny)
+
+FairSpec == Spec /\ Fairness
+
+-----------------------------------------------------------------------------
+(* Properties *)
+
+TypeOK ==
+    /\ link \in BOOLEAN /\ up \in BOOLEAN /\ ep \in Nat /\ body \in BOOLEAN
+    /\ reg.owner.node \in Nodes \cup {None} /\ reg.owner.gen \in Nat
+    /\ reg.rState \in {"Active", "Dead"} /\ reg.lease \in 0..TTL
+    /\ reg.win.st \in {"none", "open", "resumed"} /\ reg.win.age \in 0..Hold
+    /\ reg.win.since \in 0..Quiet
+    /\ reg.rec.state \in {"None", "Begun", "Committed", "Aborted", "Done"}
+    /\ live \in [Nodes -> Nat] /\ frozen \in [Nodes -> BOOLEAN]
+    /\ staged \in [Nodes -> {"none", "imported", "discarded"}]
+    /\ gw \in {"Idle", "Capture", "Import", "TargetCommit", "Release"}
+    /\ held.on \in BOOLEAN /\ unsaved \in 0..UnsavedCap /\ lost \in 0..UnsavedCap
+    /\ \A c \in Clients : /\ cl[c].st \in {"play", "held", "gone"} /\ cl[c].at \in Nodes
+                          /\ cl[c].via \in {"main", "region"}
+    /\ gwHas \in [Clients -> BOOLEAN]
+    /\ rhold.st \in {"none", "hold", "over"} /\ gwLost.on \in BOOLEAN
+
+\* S1: two copies of the partition simulate only while one of them is a Dead epoch that has not
+\* had its heartbeat answered yet (SE-2340). Never two copies the Registry both takes as live.
+OneLiveCopy == (Sim(M) /\ Sim(R)) => Zombie
+
+\* S2: the Registry's owner is never a Dead epoch, and a takeover claims a released row only.
+OwnerNotDead == reg.owner.node = R => (reg.owner.ep = reg.rEp /\ reg.rState = "Active")
+
+\* S3: no client plays on a region node whose epoch the Registry has declared Dead, behind the
+\* cut. (With the link up the 409 is due at once: Fence409 is urgent.)
+NoClientOnZombie ==
+    \A c \in Clients : ~(cl[c].st = "play" /\ cl[c].at = R /\ Zombie /\ live[R] > 0 /\ ~link)
+
+\* S4: nothing a Dead epoch sends after the takeover is accepted.
+NoZombieWrite == ~hist.zombieWrote
+
+\* S5: a copy imported by the target never exists after its source thawed (SE-2235), except on
+\* a Dead epoch, which can no longer commit it.
+NoCopyAfterThaw == \A n \in Nodes : ~(/\ hist.thawed /\ staged[n] = "imported"
+                                        /\ reg.rec.state \in {"Begun", "Aborted"}
+                                        /\ ~(n = R /\ Zombie))
+
+\* S6: a client held through a cut that ends inside every hold is not dropped at the return.
+KeptInsideHold == ~hist.dropped
+
+\* S7: inside the link-loss window no node of the region host is declared Dead.
+NoDeadInsideWindow == ~hist.deadInWindow
+
+\* S8: a takeover loses at most the save age, the lease that has to lapse and one window, and
+\* one more lease per Gateway restart (nothing expires for a TTL after a start).
+RollbackBound == lost <= SaveEvery + TTL + Hold + budget.restarts * TTL
+
+\* S9: the commit point is the Registry's alone: a target is live only at a committed generation.
+CommitNeedsRegistry == live[R] > 0 /\ ~Zombie => reg.owner.gen >= live[R]
+
+\* S10: a node that is not a Dead epoch simulates only the copy the Registry has as its own
+\* (SE-2362: no thaw of a source the Registry moved past).
+NoStaleCopy == \A n \in Nodes : (Sim(n) /\ ~(n = R /\ Zombie)) => OwnedAt(n, IF n = M THEN 1 ELSE ep, live[n])
+
+\* L1: every window closes, by a return or by running out.
+WindowCloses == Held ~> ~Held
+\* L2: balancing resumes.
+BalancingResumes == Paused ~> ~Paused
+\* L3: a held session is attached again or reconnected, and a reconnected client plays again.
+SessionsSettle == \A c \in Clients : (cl[c].st # "play") ~> (cl[c].st = "play")
+\* L4: a Dead epoch that still runs is fenced.
+ZombieFenced == Zombie ~> ~Zombie
+\* L5: the partition ends up live on exactly the node the Registry has as its owner.
+Settles == <>[](/\ reg.owner.node # None /\ Sim(reg.owner.node)
+                /\ \A n \in Nodes : Sim(n) => n = reg.owner.node
+                /\ \A c \in Clients : cl[c].st = "play" /\ cl[c].at = reg.owner.node)
+\* L6: no source stays frozen.
+Unfreezes == \A n \in Nodes : frozen[n] ~> ~frozen[n]
+=============================================================================

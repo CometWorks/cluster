@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -248,6 +249,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repeat", type=int, default=1, help="run the selection this many times in a row")
     parser.add_argument("--results", help="results directory (default CLUSTER_TEST_RESULTS/<run id>)")
     parser.add_argument("--ignore-window", action="store_true", help="start scenarios inside the network window")
+    parser.add_argument("--validate-traces", action="store_true",
+                        help="afterwards, check every recorded handover against the Handover model "
+                             "(Models/Traces, needs Java); prints PASS/FAIL per scenario")
     args = parser.parse_args(argv)
 
     if args.list:
@@ -321,6 +325,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\n{len(results) - len(failed)}/{len(results)} scenario runs passed. Summary: {summary}")
     if failed:
         print("Failed: " + ", ".join(failed))
+    if args.validate_traces:
+        # Evidence for the models, not a verdict on the scenarios: the exit code stays theirs.
+        checker = Path(__file__).resolve().parent.parent / "Models" / "Traces" / "check-run.sh"
+        print("\nHandover traces against Models/Handover:", flush=True)
+        subprocess.run([str(checker), str(results_root), "--out", str(results_root / "handover-traces")])
     incomplete = len(results) < len(selected)
     return 1 if failed or incomplete else 0
 
