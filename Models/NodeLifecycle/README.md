@@ -237,6 +237,10 @@ nodes. Constants are `TTL`, `HoldAfter`, then the budgets: crashes, faults (free
 stall kills, link cuts, Gateway crashes, spawn failures, closes. The safety runs use node symmetry
 and `GenBound`. The rows not marked CI are the manual runs.
 
+Run again on 2026-12-06 after the update to `main` at `4d84a7d` (same host and settings): 18 of 18
+as expected, the runs that pass with the same state counts as in the tables, the CI set in about
+40 s, `MainLarge` in 217 s and `FixedLarge` in 98 s.
+
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
 | `Main.cfg` (CI) | 2, 1; 1, 1, 1, 1, 0, 0, 0 | `main` | S1, S2, S4 | pass | 6,197,737, 994,282 | 5 s |
