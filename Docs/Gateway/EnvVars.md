@@ -19,7 +19,7 @@ Every variable read by the node plugins, the Gateway, and the cluster CLI.
 | --- | --- |
 | `SE_DIRECT_TRANSPORT` | `1` enables the Direct Transport server transport |
 | `CLUSTER_NODE_ID` / `CLUSTER_NODE_EPOCH` / `CLUSTER_NODE_ROLE` | node name, epoch, `Regular` or `WA` |
-| `CLUSTER_WA_STANDBY` | SE-2096, World Authority: `1` = start as the warm standby. The process boots and waits before it registers, so before its world load, until a swap promotes it ([WorldAuthoritySwap.md](WorldAuthoritySwap.md)) |
+| `CLUSTER_WA_STANDBY` | SE-2096, World Authority: `1` = start as the warm standby. The process boots and waits before it registers, so before its world load, until a swap promotes it ([WorldAuthoritySwap.md](WorldAuthoritySwap.md)). A managed deployment with two World Authority slots sets it on both (SE-2155) |
 | `CLUSTER_NODE_HOST` | the host name the node reports at registration (T-0320 node control matches nodes to hosts-file hosts by it); set by the launcher to the hosts-file host, else the machine name. In the CLI's own environment it overrides this host's name (default: the short hostname) |
 | `CLUSTER_NODE_ENDPOINT` | backend endpoint the Gateway relays to |
 | `CLUSTER_NODE_CONTROL_ENDPOINT` | advertised control endpoint, `http://<address>:<port>`: the endpoint the node registers and hands out as a save holder (T-0321; unset = `http://<bind or 127.0.0.1>:<port>`) |
@@ -74,6 +74,7 @@ Environment-only:
 | `CLUSTER_ADMIN_TOKENS` | path to the scoped admin token file (named query/manage tokens, SHA-256 at rest, re-read on change) — see `Docs/AdminAPI.md` |
 | `CLUSTER_JOIN_TOKEN_CURRENT` / `CLUSTER_JOIN_TOKEN_PREVIOUS` | join token rotation pair |
 | `MAGNETAR_WORLD_HEAP_LIMIT_MB` | SE-2277: GC heap limit of the `MagnetarWorld to-vanilla` run behind `/admin/v1/world-exports`, in MiB (default 4096); an explicit `DOTNET_GCHeapHardLimit` or `DOTNET_GCHeapHardLimitPercent` in the Gateway's environment wins |
+| `CLUSTER_STEAM_LOGIN_TOKEN` | SE-2104: a Steam game server login token (app 244850). The Steam GameServer logs on with it instead of anonymously and keeps its SteamID across processes, so favorites and Steam's server history keep pointing at it after a Gateway swap ([GatewaySwap.md](GatewaySwap.md)). Unset = anonymous, a new SteamID per process |
 | `CLUSTER_START_ID` | T-0321: opaque id of the current `cluster start`, kept for a gateway-only restart. With it the gateway persists the start's join/admin tokens and a restart keeps accepting/presenting them, so running nodes are not rejected (and do not exit). Unset = nothing persisted |
 | `CLUSTER_START_CREDENTIALS` | where those tokens are kept (mode 0600); default `<registry>/../secrets/start-credentials.json`, outside the backed-up registry directory |
 | `CLUSTER_GATEWAY_HOST` | T-0321: the gateway host's hosts-file name. Nodes whose registered host differs are remote: they may not advertise loopback endpoints (refused at registration), and the network-window lease hold applies to them |

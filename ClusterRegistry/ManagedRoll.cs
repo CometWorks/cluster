@@ -49,7 +49,8 @@ internal sealed class ManagedRollStep
 /// or above <c>roll.minSimSpeed</c>, no failed recovery load, no slot failure (crash, dead node, failed spawn). A failed
 /// gate, or a step that does not settle in <c>roll.stepTimeoutSeconds</c>, stops the round where it is (Aborted), as an
 /// operator abort does. The round is Rolled once every regular slot spawns from the candidate and every live regular
-/// node runs it. The World Authority is not rolled here (SE-2096 swaps it to a warm standby). Lifetime rotation waits
+/// node runs it. The World Authority is not rolled here: SE-2096 swaps it to the warm standby, which
+/// the round's start moves onto the candidate (SE-2155). Lifetime rotation waits
 /// while a round rolls. Caller of every private method holds _lock.
 /// </summary>
 internal sealed partial class GatewayRegistry
@@ -129,6 +130,20 @@ internal sealed partial class GatewayRegistry
             _state.ManagedRoll.EndedAt = null;
             _state.ManagedRoll.AbortReason = null;
             _rollWaitLogged = null;
+            // SE-2155: the warm standby World Authority restarts on the candidate, so a swap moves the World
+            // Authority onto it. It holds nothing while parked; its Host restarts it on the planned revision.
+            foreach (
+                ManagedSlot standby in deployment.Slots.Where(slot =>
+                    slot.Role == NodeRole.WA && slot.Node != _state.WorldAuthority.Node
+                )
+            )
+            {
+                _state.NodePlan[standby.SlotKey].Revision = candidate;
+                _state.NodePlanUpdated = now;
+                Console.WriteLine(
+                    $"Roll: standby World Authority {standby.Node} restarts on {candidate}"
+                );
+            }
             Emit(
                 "roll.started",
                 data: new Dictionary<string, string>
