@@ -114,6 +114,17 @@ internal static partial class SelfTest
                 Conflicts(() => fleet.Registry.ConfirmRoll("self-test")),
                 "confirm waits for the World Authority on the candidate"
             );
+            Check(
+                Conflicts(() => fleet.Registry.RollBack(new("why"), "self-test")),
+                "a rollback waits until the standby World Authority parks"
+            );
+            fleet.Registry.StandbyPoll(
+                Join("wa-2", "127.0.0.1:28564", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                    ClusterConfigHash = candidate,
+                }
+            );
             status = fleet.Registry.RollBack(new("test the way back"), "self-test");
             Check(status is { State: Admin.RollState.Rolling, Back: true }, "the rollback starts");
             Check(

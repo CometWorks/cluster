@@ -246,6 +246,19 @@ internal sealed partial class GatewayRegistry
                     $"The World Authority runs the candidate {roll.Candidate}: swap it back onto the standby first."
                 );
             DateTimeOffset now = _clock();
+            // Right after the swap back the old World Authority is still exiting; its Host would count that as a failed
+            // slot in the first step's gates. The round starts once it waits as the standby again.
+            if (
+                _state.ManagedDeployment!.Slots.Count(slot => slot.Role == NodeRole.WA) > 1
+                && !(
+                    _standby is { Promote: false } parked
+                    && parked.Node != _state.WorldAuthority.Node
+                    && now - parked.Seen < StandbyFreshness
+                )
+            )
+                throw new RegistryConflictException(
+                    "The standby World Authority has not parked yet since the last swap: retry once it waits."
+                );
             // A step that stopped the round unsettled would never settle now; a recycle still draining finishes.
             if (
                 roll.State == Admin.RollState.Aborted
