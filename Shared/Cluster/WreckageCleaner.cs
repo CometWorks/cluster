@@ -187,7 +187,7 @@ internal static class WreckageCleaner
                     wreck.Clear
                 );
             }
-            if (emptied && persistence.ReleaseEmptied(partition) is { } failed)
+            if (emptied && persistence.ReleaseEmptied(partition, "wreckage cleanup") is { } failed)
                 Console.WriteLine(
                     "[ClusterPlugin] wreck cleanup emptied partition "
                         + partition
@@ -262,7 +262,7 @@ internal static class WreckageCleaner
                 m_clear.TryGetValue(wreck.Root.EntityId, out var clear) ? clear.Far : 0
             );
         }
-        if (emptied && persistence.ReleaseEmptied(partition.Id) is { } failed)
+        if (emptied && persistence.ReleaseEmptied(partition.Id, "wreckage cleanup") is { } failed)
             Console.WriteLine(
                 "[ClusterPlugin] wreck cleanup emptied partition "
                     + partition.Id
@@ -367,6 +367,8 @@ internal static class WreckageCleaner
         int blocks = 0;
         foreach (MyCubeGrid grid in group)
         {
+            if (AdminSafeZones.LobbyCleanupBlocker(grid.EntityId) is { } lobby)
+                return lobby;
             if (grid.IsStatic)
                 return "static";
             blocks += grid.BlocksCount;
