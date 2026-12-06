@@ -65,7 +65,21 @@ the stop gets its partition released instead, so the next start loads it with no
 nothing more than for any other partition. The plugin has to register again after that start. Needs PluginSdk contract 1.1.
 
 A plugin's global command (`ExecuteGlobalAsync`) is answered at once, so a World Authority crash can roll it back after
-the answer. To act only on what a replacement WA would still know, run the reserved command after it, from a node or the WA:
+the answer. To act only on what a replacement WA would still know, wait for the save after the answer (PluginSdk contract
+1.2), with the command and operation id:
+
+```csharp
+var saved = await client.UntilGlobalCommandSavedAsync(command, operationId, timeout);
+```
+
+The WA looks the id up in its command ledger. `Success` means a recoverable global save (registered, held by a node
+besides the WA, as for the [durable commands](StateDurability.md)) holds the command's outcome and what its handler did
+before it. The WA asks for that save at once and concurrent waits share it, so the wait is about one save; meanwhile it
+holds one of the WA's 128 in-flight plugin requests. `NotFound` means the ledger keeps no outcome for that id: it never
+ran, a WA crash lost it, or it left the 4096 latest. A stopping WA answers `Unavailable`, and so does one whose saves
+keep failing, after 60 s; a fenced WA exits and answers nothing. After `Unavailable` or `Timeout`, wait again.
+
+The reserved command `cluster.global-save` waits for a save of everything before it instead, from a node or the WA:
 
 ```csharp
 var reply = await client.ExecuteGlobalAsync("cluster.global-save", null, operationId, timeout);
@@ -74,14 +88,15 @@ var reply = await client.ExecuteGlobalAsync("cluster.global-save", null, operati
 `Success` means a recoverable global save (registered, held by a node besides the WA, as for the
 [durable commands](StateDurability.md)) holds all the WA did before the command arrived, in any plugin. It needs no
 registration and asks for that save; other commands don't wait for it. `Timeout` and the like say nothing: retry with the
-same operation id, which keeps its place, because a new id waits for a newer save. A fenced WA and a WA whose saves fail
-never answer. `Unsupported` is a cluster from before this command. A cluster with no global saves answers at once.
+same operation id, which keeps its place, because a new id waits for a newer save. A stopping WA answers `Unavailable`;
+a fenced WA and a WA whose saves fail never answer. `Unsupported` is a cluster from before this command. A cluster with
+no global saves answers at once.
 
 `LocatePointAsync` asks the Gateway which partition covers a point (plugin operation `locate`), by the
 [partition at a position](AdminAPI.md#partition-at-a-position) rule over its last complete partition report pass.
 `Online` names the partition's ready owner, which a `RequestAsync` to the partition reaches; `Offline` names only the
 partition. A covering online partition with no ready owner, or no complete pass in the last 15 s, answers
-`Unavailable`, never `None`. Needs PluginSdk contract 1.2.
+`Unavailable`, never `None`. Needs PluginSdk contract 1.4.
 
 CLI-launched unmanaged clusters have no executor node plan. Plugin stop/restart requests
 therefore return `Unavailable`; operators use the cluster CLI to stop/restart that fleet.

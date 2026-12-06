@@ -1034,7 +1034,7 @@ public static class GlobalStateChannel
 
     /// <summary>
     /// SE-865: done once a recoverable global save holds the ledger up to <paramref name="order"/>, on the same terms as a
-    /// held answer: a fenced World Authority never finishes it, and neither does one that dies first. At once when this
+    /// held answer. Faulted by <see cref="FailDurableWaits"/>; one that dies first never finishes it. At once when this
     /// World Authority writes no saves, so there is nothing to wait for.
     /// </summary>
     internal static Task UntilDurable(long order)
@@ -1049,6 +1049,27 @@ public static class GlobalStateChannel
         }
         ClusterRuntime.RequestGlobalSave();
         return done.Task;
+    }
+
+    /// <summary>
+    /// Faults every <see cref="UntilDurable"/> wait: this World Authority stopped serving (it is stopping, or fenced and
+    /// exiting), so the save may never be recoverable. The plugin's caller gets Unavailable and retries with the same
+    /// operation id.
+    /// </summary>
+    internal static void FailDurableWaits()
+    {
+        List<HeldResponse> waits;
+        lock (Sync)
+        {
+            waits = HeldResponses.FindAll(held => held.Done != null);
+            HeldResponses.RemoveAll(held => held.Done != null);
+        }
+        foreach (HeldResponse held in waits)
+            held.Done.TrySetException(
+                new InvalidOperationException(
+                    "The World Authority can no longer get the global save"
+                )
+            );
     }
 
     /// <summary>An answer covered by a ledger order up to <paramref name="order"/> is held, waiting for a save to be recoverable.</summary>

@@ -23,7 +23,7 @@ internal sealed class PluginServices
         IPluginClusterClockProvider,
         IPluginClusterEventProvider,
         IPluginClusterLocateProvider,
-        IPluginGlobalCommandLedger,
+        IPluginDurableGlobalCommandLedger,
         IClusterLifecycleProvider,
         IClusterNodeLink,
         IDisposable
@@ -396,6 +396,25 @@ internal sealed class PluginServices
             Code = conflict ? PluginResultCode.Conflict : PluginResultCode.Invalid,
             Error = result.Error,
         };
+    }
+
+    // The second signal of a global command (UntilGlobalCommandSavedAsync): Success once a recoverable global save holds
+    // its ledger entry, on the terms of the cluster's own durable commands (#1270); NotFound when the ledger keeps none.
+    // Bounded: a WA whose saves keep failing frees the request slot (the caller sees Unavailable).
+    public async Task<PluginResultCode> UntilSavedAsync(
+        string plugin,
+        string command,
+        Guid operationId
+    )
+    {
+        long order = GlobalCommandLedger.OrderOf(Subsystem(plugin, command), operationId);
+        if (order == 0)
+            return PluginResultCode.NotFound;
+        await GlobalStateChannel
+            .UntilDurable(order)
+            .WaitAsync(TimeSpan.FromSeconds(60))
+            .ConfigureAwait(false);
+        return PluginResultCode.Success;
     }
 
     private static string Subsystem(string plugin, string command) =>
@@ -956,7 +975,10 @@ internal sealed class PluginServices
                 RaiseOwnershipEvents(previousContext, context);
             previousContext = context;
             if (!context.Available)
+            {
                 FailPending();
+                GlobalStateChannel.FailDurableWaits();
+            }
             if (ownershipChanged)
                 diagnostics.OwnershipChanged();
             ContextChanged?.Invoke();
@@ -976,6 +998,7 @@ internal sealed class PluginServices
     {
         disposed = true;
         FailPending();
+        GlobalStateChannel.FailDurableWaits();
         handlers.Dispose();
         client.Dispose();
         DirectTransportNodeLinkPatch.PluginMessageReceived -= Receive;
