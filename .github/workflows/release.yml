@@ -78,7 +78,7 @@ jobs:
           if [ "$EVENT_NAME" = pull_request ]; then
             echo "ref=$(cat Build/pr-magnetar-sdk-revision.txt)" >> "$GITHUB_OUTPUT"
           else
-            echo "ref=v2.4.3.13" >> "$GITHUB_OUTPUT"
+            echo "ref=v2.4.3.14" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@v6
         with:

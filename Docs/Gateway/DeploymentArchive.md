@@ -85,7 +85,7 @@ System.IO.Hashing from NuGet.
 3. **Build.** Installs the .NET 10 SDK, downloads the dedicated server's library set with
    steamcmd (anonymous, cached under the depot's public build id, `Content` dropped), runs
    `Build/fetch-linux-dependencies.sh` and `Build/fetch-magnetar.sh`. Public/manual builds
-   require the published Magnetar `v2.4.3.13` release. PR review builds explicitly compile
+   require the published Magnetar `v2.4.3.14` release. PR review builds explicitly compile
    `PluginSdk.dll` from the pinned source checkout with `--source`; this does not ship a
    launcher or bypass the release package's SDK compatibility check. Neither SDK enters
    the package. Then runs `Build/release.sh dist` with `DEDICATED64`, `LINUX_DEPENDENCIES`

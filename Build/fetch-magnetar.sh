@@ -4,7 +4,7 @@
 # under <Magnetar>/Libraries/MagnetarInterim/), so a host without a Magnetar install - the GitHub
 # release runner - needs one unpacked somewhere. The package itself never ships Magnetar.
 #
-# Usage: Build/fetch-magnetar.sh [TAG]      (default: the required v2.4.3.13 SDK release)
+# Usage: Build/fetch-magnetar.sh [TAG]      (default: the required v2.4.3.14 SDK release)
 # PR-only: Build/fetch-magnetar.sh --source CHECKOUT (requires DEDICATED64).
 # Env:   MAGNETAR_SDK   destination (default ~/.cache/cluster/magnetar); pass the same path to
 #                       Build/release.sh, which hands it to msbuild as -p:Magnetar=...
@@ -36,7 +36,7 @@ command -v 7z >/dev/null || { echo "required tool not found: 7z (p7zip-full)" >&
 
 auth=()
 [[ -n "${GH_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer $GH_TOKEN")
-release="https://api.github.com/repos/$REPO/releases/tags/${1:-v2.4.3.13}"
+release="https://api.github.com/repos/$REPO/releases/tags/${1:-v2.4.3.14}"
 # One API call names the release and its Linux asset (MagnetarForLinux-<version>.7z); the
 # download itself is a plain redirect and counts against no limit.
 read -r TAG ASSET < <(curl -fsSL "${auth[@]}" -H "Accept: application/vnd.github+json" "$release" \

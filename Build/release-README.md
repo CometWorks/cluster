@@ -54,7 +54,7 @@ compile against the exact public Magnetar source commit in
 `Build/pr-magnetar-sdk-revision.txt`; that is not a substitute for installing its matching
 launcher. CI checks cross-repository protocol equality and all `Cli/test_*.py` tests even
 when no release is built. Public and manually dispatched packaging still fetch the
-published `v2.4.3.13` SDK and fail if it is unavailable or incompatible.
+published `v2.4.3.14` SDK and fail if it is unavailable or incompatible.
 
 ## Requirements
 
