@@ -56,6 +56,11 @@ internal static class Compatibility
         // Gateway freezes them for a World Authority swap, instead of failing them. Writes 0, so it never
         // refuses a peer; the Gateway refuses a swap while a node without it runs.
         new("global-freeze", 0, 1, 1),
+        // SE-2104: no format, a behavior. A node that reads 1 keeps its World Authority commands through a Gateway
+        // swap: while frozen it holds a command it cannot send until its link is back, and sends its unanswered ones
+        // again on the new Gateway (the World Authority answers a repeated operation id once). Writes 0, so it never
+        // refuses a peer; the Gateway refuses a swap while a node without it runs.
+        new("gateway-swap", 0, 1, 1),
     };
 
     /// <summary>SE-2096: whether a node with the contract text <paramref name="text"/> holds its commands
@@ -63,6 +68,12 @@ internal static class Compatibility
     internal static bool HoldsAcrossFreeze(string? text) =>
         Parse(text) is { } surfaces
         && surfaces.Any(x => x.Name == "global-freeze" && x.ReadsFrom <= 1 && 1 <= x.ReadsTo);
+
+    /// <summary>SE-2104: whether a node with the contract text <paramref name="text"/> keeps its commands across a
+    /// Gateway swap, when the Gateway process is replaced under a freeze.</summary>
+    internal static bool HoldsAcrossGatewaySwap(string? text) =>
+        Parse(text) is { } surfaces
+        && surfaces.Any(x => x.Name == "gateway-swap" && x.ReadsFrom <= 1 && 1 <= x.ReadsTo);
 
     /// <summary>This build's contract as sent in the join request: <c>name=writes:from-to;...</c>.</summary>
     internal static readonly string Own = Encode(Surfaces);
