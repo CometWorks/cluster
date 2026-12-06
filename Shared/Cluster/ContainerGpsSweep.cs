@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using HarmonyLib;
+using Sandbox.Game.Entities;
 using Sandbox.Game.SessionComponents;
 using Sandbox.Game.World;
+using VRage.Game.Entity;
 
 namespace ClusterPlugin;
 
@@ -22,6 +25,8 @@ internal static class ContainerGpsSweep
     private const int SlackSeconds = 60;
     private static readonly Dictionary<long, double> s_firstSeen = new();
     private static double s_nextSweep;
+    private static readonly AccessTools.FieldRef<MyEntity, Action<MyEntity>> OnClose =
+        AccessTools.FieldRefAccess<MyEntity, Action<MyEntity>>("OnClose");
 
     public static void Update()
     {
@@ -98,7 +103,9 @@ internal static class ContainerGpsSweep
 
     /// <summary>
     /// This node's drop container markers, one row per container with the identities holding it, and on the WA the
-    /// seconds since it first saw each. Game thread.
+    /// seconds since it first saw each. SE-2387: onClose counts the OnClose handlers on the container where this node
+    /// holds it (-1 elsewhere), one per GPS bound to it plus the game's own; a count that grows is the binding leak
+    /// that froze nodes closing such grids. Game thread.
     /// </summary>
     public static object Status()
     {
@@ -118,6 +125,9 @@ internal static class ContainerGpsSweep
                 remaining = group.First().Gps.ContainerRemainingTime,
                 seenSeconds = s_firstSeen.TryGetValue(group.Key, out double seen)
                     ? Math.Round((now - seen) / 1000)
+                    : -1,
+                onClose = MyEntities.GetEntityById(group.Key) is { } entity
+                    ? OnClose(entity)?.GetInvocationList().Length ?? 0
                     : -1,
             })
             .ToArray();
