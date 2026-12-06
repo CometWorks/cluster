@@ -1,0 +1,390 @@
+# NodeLifecycle model
+
+`NodeLifecycle.tla` models the life of a regular node as the Registry sees it and as the node process
+sees it: registration and epochs, the two heartbeats, the node lease and the partition lease, the
+lease sweep, what a node does when the Registry stops answering or refuses it, close and drain, and
+the respawn of its slot. One partition stands for everything a node owns. Handovers, the save
+catalog and the cluster phases belong to other models.
+
+`HandoverLease.tla` is the Handover model of Models 1 with a node that can be cut off from the
+Gateway and run on. It checks the one-live-copy invariant across both models
+([The combined check](#the-combined-check)).
+
+The model shows that the code does not stop a node whose lease lapsed, which the Handover model
+assumes, and it found two smaller defects. See [Findings](#findings).
+
+## Sources
+
+- `clustering-plan/Plan/Orchestration.md` §3.2 (node FSM), §4 (join, heartbeats and leases, failure
+  detection, zombie fencing), §6 (node lifecycle), §7 (replacement, hot spares), §9.1 to §9.3, §9.8
+- `ClusterRegistry/GatewayRegistry.cs`: `RegisterNode`, `Heartbeat`, `ExpireLeases`, `ClaimPartition`,
+  `ClaimRecoveries`, `CloseNode`, `MarkEmpty`, `ReleasePartition`, `RegisterSave`, `RequireNode`,
+  `RequireRegularActiveNode`, `ApplyExecutorObservations`, `SpawnBackoff`
+- `ClusterRegistry/DirectGateway.cs`: `StartLeaseExpiry`, the `/registry/nodes/heartbeat` route
+- `ClusterRegistry/LiveProcessHold.cs`, `MultiHost.cs` (`LeaseHeld`)
+- `Shared/Cluster/PartitionPersistence.cs`: `RegistryLoop`, `NoteRegistryReachable`,
+  `FenceForRejection`, `ReplicationLoop`, `LoadRecovery`, the lost-ownership discard in `Update`,
+  `RegisterNodeAndClaims`, `VoxelBehindHoldsClaims`, `RecoveryLoading`
+- `Shared/Cluster/VoxelJournalService.cs` (`WaitForCatchUp`, `Behind`), `SaveSequencePolicy.cs`,
+  `HttpListenerBodyRead.cs`
+- `ClusterRegistry/GatewaySwap.cs` and `Docs/Gateway/GatewaySwap.md`
+- `Shared/Cluster/ClusterRuntime.cs`: `RegistrationHeartbeat`, `ArmExitWatchdog`, `FailNode`
+- `Shared/Cluster/SaveRetryPolicy.cs`: `RegistryUnreachable`, `RegistryNoAnswer`, `RegistryHoldPolicy`
+
+### The node FSM as built
+
+Orchestration §3.2 has one FSM with twelve states, kept by the Registry and mirrored by the node. The
+code (`main` at `4d84a7d`) keeps three partial views instead:
+
+- the Registry's `NodeState`: Active, Closed, Empty, Dead;
+- the slot's `SpawnState`, reported by the executor: Missing, Spawning, Ready, Failed, Gone;
+- the node's own state string (`ClusterRuntime.SetNodeState`): Registering, Registered, Serving,
+  Standby, Failed, and the flags `m_closed`, `m_fenced`, `m_exitRequested`.
+
+| Orchestration §3.2 | As built | Code |
+| --- | --- | --- |
+| Requested → Spawning | A slot with `Desired = Wanted` is launched by the executor, which reports `Spawning` | `NodeSlotPlan`, `ApplyExecutorObservations`; `NodeControl.cs` plans the slots of an unmanaged cluster |
+| Spawning → Joining → Syncing | One step for the Registry: `RegisterNode` creates the row as Active with a fresh lease. The admission checks (version, hashes, token) run before it | `RegisterNode`, `RequireAdmissible` |
+| Syncing → Ready | No state. The row is Active from registration; the heartbeat's `Serving` flag keeps placement away until the node serves. The node reports Serving once its voxel replica has caught up with the World Authority: it waits while the replay makes progress, 120 s without progress or 1200 s in all at most, then serves anyway | `Heartbeat` (`current.Serving`), `ManagedNodeReady`, `RegisterNodeAndClaims`, `VoxelJournalService.WaitForCatchUp` |
+| Spawning or Joining → Failed, retried with backoff | The executor reports `Failed`; the slot counts it and waits `SpawnBackoff` (5 s doubling to 10 min). A node that is refused or gets no answer for `nodeReadyTimeout` exits by itself | `ApplyExecutorObservations`, `SpawnBackoff`, `ClusterRuntime.FailNode` |
+| Ready → Closed | `CloseNode` (rotation, operator), a save failure reported in a heartbeat, a simulation stall of 45 s | `CloseNode`, `Heartbeat` |
+| Closed → Empty | The node posts `nodes/empty` once it holds nothing; the Registry requires Closed and no row | `MarkEmpty`, `RegistryLoop` |
+| Empty → Terminating → Gone | The node exits by itself (exit watchdog, 60 s); the slot's incumbent is marked `Kill` and the executor reports `Gone` | `MarkEmpty`, `ArmExitWatchdog`, `ApplyExecutorObservations` |
+| Ready or Closed → Suspect → Ready | No Suspect state. A node whose lease lapsed stays Active or Closed until the next sweep, and a heartbeat that arrives first renews the lease | `ExpireLeases`, `Heartbeat` |
+| Suspect → Dead | The sweep (once per second) marks every Active or Closed node with a lapsed lease Dead and releases its rows in the same pass | `ExpireLeases` |
+| Dead → end, epoch retired | The row stays Dead until the node id registers again, which replaces the row at epoch + 1 | `RegisterNode` |
+
+Where the documents and the code differ, the model follows the code:
+
+| Document | Code |
+| --- | --- |
+| §3.2: a Suspect node gets no new partitions and no handovers | There is no Suspect state. `RequireRegularActiveNode` checks the state, not the lease, so a node whose lease lapsed but was not swept yet is still given a recovery claim (finding F3) and accepted as a handover target |
+| §4.3: one heartbeat per second renews the node lease and, piggybacked, the lease of every partition | Two heartbeats on two threads post to the same route. The registration heartbeat (`Liveness = true`) renews the node lease only. The persistence heartbeat renews the node lease and the lease of every partition it reports at the row's generation |
+| §4.4: no heartbeat for `suspectAfter` (3 s) is Suspect, for `leaseTTL` (10 s) is Dead | Only the lease TTL exists: 10 s in `GatewayRegistry`, 15 s as the launcher's default (`CLUSTER_LEASE_TTL_SECONDS`). A transport disconnect changes nothing by itself |
+| §4.4: a simulation stall of 15 s closes the node, of 60 s kills it | 45 s and 90 s (`SimulationStallDrain`, `SimulationStallKill`), longer while the node loads recoveries |
+| §4.4 and §9.1: Dead after the lease TTL | Not while a hold applies: a network window holds the lease of a remote node (`LeaseHold`), and the live-process hold keeps a silent node whose host still reports its process for up to 60 s (`LiveProcessHeld`) |
+| §4.5 step 3: the fenced node discards and exits when its heartbeat is answered `Fenced` | The same for any 409 on the persistence heartbeat loop, which also posts the drain releases and `nodes/empty`. A refused `nodes/empty` fences a Closed node |
+| §4.5 step 3: the heartbeat answer tells a node what it lost | The answer lists the partitions the Registry has for the node. The node compares its copies by partition id only, not by generation (finding F2) |
+| §6.6: no exit within `terminateTimeout` (30 s), then SIGTERM, then SIGKILL | The node's exit watchdog ends the process 60 s after the exit was requested. The executor kills an incarnation whose slot says `Kill` |
+| §9.5 and §10: `gatewayLossPolicy` keep-running | The same. A node that gets no answer holds its topology (no split, merge or new partition id) and simulates on, whatever happens to its lease (finding F1) |
+| §4.1: the epoch is a counter per slot | Per node id. An unmanaged cluster (`NodeControl.cs`) gives every launch a new node id, so its epochs stay at 1; a managed deployment reuses the slot's id and counts epochs. The model reuses the id |
+
+## Actors and state
+
+| Model | Meaning | Document | Code |
+| --- | --- | --- | --- |
+| `rnode[n]` | The Registry's row of node `n`: epoch, state (None before the first registration, Active, Closed, Empty, Dead), age of the node lease in ticks | §3.2, §4.1 | `NodeRegistration` (`Epoch`, `State`, `LeaseExpires`) |
+| `rpart` | The partition's ownership row: node, node epoch, generation, age of the partition lease. `"no node"` when released | §3.3 | `PartitionOwnership` |
+| `gwUp` | The Gateway process, which hosts the Registry, is up | §9.5 | process |
+| `backoff[n]` | The slot waits out a spawn backoff | §9.8 | `NodeSlotPlan.RetryAt` |
+| `proc[n]` | The node process as it sees itself: Down, Starting (not registered), Up, Closed (told so by a heartbeat answer), Exiting (fenced or Empty, exit requested) | §3.2 | process, `m_closed`, `m_fenced`, `m_exitRequested` |
+| `epoch[n]` | The epoch the process registered at | §4.1 | `ClusterRuntime.RegistryNodeEpoch` |
+| `live[n]` | Generation of the live copy the node holds, 0 if none | Partitioning §3.1 | `m_owned` |
+| `claim[n]` | Generation of a granted recovery claim that is not loaded yet | §9.1 | `m_claimedPending`, `m_recoveries` |
+| `hold[n]` | The registry hold: no split, merge or new partition id | §9.5 | `PartitionManager.RegistryHold`, `ClusterRuntime.RegistryUnreachable` |
+| `quiet[n]` | Ticks since the node's persistence heartbeat was last answered | §4.3 | `m_heartbeatAnsweredMilliseconds` |
+| `mode[n]` | ok; frozen (the whole process stopped and resumes later); stuck (the persistence heartbeat loop hangs in a slow call, the rest runs) | §9.2 | process; `RegistryLoop` |
+| `link[n]` | The node's link to the Gateway | §4.4 | network |
+
+A tick is one heartbeat period (1 s). The Registry's lease ages and the node's `quiet` advance with
+the same tick: clock drift is not modeled. A node simulates the partition when its process is up
+and not frozen and `live[n] > 0`.
+
+## Actions
+
+| Action | Meaning | Document | Code |
+| --- | --- | --- | --- |
+| `Tick` | A heartbeat period passes. Enabled only when every node that can heartbeat has done so (`Punctual`) and every unreachable node has set its hold after `HoldAfter` periods | §4.3 | the 1 s loops |
+| `Spawn`, `SpawnFail`, `BackoffElapsed` | The executor starts the slot's process; the process fails before it registers; the backoff ends | §6.2, §9.8 | `ApplyExecutorObservations`, `SpawnBackoff` |
+| `Register` | A new incarnation replaces the row at epoch + 1, Active, with a fresh lease. Rows of the old epoch stay until their lease lapses or they are claimed | §4.2 | `RegisterNode` |
+| `PBeat` | The persistence heartbeat and its answer: renews the node lease and the reported partition's lease, releases the hold, tells the node that it is Closed, drops a copy or a claim the Registry does not have for the node. 409 for a stale epoch or a Dead node fences the process | §4.3, §4.5 | `RegistryLoop`, `Heartbeat` |
+| `LBeat` | The registration heartbeat: renews the node lease only. The same 409 | §4.3 | `RegistrationHeartbeat`, `Heartbeat` with `liveness` |
+| `BeatTimeout` | A request got no answer: the node holds its topology | §9.5 | `NoteRegistryReachable`, `NoteRegistryFailure` |
+| `Sweep` | Every node with a lapsed lease is Dead; the row is released at generation + 1 when its owner is one of them or its own lease lapsed | §4.4, §4.5 | `ExpireLeases` |
+| `StallKill` | The Registry declares a node Dead that still heartbeats, and releases its row | §4.4, §9.2 | `ExpireLeases` (`SimulationStallKill`) |
+| `CloseNode` | Active to Closed | §6.5 | `CloseNode`, `Heartbeat` |
+| `Claim` | An Active node is given the row at generation + 1 unless a live owner holds it. A node asks for recovery claims only below its capacity and, for up to 120 s, only while its voxel replica is not behind | §9.1 | `ClaimRecoveries`, `ClaimPartition`, `ReplicationLoop`, `BelowRecoveryCapacity`, `VoxelBehindHoldsClaims` |
+| `Load` | The game thread loads the claimed partition. Until the load completes the node saves nothing of the partition, refuses its capture and reports the claim without members | §9.1 | `LoadRecovery`, `RecoveryLoading` |
+| `SaveRefused` | A save registration is refused for ownership, and the node closes the stale copy. A refusal because the SaveId is catalogued with other content does not count: the node continues at a free sequence number | §4.5 | `RegisterSave`, `SaveSequencePolicy.IsContentConflict`, the fenced-orphan purge |
+| `DrainRelease`, `MarkEmpty` | A Closed node releases its partition unowned, then reports Empty. A refused `MarkEmpty` fences it | §6.5 | `ReleasePartition`, `MarkEmpty`, `RegistryLoop` |
+| `Exit`, `Kill` | A fenced or Empty process exits by itself; the executor kills the process of a Dead or Empty incarnation | §4.5, §6.6 | `ArmExitWatchdog`, `PlanKillOfHungNode`, `NodeIncumbentAction.Kill` |
+| `Crash`, `Freeze`, `BeatStick`, `Resume` | The process dies; stops and later runs on; its persistence heartbeat loop hangs | §9.1, §9.2 | |
+| `LinkCut`, `LinkRestore` | The node's link to the Gateway | §4.4 | |
+| `GatewayCrash`, `GatewayStart` | The Gateway stops (a crash, a restart, or a Gateway swap onto another build, which exits on purpose); it comes back with its rows and expires nothing for one TTL | §9.5 | `_expiryHoldUntil`, `GatewaySwap.cs` |
+
+The heartbeat exchanges are single steps: the Registry's part and the node's part of one request
+happen together. A late or duplicated heartbeat adds nothing here, because the Registry compares
+the epoch and the generation of each one and a renewal that arrives late only makes a lease longer.
+
+## Simplifications and assumptions
+
+- One partition, and no handover. The combined check covers a node death during a handover.
+- Registry writes are durable (Models 5 owns a Gateway that comes back without its last minute).
+- No lease holds. `LeaseHold` (network window) and the live-process hold only make a lease longer
+  for a known cause; they do not change the order of events.
+- A stall kill needs no stalled node in the model: the Registry may declare any leased node Dead,
+  up to `MaxStallKills` times.
+- A refused save registration closes the stale copy in one step; the code needs three refusals.
+- The discard of a copy the heartbeat answer does not list happens in the heartbeat step. In the
+  code the game thread does it on its next update.
+- The spawn halt for a failure every slot shares (`GlobalSpawnHalted`) is left out; it ends when the
+  failure window (10 min) passes.
+- A managed deployment releases the rows of a restarted incarnation at registration
+  (`ReplaceRestartedIncarnation`). The model keeps them until they lapse or are claimed, as an
+  unmanaged Registry does. Both let another node claim them at once.
+- The World Authority's node row and its own lease are not modeled, and so neither are its warm
+  standby (parked before it registers, with an identity receipt at epoch 0) and its heap watch.
+- A new process holds nothing. In the code a restarted node loads its assigned saves before it
+  registers and then claims those partitions (the startup claim). A claim that is refused leaves
+  the loaded content as a startup-fenced copy until a registry probe or refused saves have it
+  purged. The model has the claim and no such copy ([SE-2411](https://tasks.cometworks.se/tasks/SE-2411)
+  is about it).
+- A node that holds its recovery claims back has no variable. `Claim` carries no fairness, so a
+  node that does not claim for a while (at capacity, voxel replica behind) is already a behavior,
+  and no property depends on who claims first.
+- The Registry's invariant audit (duplicate, abandoned) reports and changes nothing. It is not
+  modeled.
+
+## Switches
+
+| Constant | `FALSE` | `TRUE` |
+| --- | --- | --- |
+| `SelfFence` | `main` | Proposed fix of F1: a node stops simulating once its persistence heartbeat has gone unanswered for one period less than the lease TTL, checked on every frame against its own clock, and runs on after the next answered heartbeat |
+| `StaleCopyFence` | `main` | Proposed fix of F2: the node closes an older copy of a partition when it is granted a claim of it, and the heartbeat compares copies and claims by generation |
+| `LapseIsFinal` (`HandoverLease.tla` only) | `main` | Proposed fix of F3: a lapsed lease is a Dead node at once, for every reader |
+
+## Properties
+
+| | Property | Promise |
+| --- | --- | --- |
+| S1 | `OwnerNotDead` | The row never names an incarnation that is Dead or Empty: every way to Dead releases the row in the same step |
+| S2 | `GrantToActive` | The row passes only to a current, Active incarnation, never to a Closed, Empty or Dead node or an old epoch |
+| S3 | `GrantToLive` | As S2, and the node's lease has not lapsed (not Suspect) |
+| S4 | `DeadIsFinal` | Dead and Empty are final for the epoch; epochs and the generation only grow |
+| S5 | `HoldBeforeRelease` | A healthy node that lost the Registry has set its hold before the Registry gives its lease away |
+| S6 | `RegistryKnowsLive` | A node simulates the partition only as the Registry's owner at that generation: a node whose lease was given away has stopped |
+| S7 | `OneSimulating` | At most one node simulates the partition |
+| S8 | `NoClaimOverCopy` | A node is never granted a claim of a partition it still holds a copy of |
+| L1 | `SuspectResolves` | A node whose lease lapsed heartbeats again or is declared Dead |
+| L2 | `ClosedLeaves` | A Closed node becomes Empty or Dead |
+| L3 | `DeadProcessEnds` | The process of a Dead or Empty incarnation goes away |
+| L4 | `SlotRetried` | A slot whose process is down gets a registered process again |
+| L5 | `StaleCopyEnds` | A copy the Registry no longer has as the node's is closed, or the node owns it again |
+
+"A node declared Dead never has a write accepted under its old epoch" is S1 and S4 together with
+the guards the model copies from the code: `RequireNode` refuses every request of another epoch,
+and `Heartbeat`, `RegisterSave`, `ReleasePartition` and `CloseNode` refuse a Dead node by name.
+`ClaimPartition`, `ClaimRecoveries` and `AllocatePartitionIds` require Active.
+
+S5 is about a node that lost the Registry, so it is checked without freezes, stuck loops and stall
+kills: a process that was frozen cannot have set anything, and the Registry refuses what it then
+tries. It holds when `HoldAfter < TTL`. In the code the hold sets when a heartbeat times out, up
+to 1 s (period) + 10 s (the HTTP timeout of the heartbeat's client) after the last answer, on a link
+that drops packets without refusing the connection. That is inside the launcher's 15 s lease and
+outside a lease of 11 s or less (finding F4).
+
+Liveness is checked under `FairSpec`: time passes, the loops of the nodes, the Registry and the
+executor run, and an outage ends (a cut link comes back, a frozen or stuck process resumes, the
+Gateway is started again). Crashes, cuts, freezes, kills and closes carry no fairness and are
+bounded by their constants.
+
+## The combined check
+
+`HandoverLease.tla` is `../Handover/Handover.tla` (at `55b4ed5`, which is still its newest
+version) with these changes, and nothing else:
+
+- `cut[n]` and the actions `Cut` and `Heal`, bounded by `MaxCuts`. A cut node gets no request,
+  answers no probe, cannot register, claim or be purged, and runs on.
+- `LeaseLapse` applies to a stopped node or a cut one. Handover had "a node whose lease lapsed has
+  stopped" here.
+- `Beat`: the heartbeat of a reachable node is answered. A lapsed lease that was not swept yet is
+  live again, and a copy the Registry no longer has as the node's is closed.
+- `Fence409`: a reachable node whose incarnation is Dead or replaced at the Registry discards what
+  it holds and exits.
+- `SelfFence` and `stopped[n]`: with the switch, a cut-off node has stopped simulating when its
+  lease lapses, and runs on after `Beat`. This is S6 of NodeLifecycle taken as given.
+- `LapseIsFinal`: with the switch, a lapsed lease is a Dead node at once (lapse and sweep are one
+  step), so no reader sees a Suspect node and no heartbeat renews a lapsed lease. This is the fix
+  suggested for F3.
+
+`diff ../Handover/Handover.tla HandoverLease.tla` shows them. The configurations have the three
+fixes of the Handover model switched on, so what they find comes from the lease. When
+`Handover.tla` changes, `HandoverLease.tla` has to be made again from it. The handover changes on
+`main` since `12466a7` (the import waits for the voxel fence, a capture is refused while a recovery
+load runs, the duplicate audit's releasing grace) belong to that model.
+
+## Code changes followed
+
+The model was written against `main` at `12466a7` and brought to `4d84a7d` on 2026-12-06. None of
+the changes in between adds or removes a transition of the model; the maps above name the new code.
+
+| Change | What it does | In the model |
+| --- | --- | --- |
+| PR 302, SE-2326 | A node reports Serving only when its voxel replica has caught up (the wait follows the replay's progress, 1200 s at most), and a node whose replica is behind asks for no recovery claim for up to 120 s. The boot sweep keeps what the assigned saves loaded | A restriction of `Claim`, which has no fairness. Serving is not a model state. The kept boot content is the startup-fenced copy of [SE-2411](https://tasks.cometworks.se/tasks/SE-2411) |
+| PR 298, SE-2311 | A partition whose recovery load is still adopting slices is not saved or captured, and its claim is reported without members | `Load` is one step, so the model never had the half-loaded state |
+| PR 293, SE-2345 | A written save keeps its sequence number. A 409 for a SaveId catalogued with other content is no ownership fence | `SaveRefused` stands for the ownership refusal only, as before |
+| PR 324, SE-2104 | Gateway swap: the Gateway exits on purpose and another build takes over the registry within seconds | `GatewayCrash` then `GatewayStart`. The new process holds lease expiry for one TTL like any restarted Gateway |
+| PR 303, SE-2330 | A control request whose body stops arriving is closed after 15 s. Before, the node answered no control request while it still heartbeat, and the PR says it was declared dead after 180 s (that path was not read) | One cause less of a node that is Dead while it heartbeats, which is what `StallKill` stands for |
+| PR 325, SE-2155; PR 316, SE-2392 | Warm standby World Authority managed by Quasar; the heap watch acts on the live heap | Not modeled (World Authority) |
+| PR 313, SE-2388; PR 327, SE-2407; PR 284, SE-2263 | Saturated node shed; duplicate audit's releasing grace; handover waits for the voxel cuts | Balancing, the audit and the handover are outside this model |
+
+The four findings below were read again at `4d84a7d`: the code they rest on is unchanged.
+
+## Runs
+
+2026-12-05, sirius (Linux), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. All runs have two
+nodes. Constants are `TTL`, `HoldAfter`, then the budgets: crashes, faults (freeze or stuck loop),
+stall kills, link cuts, Gateway crashes, spawn failures, closes. The safety runs use node symmetry
+and `GenBound`. The rows not marked CI are the manual runs.
+
+Run again on 2026-12-06 after the update to `main` at `4d84a7d` (same host and settings): 18 of 18
+as expected, the runs that pass with the same state counts as in the tables, the CI set in about
+40 s, `MainLarge` in 217 s and `FixedLarge` in 98 s.
+
+| Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Main.cfg` (CI) | 2, 1; 1, 1, 1, 1, 0, 0, 0 | `main` | S1, S2, S4 | pass | 6,197,737, 994,282 | 5 s |
+| `Fixed.cfg` (CI) | 3, 2; 1, 1, 0, 1, 0, 0, 0 | both fixes | S1, S2, S4, S6, S7, S8 | pass | 1,232,375, 229,803 | 2 s |
+| `Hold.cfg` (CI) | 2, 1; 1, 0, 0, 1, 1, 0, 1 | `StaleCopyFence` | S5 | pass | 1,987,007, 412,806 | 2 s |
+| `HoldLate.cfg` (CI) | 2, 2; 0, 0, 0, 1, 0, 0, 0 | `StaleCopyFence` | S5 | violated in 6 steps | 553, 175 | 1 s |
+| `MainZombie.cfg` (CI) | 2, 1; 0, 0, 0, 1, 0, 0, 0 | `main` | S6 | violated in 7 steps | 463, 115 | 1 s |
+| `MainTwoCopies.cfg` (CI) | 2, 1; 0, 0, 0, 1, 0, 0, 0 | `main` | S7 | violated in 8 steps | 530, 168 | 1 s |
+| `MainSelfClaim.cfg` (CI) | 2, 1; 0, 1, 0, 0, 0, 0, 0 | `main` | S8 | violated in 8 steps | 737, 247 | 1 s |
+| `MainSuspectGrant.cfg` (CI) | 2, 1; 0, 1, 0, 0, 0, 0, 0 | `main` | S3 | violated in 11 steps | 2,136, 536 | 1 s |
+| `SelfFenceSelfClaim.cfg` (CI) | 3, 2; 0, 1, 0, 1, 0, 0, 0 | `SelfFence` | S7 | violated in 22 steps | 135,173, 28,162 | 1 s |
+| `FixedStallKill.cfg` (CI) | 3, 2; 0, 0, 1, 0, 0, 0, 0 | both fixes | S7 | violated in 5 steps | 378, 137 | 1 s |
+| `MainLive.cfg` (CI) | 2, 1; 1, 0, 0, 0, 0, 0, 1 | `main` | L1 to L5 | pass | 47,109, 9,697 | 3 s |
+| `FixedLive.cfg` (CI) | 3, 2; 1, 0, 0, 1, 0, 0, 0 | both fixes | L1 to L5 | pass | 128,764, 26,274 | 4 s |
+| `MainLarge.cfg` | 2, 1; 1, 1, 1, 1, 1, 1, 1 | `main` | S1, S2, S4 | pass | 391,198,304, 66,498,612 | 236 s |
+| `FixedLarge.cfg` | 3, 2; 1, 1, 0, 1, 1, 1, 1 | both fixes | S1, S2, S4, S6, S7, S8 | pass | 158,031,051, 29,925,563 | 97 s |
+
+The combined model (`HandoverLease.tla`): two nodes, one transfer, one node crash, one Gateway
+crash, one spurious failure, one cut, the three Handover fixes on.
+
+| Configuration | Lease switches | Checks (Handover's numbering) | Result | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- | --- |
+| `HandoverMain.cfg` (CI) | none | S1 | violated in 5 steps | 968, 503 | 1 s |
+| `HandoverSelfFence.cfg` (CI) | `SelfFence` | S4 | violated in 12 steps | 115,923, 38,413 | 1 s |
+| `HandoverFixed.cfg` (CI) | `SelfFence`, `LapseIsFinal` | S1 to S4, S6 | pass | 12,574,142, 2,539,716 | 14 s |
+| `HandoverStagedCopy.cfg` (CI) | `SelfFence`, `LapseIsFinal` | S5 | violated in 13 steps | 221,974, 71,648 | 1 s |
+
+The CI set is 16 runs and takes about 40 s here. The state counts of the runs that end in a
+violation vary a little between runs, and so do the length and the steps of their traces.
+
+`TTL = 2` is the smallest lease that tells "lapsed" from "one heartbeat late". The runs with
+`SelfFence` use `TTL = 3`, so that a healthy node, whose heartbeat is at most one tick old, is not
+at the fence already. Each budget raised from 0 to 1 multiplies the states by 3 to 10: `MainLarge`
+has every budget at 1 and is 67 times `Main`.
+
+The liveness runs have no stuck loop and no freeze, and `MainLive.cfg` no link cut: on `main` a
+partition lease that lapses alone starts the claim race of F2, in which the generation has no
+bound.
+
+## Findings
+
+### F1. A node whose lease was given away keeps simulating (S6, S7)
+
+Ticket: [SE-2340](https://tasks.cometworks.se/tasks/SE-2340)
+
+`MainZombie.cfg` (7 steps) and `MainTwoCopies.cfg` (8 steps): the owner's link to the Gateway is
+cut, the node sets its hold, the lease lapses, the Registry releases the row, another node claims
+it and loads the save. The first node still simulates. The hold stops splits, merges and new
+partition ids and nothing else; no code on the node compares the time since the last answered
+heartbeat with the lease. The stale copy ends when the node reaches the Registry again (409,
+discard, exit) or the executor kills it, and neither is bounded while the cut lasts.
+
+Orchestration §4.5 describes this and accepts it: the stale copy's saves and topology changes are
+refused, and it has no clients. It is filed because the Handover model assumes the opposite, and
+because a node cut from the Gateway can still reach nodes and a World Authority on its own side.
+
+With `SelfFence` S6 and S7 hold (`Fixed.cfg`, which also has the fix of F2). Two things stay open in the ticket: every node would
+freeze after one TTL of a Gateway outage, and the stall kill releases the row of a node that still
+heartbeats, which the self-fence cannot cover (`FixedStallKill.cfg`).
+
+Code: `PartitionPersistence.NoteRegistryReachable`, `GatewayRegistry.ExpireLeases`. Checked by
+reading; not replayed on a rig.
+
+### F2. A node is granted a claim of a partition it still simulates (S8, S7)
+
+Ticket: [SE-2342](https://tasks.cometworks.se/tasks/SE-2342)
+
+`MainSelfClaim.cfg` (8 steps): the partition's lease lapses while the node's lease stays live,
+because two different heartbeats renew them. The sweep releases the row, and the node's replication
+loop is handed the same partition at a new generation while the node still simulates its old copy.
+The heartbeat does not sort it out: it reports the old generation, leaves the pending claim out
+(the partition id is among the owned ones), and the answer's lost-ownership test compares partition
+ids only, so the stale copy stays and the new row is not renewed.
+
+If the load runs in time, `LoadRecovery` adopts the old copy's entities into the new generation
+(create-if-absent). If it is late, the unrenewed claim lapses, another node claims and loads, and
+two nodes simulate until the first one's next heartbeat: `SelfFenceSelfClaim.cfg` (22 steps), which
+has `SelfFence` on to show that F1's fix does not cover it. On `main` the first node can load its
+dropped claim after all and claim again, so the generation climbs for as long as the race repeats.
+That is why `MainLive.cfg` has no link cut.
+
+With `StaleCopyFence` S8 holds, and S6 and S7 hold together with `SelfFence` (`Fixed.cfg`).
+
+Code: `GatewayRegistry.ClaimRecoveries`, `PartitionPersistence.ReplicationLoop` and `RegistryLoop`
+(`pendingClaims`, `accepted`), `LoadRecovery`. Checked by reading; not replayed on a rig.
+
+### F3. A node whose lease lapsed is still given partitions (S3)
+
+Ticket: [SE-2343](https://tasks.cometworks.se/tasks/SE-2343), low priority
+
+`MainSuspectGrant.cfg` (11 steps): a node frozen for longer than the TTL resumes and claims the
+released partition before a heartbeat of it arrives or the sweep runs. `RequireRegularActiveNode`
+checks the state, not the lease, and the code has no Suspect state. If the sweep comes first the
+node is Dead and the claim is released again. NodeLifecycle has no switch for it: S3 fails in every
+variant, S2 holds. The combined check shows a second consequence and has the switch `LapseIsFinal`.
+
+### F4. The hold can come after the lease with a short TTL (S5)
+
+Ticket: [SE-2344](https://tasks.cometworks.se/tasks/SE-2344), low priority
+
+`HoldLate.cfg` (6 steps): with `HoldAfter = TTL` the Registry releases the row before the node has
+set its hold. In the code the hold of a node on a silently dropping link sets up to 11 s after the
+last answered heartbeat (1 s period, 10 s HTTP timeout), so it precedes the release with the
+launcher's 15 s lease and not with `GatewayRegistry`'s own default of 10 s. Nothing ties the two
+numbers together.
+
+### The combined check: a node cut off during a handover
+
+`HandoverMain.cfg` (5 steps), no lease fix: the owner is cut off, its lease lapses and is swept,
+another node recovers the partition, and both simulate. This is F1 seen from the Handover model.
+
+`HandoverSelfFence.cfg` (12 steps), `SelfFence` only: reconciliation finds the source of an
+unsettled handover unreachable with a lapsed lease and decides to recover. Before it releases the
+row, the source's heartbeat arrives ahead of the sweep and renews the lease, and the source runs
+on. `AbandonReconciliation` then releases the row of a node that simulates, which loses the row
+until its next heartbeat. The window is the time between a lapse and the next sweep (up to 1 s),
+and it is the second consequence of F3: `Heartbeat` renews a lapsed lease that other readers
+already took as gone. Added to [SE-2343](https://tasks.cometworks.se/tasks/SE-2343).
+
+`HandoverFixed.cfg`, `SelfFence` and `LapseIsFinal`: S1 to S4 and S6 of the Handover model hold
+with one node crash, one Gateway crash, one spurious failure and one cut.
+
+`HandoverStagedCopy.cfg` (13 steps), same switches: Handover's S5 (`NoCopyAfterThaw`) does not
+hold. A target that is cut off after its import keeps the imported copy. Reconciliation takes the
+target as gone, thaws the source and aborts. The copy stays on a node that is Dead at the Registry
+until that node is fenced or killed, and it cannot be promoted (S3 holds, `Commit` needs an Active
+target). It is one more thing a node of F1 holds on to, and not filed separately.
+
+Without `LapseIsFinal` the model also promotes that copy (S3 fails): the target would have to stay
+lapsed and unswept while the source runs on, stops and lapses in turn, which takes a TTL. The sweep
+runs once per second, and a held lease counts as live for reconciliation, so the code does not
+allow it as far as it was read.
+
+### Found while reading, outside the model
+
+[SE-2411](https://tasks.cometworks.se/tasks/SE-2411), low priority: since PR 302 the content of a
+startup partition whose claim was refused stays in the node's world through the voxel catch-up
+wait (up to 1200 s), because the probe that confirms it stale waits for the same flag as Serving.
+The same PR fixes [SE-1520](https://tasks.cometworks.se/tasks/SE-1520). Read in the code at
+`4d84a7d`; not replayed on a rig.
+
+### Handed to other models
+
+- Models 4 and 7: whether a node that is Dead at the Registry but can still reach the World
+  Authority or other nodes has everything it sends there refused.
+- Models 5: `GatewayStart` renews every lease for one TTL. A Registry that comes back without its
+  last writes can meet nodes that hold copies at generations it does not know.
