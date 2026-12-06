@@ -1,0 +1,4 @@
+2026-11-06 10:01:55.353: [ClusterPlugin] handover_phase transferId=d13b0af8-e1ee-473c-9e86-f85e2fe9c55e partition=4 phase=capture
+2026-11-06 10:01:55.381: [ClusterPlugin] handover_phase transferId=d13b0af8-e1ee-473c-9e86-f85e2fe9c55e partition=4 phase=thaw
+2026-11-06 10:01:55.545: [ClusterPlugin] handover_phase transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 phase=capture
+2026-11-06 10:01:55.785: [ClusterPlugin] handover_phase transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 phase=thaw
