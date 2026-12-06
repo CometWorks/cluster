@@ -750,6 +750,14 @@ public static class ClusterConfig
         "cleanup.wreckCheapComponents",
     };
 
+    // SE-2331: comma lists of Harmony ids (free text, they often hold dots); trimmed, blanks dropped, empty allowed.
+    // Without this set import.stagePlainTrusted fell through to the integer branch, its own default was refused and
+    // the node self-test and every read-back-and-PUT of a node's config failed.
+    private static readonly HashSet<string> HarmonyIds = new HashSet<string>
+    {
+        "import.stagePlainTrusted",
+    };
+
     internal static string Normalize(string key, string value)
     {
         string fallback = Defaults[key];
@@ -804,6 +812,14 @@ public static class ClusterConfig
             }
             return string.Join(",", tags);
         }
+        if (HarmonyIds.Contains(key))
+            return string.Join(
+                ",",
+                (value ?? string.Empty)
+                    .Split(',')
+                    .Select(id => id.Trim())
+                    .Where(id => id.Length > 0)
+            );
         if (Lists.TryGetValue(key, out string[] words))
         {
             List<string> items = new List<string>();
