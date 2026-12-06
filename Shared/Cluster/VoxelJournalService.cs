@@ -23,7 +23,7 @@ using VRageMath;
 
 namespace ClusterPlugin;
 
-internal sealed class VoxelJournalService
+internal sealed partial class VoxelJournalService
 {
     private readonly object m_lock = new();
     private readonly Dictionary<string, SortedDictionary<long, VoxelJournalCodec.Entry>> m_entries =
@@ -308,6 +308,7 @@ internal sealed class VoxelJournalService
         else
         {
             m_outbox = new VoxelOutbox(Path.Combine(m_root, "outbox"));
+            LoadQueuedOperations();
             LoadCatalogBases();
             new Thread(SyncLoop) { IsBackground = true, Name = "ClusterVoxelJournal" }.Start();
         }
@@ -537,11 +538,12 @@ internal sealed class VoxelJournalService
     /// for it is always a settled one, which is what the replicas converge to.
     /// </para>
     /// </summary>
-    private void FlushDirty()
+    private void FlushDirty(ISet<string> force = null)
     {
         (string Storage, DirtyRange Range)[] pending;
         lock (m_dirty)
             pending = m_dirty
+                .Where(entry => force == null || force.Contains(entry.Key))
                 .SelectMany(entry => entry.Value.Select(range => (entry.Key, range)))
                 .ToArray();
         foreach ((string storage, DirtyRange dirty) in pending)
@@ -576,7 +578,12 @@ internal sealed class VoxelJournalService
                 Convert.ToHexString(SHA256.HashData(content))
                 + Convert.ToHexString(SHA256.HashData(material));
             bool settled = expected != null && hash == expected;
-            bool publish = settled || ticks >= MaxDirtyTicks || count >= MaxDirtyVoxels;
+            // SE-2263: a handover capture publishes the ranges under the leaving grids now, settled or not.
+            bool publish =
+                settled
+                || ticks >= MaxDirtyTicks
+                || count >= MaxDirtyVoxels
+                || force?.Contains(storage) == true;
             lock (m_dirty)
             {
                 bool tracked =
@@ -702,6 +709,7 @@ internal sealed class VoxelJournalService
         try
         {
             m_outbox.Add(VoxelJournalCodec.Write(entry));
+            m_lastQueued[entry.StorageName] = entry.OperationId;
         }
         catch (Exception exception)
         {
@@ -961,6 +969,7 @@ internal sealed class VoxelJournalService
                 // non-zero means this node's own edits are not returning and it will not fold them into its base.
                 liveSelfPending = m_liveSelfEdits.Count,
                 dirtyRanges = DirtyCount(),
+                fence = FenceStatus(),
                 applied = m_applied
                     .OrderBy(item => item.Key, StringComparer.Ordinal)
                     .ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal),
@@ -1866,6 +1875,7 @@ internal sealed class VoxelJournalService
             );
             m_applied[entry.StorageName] = entry.Sequence;
             m_skippedStorages[entry.StorageName] = 0;
+            NoteAppliedOperation(entry.OperationId);
             return;
         }
         // T-0364: a replay rebuilds a pristine storage, so this node's own entries are written too, and the
@@ -1984,6 +1994,7 @@ internal sealed class VoxelJournalService
             m_applying = false;
         }
         m_applied[entry.StorageName] = entry.Sequence;
+        NoteAppliedOperation(entry.OperationId);
         if (
             !m_appliedInstance.TryGetValue(entry.StorageName, out WeakReference<MyVoxelBase> known)
             || !known.TryGetTarget(out MyVoxelBase knownVoxel)
@@ -2477,6 +2488,10 @@ internal sealed class VoxelJournalService
                             .GetAwaiter()
                             .GetResult();
                         response.EnsureSuccessStatusCode();
+                        NoteAcknowledged(
+                            outbound,
+                            response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                        );
                     }
                     catch
                     {
@@ -2640,7 +2655,7 @@ internal sealed class VoxelJournalService
                         + SecretRedactor.Redact(exception.Message)
                 );
             }
-            Thread.Sleep(250);
+            WaitForNextPass();
         }
     }
 

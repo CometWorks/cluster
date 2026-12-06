@@ -3420,6 +3420,22 @@ internal static partial class ClusterSelfTest
                 && PluginHandoverService.Leaving(new HashSet<long>(), null, new long[0]) == null,
             "no sleeping grid must add nothing and read as none"
         );
+        // SE-2263: the voxel fence rides the same map under id 0, and the fast and asleep readers do not see it.
+        byte[] fence = System.Text.Encoding.UTF8.GetBytes("{\"EarthLike\":{\"Sequence\":7}}");
+        string fenced = PluginHandoverService.Leaving(
+            new HashSet<long>(),
+            new Dictionary<long, double> { [4] = 3000.5 },
+            new long[] { 7 },
+            fence
+        );
+        Assert(
+            PluginHandoverService.VoxelFence(fenced)?.SequenceEqual(fence) == true
+                && PluginHandoverService.FastArrivals(fenced).Keys.SequenceEqual(new long[] { 4 })
+                && PluginHandoverService.AsleepArrivals(fenced).SetEquals(new long[] { 7 })
+                && PluginHandoverService.VoxelFence(both) == null
+                && PluginHandoverService.VoxelFence(null) == null,
+            "voxel fence lost in the handover map, or read as fast or asleep: " + fenced
+        );
         // The derived threshold is the sync distance in use / 3 (this node's world).
         (double derived, string source) = FastMotionTracker.Threshold();
         double sync = MyLayers.GetSyncDistance();
