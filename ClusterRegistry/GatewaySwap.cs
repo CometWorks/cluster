@@ -362,10 +362,12 @@ internal sealed partial class DirectGateway
     {
         WorldAuthority authority = _registry!.WorldAuthority();
         NodeRegistration[] nodes = _registry.Nodes();
+        // Only looks: the thread runs from the constructor on, before the relay that links are made with exists.
         bool Linked(NodeRegistration node) =>
-            GetNodeLink(
-                EndpointParser.Parse(node.Endpoint, DirectTransportConstants.DefaultPort)
-            ).IsConnected;
+            _nodes.TryGetValue(
+                EndpointParser.Parse(node.Endpoint, DirectTransportConstants.DefaultPort),
+                out NodeLink? link
+            ) && link.IsConnected;
         return nodes.Any(node =>
                 node.Node == authority.Node
                 && node.Epoch == authority.Epoch
