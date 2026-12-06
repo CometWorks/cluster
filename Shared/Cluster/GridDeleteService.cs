@@ -147,7 +147,7 @@ internal static class GridDeleteService
                 + $" ({blocks} blocks at {position.X:F0},{position.Y:F0},{position.Z:F0})"
         );
         grid.Close();
-        string release = alone ? persistence.ReleaseEmptied(partition) ?? "queued" : "not emptied";
+        string release = alone ? persistence.ReleaseEmptied(partition, "an admin grid delete") ?? "queued" : "not emptied";
         return new
         {
             deleted = true,

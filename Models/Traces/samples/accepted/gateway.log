@@ -1,0 +1,9 @@
+10:01:55 handover transferId=d13b0af8-e1ee-473c-9e86-f85e2fe9c55e partition=4 state=begun atMs=0
+10:01:55 handover transferId=d13b0af8-e1ee-473c-9e86-f85e2fe9c55e partition=4 state=source-thaw-not-found atMs=42
+10:01:55 handover transferId=d13b0af8-e1ee-473c-9e86-f85e2fe9c55e partition=4 state=aborted atMs=42
+10:01:55 handover transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 state=begun atMs=0
+10:01:55 handover transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 state=captured atMs=47 sectorBytes=2815
+10:01:55 handover transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 state=prepared atMs=60
+10:01:55 handover transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 state=discarded atMs=268
+10:01:55 handover transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 state=source-thawed atMs=286
+10:01:55 handover transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 state=aborted atMs=286
