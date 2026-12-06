@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Check the traces that logs2trace.py wrote against the Handover model with TLC.
 
-    validate.py OUT_DIR [--per-run]
+    validate.py OUT_DIR [--per-run] [--shard I/N | --merge]
 
 Each distinct shape is checked once. A shape is tried against the variants of the model and with a
 growing budget of failures (node crashes, Gateway crashes, timeouts); the first combination that
 accepts it is recorded. A shape no combination accepts is rejected, with the event it stopped at.
 Writes OUT_DIR/results.json and prints a summary; --per-run adds one PASS/FAIL line per run.
-Exit code 1 when a trace was rejected.
+Exit code 1 when a trace was rejected. --shard I/N checks every Nth shape and writes
+results.I-N.json, for runs spread over several machines; --merge prints the summary over them.
 
-Environment: MODELS_HEAP (default 1g), MODELS_STATE_DIR (default OUT_DIR/tlc), MODELS_TLC_LOCK
-(a lock file: TLC runs under flock on it, for machines where several sessions share the cores).
+Environment: MODELS_HEAP (default 1g), MODELS_STATE_DIR (default OUT_DIR/tlc), MODELS_JOBS (shapes
+checked at a time, default 1), MODELS_TLC_LOCK (a lock file: TLC runs under flock on it, for
+machines where several sessions share the cores).
 """
 
 import json
@@ -20,6 +22,7 @@ import shutil
 import subprocess
 import sys
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 MODELS = Path(__file__).resolve().parent.parent
@@ -29,6 +32,10 @@ HANDOVER = MODELS / "Handover"
 VARIANTS = [
     ("main", dict(LateImportFence="FALSE", RecoverReleases="FALSE", CaptureFence="FALSE")),
     ("PR 263", dict(LateImportFence="TRUE", RecoverReleases="FALSE", CaptureFence="FALSE")),
+    (
+        "PR 263 and PR 308",
+        dict(LateImportFence="TRUE", RecoverReleases="TRUE", CaptureFence="FALSE"),
+    ),
 ]
 FAILURE_BUDGETS = [0, 1, 2]
 # Every combination, the cheapest explanation first: inside the model before a running node that
@@ -76,6 +83,7 @@ def config(shape, switches, failures, zombie, safe):
         MaxNodeCrashes=failures,
         MaxGatewayCrashes=failures,
         MaxSpuriousFails=failures,
+        MergedCalls="TRUE" if shape.get("merged") else "FALSE",
         **switches,
     )
     return "\n".join(
@@ -96,6 +104,8 @@ def run_tlc(work, jar):
         "java",
         "-Xmx" + os.environ.get("MODELS_HEAP", "1g"),
         "-XX:+UseParallelGC",
+        # TLC unpacks its standard modules into the temporary folder: one per process.
+        f"-Djava.io.tmpdir={work / 'tmp'}",
         "-cp",
         str(jar),
         "tlc2.TLC",
@@ -109,6 +119,7 @@ def run_tlc(work, jar):
     ]
     if lock := os.environ.get("MODELS_TLC_LOCK"):
         command = ["flock", lock] + command
+    (work / "tmp").mkdir(exist_ok=True)
     done = subprocess.run(command, cwd=work, capture_output=True, text=True)
     (work / "tlc.log").write_text(done.stdout + done.stderr)
     shutil.rmtree(work / "states", ignore_errors=True)
@@ -172,10 +183,27 @@ def main():
     jar = MODELS / ".tools" / "tla2tools.jar"
     state = Path(os.environ.get("MODELS_STATE_DIR", out / "tlc"))
     episodes = [json.loads(line) for line in open(out / "episodes.jsonl")]
-    results = {}
-    for key in sorted({e["shape"] for e in episodes}):
+    keys = sorted({e["shape"] for e in episodes})
+    if "--shard" in sys.argv:  # --shard I/N: check every Nth shape only, write results.I-N.json
+        part, parts = map(int, sys.argv[sys.argv.index("--shard") + 1].split("/"))
+        keys = keys[part - 1 :: parts]
+    if "--merge" in sys.argv:  # no checking: the summary over the results.*.json of all shards
+        keys = []
+
+    def check_key(key):
         shape = json.loads((out / "shapes" / f"{key}.json").read_text())
-        results[key] = check(shape, state / key, jar)
+        return check(shape, state / key, jar)
+
+    with ThreadPoolExecutor(int(os.environ.get("MODELS_JOBS", "1"))) as pool:
+        results = dict(zip(keys, pool.map(check_key, keys)))
+    if "--shard" in sys.argv:
+        (out / f"results.{part}-{parts}.json").write_text(json.dumps(results, indent=1) + "\n")
+        return 0
+    if "--merge" in sys.argv:
+        for shard in sorted(out.glob("results.*-*.json")):
+            results.update(json.loads(shard.read_text()))
+        if missing := {e["shape"] for e in episodes} - set(results):
+            sys.exit(f"no verdict for {len(missing)} shapes: a shard is missing")
     (out / "results.json").write_text(json.dumps(results, indent=1) + "\n")
 
     handovers, unsafe = Counter(), 0

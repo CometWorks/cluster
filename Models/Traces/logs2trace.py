@@ -101,6 +101,7 @@ def runs_of(arg):
 def read_run(gateway, node_logs):
     """Returns partition -> episodes, each a dict with the Gateway and node event lists."""
     gw = defaultdict(list)  # partition -> [(kind, transfer or node)]
+    merged = set()  # transfers whose prepare rode in the import call (SE-2221)
     dropped = defaultdict(int)
     with open(gateway, errors="replace") as lines:
         for line in lines:
@@ -109,6 +110,7 @@ def read_run(gateway, node_logs):
                 if state == "prepared" and " with=import" in line:
                     # Builds that send the prepare with the import log this before the call.
                     dropped["prepared with=import"] += 1
+                    merged.add(transfer)
                 elif state in GW_STATES:
                     gw[partition].append((state, transfer, clock(line)))
                 else:
@@ -147,7 +149,13 @@ def read_run(gateway, node_logs):
                     current["gw"].append((kind, subject, at))
                 continue
             if kind == "begun" and not open_transfers:
-                current = {"partition": partition, "transfers": [], "gw": [], "node": {}}
+                current = {
+                    "partition": partition,
+                    "transfers": [],
+                    "gw": [],
+                    "node": {},
+                    "merged": False,
+                }
                 episodes.append(current)
             if current is None:  # the log starts in the middle of a handover
                 continue
@@ -161,6 +169,7 @@ def read_run(gateway, node_logs):
                 open_transfers.discard(subject)
     for episode in episodes:
         cut = set()
+        episode["merged"] = any(t in merged for t in episode["transfers"])
         for transfer in episode["transfers"]:
             for name, kinds in node.get(transfer, {}).items():
                 # A handover starts with capture on its source and prepare on its target. A log
@@ -170,8 +179,11 @@ def read_run(gateway, node_logs):
                     dropped["(node log cut: " + name + ")"] += 1
                     cut.add(name)
                     continue
+                # With the merged call the target's prepare is a part of its import.
                 episode["node"].setdefault(name, []).extend(
-                    (number, k, transfer, at) for k, at, number in kinds
+                    (number, k, transfer, at)
+                    for k, at, number in kinds
+                    if not (k == "prepare" and transfer in merged)
                 )
         # A recovery of the partition while the handover is open: the node's "recovery claimed".
         first, last = episode["gw"][0][2], episode["gw"][-1][2]
@@ -217,6 +229,7 @@ def shape_of(episode):
         node_name(f"unnamed-{len(names)}")
     return {
         "transfers": len(transfer_no),
+        "merged": episode["merged"],
         "nodes": sorted(names.values()),
         "gw": gw,
         "node": logged,
