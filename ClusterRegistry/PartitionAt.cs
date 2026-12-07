@@ -8,22 +8,26 @@ namespace ClusterRegistry;
 /// a grid, inspect, clean up) on the node that already simulates it. A grid created anywhere belongs to its creating node
 /// first and the co-location pass moves it later when it lands in another node's envelope; asking first saves that move.
 /// <para>
-/// An online partition covers a position when the position is within the co-location envelope D + m (sync distance plus
-/// margin) of one of its member spheres: the raw gap the co-location pass measures between two partitions, with the
-/// position as a point. An offline one covers it within the sync distance D, the distance at which a static grid wakes
-/// it (<c>OfflineDemandThreshold</c>). A node that predates member spheres, or an offline row without them, is judged by
-/// its bounding sphere; otherwise the bounding sphere is not used, as it reads kilometres of false cover on a spread-out
-/// partition. The pass also adds a closing-speed lookahead, so a moving partition may join a grid from further out.
+/// The occupancy is the voxel reset's (<see cref="VoxelResetOccupancy"/>): the last complete report pass, the offline
+/// rows, and the spheres a live partition the pass does not list was last seen with. It is incomplete while a live
+/// partition has no known position, and then an uncovered answer does not mean the space is empty.
 /// </para>
 /// <para>
-/// Online partitions come from the last complete report pass, with the envelope of their node's report; a partition the
-/// pass lists while its offline row still stands is mid-load and counts as online. Among covering partitions an online
-/// one wins, since it is already simulated; then the smallest distance, then the lower id. When none covers, the nearest
-/// partition is returned, uncovered.
+/// A partition with a row in the pass covers a position within the co-location envelope D + m (sync distance plus
+/// margin, from its node's report) of one of its member spheres: the raw gap the co-location pass measures between two
+/// partitions, with the position as a point. Any other partition covers it within the sync distance D, the distance at
+/// which a static grid wakes an offline one (<c>OfflineDemandThreshold</c>). A node that predates member spheres, or an
+/// offline row without them, is judged by its bounding sphere. A fast partition (T-0292) is left out: it joins and wakes
+/// nothing until it slows down. Among covering partitions one on a node in the pass wins, since it is already simulated;
+/// then the smallest distance, then the lower id. When none covers, the nearest partition is returned, uncovered.
 /// </para>
 /// </summary>
 internal static class PartitionAt
 {
+    /// <summary>The largest coordinate magnitude accepted, in metres: far beyond any world, far below a squared overflow.
+    /// The admin error message names it.</summary>
+    internal const double MaxCoordinate = 1e12;
+
     internal static Admin.PartitionAtPosition Locate(
         double x,
         double y,
@@ -31,50 +35,48 @@ internal static class PartitionAt
         DateTime now,
         (DateTime At, (string Node, PartitionReport Report)[] Reports) pass,
         IEnumerable<OfflinePartition> offline,
-        double syncDistance
+        IEnumerable<VoxelResetOccupancy.LivePartition> live,
+        VoxelResetOccupancy.Memory memory,
+        double syncDistance,
+        string? partial
     )
     {
-        var online = pass
-            .Reports.SelectMany(r =>
-                r.Report.Partitions.Select(p => (r.Node, r.Report, Partition: p))
-            )
-            .ToArray();
-        HashSet<ulong> listed = [.. online.Select(o => o.Partition.Id)];
-        var candidates = online
+        var occupants = new List<VoxelResetOccupancy.Occupant>();
+        VoxelResetOccupancy occupancy = VoxelResetOccupancy.Build(
+            now,
+            pass,
+            offline,
+            live,
+            memory,
+            occupants
+        );
+        var candidates = occupants
+            .Where(o => o.Spheres.Length > 0 && o.Reported?.Partition.Fast != true)
             .Select(o =>
             {
-                PartitionSphere s = o.Partition.Sphere;
-                double envelope = o.Report.SyncDistance + o.Report.Margin;
-                double gap = Gap(x, y, z, Rows(o.Partition.MemberSpheres, s.X, s.Y, s.Z, s.Radius));
-                return (
-                    Id: o.Partition.Id,
-                    Offline: false,
-                    Node: (string?)o.Node,
-                    Distance: gap - envelope,
-                    Envelope: envelope
-                );
+                double envelope = o.Reported is { } r
+                    ? r.Report.SyncDistance + r.Report.Margin
+                    : syncDistance;
+                double gap = o.Spheres.Min(s => Distance(x, y, z, s[0], s[1], s[2]) - s[3]);
+                return (o.Id, o.Offline, o.Node, Distance: gap - envelope, Envelope: envelope);
             })
-            .Concat(
-                offline
-                    .Where(r => !listed.Contains(r.Partition))
-                    .Select(r =>
-                        (
-                            Id: r.Partition,
-                            Offline: true,
-                            Node: (string?)null,
-                            Distance: Gap(x, y, z, Rows(r.MemberSpheres, r.X, r.Y, r.Z, r.Radius))
-                                - syncDistance,
-                            Envelope: syncDistance
-                        )
-                    )
-            )
             .ToArray();
-        double age = Math.Round(Math.Max(0, (now - pass.At).TotalSeconds), 1);
         if (candidates.Length == 0)
-            return new(false, null, false, null, null, null, age);
-        // Covered online, then covered offline, then the rest; nearest within each, the lower id on a tie.
+            return new(
+                false,
+                null,
+                false,
+                null,
+                null,
+                null,
+                occupancy.AgeSeconds,
+                occupancy.Complete,
+                occupancy.Reason,
+                partial
+            );
+        // Covered on a node in the pass, then covered elsewhere, then the rest; nearest within each, the lower id on a tie.
         var found = candidates.MinBy(c =>
-            (c.Distance < 0 ? (c.Offline ? 1 : 0) : 2, c.Distance, c.Id)
+            (c.Distance < 0 ? (c.Node != null ? 0 : 1) : 2, c.Distance, c.Id)
         );
         return new(
             found.Distance < 0,
@@ -83,28 +85,12 @@ internal static class PartitionAt
             found.Node,
             found.Distance,
             found.Envelope,
-            age
+            occupancy.AgeSeconds,
+            occupancy.Complete,
+            occupancy.Reason,
+            partial
         );
     }
-
-    /// <summary>The usable [x,y,z,radius,...] member rows, or the bounding sphere when there are none.</summary>
-    private static double[][] Rows(
-        double[][]? members,
-        double x,
-        double y,
-        double z,
-        double radius
-    ) =>
-        members?.Where(r => r.Length >= 4).ToArray() is { Length: > 0 } rows
-            ? rows
-            :
-            [
-                [x, y, z, radius],
-            ];
-
-    /// <summary>Metres from the point to the nearest row's surface, negative inside one; speed and velocity are ignored.</summary>
-    private static double Gap(double x, double y, double z, double[][] rows) =>
-        rows.Min(r => Distance(x, y, z, r[0], r[1], r[2]) - r[3]);
 
     private static double Distance(double x, double y, double z, double cx, double cy, double cz)
     {
@@ -130,11 +116,14 @@ internal sealed partial class DirectGateway
                 DateTime.UtcNow,
                 pass,
                 registry.OfflinePartitions(0).Partitions,
-                admission.SyncDistance
+                registry.LivePartitions(),
+                _voxelResetMemory,
+                admission.SyncDistance,
+                _missingReports
             )
             : null;
 
-    /// <summary><c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>: query scope, finite coordinates in metres.</summary>
+    /// <summary><c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>: query scope, coordinates in metres.</summary>
     private void AdminPartitionAt(HttpListenerContext context)
     {
         double Coordinate(string key) =>
@@ -143,9 +132,12 @@ internal sealed partial class DirectGateway
                 System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture,
                 out double value
-            ) && double.IsFinite(value)
+            )
+            && Math.Abs(value) <= PartitionAt.MaxCoordinate
                 ? value
-                : throw new ArgumentException($"Query parameter '{key}' must be a finite number");
+                : throw new ArgumentException(
+                    $"Query parameter '{key}' must be a number between -1e12 and 1e12"
+                );
         double x = Coordinate("x"),
             y = Coordinate("y"),
             z = Coordinate("z");

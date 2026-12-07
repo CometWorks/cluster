@@ -8,7 +8,9 @@ internal static partial class SelfTest
     /// <summary>
     /// partitionAt=v1: the partition at a position. Cover is the envelope D + m around the member spheres, not the
     /// bounding sphere; a node without member spheres falls back to it; an online partition wins over a nearer offline
-    /// one; an offline one covers within D, not D + m; an offline row the pass lists counts as online; with nothing covering, the nearest is reported uncovered.
+    /// one; an offline one covers within D, not D + m; an offline row the pass lists counts as online; with nothing
+    /// covering, the nearest is reported uncovered. A live partition the pass does not list covers where it was last
+    /// seen, one never seen makes the answer incomplete, a fast one covers nothing, and a partial pass is reported.
     /// </summary>
     private static void TestPartitionAt()
     {
@@ -32,11 +34,37 @@ internal static partial class SelfTest
                 Radius = member[3],
                 MemberSpheres = [member],
             };
+        // Every partition the pass lists is live unless the case says otherwise, as the registry would have it.
         Admin.PartitionAtPosition Locate(
             double x,
-            (string, PartitionReport)[] reports,
-            params OfflinePartition[] offline
-        ) => PartitionAt.Locate(x, 0, 0, at.AddSeconds(2.04), (at, reports), offline, 3000);
+            (string Node, PartitionReport Report)[] reports,
+            OfflinePartition[]? offline = null,
+            VoxelResetOccupancy.LivePartition[]? live = null,
+            VoxelResetOccupancy.Memory? memory = null,
+            string? partial = null
+        ) =>
+            PartitionAt.Locate(
+                x,
+                0,
+                0,
+                at.AddSeconds(2.04),
+                (at, reports),
+                offline ?? [],
+                live
+                    ??
+                    [
+                        .. reports.SelectMany(r =>
+                            r.Report.Partitions.Select(p => new VoxelResetOccupancy.LivePartition(
+                                p.Id,
+                                r.Node,
+                                false
+                            ))
+                        ),
+                    ],
+                memory ?? new(),
+                3000,
+                partial
+            );
 
         // Two members 20 km apart: the bounding sphere holds the midpoint, the envelope (3000 + 1000) does not.
         PartitionInfo spread = Online(
@@ -82,12 +110,12 @@ internal static partial class SelfTest
         );
         OfflinePartition parked = Offline(11, 3_500, 0, 0, 100);
         Check(
-            Locate(3_000, [("node-1", near), ("node-2", far)], parked)
+            Locate(3_000, [("node-1", near), ("node-2", far)], [parked])
                 is { Covered: true, Partition: 9, Node: "node-1" },
             "an online partition covering the point wins over a nearer offline one"
         );
         Check(
-            Locate(6_000, [("node-1", near), ("node-2", far)], parked)
+            Locate(6_000, [("node-1", near), ("node-2", far)], [parked])
                 is {
                     Covered: true,
                     Partition: 11,
@@ -119,25 +147,102 @@ internal static partial class SelfTest
                         }
                     ),
                 ],
-                parked
+                [parked]
             )
                 is { Partition: 11, Offline: false, Node: "node-2", Envelope: 3200 },
             "an offline row the pass lists is mid-load: online, on its reporting node"
         );
         Check(
-            Locate(30_000, [("node-1", near), ("node-2", far)], parked)
+            Locate(30_000, [("node-1", near), ("node-2", far)], [parked])
                 is { Covered: false, Partition: 10, Node: "node-2", Distance: 16_790 },
             "nothing covers: the nearest by distance to its envelope"
         );
         Check(
-            Locate(3_004, [], Offline(12, 0, 0, 0, 5))
+            Locate(3_004, [], [Offline(12, 0, 0, 0, 5)])
                 is { Covered: true, Partition: 12, Distance: -1, Envelope: 3000 }
-                && Locate(3_006, [], Offline(12, 0, 0, 0, 5)) is { Covered: false, Distance: 1 },
+                && Locate(3_006, [], [Offline(12, 0, 0, 0, 5)]) is { Covered: false, Distance: 1 },
             "no reporting node: an offline row still covers within D"
         );
         Check(
             Locate(0, []) is { Covered: false, Partition: null, Node: null, Distance: null },
             "no partition at all"
+        );
+
+        // A live partition the pass does not list (its node closed and draining, a handover, newer than the pass) covers
+        // where the Gateway last saw it, within D; its owner is its node only when that node is in the pass.
+        var memory = new VoxelResetOccupancy.Memory();
+        memory.Observe([
+            (
+                "node-1",
+                Report(
+                    1000,
+                    Online(20, new PartitionSphere(100_000, 0, 0, 50), [100_000, 0, 0, 50])
+                )
+            ),
+        ]);
+        (string, PartitionReport)[] without = [("node-1", near)];
+        Check(
+            Locate(
+                100_000,
+                without,
+                live: [new(9, "node-1", false), new(20, "node-1", false)],
+                memory: memory
+            )
+                is {
+                    Covered: true,
+                    Partition: 20,
+                    Offline: false,
+                    Node: "node-1",
+                    Distance: -3050,
+                    Envelope: 3000,
+                    Complete: true,
+                    Reason: null,
+                },
+            "a remembered live partition covers on its owner"
+        );
+        Check(
+            Locate(
+                100_000,
+                without,
+                live: [new(9, "node-1", false), new(20, "node-3", false)],
+                memory: memory
+            )
+                is { Covered: true, Partition: 20, Node: null, Complete: true },
+            "a remembered live partition whose owner is not in the pass: no node"
+        );
+        Check(
+            Locate(100_000, without, live: [new(9, "node-1", false), new(21, null, true)])
+                is { Covered: false, Partition: 9, Complete: false, Reason: { } reason }
+                && reason.Contains("21"),
+            "a recovering partition never seen: incomplete, so uncovered is not proof of empty space"
+        );
+
+        // A fast partition joins and wakes nothing (T-0292): it is left out.
+        PartitionInfo fast = Online(30, new PartitionSphere(0, 0, 0, 10), [0, 0, 0, 10]) with
+        {
+            Fast = true,
+        };
+        Check(
+            Locate(
+                0,
+                [
+                    (
+                        "node-1",
+                        Report(
+                            1000,
+                            fast,
+                            Online(31, new PartitionSphere(9_000, 0, 0, 10), [9_000, 0, 0, 10])
+                        )
+                    ),
+                ]
+            )
+                is { Covered: false, Partition: 31 },
+            "a fast partition covers nothing"
+        );
+        Check(
+            Locate(3_000, pass, partial: "no partition report from node-2")
+                is { Covered: true, Partial: "no partition report from node-2" },
+            "a partial newest pass is reported with the older complete one's answer"
         );
 
         string json = JsonSerializer.Serialize(
@@ -146,7 +251,7 @@ internal static partial class SelfTest
         );
         Check(
             json
-                == "{\"covered\":true,\"partition\":7,\"offline\":false,\"node\":\"node-1\",\"distance\":-1010,\"envelope\":4000,\"ageSeconds\":2}",
+                == "{\"covered\":true,\"partition\":7,\"offline\":false,\"node\":\"node-1\",\"distance\":-1010,\"envelope\":4000,\"ageSeconds\":2,\"complete\":true,\"reason\":null,\"partial\":null}",
             "wire shape " + json
         );
     }

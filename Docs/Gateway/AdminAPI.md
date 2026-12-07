@@ -423,26 +423,41 @@ The [lobby anchor contract](Lobby.md) defines the versioned read and write used 
 ## Partition at a position
 
 Contract 0.18.0 adds `features.partitionAt == "v1"` and `GET /admin/v1/partitions/at?x=&y=&z=` (query scope; world
-coordinates in metres). It answers which partition's neighbourhood holds a position, so a caller can act there (create
-a grid, inspect, clean up) on the node that already simulates it. A grid created anywhere belongs to its creating node
-first; when it lands inside another node's envelope, the co-location pass moves it a few seconds later.
+coordinates in metres, at most 1e12 in magnitude). It answers which partition's neighbourhood holds a position, so a
+caller can act there (create a grid, inspect, clean up) on the node that already simulates it. A grid created anywhere
+belongs to its creating node first; when it lands inside another node's envelope, the co-location pass moves it a few
+seconds later.
 
-An online partition **covers** the position when the position is within the co-location envelope D + m (sync distance
-plus margin) of one of its member spheres. That is the gap the co-location pass measures between two partitions, taking
-the position as a point. An offline partition covers it within the sync distance D, the distance at which a static grid
-wakes it. A partition without member spheres (a node that predates them) is judged by its bounding sphere.
-The bounding sphere is not used otherwise, since a spread-out partition's sphere holds kilometres of empty space. The
-co-location pass also adds a closing-speed lookahead, so a fast partition may join a new grid from further out.
+```
+{ covered, partition?, offline, node?, distance?, envelope?, ageSeconds, complete, reason?, partial? }
+```
 
-Sources are the Gateway's last complete partition report pass and the offline partition rows:
+The space it searches is the voxel reset's occupancy (`VoxelResetOccupancy`): the Gateway's last complete partition
+report pass, the offline partition rows, and, for a live partition the pass does not list (its node closed and
+draining, a handover or recovery since the pass), the member spheres the Gateway last saw it with.
 
-- An online partition uses the envelope of its node's report, and `node` is that node as of the pass (`ageSeconds`).
-- An offline partition has no `node`. A partition the pass lists while its offline row still stands is mid-load and
-  counts as online.
-- Among covering partitions an online one wins, since it is already simulated (a woken offline partition normally loads
-  on the node of the partition that woke it). Then the smallest `distance` wins, then the lower id.
-- When nothing covers, `partition` is the nearest one with `covered: false`, or null when no partition is known.
+- A partition with a row in the pass **covers** the position when the position is within the co-location envelope
+  D + m (sync distance plus margin, from its node's report) of one of its member spheres. That is the gap the
+  co-location pass measures between two partitions, taking the position as a point. A grid created on another node is
+  pulled in only within the cost model's engage fraction of that (`ColocationEngageFraction`, 0.875 × (D + m) in the
+  deployed model); within the full envelope only when it is created on `node`.
+- Any other partition (offline, or remembered) covers it within the sync distance D, the distance at which a static grid
+  wakes an offline one.
+- A partition without member spheres (a node that predates them) is judged by its bounding sphere. The bounding sphere is
+  not used otherwise, since a spread-out partition's sphere holds kilometres of empty space.
+- A fast partition (over `fast.enterMps`, 1000 m/s by default) is left out: it joins and wakes nothing until it slows
+  down. The co-location pass also adds a closing-speed lookahead, so a moving partition may join a grid from further out.
+- `node` is the node that reported the partition in the pass, not the registry owner now. For a remembered partition it
+  is the registry owner when that node is in the pass, otherwise null; an offline partition has none. A partition the
+  pass lists while its offline row still stands is mid-load and counts as reported.
+- Among covering partitions one with a `node` wins, since it is already simulated there. Then the smallest `distance`
+  wins, then the lower id. When nothing covers, `partition` is the nearest one with `covered: false`, or null.
+- `complete` is false while a live partition has no known position at all (never in a pass and recovering, unowned, or
+  owned by a node that did not report, or new since the pass); `reason` names them. Only a `complete` answer with
+  `covered: false` says the position is empty.
+- `partial` is set while the newest automatic pass is partial (`no partition report from <nodes>`): one node that does
+  not answer keeps the last complete pass in use, so `ageSeconds` grows for as long as that lasts.
 
 `distance` is metres from the position to the envelope's edge (negative inside) and `envelope` the D + m or D applied.
-Errors: `invalid_arguments` 400 for a missing or non-finite coordinate, `partition_reports_unavailable` 503 before the
-first complete pass. CLI spelling: `partition-at X Y Z`.
+Errors: `invalid_arguments` 400 for a missing, non-finite or out-of-range coordinate, `partition_reports_unavailable`
+503 before the first complete pass. CLI spelling: `partition-at X Y Z`.
