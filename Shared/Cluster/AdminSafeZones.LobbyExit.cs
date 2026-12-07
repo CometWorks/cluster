@@ -59,6 +59,7 @@ internal static partial class AdminSafeZones
                 s_newest?.Lobby is not { } lobby
                 || !ClusterRuntime.AcceptAuthorityMessage(s_newest.Generation)
                 || pad.CubeGrid.EntityId != lobby.Grid
+                || s_newest.PadLinks?.ContainsKey(pad.EntityId) == true
                 || LobbyExits.ContainsKey(user)
                 || !CanCompleteLobbyExit(player, character, lobby)
             )

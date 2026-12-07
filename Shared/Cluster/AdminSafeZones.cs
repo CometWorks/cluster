@@ -39,7 +39,8 @@ internal static partial class AdminSafeZones
         long Id,
         string Zone = null,
         ulong Player = 0,
-        Passage Trip = null
+        Passage Trip = null,
+        long OtherPad = 0
     );
 
     /// <summary>A change in the outbox and the operation id every attempt at it is sent under (#1273).</summary>
@@ -65,7 +66,10 @@ internal static partial class AdminSafeZones
     internal static void Install()
     {
         if (!ClusterRuntime.IsWorldAuthority)
+        {
             InstallLobbyTravel();
+            InstallPadLinks();
+        }
         GlobalStateChannel.RegisterCommandHandler(Subsystem, Handle, durable: true);
         GlobalStateChannel.RegisterReplicaHandler(Subsystem, Offer);
         GlobalStateChannel.RegisterSnapshot(Subsystem, Snapshot, Offer);
@@ -352,10 +356,12 @@ internal static partial class AdminSafeZones
                 throw new InvalidOperationException(
                     "the World Authority has not loaded the admin safe zones yet"
                 );
-            changed =
-                request.Op == "Travel"
-                    ? ChangeLobbyAccess(ref s_lobby, request)
-                    : Change(s_zones, request);
+            changed = request.Op switch
+            {
+                "Travel" => ChangeLobbyAccess(ref s_lobby, request),
+                "LinkPads" or "UnlinkPads" => ChangePadLinks(s_padLinks, request),
+                _ => Change(s_zones, request),
+            };
             if (changed)
             {
                 s_version++;
@@ -416,7 +422,8 @@ internal static partial class AdminSafeZones
                         ClusterRuntime.AuthorityGeneration,
                         s_version,
                         s_zones.Values.ToArray(),
-                        s_lobby
+                        s_lobby,
+                        s_padLinks
                     )
                 );
     }
@@ -434,6 +441,7 @@ internal static partial class AdminSafeZones
             {
                 s_zones = null;
                 s_lobby = null;
+                s_padLinks.Clear();
                 return;
             }
             Set set = ReadSet(record);
@@ -442,6 +450,7 @@ internal static partial class AdminSafeZones
             );
             s_version = set.Version;
             s_lobby = set.Lobby;
+            s_padLinks = set.PadLinks ?? [];
         }
         Console.WriteLine(
             "[ClusterPlugin] admin safe zones restored from the global save: "
