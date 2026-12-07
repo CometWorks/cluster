@@ -16,8 +16,11 @@ reduced to what a cut touches; their own models check them in full.
   (the held handover source), §10 (timeouts), §11 (link loss, with its "As built" list). Read on
   the branch `se-2191-multi-region-design`.
 - The code of `se-2189-multi-region-integration` at cedcd24 (the 0.3.59 candidate, 2026-12-06),
-  which has `main` at 4d84a7d merged. The multi-region code is not on `main`. The model was first
-  written from d9593e9 of the same branch; "Changes since d9593e9" below lists what moved.
+  which has `main` at 4d84a7d merged, checked again for SE-2441 against the 0.3.59 release tree
+  22ce5e3 and then against the 0.3.60 release tree 81392f3 with the fixes it found merged: PR 335
+  (c5619c8, SE-2444), PR 336 (1940c0a, SE-2445) and PR 279's branch (3a1bd73a, SE-2446). That
+  tree is the base of the model PR. The multi-region code is not on `main`. The model was first written from d9593e9 of
+  the same branch; "Changes since d9593e9" and "Changes for SE-2441" below list what moved.
   `LateImportFence = FALSE` is `main` for the one part both have (the handover's failure path).
 - Models this one is reduced from, each on its own branch until merged:
   - `Models/Handover` (SE-2315): the handover steps, `GwFail`, the reconciliation table.
@@ -37,7 +40,7 @@ reduced to what a cut touches; their own models check them in full.
 | The held handover source | "waits out the window like the target does" (§11) | The cap still counts `holdSeconds` from the moment the source was held, but since SE-2365 it does not fire while the window holds the target's lease (`LinkLossHolds`) |
 | Client front timeout | "client front timeout 120 s, longer than the window" | True for the rig's 30 s window, not for the 180 s default. Not modeled |
 | Sessions of a held relay | `relayHeld` per session, removed when the hold ends (§4.5) | One `LostAtTicks` per relay; since SE-2330 the dead-session reaper skips the sessions of a relay whose `LostAtTicks` is set |
-| The window's state | Not said | In the Registry's persisted state since SE-2367 (`RegistryState.LinkLoss`, `LinkLossDead`). Leases are not: nothing expires for one lease TTL after a Gateway start (`_expiryHoldUntil`), so a restart near the window's end delays the takeover by up to one TTL |
+| The window's state | Not said | In the Registry's persisted state since SE-2367 (`RegistryState.LinkLoss`, `LinkLossDead`), written by the coalesced flush up to `PersistInterval` (60 s) later; a clean stop or swap checkpoints it. Leases are not persisted: nothing expires for one lease TTL after a Gateway start (`_expiryHoldUntil`), so a restart near the window's end delays the takeover by up to one TTL |
 | A failed handover's frozen source | Thawed (§9) | Since SE-2362 released (closed) when the ownership row is no longer the source's at the handover's generation or the handover was committed (`SourceCleanup`) |
 
 ## Actors and state
@@ -58,6 +61,8 @@ reduced to what a cut touches; their own models check them in full.
 | `gwHas` | The Gateway knows the session | §4.5 | `DirectGateway._clients` |
 | `rhold` | The region relay's IPC hold, and the ticks since it came back from one (`back`) | §4.5 | gateway-rs `control.rs` (`hold_until`, `hold_since`, `back`) |
 | `gwLost` | The Gateway's view of the lost relay, with the same `back` | §4.5 | `RelayContext.LostAtTicks`, `BackAtTicks`, `HeldSinceTicks`, `SweepRegionRelays` |
+| `winDisk`, `flushAge` | The window as the Registry's state file has it, and how long the file has been behind | | `GatewayRegistry.Persist`, `FlushDue`, `FlushState` |
+| `outbox` | What r wrote as a Dead epoch and has not sent yet: a World Authority command, a voxel edit, a plugin storage record | | `WaOutbox`, `VoxelOutbox`, `StorageClient` |
 
 ## Actions
 
@@ -68,9 +73,13 @@ reduced to what a cut touches; their own models check them in full.
 | `Sweep` | A lapsed lease opens the window, continues the old one, or (window run out) makes r Dead and releases its partition | §11 | `GatewayRegistry.ExpireLeases`, `LeaseHeld`, `LinkLossHeld` |
 | `Beat` | An accepted heartbeat: lease renewed, an open window closed, a copy the Registry does not have as r's closed | §11 | `GatewayRegistry.Heartbeat`, `LinkLossHeard`; the node's fenced-orphan purge |
 | `Fence409` | The heartbeat of a Dead epoch is refused; r drops everything and exits | §11 | `Heartbeat` ("is dead"), `PartitionPersistence.FenceForRejection` |
-| `ZombieCommand` | A Dead epoch's World Authority command is accepted after the return. Disabled by `AuthorityFence` | | the global frame check in `DirectGateway` (`source.State is not (Active or Closed)` refuses since SE-2366), `WaOutbox.Fence` |
-| `Crash`, `Restart` | r's process dies; cluster-hostd starts it as a new epoch | | |
-| `GwRestart` | The Gateway restarts: leases start fresh, the window is kept (`WindowDurable`) or forgotten | | `RegistryState.LinkLoss`, `_expiryHoldUntil` |
+| `ZombieWork(k)` | A Dead epoch that still runs writes: `k` is `wa`, `voxel` or `storage` | | `WaOutbox.Enqueue`, `VoxelJournalService` outbox, `StorageClient` |
+| `ZombieWrite(k)` | The write reaches the main host and is accepted unless a fence refuses it (`Refused`: `AuthorityFence` checks the sending process, `VoxelFence` the entry's epoch, `StorageFence` the caller) | | the global frame check in `DirectGateway` (since SE-2366), `VoxelJournalService.Accept`, cluster-storage `server.rs` |
+| `StoragePing` | The storage service asks the Registry about r's identified connection (every 2 s, inside a tick) and notes a "member" verdict's age; a cut connection gets none | | cluster-storage `server.rs` `ask`, `Caller.member_at` |
+| `StorageNoVerdict`, `StorageBack` | The Registry gives the storage service no verdict (it does not answer in time; `GwRestart` does the same), and answers again | | `server.rs` `ask` returning `None` |
+| `Crash`, `Restart` | r's process dies (what it held in memory is lost, the voxel outbox files are not); cluster-hostd starts it as a new epoch on the same data root | | |
+| `GwRestart(clean)` | The Gateway restarts: leases start fresh; the window is kept (`WindowDurable`), from memory after a clean stop or swap, from the state file after a crash; every session ends; the held-source cap counts again | | `RegistryState.LinkLoss`, `Checkpoint`, `_expiryHoldUntil`, `OnSessionsSnapshot`, `_heldSources` |
+| `Flush` | The coalesced flush writes the window to the state file, at the latest `PersistEvery` after it changed | | `GatewayRegistry.FlushDue`, `FlushState` |
 | `Save` | A save of the owner's copy reaches the main host | §11 | `MainCopyMissing`, `ReplicaQueue` |
 | `Recover` | The takeover: m claims the released partition from the save copies | §11 | the recovery claim path |
 | `RecoverR` | A restarted r claims its released partition again from the saves on its own host | | `GatewayRegistry.ClaimPartition` (any active node may claim a row whose owner is not live) |
@@ -94,9 +103,12 @@ reduced to what a cut touches; their own models check them in full.
   therefore opens the window too, which the code does as well for a host with one node.
 - A node's lease and its partition leases are one lease (`RegionPartitionGrace` is not modeled).
 - m, the Gateway's host, the World Authority and the main relay do not fail, except for `GwRestart`,
-  which resets the leases and the handover flow (and the window without `WindowDurable`). Sessions
-  across a Gateway restart, the swap by quick reconnect (SE-2104) and the late-save hold after a
-  restart belong to the cluster phases model (SE-2319).
+  which resets the leases, the handover flow and every session (and the window without
+  `WindowDurable`). The World Authority and its warm standby (SE-2155) run on the main host. The
+  swap's global-frame freeze (bounded by `maxFreeze`) and the late-save hold after a restart
+  belong to the cluster phases model (SE-2319).
+- Of the Registry's state only the window is written late (`winDisk`). The rest of a crash's
+  rollback (node rows, ownership) is the cluster phases model's.
 - The relay and the Gateway notice a loss and a return in the same step, and the Registry's first
   heartbeat comes in the tick of the return. In the code these are separate events seconds apart
   (see "Not modeled: the edges of the quiet period").
@@ -122,7 +134,8 @@ reduced to what a cut touches; their own models check them in full.
 | S1 | `OneLiveCopy` | Two copies simulate only while one of them is a Dead epoch whose heartbeat has not been answered yet |
 | S2 | `OwnerNotDead` | The owner row never names a Dead epoch: the takeover claims only what a Dead node released |
 | S3 | `NoClientOnZombie` | Behind a cut, no client plays on a region node the Registry has declared Dead |
-| S4 | `NoZombieWrite` | Nothing a Dead epoch sends after the takeover is accepted |
+| S4 | `NoZombieWrite` | Nothing a Dead epoch sends after the takeover is accepted: no World Authority command, voxel edit or storage record |
+| S4a | `ZombieWriteInGrace` | SE-2446's bound: the only accepted write of a Dead epoch is a storage write admitted on the connection's last "member" verdict while the Registry gave none, within `StorageGrace` of that verdict |
 | S5 | `NoCopyAfterThaw` | No importable copy on a target after its source thawed (SE-2235) |
 | S6 | `KeptInsideHold` | A client held through a cut that ends inside every hold is not dropped at the return |
 | S7 | `NoDeadInsideWindow` | Inside the window no node of the region host is declared Dead |
@@ -154,19 +167,22 @@ window.
 
 ## Runs
 
-Ticks: `TTL = 2`, `Detect = 1`, `Hold = 4`, `Quiet = 3`, `Reap = 2`, `SaveEvery = 2`. The order of
-the real values is kept (10 s detection < 15 s lease < 30 s quiet < 45 s reaper < 180 s hold),
-except that `Reap` and `Quiet` are below `Hold` by less than in production.
+Ticks: `TTL = 2`, `Detect = 1`, `Hold = 4`, `Quiet = 3`, `Reap = 2`, `SaveEvery = 2`,
+`PersistEvery = 3`. The order of the real values is kept (10 s detection < 15 s lease < 30 s
+quiet < 45 s reaper < 60 s flush < 180 s hold), except that `Reap`, `Quiet` and `PersistEvery`
+are below `Hold` by less than in production.
 
 Three families of configurations:
 
-- `Stack*`: the code as it is at cedcd24. Every fix switch is on; `HoldFollowsWindow`, which is
-  only proposed, is off. `Stack.cfg` checks every invariant but S3, which that code violates
-  (finding F5: `StackEndedHoldFlap.cfg`, `StackCrashWindowFlap.cfg`).
-- `Fixed*`: the same with `HoldFollowsWindow` on. Everything holds.
+- `Stack*`: the model PR's tree. Every switch is on except `HoldFollowsWindow` (F5 is still open),
+  and `StorageGrace = 1` (the code's 8 s: lease time less one ping, under one 15 s tick). `Stack.cfg`
+  checks every invariant but S3, which that code violates (`StackEndedHoldFlap.cfg`,
+  `StackCrashWindowFlap.cfg`), and S4, which the storage grace replaces with S4a.
+- `Fixed*`: the same with `HoldFollowsWindow` on as well. Everything but S4 holds.
 - `Integration*`: the code before a fix, to show that the model still catches each defect. Each
   has one switch off and expects that defect's violation. `MainLateImport.cfg` is `main`'s
-  failure path. The two runs with every switch off (the branch at d9593e9) are gone: that code
+  failure path. `IntegrationStorageGrace.cfg` is `Stack.cfg` with one Gateway restart and S4 alone:
+  it shows that the grace window is reachable. The two runs with every switch off (the branch at d9593e9) are gone: that code
   no longer exists on the branch.
 
 Run on sirius (Linux), 8 workers, 8 GB heap, 2026-12-06.
@@ -213,6 +229,22 @@ What moved in the modeled code between d9593e9 and cedcd24, and what the model d
 | `main` 4d84a7d merged: SE-2326 (PR 302, no Serving or recovery claim until the voxel replica caught up), SE-2330 (PR 303, a stalled request body is closed), SE-2104 (PR 324, Gateway swap by quick reconnect), SE-2155 (PR 325, warm standby World Authority), SE-2407 (PR 327, duplicate audit), SE-2345, SE-2388, lobby spawn | No change. They delay a step this model takes at once (a restarted region node serving, a recovery claim), or belong to other models: the Gateway swap and the standby to ClusterPhases, the audit to Handover. PR 327's rule (a source still releasing a committed handover is no duplicate) agrees with `OneLiveCopy`, which counts simulating copies only |
 | SE-2310: the World Authority keeps a region node's online players for the hold; SE-2268 region keep; `ResumedClientRespawn` | Outside the model |
 
+## Changes for SE-2441
+
+Checked against 22ce5e3. Nothing in the link-loss code moved since cedcd24: the release added the
+storage service (PR 279), parallel plain grid builds in the staged import (PR 296) and the
+hung-release rig (PR 328).
+
+| Change | In the model |
+| --- | --- |
+| The window reaches the state file by the coalesced flush (60 s), not at once | `winDisk`, `Flush`, `GwRestart(clean)`; proposed switch `WindowCommitPoint` (F6) |
+| A Gateway restart ends every session (`OnSessionsSnapshot` after a restart: "unknown after reconnect") and re-arms the held-source cap at its first pass | `GwRestart` drops the sessions and keeps `held.on` with a fresh age. Before, the model let held sessions survive a restart and a held source never be capped after one |
+| Writes of a Dead epoch besides World Authority commands: the voxel outbox and the storage service (PR 279) | `ZombieWork`, `ZombieWrite` replace `ZombieCommand`; switches `VoxelFence` (F7) and `StorageFence` (F8), proposed first, now the code |
+| The fixes: PR 335 (window flushed at once), PR 336 (voxel entries carry their epoch), PR 279's 8e30954d and 3a1bd73a (storage writes checked against the Registry, with a grace while it gives no verdict) | `WindowCommitPoint`, `VoxelFence`, `StorageFence` on in `Stack*`; new constant `StorageGrace`, variable `st`, actions `StoragePing`, `StorageNoVerdict`, `StorageBack`, invariant S4a. The `Stack*` configurations that showed F6 to F8 became `Integration*` |
+| SE-2400: a region move confirmed early because `Preferred.Since` is not refreshed during a pause (the balance loop skips `RegionPass`) | Not modeled: balancing policy. A move the model's `GwBegin` can start any time it is not paused already covers an early move |
+| PR 287 / SE-2326: no serving and no recovery claim while the voxel replica is behind | Not modeled: both gates fail open after their timeouts by design |
+| The warm standby World Authority and the Gateway swap's freeze | Assumption above: the Authority runs on the main host; the swap's freeze is bounded |
+
 ## Findings
 
 Each was checked against the code by reading it, not on a rig. The traces are attached to the
@@ -236,6 +268,48 @@ configurations stay as regression runs with the fix switched off.
   players for a fresh `holdSeconds`. Proposed switch: `HoldFollowsWindow` (a loss within the
   quiet of the window's return counts the holds from the window's start, which the Gateway would
   have to tell the relay and the nodes while the link is up).
+- **F6, [SE-2444](https://tasks.cometworks.se/tasks/SE-2444): a Gateway crash soon after a window
+  opened forgets it.** `IntegrationGwCrash.cfg`, 21 steps. SE-2367 persists the window, but
+  `LinkLossHeld` only calls `Persist()`, and the coalesced flush writes it up to 60 s later. A
+  crash in that time reloads no window; the fresh leases lapse and open a new full window, so the
+  takeover comes up to a window later than `RollbackBound` allows. A clean stop or a swap
+  checkpoints first and is not affected. Switch `WindowCommitPoint` (flush when a window opens,
+  resumes or expires). Fixed by PR 335 on `se-2367-durable-link-loss-window` (c5619c8, merged
+  into this tree): `PersistLinkLoss` flushes at once on those three and on a `LinkLossDead` add.
+- **F7, [SE-2445](https://tasks.cometworks.se/tasks/SE-2445): a Dead node's voxel edits reach the
+  World Authority.** `IntegrationZombieVoxel.cfg`, 17 steps. The voxel outbox drains between the link's
+  return and the 409; `VoxelJournalService.Accept` checks the Authority generation only, and
+  `FenceForRejection` fences `WaOutbox` but not the voxel outbox. The outbox is on disk, so a
+  Dead epoch that crashed sends its entries from the next, Active epoch as well: the fix has to
+  check the entry's epoch, not the sender's. Switch `VoxelFence`. Fixed by
+  PR 336 on `se-2366-authority-fence` (1940c0a, merged into this tree): each entry carries its
+  writing epoch, the World Authority refuses an epoch the Registry has as Dead, across a restart
+  too (`NodeRegistration.DeadEpoch`), and `FenceForRejection` drops the voxel outbox. Two
+  differences from the switch: the fix also refuses the Dead epoch's entries written before it was
+  declared Dead (they belong to the rolled-back timeline as well; the model only has entries
+  written as a Dead epoch), and it accepts entries without an epoch, written by 0.3.5x, so a node
+  updated during a cut can still replay those. Left open: the World Authority reads the node
+  rows through a 1 s cache and keeps its last copy while the Registry is unreadable, so an epoch
+  declared Dead within that second, or during a Registry outage, is not refused yet. The fence is
+  complete only once the World Authority and the Gateway run the new build.
+- **F8, [SE-2446](https://tasks.cometworks.se/tasks/SE-2446): the storage service accepts a Dead
+  node's writes.** `IntegrationZombieStorage.cfg`, 17 steps. It checks the join token only; the window
+  is from the return to the 409 plus plugin retries. Switch `StorageFence`. Fixed on PR 279's
+  branch (8e30954d, then 3a1bd73a; merged into this tree): a node
+  identifies with its node id and epoch (`StorageClient.IdentifyAs`), cluster-storage asks the
+  Registry per write (`GatewayRegistry.IsMember`, `GET /registry/nodes/member`: that epoch and not
+  Dead, so a Closed node still writes) and answers Fenced or, without a verdict, Unavailable;
+  `StorageClient.Fence` closes the store on the first Fenced answer, in `FenceForRejection` and on
+  the heartbeat's 409. Since 3a1bd73a the service also asks at each ping of an identified
+  connection (2 s). When the Registry gives no verdict, it admits a write if that connection's last
+  verdict was "member" and is younger than the lease time less one ping (8 s at the default 10 s
+  lease), and answers Unavailable otherwise. A Dead verdict stays fenced for the connection. The
+  model's `Refused("storage")` and `StorageGraceOpen` match that. Stated bound, checked as S4a: a
+  node declared Dead while its storage connection is alive can still write for up to the grace,
+  but only if the Registry stops answering within one ping of the declaration.
+  `IntegrationStorageGrace.cfg` reaches it. A node behind a cut gets no verdict, so its last one
+  is older than the grace by the time it is Dead. Not covered by the fix, and not by the model: a write admitted just before `DeclareDead` (as before a cut), a connection that
+  never identifies (operator tools, older nodes) and an older Registry without the route.
 - **F1, [SE-2364](https://tasks.cometworks.se/tasks/SE-2364): after a flapping link the Registry takes the region over while its relay
   still holds players on it.** `IntegrationFlapZombie.cfg`, 18 steps. A cut lapses the lease and
   opens the window; the link returns inside it; a second cut starts before the lease would lapse

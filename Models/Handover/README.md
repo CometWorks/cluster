@@ -99,6 +99,12 @@ does for handovers and the automatic pass.
   that too, which covers a request that is still on the network.
 - An answer is the newest one of its kind. A new call forgets the previous answer, so a caller never
   acts on an answer from before its own call.
+- The duplicate audit (`InvariantAudit`, with PR 327's `SourceStillReleasing`) is a predicate on
+  the state, `DuplicateAlarm`: two nodes report the partition (`Reports`: alive with a copy, frozen
+  or not) and neither is the source, at its epoch, of a committed record that is not reconciled.
+  Its 30 s grace and the 300 s cap of the exemption are timing, which this model has no clock for.
+  A save comes only from a simulating copy (`PartitionPersistence` skips a partition with frozen
+  members), so "does not save" is S9's "does not simulate".
 - Not modeled: clients and the route switch, presync and delta capture, `HandoverBlocked` (it only
   schedules), the sweep of finished transfer records, the held-source cap of PR 263 (a target that
   stays up and unreachable forever), a Closed (draining) source.
@@ -122,6 +128,9 @@ does for handovers and the automatic pass.
 | S4 | `RegistryKnowsLive` | A node that simulates the partition is the Registry's owner at that generation, so a stale generation is never live |
 | S5 | `NoCopyAfterThaw` | No target holds an imported copy of a transfer whose source thawed (SE-2235) |
 | S6 | `GenerationGrows` | The partition's generation never decreases |
+| S7 | `NoFalseAlarm` | The Registry's duplicate audit raises its alarm only when two copies simulate (SE-2407) |
+| S8 | `AuditSeesDuplicates` | The audit's exemption of a releasing source never hides two simulating copies |
+| S9 | `ExemptIsFrozen` | The source of a committed handover that still holds the moved copy holds it frozen: it neither simulates nor saves until its release, however long its game thread stalls (SE-2387) |
 | L1 | `Settles` | A handover that began ends aborted, or committed and finalized |
 | L2 | `Unfreezes` | A frozen source copy is thawed or released, or its node stops |
 | L3 | `StagedResolves` | A prepared or imported target copy is committed or discarded, or its node stops |
@@ -140,18 +149,20 @@ fix off.
 
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| `Fixed.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 3,342,585, 731,373 | 4 s |
+| `Fixed.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes | S1 to S9 | pass | 3,342,585, 731,373 | 4 s |
 | `FixedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes | L1 to L3 | pass | 831,532, 161,926 | 20 s |
-| `Main.cfg` (CI) | 2, 1, 2, 1, 1 | all off (`main`) | S2, S6 | pass | 4,666,267, 968,041 | 5 s |
+| `Main.cfg` (CI) | 2, 1, 2, 1, 1 | all off (`main`) | S2, S6, S7 | pass | 4,666,267, 968,041 | 5 s |
 | `MainLateImport.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S5 | violated in 10 steps | 6,479, 2,546 | 1 s |
 | `MainStalePromotion.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off | S3 | violated in 14 steps | 59,209, 17,759 | 1 s |
 | `MainRecoverThaw.cfg` (CI) | 2, 1, 1, 1, 1 | `RecoverReleases` off | S1 | violated in 16 steps | 155,117, 39,490 | 1 s |
 | `MainLateCapture.cfg` (CI) | 2, 1, 1, 1, 1 | `CaptureFence` off | L2 | violated | 319,477, 80,832 | 4 s |
-| `FixedMerged.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes, `MergedCalls` | S1 to S6 | pass | 1,883,665, 431,513 | 2 s |
+| `FixedMerged.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes, `MergedCalls` | S1 to S9 | pass | 1,883,665, 431,513 | 2 s |
 | `FixedMergedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes, `MergedCalls` | L1 to L3 | pass | 461,844, 97,338 | 11 s |
+| `MainRecoverThawExempt.cfg` (CI) | 2, 1, 1, 1, 1 | `RecoverReleases` off | S9 | violated in 15 steps | 105,770, 28,787 | 1 s |
+| `MainRecoverThawHidden.cfg` (CI) | 2, 1, 1, 1, 1 | `RecoverReleases` off | S8 | violated in 16 steps | 156,669, 39,718 | 1 s |
 | `MainMergedLateImport.cfg` (CI) | 2, 1, 1, 1, 1 | `LateImportFence` off, `MergedCalls` | S5 | violated in 8 steps | 1,625, 766 | 1 s |
-| `FixedThreeNodes.cfg` | 3, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 8,880,340, 1,704,807 | 11 s |
-| `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | all fixes | S1 to S6 | pass | 126,556,248, 16,285,603 | 151 s |
+| `FixedThreeNodes.cfg` | 3, 1, 2, 1, 1 | all fixes | S1 to S9 | pass | 8,880,340, 1,704,807 | 11 s |
+| `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | all fixes | S1 to S9 | pass | 126,556,248, 16,285,603 | 151 s |
 | `FixedLiveLarge.cfg` | 2, 1, 2, 1, 2 | all fixes | L1 to L3 | pass | 10,927,248, 2,323,014 | 255 s |
 | `FixedLiveTwoTransfers.cfg` | 2, 2, 1, 0, 0 | all fixes | L1 to L3 | pass | 19,102,206, 2,656,104 | 1,529 s on msi |
 
@@ -163,6 +174,19 @@ With one switch off and the other two on, each variant violates only the propert
 hold within these bounds.
 
 ## What changed since the model was written
+
+SE-2441 (2026-12-06) added the duplicate audit, S7 to S9 and their two runs. What they show:
+
+- With every fix on, the audit is right in both directions: no alarm for a source that still
+  holds its frozen copy after the commit (the hung release of SE-2387), and no simulating
+  duplicate hidden by the exemption.
+- On `main` without PR 308, the recovery that thaws a committed source (F1) leaves that source
+  simulating while the audit still exempts it (`MainRecoverThawExempt.cfg`, `MainRecoverThawHidden.cfg`).
+  So PR 327's exemption is sound only together with PR 308.
+- The exemption matches node and epoch, not the generation: a source that released, then
+  recovered the partition at a newer generation after the target crashed, stays exempt until the
+  old record is reconciled. TLC reaches that state (it is why S9 names the moved generation), and
+  S8 shows that it hides no second simulating copy. Not a defect.
 
 The model was written against `main` at `12466a7` and checked again against `4d84a7d` on 2026-12-06.
 The handover transaction did not change: `Begin`, `IssueGrant`, `ValidateGrant`, `Activate`, `Commit`,

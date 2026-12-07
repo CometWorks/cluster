@@ -39,6 +39,10 @@ TLC's log of each run, with the counterexample, is at `$MODELS_STATE_DIR/<Model>
 `MODELS_STATE_DIR` defaults to `${TMPDIR:-/tmp}/cluster-models`, `MODELS_HEAP` to `4g` and
 `MODELS_WORKERS` to `4`. TLC's state files never go into the repository.
 
+`check.sh -j N` runs N configurations at a time, each with `MODELS_HEAP` and `MODELS_WORKERS`, so
+size the three together to the machine. Each run gets its own Java temp folder: TLC unpacks the
+standard modules there, and runs that share one can fail to parse.
+
 `get-tlc.sh` downloads `tla2tools.jar` into `Models/.tools/` (ignored by git) and checks its SHA-256.
 The version and the hash are pinned at the top of that script; change both to upgrade.
 

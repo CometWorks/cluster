@@ -100,6 +100,17 @@ Reply(m, ok) ==
 Frozen(n) == \E t \in T : srcT[n][t] = "captured"
 Simulating(n) == alive[n] /\ live[n] > 0 /\ ~Frozen(n)
 
+\* The heartbeat's partition report: a copy with members, frozen or not. A frozen copy does not
+\* save (the periodic save skips a partition with frozen members), so only Simulating saves.
+Reports(n) == alive[n] /\ live[n] > 0
+\* InvariantAudit.SourceStillReleasing (SE-2407, PR 327): n is the source, at its epoch, of a
+\* committed handover that is not reconciled yet, so it may still hold its frozen copy.
+Releasing(n) == \E t \in T : /\ reg.rec[t].state = "Committed" /\ ~reg.rec[t].reconciled
+                             /\ reg.rec[t].src = n /\ reg.rec[t].srcEpoch = epoch[n]
+\* The duplicate audit's alarm: two nodes report the partition and neither is releasing it. Its
+\* 30 s grace and the 300 s cap on the exemption are timing, which this model leaves out.
+DuplicateAlarm == Cardinality({n \in Nodes : Reports(n) /\ ~Releasing(n)}) >= 2
+
 \* ValidateGrant, as the Registry answers the target that presents a grant.
 GrantValid(t, kind, n) ==
     /\ <<t, kind>> \in grants
@@ -733,6 +744,22 @@ RegistryKnowsLive ==
 
 \* S5 (SE-2235). No target holds an imported copy of a transfer whose source thawed.
 NoCopyAfterThaw == \A n \in Nodes, t \in T : t \in thawedEver => tgtT[n][t] # "imported"
+
+\* S7 (SE-2407). The duplicate audit raises its alarm only for two simulating copies.
+NoFalseAlarm == DuplicateAlarm => Cardinality({n \in Nodes : Simulating(n)}) >= 2
+
+\* S8 (SE-2407). The exemption of a releasing source never hides two simulating copies.
+AuditSeesDuplicates == Cardinality({n \in Nodes : Simulating(n)}) >= 2 => DuplicateAlarm
+
+\* S9 (SE-2387). A source still holding the copy the handover moved holds it frozen: it neither
+\* simulates nor saves until its release, however long its game thread is stalled. (The audit's
+\* exemption matches node and epoch only, so it also covers a copy that node recovered at a newer
+\* generation; S8 shows that this hides no second simulating copy.)
+ExemptIsFrozen ==
+    \A n \in Nodes, t \in T :
+        (/\ reg.rec[t].state = "Committed" /\ ~reg.rec[t].reconciled
+         /\ reg.rec[t].src = n /\ reg.rec[t].srcEpoch = epoch[n] /\ live[n] = reg.rec[t].gen)
+            => ~Simulating(n)
 
 \* S6. The partition's generation only grows.
 GenerationGrows == [][reg'.owner.gen >= reg.owner.gen]_vars
