@@ -140,7 +140,7 @@ ahead of the catalogue was destroyed.
 - A node's own gates before it serves or claims (the voxel catch-up of SE-2326) and a save
   registration refused for its sequence number (SE-2345) are inside `NodeRegister`, `Claim` and
   `Save`.
-- Not modeled: clients beyond admission, executors, hot spares, managed rolls, restore
+- Not modeled: clients beyond admission, executors, hot spares, managed rolls (see [OnlineRoll](../OnlineRoll/README.md)), restore
   authorization, provenance stamp, persistence faults.
 
 ## Switches
