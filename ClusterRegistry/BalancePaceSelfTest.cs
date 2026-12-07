@@ -811,6 +811,143 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>
+    /// SE-2464: a client partition the balancer just moved is not moved again for the client residence. Live
+    /// (0.3.50, 2026-12-07): Welcemir's ship partition 163200 (1 pilot, ~30k sim-us/s) was moved node-4 -> node-1 at
+    /// 00:30:53Z, one second after the 600 s residence ran out, and node-1 -> node-6 at 00:42:59Z.
+    /// </summary>
+    private static void TestBalanceClientResidence()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("balance-client-residence: " + what);
+        }
+        ulong next = 1;
+        PartitionInfo P(ulong id, double x, int members, int clients, long simLoad) =>
+            new(
+                id,
+                members,
+                true,
+                new PartitionSphere(x, 0, 0, 200),
+                0,
+                [.. Enumerable.Range(0, clients).Select(_ => 76561190000000000UL + next++)],
+                1000,
+                400L * 1000 + 300_000L * members + 2_000,
+                simLoad
+            );
+        (PartitionReport, string) N(string node, params PartitionInfo[] parts) =>
+            (new PartitionReport(3000, 1000, parts, 0, 50, SimLoadSupported: true), node);
+        // The 00:30:53Z picture, cut down: node-4 holds the pilots and most of the load, node-1 has neither.
+        (PartitionReport Report, string Node)[] Shape(long baseLoad) =>
+            [
+                N(
+                    "local-node-4",
+                    P(153666, 0, 245, 0, baseLoad),
+                    P(163200, 100_000, 4, 1, 29_627),
+                    P(166253, 200_000, 2, 1, 25_000),
+                    P(166188, 300_000, 3, 1, 20_000)
+                ),
+                N("local-node-1", P(166500, 400_000, 60, 0, 156_132)),
+            ];
+        CostModel model = CostModel.Deployed();
+        HashSet<ulong> clientBearing = [163200, 166253, 166188];
+        RebalancePlan[] Plan(
+            (PartitionReport Report, string Node)[] nodes,
+            double age,
+            bool saturated,
+            double clientResidence = 1800
+        )
+        {
+            Dictionary<ulong, PartitionInfo> parts = nodes
+                .SelectMany(n => n.Report.Partitions)
+                .ToDictionary(p => p.Id);
+            // Every client partition arrived by a balance migration `age` seconds ago; the base did not move.
+            return ChooseRebalancePlans(
+                nodes,
+                model,
+                [],
+                id =>
+                    clientBearing.Contains(id)
+                    && ResidenceHolds(
+                        age,
+                        ResidenceSizeHeld(model, parts[id]),
+                        parts[id].Clients.Length,
+                        saturated,
+                        600,
+                        clientResidence
+                    ),
+                null,
+                null,
+                false,
+                null,
+                out _
+            );
+        }
+        bool MovesClients(RebalancePlan[] plans) =>
+            plans.Any(p => p.Members.Any(m => clientBearing.Contains(m.Id)));
+
+        // The rule itself.
+        Check(
+            ResidenceHolds(601, true, 1, false, 600, 1800),
+            "a client partition is held past 600 s"
+        );
+        Check(ResidenceHolds(60, false, 1, false, 600, 1800), "a small client partition is held");
+        Check(
+            !ResidenceHolds(1801, true, 1, false, 600, 1800),
+            "the client residence ends at 1800 s"
+        );
+        Check(
+            !ResidenceHolds(601, true, 1, true, 600, 1800),
+            "a saturated node sheds its client partitions"
+        );
+        Check(
+            ResidenceHolds(60, true, 1, true, 600, 1800),
+            "the size residence still holds on a saturated node"
+        );
+        Check(
+            !ResidenceHolds(601, true, 0, false, 600, 1800),
+            "a partition without clients keeps the 600 s rule"
+        );
+        Check(!ResidenceHolds(null, true, 1, false, 600, 1800), "no recorded arrival, no hold");
+        Check(
+            ResidenceHolds(601, true, 1, false, 600, 0) == false
+                && ResidenceHolds(599, true, 1, false, 600, 0),
+            "client residence 0 is the former rule"
+        );
+
+        // The planner: 601 s after the last move, the former rule lets the pilots be moved again; the new one holds them.
+        var live = Shape(400_000);
+        RebalancePlan[] before = ChooseRebalancePlans(
+            live,
+            model,
+            [],
+            id => false,
+            null,
+            null,
+            false,
+            null,
+            out var d
+        );
+        Check(
+            MovesClients(before),
+            $"control: unheld, the planner moves a pilot's partition (client deviation {d.WorstClientDeviation:F2}, plans {before.Length})"
+        );
+        Check(
+            MovesClients(Plan(live, 601, false, clientResidence: 0)),
+            "former rule (client residence 0): 601 s after its move the pilot's partition moves again"
+        );
+        Check(
+            !MovesClients(Plan(live, 601, false)),
+            "601 s after its move a pilot's partition stays"
+        );
+        Check(MovesClients(Plan(live, 601, true)), "on a saturated node it may still be shed");
+        Check(MovesClients(Plan(live, 1801, false)), "after 1800 s it may move again");
+        Console.WriteLine(
+            "balance-client-residence: pass (client moves held 600-1800 s after an arrival, saturated nodes exempt)"
+        );
+    }
+
     /// <summary>T-0393 knob 4: the residence size threshold, formerly the const 2000 ms.</summary>
     private static void TestBalanceResidenceSize()
     {
@@ -2006,7 +2143,13 @@ internal static partial class SelfTest
         );
 
         CostModel live = CostModel.Deployed();
-        CostModel before = live with { SimRatioSustainSeconds = 0, ClientMinGainPerLagSecond = 0 };
+        // SE-2388's saturated-node rule postdates SE-1134 too: the pre-SE-1134 planner had none.
+        CostModel before = live with
+        {
+            SimRatioSustainSeconds = 0,
+            ClientMinGainPerLagSecond = 0,
+            SaturatedNodeLoad = 0,
+        };
         // (a) Known positive: the pre-SE-1134 planner moves Alpha off node-0 on the one 0.78 sample (VOID otherwise).
         var dip = PaceRatioDipShape(0.78);
         RebalancePlan[] old = ChooseRebalancePlans(
