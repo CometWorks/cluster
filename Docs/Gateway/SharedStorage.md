@@ -128,7 +128,9 @@ no absolute paths, no `..`, no hidden top-level folders.
 HOST:PORT` prints the counters; `ls`, `get`, `put`, `rm`, `upload`, `download` and `bench` work on a
 running service, with the token in `CLUSTER_STORAGE_TOKEN`. `--as NODE:EPOCH` makes the call as that
 node epoch, which the service then checks against the Registry (for tests and for `bench`, whose
-record rounds `CLUSTER_STORAGE_BENCH_ROUNDS` sets).
+record rounds `CLUSTER_STORAGE_BENCH_ROUNDS` sets). `compare PREFIX --as NODE:EPOCH` writes a record
+as that node and as no node in turn and prints both latencies and what the Registry's answers took
+(`registryAsks` in `stats`).
 
 Memory: about 150 bytes plus the key per indexed entry, one frame (at most 1 MiB) per connection,
 blobs pass through in 256 KiB chunks. Measured with a release build: 6.4 MiB resident with 20,000

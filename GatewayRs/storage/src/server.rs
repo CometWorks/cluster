@@ -54,6 +54,8 @@ pub struct Server {
     pub registry: Option<Registry>,
     fenced: AtomicU64,
     graced: AtomicU64,
+    /// The questions put to the Registry and what they took.
+    asks: Call,
     calls: [Call; kind::COUNT],
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
@@ -128,6 +130,7 @@ impl Server {
             registry: None,
             fenced: AtomicU64::new(0),
             graced: AtomicU64::new(0),
+            asks: Call::default(),
             calls: Default::default(),
             bytes_in: AtomicU64::new(0),
             bytes_out: AtomicU64::new(0),
@@ -244,7 +247,14 @@ impl Server {
         if caller.unanswered.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
             return None;
         }
-        match registry.verdict(&mut caller.link, node, *epoch) {
+        let started = Instant::now();
+        let answer = registry.verdict(&mut caller.link, node, *epoch);
+        let micros = started.elapsed().as_micros() as u64;
+        self.asks.count.fetch_add(1, Ordering::Relaxed);
+        self.asks.micros.fetch_add(micros, Ordering::Relaxed);
+        self.asks.worst.fetch_max(micros, Ordering::Relaxed);
+        self.asks.errors.fetch_add(answer.is_err() as u64, Ordering::Relaxed);
+        match answer {
             Ok(verdict) => {
                 caller.unanswered = None;
                 match verdict {
@@ -395,7 +405,7 @@ impl Server {
             })
             .collect();
         format!(
-            "{{\"build\":\"cluster-storage {}\",\"uptimeSeconds\":{},\"entries\":{},\"openUploads\":{},\"connections\":{},\"refused\":{},\"fencedWrites\":{},\"gracedWrites\":{},\"bytesIn\":{},\"bytesOut\":{},\"residentBytes\":{},\"namespaces\":{{{}}},\"calls\":{{{}}}}}",
+            "{{\"build\":\"cluster-storage {}\",\"uptimeSeconds\":{},\"entries\":{},\"openUploads\":{},\"connections\":{},\"refused\":{},\"fencedWrites\":{},\"gracedWrites\":{},\"registryAsks\":{{\"count\":{},\"unanswered\":{},\"micros\":{},\"worstMicros\":{}}},\"bytesIn\":{},\"bytesOut\":{},\"residentBytes\":{},\"namespaces\":{{{}}},\"calls\":{{{}}}}}",
             env!("CARGO_PKG_VERSION"),
             self.started.elapsed().as_secs(),
             self.store.entries(),
@@ -404,6 +414,10 @@ impl Server {
             load(&self.refused),
             load(&self.fenced),
             load(&self.graced),
+            load(&self.asks.count),
+            load(&self.asks.errors),
+            load(&self.asks.micros),
+            load(&self.asks.worst),
             load(&self.bytes_in),
             load(&self.bytes_out),
             resident_bytes(),

@@ -146,6 +146,20 @@ def p2_region_storage_fence(bench) -> None:
         json.dumps({"asNode1": checked, "asNoNode": unchecked})[:600],
     )
 
+    # The same write as node-1 and as no node in turn, so both see the same disk at the same time: separate bench
+    # runs differ by several ms by themselves.
+    compared = os.popen(
+        f"CLUSTER_STORAGE_BENCH_ROUNDS=200 CLUSTER_STORAGE_TOKEN={cluster.config.read_secret('join.token')} "
+        f"{cluster.storage_binary()} compare plugins/{plugin_folder}/bed --as node-1:{epochs['node-1']}"
+        f" --endpoint 127.0.0.1:{cluster.config.storage_endpoint.rpartition(':')[2]} 2>&1"
+    ).read()
+    bench.record("check-cost-in-turn", {"output": compared.splitlines()})
+    bench.check(
+        "[INFO] record writes in turn: " + " | ".join(" ".join(line.split()) for line in compared.splitlines()),
+        compared.count("median") == 2,
+        compared[-300:],
+    )
+
     # The question itself, as the service asks it: one kept-alive connection to the Registry.
     asked = []
     connection = http.client.HTTPConnection(cluster.config.gateway_bind, timeout=5)

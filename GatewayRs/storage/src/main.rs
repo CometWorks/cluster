@@ -22,6 +22,7 @@ fn usage() -> ! {
     eprintln!("  --allow    networks whose peers may connect (the cluster's internalNetworks); loopback always may");
     eprintln!("  --registry the Registry's control address (http://HOST:PORT); a node it no longer has as a member cannot write");
     eprintln!("  The token comes from CLUSTER_STORAGE_TOKEN, CLUSTER_JOIN_TOKEN_CURRENT or CLUSTER_JOIN_TOKEN.");
+    eprintln!("       cluster-storage compare PREFIX --as NODE:EPOCH --endpoint HOST:PORT   record writes with and without the Registry check, in turn");
     eprintln!("  --as       call as that node epoch: the service checks its writes against the Registry (for tests)");
     eprintln!("  put and upload read standard input; get and download write standard output.");
     std::process::exit(64);
@@ -169,6 +170,47 @@ fn bench(client: &mut Client, prefix: &str) -> std::io::Result<()> {
     client.delete(&record, Condition::Any)?.map_err(refused)
 }
 
+/// The same record write from two connections in turn, one as a node epoch (the service asks the Registry
+/// first) and one as no node, so both see the same disk and the same minute. Then where the time went.
+fn compare(endpoint: &str, prefix: &str, identity: &str, rounds: usize) -> std::io::Result<()> {
+    let refused = |refused| std::io::Error::other(format!("refused: {refused:?}"));
+    let connect = || Client::connect(endpoint, &token(), Duration::from_secs(120));
+    let (mut node, mut plain) = (connect()?, connect()?);
+    let (name, epoch) = identity.rsplit_once(':').and_then(|(name, epoch)| Some((name, epoch.parse::<u64>().ok()?))).unwrap_or_else(|| usage());
+    node.identify(name, epoch)?.map_err(refused)?;
+    let field = |stats: &str, path: &[&str]| -> f64 {
+        let mut rest = stats;
+        for key in path {
+            rest = rest.split_once(&format!("\"{key}\":")).map_or("", |(_, after)| after);
+        }
+        rest.split(|c: char| !c.is_ascii_digit()).next().and_then(|digits| digits.parse().ok()).unwrap_or(0.0)
+    };
+    let before = plain.stats()?.map_err(refused)?;
+    let mut samples = [Vec::new(), Vec::new()];
+    let mut data = vec![b'x'; 1400];
+    for round in 0..rounds * 2 {
+        // The order within a pair alternates too.
+        let checked = (round + round / 2) % 2 == 0;
+        data[..8].copy_from_slice(&(round as u64).to_le_bytes());
+        let (client, key) = if checked { (&mut node, format!("{prefix}/compare/checked.xml")) } else { (&mut plain, format!("{prefix}/compare/plain.xml")) };
+        let started = Instant::now();
+        client.put(&key, Condition::Any, &data)?.map_err(refused)?;
+        samples[checked as usize].push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    let after = plain.stats()?.map_err(refused)?;
+    for (label, mut times) in [("as no node", std::mem::take(&mut samples[0])), ("as the node (Registry asked)", std::mem::take(&mut samples[1]))] {
+        times.sort_by(f64::total_cmp);
+        let mean = times.iter().sum::<f64>() / times.len() as f64;
+        println!("put record 1.4 KB {label:<30} median {:>7.2} ms   mean {mean:>7.2} ms   p99 {:>7.2} ms   ({} rounds)", times[times.len() / 2], times[(times.len() * 99 / 100).min(times.len() - 1)], times.len());
+    }
+    let delta = |path: &[&str]| field(&after, path) - field(&before, path);
+    let asks = delta(&["registryAsks", "count"]).max(1.0);
+    println!("the Registry was asked {asks:.0} times, {:.3} ms each on average (worst {:.2} ms, {} unanswered)", delta(&["registryAsks", "micros"]) / asks / 1000.0, field(&after, &["registryAsks", "worstMicros"]) / 1000.0, delta(&["registryAsks", "unanswered"]));
+    println!("the service spent {:.2} ms per put on average, the question included", delta(&["calls", "put", "micros"]) / delta(&["calls", "put", "count"]).max(1.0) / 1000.0);
+    node.delete(&format!("{prefix}/compare/checked.xml"), Condition::Any)?.map_err(refused)?;
+    plain.delete(&format!("{prefix}/compare/plain.xml"), Condition::Any)?.map_err(refused)
+}
+
 fn client_verb(verb: &str, mut args: impl Iterator<Item = String>) -> std::io::Result<()> {
     let mut endpoint = std::env::var("CLUSTER_STORAGE").ok();
     let mut subject = None;
@@ -182,6 +224,10 @@ fn client_verb(verb: &str, mut args: impl Iterator<Item = String>) -> std::io::R
         }
     }
     let Some(endpoint) = endpoint else { usage() };
+    if verb == "compare" {
+        let rounds = std::env::var("CLUSTER_STORAGE_BENCH_ROUNDS").ok().and_then(|rounds| rounds.parse().ok()).unwrap_or(100);
+        return compare(endpoint.trim_start_matches("tcp://"), &subject.unwrap_or_else(|| usage()), &identity.unwrap_or_else(|| usage()), rounds);
+    }
     let mut client = Client::connect(endpoint.trim_start_matches("tcp://"), &token(), Duration::from_secs(120))?;
     let refused = |refused| std::io::Error::other(format!("refused: {refused:?}"));
     if let Some(identity) = identity {
