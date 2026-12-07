@@ -8,7 +8,9 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// One row of the partition report's "grids" (OfflineGridRows.RowsJson): the registry's OfflineGrid shape without the
-/// costly facts, positions in whole metres. Linked into the registry, so its self-test measures the rows it writes.
+/// costly facts, positions in whole metres. Linked into the registry, so its self-test measures the rows it writes. The
+/// offline offer (OfflineGridRows.Rows) writes the same keys at full precision with the facts: a key renamed here is
+/// renamed there and in the registry's OfflineGrid.
 /// </summary>
 internal static class GridRowJson
 {

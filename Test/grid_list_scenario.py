@@ -358,12 +358,16 @@ def run(bench) -> None:
     )
 
     # The admin grid census says the same: online rows with their node, offline with the freeze
+    def census_lists(name: str) -> dict | None:
+        """The player's census once it has the grid online"""
+        data = cluster.get(f"/admin/v1/grids?owner={identity}")["data"]
+        online = any(g["name"] == name and not g["offline"] for g in data["grids"])
+        return data if online else None
+
     def census() -> list[dict] | None:
         """The player's grids once the census has the woken one online and knows every partition"""
-        data = cluster.get(f"/admin/v1/grids?owner={identity}")["data"]
-        grids = data["grids"]
-        woken = any(g["name"] == NEW and not g["offline"] for g in grids)
-        return grids if woken and data["unknown"] == 0 else None
+        data = census_lists(NEW)
+        return data["grids"] if data and data["unknown"] == 0 else None
 
     grids = wait_until(census, 60, f"{NEW} online in a whole grid census")
     rows = {grid["name"]: grid for grid in grids}
@@ -383,17 +387,25 @@ def run(bench) -> None:
     expected[LAST] = last_position
     markers, ok = settle(expected)
     bench.check("a marker on the node about to hang", ok, str(markers))
+
+    wait_until(lambda: census_lists(LAST), 60, f"{LAST} in the grid census")
     pid = cluster._node_pid(home)
     os.kill(pid, signal.SIGSTOP)
     try:
         reply = grids_list()
         markers = client_markers()
+        hung = census_lists(LAST)
     finally:
         os.kill(pid, signal.SIGCONT)
     bench.check(
         "a hung node: the list says so and the marker stays",
         "did not answer" in reply and LAST not in reply and LAST in markers,
         f"{markers}\n{reply}",
+    )
+    bench.check(
+        "a hung node: the census still answers with its last rows, aged, within its staleness bound",
+        hung is not None and hung["ageSeconds"] > 0,
+        str(hung),
     )
     # The node catches up within seconds, and the list is whole again
     def whole_list() -> str | None:

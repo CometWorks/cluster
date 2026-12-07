@@ -15,17 +15,57 @@ internal sealed record GridCensusSnapshot(
     Admin.GridCensusRow[] Grids
 );
 
+/// <summary>A node's answer to the census poll: the incarnation asked, when it answered, and its report with grids.</summary>
+internal sealed record NodeGridReport(long Epoch, DateTime At, PartitionReport Report);
+
+/// <summary>
+/// The partition table as the grid census reads it, under one lock: each live partition's owner by partition id; the
+/// partitions whose grids the table can't tell (nobody owns them and they are not offline, or an offline row whose grids
+/// are not read yet); and the grids of the offline rows.
+/// </summary>
+internal sealed record GridCensusTable(
+    (ulong Partition, string Node, long Epoch)[] Owned,
+    ulong[] Unknown,
+    OfflineGridRow[] Offline
+);
+
+internal sealed partial class GatewayRegistry
+{
+    public GridCensusTable GridCensusTable()
+    {
+        lock (_lock)
+        {
+            var owned = new List<(ulong, string, long)>();
+            var unknown = new List<ulong>();
+            foreach (PartitionOwnership row in _state.Partitions.Values)
+                if (IsRetired(row.Partition))
+                    continue;
+                else if (row.Node != null)
+                    owned.Add((row.Partition, row.Node, row.Epoch));
+                else if (!_state.OfflinePartitions.ContainsKey(row.Partition))
+                    unknown.Add(row.Partition);
+            OfflineGridsAnswer offline = OfflineGrids(null);
+            unknown.AddRange(
+                _state
+                    .OfflinePartitions.Values.Where(row => row.Grids == null)
+                    .Select(row => row.Partition)
+            );
+            return new([.. owned.OrderBy(x => x.Item1)], [.. unknown], offline.Grids);
+        }
+    }
+}
+
 internal sealed partial class DirectGateway
 {
-    /// <summary>Per node: its incarnation, when it answered the census, and that report with its grids. Census loop only.</summary>
-    private readonly Dictionary<
-        string,
-        (long Epoch, DateTime At, PartitionReport Report)
-    > _gridReports = new(StringComparer.Ordinal);
+    /// <summary>Each node's last answer to the census poll. Census loop only.</summary>
+    private readonly Dictionary<string, NodeGridReport> _gridReports = new(StringComparer.Ordinal);
     private volatile GridCensusSnapshot? _gridCensus;
 
-    /// <summary>census.gridsSeconds: seconds between census rounds, 0 = off.</summary>
-    private double GridCensusSeconds => OfflineConfig("census.gridsSeconds", 10);
+    /// <summary>census.gridsSeconds: seconds between census rounds, 0 = off; outside 0..3600 the default.</summary>
+    private double GridCensusSeconds =>
+        OfflineConfig("census.gridsSeconds", 10) is var seconds && seconds is >= 0 and <= 3600
+            ? seconds
+            : 10;
 
     /// <summary>A node report older than this counts its partitions as unknown; a census this old is not answered.</summary>
     private static TimeSpan GridCensusStale(double seconds) =>
@@ -55,47 +95,65 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>
-    /// One round: every node that owns a partition, Active or Closed and still draining, is asked for its report with
-    /// grids (<c>?grids=1</c>, which only this poll pays for). A node that does not answer keeps its last report, which
-    /// ages out into unknown.
+    /// One round: every regular node, Active or Closed and still draining, is asked for its report with grids
+    /// (<c>?grids=1</c>, which only this poll pays for). A node that does not answer keeps its last report, which ages
+    /// out into unknown. The partition table is read after the answers, so a partition that changed hands meanwhile is
+    /// unknown rather than missing.
     /// </summary>
     private async Task PollGridCensus(double seconds)
     {
-        PartitionOwnership[] partitions = _registry!.Partitions();
-        HashSet<string> owners = [.. partitions.Select(x => x.Node).OfType<string>()];
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await Task.WhenAll(
-            _registry
+        NodeRegistration[] nodes =
+        [
+            .. _registry!
                 .Nodes()
-                .Where(node => owners.Contains(node.Node) && node.ControlEndpoint != null)
-                .Select(async node =>
+                .Where(node =>
+                    node is { Role: NodeRole.Regular, State: NodeState.Active or NodeState.Closed }
+                    && node.ControlEndpoint != null
+                ),
+        ];
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        (string Node, NodeGridReport? Report)[] answers = await Task.WhenAll(
+            nodes.Select(async node =>
+            {
+                try
                 {
-                    try
-                    {
-                        string json = await _http.GetStringAsync(
-                            ClusterUrl(StripScheme(node.ControlEndpoint!), "partitions?grids=1"),
-                            timeout.Token
-                        );
-                        PartitionReport report = JsonSerializer.Deserialize<PartitionReport>(json)!;
-                        lock (_gridReports)
-                            _gridReports[node.Node] = (node.Epoch, DateTime.UtcNow, report);
-                    }
-                    catch (Exception error)
-                        when (error
-                                is HttpRequestException
-                                    or OperationCanceledException
-                                    or JsonException
-                        ) { }
-                })
+                    string json = await _http.GetStringAsync(
+                        ClusterUrl(StripScheme(node.ControlEndpoint!), "partitions?grids=1"),
+                        timeout.Token
+                    );
+                    return (
+                        node.Node,
+                        new NodeGridReport(
+                            node.Epoch,
+                            DateTime.UtcNow,
+                            JsonSerializer.Deserialize<PartitionReport>(json)!
+                        )
+                    );
+                }
+                catch (Exception error)
+                    when (error
+                            is HttpRequestException
+                                or OperationCanceledException
+                                or JsonException
+                    )
+                {
+                    return (node.Node, (NodeGridReport?)null);
+                }
+            })
         );
-        foreach (string gone in _gridReports.Keys.Where(x => !owners.Contains(x)).ToArray())
+        foreach (
+            string gone in _gridReports
+                .Keys.Where(x => !nodes.Any(node => node.Node == x))
+                .ToArray()
+        )
             _gridReports.Remove(gone);
+        foreach ((string node, NodeGridReport? report) in answers)
+            if (report != null)
+                _gridReports[node] = report;
         DateTime now = DateTime.UtcNow;
         _gridCensus = BuildGridCensus(
-            partitions,
+            _registry.GridCensusTable(),
             _gridReports,
-            _registry.OfflineGrids(null).Grids,
-            _registry.OfflineGridsUnknown(),
             now - GridCensusStale(seconds),
             now
         );
@@ -104,14 +162,13 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// The census by registry ownership: an owned partition's rows come only from its owner's report (that incarnation,
     /// no older than <paramref name="staleBefore"/>); one whose owner has no such report, does not list it or lists it
-    /// with pending members (grids null) is unknown, and so is an offline row whose grids are not read yet unless its
-    /// partition is owned and known. Offline rows follow, each grid once: an online row wins over a stale offline one.
+    /// with pending members (grids null) is unknown, as are the table's own unknowns unless owned and known. Offline
+    /// rows follow, each grid once: an online row wins over a stale offline one, and a grid two owned partitions list
+    /// at once (a transfer between their owners' reports) is listed under the lower partition id.
     /// </summary>
     internal static GridCensusSnapshot BuildGridCensus(
-        IEnumerable<PartitionOwnership> partitions,
-        IReadOnlyDictionary<string, (long Epoch, DateTime At, PartitionReport Report)> reports,
-        IEnumerable<OfflineGridRow> offline,
-        IEnumerable<ulong> offlineUnknown,
+        GridCensusTable table,
+        IReadOnlyDictionary<string, NodeGridReport> reports,
         DateTime staleBefore,
         DateTime now
     )
@@ -142,40 +199,29 @@ internal sealed partial class DirectGateway
                 grid.Powered,
                 grid.Station
             );
-        var listed = new Dictionary<string, Dictionary<ulong, PartitionInfo>>(
-            StringComparer.Ordinal
-        );
-        foreach ((string node, (long _, DateTime at, PartitionReport report)) in reports)
-            if (at >= staleBefore)
-            {
-                listed[node] = [];
-                foreach (PartitionInfo partition in report.Partitions)
-                    listed[node][partition.Id] = partition;
-            }
-        var unknown = new HashSet<ulong>(offlineUnknown);
+        var unknown = new HashSet<ulong>(table.Unknown);
         var grids = new Dictionary<long, Admin.GridCensusRow>();
         DateTime oldest = now;
-        foreach (PartitionOwnership owner in partitions)
+        foreach ((ulong partition, string node, long epoch) in table.Owned)
         {
-            if (owner.Node == null)
-                continue;
             if (
-                listed.TryGetValue(owner.Node, out var known)
-                && reports[owner.Node].Epoch == owner.Epoch
-                && known.TryGetValue(owner.Partition, out PartitionInfo? partition)
-                && partition.Grids is { } rows
+                reports.TryGetValue(node, out NodeGridReport? report)
+                && report.Epoch == epoch
+                && report.At >= staleBefore
+                && report.Report.Partitions.FirstOrDefault(x => x.Id == partition)?.Grids
+                    is { } rows
             )
             {
-                unknown.Remove(owner.Partition);
-                if (reports[owner.Node].At < oldest)
-                    oldest = reports[owner.Node].At;
+                unknown.Remove(partition);
+                if (report.At < oldest)
+                    oldest = report.At;
                 foreach (OfflineGrid grid in rows)
-                    grids.TryAdd(grid.Id, Row(grid, owner.Partition, owner.Node, null));
+                    grids.TryAdd(grid.Id, Row(grid, partition, node, null));
             }
             else
-                unknown.Add(owner.Partition);
+                unknown.Add(partition);
         }
-        foreach (OfflineGridRow row in offline)
+        foreach (OfflineGridRow row in table.Offline)
             grids.TryAdd(row.Grid.Id, Row(row.Grid, row.Partition, null, row.OfflineAt));
         return new(now, oldest, unknown, [.. grids.Values.OrderBy(x => x.Id)]);
     }

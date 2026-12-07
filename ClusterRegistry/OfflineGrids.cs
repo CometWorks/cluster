@@ -125,18 +125,6 @@ internal sealed partial class GatewayRegistry
             );
     }
 
-    /// <summary>The partitions of the offline rows whose grids aren't known yet: the grid census's offline unknowns.</summary>
-    public ulong[] OfflineGridsUnknown()
-    {
-        lock (_lock)
-            return
-            [
-                .. _state
-                    .OfflinePartitions.Values.Where(row => row.Grids == null)
-                    .Select(row => row.Partition),
-            ];
-    }
-
     /// <summary>The saves of the next rows whose grids, or their usage (SE-2021), aren't known, after a partition id: the caller
     /// walks them round.</summary>
     public SaveId[] OfflineGridsMissing(ulong after, int limit)

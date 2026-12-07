@@ -115,23 +115,28 @@ internal static partial class SelfTest
         DateTimeOffset frozen = DateTimeOffset.FromUnixTimeSeconds(1761000000);
         DateTime now = DateTime.UtcNow;
         GridCensusSnapshot built = DirectGateway.BuildGridCensus(
-            [
-                new(7, "one", 1, 1),
-                new(8, "two", 1, 1),
-                new(9, null, 0, 1),
-                new(10, "one", 1, 1),
-                new(11, "old", 1, 1),
-                new(12, "one", 1, 1),
-                new(13, "two", 2, 1),
-            ],
-            new Dictionary<string, (long, DateTime, PartitionReport)>
+            new GridCensusTable(
+                [
+                    (7, "one", 1),
+                    (8, "two", 1),
+                    (10, "one", 1),
+                    (11, "old", 1),
+                    (12, "one", 1),
+                    (13, "two", 2),
+                ],
+                [7, 14, 15],
+                [new(9, frozen, ship with { X = -1 }), new(9, frozen, parked)]
+            ),
+            new Dictionary<string, NodeGridReport>
             {
-                ["one"] = (1, now.AddSeconds(-5), Report((7, [ship]), (10, null))),
-                ["two"] = (1, now, Report((8, [base_]), (7, [ship with { X = 99 }]), (13, [late]))),
-                ["old"] = (1, now.AddSeconds(-60), Report((11, [late]))),
+                ["one"] = new(1, now.AddSeconds(-5), Report((7, [ship]), (10, null))),
+                ["two"] = new(
+                    1,
+                    now,
+                    Report((8, [base_]), (7, [ship with { X = 99 }]), (13, [late]))
+                ),
+                ["old"] = new(1, now.AddSeconds(-60), Report((11, [late]))),
             },
-            [new(9, frozen, ship with { X = -1 }), new(9, frozen, parked)],
-            [7, 14],
             now.AddSeconds(-30),
             now
         );
@@ -147,9 +152,9 @@ internal static partial class SelfTest
             "an offline grid is marked, with its freeze and the facts the freeze recorded"
         );
         Check(
-            built.Unknown.Order().SequenceEqual<ulong>([10, 11, 12, 13, 14])
+            built.Unknown.Order().SequenceEqual<ulong>([10, 11, 12, 13, 14, 15])
                 && built.OldestReport == now.AddSeconds(-5),
-            "unknown: pending, a stale report, not listed by its owner, another incarnation's report, an unread offline row unless owned and known"
+            "unknown: pending, a stale report, not listed by its owner, another incarnation's report, the table's own unless owned and known"
         );
 
         string directory = Directory.CreateTempSubdirectory("grid-census-").FullName;
@@ -220,6 +225,21 @@ internal static partial class SelfTest
                     Grids = [ship with { X = -1 }, parked],
                 }
             );
+
+            // Partition 20: saved, then released by its owner, so nobody owns it until a node recovers it.
+            long released = registry.ClaimPartition(20, one.Node, one.Epoch, 0).Generation;
+            registry.RegisterSave(
+                new SaveId(20, released, 1),
+                one.Node,
+                one.Epoch,
+                SaveKind.Periodic,
+                1,
+                "b",
+                2,
+                "one/20-1",
+                "http://one/control"
+            );
+            registry.ReleasePartition(20, one.Node, one.Epoch, released);
 
             // The node: partition 7 with two grids, 8 with members still loading.
             int asked = 0;
@@ -328,9 +348,9 @@ internal static partial class SelfTest
                 Check(
                     asked == 1
                         && Ids("/grids") is [1, 2, 3]
-                        && all.GetProperty("unknown").GetInt32() == 1
+                        && all.GetProperty("unknown").GetInt32() == 2
                         && !all.TryGetProperty("nextCursor", out _),
-                    "one ?grids=1 poll: the owner's grids and the offline one (known without its usage), the pending partition unknown: "
+                    "one ?grids=1 poll: the owner's grids and the offline one (known without its usage), the pending and the unowned partition unknown: "
                         + all
                 );
                 JsonElement first = all.GetProperty("grids")[0];
@@ -349,7 +369,8 @@ internal static partial class SelfTest
                 Check(
                     Ids("/grids?partition=9") is [3]
                         && Data("/grids?partition=7").GetProperty("unknown").GetInt32() == 0
-                        && Data("/grids?partition=8").GetProperty("unknown").GetInt32() == 1,
+                        && Data("/grids?partition=8").GetProperty("unknown").GetInt32() == 1
+                        && Data("/grids?partition=20").GetProperty("unknown").GetInt32() == 1,
                     "by partition, unknown only for that partition, and no stale offline row for a grid online elsewhere"
                 );
                 JsonElement page = Data("/grids?limit=2");
@@ -366,6 +387,18 @@ internal static partial class SelfTest
                         && Get("/grids?limit=0").Status == 400,
                     "a bad filter is refused"
                 );
+                registry.SetHandoverConfig(
+                    new Dictionary<string, string?> { ["census.gridsSeconds"] = "Infinity" }
+                );
+                Check(
+                    Get("/grids").Status == 200,
+                    "a census.gridsSeconds out of range is the default"
+                );
+                FieldInfo census = typeof(DirectGateway).GetField("_gridCensus", flags)!;
+                var fresh = (GridCensusSnapshot)census.GetValue(gateway)!;
+                census.SetValue(gateway, fresh with { BuiltAt = DateTime.UtcNow.AddMinutes(-1) });
+                Check(Get("/grids").Status == 503, "a round past the staleness bound is 503");
+                census.SetValue(gateway, fresh);
                 registry.SetHandoverConfig(
                     new Dictionary<string, string?> { ["census.gridsSeconds"] = "0" }
                 );
