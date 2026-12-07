@@ -71,7 +71,17 @@ internal static partial class SelfTest
             ["eu-0"] = "eu",
             ["eu-1"] = "eu",
         };
-        var gatewayThread = new Thread(gateway.Run)
+        // The section's `using` disposes the gateway, and with it the stop event Run waits on, right after Stop has
+        // signalled it; a Run still waking from that wait (a loaded host) throws ObjectDisposedException, and on a bare
+        // thread that ended the process. Program runs Run on the main thread and disposes only after it returns.
+        var gatewayThread = new Thread(() =>
+        {
+            try
+            {
+                gateway.Run();
+            }
+            catch (ObjectDisposedException) { }
+        })
         {
             IsBackground = true,
             Name = "Gateway-RegionScenario-Self-Test",

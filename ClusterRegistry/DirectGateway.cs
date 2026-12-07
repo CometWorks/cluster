@@ -508,7 +508,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             _registry != null
             && options.RegionPolicy?.RegionLinkRttMs is int rttMs
             && (
-                !_registry.HandoverConfig().Values.TryGetValue("regionLink.rttMs", out string? current)
+                !_registry
+                    .HandoverConfig()
+                    .Values.TryGetValue("regionLink.rttMs", out string? current)
                 || current != rttMs.ToString(CultureInfo.InvariantCulture)
             )
         )
@@ -12414,7 +12416,27 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ? endpoint["https://".Length..]
         : endpoint;
 
+    /// <summary>
+    /// One reconciliation pass at a time. Two passes over the same record both probe its nodes and both send the
+    /// outcome (SE-2443: a second "target discard" and "source thaw"); the automatic loop and a direct call (startup,
+    /// a self-test) are otherwise free to overlap.
+    /// </summary>
+    private readonly SemaphoreSlim _reconcileGate = new(1, 1);
+
     private async Task ReconcileHandovers()
+    {
+        await _reconcileGate.WaitAsync();
+        try
+        {
+            await ReconcilePendingHandovers();
+        }
+        finally
+        {
+            _reconcileGate.Release();
+        }
+    }
+
+    private async Task ReconcilePendingHandovers()
     {
         GatewayRegistry registry = _registry!;
         NodeRegistration[] nodes = registry.Nodes();
