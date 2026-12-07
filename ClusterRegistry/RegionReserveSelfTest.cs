@@ -176,7 +176,17 @@ internal static partial class SelfTest
             RegionPolicy: policy
         );
         using var gateway = new DirectGateway(options);
-        var gatewayThread = new Thread(gateway.Run)
+        // The section's `using` disposes the gateway, and with it the stop event Run waits on, right after Stop has
+        // signalled it; a Run still waking from that wait (a loaded host) throws ObjectDisposedException, and on a bare
+        // thread that ended the process. Program runs Run on the main thread and disposes only after it returns.
+        var gatewayThread = new Thread(() =>
+        {
+            try
+            {
+                gateway.Run();
+            }
+            catch (ObjectDisposedException) { }
+        })
         {
             IsBackground = true,
             Name = "Gateway-RegionReserve-Self-Test",
@@ -204,16 +214,23 @@ internal static partial class SelfTest
                 ?? throw new InvalidOperationException("region gateway-rs did not start")
         );
         using var http = new HttpClient();
-        RegionPumpUntil(
-            () =>
-                http.GetStringAsync($"http://127.0.0.1:{controlPort}/transport/status")
+        // The Gateway opens its control listener after the relay socket the relays waited for, so a refused
+        // connection here only means "not yet".
+        bool RelaysConnected()
+        {
+            try
+            {
+                return http.GetStringAsync($"http://127.0.0.1:{controlPort}/transport/status")
                     .GetAwaiter()
                     .GetResult()
-                    .Contains("\"connected\":true"),
-            [node],
-            [],
-            20
-        );
+                    .Contains("\"connected\":true");
+            }
+            catch (HttpRequestException)
+            {
+                return false;
+            }
+        }
+        RegionPumpUntil(RelaysConnected, [node], [], 20);
 
         Dictionary<ulong, TestClient> clients = [];
         // Joins and waits until the Gateway accepted or refused it; true when it plays.
