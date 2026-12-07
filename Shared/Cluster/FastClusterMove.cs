@@ -25,8 +25,8 @@ namespace ClusterPlugin;
 /// Here the fast member and the bodies riding with it (its hierarchy children, other fast members next to it) leave
 /// their cluster alone: they are removed from it and added to a new cluster around them, sized like vanilla's lone-body
 /// cluster (IdealClusterSize). The clusters left behind keep their objects and their HkWorlds. The new cluster may
-/// overlap clusters the member moves away from; that is allowed for clusters BEHIND it only, where nothing can be hit.
-/// If the new box would overlap a cluster ahead (an arrival, a lane passing a station), vanilla reorders as before, so
+/// overlap other clusters only where the member does not go: if its path (a ray along its last step) enters the box of
+/// a cluster the new box would overlap (an arrival, a lane through a station's cluster), vanilla reorders as before, so
 /// the member joins that cluster and collides with what is in it.
 ///
 /// Game-free: whether a cluster object's entity is fast comes in as a predicate (the node's resolves the top-most parent,
@@ -117,13 +117,11 @@ internal static class FastClusterMove
                 box.Include(o == data ? aabb : o.AABB);
             box.InflateToMinimum(MyClusterTree.IdealClusterSize);
 
+            RayD path = new(aabb.Center, Vector3D.Normalize(direction));
             List<MyClusterTree.MyCluster> overlapping = new();
             tree.m_clusterTree.OverlapAllBoundingBox(ref box, overlapping);
             foreach (MyClusterTree.MyCluster cluster in overlapping)
-                if (
-                    cluster != from
-                    && Vector3D.Dot(direction, cluster.AABB.Center - aabb.Center) > 0
-                )
+                if (cluster != from && cluster.AABB.Intersects(path).HasValue)
                     return false;
 
             data.AABB = aabb;
