@@ -412,7 +412,7 @@ internal sealed partial class DirectGateway
         }
         var result =
             request?.Action == "locate"
-                ? LocatePluginPoint(request)
+                ? LocateOutsideLock(request)
                 : _registry?.PluginOperation(request!)
                     ?? PluginResult.Failure(PluginResultCode.Unavailable);
         WriteJson(context, 200, result, redact: false);
@@ -420,15 +420,19 @@ internal sealed partial class DirectGateway
 
     private readonly PluginLocate _pluginLocate = new();
 
-    /// <summary>PluginSdk LocatePointAsync: the budget, the position and the geometry outside the registry lock, which
-    /// then only checks the caller and resolves the covering partition's owner.</summary>
-    private PluginResult LocatePluginPoint(PluginRequest request)
+    /// <summary>PluginSdk LocatePointAsync: the budget, the sphere and the geometry outside the registry lock, which
+    /// then only checks the caller and resolves the covering partition's owner. The caller is checked last so a lookup
+    /// takes the lock once; a node that is not ready is rare here, since the node checks itself before asking.</summary>
+    private PluginResult LocateOutsideLock(PluginRequest request)
     {
         if (_registry is null)
             return PluginResult.Failure(PluginResultCode.Unavailable);
+        if (!PluginRecordStore.ValidName(request.Plugin))
+            return PluginResult.Failure(PluginResultCode.Invalid);
         if (!_pluginLocate.Accept(request.Plugin, DateTime.UtcNow))
             return PluginResult.Failure(PluginResultCode.Capacity);
-        if (PluginLocate.Position(request.Payload) is not var (x, y, z))
+        // The radius is read and checked; partitionAt=v1 places the centre.
+        if (PluginLocate.Sphere(request.Payload) is not var (x, y, z, _))
             return PluginResult.Failure(PluginResultCode.Invalid);
         return _registry.PluginOperation(request, PartitionAtNow(x, y, z));
     }
@@ -579,52 +583,60 @@ internal sealed partial class DirectGateway
     }
 }
 
-/// <summary>PluginSdk LocatePointAsync's request ("locate"): its position, and a budget of lookups per plugin.</summary>
+/// <summary>PluginSdk LocatePointAsync's request ("locate"): its sphere, and a budget of lookups, per plugin across
+/// the cluster and in all.</summary>
 internal sealed class PluginLocate
 {
     // Each lookup scans every partition sphere and offline row: milliseconds on a large cluster.
     internal const int PerPluginPerSecond = 20;
+    internal const int PerSecond = 50;
     private readonly Dictionary<string, int> _byPlugin = [];
     private DateTime _window;
+    private int _lookups;
 
-    /// <summary>Counts a lookup for the plugin; false over its budget for this second.</summary>
-    internal bool Accept(string? plugin, DateTime now)
+    /// <summary>Counts a lookup for the plugin; false over its budget or the total for this second.</summary>
+    internal bool Accept(string plugin, DateTime now)
     {
         lock (_byPlugin)
         {
             if (now < _window || now - _window >= TimeSpan.FromSeconds(1))
             {
                 _window = now;
+                _lookups = 0;
                 _byPlugin.Clear();
             }
-            _byPlugin.TryGetValue(plugin ?? "", out int used);
-            if (used >= PerPluginPerSecond)
+            _byPlugin.TryGetValue(plugin, out int used);
+            if (_lookups >= PerSecond || used >= PerPluginPerSecond)
                 return false;
-            _byPlugin[plugin ?? ""] = used + 1;
+            _lookups++;
+            _byPlugin[plugin] = used + 1;
             return true;
         }
     }
 
-    private sealed record Point(double? X, double? Y, double? Z);
+    private sealed record Request(double? X, double? Y, double? Z, double? Radius);
 
-    /// <summary>The position in the payload, JSON {X, Y, Z}; null when malformed or not finite.</summary>
-    internal static (double X, double Y, double Z)? Position(byte[]? payload)
+    /// <summary>The sphere in the payload, JSON {X, Y, Z, Radius}: a finite centre and a finite radius of 0 or more,
+    /// 0 when absent (a node from before the radius); null otherwise.</summary>
+    internal static (double X, double Y, double Z, double Radius)? Sphere(byte[]? payload)
     {
-        Point? point;
+        Request? request;
         try
         {
-            point = JsonSerializer.Deserialize<Point>(payload ?? []);
+            request = JsonSerializer.Deserialize<Request>(payload ?? []);
         }
         catch (JsonException)
         {
             return null;
         }
         return
-            point is { X: double x, Y: double y, Z: double z }
+            request is { X: double x, Y: double y, Z: double z }
             && double.IsFinite(x)
             && double.IsFinite(y)
             && double.IsFinite(z)
-            ? (x, y, z)
+            && request.Radius.GetValueOrDefault() is var radius and >= 0
+            && double.IsFinite(radius)
+            ? (x, y, z, radius)
             : null;
     }
 }

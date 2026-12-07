@@ -21,8 +21,9 @@ internal static class PluginLocateWire
             }
         );
 
-    /// <summary>The "locate" reply as a placement: JSON {Coverage, Partition, Node}, Coverage by name. Other codes pass
-    /// through, except Invalid: the sphere is always valid, so it is a Gateway from before "locate".</summary>
+    /// <summary>The "locate" reply as a placement: JSON {Coverage, Partition, Node}, Coverage by exact name. Other codes
+    /// pass through, except Invalid: the node always sends a valid plugin id and sphere, so it is a Gateway from
+    /// before "locate", which does not know the operation.</summary>
     internal static PluginPointPlacement Reply(PluginResult result)
     {
         if (result.Code != PluginResultCode.Success)
@@ -33,16 +34,14 @@ internal static class PluginLocateWire
         {
             using var reply = JsonDocument.Parse(result.Payload ?? Array.Empty<byte>());
             var root = reply.RootElement;
-            if (
-                Enum.TryParse(
-                    root.GetProperty("Coverage").GetString(),
-                    out PluginPointCoverage coverage
-                )
-                && coverage
-                    is PluginPointCoverage.Online
-                        or PluginPointCoverage.Offline
-                        or PluginPointCoverage.None
-            )
+            var coverage = root.GetProperty("Coverage").GetString() switch
+            {
+                "Online" => PluginPointCoverage.Online,
+                "Offline" => PluginPointCoverage.Offline,
+                "None" => PluginPointCoverage.None,
+                _ => PluginPointCoverage.Unknown,
+            };
+            if (coverage != PluginPointCoverage.Unknown)
                 return new PluginPointPlacement
                 {
                     Code = PluginResultCode.Success,

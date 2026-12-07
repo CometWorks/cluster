@@ -73,6 +73,8 @@ internal static partial class ClusterSelfTest
             {
                 "{\"Coverage\":\"Unknown\",\"Partition\":0,\"Node\":null}",
                 "{\"Coverage\":\"7\",\"Partition\":0,\"Node\":null}",
+                "{\"Coverage\":\"1\",\"Partition\":0,\"Node\":null}",
+                "{\"Coverage\":\"Online, None\",\"Partition\":0,\"Node\":null}",
                 "{\"Coverage\":\"Online\"}",
                 "garbage",
                 "",

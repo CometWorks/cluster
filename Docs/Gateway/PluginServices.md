@@ -81,8 +81,9 @@ never answer. `Unsupported` is a cluster from before this command. A cluster wit
 [partition at a position](AdminAPI.md#partition-at-a-position) rule over its last complete partition report pass.
 `Online` names the partition's ready owner, which a `RequestAsync` to the partition reaches; `Offline` names only the
 partition. A covering online partition with no ready owner, or no complete pass in the last 15 s, answers
-`Unavailable`, never `None`. Past 20 lookups a second the Gateway answers `Capacity`. A Gateway from before `locate`
-answers `Unsupported`. Needs PluginSdk contract 1.4.
+`Unavailable`, never `None`. Past 20 lookups a second for one plugin across the cluster, or 50 for all, the Gateway
+answers `Capacity`. The request carries the sphere's radius, but the Gateway places only its centre for now. A Gateway
+from before `locate` answers `Unsupported`. Needs PluginSdk contract 1.4.
 
 CLI-launched unmanaged clusters have no executor node plan. Plugin stop/restart requests
 therefore return `Unavailable`; operators use the cluster CLI to stop/restart that fleet.

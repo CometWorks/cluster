@@ -222,12 +222,13 @@ internal static partial class SelfTest
             foreach (double? age in new double?[] { null, 16 }) // No complete pass; a stale one.
                 Assert(Locate(1_000_000, age).Code == PluginResultCode.Unavailable);
 
-            // The request's position, as the node sends it; anything else is Invalid.
+            // The request's sphere, as the node sends it (a node from before the radius sends none); anything else is
+            // Invalid.
             Assert(
-                PluginLocate.Position(
-                    "{\"X\":1.5,\"Y\":-2000000,\"Z\":3,\"Radius\":25}"u8.ToArray()
-                ) == (1.5, -2_000_000, 3)
+                PluginLocate.Sphere("{\"X\":1.5,\"Y\":-2000000,\"Z\":3,\"Radius\":25}"u8.ToArray())
+                    == (1.5, -2_000_000, 3, 25)
             );
+            Assert(PluginLocate.Sphere("{\"X\":1,\"Y\":2,\"Z\":3}"u8.ToArray()) == (1, 2, 3, 0));
             foreach (
                 string malformed in new[]
                 {
@@ -237,19 +238,21 @@ internal static partial class SelfTest
                     "{\"X\":0,\"Y\":0}",
                     "{\"X\":\"0\",\"Y\":0,\"Z\":0}",
                     "{\"X\":1e999,\"Y\":0,\"Z\":0}",
+                    "{\"X\":0,\"Y\":0,\"Z\":0,\"Radius\":-1}",
+                    "{\"X\":0,\"Y\":0,\"Z\":0,\"Radius\":1e999}",
                 }
             )
-                Assert(
-                    PluginLocate.Position(System.Text.Encoding.UTF8.GetBytes(malformed)) is null
-                );
+                Assert(PluginLocate.Sphere(System.Text.Encoding.UTF8.GetBytes(malformed)) is null);
 
-            // The budget: PerPluginPerSecond lookups per plugin in each second, then Capacity.
+            // The budget: PerPluginPerSecond lookups per plugin and PerSecond in all in each second, then Capacity.
             var budget = new PluginLocate();
             DateTime second = now.UtcDateTime;
             for (int i = 0; i < PluginLocate.PerPluginPerSecond; i++)
                 Assert(budget.Accept("example", second));
             Assert(!budget.Accept("example", second.AddMilliseconds(900)));
-            Assert(budget.Accept("other", second.AddMilliseconds(900)));
+            for (int i = PluginLocate.PerPluginPerSecond; i < PluginLocate.PerSecond; i++)
+                Assert(budget.Accept("plugin-" + i, second.AddMilliseconds(900)));
+            Assert(!budget.Accept("other", second.AddMilliseconds(900)));
             Assert(budget.Accept("example", second.AddSeconds(1)));
         }
         finally
