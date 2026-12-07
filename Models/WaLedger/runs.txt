@@ -32,3 +32,4 @@ ContractsAsyncTwoAcceptors.cfg WaContracts.tla violates:OneAcceptor        ci
 ContractsAsyncWrongSettler.cfg WaContracts.tla violates:SettledByAcceptor  ci
 ContractsAsyncFixed.cfg        WaContracts.tla pass                        ci
 ContractsAsyncLive.cfg         WaContracts.tla pass                        ci
+ContractsAsyncSettleEarly.cfg  WaContracts.tla violates:AdmittedIsPaid     ci
