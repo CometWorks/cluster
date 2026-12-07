@@ -64,8 +64,9 @@ swap by the online deploy mode, SE-2097); a test cluster gets only the last one.
 ## The old World Authority
 
 It exits when the swap ends, so the next standby is a new process on the old build in the slot it left.
-That is the rollback (SE-2097): swap back to it. Until the release is confirmed the old bundle stays
-staged.
+That is the rollback (SE-2097): swap back to it, then roll the nodes back (`POST /admin/v1/roll/rollback`,
+[ManagedDeployment.md](ManagedDeployment.md) "Roll"). Until the release is confirmed the old bundle stays
+staged; `POST /admin/v1/roll/confirm` restarts the standby on the new build.
 
 ## Under Quasar (SE-2155)
 
