@@ -13,6 +13,8 @@ namespace ClusterRegistry;
 /// #1443: Drop = an unopened container drop (vanilla takes the component away when a player opens it), Expires = the unix
 /// second its vanilla removal was due on the node that reported it, 0 = none there. An offline row keeps both as they were
 /// at the freeze. The World Authority caps the active drops cluster-wide on these rows (drops.maxActive).
+/// SE-2487: CloseSeconds = an installation grid's (a static NPC grid's) seconds online with no player within
+/// <c>npc.installationVisitRadius</c>, null for other grids and from older nodes.
 /// </summary>
 internal sealed record NpcGrid(
     [property: JsonPropertyName("id")] long Id,
@@ -41,7 +43,9 @@ internal sealed record NpcGrid(
         JsonPropertyName("f"),
         JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     ]
-        long FrozenAt = 0
+        long FrozenAt = 0,
+    [property: JsonPropertyName("c"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        double? CloseSeconds = null
 )
 {
     [JsonIgnore]

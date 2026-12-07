@@ -139,6 +139,15 @@ internal sealed partial class GatewayRegistry
         var previous = _state.ManagedDeployment;
         if (previous is not null && previous.StartGeneration == deployment.StartGeneration)
         {
+            // SE-2097: a confirmed roll changed the revision of this generation; the Gateway's own bundle, which a
+            // roll never replaces, still names the one before.
+            if (
+                _state.ManagedRoll is { State: Admin.RollState.Confirmed } confirmed
+                && confirmed.Candidate == previous.Revision
+                && confirmed.From == deployment.Revision
+                && previous.Slots.SequenceEqual(deployment.Slots)
+            )
+                return;
             // SE-2104: a Gateway swapped onto a candidate bundle reads that bundle's manifest. The swap authorized its
             // revision; the nodes keep the deployment's.
             bool swapped =
@@ -238,8 +247,9 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>SE-2104, before a Gateway swap exits: the next Gateway may start this generation from the bundle of
-    /// <paramref name="revision"/>. The deployment's own revision needs no authorization.</summary>
-    public void AuthorizeGatewayRevision(string revision)
+    /// <paramref name="revision"/>. The deployment's own revision needs no authorization. Returns the revision
+    /// authorized before, for <see cref="RestoreGatewayRevision"/>.</summary>
+    public string? AuthorizeGatewayRevision(string revision)
     {
         lock (_lock)
         {
@@ -248,8 +258,22 @@ internal sealed partial class GatewayRegistry
                 ?? throw new RegistryConflictException(
                     "A Gateway swap needs a managed deployment."
                 );
+            string? previous = _state.GatewayRevision;
             if (revision != deployment.Revision)
                 _state.GatewayRevision = revision;
+            Persist();
+            Flush();
+            return previous;
+        }
+    }
+
+    /// <summary>SE-2418: takes back an authorization of a Gateway swap that failed before its exit, so no Gateway
+    /// starts this generation from a bundle no swap moved it to.</summary>
+    public void RestoreGatewayRevision(string? previous)
+    {
+        lock (_lock)
+        {
+            _state.GatewayRevision = previous;
             Persist();
             Flush();
         }
@@ -316,6 +340,11 @@ internal sealed partial class GatewayRegistry
             slot is null
             || slot.Host != request.Host
             || request.DeploymentRevision != deployment.Revision
+                // SE-2097: after a confirm, until Quasar promotes the candidate on this Host
+                && !(
+                    _state.ManagedRoll is { State: Admin.RollState.Confirmed } confirmed
+                    && request.DeploymentRevision == confirmed.From
+                )
             || report.Node is not null && report.Node != slot.Node
         )
             throw new RegistryConflictException(
