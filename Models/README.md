@@ -12,7 +12,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | --- | --- |
 | [Handover](Handover/README.md) | The partition handover transaction, its abort and reconciliation paths, and partition ownership |
 | [NodeLifecycle](NodeLifecycle/README.md) | Node registration and epochs, heartbeats and leases, the lease sweep and a Registry stall, fencing of a node the Registry gave up on, close and drain, respawn |
-| [SaveCatalog](SaveCatalog/README.md) | Save registration and its write fence, lineage, the covering set of a recovery, and retention |
+| [SaveCatalog](SaveCatalog/README.md) | Save registration and its write fence, lineage, the covering set of a recovery, retention, and the release of a partition whose members left the census |
 | [WaLedger](WaLedger/README.md) | The World Authority's banking ledger, store payments and contracts, with blocking and with asynchronous node commands |
 | [ClusterPhases](ClusterPhases/README.md) | Cluster phases, warm and recovery start, graceful and emergency stop with the clean-shutdown marker, and a Gateway restart on the Registry's last flush |
 | [OfflinePartitions](OfflinePartitions/README.md) | The offline lifecycle of a partition (freeze, offline row, directed load, wake) and the accounting clock its settlement reads |

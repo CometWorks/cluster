@@ -1201,7 +1201,9 @@ internal sealed partial class GatewayRegistry : IDisposable
                     ["role"] = registration.Role.ToString(),
                 }
             );
+            // Durable before the epoch is answered: a crash that lost it would hand the same (node, epoch) out twice.
             Persist();
+            Flush();
             return registration;
         }
     }
@@ -5447,7 +5449,9 @@ internal sealed partial class GatewayRegistry : IDisposable
             handover.State = HandoverState.Committed;
             Touch(handover);
             ClearHandoverBlockLocked(handover.Partition, "committed-handover");
+            // Durable before it is answered: on this answer the target takes the partition and the source deletes its copy.
             Persist();
+            Flush();
             return handover;
         }
     }
@@ -9223,8 +9227,16 @@ internal sealed partial class GatewayRegistry : IDisposable
 
     private void Touch(HandoverRecord handover) => _state.Handovers.Touch(handover.Id);
 
+    /// <summary>SE-2468 self-test: once a handover is Committed in memory, a write fails with this (a Commit whose flush throws).</summary>
+    internal Exception? TestFaultOnCommitted;
+
     private void WritePendingState()
     {
+        if (
+            TestFaultOnCommitted is { } fault
+            && _state.Handovers.Values.Any(handover => handover.State == HandoverState.Committed)
+        )
+            throw fault;
         _store.Write(_state);
         if (VerifyStoreAfterWrite)
         {
