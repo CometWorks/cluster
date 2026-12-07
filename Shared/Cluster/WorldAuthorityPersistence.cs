@@ -36,6 +36,10 @@ internal sealed class WorldAuthorityPersistence
     private volatile bool m_saveSoon;
     private volatile bool m_saveSpaced;
 
+    // The newest registered save not found recoverable, and whether CheckSaved is checking it.
+    private volatile PendingSave m_unchecked;
+    private int m_checking;
+
     //: The World Authority holds the voxel journal replication target, so it must OUTLIVE the
     //: regular nodes that replicate into it. It used to exit the moment its own global Final
     //: landed, which is early: the WA owns no partitions and drains in a second, while regular
@@ -181,6 +185,33 @@ internal sealed class WorldAuthorityPersistence
 
     /// <summary>As <see cref="SaveSoon"/>, but no sooner than wa.saveWaitSpacingSeconds after the last save: for plugin waits.</summary>
     public void SaveSpaced() => m_saveSpaced = true;
+
+    /// <summary>
+    /// Game thread, for plugin waits: when the newest registered save that was not found recoverable holds the ledger up
+    /// to <paramref name="order"/>, checks once, off the writer, whether it is recoverable now and marks it durable, in
+    /// place of a new save. False when no such save holds the order: ask for a save.
+    /// </summary>
+    public bool CheckSaved(long order)
+    {
+        PendingSave save = m_unchecked;
+        if (save == null || save.LedgerOrder < order)
+            return false;
+        if (Interlocked.Exchange(ref m_checking, 1) == 0)
+            Task.Run(() =>
+            {
+                try
+                {
+                    if (Recoverable(save))
+                        GlobalCommandLedger.MarkDurable(save.LedgerOrder);
+                }
+                finally
+                {
+                    Interlocked.CompareExchange(ref m_unchecked, null, save);
+                    Volatile.Write(ref m_checking, 0);
+                }
+            });
+        return true;
+    }
 
     /// <summary>
     /// This World Authority writes and registers global saves, so a command's answer can wait for the save that holds
@@ -427,10 +458,17 @@ internal sealed class WorldAuthorityPersistence
                     Register(save, save.Parsed, save.Path);
                     // Persist before answer (#1270): the commands this save holds may now be answered.
                     if (
-                        GlobalStateChannel.HoldsResponsesThrough(save.LedgerOrder)
-                        && Recoverable(save)
+                        (
+                            GlobalStateChannel.HoldsResponsesThrough(save.LedgerOrder)
+                            || GlobalSaveWaits.Instance.HoldsThrough(save.LedgerOrder)
+                        ) && Recoverable(save)
                     )
+                    {
                         GlobalCommandLedger.MarkDurable(save.LedgerOrder);
+                        m_unchecked = null;
+                    }
+                    else
+                        m_unchecked = save;
                     if (save.Kind == "Final")
                     {
                         // SE-2096: in a swap this process exits right after, so the standby must find the Final

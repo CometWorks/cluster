@@ -76,12 +76,13 @@ The WA looks the id up in its command ledger. `Success` means a recoverable glob
 besides the WA, as for the [durable commands](StateDurability.md)) holds the command's outcome and the WA's state when
 it ran: its checkpoint and the cluster's records, not a plugin's own files, SharedStore writes or messages. `NotFound`
 means the ledger keeps no outcome for that id now: it never ran, is still running, a WA crash lost it, or it left the
-4096 latest. Waits for one command share a registration, and the WA asks for a save for them no sooner than
-`wa.saveWaitSpacingSeconds` (10) after its last one, so a wait takes up to that plus one save. Each holds one of the
-WA's 128 in-flight plugin requests until it ends or its caller's timeout passes, so at most `wa.saveWaits` (16) wait at
-once and each for at most `wa.saveWaitSeconds` (30); a wait past either, and one on a stopping WA, answers
-`Unavailable` (see [NodeAPI.md](NodeAPI.md)). A fenced WA exits and answers nothing. After `Unavailable` or `Timeout`,
-wait again.
+4096 latest. A cluster with no global saves answers `Success` at once. Waits for one command share a registration. When
+a save the WA has registered already holds the command, the WA only checks that save is recoverable; otherwise it asks
+for a save no sooner than `wa.saveWaitSpacingSeconds` (10) after its last one, so a wait takes up to that plus one
+save. Each wait holds one of the WA's 128 in-flight plugin requests until it ends or its caller's timeout passes, so at
+most `wa.saveWaits` (16) wait at once and each for at most `wa.saveWaitSeconds` (30); a wait past either, and one on a
+stopping WA, answers `Unavailable` (see [NodeAPI.md](NodeAPI.md)). A fenced WA exits: its waits answer `Unavailable` or
+nothing. After `Unavailable` or `Timeout`, wait again.
 
 The reserved command `cluster.global-save` waits for a save of everything before it instead, from a node or the WA:
 
@@ -92,10 +93,11 @@ var reply = await client.ExecuteGlobalAsync("cluster.global-save", null, operati
 `Success` means a recoverable global save (registered, held by a node besides the WA, as for the
 [durable commands](StateDurability.md)) holds all the WA did before the command arrived, in any plugin. It needs no
 registration and asks for that save; other commands don't wait for it. It is one of the waits above, with their cap,
-bound and spacing, though it holds its slot until the bound even after its caller gives up. `Timeout` and the like say
-nothing: retry with the same operation id, which keeps its place, because a new id waits for a newer save. A stopping
-WA answers `Unavailable`, and a fenced WA nothing. `Unsupported` is a
-cluster from before this command. A cluster with no global saves answers at once.
+bound and spacing, though it holds its request until the bound even after its caller gives up. `Timeout` and the like
+say nothing: retry with the same operation id, which keeps its place and joins the first wait without taking another
+place under the cap, because a new id waits for a newer save. A stopping WA answers `Unavailable`, and a fenced WA
+`Unavailable` or nothing. `Unsupported` is a cluster from before this command. A cluster with no global saves answers at
+once.
 
 CLI-launched unmanaged clusters have no executor node plan. Plugin stop/restart requests
 therefore return `Unavailable`; operators use the cluster CLI to stop/restart that fleet.

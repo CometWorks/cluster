@@ -10,15 +10,16 @@ namespace ClusterPlugin;
 /// World Authority: plugins waiting for a recoverable global save that holds a ledger order (SE-865
 /// <c>cluster.global-save</c>, PluginSdk <c>UntilGlobalCommandSavedAsync</c>). Each wait holds one of the WA's 128 plugin
 /// request slots, so at most <c>wa.saveWaits</c> wait at once and each for at most <c>wa.saveWaitSeconds</c> or until its
-/// caller gives up. Waits for the same order share one registration, removed with its last waiter. The saves they ask for
-/// come no sooner than <c>wa.saveWaitSpacingSeconds</c> after the last one, so a plugin that waits after every command
-/// does not make the WA save back to back.
+/// caller gives up. Waits for the same order share one registration, removed with its last waiter. A wait whose order a
+/// registered save already holds has that save checked for recoverability, with no new save. Otherwise the saves they
+/// ask for come no sooner than <c>wa.saveWaitSpacingSeconds</c> after the last one, so a plugin that waits after every
+/// command does not make the WA save back to back.
 /// </summary>
 internal sealed class GlobalSaveWaits
 {
     internal static readonly GlobalSaveWaits Instance = new(
         () => ClusterConfig.GetInt("wa.saveWaits"),
-        () => TimeSpan.FromSeconds(ClusterConfig.GetInt("wa.saveWaitSeconds"))
+        () => TimeSpan.FromSeconds(Math.Max(1, ClusterConfig.GetInt("wa.saveWaitSeconds")))
     );
 
     private readonly object sync = new();
@@ -44,14 +45,20 @@ internal sealed class GlobalSaveWaits
         if (!ClusterRuntime.GlobalSavesPersist || GlobalCommandLedger.IsDurable(order))
             return;
         Registration registration;
+        bool counted;
         lock (sync)
         {
             if (!ClusterRuntime.IsServing || ClusterRuntime.IsAuthorityFenced)
                 throw new InvalidOperationException("The World Authority is not serving");
-            if (waiters >= cap())
+            // A wait with no caller deadline that joins its order's registration is a cluster.global-save retry: it
+            // takes no slot of the cap, so a caller retrying on a short timeout cannot fill it for every plugin.
+            bool joins = registrations.TryGetValue(order, out registration);
+            counted = !joins || cancellationToken.CanBeCanceled;
+            if (counted && waiters >= cap())
                 throw new InvalidOperationException("Too many plugins wait for a global save");
-            waiters++;
-            if (!registrations.TryGetValue(order, out registration))
+            if (counted)
+                waiters++;
+            if (!joins)
                 registrations.Add(order, registration = new Registration());
             registration.Waiters++;
         }
@@ -65,7 +72,8 @@ internal sealed class GlobalSaveWaits
         {
             lock (sync)
             {
-                waiters--;
+                if (counted)
+                    waiters--;
                 if (
                     --registration.Waiters == 0
                     && registrations.TryGetValue(order, out Registration current)
@@ -76,30 +84,38 @@ internal sealed class GlobalSaveWaits
         }
     }
 
-    /// <summary>World Authority game thread: ends the waits the newest recoverable save covers, and asks for a save while any remain.</summary>
+    /// <summary>
+    /// World Authority game thread: ends the waits the newest recoverable save covers. While any remain, has a registered
+    /// save that holds the lowest one checked, or asks for a save when none does.
+    /// </summary>
     internal void Update()
     {
-        if (Release(GlobalCommandLedger.DurableOrder))
+        long lowest = Release(GlobalCommandLedger.DurableOrder);
+        if (lowest != 0 && !ClusterRuntime.CheckGlobalSaved(lowest))
             ClusterRuntime.RequestSpacedGlobalSave();
     }
 
-    /// <summary>Ends the waits for orders up to <paramref name="durable"/> with Success; true while others remain.</summary>
-    internal bool Release(long durable)
+    /// <summary>Ends the waits for orders up to <paramref name="durable"/>; the lowest order still waited for, 0 for none.</summary>
+    internal long Release(long durable)
     {
         var done = new List<Registration>();
-        bool waiting;
+        long lowest = 0;
         lock (sync)
         {
-            foreach (long order in registrations.Keys.Where(key => key <= durable).ToList())
-            {
-                done.Add(registrations[order]);
-                registrations.Remove(order);
-            }
-            waiting = registrations.Count > 0;
+            if (registrations.Count == 0)
+                return 0;
+            foreach (long order in registrations.Keys.ToList())
+                if (order <= durable)
+                {
+                    done.Add(registrations[order]);
+                    registrations.Remove(order);
+                }
+                else if (lowest == 0 || order < lowest)
+                    lowest = order;
         }
         foreach (Registration registration in done)
             registration.Done.TrySetResult();
-        return waiting;
+        return lowest;
     }
 
     /// <summary>Registered waits, one per order, for the WA's /cluster/global-state status.</summary>

@@ -840,7 +840,8 @@ def suite_sdk_09(bench) -> None:
     the same operation id ends the wait when the save lands. Saves the Registry refuses: no answer, ever."""
     bench.start_cluster(nodes=["node-1", "wa-1"])
     cluster = bench.cluster
-    report: dict = {}
+    # The held waits below must outlast the checks that count them, not end on the WA's bound.
+    report: dict = {"config": cluster.handover_config({"wa.saveWaitSeconds": "120"})}
 
     def ready() -> None:
         cluster.wait_ready(nodes=["wa-1"])
@@ -1012,7 +1013,7 @@ def suite_sdk_13(bench) -> None:
     first = run(lost, "beta")
     bench.check("the command is answered while saves are held", first.get("code") == "Success", json.dumps(first))
     before = saved(lost)
-    bench.check("no Success while the save is held", code(before) != "Success", json.dumps(before))
+    bench.check("no Success while the save is held", code(before) in ("Timeout", "Unavailable"), json.dumps(before))
     cluster.restart_node("wa-1")
     ready()
     gone = saved(lost)

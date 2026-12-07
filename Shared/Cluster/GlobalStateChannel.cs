@@ -1039,16 +1039,11 @@ public static class GlobalStateChannel
         }
     }
 
-    /// <summary>
-    /// An answer covered by a ledger order up to <paramref name="order"/> is held, or a plugin waits for such an order
-    /// (<see cref="GlobalSaveWaits"/>), until a save is recoverable.
-    /// </summary>
+    /// <summary>An answer covered by a ledger order up to <paramref name="order"/> is held, waiting for a save to be recoverable.</summary>
     internal static bool HoldsResponsesThrough(long order)
     {
         lock (Sync)
-            if (HeldResponses.Any(held => held.Journal == null && held.Order <= order))
-                return true;
-        return GlobalSaveWaits.Instance.HoldsThrough(order);
+            return HeldResponses.Any(held => held.Journal == null && held.Order <= order);
     }
 
     /// <summary>

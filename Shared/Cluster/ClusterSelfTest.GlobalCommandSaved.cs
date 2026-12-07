@@ -38,11 +38,12 @@ internal static partial class ClusterSelfTest
             return;
         var waits = new GlobalSaveWaits(() => 2, () => TimeSpan.FromSeconds(1));
         const long First = long.MaxValue - 4;
-        Task a = waits.UntilDurable(First),
-            b = waits.UntilDurable(First);
+        using var deadline = new CancellationTokenSource();
+        Task a = waits.UntilDurable(First, deadline.Token),
+            b = waits.UntilDurable(First, deadline.Token);
         Check(!a.IsCompleted && !b.IsCompleted, "a wait lasts until a save holds its order");
-        Check(Ended(waits.UntilDurable(First + 1)).IsFaulted, "past the cap: faulted");
-        Check(!waits.Release(First), "the save ends the one registration of both waits");
+        Check(waits.UntilDurable(First + 1).IsFaulted, "past the cap: faulted at once");
+        Check(waits.Release(First) == 0, "the save ends the one registration of both waits");
         Check(
             Ended(a).IsCompletedSuccessfully && Ended(b).IsCompletedSuccessfully,
             "the save ends both"
