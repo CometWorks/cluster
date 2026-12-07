@@ -265,6 +265,7 @@ internal static partial class SelfTest
         ("balance-min-gain", TestBalanceMinGain),
         ("balance-low-water", TestBalanceLowWater),
         ("balance-residence-size", TestBalanceResidenceSize),
+        ("balance-client-residence", TestBalanceClientResidence),
         ("balance-target-budget", TestBalanceTargetBudget),
         ("balance-load-floor", TestBalanceLoadFloor),
         ("balance-floor-clients", TestBalanceFloorClients),
