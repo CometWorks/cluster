@@ -577,6 +577,13 @@ public static class ClusterConfig
         // Default true since the r140 OFF/ON/OFF read (2026-10-09, prereg t0404b, with thawEnsureGroups): thaw reorders
         // per class commit 3.1 -> 2.1, commit frames > 100 ms 0.44x, 0 aborts/residuals, no client harm (CH 01:24).
         ["import.thawEnsureSpace"] = "true",
+        // SE-2505: a fast member (FastMotionTracker) whose body leaves its Havok cluster moves into a cluster of its own
+        // (IdealClusterSize around it and the fast bodies next to it) instead of MyClusterTree.ReorderClusters, which
+        // removes and re-adds (wakes) every object of the clusters within 10 km and splits the ship off only ~20 km out.
+        // Live 2026-12-07: each lane departure from Moon Station reordered the ~270 Moon grids twice and held the Moon node
+        // at sim 0.25-0.6 for 4-10 s. A cluster ahead of the member (arrival, passing a station) still reorders as vanilla
+        // so it collides with what is there (FastClusterMove). "false" = vanilla. Read per move.
+        ["physics.fastSoloCluster"] = "true",
         // SE-1272: the commit's thaw enables every imported body awake (Havok adds a body active), so a resting pile woke
         // on each handover and the target solved all of it until it settled again: live 2026-11-08, Moon Station's 207
         // leftover trader shuttles (122 touching) took every rotation's target to 0.08-0.15 sim speed for 4.5-7.8 s.

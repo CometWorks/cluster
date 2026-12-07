@@ -251,6 +251,7 @@ internal sealed class PartitionManager
         m_fast.Transition += (id, fast, speed, by) =>
         {
             m_fastChanged = true;
+            FastClusterMove.SetFast(id, fast);
             VRage.Utils.MyLog.Default?.WriteLineAndConsole(
                 string.Format(
                     CultureInfo.InvariantCulture,
@@ -525,6 +526,7 @@ internal sealed class PartitionManager
             )),
             gameNow
         );
+        FastClusterMove.Retain(m_fast.IsFast);
         m_tickMembers = entities
             .Values.Where(entity => !(entity is MyCubeGrid grid && grid.IsStatic))
             .ToArray();

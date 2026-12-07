@@ -207,7 +207,7 @@ def p1_fast_00(bench) -> None:
     assert_node_sections(bench, "T-0292 / SE1-0084 rules hold (tracker dwell/hysteresis/margin, tick detector, flap monitor, fast split/join, no adopt)",
                          "fast-motion-tracker", "fast-tick-detector", "fast-flap-monitor", "membership-fast", "membership-determinism", "membership-hysteresis",
                          "membership-atomicity", "membership-conga", "membership-pinning", "membership-emptied", "membership-revert",
-                         "membership-held")
+                         "membership-held", "fast-solo-cluster")
 
 
 def _sync_template(bench, sync: int):
@@ -772,6 +772,59 @@ def p1_fast_07(bench) -> None:
                     flyerLeftAtS=left)
 
 
+CROWD = 120              # dynamic grids around one spot: one Havok cluster (the Moon node's ~270 grids, scaled down)
+CROWD_SPREAD = 4_000.0   # m, the crowd's cube
+LANE_MPS = 10_000.0      # a Trade Lanes ride
+LANE_S = 6.0             # 60 km: past the ~20 km a vanilla reorder needs before it splits the flyer off
+REORDER = r"cluster_reorder moved=(\d+)"
+SOLO = r"fast_cluster_solo object=\d+ .* (\d+) bodies stay in place"
+
+
+def p1_fast_08(bench) -> None:
+    """SE-2505: a fast member leaving a crowd does not take the crowd's Havok cluster through reorders. Live
+    2026-12-07 every Trade Lanes departure from Moon Station re-added (woke) the Moon node's ~270 grids twice and held
+    the node at sim 0.25-0.6 for 4-10 s. Here a flyer leaves 120 dynamic grids at 10 km/s twice on node-1: first with
+    physics.fastSoloCluster=false (the red: vanilla reorders move the crowd), then with it on (no reorder moves
+    50 or more bodies, the flyer leaves its cluster alone)."""
+    bench.start_cluster(nodes=["node-1"])
+    bench.quiesce()
+    import random
+    rng = random.Random(2505)
+    base = 3_000_000.0
+    crowd = [_spawn(bench, "node-1", base + rng.uniform(0, CROWD_SPREAD), rng.uniform(0, CROWD_SPREAD),
+                    rng.uniform(0, CROWD_SPREAD), static=False) for _ in range(CROWD)]
+    flyer = _spawn(bench, "node-1", base + CROWD_SPREAD + 300, CROWD_SPREAD / 2, CROWD_SPREAD / 2, static=False)
+    bench.record("fixture", {"crowd": len(crowd), "flyer": flyer})
+    time.sleep(10)
+
+    def leg(solo: bool) -> dict:
+        bench.record(f"config-solo-{solo}", _put_config(bench, "node-1", {"physics.fastSoloCluster": "true" if solo else "false"}))
+        bench.cluster.node("node-1", f"/test-position?entity={flyer}&relativeTo={crowd[0]}&x={CROWD_SPREAD + 300}", "POST")
+        time.sleep(8)  # the flyer back in the crowd's cluster, slow
+        reorders0 = len(_lines(bench, "node-1", REORDER))
+        solo0 = len(_lines(bench, "node-1", SOLO))
+        load0 = bench.cluster.node("node-1", "/diag")["load"]
+        bench.cluster.node("node-1", f"/fast-test-drive?entity={flyer}&vx={LANE_MPS}&vy=0&vz=0&seconds={LANE_S}&mode=teleport", "POST")
+        time.sleep(LANE_S + 4)
+        moved = [int(re.search(REORDER, line).group(1)) for line in _lines(bench, "node-1", REORDER)[reorders0:]]
+        stays = [int(re.search(SOLO, line).group(1)) for line in _lines(bench, "node-1", SOLO)[solo0:]]
+        result = {"bigReorders": len(moved), "reorderMoved": sum(moved), "soloLines": len(stays), "soloLeftInPlace": stays,
+                  "load": [load0, bench.cluster.node("node-1", "/diag")["load"]]}
+        bench.record(f"leg-solo-{solo}", result)
+        return result
+
+    red = leg(False)
+    bench.check("red (physics.fastSoloCluster=false): vanilla reorders move the crowd as the flyer leaves (>= 50 bodies)",
+                red["reorderMoved"] >= 50, str(red))
+    green = leg(True)
+    bench.check("green: no reorder moves 50 or more bodies as the flyer leaves", green["bigReorders"] == 0, str(green))
+    bench.check("green: the flyer left its cluster alone, with the crowd staying in place",
+                green["soloLines"] >= 1 and max(green["soloLeftInPlace"], default=0) >= CROWD // 2, str(green))
+    bench.check("the flyer survived both flights", _where(bench, flyer)[0] == "node-1", str(_where(bench, flyer)))
+    bench.exercised(crowd=len(crowd), lane=f"{LANE_MPS:.0f} m/s x {LANE_S:.0f} s teleport", redMoved=red["reorderMoved"],
+                    greenBigReorders=green["bigReorders"], greenSolo=green["soloLines"])
+
+
 SCENARIOS_FAST = {
     "P1-FAST-00": (p1_fast_00, "node self-test: fast-motion-tracker, fast-tick-detector, fast-flap-monitor, membership-fast and the membership sections", "1"),
     "P1-FAST-01": (p1_fast_01, "fast grid group: own partition, no merges while fast, merge after", "3"),
@@ -784,5 +837,6 @@ SCENARIOS_FAST = {
     "P1-FAST-05": (p1_fast_05, "SE1-0084 tick detector: fast within 0.5 s of a 3 km/s start, no merge or wake on the way, exit within 0.5 s", "3"),
     "P1-FAST-05-RED": (p1_fast_05_red, "P1-FAST-05 with fast.tickDetector=false: the flyer merges with or wakes an obstacle", "3"),
     "P1-FAST-06": (p1_fast_06, "SE1-0084 flapping member: at most one immediate pass and one Gateway request per 250 ms, logged as flapping", "3"),
+    "P1-FAST-08": (p1_fast_08, "SE-2505 fast departure from a crowd: no reorder moves the crowd's bodies (red: physics.fastSoloCluster=false moves them)", "3"),
     "P1-FAST-07": (p1_fast_07, "SE-1552 pinned member: a leaving member does not stretch the partition's cover row, a fast one leaves at once, no co-location pile-up", "3"),
 }

@@ -101,6 +101,7 @@ internal static partial class ClusterSelfTest
         ("import-activation-guard", ImportActivationGuardRules),
         ("activate-pacing", ActivatePacing),
         ("import-add-diag", ImportAddDiagRules),
+        ("fast-solo-cluster", FastSoloCluster),
         ("residual-shape", ResidualShapeRules),
         ("prepare-scope", PrepareScopeRules),
         ("admin-safezone-retry", AdminSafeZoneRetry),
