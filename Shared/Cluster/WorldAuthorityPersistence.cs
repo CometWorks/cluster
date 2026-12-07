@@ -36,9 +36,10 @@ internal sealed class WorldAuthorityPersistence
     private volatile bool m_saveSoon;
     private volatile bool m_saveSpaced;
 
-    // The newest registered save not found recoverable, and whether CheckSaved is checking it.
+    // The newest registered save that nobody waited for, so it was not checked for recoverability (only its id and
+    // ledger order), and WaitFor's check of it.
     private volatile PendingSave m_unchecked;
-    private int m_checking;
+    private Task m_check;
 
     //: The World Authority holds the voxel journal replication target, so it must OUTLIVE the
     //: regular nodes that replicate into it. It used to exit the moment its own global Final
@@ -168,7 +169,6 @@ internal sealed class WorldAuthorityPersistence
         // Cleared before the capture: a request made while it runs is for a change it may not hold (#1270).
         bool soon = m_saveSoon;
         m_saveSoon = false;
-        m_saveSpaced = false;
         if (QueueCapture("Periodic"))
             m_lastCapture = DateTime.UtcNow;
         else if (soon)
@@ -183,34 +183,43 @@ internal sealed class WorldAuthorityPersistence
     /// </summary>
     public void SaveSoon() => m_saveSoon = true;
 
-    /// <summary>As <see cref="SaveSoon"/>, but no sooner than wa.saveWaitSpacingSeconds after the last save: for plugin waits.</summary>
-    public void SaveSpaced() => m_saveSpaced = true;
-
     /// <summary>
-    /// Game thread, for plugin waits: when the newest registered save that was not found recoverable holds the ledger up
-    /// to <paramref name="order"/>, checks once, off the writer, whether it is recoverable now and marks it durable, in
-    /// place of a new save. False when no such save holds the order: ask for a save.
+    /// Game thread, every frame (GlobalSaveWaits): the lowest ledger order a plugin waits for, 0 for none. A save in
+    /// flight that holds it needs nothing more. A registered save nobody waited for that holds it is checked for
+    /// recoverability once, off the writer, and marked durable. Otherwise a save comes no sooner than
+    /// wa.saveWaitSpacingSeconds after the last one.
     /// </summary>
-    public bool CheckSaved(long order)
+    public void WaitFor(long order)
     {
-        PendingSave save = m_unchecked;
-        if (save == null || save.LedgerOrder < order)
-            return false;
-        if (Interlocked.Exchange(ref m_checking, 1) == 0)
-            Task.Run(() =>
+        if (order == 0)
+        {
+            m_saveSpaced = false;
+            return;
+        }
+        PendingSave registered = m_unchecked;
+        long inFlight;
+        lock (m_sync)
+            inFlight = m_active?.LedgerOrder ?? 0;
+        m_saveSpaced = order > Math.Max(inFlight, registered?.LedgerOrder ?? 0);
+        if (
+            registered == null
+            || registered.LedgerOrder < order
+            || m_check is { IsCompleted: false }
+        )
+            return;
+        m_check = Task.Run(() =>
+        {
+            try
             {
-                try
-                {
-                    if (Recoverable(save))
-                        GlobalCommandLedger.MarkDurable(save.LedgerOrder);
-                }
-                finally
-                {
-                    Interlocked.CompareExchange(ref m_unchecked, null, save);
-                    Volatile.Write(ref m_checking, 0);
-                }
-            });
-        return true;
+                if (Recoverable(registered))
+                    GlobalCommandLedger.MarkDurable(registered.LedgerOrder);
+            }
+            finally
+            {
+                // Checked once: when it is not recoverable, the next frame asks for a save.
+                Interlocked.CompareExchange(ref m_unchecked, null, registered);
+            }
+        });
     }
 
     /// <summary>
@@ -457,18 +466,17 @@ internal sealed class WorldAuthorityPersistence
                     ClusterSeams.BeforeGlobalSaveRegister?.Invoke(save.Generation, save.Sequence);
                     Register(save, save.Parsed, save.Path);
                     // Persist before answer (#1270): the commands this save holds may now be answered.
-                    if (
-                        (
-                            GlobalStateChannel.HoldsResponsesThrough(save.LedgerOrder)
-                            || GlobalSaveWaits.Instance.HoldsThrough(save.LedgerOrder)
-                        ) && Recoverable(save)
-                    )
-                    {
+                    bool waited =
+                        GlobalStateChannel.HoldsResponsesThrough(save.LedgerOrder)
+                        || GlobalSaveWaits.Instance.HoldsThrough(save.LedgerOrder);
+                    if (waited && Recoverable(save))
                         GlobalCommandLedger.MarkDurable(save.LedgerOrder);
-                        m_unchecked = null;
-                    }
-                    else
-                        m_unchecked = save;
+                    m_unchecked = waited
+                        ? null
+                        : new PendingSave(save.Generation, save.Sequence, save.Kind, null, null, 0)
+                        {
+                            LedgerOrder = save.LedgerOrder,
+                        };
                     if (save.Kind == "Final")
                     {
                         // SE-2096: in a swap this process exits right after, so the standby must find the Final

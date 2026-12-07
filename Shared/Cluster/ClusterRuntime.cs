@@ -509,12 +509,9 @@ public static class ClusterRuntime
     /// <summary>World Authority: bring the next global save forward (no-op elsewhere).</summary>
     internal static void RequestGlobalSave() => m_worldAuthorityPersistence?.SaveSoon();
 
-    /// <summary>World Authority: a global save for plugin waits, spaced by wa.saveWaitSpacingSeconds (no-op elsewhere).</summary>
-    internal static void RequestSpacedGlobalSave() => m_worldAuthorityPersistence?.SaveSpaced();
-
-    /// <summary>World Authority: a registered save already holds the ledger up to <paramref name="order"/> and is being checked for plugin waits.</summary>
-    internal static bool CheckGlobalSaved(long order) =>
-        m_worldAuthorityPersistence?.CheckSaved(order) == true;
+    /// <summary>World Authority, every frame: the lowest ledger order plugins wait for a save of, 0 for none (no-op elsewhere).</summary>
+    internal static void WaitForGlobalSave(long order) =>
+        m_worldAuthorityPersistence?.WaitFor(order);
 
     /// <summary>World Authority whose global saves are registered: a durable command waits for one (#1270).</summary>
     internal static bool GlobalSavesPersist => m_worldAuthorityPersistence?.Persists == true;

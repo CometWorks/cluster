@@ -837,7 +837,7 @@ def suite_sdk_09(bench) -> None:
 
     Saves held before registration: no answer, from a node or from the WA itself, while plain commands answer at once.
     The WA killed then: the command is gone. After an answer: killed again, the command is still there. A retry with
-    the same operation id ends the wait when the save lands. Saves the Registry refuses: no answer, ever."""
+    the same operation id ends the wait when the save lands. Saves the Registry refuses: no Success, ever."""
     bench.start_cluster(nodes=["node-1", "wa-1"])
     cluster = bench.cluster
     # The held waits below must outlast the checks that count them, not end on the WA's bound.
@@ -990,6 +990,14 @@ def suite_sdk_13(bench) -> None:
     def code(outcome: dict) -> str | None:
         return (outcome.get("result") or {}).get("code")
 
+    def settled(op: str) -> dict:
+        """saved(op) until Success or NotFound, whatever the plugin bus says while the WA starts or saves."""
+        return wait_until(lambda: (lambda o: o if code(o) in ("Success", "NotFound") else None)(saved(op)), 120, f"the save wait of {op}")
+
+    def answered(op: str, text: str) -> dict:
+        """run(op, text) until Success, as after a restart; the operation id makes a retry safe."""
+        return wait_until(lambda: (lambda r: r if r.get("code") == "Success" else None)(run(op, text)), 120, f"the answer to {op}")
+
     ready()
     wait_until(lambda: cluster.get("/registry/global-saves") or None, 180, "the first global save")
     hold_ms = 5000
@@ -1016,20 +1024,20 @@ def suite_sdk_13(bench) -> None:
     bench.check("no Success while the save is held", code(before) in ("Timeout", "Unavailable"), json.dumps(before))
     cluster.restart_node("wa-1")
     ready()
-    gone = saved(lost)
+    gone = settled(lost)
     bench.check("after the kill the replacement answers NotFound", code(gone) == "NotFound", json.dumps(gone))
-    again = run(lost, "beta")
+    again = answered(lost, "beta")
     bench.check("the command runs again on the replacement", again.get("code") == "Success"
                 and cluster.node("wa-1", "/plugin-global")["runs"] == 1, json.dumps(again))
 
     # Saved, then killed: Success from the replacement, and the outcome replays without running.
-    kept = saved(lost)
+    kept = settled(lost)
     bench.check("the second run is saved", code(kept) == "Success", json.dumps(kept))
     cluster.restart_node("wa-1")
     ready()
-    after = saved(lost)
+    after = settled(lost)
     bench.check("after a kill past the Success the replacement answers Success", code(after) == "Success", json.dumps(after))
-    replayed = run(lost, "beta")
+    replayed = answered(lost, "beta")
     bench.check("the saved outcome replays without running",
                 replayed.get("payload") == again.get("payload") and cluster.node("wa-1", "/plugin-global")["runs"] == 0,
                 json.dumps(replayed))

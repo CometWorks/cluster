@@ -11,9 +11,10 @@ internal static partial class ClusterSelfTest
     /// The World Authority side of PluginSdk's UntilGlobalCommandSavedAsync, on a <see cref="GlobalSaveWaits"/> of its own
     /// (cap 2, bound 1 s) with ledger orders no save reaches, so it writes no ledger entry and touches no live wait. Waits
     /// for one order share a registration and end with a save that covers it; past the cap, past the bound and on a World
-    /// Authority that stops serving they fault, and one whose caller gives up is cancelled. An id the ledger keeps nothing
-    /// for is NotFound. The save ending a real wait is SUITE-SDK-13: this listener serves the save to the node that makes
-    /// it recoverable, so the section cannot wait for one.
+    /// Authority that stops serving they fault, one whose caller gives up is cancelled, and a cluster.global-save retry
+    /// replaces the wait it retries. An id the ledger keeps nothing for is NotFound. The save ending a real wait is
+    /// SUITE-SDK-13: this listener serves the save to the node that makes it recoverable, so the section cannot wait for
+    /// one.
     /// </summary>
     private static void PluginCommandSaved()
     {
@@ -37,7 +38,7 @@ internal static partial class ClusterSelfTest
         )
             return;
         var waits = new GlobalSaveWaits(() => 2, () => TimeSpan.FromSeconds(1));
-        const long First = long.MaxValue - 4;
+        const long First = long.MaxValue - 8;
         using var deadline = new CancellationTokenSource();
         Task a = waits.UntilDurable(First, deadline.Token),
             b = waits.UntilDurable(First, deadline.Token);
@@ -52,12 +53,29 @@ internal static partial class ClusterSelfTest
         Check(!waits.HoldsThrough(long.MaxValue), "a wait that timed out is no longer registered");
         using (var caller = new CancellationTokenSource())
         {
-            Task given = waits.UntilDurable(First + 2, caller.Token);
+            Task given = waits.UntilDurable(First + 2, caller.Token),
+                other = waits.UntilDurable(First + 2, deadline.Token);
             caller.Cancel();
-            Check(Ended(given).IsCanceled, "a wait whose caller gave up: cancelled");
+            Check(
+                Ended(given).IsCanceled && !other.IsCompleted && waits.Count == 1,
+                "a wait whose caller gave up is cancelled; the other keeps the registration"
+            );
+            waits.Release(First + 2);
+            Check(Ended(other).IsCompletedSuccessfully, "and the save ends it");
         }
-        Check(!waits.HoldsThrough(long.MaxValue), "a cancelled wait is no longer registered");
-        Task stopped = waits.UntilDurable(First + 3);
+        Task first = waits.UntilDurable(First + 3, latest: true),
+            retry = waits.UntilDurable(First + 3, latest: true),
+            beside = waits.UntilDurable(First + 4, deadline.Token);
+        Check(
+            Ended(first).IsCanceled && !retry.IsCompleted && !beside.IsCompleted,
+            "a cluster.global-save retry ends the wait it retries and takes over its place under the cap"
+        );
+        waits.Release(First + 4);
+        Check(
+            Ended(retry).IsCompletedSuccessfully && Ended(beside).IsCompletedSuccessfully,
+            "the save ends both"
+        );
+        Task stopped = waits.UntilDurable(First + 5);
         waits.Fail();
         Check(Ended(stopped).IsFaulted, "a WA that stops serving: faulted");
         IPluginDurableGlobalCommandLedger ledger = PluginServices.Instance;
