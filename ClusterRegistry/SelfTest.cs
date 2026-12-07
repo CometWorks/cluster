@@ -235,6 +235,7 @@ internal static partial class SelfTest
         ("global-route", TestGlobalRoute),
         ("wa-standby", TestStandby),
         ("gateway-swap", TestGatewaySwap),
+        ("thaw-disconnected-link", TestThawDisconnectedLink),
         ("client-placement", TestClientPlacement),
         ("plugin-persistence", TestPluginPersistence),
         ("admin-admission", TestAdminAdmission),
@@ -364,6 +365,7 @@ internal static partial class SelfTest
         ("voxel-compaction", TestVoxelCompaction),
         ("redeliver-policy", TestRedeliverPolicy),
         ("link-mtu", TestLinkMtu),
+        ("standby-gives-up", TestStandbyGivesUp),
         ("save-sequence-after-rollback", TestSaveSequenceAfterRollback),
         ("save-sequence-collision", TestSaveSequenceCollision),
         ("global-save-stale", TestGlobalSaveStale),
@@ -377,6 +379,7 @@ internal static partial class SelfTest
         ("character-home-writer-fence", TestCharacterHomeWriterFence),
         ("character-reap-permits", TestCharacterReapPermits),
         ("allocation-crash-durability", TestAllocationCrashDurability),
+        ("commit-flush", TestCommitFlush),
         ("network-id-cold-start-reclaim", TestNetworkIdColdStartReclaim),
         ("character-home-lineage", TestCharacterHomeFollowsLineage),
         ("restart-reconciliation", TestRestartReconciliationDecision),
@@ -470,6 +473,7 @@ internal static partial class SelfTest
         ("offline-partitions", TestOfflinePartitions),
         ("remote-use", TestRemoteUse),
         ("npc-census", TestNpcCensus),
+        ("partition-cost-bridge", TestPartitionCostBridge),
         ("offline-grids", TestOfflineGrids),
         ("drain-offline", TestDrainOffline),
         ("recovery-homed-elsewhere", TestRecoveryHomedElsewhere),
@@ -6116,10 +6120,77 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>
+    /// A node registration and a handover commit are durable before they are answered: the directory copied right after
+    /// each (no Dispose, as after a crash) reopens without a reissued epoch and with the committed row.
+    /// </summary>
+    private static void TestCommitFlush()
+    {
+        string directory = Directory.CreateTempSubdirectory("gw-selftest-commit-flush-").FullName;
+        var copies = new List<string>();
+        string Copy()
+        {
+            string target = Directory.CreateTempSubdirectory("gw-selftest-crash-").FullName;
+            foreach (string file in Directory.GetFiles(directory))
+                File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
+            copies.Add(target);
+            return target;
+        }
+        try
+        {
+            using var registry = new GatewayRegistry(directory, Admission);
+            NodeRegistration source = Register(registry, "source", "source", Guid.NewGuid());
+            NodeRegistration target = Register(registry, "target", "target", Guid.NewGuid());
+            Register(registry, "restarting", "restarting", Guid.NewGuid());
+            NodeRegistration second = Register(
+                registry,
+                "restarting",
+                "restarting",
+                Guid.NewGuid()
+            );
+            using (var crashed = new GatewayRegistry(Copy(), Admission))
+                Assert(
+                    Register(crashed, "restarting", "restarting", Guid.NewGuid()).Epoch
+                        == second.Epoch + 1
+                );
+
+            PartitionOwnership owner = registry.ClaimPartition(1, source.Node, source.Epoch, 0);
+            registry.Begin(
+                "h",
+                1,
+                source.Node,
+                source.Epoch,
+                owner.Generation,
+                target.Node,
+                target.Epoch
+            );
+            registry.Activate("h");
+            long committed = registry.Commit("h").CommittedGeneration!.Value;
+            using (var crashed = new GatewayRegistry(Copy(), Admission))
+                Assert(
+                    crashed.OwnedAt(1, target.Node, target.Epoch, committed)
+                        && crashed.Get("h") is { State: HandoverState.Committed }
+                );
+        }
+        finally
+        {
+            foreach (string copy in copies)
+                Directory.Delete(copy, true);
+            Directory.Delete(directory, true);
+        }
+    }
+
     internal static void AwaitSigterm(string directory, bool locked)
     {
         var registry = new GatewayRegistry(directory, Admission);
-        Register(registry, "registered-before-sigterm", "one", Guid.NewGuid());
+        // The registration is durable at once; the claim is what waits for a flush.
+        NodeRegistration node = Register(
+            registry,
+            "registered-before-sigterm",
+            "one",
+            Guid.NewGuid()
+        );
+        registry.ClaimPartition(1, node.Node, node.Epoch, 0);
         if (locked)
         {
             ManualResetEventSlim taken = new();
@@ -6187,10 +6258,7 @@ internal static partial class SelfTest
                 }
                 using var restarted = new GatewayRegistry(directory, Admission);
                 // Held by another thread nothing can be committed, and the exit doesn't wait for it.
-                Assert(
-                    restarted.Nodes().Any(node => node.Node == "registered-before-sigterm")
-                        != locked
-                );
+                Assert(restarted.OwnedAt(1, "registered-before-sigterm", 1, 1) != locked);
             }
             finally
             {
@@ -7404,6 +7472,26 @@ internal static partial class SelfTest
                     && page.DroppedThrough == 2
                     && page.Entries[0].Order == 3
             );
+
+            // SE-2414: after a Gateway restart the WA appends its entries again and reports what it no longer held.
+            long next = 3 + GatewayRegistry.GlobalJournalCapacity;
+            AssertArgument(() =>
+                registry.AppendGlobalJournal(
+                    replacement.Node,
+                    replacement.Epoch,
+                    replacement.AuthorityGeneration,
+                    [Entry(next)],
+                    -1
+                )
+            );
+            registry.AppendGlobalJournal(
+                replacement.Node,
+                replacement.Epoch,
+                replacement.AuthorityGeneration,
+                [Entry(next)],
+                next - 1
+            );
+            Assert(registry.GlobalJournal(0).DroppedThrough == next - 1);
         }
         finally
         {
@@ -9097,6 +9185,7 @@ internal static partial class SelfTest
         gatewayThread.Start();
         using var relay = new ScriptedRelay(path);
         relay.Read(RelayIpcType.Config);
+        WaitForTcpListener(controlPort);
         using var http = new HttpClient();
         double Drop()
         {
@@ -10724,19 +10813,86 @@ internal static partial class SelfTest
             ChannelsCount = 16,
         };
 
-    private static int FreeUdpPort()
+    private static int FreeUdpPort() =>
+        FreePort(port =>
+        {
+            using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
+        });
+
+    private static int FreeTcpPort() =>
+        FreePort(port =>
+        {
+            TcpListener listener = new(IPAddress.Loopback, port);
+            listener.Start();
+            listener.Stop();
+        });
+
+    private static readonly HashSet<int> HandedOutPorts = [];
+
+    /// <summary>
+    /// A free loopback port for a listener the section binds later. A port from bind(0) comes from the ephemeral
+    /// range: once the probe closes it, any other process's bind(0) or outgoing connection can take it before the
+    /// section's own bind, and with several self-tests on one host that happened (gateway-rs "Address already in
+    /// use" on the region relay's port). The ports here lie below the ephemeral range, where only an explicit bind
+    /// takes them, and the process never hands the same one out twice.
+    /// </summary>
+    private static int FreePort(Action<int> probe)
     {
-        using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
+        int ephemeralStart = 32768;
+        try
+        {
+            ephemeralStart = int.Parse(
+                File.ReadAllText("/proc/sys/net/ipv4/ip_local_port_range").Split('\t', ' ')[0]
+            );
+        }
+        catch (Exception error)
+            when (error is IOException or UnauthorizedAccessException or FormatException) { }
+        int low = Math.Max(1024, ephemeralStart - 12000);
+        for (int attempt = 0; attempt < 1000; attempt++)
+        {
+            int port = Random.Shared.Next(low, ephemeralStart);
+            lock (HandedOutPorts)
+            {
+                if (HandedOutPorts.Contains(port))
+                    continue;
+                try
+                {
+                    probe(port);
+                }
+                catch (SocketException)
+                {
+                    continue;
+                }
+                HandedOutPorts.Add(port);
+                return port;
+            }
+        }
+        throw new InvalidOperationException($"no free loopback port in {low}-{ephemeralStart - 1}");
     }
 
-    private static int FreeTcpPort()
+    /// <summary>
+    /// Waits until a section's Gateway accepts on its control port. The Gateway thread opens the control listener
+    /// after the relay socket, so a section that waited for its relay can still ask before it listens.
+    /// </summary>
+    private static void WaitForTcpListener(int port, double seconds = 20)
     {
-        TcpListener listener = new(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
+        Stopwatch waited = Stopwatch.StartNew();
+        while (waited.Elapsed < TimeSpan.FromSeconds(seconds))
+        {
+            try
+            {
+                using var probe = new TcpClient();
+                probe.Connect(IPAddress.Loopback, port);
+                return;
+            }
+            catch (SocketException)
+            {
+                Thread.Sleep(20);
+            }
+        }
+        throw new InvalidOperationException(
+            $"self-test: nothing listens on 127.0.0.1:{port} after {seconds} s"
+        );
     }
 
     private static void PumpUntil(Func<bool> condition, params NetManager[] managers)
