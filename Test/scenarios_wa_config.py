@@ -9,6 +9,8 @@ start (test host, 2026-11-28: ``voxel.compactEverySeconds`` stayed 0 on the WA, 
 P2-WA-CONFIG, WA + one regular node, Cluster-Simple, no client: the document gets a key no build knows together with
 ``voxel.compactEverySeconds``. Both nodes must refuse the push, both must hold the new value seconds later, and the WA
 must log the change and run a compaction without a restart.
+
+It also checks that node-1 takes its own config document back unchanged (SE-2331).
 """
 from __future__ import annotations
 
@@ -43,6 +45,18 @@ def p2_wa_config(bench) -> None:
     bench.cluster.post("/automatic/pause")
     selftest = _try(lambda: node_self_test(bench, "gateway-config-pull", node=WA), {}) or {}
     bench.check("WA self-test section `gateway-config-pull` passes", bool(selftest.get("ok")), json.dumps(selftest)[:400])
+
+    # SE-2331: a node takes its own config document back unchanged (Quasar's config editor and the bench's setup
+    # helpers GET it and PUT the whole document); a default its Normalize refuses turns that into a 400.
+    control = {item.node_id: item for item in bench.cluster.config.nodes}[NODE].control
+    document = _try(lambda: _node(bench, NODE, "/config"), {}) or {}
+    try:
+        bench.cluster._request("PUT", "/cluster/config", control, 30, document.get("values") or {})
+        put_back = "ok"
+    except Exception as error:  # noqa: BLE001 - the refusal is the failed check's detail
+        put_back = str(error)
+    bench.check(f"{NODE} accepts its own config document back ({len(document.get('values') or {})} keys)",
+                bool(document.get("values")) and put_back == "ok", put_back[:400])
 
     off = bench.cluster.handover_config({"voxel.compactAt": "", KEY: "0"})
     bench.record("config-off", off)
