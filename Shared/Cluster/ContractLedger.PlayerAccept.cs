@@ -297,6 +297,14 @@ internal static partial class ContractLedger
                 {
                     activating = true;
                     pending.AllowGrant = true;
+                    // SE-1923: the confirmation tells the World Authority when the package was granted.
+                    intent = intent with
+                    {
+                        Offer = intent.Offer with
+                        {
+                            Granted = ClusterRuntime.CatalogClusterMilliseconds(),
+                        },
+                    };
                     result = system.ActivateContract(player, contract, Station(), block.EntityId);
                     if (result == MyContractResults.Success)
                     {
