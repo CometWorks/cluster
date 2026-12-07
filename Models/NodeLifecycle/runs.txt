@@ -11,6 +11,10 @@ SelfFenceSelfClaim.cfg  NodeLifecycle.tla violates:OneSimulating       ci
 FixedStallKill.cfg      NodeLifecycle.tla violates:OneSimulating       ci
 MainLive.cfg            NodeLifecycle.tla pass                         ci
 FixedLive.cfg           NodeLifecycle.tla pass                         ci
+MainStall.cfg           NodeLifecycle.tla violates:ReachableNotDead    ci
+Stall.cfg               NodeLifecycle.tla pass                         ci
+StallTtl4.cfg           NodeLifecycle.tla pass                         ci
+StallLive.cfg           NodeLifecycle.tla pass                         manual
 HandoverMain.cfg        HandoverLease.tla violates:OneSimulating       ci
 HandoverSelfFence.cfg   HandoverLease.tla violates:RegistryKnowsLive   ci
 HandoverFixed.cfg       HandoverLease.tla pass                         ci
