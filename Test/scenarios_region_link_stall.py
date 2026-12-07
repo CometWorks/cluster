@@ -56,7 +56,8 @@ def _try(function, default=None):
         return default
 
 
-LEAK_AT_S = 11  # P2-REGION-LINK-LEAK: one liveness heartbeat of each surviving region node this far into the cut
+LEAK_AT_S = 14  # P2-REGION-LINK-LEAK: one liveness heartbeat of each surviving region node this far into the cut,
+# so the nodes' first heartbeat after the cut (about 2 s after it ends) comes under 90 s after it, as on the live hosts
 LEAKED = r"(node-\d+) epoch=\d+ reported again after (\d+\.\d) s of silence"
 
 
