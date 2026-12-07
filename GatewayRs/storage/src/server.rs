@@ -53,6 +53,9 @@ pub struct Server {
     /// and for callers that did not identify themselves (operator tools, older nodes), nothing is checked.
     pub registry: Option<Registry>,
     fenced: AtomicU64,
+    graced: AtomicU64,
+    /// The questions put to the Registry and what they took.
+    asks: Call,
     calls: [Call; kind::COUNT],
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
@@ -68,8 +71,18 @@ struct Caller {
     node: Option<(String, u64)>,
     /// The Registry called this epoch dead. An epoch never comes back, so it is not asked again.
     fenced: bool,
+    /// When the Registry last called it a member: at a write, or at one of the client's pings.
+    member_at: Option<Instant>,
+    /// When the Registry last gave no verdict. It is not asked again within a second, so a ping and a
+    /// write on one connection do not each wait out its timeout.
+    unanswered: Option<Instant>,
     link: Link,
 }
+
+/// A client pings every 2 seconds, so a member's verdict is at most this old when the Registry goes away.
+const PING: Duration = Duration::from_secs(2);
+/// The Registry's lease time when it has not said it.
+const LEASE: Duration = Duration::from_secs(10);
 
 /// Compares without an early exit, so timing does not reveal how much of a guess matched.
 fn same_token(given: &[u8], expected: &[u8]) -> bool {
@@ -116,6 +129,8 @@ impl Server {
             allow,
             registry: None,
             fenced: AtomicU64::new(0),
+            graced: AtomicU64::new(0),
+            asks: Call::default(),
             calls: Default::default(),
             bytes_in: AtomicU64::new(0),
             bytes_out: AtomicU64::new(0),
@@ -226,20 +241,61 @@ impl Server {
         Ok(Out::default().str(concat!("cluster-storage ", env!("CARGO_PKG_VERSION"))).u32(MAX_RECORD as u32).u32(CHUNK as u32).0)
     }
 
-    /// A write of a node that said who it is goes through only while the Registry counts that epoch as a
-    /// member. No verdict (the Registry is restarting or does not answer in time) refuses the write as
-    /// unavailable: the caller tries again, as it does when its link is down.
-    fn admit(&self, caller: &mut Caller) -> Result<(), Fail> {
-        let (Some(registry), Some((node, epoch))) = (&self.registry, &caller.node) else { return Ok(()) };
-        if !caller.fenced {
-            match registry.verdict(&mut caller.link, node, *epoch) {
-                Ok(Verdict::Member | Verdict::NoAnswer) => return Ok(()),
-                Ok(Verdict::Dead) => {
-                    eprintln!("fenced {node} epoch {epoch}: the Registry no longer has it as a member; its writes are refused");
-                    caller.fenced = true;
+    /// Asks the Registry about the caller and notes the answer. `None`: no verdict.
+    fn ask(&self, caller: &mut Caller) -> Option<Verdict> {
+        let (Some(registry), Some((node, epoch))) = (&self.registry, &caller.node) else { return Some(Verdict::NoAnswer) };
+        if caller.unanswered.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+            return None;
+        }
+        let started = Instant::now();
+        let answer = registry.verdict(&mut caller.link, node, *epoch);
+        let micros = started.elapsed().as_micros() as u64;
+        self.asks.count.fetch_add(1, Ordering::Relaxed);
+        self.asks.micros.fetch_add(micros, Ordering::Relaxed);
+        self.asks.worst.fetch_max(micros, Ordering::Relaxed);
+        self.asks.errors.fetch_add(answer.is_err() as u64, Ordering::Relaxed);
+        match answer {
+            Ok(verdict) => {
+                caller.unanswered = None;
+                match verdict {
+                    Verdict::Member => caller.member_at = Some(Instant::now()),
+                    Verdict::Dead if !caller.fenced => {
+                        eprintln!("fenced {node} epoch {epoch}: the Registry no longer has it as a member; its writes are refused");
+                        caller.fenced = true;
+                    }
+                    _ => {}
                 }
-                Err(error) => {
-                    eprintln!("no verdict on {node} epoch {epoch} from the Registry ({error}); write refused as unavailable");
+                Some(verdict)
+            }
+            Err(error) => {
+                if caller.unanswered.replace(Instant::now()).is_none() {
+                    eprintln!("no verdict on {node} epoch {epoch} from the Registry ({error})");
+                }
+                None
+            }
+        }
+    }
+
+    /// A write of a node that said who it is goes through only while the Registry counts that epoch as a
+    /// member. Without a verdict (the Gateway process is being replaced, or does not answer in time) the
+    /// last one stands for a while: the lease time less one ping. The Registry declares no node dead
+    /// sooner than a lease time after it last heard from it, and a node cut off from the main host gets
+    /// no verdict either, so by the time such a node is dead and back its verdict is older than that.
+    /// With no verdict that recent the write is refused as unavailable and the caller tries again.
+    fn admit(&self, caller: &mut Caller) -> Result<(), Fail> {
+        if self.registry.is_none() || caller.node.is_none() {
+            return Ok(());
+        }
+        if !caller.fenced {
+            match self.ask(caller) {
+                Some(Verdict::Member | Verdict::NoAnswer) => return Ok(()),
+                Some(Verdict::Dead) => {}
+                None => {
+                    let grace = caller.link.lease.unwrap_or(LEASE).saturating_sub(PING);
+                    if caller.member_at.is_some_and(|at| at.elapsed() <= grace) {
+                        self.graced.fetch_add(1, Ordering::Relaxed);
+                        return Ok(());
+                    }
                     return Err(Fail::Unavailable);
                 }
             }
@@ -253,7 +309,13 @@ impl Server {
         let store = &self.store;
         let out = Out::default();
         let reply = match kind {
-            kind::PING => out,
+            kind::PING => {
+                // Keeps the verdict of a node that writes seldom fresh, for the time the Registry is away.
+                if !caller.fenced && caller.node.is_some() && self.registry.is_some() {
+                    self.ask(caller);
+                }
+                out
+            }
             kind::IDENTIFY => {
                 *caller = Caller { node: Some((input.str()?.to_string(), input.u64()?)), ..Caller::default() };
                 out
@@ -343,7 +405,7 @@ impl Server {
             })
             .collect();
         format!(
-            "{{\"build\":\"cluster-storage {}\",\"uptimeSeconds\":{},\"entries\":{},\"openUploads\":{},\"connections\":{},\"refused\":{},\"fencedWrites\":{},\"bytesIn\":{},\"bytesOut\":{},\"residentBytes\":{},\"namespaces\":{{{}}},\"calls\":{{{}}}}}",
+            "{{\"build\":\"cluster-storage {}\",\"uptimeSeconds\":{},\"entries\":{},\"openUploads\":{},\"connections\":{},\"refused\":{},\"fencedWrites\":{},\"gracedWrites\":{},\"registryAsks\":{{\"count\":{},\"unanswered\":{},\"micros\":{},\"worstMicros\":{}}},\"bytesIn\":{},\"bytesOut\":{},\"residentBytes\":{},\"namespaces\":{{{}}},\"calls\":{{{}}}}}",
             env!("CARGO_PKG_VERSION"),
             self.started.elapsed().as_secs(),
             self.store.entries(),
@@ -351,6 +413,11 @@ impl Server {
             load(&self.connections),
             load(&self.refused),
             load(&self.fenced),
+            load(&self.graced),
+            load(&self.asks.count),
+            load(&self.asks.errors),
+            load(&self.asks.micros),
+            load(&self.asks.worst),
             load(&self.bytes_in),
             load(&self.bytes_out),
             resident_bytes(),

@@ -7514,6 +7514,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     Required(context, "node"),
                     long.Parse(Required(context, "epoch"))
                 );
+                // The service lets a member's last verdict stand for less than this while the Gateway is away.
+                context.Response.Headers["X-Lease-Ttl-Seconds"] =
+                    _registry.LeaseTtl.TotalSeconds.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture
+                    );
                 WriteJson(context, member ? 200 : 409, new { member });
                 return;
             }

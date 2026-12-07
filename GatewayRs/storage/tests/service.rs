@@ -504,7 +504,8 @@ impl FakeRegistry {
                             other => other,
                         };
                         let body = "{\"member\":true}";
-                        if write!(output, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).is_err() {
+                        // A lease of 3 s: the service lets a member's verdict stand for 1 s without the Registry.
+                        if write!(output, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nX-Lease-Ttl-Seconds: 3\r\nContent-Length: {}\r\n\r\n{body}", body.len()).is_err() {
                             return;
                         }
                     }
@@ -552,11 +553,25 @@ fn a_node_epoch_the_registry_declared_dead_cannot_write() {
     next.put("plugins/e/Homes/1.xml", Condition::Version(home), b"<Homes at='8'/>").unwrap().expect("the next epoch writes");
     tool.put("plugins/e/Homes/9.xml", Condition::Any, b"tool").unwrap().expect("a caller that is no node writes");
 
-    // No verdict is no write: the Registry answers an error, or closes the connection.
+    // The Registry goes away (it answers an error, or closes the connection), as while the Gateway process is
+    // replaced. A node it called a member a moment ago keeps writing for the lease time less a ping (1 s here).
     for answer in [503, 401, 1] {
+        registry.answer.store(0, Ordering::Relaxed);
+        next.ping().unwrap().unwrap(); // a ping refreshes the verdict
         registry.answer.store(answer, Ordering::Relaxed);
-        assert!(matches!(next.put("plugins/e/Homes/1.xml", Condition::Any, b"unverified"), Ok(Err(Refused(Status::Unavailable, _)))), "answer {answer}");
+        next.put("plugins/e/Homes/1.xml", Condition::Any, b"<Homes at='8' swap='1'/>").unwrap().unwrap_or_else(|refused| panic!("answer {answer}: a member's write during a short Registry outage: {refused:?}"));
     }
+    assert!(server.stats().contains("\"gracedWrites\":3"), "{}", server.stats());
+    // Past that, no verdict is no write.
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(matches!(next.put("plugins/e/Homes/1.xml", Condition::Any, b"unverified"), Ok(Err(Refused(Status::Unavailable, _)))), "after the grace");
+    // A node the Registry never called a member has no verdict to stand on, and a dead epoch gets none.
+    let mut unknown = connect(address);
+    unknown.identify("node 3", 1).unwrap().unwrap();
+    assert!(matches!(unknown.put("plugins/e/Homes/3.xml", Condition::Any, b"unverified"), Ok(Err(Refused(Status::Unavailable, _)))), "no verdict yet");
+    assert!(fenced(node.put("plugins/e/Homes/1.xml", Condition::Any, b"dead").map(|r| r.map(|_| ()))), "a dead epoch stays fenced while the Registry is away");
+    // A connection does not ask again within a second of an unanswered question.
+    std::thread::sleep(Duration::from_millis(1100));
     // A Registry from before the question (404) cannot fence: the service behaves as it did.
     registry.answer.store(404, Ordering::Relaxed);
     next.put("plugins/e/Homes/1.xml", Condition::Any, b"<Homes at='8' n='2'/>").unwrap().expect("an older Registry does not stop writes");

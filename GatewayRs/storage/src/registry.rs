@@ -26,7 +26,11 @@ pub struct Registry {
 
 /// A kept-alive connection to the Registry; each storage connection has its own.
 #[derive(Default)]
-pub struct Link(Option<BufReader<TcpStream>>);
+pub struct Link {
+    stream: Option<BufReader<TcpStream>>,
+    /// The Registry's lease time as its last answer gave it (`X-Lease-Ttl-Seconds`).
+    pub lease: Option<Duration>,
+}
 
 fn query_escape(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
@@ -41,9 +45,11 @@ impl Registry {
 
     /// Asks over `link`, once more on a fresh connection when a kept one turns out closed.
     pub fn verdict(&self, link: &mut Link, node: &str, epoch: u64) -> io::Result<Verdict> {
-        let kept = link.0.is_some();
+        let kept = link.stream.is_some();
         let status = match self.ask(link, node, epoch) {
-            Err(_) if kept => self.ask(link, node, epoch),
+            // The Registry closed the kept connection. A timeout is its answer for now: asking again would
+            // double the wait of the write behind this.
+            Err(error) if kept && !matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => self.ask(link, node, epoch),
             answer => answer,
         }?;
         match status {
@@ -57,21 +63,21 @@ impl Registry {
     fn ask(&self, link: &mut Link, node: &str, epoch: u64) -> io::Result<u16> {
         let result = self.exchange(link, node, epoch);
         if result.is_err() {
-            link.0 = None;
+            link.stream = None;
         }
         result
     }
 
     fn exchange(&self, link: &mut Link, node: &str, epoch: u64) -> io::Result<u16> {
-        if link.0.is_none() {
+        if link.stream.is_none() {
             let address = self.address.to_socket_addrs()?.next().ok_or_else(|| io::Error::other("no address"))?;
             let stream = TcpStream::connect_timeout(&address, TIMEOUT)?;
             stream.set_nodelay(true)?;
             stream.set_read_timeout(Some(TIMEOUT))?;
             stream.set_write_timeout(Some(TIMEOUT))?;
-            link.0 = Some(BufReader::new(stream));
+            link.stream = Some(BufReader::new(stream));
         }
-        let reader = link.0.as_mut().unwrap();
+        let reader = link.stream.as_mut().unwrap();
         let authorization = if self.token.is_empty() { String::new() } else { format!("Authorization: Bearer {}\r\n", self.token) };
         let request = format!("GET /registry/nodes/member?node={}&epoch={epoch} HTTP/1.1\r\nHost: {}\r\n{authorization}\r\n", query_escape(node), self.address);
         reader.get_mut().write_all(request.as_bytes())?;
@@ -92,12 +98,15 @@ impl Registry {
             if let Some(value) = header.strip_prefix("content-length:") {
                 length = value.trim().parse::<u64>().ok();
             }
+            if let Some(value) = header.strip_prefix("x-lease-ttl-seconds:") {
+                link.lease = value.trim().parse::<f64>().ok().filter(|seconds| *seconds >= 0.0).map(Duration::from_secs_f64);
+            }
             close |= header == "connection: close";
         }
         // The body says nothing the status did not. Without a length it cannot be skipped, so the connection goes.
         match length {
             Some(length) if !close => io::copy(&mut reader.take(length), &mut io::sink()).map(|_| ())?,
-            _ => link.0 = None,
+            _ => link.stream = None,
         }
         Ok(status)
     }
