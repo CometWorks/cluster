@@ -986,10 +986,14 @@ internal static partial class SelfTest
                     int toTarget = Array.LastIndexOf(frames, "target attach");
                     int detached =
                         toTarget < 0 ? -1 : Array.IndexOf(frames, "target detach", toTarget);
+                    // SE-2443: an import that fails at once cancels the switch before "target attach"; the client
+                    // then never left the source, and any source detach was followed by a source attach.
                     Check(
-                        toTarget >= 0
-                            && detached > toTarget
-                            && Array.LastIndexOf(frames, "source attach") > detached,
+                        toTarget < 0
+                            ? Array.LastIndexOf(frames, "source detach")
+                                <= Array.LastIndexOf(frames, "source attach")
+                            : detached > toTarget
+                                && Array.LastIndexOf(frames, "source attach") > detached,
                         point
                             + ": the client was attached to the source before it was detached from the target: "
                             + string.Join(", ", frames)
@@ -1620,6 +1624,60 @@ internal static partial class SelfTest
     /// its link comes up, and the client then moves to it. B: the target answers again before reconciliation and still
     /// has the client bound; reconciliation's discard (tombstone) goes with a fresh detach for it.
     /// </summary>
+    /// <summary>
+    /// SE-2468: after a persistence failure the Gateway tells the handover's nodes nothing more. A failed handover's
+    /// cleanup neither discards on the target nor thaws or releases the source, and reconciliation does not run: the
+    /// Registry's memory may hold what the disk never got, and the restart reconciles from the disk.
+    /// </summary>
+    private static void TestHandoverPersistenceFailClosed()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("handover-persistence-fail-closed: " + what);
+        }
+        ScriptedHandover? scripted = null;
+        using (
+            scripted = new ScriptedHandover(
+                (call, _) =>
+                {
+                    // The target answers its status probe with an unknown transfer: reachable, so reconciliation
+                    // would decide to abort and discard there.
+                    if (call == "target status")
+                        return 404;
+                    if (call != "target import")
+                        return 200;
+                    typeof(GatewayRegistry)
+                        .GetField(
+                            "_persistenceFailure",
+                            BindingFlags.NonPublic | BindingFlags.Instance
+                        )!
+                        .SetValue(scripted!.Registry, new IOException("injected flush failure"));
+                    return 500;
+                }
+            )
+        )
+        {
+            Exception? failure = scripted.Handover();
+            Console.WriteLine(
+                $"handover-persistence-fail-closed: failure={failure?.GetType().Name ?? "none"} "
+                    + $"calls=[{string.Join(", ", scripted.Calls)}]"
+            );
+            Check(failure != null, "the handover did not fail");
+            Check(scripted.Registry.PersistenceFailed, "the injected failure was not seen");
+            string[] cleanup = ["target discard", "source thaw", "source release"];
+            Check(
+                cleanup.All(call => scripted.Count(call) == 0),
+                "the failed handover's cleanup reached a node"
+            );
+            scripted.Reconcile();
+            Check(
+                cleanup.All(call => scripted.Count(call) == 0),
+                "reconciliation reached a node after the persistence failure"
+            );
+        }
+    }
+
     private static void TestHandoverCutKeepsClient()
     {
         static void Check(bool value, string what)
@@ -1764,9 +1822,14 @@ internal static partial class SelfTest
                     (call, _) =>
                     {
                         // Back, the target answers its status probe with an unknown transfer: reachable, so the abort
-                        // discards there.
+                        // discards there. The probe takes a moment, so two overlapping passes would both see it.
                         if (!Volatile.Read(ref cut))
-                            return call == "target status" ? 404 : 200;
+                        {
+                            if (call != "target status")
+                                return 200;
+                            Thread.Sleep(200);
+                            return 404;
+                        }
                         if (!call.StartsWith("target ", StringComparison.Ordinal))
                             return 200;
                         if (call != "target import")
@@ -1789,7 +1852,8 @@ internal static partial class SelfTest
                     detaches = b.SwitchFrames.Count(x => x == "target detach");
                 // The target answers again and still has the client bound.
                 Volatile.Write(ref cut, false);
-                b.Reconcile();
+                // SE-2443: two passes at once (the Gateway's own loop runs one every second) settle the record once.
+                Parallel.Invoke(b.Reconcile, b.Reconcile);
                 for (
                     int waited = 0;
                     waited < 50 && b.SwitchFrames.Count(x => x == "target detach") == detaches;

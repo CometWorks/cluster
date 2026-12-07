@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import signal
 import time
 
 from cluster import wait_until
@@ -26,7 +28,6 @@ from cluster import wait_until
 import netem
 import remote as multiregion
 from rigconfig import load
-from scenarios_recovery import _kill_gateway
 
 
 def _try(function, default=None):
@@ -34,6 +35,21 @@ def _try(function, default=None):
         return function()
     except Exception:  # noqa: BLE001 - a polled read that fails is "not yet"
         return default
+
+
+def _kill_gateway(bench) -> None:
+    """SIGKILL the Gateway alone and start it again on its registry folder (the multi-host start refuses a partial
+    start, so this uses Cluster.restart_gateway)."""
+    cluster = bench.cluster
+    pattern = f"ClusterRegistry.*{re.escape(str(cluster.config.root))}/gateway-registry"
+    pids = cluster._pgrep(pattern)
+    bench.check("the Gateway process is found", bool(pids), str(pids))
+    for pid in pids:
+        os.kill(pid, signal.SIGKILL)
+    wait_until(lambda: not cluster._pgrep(pattern) or None, 30, "the killed Gateway to exit")
+    cluster.restart_gateway()
+    cluster.wait_node_log("gateway", "Gateway listening", timeout=120)
+    wait_until(lambda: _try(lambda: cluster.get("/registry/nodes")) or None, 60, "the restarted Registry to answer")
 
 
 def p2_region_window_crash(bench) -> None:
@@ -73,7 +89,7 @@ def p2_region_window_crash(bench) -> None:
         netem.cut(config, True)
         cut = True
         held = wait_until(lambda: link() if link().get("state") == "held" else None, 60, "the window to open")
-        opened = held.get("opened")
+        opened = held.get("openedAt")
         time.sleep(3)  # well inside the hour's flush interval
         _kill_gateway(bench)
         restarted = time.time() - started
@@ -104,12 +120,12 @@ def p2_region_window_crash(bench) -> None:
         bench.record("window-crash", result)
         bench.check(
             "the window is held after the Gateway crash, with the time it opened before",
-            after.get("state") == "held" and after.get("opened") == opened,
+            after.get("state") == "held" and opened is not None and after.get("openedAt") == opened,
             json.dumps(result),
         )
         bench.check(
             f"the window ran out once, about {hold} s after it opened, not a window after the restart",
-            lost.get("state") == "lost" and lost.get("opened") == opened,
+            lost.get("state") == "lost" and opened is not None and lost.get("openedAt") == opened,
             json.dumps(result),
         )
         bench.exercised(restartedAfterS=round(restarted, 1), lostAfterS=lost_after)

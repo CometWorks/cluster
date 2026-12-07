@@ -11,7 +11,8 @@ Gateway and run on. It checks the one-live-copy invariant across both models
 ([The combined check](#the-combined-check)).
 
 The model shows that the code does not stop a node whose lease lapsed, which the Handover model
-assumes, and it found two smaller defects. See [Findings](#findings).
+assumes, and it found two smaller defects. It also reproduces SE-2298, a long pass in the Registry
+that killed the nodes whose heartbeats waited behind it (F5). See [Findings](#findings).
 
 ## Sources
 
@@ -22,6 +23,7 @@ assumes, and it found two smaller defects. See [Findings](#findings).
   `RequireRegularActiveNode`, `ApplyExecutorObservations`, `SpawnBackoff`
 - `ClusterRegistry/DirectGateway.cs`: `StartLeaseExpiry`, the `/registry/nodes/heartbeat` route
 - `ClusterRegistry/LiveProcessHold.cs`, `MultiHost.cs` (`LeaseHeld`)
+- `ClusterRegistry/StallShield.cs` (`ShieldLeasesAfterStall`) and `PlanRetention`, the long pass of F5
 - `Shared/Cluster/PartitionPersistence.cs`: `RegistryLoop`, `NoteRegistryReachable`,
   `FenceForRejection`, `ReplicationLoop`, `LoadRecovery`, the lost-ownership discard in `Update`,
   `RegisterNodeAndClaims`, `VoxelBehindHoldsClaims`, `RecoveryLoading`
@@ -76,6 +78,7 @@ Where the documents and the code differ, the model follows the code:
 | `rnode[n]` | The Registry's row of node `n`: epoch, state (None before the first registration, Active, Closed, Empty, Dead), age of the node lease in ticks | §3.2, §4.1 | `NodeRegistration` (`Epoch`, `State`, `LeaseExpires`) |
 | `rpart` | The partition's ownership row: node, node epoch, generation, age of the partition lease. `"no node"` when released | §3.3 | `PartitionOwnership` |
 | `gwUp` | The Gateway process, which hosts the Registry, is up | §9.5 | process |
+| `stall` | 0 while the Registry answers. Above 0 while a long pass holds the Registry's lock, counting the ticks it has held it (1 + ticks) | | `GatewayRegistry._lock` |
 | `backoff[n]` | The slot waits out a spawn backoff | §9.8 | `NodeSlotPlan.RetryAt` |
 | `proc[n]` | The node process as it sees itself: Down, Starting (not registered), Up, Closed (told so by a heartbeat answer), Exiting (fenced or Empty, exit requested) | §3.2 | process, `m_closed`, `m_fenced`, `m_exitRequested` |
 | `epoch[n]` | The epoch the process registered at | §4.1 | `ClusterRuntime.RegistryNodeEpoch` |
@@ -111,6 +114,8 @@ and not frozen and `live[n] > 0`.
 | `Crash`, `Freeze`, `BeatStick`, `Resume` | The process dies; stops and later runs on; its persistence heartbeat loop hangs | §9.1, §9.2 | |
 | `LinkCut`, `LinkRestore` | The node's link to the Gateway | §4.4 | |
 | `GatewayCrash`, `GatewayStart` | The Gateway stops (a crash, a restart, or a Gateway swap onto another build, which exits on purpose); it comes back with its rows and expires nothing for one TTL | §9.5 | `_expiryHoldUntil`, `GatewaySwap.cs` |
+| `RegistryStall` | A long pass takes the Registry's lock, right after a sweep: no request is answered and no sweep runs, while the leases keep aging. Bounded by `MaxStalls` | | `PlanRetention` (F5), any long hold of `_lock` |
+| `RegistryStallEnd` | The pass lets go of the lock. With `StallShield`, a pass that held it for half a TTL or more is followed by a sweep that first renews every leased node and the partition for one TTL | | `ExpireLeases`, `ShieldLeasesAfterStall` |
 
 The heartbeat exchanges are single steps: the Registry's part and the node's part of one request
 happen together. A late or duplicated heartbeat adds nothing here, because the Registry compares
@@ -132,6 +137,11 @@ the epoch and the generation of each one and a renewal that arrives late only ma
 - A managed deployment releases the rows of a restarted incarnation at registration
   (`ReplaceRestartedIncarnation`). The model keeps them until they lapse or are claimed, as an
   unmanaged Registry does. Both let another node claim them at once.
+- A stall starts right after a sweep, when no lease has lapsed, and the shield renews every leased
+  row. The code renews the leases that were live at the previous sweep, up to 1 s (one tick) before
+  the stall began; a lease that lapses in that second is renewed too, and the model does not split
+  the tick. The code sees a stall as a sweep that comes half a TTL or more after the one before, on
+  the monotonic clock and on the Registry's clock both.
 - The World Authority's node row and its own lease are not modeled, and so neither are its warm
   standby (parked before it registers, with an identity receipt at epoch 0) and its heap watch.
 - A new process holds nothing. In the code a restarted node loads its assigned saves before it
@@ -152,6 +162,7 @@ the epoch and the generation of each one and a renewal that arrives late only ma
 | `SelfFence` | `main` | Proposed fix of F1: a node stops simulating once its persistence heartbeat has gone unanswered for one period less than the lease TTL, checked on every frame against its own clock, and runs on after the next answered heartbeat |
 | `StaleCopyFence` | `main` | Proposed fix of F2: the node closes an older copy of a partition when it is granted a claim of it, and the heartbeat compares copies and claims by generation |
 | `LapseIsFinal` (`HandoverLease.tla` only) | `main` | Proposed fix of F3: a lapsed lease is a Dead node at once, for every reader |
+| `StallShield` | `main` | Fix of F5 ([SE-2298](https://tasks.cometworks.se/tasks/SE-2298)): the sweep after a stall of half a TTL or more renews the leases first. When it is merged, remove the switch and `MainStall.cfg` |
 
 ## Properties
 
@@ -165,6 +176,7 @@ the epoch and the generation of each one and a renewal that arrives late only ma
 | S6 | `RegistryKnowsLive` | A node simulates the partition only as the Registry's owner at that generation: a node whose lease was given away has stopped |
 | S7 | `OneSimulating` | At most one node simulates the partition |
 | S8 | `NoClaimOverCopy` | A node is never granted a claim of a partition it still holds a copy of |
+| S9 | `ReachableNotDead` | A node that keeps its link, never freezes or sticks and is not stall-killed is never declared Dead, whatever the Registry is busy with |
 | L1 | `SuspectResolves` | A node whose lease lapsed heartbeats again or is declared Dead |
 | L2 | `ClosedLeaves` | A Closed node becomes Empty or Dead |
 | L3 | `DeadProcessEnds` | The process of a Dead or Empty incarnation goes away |
@@ -182,6 +194,9 @@ tries. It holds when `HoldAfter < TTL`. In the code the hold sets when a heartbe
 to 1 s (period) + 10 s (the HTTP timeout of the heartbeat's client) after the last answer, on a link
 that drops packets without refusing the connection. That is inside the launcher's 15 s lease and
 outside a lease of 11 s or less (finding F4).
+
+S9 is checked without link cuts, freezes, stuck loops and stall kills, the failures that are
+allowed to cost a node its lease.
 
 Liveness is checked under `FairSpec`: time passes, the loops of the nodes, the Registry and the
 executor run, and an outage ends (a cut link comes back, a frozen or stuck process resumes, the
@@ -234,6 +249,7 @@ the changes in between adds or removes a transition of the model; the maps above
 | PR 303, SE-2330 | A control request whose body stops arriving is closed after 15 s. Before, the node answered no control request while it still heartbeat, and the PR says it was declared dead after 180 s (that path was not read) | One cause less of a node that is Dead while it heartbeats, which is what `StallKill` stands for |
 | PR 325, SE-2155; PR 316, SE-2392 | Warm standby World Authority managed by Quasar; the heap watch acts on the live heap | Not modeled (World Authority) |
 | PR 313, SE-2388; PR 327, SE-2407; PR 284, SE-2263 | Saturated node shed; duplicate audit's releasing grace; handover waits for the voxel cuts | Balancing, the audit and the handover are outside this model |
+| SE-2298 | A sweep that comes half a TTL or more late renews the leases that were live at the previous sweep for one TTL before it expires anything | `RegistryStall`, `RegistryStallEnd` and `StallShield` (F5) |
 
 The four findings below were read again at `4d84a7d`: the code they rest on is unchanged.
 
@@ -241,29 +257,38 @@ The four findings below were read again at `4d84a7d`: the code they rest on is u
 
 2026-12-05, sirius (Linux), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. All runs have two
 nodes. Constants are `TTL`, `HoldAfter`, then the budgets: crashes, faults (freeze or stuck loop),
-stall kills, link cuts, Gateway crashes, spawn failures, closes. The safety runs use node symmetry
+stall kills, link cuts, Gateway crashes, spawn failures, closes, Registry stalls. The safety runs use node symmetry
 and `GenBound`. The rows not marked CI are the manual runs.
 
 Run again on 2026-12-06 after the update to `main` at `4d84a7d` (same host and settings): 18 of 18
 as expected, the runs that pass with the same state counts as in the tables, the CI set in about
 40 s, `MainLarge` in 217 s and `FixedLarge` in 98 s.
 
+Run again on 2026-12-07 for SE-2298 (sirius, Linux, 4 workers, 4 GB heap, the host busy with other
+work): every configuration without stalls gives the same state counts as before. `Fixed.cfg` and
+`FixedLarge.cfg` now have a stall and the shield; the new rows are `MainStall`, `Stall`,
+`StallTtl4` and `StallLive`. Times in the new rows are from that busy host.
+
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| `Main.cfg` (CI) | 2, 1; 1, 1, 1, 1, 0, 0, 0 | `main` | S1, S2, S4 | pass | 6,197,737, 994,282 | 5 s |
-| `Fixed.cfg` (CI) | 3, 2; 1, 1, 0, 1, 0, 0, 0 | both fixes | S1, S2, S4, S6, S7, S8 | pass | 1,232,375, 229,803 | 2 s |
-| `Hold.cfg` (CI) | 2, 1; 1, 0, 0, 1, 1, 0, 1 | `StaleCopyFence` | S5 | pass | 1,987,007, 412,806 | 2 s |
-| `HoldLate.cfg` (CI) | 2, 2; 0, 0, 0, 1, 0, 0, 0 | `StaleCopyFence` | S5 | violated in 6 steps | 553, 175 | 1 s |
-| `MainZombie.cfg` (CI) | 2, 1; 0, 0, 0, 1, 0, 0, 0 | `main` | S6 | violated in 7 steps | 463, 115 | 1 s |
-| `MainTwoCopies.cfg` (CI) | 2, 1; 0, 0, 0, 1, 0, 0, 0 | `main` | S7 | violated in 8 steps | 530, 168 | 1 s |
-| `MainSelfClaim.cfg` (CI) | 2, 1; 0, 1, 0, 0, 0, 0, 0 | `main` | S8 | violated in 8 steps | 737, 247 | 1 s |
-| `MainSuspectGrant.cfg` (CI) | 2, 1; 0, 1, 0, 0, 0, 0, 0 | `main` | S3 | violated in 11 steps | 2,136, 536 | 1 s |
-| `SelfFenceSelfClaim.cfg` (CI) | 3, 2; 0, 1, 0, 1, 0, 0, 0 | `SelfFence` | S7 | violated in 22 steps | 135,173, 28,162 | 1 s |
-| `FixedStallKill.cfg` (CI) | 3, 2; 0, 0, 1, 0, 0, 0, 0 | both fixes | S7 | violated in 5 steps | 378, 137 | 1 s |
-| `MainLive.cfg` (CI) | 2, 1; 1, 0, 0, 0, 0, 0, 1 | `main` | L1 to L5 | pass | 47,109, 9,697 | 3 s |
-| `FixedLive.cfg` (CI) | 3, 2; 1, 0, 0, 1, 0, 0, 0 | both fixes | L1 to L5 | pass | 128,764, 26,274 | 4 s |
-| `MainLarge.cfg` | 2, 1; 1, 1, 1, 1, 1, 1, 1 | `main` | S1, S2, S4 | pass | 391,198,304, 66,498,612 | 236 s |
-| `FixedLarge.cfg` | 3, 2; 1, 1, 0, 1, 1, 1, 1 | both fixes | S1, S2, S4, S6, S7, S8 | pass | 158,031,051, 29,925,563 | 97 s |
+| `Main.cfg` (CI) | 2, 1; 1, 1, 1, 1, 0, 0, 0, 0 | `main` | S1, S2, S4 | pass | 6,197,737, 994,282 | 5 s |
+| `Fixed.cfg` (CI) | 3, 2; 1, 1, 0, 1, 0, 0, 0, 1 | all three fixes | S1, S2, S4, S6, S7, S8 | pass | 6,665,701, 1,310,015 | 23 s |
+| `Hold.cfg` (CI) | 2, 1; 1, 0, 0, 1, 1, 0, 1, 0 | `StaleCopyFence` | S5 | pass | 1,987,007, 412,806 | 2 s |
+| `HoldLate.cfg` (CI) | 2, 2; 0, 0, 0, 1, 0, 0, 0, 0 | `StaleCopyFence` | S5 | violated in 6 steps | 553, 175 | 1 s |
+| `MainZombie.cfg` (CI) | 2, 1; 0, 0, 0, 1, 0, 0, 0, 0 | `main` | S6 | violated in 7 steps | 463, 115 | 1 s |
+| `MainTwoCopies.cfg` (CI) | 2, 1; 0, 0, 0, 1, 0, 0, 0, 0 | `main` | S7 | violated in 8 steps | 530, 168 | 1 s |
+| `MainSelfClaim.cfg` (CI) | 2, 1; 0, 1, 0, 0, 0, 0, 0, 0 | `main` | S8 | violated in 8 steps | 737, 247 | 1 s |
+| `MainSuspectGrant.cfg` (CI) | 2, 1; 0, 1, 0, 0, 0, 0, 0, 0 | `main` | S3 | violated in 11 steps | 2,136, 536 | 1 s |
+| `SelfFenceSelfClaim.cfg` (CI) | 3, 2; 0, 1, 0, 1, 0, 0, 0, 0 | `SelfFence` | S7 | violated in 22 steps | 135,173, 28,162 | 1 s |
+| `FixedStallKill.cfg` (CI) | 3, 2; 0, 0, 1, 0, 0, 0, 0, 0 | `SelfFence`, `StaleCopyFence` | S7 | violated in 5 steps | 378, 137 | 1 s |
+| `MainLive.cfg` (CI) | 2, 1; 1, 0, 0, 0, 0, 0, 1, 0 | `main` | L1 to L5 | pass | 47,109, 9,697 | 3 s |
+| `FixedLive.cfg` (CI) | 3, 2; 1, 0, 0, 1, 0, 0, 0, 0 | `SelfFence`, `StaleCopyFence` | L1 to L5 | pass | 128,764, 26,274 | 4 s |
+| `MainStall.cfg` (CI) | 2, 1; 0, 0, 0, 0, 0, 0, 0, 1 | `main` | S9 | violated in 8 steps | 326, 114 | 2 s |
+| `Stall.cfg` (CI) | 2, 1; 1, 0, 0, 0, 1, 0, 1, 2 | `StallShield` | S1, S2, S4, S9 | pass | 937,916, 216,737 | 6 s |
+| `StallTtl4.cfg` (CI) | 4, 1; 0, 0, 0, 0, 1, 0, 1, 2 | `StallShield` | S1, S2, S4, S9 | pass | 286,430, 72,602 | 3 s |
+| `StallLive.cfg` | 2, 1; 1, 0, 0, 0, 0, 0, 1, 1 | `StallShield` | L1 to L5 | pass | 321,544, 75,961 | 38 s |
+| `MainLarge.cfg` | 2, 1; 1, 1, 1, 1, 1, 1, 1, 0 | `main` | S1, S2, S4 | pass | 391,198,304, 66,498,612 | 236 s |
+| `FixedLarge.cfg` | 3, 2; 1, 1, 0, 1, 1, 1, 1, 1 | all three fixes | S1, S2, S4, S6, S7, S8 | pass | 585,780,325, 110,099,596 | 1,747 s (6 workers, 8 GB) |
 
 The combined model (`HandoverLease.tla`): two nodes, one transfer, one node crash, one Gateway
 crash, one spurious failure, one cut, the three Handover fixes on.
@@ -275,7 +300,7 @@ crash, one spurious failure, one cut, the three Handover fixes on.
 | `HandoverFixed.cfg` (CI) | `SelfFence`, `LapseIsFinal` | S1 to S4, S6 | pass | 12,574,142, 2,539,716 | 14 s |
 | `HandoverStagedCopy.cfg` (CI) | `SelfFence`, `LapseIsFinal` | S5 | violated in 13 steps | 221,974, 71,648 | 1 s |
 
-The CI set is 16 runs and takes about 40 s here. The state counts of the runs that end in a
+The CI set is 19 runs and took about 40 s here before SE-2298 (about 3 min on the busy host after it). The state counts of the runs that end in a
 violation vary a little between runs, and so do the length and the steps of their traces.
 
 `TTL = 2` is the smallest lease that tells "lapsed" from "one heartbeat late". The runs with
@@ -353,6 +378,26 @@ set its hold. In the code the hold of a node on a silently dropping link sets up
 last answered heartbeat (1 s period, 10 s HTTP timeout), so it precedes the release with the
 launcher's 15 s lease and not with `GatewayRegistry`'s own default of 10 s. Nothing ties the two
 numbers together.
+
+### F5. A long pass in the Registry kills the nodes it kept waiting (S9)
+
+Ticket: [SE-2298](https://tasks.cometworks.se/tasks/SE-2298), fixed by `StallShield`
+
+`MainStall.cfg` (8 steps): a node heartbeats, a pass takes the Registry's lock, a tick passes and
+the node's lease lapses while its heartbeat waits. The pass lets go, the sweep gets the lock before
+the heartbeat and declares the node Dead, and the heartbeat is answered 409. Found in a rehearsal of
+the live backup's restore: on the first load `PlanRetention` brought about 99,000 archived
+partitions back into memory and held the lock for 16 s, past the World Authority's 10 s lease, and
+the WA exited on the 409. `Monitor` is not fair, so which waiter gets the lock first is luck.
+
+With `StallShield` S9 holds, with the other properties, in `Stall.cfg` (two stalls, a node crash,
+a Gateway crash and a close), in `StallTtl4.cfg` (`TTL = 4`, where a stall of one tick stays under
+the threshold and is not shielded) and in `Fixed.cfg`. `StallLive.cfg` checks L1 to L5 with a stall.
+
+The self-test `lease-stall-shield` replays it in the code: a pass holds the lock for 3 s against a
+2 s lease while the sweep loop waits. Without the shield the next heartbeat gets "Node 'wa-1' epoch
+1 is dead"; with it both nodes stay Active, and the WA, once it stops heartbeating, is Dead one TTL
+later.
 
 ### The combined check: a node cut off during a handover
 
