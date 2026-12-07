@@ -280,16 +280,16 @@ The registry now persists to `registry.db`, a SQLite database in WAL mode with `
   durable before the source is frozen, and its Commit before the Gateway tells the target to commit
   and the source to release; a Commit whose write fails is undone in memory and throws, so the
   Gateway thaws the source. A node registration is durable before its epoch is answered, so an epoch
-  is never handed out twice. With a persist interval above 0 these writes skip the store audit
-  (below): it reads every live partition row under the registry lock, a cost each handover and
-  registration would pay, and a Commit's inside the handover's blackout. The interval flush still
-  audits, but a minute whose only changes were such writes leaves it nothing to write, so no audit
-  runs in it.
+  is never handed out twice. These writes run the store audit (below) at most once a persist
+  interval: it reads every live partition row under the registry lock, a cost each handover and
+  registration would otherwise pay, a Commit's inside the handover's blackout. They also write what
+  the interval flush would have, so on a busy cluster they are most of the writes, and the audit
+  still runs about once a minute.
 - **Completeness of change tracking.**
   - The self-test reloads the store after EVERY write in every section and compares it,
     property by property, with the live state. It was shown to fail by removing one `Touch`.
-  - In production, every write but those of the commit points above also audits the live partition
-    rows and a rotating slice of every table: stored bytes against the live serialisation (`CLUSTER_STORE_AUDIT_BUDGET`, default 50
+  - In production, every write (the commit points above at most once a persist interval) also
+    audits the live partition rows and a rotating slice of every table: stored bytes against the live serialisation (`CLUSTER_STORE_AUDIT_BUDGET`, default 50
     rows per table).
   - A row changed without being recorded is logged (`WARNING: registry store audit: ...`) and
     repaired by the next write.

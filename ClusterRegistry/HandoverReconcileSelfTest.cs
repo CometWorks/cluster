@@ -691,12 +691,12 @@ internal static partial class SelfTest
                 string path = context.Request.Url!.AbsolutePath;
                 requests.Add(path);
                 // The write fails while the probe is in flight, after the pass has started.
-                if (failing is { PersistenceFailed: false })
+                if (Volatile.Read(ref failing) is { PersistenceFailed: false } closing)
                 {
-                    failing.CloseStoreForSelfTest();
+                    closing.CloseStoreForSelfTest();
                     try
                     {
-                        failing.Flush();
+                        closing.Flush();
                     }
                     catch (Exception) { }
                 }
@@ -767,7 +767,7 @@ internal static partial class SelfTest
             }
             registry.ExpireLeases();
             Check(!registry.HasLiveNode(source.Node, source.Epoch), "the source is dead");
-            failing = registry;
+            Volatile.Write(ref failing, registry);
             (
                 (Task)
                     typeof(DirectGateway)
