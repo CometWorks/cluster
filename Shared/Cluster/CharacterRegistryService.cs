@@ -566,24 +566,24 @@ public static class CharacterRegistryService
         )
         {
             Live.TryGetValue(identityId, out Instance registered);
-            // The body the player controls wins over a merely registered one. Registered-first alone elected
-            // a body recovered from a save over the one its player had just rejoined in: w32 2026-09-25 21:45,
-            // pilot-85's old body 72057608080589363 came back with partition 251540, the rejoin at 21:57:53
-            // spawned 72057608265050339, and every pass then ordered the LIVE body despawned (refused: "is
-            // being controlled", "belongs to an online player") while the orphan stayed. Registered still
-            // breaks ties, which keeps a handover (same entity id on both sides) re-electing the same body.
-            List<(string Node, Entry Entry)> candidates = bodies
-                .Where(body => body.Entry.Current)
-                .ToList();
-            if (candidates.Count == 0)
-                candidates = bodies;
-            (string Node, Entry Entry) elected = candidates.FirstOrDefault(body =>
-                registered != null && body.Entry.EntityId == registered.CharacterEntityId
+            // w32 2026-09-25 21:45: registered-first elected pilot-85's body recovered from a save over the one
+            // he had just rejoined in, and every pass ordered the LIVE body despawned. SE-2341: a corpse is not a
+            // duplicate. See CharacterElection.
+            (CharacterElection.Body choice, CharacterElection.Body[] duplicates) =
+                CharacterElection.Elect(
+                    bodies
+                        .Select(body => new CharacterElection.Body(
+                            body.Node,
+                            body.Entry.EntityId,
+                            body.Entry.Dead,
+                            body.Entry.Current
+                        ))
+                        .ToList(),
+                    registered?.CharacterEntityId ?? 0
+                );
+            (string Node, Entry Entry) elected = bodies.First(body =>
+                body.Node == choice.Node && body.Entry.EntityId == choice.EntityId
             );
-            if (elected.Entry == null)
-                // Nothing registered survives: adopt the newest body. Ties break on the entity id so two
-                // nodes reporting in either order elect the same one.
-                elected = candidates.OrderByDescending(body => body.Entry.EntityId).First();
             Live[identityId] = new Instance(
                 identityId,
                 elected.Entry.Dead ? "Offline"
@@ -598,9 +598,10 @@ public static class CharacterRegistryService
             );
             if (elected.Entry.Settings != null)
                 Record[identityId] = elected.Entry.Settings;
-            foreach ((string node, Entry entry) in bodies)
-                if (entry.EntityId != elected.Entry.EntityId)
-                    despawn.Add(new DespawnOrder(node, entry.EntityId, identityId, "duplicate"));
+            foreach (CharacterElection.Body duplicate in duplicates)
+                despawn.Add(
+                    new DespawnOrder(duplicate.Node, duplicate.EntityId, identityId, "duplicate")
+                );
         }
         foreach (
             long gone in Live

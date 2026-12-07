@@ -17,6 +17,8 @@ P2-HANGAR-DUPE, one ship per case, each at its own spot:
   remote    the ship is alone in its partition and the player stores it by name from elsewhere on the node
   seated    the player sits in the ship and stores it; the close puts the body out
   beside    the player stands by the ship, in its partition, and stores it; the partition keeps the body
+  dies      as beside, then the player dies before the partition's next save (SE-2458): a dead body is not
+            saved, so the partition loses its last member while its newest save still holds the ship
 then
   leave     the client disconnects; each partition's row and saves are recorded while it settles
   absorbed  node-2 starts and node-1 is closed: it drains and releases what it holds
@@ -53,7 +55,8 @@ SOURCE, TARGET = "node-1", "node-2"
 NODES = [SOURCE, TARGET]
 FAR = 600_000.0
 SPOT_GAP = 40_000.0
-CASES = [c for c in os.environ.get("SE2039_CASES", "remote,seated,beside").split(",") if c]
+# dies leaves the player dead: it goes last
+CASES = [c for c in os.environ.get("SE2039_CASES", "remote,seated,beside,dies").split(",") if c]
 # How long the partitions are watched after the player left
 SETTLE = int(os.environ.get("SE2039_SETTLE", "30"))
 HANGAR_CFG = (
@@ -210,7 +213,8 @@ def run(bench) -> None:
             now = members()
             partition = now.get(grid, (None, None))[1]
             others = {k for k, v in now.items() if v[1] == partition} - {grid}
-            fits = {"remote": not others, "beside": others == {character}, "seated": others <= {character}}[case]
+            fits = {"remote": not others, "beside": others == {character}, "dies": others == {character},
+                    "seated": others <= {character}}[case]  # fmt: skip
             return (partition, sorted(others)) if partition and fits else None
 
         try:
@@ -241,6 +245,14 @@ def run(bench) -> None:
 
         # -- store ---------------------------------------------------------------------------------
         reply = hangar(api, f"save {grid}")  # by id: the SDK keeps only the first word of a name
+        if case == "dies":
+            # At once, before the partition's next save: its newest save must still hold the ship when the body
+            # leaves the census, or the case shows nothing
+            newest = (saves(partition) or [{}])[-1]
+            killed = cluster.node(SOURCE, f"/respawn-test-kill?userId={CLIENT_ID}", "POST")
+            bench.check("dies store: the player died while the newest save still held the ship",
+                        killed.get("killed") and (newest.get("Entities") or 0) >= len(want),
+                        json.dumps({"killed": killed, "newest": newest})[:400])  # fmt: skip
         try:
             wait_until(lambda: grid not in members(), 30, "the ship out of the world")
             gone = True
