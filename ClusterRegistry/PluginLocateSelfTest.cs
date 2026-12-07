@@ -209,7 +209,9 @@ internal static partial class SelfTest
             Assert(Remembered(20_000) is null);
             // 23,510 m is 500 m past 47's D, but within the D + m node-1 simulates it with.
             Assert(Remembered(23_510) is null);
-            Assert(Remembered(2_000) is { Partition: 42, Online: true });
+            Assert(
+                Remembered(2_000) is { Coverage: PluginLocateWire.Coverage.Online, Partition: 42 }
+            );
             // A pass that lists nothing yet: an offline row is still near within D + m, for its claim to be checked.
             Assert(
                 PluginLocate.Answer(
@@ -238,7 +240,7 @@ internal static partial class SelfTest
                     4000,
                     speed
                 )
-                    is { Partition: 0, OfflineNear: [60] }
+                    is { Coverage: PluginLocateWire.Coverage.None, OfflineNear: [60] }
             );
             // 46 claimed by node-1 while its row stays offline (until the node reports it loaded): being simulated,
             // and it covers 50,000 m too, behind 44.
@@ -273,10 +275,17 @@ internal static partial class SelfTest
                         is null
                 );
             // The reply: the Gateway's (above) reads back; any other shape is no answer.
-            Assert(PluginLocateWire.ReadReply(Locate(1_000).Payload) == ("Online", 42UL, "node-1"));
-            Assert(PluginLocateWire.ReadReply(Locate(1_000_000).Payload) == ("None", 0UL, null));
             Assert(
-                PluginLocateWire.ReadReply(PluginLocateWire.Offline(44)) == ("Offline", 44UL, null)
+                PluginLocateWire.ReadReply(Locate(1_000).Payload)
+                    == (PluginLocateWire.Coverage.Online, 42UL, "node-1")
+            );
+            Assert(
+                PluginLocateWire.ReadReply(Locate(1_000_000).Payload)
+                    == (PluginLocateWire.Coverage.None, 0UL, null)
+            );
+            Assert(
+                PluginLocateWire.ReadReply(PluginLocateWire.Offline(44))
+                    == (PluginLocateWire.Coverage.Offline, 44UL, null)
             );
             foreach (
                 string malformed in new[]

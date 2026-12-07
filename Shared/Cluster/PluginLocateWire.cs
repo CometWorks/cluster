@@ -37,25 +37,43 @@ internal static class PluginLocateWire
             ? (x, y, z, radius)
             : null;
 
-    internal static byte[] Online(ulong partition, string node) => Reply("Online", partition, node);
+    /// <summary>The answer, named on the wire as PluginSdk's PluginPointCoverage.</summary>
+    internal enum Coverage
+    {
+        None,
+        Online,
+        Offline,
+    }
 
-    internal static byte[] Offline(ulong partition) => Reply("Offline", partition, null);
+    internal static byte[] Online(ulong partition, string node) =>
+        Reply(Coverage.Online, partition, node);
 
-    internal static byte[] None() => Reply("None", 0, null);
+    internal static byte[] Offline(ulong partition) => Reply(Coverage.Offline, partition, null);
 
-    private static byte[] Reply(string coverage, ulong partition, string? node) =>
-        JsonSerializer.SerializeToUtf8Bytes(new Placement(coverage, partition, node));
+    internal static byte[] None() => Reply(Coverage.None, 0, null);
 
-    /// <summary>The reply's coverage, partition and node, or null when it is malformed or not shaped as its coverage
-    /// says.</summary>
-    internal static (string Coverage, ulong Partition, string? Node)? ReadReply(byte[]? payload) =>
-        Read<Placement>(payload) is { Coverage: string coverage, Partition: ulong partition } reply
+    private static byte[] Reply(Coverage coverage, ulong partition, string? node) =>
+        JsonSerializer.SerializeToUtf8Bytes(new Placement(coverage.ToString(), partition, node));
+
+    /// <summary>The reply's coverage, partition and node, or null when it is malformed (a coverage not named exactly)
+    /// or not shaped as its coverage says.</summary>
+    internal static (Coverage Coverage, ulong Partition, string? Node)? ReadReply(
+        byte[]? payload
+    ) =>
+        Read<Placement>(payload) is { Coverage: string name, Partition: ulong partition } reply
+        && name switch
+        {
+            nameof(Coverage.Online) => Coverage.Online,
+            nameof(Coverage.Offline) => Coverage.Offline,
+            nameof(Coverage.None) => Coverage.None,
+            _ => (Coverage?)null,
+        }
+            is { } coverage
         && coverage switch
         {
-            "Online" => partition != 0 && reply.Node != null,
-            "Offline" => partition != 0 && reply.Node == null,
-            "None" => partition == 0 && reply.Node == null,
-            _ => false,
+            Coverage.Online => partition != 0 && reply.Node != null,
+            Coverage.Offline => partition != 0 && reply.Node == null,
+            _ => partition == 0 && reply.Node == null,
         }
             ? (coverage, partition, reply.Node)
             : null;

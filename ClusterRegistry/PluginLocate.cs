@@ -14,9 +14,13 @@ internal static class PluginLocate
     // Passes come every few seconds; an older one means they stalled: a silent node, a pause, a long handover.
     internal const double FreshSeconds = 15;
 
-    /// <summary>What a lookup found: the covering partition (0 = none) and whether it is online, plus the offline rows
-    /// within reach, which LocateReply refuses when a node has claimed one.</summary>
-    internal sealed record Found(ulong Partition, bool Online, ulong[] OfflineNear);
+    /// <summary>What a lookup found: its coverage and the covering partition (0 for None), plus the offline rows within
+    /// reach, which LocateReply refuses when a node has claimed one.</summary>
+    internal sealed record Found(
+        PluginLocateWire.Coverage Coverage,
+        ulong Partition,
+        ulong[] OfflineNear
+    );
 
     /// <summary>
     /// The partition at the sphere in an occupancy, or null when the lookup may not answer, since a wrong answer would
@@ -51,7 +55,9 @@ internal static class PluginLocate
         );
         bool covered = best?.Outside(syncDistance) < 0;
         if (covered && !best!.Occupant.Offline)
-            return occupancy.AgeSeconds <= FreshSeconds ? new(best.Occupant.Id, true, []) : null;
+            return occupancy.AgeSeconds <= FreshSeconds
+                ? new(PluginLocateWire.Coverage.Online, best.Occupant.Id, [])
+                : null;
         var near = measured
             .Where(m =>
                 m.Outside(simulated)
@@ -60,7 +66,11 @@ internal static class PluginLocate
             .Select(m => m.Occupant)
             .ToArray();
         return occupancy.Complete && near.All(o => o.Offline)
-            ? new(covered ? best!.Occupant.Id : 0, false, [.. near.Select(o => o.Id)])
+            ? new(
+                covered ? PluginLocateWire.Coverage.Offline : PluginLocateWire.Coverage.None,
+                covered ? best!.Occupant.Id : 0,
+                [.. near.Select(o => o.Id)]
+            )
             : null;
     }
 }
@@ -72,10 +82,14 @@ internal sealed partial class DirectGateway
         PluginLocate.PerSecond
     );
 
-    /// <summary>PluginSdk LocatePointAsync: the request, the caller's node (before the budget, so a fenced node costs
-    /// neither budget nor geometry), the budget and the geometry outside the registry lock, which then checks the
-    /// caller's node again and the owners. The geometry takes the lock to copy the live partition rows, and the offline
-    /// rows when they changed.</summary>
+    /// <summary>PluginSdk LocatePointAsync, in this order:
+    /// <list type="number">
+    /// <item>the request (Invalid);</item>
+    /// <item>the caller's node (Fenced), so a fenced node costs neither budget nor geometry;</item>
+    /// <item>the budget (Capacity);</item>
+    /// <item>the geometry, outside the registry lock but for copying its rows (PluginLocate.Answer);</item>
+    /// <item>under the lock, the caller's node again, claims and owners, and the reply (LocatePlugin).</item>
+    /// </list></summary>
     internal PluginResult LocatePoint(PluginRequest request)
     {
         if (_registry is null)
@@ -90,24 +104,16 @@ internal sealed partial class DirectGateway
             return PluginResult.Failure(PluginResultCode.Fenced);
         if (!_pluginLocates.Accept(request.Plugin, DateTimeOffset.UtcNow))
             return PluginResult.Failure(PluginResultCode.Capacity);
-        // A registry is built only with an admission (the constructor).
-        double syncDistance = _options.Admission!.SyncDistance;
-        // D + m, configuration: any recent pass's reports carry it.
-        double simulated =
-            _lastPartitionReports
-                ?.Reports.Select(r => r.Report.SyncDistance + r.Report.Margin)
-                .DefaultIfEmpty(syncDistance)
-                .Max()
-            ?? syncDistance;
         return
-            OccupancyNow() is { } occupancy
+            OccupancyNow() is var (occupancy, simulated)
             && PluginLocate.Answer(
                 occupancy,
                 x,
                 y,
                 z,
                 radius,
-                syncDistance,
+                // A registry is built only with an admission (the constructor).
+                _options.Admission!.SyncDistance,
                 simulated,
                 LookaheadMaxSpeed
             )
@@ -119,7 +125,7 @@ internal sealed partial class DirectGateway
 
 internal sealed partial class GatewayRegistry
 {
-    /// <summary>Whether the caller's node may ask: checked before the budget, and again by LocatePlugin.</summary>
+    /// <summary>Whether the caller's node may ask: checked before the budget, and again under the lock that answers.</summary>
     internal bool LocateCallerReady(PluginRequest request)
     {
         lock (_lock)
@@ -140,12 +146,9 @@ internal sealed partial class GatewayRegistry
     internal PluginResult LocatePlugin(PluginRequest request, PluginLocate.Found found)
     {
         lock (_lock)
-        {
-            EnsurePersistenceHealthy();
-            if (!PluginNodeReady(request.Node, request.Incarnation))
-                return PluginResult.Failure(PluginResultCode.Fenced);
-            return LocateReply(found);
-        }
+            return LocateCallerReady(request)
+                ? LocateReply(found)
+                : PluginResult.Failure(PluginResultCode.Fenced);
     }
 
     private PluginResult LocateReply(PluginLocate.Found found)
@@ -157,9 +160,9 @@ internal sealed partial class GatewayRegistry
             )
         )
             return PluginResult.Failure(PluginResultCode.Unavailable);
-        if (found.Partition == 0)
+        if (found.Coverage == PluginLocateWire.Coverage.None)
             return Placement(PluginLocateWire.None());
-        if (!found.Online)
+        if (found.Coverage == PluginLocateWire.Coverage.Offline)
             return Placement(PluginLocateWire.Offline(found.Partition));
         var owner = ResolvePluginOwner(
             new PluginTarget { Kind = PluginTargetKind.Partition, Partition = found.Partition }
