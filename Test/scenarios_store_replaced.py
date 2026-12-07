@@ -12,6 +12,10 @@ node-1 is killed and stays down until the Registry has its epoch as Dead.
 * ``P2-STORE-PAY-REPLACED-SYNC`` (``store.asyncPayments=false``, the blocking reserve): node-1 reserves 100 SC and
   finishes the trade, and is killed before its credit (the worker waits). The World Authority refunds the payer, since
   it cannot know whether the node's trade outlived the node: payer 1,000, payee 0. Before: payer 900, payee 0.
+* ``P2-STORE-PAY-RESTARTED-LATE``: as the blocking row, but once the World Authority has refunded, node-1 starts again
+  on its data root. Its journal has the trade and replays the credit, so the World Authority charges the payer again
+  and lets the credit through: payer 900, payee 100. Before, the credit was refused and the buyer kept the goods for
+  free: payer 1,000, payee 0 (WaLedger model, MainLiveSameIdReconcile).
 """
 
 from __future__ import annotations
@@ -92,6 +96,7 @@ def p2_store_pay_replaced_sync(bench) -> None:
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config({"store.asyncPayments": "false"}))
     payer, payee = _store_accounts(bench, 1000)
+    bench.store_accounts = (payer, payee)
     bench.cluster.node("node-1", "/test-store-settle-hold?ms=120000", "POST")
     pay = f"/banking-test-store-payment?payerId={payer}&payeeId={payee}&amount=100&commit=true"
     trade = bench.cluster.node("node-1", pay, "POST")
@@ -118,6 +123,26 @@ def p2_store_pay_replaced_sync(bench) -> None:
     bench.exercised(before=before, after=after, final=final)
 
 
+def p2_store_pay_restarted_late(bench) -> None:
+    """SE-2499, a same-root restart after the World Authority refunded: see the module docstring."""
+    p2_store_pay_replaced_sync(bench)
+    payer, payee = (int(x) for x in bench.store_accounts)
+    bench.cluster.restart_node("node-1")
+    settled = _poll(lambda: _money(bench, payer, payee) == {"payer": 900, "payee": 100} or None, SETTLE_SECONDS)
+    after = _money(bench, payer, payee)
+    bench.check(
+        "SE-2499: the restarted node's credit went through after the WA charged the payer again: payer 900, payee 100",
+        bool(settled),
+        json.dumps(after),
+    )
+    reopened = _lines(bench, "wa-1", r"store_payment_orphan_reopened ")
+    bench.check("[INFO] the WA's line: " + " | ".join(reopened[-2:]), True)
+    time.sleep(20)
+    final = _money(bench, payer, payee)
+    bench.check("the balances hold", final == after, json.dumps(final))
+    bench.exercised(after_restart=after, final_after_restart=final)
+
+
 SCENARIOS_STORE_REPLACED = {
     "P2-STORE-PAY-REPLACED": (
         p2_store_pay_replaced,
@@ -127,6 +152,11 @@ SCENARIOS_STORE_REPLACED = {
     "P2-STORE-PAY-REPLACED-SYNC": (
         p2_store_pay_replaced_sync,
         "SE-2499: a blocking store reserve of a node that never comes back is refunded by the WA",
+        "3",
+    ),
+    "P2-STORE-PAY-RESTARTED-LATE": (
+        p2_store_pay_restarted_late,
+        "SE-2499: a node restarted on its data root after the WA refunded its blocking payment still gets its credit",
         "3",
     ),
 }

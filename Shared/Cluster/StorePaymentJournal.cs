@@ -402,6 +402,17 @@ internal static class StorePaymentJournal
             .Where(entry => entry.Op == "closed")
             .Select(entry => entry.ReserveId)
             .ToHashSet();
+        // SE-2499: before any leg is sent again, so the World Authority knows which of its earlier finishes this
+        // journal overrides; it answers once it has applied the report.
+        StorePaymentOrphans.ReportReconcile(
+            entries
+                .Where(entry =>
+                    entry.Op is "reserve" or "async" && !closed.Contains(entry.ReserveId)
+                )
+                .Select(entry => entry.ReserveId)
+                .Distinct()
+                .ToArray()
+        );
         // SE-2334: settlements the node asked for and whose transition it never saw end.
         foreach (
             Entry entry in entries.Where(entry =>
@@ -447,16 +458,6 @@ internal static class StorePaymentJournal
             )
         )
             Enqueue(new Work(null, entry, entry, false, "reconciled", command));
-        // SE-2499: the World Authority finishes a payment of this node id's earlier epoch only if this journal lacks it.
-        StorePaymentOrphans.ReportReconcile(
-            entries
-                .Where(entry =>
-                    entry.Op is "reserve" or "async" && !closed.Contains(entry.ReserveId)
-                )
-                .Select(entry => entry.ReserveId)
-                .Distinct()
-                .ToArray()
-        );
     }
 
     private static List<Entry> ReadEntries()

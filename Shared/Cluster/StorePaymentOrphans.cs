@@ -45,7 +45,8 @@ internal static class StorePaymentOrphans
     private sealed record Stored(
         Awaiting[] Awaiting,
         Guid[] Settled,
-        Dictionary<string, Report> Reports = null
+        Dictionary<string, Report> Reports = null,
+        Awaiting[] Refunded = null
     );
 
     /// <summary>The origin of the legs the World Authority runs itself.</summary>
@@ -58,6 +59,7 @@ internal static class StorePaymentOrphans
     private static List<Guid> m_settled;
     private static HashSet<Guid> m_settledSet;
     private static Dictionary<string, Report> m_reports;
+    private static Dictionary<Guid, Awaiting> m_refunded;
     private static object m_session;
 
     /// <summary>A leg of a payment the World Authority already finished: refused.</summary>
@@ -273,24 +275,85 @@ internal static class StorePaymentOrphans
         Report report =
             JsonSerializer.Deserialize<Report>(payload)
             ?? throw new InvalidOperationException("Invalid store payment report");
-        Sandbox.MySandboxGame.Static?.Invoke(
+        var completion = new System.Threading.Tasks.TaskCompletionSource<string>(
+            System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        Sandbox.MySandboxGame game =
+            Sandbox.MySandboxGame.Static
+            ?? throw new InvalidOperationException("The World Authority game is unavailable");
+        game.Invoke(
             () =>
             {
-                Load();
-                m_reports[origin] = report with { ReportedUtc = DateTime.UtcNow };
-                Save();
-                MyLog.Default?.WriteLineAndConsole(
-                    "[ClusterPlugin] store_payment_reconcile_report origin="
-                        + origin
-                        + " epoch="
-                        + report.Epoch
-                        + " open="
-                        + report.Open.Length
-                );
+                try
+                {
+                    Load();
+                    m_reports[origin] = report with { ReportedUtc = DateTime.UtcNow };
+                    foreach (Guid id in report.Open)
+                        Reopen(id, report.Epoch);
+                    Save();
+                    MyLog.Default?.WriteLineAndConsole(
+                        "[ClusterPlugin] store_payment_reconcile_report origin="
+                            + origin
+                            + " epoch="
+                            + report.Epoch
+                            + " open="
+                            + report.Open.Length
+                    );
+                    completion.SetResult("ok");
+                }
+                catch (Exception exception)
+                {
+                    completion.SetException(exception);
+                }
             },
             "ClusterPlugin store payment report"
         );
-        return "ok";
+        // The node sends no leg again before this answer, so none of them meets a payment the report reopens.
+        return completion.Task.GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// SE-2499: a node restarted on its data root after the World Authority had refunded one of its blocking payments.
+    /// The node's journal is the authority for its own trades: the trade stands and its credit is on its way, so the
+    /// payer is charged again (as store debt if short) and the payment waits for that credit as before. Without this the
+    /// credit met the refusal and the buyer kept the goods for free (WaLedger model, MainLiveSameIdReconcile). An async
+    /// payment the World Authority finished needs nothing: it credited the payee itself and refuses the node's legs.
+    /// </summary>
+    private static void Reopen(Guid id, long epoch)
+    {
+        if (!m_refunded.Remove(id, out Awaiting payment))
+            return;
+        BankingAuthorityResult charged = BankingAuthorityCodec.ReadResult(
+            MyBankingSystemPatch.HandleCommand(
+                Self,
+                BankingAuthorityCodec.WriteRequest(
+                    new BankingAuthorityRequest("Collect", payment.Payer, payment.Amount)
+                )
+            )
+        );
+        m_settled.Remove(id);
+        m_settledSet.Remove(id);
+        m_awaiting[id] = payment with
+        {
+            Reserved = true,
+            CreditRefused = false,
+            Epoch = epoch,
+            SeenUtc = DateTime.UtcNow,
+        };
+        MyLog.Default?.WriteLineAndConsole(
+            "[ClusterPlugin] store_payment_orphan_reopened reserve="
+                + id
+                + " origin="
+                + payment.Origin
+                + " epoch="
+                + epoch
+                + " payer="
+                + payment.Payer
+                + " amount="
+                + payment.Amount
+                + " charged="
+                + charged.Success
+        );
     }
 
     /// <summary>
@@ -349,6 +412,8 @@ internal static class StorePaymentOrphans
             if (leg.Name == "credit")
                 creditRefused = !result.Success;
             ran.Add(leg.Name + "=" + result.Success);
+            if (!payment.Async && leg.Name == "refund" && result.Success)
+                m_refunded[payment.ReserveId] = payment;
         }
         m_awaiting.Remove(payment.ReserveId);
         m_settled.Add(payment.ReserveId);
@@ -356,6 +421,7 @@ internal static class StorePaymentOrphans
         while (m_settled.Count > Kept)
         {
             m_settledSet.Remove(m_settled[0]);
+            m_refunded.Remove(m_settled[0]);
             m_settled.RemoveAt(0);
         }
         MyLog.Default?.WriteLineAndConsole(
@@ -389,6 +455,7 @@ internal static class StorePaymentOrphans
         m_awaiting = new Dictionary<Guid, Awaiting>();
         m_settled = new List<Guid>();
         m_reports = new Dictionary<string, Report>();
+        m_refunded = new Dictionary<Guid, Awaiting>();
         try
         {
             if (
@@ -404,6 +471,8 @@ internal static class StorePaymentOrphans
                 m_settled.AddRange(stored.Settled ?? Array.Empty<Guid>());
                 foreach (var pair in stored.Reports ?? new Dictionary<string, Report>())
                     m_reports[pair.Key] = pair.Value;
+                foreach (Awaiting payment in stored.Refunded ?? Array.Empty<Awaiting>())
+                    m_refunded[payment.ReserveId] = payment;
             }
         }
         catch (Exception exception)
@@ -422,7 +491,12 @@ internal static class StorePaymentOrphans
         if (MyAPIUtilities.Static?.Variables == null)
             return;
         MyAPIUtilities.Static.Variables[Variable] = JsonSerializer.Serialize(
-            new Stored(m_awaiting.Values.ToArray(), m_settled.ToArray(), m_reports)
+            new Stored(
+                m_awaiting.Values.ToArray(),
+                m_settled.ToArray(),
+                m_reports,
+                m_refunded.Values.ToArray()
+            )
         );
     }
 }
