@@ -1191,7 +1191,8 @@ internal sealed partial class GatewayRegistry : IDisposable
             if (startsServing)
                 _state.Phase = ClusterPhase.Serving;
             // Durable before the epoch is answered: a crash that lost it would hand the same (node, epoch) out twice.
-            PersistCommitPoint();
+            Persist();
+            Flush();
             if (startsServing)
                 Emit(
                     "cluster.phase",
@@ -5118,7 +5119,8 @@ internal sealed partial class GatewayRegistry : IDisposable
             _state.Handovers[id] = handover;
             IndexHandover(handover);
             // Durable before the source is frozen, so a restarted Registry knows to reconcile it. Precedes the blackout.
-            PersistCommitPoint();
+            Persist();
+            Flush();
             return handover;
         }
     }
@@ -5353,7 +5355,8 @@ internal sealed partial class GatewayRegistry : IDisposable
             // Durable before it is answered: on this answer the target takes the partition and the source deletes its copy.
             try
             {
-                PersistCommitPoint();
+                Persist();
+                Flush();
             }
             catch
             {
@@ -9050,24 +9053,13 @@ internal sealed partial class GatewayRegistry : IDisposable
         return finished.Wait(timeout) && committed;
     }
 
-    /// <summary>
-    /// <see cref="Persist"/> for a commit point inside a handover's path (Begin, Commit) or a registration: written
-    /// before the caller answers, and audited at most once a <see cref="PersistInterval"/> (see WritePendingState).
-    /// </summary>
-    private void PersistCommitPoint()
-    {
-        Persist();
-        if (_dirty)
-            FlushState(commitPoint: true);
-    }
-
-    private void FlushState(bool commitPoint = false)
+    private void FlushState()
     {
         EnsurePersistenceHealthy();
         long sequence = _state.StateSequence;
         try
         {
-            WritePendingState(commitPoint);
+            WritePendingState();
             // SE-1967: a Down Gateway stays up until its host kills it, and it still writes (the shutdown
             // operation's result, later passes). Folded in at once, registry.db alone holds the stopped
             // state that backups and the ring reset read, whenever the kill comes.
@@ -9175,7 +9167,7 @@ internal sealed partial class GatewayRegistry : IDisposable
 
     private void Touch(HandoverRecord handover) => _state.Handovers.Touch(handover.Id);
 
-    private void WritePendingState(bool commitPoint)
+    private void WritePendingState()
     {
         _store.Write(_state);
         if (VerifyStoreAfterWrite)
@@ -9185,16 +9177,13 @@ internal sealed partial class GatewayRegistry : IDisposable
         }
         // The live safety net: every live partition row and a rotating slice of every table are
         // compared with what the store holds; a row changed without a Touch is repaired by the next
-        // write (and logged, so the missing Touch can be fixed). About 10 ms under the lock. A commit point's write
-        // (PersistCommitPoint) skips it unless none ran for a persist interval: those writes also take what the
-        // interval flush would have written, so on a busy cluster they are most of the writes.
-        if (
-            (!commitPoint || _clock() >= _lastAudit + PersistInterval)
-            && ++_writesSinceAudit >= StoreAuditEvery
-        )
+        // write (and logged, so the missing Touch can be fixed). About 10 ms under the lock, so at most once a persist
+        // interval: handover Begin and Commit and node registrations are written before they are answered, and the
+        // audit would otherwise land on each of them, a Commit's inside the handover's blackout.
+        if (++_writesSinceAudit >= StoreAuditEvery && _clock() >= _nextAudit)
         {
             _writesSinceAudit = 0;
-            _lastAudit = _clock();
+            _nextAudit = _clock() + PersistInterval;
             _store.Audit(
                 _state,
                 StoreAuditBudget,
@@ -9206,7 +9195,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     }
 
     private int _writesSinceAudit;
-    private DateTimeOffset _lastAudit = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextAudit = DateTimeOffset.MinValue;
     private static readonly int StoreAuditEvery = EnvInt("CLUSTER_STORE_AUDIT_EVERY", 1);
     private static readonly int StoreAuditBudget = EnvInt("CLUSTER_STORE_AUDIT_BUDGET", 50);
 

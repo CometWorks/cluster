@@ -122,6 +122,9 @@ ahead of the catalogue was destroyed.
   and the target's commit. The steps in between are the Handover model's. `HBegin` writes the record
   and freezes the source in one step; in the code a kill can fall between Begin's write and the
   freeze, which leaves a Begun record with a running source for reconciliation to abort.
+- `Reconcile` completes a record in one step and writes it at once. In the code only its Commit is
+  a commit point; removing the record (`FinalizeReconciliation`) waits for the interval flush, so a
+  kill in between leaves a Committed record that the restarted Registry reconciles again.
 - `Reconcile` of a Committed record releases the source. `main` thaws it when the target is lost
   ([SE-2327](https://tasks.cometworks.se/tasks/SE-2327)); the model assumes that fix.
 - A restarted node of a managed deployment replaces its old incarnation at once
