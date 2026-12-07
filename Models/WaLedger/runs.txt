@@ -44,4 +44,5 @@ AsyncLiveRetiredIdFixed.cfg WaLedger.tla pass                 ci
 MainLiveRetiredId.cfg       WaLedger.tla violates:Completes   ci
 MainLiveRetiredIdFixed.cfg  WaLedger.tla pass                 ci
 MainLiveSameIdNoWait.cfg    WaLedger.tla violates:SettledIsCharged ci
+MainLiveSameIdReconcile.cfg WaLedger.tla violates:SettledIsCharged ci
 AsyncLiveSameIdNoWait.cfg   WaLedger.tla pass                 ci
