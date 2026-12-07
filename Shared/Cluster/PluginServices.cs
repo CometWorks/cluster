@@ -540,7 +540,12 @@ internal sealed class PluginServices
             ? new PluginPointPlacement
             {
                 Code = PluginResultCode.Success,
-                Coverage = (PluginPointCoverage)Enum.Parse(typeof(PluginPointCoverage), coverage),
+                Coverage = coverage switch
+                {
+                    "Online" => PluginPointCoverage.Online,
+                    "Offline" => PluginPointCoverage.Offline,
+                    _ => PluginPointCoverage.None,
+                },
                 Partition = partition,
                 Node = node,
             }

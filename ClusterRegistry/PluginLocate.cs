@@ -24,7 +24,9 @@ internal static class PluginLocate
     /// of the last FreshSeconds, as the partition may have moved off and another on. Otherwise (Offline or None): only
     /// when every live partition has a known position (Complete), and no online partition, moving at
     /// <paramref name="maxSpeed"/> (a fast one at its own speed) since its pass, could have reached the sphere; offline
-    /// rows do not move, unless a node has claimed one. The pass is the last complete one, so while any node is silent
+    /// rows do not move, unless a node has claimed one. A partition the pass does not list (remembered, or an offline
+    /// row a node may have claimed) is near within the widest envelope its nodes simulate, D + m, not just D. The pass
+    /// is the last complete one, so while any node is silent
     /// it ages for all, and the refused space grows around every online partition. A fast partition never covers, as in
     /// partitionAt=v1.
     /// </summary>
@@ -53,9 +55,13 @@ internal static class PluginLocate
         ]);
         if (best is { Distance: < 0, Occupant.Offline: false })
             return occupancy.AgeSeconds <= FreshSeconds ? new(best.Occupant.Id, true, []) : null;
+        // The age is rounded to a tenth: count the half it may have lost.
+        double age = occupancy.AgeSeconds + 0.05;
+        double widest = occupancy.Occupants.Max(o => o.Envelope) ?? syncDistance;
         var near = measured
             .Where(m =>
-                m.Distance < occupancy.AgeSeconds * Math.Max(maxSpeed, m.Occupant.FastSpeed)
+                (m.Occupant.Envelope == null ? m.Distance + m.Envelope - widest : m.Distance)
+                < age * Math.Max(maxSpeed, m.Occupant.FastSpeed)
             )
             .Select(m => m.Occupant)
             .ToArray();
@@ -78,8 +84,8 @@ internal sealed partial class DirectGateway
 
     /// <summary>PluginSdk LocatePointAsync: the request, the caller's node (before the budget, so a fenced node costs
     /// neither budget nor geometry), the budget and the geometry outside the registry lock, which then checks the
-    /// caller's node again and the owners. The geometry takes the
-    /// lock to copy the live partition rows, and the offline rows when they changed.</summary>
+    /// caller's node again and the owners. The geometry takes the lock to copy the live partition rows, and the offline
+    /// rows when they changed.</summary>
     internal PluginResult LocatePoint(PluginRequest request)
     {
         if (_registry is null)

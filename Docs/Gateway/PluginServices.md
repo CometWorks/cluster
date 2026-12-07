@@ -86,8 +86,9 @@ A wrong answer would let the caller act where another node simulates, so the Gat
 is sure. `Online` needs a pass of the last 15 s that lists the partition (one only remembered where it was last seen
 never covers) and a ready owner. `Offline` and `None` need a `complete` occupancy and no online partition within
 reach: its envelope plus as far as it could have moved since the pass, at `lookahead.maxSpeed` or a fast partition's
-own speed. Offline rows do not move, but one a node has claimed counts as online until the node reports it loaded. A
-fast partition never covers, as in the rule. The pass is the last complete one: while any node is silent, or
+own speed. A partition the pass does not list counts within the widest envelope of the pass, D + m, as its node
+simulates it. Offline rows do not move, but one a node has claimed counts as online until the node reports it loaded.
+A fast partition never covers, as in the rule. The pass is the last complete one: while any node is silent, or
 automatic passes are paused with no offline partition, it ages for every node, so `Online` stops after 15 s and the
 refused space grows around every online partition.
 

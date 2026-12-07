@@ -202,6 +202,8 @@ internal static partial class SelfTest
                     speed
                 );
             Assert(Remembered(20_000) is null);
+            // 23,510 m is 500 m past 47's D, but within the D + m node-1 simulates it with.
+            Assert(Remembered(23_510) is null);
             Assert(Remembered(2_000) is { Partition: 42, Online: true });
             // 46 claimed by node-1 while its row stays offline (until the node reports it loaded): being simulated,
             // and it covers 50,000 m too, behind 44.

@@ -129,19 +129,21 @@ internal sealed partial class DirectGateway
     /// differs only in its age.</summary>
     private VoxelResetOccupancy? OccupancyNow()
     {
-        if (_registry is not { } registry || _lastPartitionReports is not { } pass)
+        if (_registry is not { } registry)
             return null;
         OfflineTable offline = OfflineRowsNow();
         VoxelResetOccupancy.LivePartition[] live = registry.LivePartitions();
-        DateTime now = DateTime.UtcNow;
         lock (_occupancyLock)
         {
-            // A lookup that read the pass before another cached a newer one keeps the newer.
+            // The pass is read under the lock, so a slower lookup never replaces a newer one's build with an older.
+            if (_lastPartitionReports is not { } pass)
+                return null;
+            DateTime now = DateTime.UtcNow;
             if (
                 _occupancy is not { } built
-                || built.At < pass.At
-                || built.At == pass.At
-                    && (built.Revision != offline.Revision || !built.Live.SequenceEqual(live))
+                || built.At != pass.At
+                || built.Revision != offline.Revision
+                || !built.Live.SequenceEqual(live)
             )
                 _occupancy = built = (
                     pass.At,
