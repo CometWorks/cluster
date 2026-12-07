@@ -89,7 +89,7 @@ def p2_region_window_crash(bench) -> None:
         netem.cut(config, True)
         cut = True
         held = wait_until(lambda: link() if link().get("state") == "held" else None, 60, "the window to open")
-        opened = held.get("opened")
+        opened = held.get("openedAt")
         time.sleep(3)  # well inside the hour's flush interval
         _kill_gateway(bench)
         restarted = time.time() - started
@@ -120,12 +120,12 @@ def p2_region_window_crash(bench) -> None:
         bench.record("window-crash", result)
         bench.check(
             "the window is held after the Gateway crash, with the time it opened before",
-            after.get("state") == "held" and after.get("opened") == opened,
+            after.get("state") == "held" and opened is not None and after.get("openedAt") == opened,
             json.dumps(result),
         )
         bench.check(
             f"the window ran out once, about {hold} s after it opened, not a window after the restart",
-            lost.get("state") == "lost" and lost.get("opened") == opened,
+            lost.get("state") == "lost" and opened is not None and lost.get("openedAt") == opened,
             json.dumps(result),
         )
         bench.exercised(restartedAfterS=round(restarted, 1), lostAfterS=lost_after)
