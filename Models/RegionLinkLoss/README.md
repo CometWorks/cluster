@@ -75,7 +75,7 @@ reduced to what a cut touches; their own models check them in full.
 | `Tick` | One tick on every timer; waits for every step that is due | | |
 | `Cut`, `Heal` | The link goes down and comes back | §11 | |
 | `Sweep` | A lapsed lease opens the window, continues the old one, or (window run out) makes r Dead and releases its partition | §11 | `GatewayRegistry.ExpireLeases`, `LeaseHeld`, `LinkLossHeld` |
-| `Beat` | An accepted heartbeat: lease renewed, an open window closed, a copy the Registry does not have as r's closed. It is the liveness heartbeat, with no frame; with `StallFromHeard` it forgives the silence before it | §11 | `GatewayRegistry.Heartbeat`, `LinkLossHeard`, `ForgiveFrozenSilence`; `ClusterRuntime.RegistrationHeartbeat`; the node's fenced-orphan purge |
+| `Beat` | An accepted heartbeat: lease renewed, an open window closed, a copy the Registry does not have as r's closed. It is the liveness heartbeat, with no frame; with `StallFromHeard` it forgives the silence before it | §11 | `GatewayRegistry.Heartbeat`, `LinkLossHeard`, `ForgiveFrozenSilence`; `ClusterRuntime.RegistrationHeartbeat` (the frame once the session is Ready, SE-2511); the node's fenced-orphan purge |
 | `Straggler` | Another node of r's host gets a heartbeat through after the cut started, up to `Skew` ticks into it (SE-2508) | | the rig's LINK-HOLD on 0.3.64: node-3 heard 11.5 s after node-2 |
 | `Leak` | One heartbeat of r, the liveness or the frame one, gets through during the cut, up to `MaxLeaks` (SE-2509). It renews the lease, resumes an open window and, with the rate limit, uses up r's forgiveness | | the rig's LINK-STALL on 0.3.65: node-3 heard 11 s into the cut |
 | `FrameBeat` | The persistence heartbeat: it carries the simulation frame, which moved, so the stall clock starts again; it renews the lease and closes the window too | | `PartitionPersistence` heartbeat (`SimulationFrame`), `Heartbeat` |
@@ -422,6 +422,12 @@ configurations stay as regression runs with the fix switched off.
   [cluster#373](https://github.com/CometWorks/cluster/pull/373), switch `FrameOnLiveness`: the
   liveness heartbeat carries the frame, so any heartbeat of a running node shows it simulating. The
   forgiveness keeps its rate limit; it now matters only for a process that froze whole.
+  The model starts r already running, so the world load before that is outside it. On 0.3.66 the
+  liveness heartbeat also sent the frame during the load, where it stays at 0, and a load over
+  `StallKill` got every node of the live world declared Dead
+  ([SE-2511](https://tasks.cometworks.se/tasks/SE-2511)). The frame now goes out only once the
+  session is Ready, as the persistence heartbeat's did before PR 373. P2-SLOW-LOAD tests it; the model
+  needs no change.
 - **F9, [SE-2510](https://tasks.cometworks.se/tasks/SE-2510): a leaked heartbeat restarts the window.** It
   resumes the window as a return; the cut is seen again a lease TTL later, past `LinkLossQuiet` on the
   live config (30 s against 60 s), so a fresh window opens. Each leak can add a TTL and a window of
