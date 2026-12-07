@@ -8,8 +8,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Sandbox;
 using Sandbox.Engine.Multiplayer;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
@@ -128,10 +130,12 @@ public static class RespawnRegistryService
         bool admin =
             MySession.Static.RemoteAdminSettings.TryGetValue(userId, out AdminSettingsEnum settings)
             && (settings & AdminSettingsEnum.UseTerminals) != 0;
+        long lobbyGrid = AdminSafeZones.LobbyRespawnGrid;
         foreach (ClusterRespawnPoint point in Points)
         {
             if (
                 point.Origin == Node
+                || point.GridEntityId == lobbyGrid
                 || !point.Working
                 || !point.SpawnWithoutOxygen && point.OxygenLevel <= 0f
                 || !admin
@@ -173,10 +177,12 @@ public static class RespawnRegistryService
         // same seams the local pod spawn uses.
         if (!string.IsNullOrEmpty(msg.RespawnShipId))
             return RoutePodSpawn(msg);
+        ulong userId = MyEventContext.Current.Sender.Value;
+        if (RejectLobbyRespawn(userId, msg.PlayerSerialId, msg.RespawnEntityId))
+            return false;
         if (msg.NewIdentity || msg.RespawnEntityId <= 0)
             return true;
         bool remote = false;
-        ulong userId = MyEventContext.Current.Sender.Value;
         Guid operationId = Guid.NewGuid();
         try
         {
@@ -246,6 +252,36 @@ public static class RespawnRegistryService
             QueuePendingRespawn(operationId, userId, msg);
             return false;
         }
+    }
+
+    private static bool RejectLobbyRespawn(ulong user, int serial, long entity)
+    {
+        long lobby = AdminSafeZones.LobbyRespawnGrid;
+        if (lobby == 0 || entity <= 0)
+            return false;
+        bool targetsLobby = MyEntities.TryGetEntityById(entity, out MyCubeBlock block)
+            ? block.CubeGrid?.EntityId == lobby
+            : Points.Any(point => point.RespawnEntityId == entity && point.GridEntityId == lobby);
+        if (!targetsLobby)
+            return false;
+
+        // A stale picker can still have the old station selected. Replace it with a fresh picker.
+        var player = MySession.Static?.Players.GetPlayerById(new MyPlayer.PlayerId(user, serial));
+        if (
+            serial == 0
+            && MyPlayerCollectionPatch.AccessLobbyFor(user) == null
+            && player?.Identity != null
+            && player.Character is not { IsDead: false }
+            && !player.SavedCharacters.Any(saved => !saved.IsDead)
+        )
+        {
+            MyMultiplayer.RaiseStaticEvent(
+                (IMyEventOwner s) => MyVisualScriptLogicProvider.CloseRespawnScreen,
+                new EndpointId(user)
+            );
+            AdminSafeZones.ShowRespawnPicker(user);
+        }
+        return true;
     }
 
     /// <summary>
@@ -745,6 +781,12 @@ public static class RespawnRegistryService
         }
         var playerId = new MyPlayer.PlayerId(pending.UserId, pending.SerialId);
         MyPlayer player = MySession.Static?.Players.GetPlayerById(playerId);
+        if (RejectLobbyRespawn(pending.UserId, pending.SerialId, pending.RespawnEntityId))
+        {
+            lock (Sync)
+                m_pendingRespawns.Remove(pending);
+            return;
+        }
         if (
             pending.Deadline < ClusterRuntime.LocalMilliseconds
             || player?.Character is { IsDead: false }
@@ -806,6 +848,14 @@ public static class RespawnRegistryService
                     {
                         try
                         {
+                            if (
+                                RejectLobbyRespawn(
+                                    pending.UserId,
+                                    pending.SerialId,
+                                    pending.RespawnEntityId
+                                )
+                            )
+                                return;
                             if (decision.Origin == Node)
                             {
                                 using (
@@ -917,7 +967,7 @@ public static class RespawnRegistryService
                 return new ClusterRespawnExecutionResult(false, false, 0);
             }
             if (refusal != null)
-                throw new InvalidOperationException("Respawn partition ownership changed");
+                throw new InvalidOperationException("Respawn point unavailable: " + refusal);
         }
         var playerId = new MyPlayer.PlayerId(request.UserId, request.SerialId);
         string notReady = AdoptSwitchedClient(
@@ -1019,6 +1069,8 @@ public static class RespawnRegistryService
     /// </summary>
     private static string MedbayRefusal(ClusterRespawnExecution request)
     {
+        if (request.GridEntityId == AdminSafeZones.LobbyRespawnGrid)
+            return "lobby-grid";
         if (
             m_partitions.EntityPartitions().TryGetValue(request.GridEntityId, out ulong partition)
             && m_persistence.OwnedGeneration(partition) != 0
@@ -1396,10 +1448,10 @@ public static class RespawnRegistryService
                         out AdminSettingsEnum settings
                     )
                     && (settings & AdminSettingsEnum.UseTerminals) != 0;
-                ClusterRespawnDecision decision = RespawnArbiter.Select(
-                    points,
-                    request,
-                    point =>
+                long lobbyGrid = AdminSafeZones.LobbyRespawnGrid;
+                ClusterRespawnDecision decision = RespawnArbiter.Select(points, request, point =>
+                    point.GridEntityId != lobbyGrid
+                    && (
                         admin
                         || point.SetFactionToSpawnee
                         || MyIDModule
@@ -1409,6 +1461,7 @@ public static class RespawnRegistryService
                                 (VRage.Game.MyOwnershipShareModeEnum)point.ShareMode
                             )
                             .IsFriendly()
+                    )
                 );
                 m_arbitrationWindow.Record(
                     request.IdentityId,

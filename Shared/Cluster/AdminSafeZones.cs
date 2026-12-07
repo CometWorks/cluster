@@ -83,6 +83,7 @@ internal static partial class AdminSafeZones
             return;
         }
         UpdateAccessLobby();
+        ExpireLobbyPickers();
         UpdateLobbyEntry();
         Set newest;
         lock (Gate)
@@ -187,7 +188,7 @@ internal static partial class AdminSafeZones
         List<Queued> outbox,
         Func<Request, Guid, string> send,
         Action<string> offer,
-        Action<Queued> acknowledge = null
+        Action<Queued, string> acknowledge = null
     )
     {
         while (true)
@@ -236,7 +237,7 @@ internal static partial class AdminSafeZones
             lock (Gate)
             {
                 offer(result);
-                acknowledge?.Invoke(next);
+                acknowledge?.Invoke(next, result);
                 outbox.RemoveAt(0);
             }
         }
