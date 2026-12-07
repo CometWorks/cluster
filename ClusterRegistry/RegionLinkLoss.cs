@@ -86,6 +86,11 @@ internal sealed partial class GatewayRegistry
         return hosts;
     }
 
+    /// <summary>SE-2508: the lapse each node was last logged as waiting for its host's window at.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _linkLossWaitLogged = new(
+        StringComparer.Ordinal
+    );
+
     private bool IsRegionHost(string? host) => host != null && RegionLinkHosts.ContainsKey(host);
 
     /// <summary>The window of <paramref name="host"/> holds right now: open, not resumed, not run out. Caller holds _lock.</summary>
@@ -98,8 +103,9 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// Whether the link-loss window of <paramref name="node"/>'s region host holds its lease. Opens the window when the
-    /// node's lease has lapsed and no other node of its host was heard in the last half TTL: one node of the host still
-    /// heartbeating means this node failed on its own, not the link. (The other nodes' leases lapse a heartbeat or so
+    /// node's lease has lapsed and no other node of its host was heard in the last half TTL. Until then the lapsed lease
+    /// waits up to one TTL (SE-2508); one node of the host still heartbeating after that means this node failed on its
+    /// own, not the link. (The other nodes' leases lapse a heartbeat or so
     /// later than this one's after a cut, so "every lease lapsed" would declare the first node Dead.) A cut within <see cref="LinkLossQuiet"/> of the last return continues
     /// that window, so a flapping link cannot hold a host forever. Caller holds _lock.
     /// </summary>
@@ -154,7 +160,24 @@ internal sealed partial class GatewayRegistry
                 && x.LeaseExpires - _leaseTtl > now - _leaseTtl / 2
             )
         )
-            return false;
+        {
+            // SE-2508: the nodes of a host do not go silent together. One busy with an import missed its last
+            // heartbeats while another got one through 11.5 s into the cut, so the first was declared Dead 8 s before
+            // the window opened. A lapsed lease waits one TTL for the window decision; another node of the host still
+            // heard after that means this one failed on its own.
+            if (now >= node.LeaseExpires + _leaseTtl)
+                return false;
+            if (_linkLossWaitLogged.GetValueOrDefault(node.Node) != node.LeaseExpires)
+            {
+                _linkLossWaitLogged[node.Node] = node.LeaseExpires;
+                Console.WriteLine(
+                    $"link-loss: lease of {node.Node} epoch={node.Epoch} on region host {host} lapsed at "
+                        + $"{node.LeaseExpires:O} while another node of the host was heard; it waits up to "
+                        + $"{node.LeaseExpires + _leaseTtl:O} for the host's window (SE-2508)"
+                );
+            }
+            return true;
+        }
         DateTimeOffset opened =
             window is { Resumed: { } resumed } && now - resumed < LinkLossQuiet
                 ? window.Opened
