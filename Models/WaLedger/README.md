@@ -10,7 +10,8 @@ Two modules about what the World Authority (WA) arbitrates for the nodes:
 - `WaContracts.tla`: one contract. Its acceptance through the non-player path, its Finish or Fail,
   and the reward payment, as the blocking calls of `main` and as outbox commands (SE-2201, SE-2209).
 
-`Mode = "Sync"` is `main` (cluster 0.3.49, `4d84a7d`, read on 2026-12-06). `Mode = "Async"` is the
+`Mode = "Sync"` is `main` (cluster 0.3.49, `4d84a7d`, read on 2026-12-06), with the contract
+settlement journal of SE-2334 (`SettleJournal = TRUE`, `LegIds = TRUE`). `Mode = "Async"` is the
 multi-region integration branch `se-2189-multi-region-integration` (`cedcd24`) with its default
 `wa.asyncCommands=true`; it is not on `main`.
 
@@ -59,7 +60,7 @@ Where the documents and the code differ (the models follow the code):
 | Store saga (replica short, or `store.asyncPayments=false`) | WA | reserve, refund, credit | "reserve" before the call, "commit" before the credit | reserve: 5 s, then asked again in the background and refunded if it applied; credit and refund: until answered | nothing |
 | Contract accept, `main` | WA | acceptance operation | none on the node | twice 5 s, then refused and a `Withdraw` | nothing |
 | Contract accept, async (SE-2201) | node says yes unless it knows the contract settled | same | none (stop journal only) | outbox until answered | active copy, deposit taken; a refusal brings the offer and the deposit back |
-| Finish or Fail, `main` | WA | one per settlement | memory (`UnansweredSettlements`) | asked again every 15 s until answered | nothing; the transition and its payments run after a yes |
+| Finish or Fail, `main` | WA | one per settlement; the transition's commands get ids derived from it (SE-2334) | node: "settle-sync" entry with the request and the contract's builder, closed when the transition ended or the WA said no (SE-2334) | asked again every 15 s until answered, and after a restart from the journal | nothing; the transition and its payments run after a yes |
 | Finish or Fail, async (SE-2209) | node predicts, WA admits | one per settlement | "settle" entry, and each banking leg with the settlement's operation | outbox until answered | transition ran locally; its legs wait for the admission and are skipped on a refusal |
 
 ## Actors and state
@@ -89,7 +90,8 @@ Where the documents and the code differ (the models follow the code):
 | `wa.led`, `waSave` | Contract results in the command ledger; the global save | §9 | `GlobalCommandLedger`, durable handlers |
 | `paid` | Reward payments applied by the WA's banking | §6.3 | banking `Change` behind the settlement |
 | `loc`, `cown` | A node's copy of the contract and the owner it names | §6.3 | the node's contract system, `ContractLedger.Apply` |
-| `jr` | The node's journaled settlement with its reward leg | none | "settle" entry and `SettleOperation` of the legs |
+| `jr` | The node's journaled settlement with its reward leg | none | Async: "settle" entry and `SettleOperation` of the legs. Sync: "settle-sync" entry (SE-2334) |
+| `payled`, `twice` | Reward legs the WA's banking handled, and whether one node's reward was applied a second time | §6.2 (`txnId`) | `GlobalCommandLedger.Results`; the leg ids of `ContractLedger.NextCommandOperation` |
 | `q` | Outbox entries: an acceptance, a settlement with the answers it has | MultiRegion §8 | `WaOutbox`, `ContractLedger.SettleGate` |
 | `claim`, `owner`, `reported` | History | | |
 
@@ -124,10 +126,10 @@ Where the documents and the code differ (the models follow the code):
 | `WaCrash` | Replacement restores the save | §10 | |
 | `AcceptSync`, `AcceptAnswer`, `AcceptTimeout` | Blocking acceptance, `Withdraw` after no answer | §6.3 | `ContractLedger.Accept`, `Send` |
 | `AcceptAsync`, `WorkerAccepted` | Optimistic acceptance, taken back on a refusal | MultiRegion §8 | `ContractLedger.AcceptAsync`, `AcceptRefused` |
-| `SettleSync`, `SettleAnswer` | Blocking Finish or Fail | §6.3 | `ContractLedger.TrySettle`, `RetryUnanswered` |
+| `SettleSync`, `SettleAnswer`, `SettlePaid` | Blocking Finish or Fail: journaled and asked, the transition runs after a yes, its entry closes after the reward leg | §6.3 | `ContractLedger.TrySettle`, `StorePaymentJournal.OpenSettlement`, `RetryUnanswered`, `SettleEnd` (finalizer of Finish/Fail) |
 | `SettleAsync`, `WorkerSend`, `WorkerAnswer`, `WorkerDone` | Finish or Fail on the outbox with gated legs | MultiRegion §8 | `ContractLedger.TrySettleAsync`, `SettleGate.Guard`, `SettleAdmitted`, `SettleEnd` |
 | `NodeRefresh` | The published ledger arrives | §6.3 | `ContractLedger.Apply` |
-| `NodeCrash`, `NodeRestart` | Crash; restart with a journaled settlement back in the outbox | §10 | `StorePaymentJournal.Reconcile`, `ContractLedger.RestoreSettleGate` |
+| `NodeCrash`, `NodeRestart` | Crash; restart with a journaled settlement back in the outbox | §10 | `StorePaymentJournal.Reconcile`; Async: `ContractLedger.RestoreSettleGate`; Sync: `RestoreSettlement`, then `RetryUnanswered` with `Reinstall` |
 
 ## Simplifications and assumptions
 
@@ -160,6 +162,13 @@ Where the documents and the code differ (the models follow the code):
 - Contracts: one contract; a node stands for one player; only the non-player acceptance (the
   player path with its reservation is not modeled); a settlement and its reward leg are journaled
   in one step (the code writes two lines within one call); reputation and deposits are not modeled.
+  In Sync mode a restart's replay is the outbox worker's `set` and `pay` legs: the code's
+  `RetryUnanswered` runs vanilla's transition again from the journaled builder, and its reward leg
+  goes under the id derived from the settlement. A leg that times out (F1) leaves the entry open
+  until the next start; the model's reward leg is always answered in the end.
+- Goods are outside this model too: the courier package that SE-1923 gives back to a character
+  recovered from a save older than the grant (`ContractLedger.PackageRestore.cs`) reads the
+  acceptance time the WA publishes with the ledger, which changes nothing the properties read.
 - Account leases are not modeled. They were not built, and MultiRegion §8 gives no grant and revoke
   protocol to check. For leases to make S4 hold, a lease needs one holder at a time, a revoke that
   waits until the holder's journal reached the WA, and no new grant while a crashed holder's
@@ -201,9 +210,10 @@ The models promise nothing there.
 
 ## Runs
 
-On sirius (Linux), 8 workers, 8 GB heap, 2026-12-06 (all 30 runs of `runs.txt`). Every configuration
+On sirius (Linux), 8 workers, 8 GB heap, 2026-12-06 (all 30 runs of `runs.txt`); the contract runs
+again on 2026-12-07 for SE-2334 (with other runs on the host, so slower). Every configuration
 has 2 nodes. `WaLedger.tla` runs have one payment per node, `Start = 5` and `Price = 3` unless
-noted. "nc", "wc": node and WA crashes allowed. The CI set of both modules (27 runs) takes about 100
+noted. "nc", "wc": node and WA crashes allowed. The CI set of both modules (29 runs) takes about 100
 s here. A run that expects a violation stops at the first counterexample, so its state counts change
 a little from run to run.
 
@@ -227,25 +237,31 @@ a little from run to run.
 | `MainLiveWaCrash.cfg` (manual) | `MainLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 14,431,183, 1,589,754 | 189 s |
 | `AsyncLiveWaCrash.cfg` (manual) | `AsyncLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 22,230,377, 2,138,054 | 279 s |
 | `AsyncPipelined.cfg` (manual) | Async, Change, 2 payments per node, `Start = 7`, pipelined, no crash | S1, S2, S3, S5, S6 hold | 42,164,699, 3,247,504 | 63 s |
-| `ContractsMain.cfg` | Sync, offer on both nodes, WA sweep, 1 nc, 1 wc, 1 timeout | C1, C2, C3 hold | 4,784,951, 1,518,946 | 7 s |
-| `ContractsMainWrongSettler.cfg` | same | C4 violated (F4) | 60,328, 24,547 | 1 s |
-| `ContractsMainLostReward.cfg` | Sync, starts accepted, 1 nc | L1 violated (F3) | 1,923, 824 | 1 s |
-| `ContractsMainLateAccept.cfg` | Sync, offer, 1 timeout | L3 violated (not filed) | 18,189, 7,358 | 1 s |
-| `ContractsMainFixed.cfg` | `ContractsMain.cfg` with both fixes | C1 to C4 hold | 4,549,893, 1,441,306 | 5 s |
-| `ContractsMainLive.cfg` | Sync, offer, WA sweep, 1 wc | L1, L2, L3 hold | 11,797, 5,080 | 1 s |
-| `ContractsMainFixedLive.cfg` | Sync, starts accepted, WA sweep, 1 nc, 1 wc, both fixes | L1, L2 hold | 18,685, 7,256 | 2 s |
-| `ContractsAsync.cfg` | Async, offer, WA sweep, 1 nc, 1 wc | C2, C3 hold | 704,077, 235,372 | 1 s |
-| `ContractsAsyncTwoAcceptors.cfg` | Async, offer | C1 violated (by design, SE-2201) | 26, 21 | 1 s |
-| `ContractsAsyncWrongSettler.cfg` | Async, offer | C4 violated (F4) | 2,050, 940 | 1 s |
-| `ContractsAsyncFixed.cfg` | `ContractsAsync.cfg` with `SettleByOwner` | C2, C3, C4 hold | 644,323, 211,212 | 1 s |
-| `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc, `SettleByOwner` | L1, L2 hold | 152,397, 53,664 | 4 s |
+| `ContractsMain.cfg` | Sync, offer on both nodes, WA sweep, 1 nc, 1 wc, 1 timeout | C1, C2, C3 hold | 5,900,389, 1,920,374 | 33 s |
+| `ContractsMainWrongSettler.cfg` | same | C4 violated (F4) | 74,571, 30,182 | 3 s |
+| `ContractsMainLostReward.cfg` | Sync, starts accepted, 1 nc, `SettleJournal = FALSE` (before SE-2334) | L1 violated (F3) | 1,819, 824 | 2 s |
+| `ContractsMainSettleJournal.cfg` | `ContractsMainLostReward.cfg` with the journal (SE-2334) | L1, L2 hold | 2,887, 1,404 | 2 s |
+| `ContractsMainSettleJournalNewIds.cfg` | same, the replayed reward leg under a new id (`LegIds = FALSE`) | C3 violated | 2,745, 1,383 | 2 s |
+| `ContractsMainLateAccept.cfg` | Sync, offer, 1 timeout | L3 violated (not filed) | 19,607, 8,222 | 2 s |
+| `ContractsMainFixed.cfg` | `ContractsMain.cfg` with `SettleByOwner` | C1 to C4 hold | 4,635,093, 1,484,904 | 25 s |
+| `ContractsMainLive.cfg` | Sync, offer, WA sweep, 1 wc | L1, L2, L3 hold | 12,123, 5,340 | 3 s |
+| `ContractsMainFixedLive.cfg` | Sync, starts accepted, WA sweep, 1 nc, 1 wc, `SettleByOwner` | L1, L2 hold | 19,589, 7,880 | 4 s |
+| `ContractsAsync.cfg` | Async, offer, WA sweep, 1 nc, 1 wc | C2, C3 hold | 683,323, 235,372 | 6 s |
+| `ContractsAsyncTwoAcceptors.cfg` | Async, offer | C1 violated (by design, SE-2201) | 25, 21 | 1 s |
+| `ContractsAsyncWrongSettler.cfg` | Async, offer | C4 violated (F4) | 2,024, 935 | 2 s |
+| `ContractsAsyncFixed.cfg` | `ContractsAsync.cfg` with `SettleByOwner` | C2, C3, C4 hold | 630,043, 211,212 | 6 s |
+| `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc, `SettleByOwner` | L1, L2 hold | 147,531, 53,664 | 13 s |
 
 `AsyncPipelined.cfg` with store trades and a node crash added did not finish in 10 minutes (over
 45 million distinct states), so the pipelined check covers balance changes without crashes only.
 
-Switches: `SettleJournal` and `SettleByOwner` in `WaContracts.tla` are the proposed fixes of F3 and
-F4, and `SaveOnGwRestart` in `WaLedger.tla` that of F5 (`FALSE` is the code). `Pipelined` in
-`WaLedger.tla` is SE-2204, which is not built.
+Switches: `SettleJournal` in `WaContracts.tla` is the fix of F3, on `main` since SE-2334 (`TRUE` is
+the code; `ContractsMainLostReward.cfg` keeps `FALSE` as the record of the defect). `LegIds` says
+whether a replayed transition sends its reward leg under the same operation id (`TRUE` is the code
+on both branches); `ContractsMainSettleJournalNewIds.cfg` shows that a journal without it pays
+twice. `SettleByOwner` in `WaContracts.tla` and `SaveOnGwRestart` in `WaLedger.tla` are the proposed
+fixes of F4 and F5 (`FALSE` is the code). `Pipelined` in `WaLedger.tla` is SE-2204, which is not
+built.
 
 ## Findings
 
@@ -295,7 +311,11 @@ is about that counter.
 `ContractsMainLostReward.cfg`, L1. The WA settles and forgets the contract; the transition that
 pays runs on the node after the answer, which waits for a global save. Real on `main` by reading
 `TrySettle` and `Settle`. With SE-2209 the settlement and its legs are journaled before the WA is
-asked. Proposed fix `SettleJournal`. Ticket [SE-2334](https://tasks.cometworks.se/tasks/SE-2334).
+asked. Fixed on `main` by [SE-2334](https://tasks.cometworks.se/tasks/SE-2334) (`SettleJournal`):
+the node journals the settlement before it asks and replays it after a restart; the transition's
+commands get ids derived from the settlement (`LegIds`), so a crash in the middle of the transition
+does not pay a leg twice. `ContractsMainSettleJournal.cfg` passes L1 and L2;
+`ContractsMainSettleJournalNewIds.cfg` violates C3 without the derived ids.
 
 **F4, the WA admits a settlement from a copy that names another owner.**
 `ContractsAsyncWrongSettler.cfg` and `ContractsMainWrongSettler.cfg`, C4. A node whose optimistic

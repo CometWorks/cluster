@@ -219,7 +219,14 @@ public static class GlobalStateChannel
         string subsystem,
         string payload,
         int timeoutMilliseconds = 5000
-    ) => SendCommand(subsystem, payload, Guid.NewGuid(), timeoutMilliseconds);
+    ) =>
+        // SE-2334: inside a contract's admitted transition the id comes from the settlement, so a replay matches it.
+        SendCommand(
+            subsystem,
+            payload,
+            ContractLedger.NextCommandOperation(subsystem),
+            timeoutMilliseconds
+        );
 
     public static string SendCommand(
         string subsystem,
