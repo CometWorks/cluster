@@ -365,7 +365,7 @@ def start_standalone(bench, world_dir: Path, name: str = "stock", hub_plugins: l
   {session_settings}
   <LoadWorld />
   <IP>0.0.0.0</IP>
-  <SteamPort>8766</SteamPort>
+  <SteamPort>{int(game_port) - 20000}</SteamPort>
   <ServerPort>{game_port}</ServerPort>
   <Administrators />
   <ServerName>Stock control</ServerName>
