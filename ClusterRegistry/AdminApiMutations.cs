@@ -121,17 +121,18 @@ internal sealed partial class DirectGateway
             && path.Equals(prefix + "/roll", StringComparison.OrdinalIgnoreCase)
         )
         {
-            AdminRoll(context, actor, abort: false);
+            AdminRoll(context, actor, "roll");
             return;
         }
-        if (
-            context.Request.HttpMethod == "POST"
-            && path.Equals(prefix + "/roll/abort", StringComparison.OrdinalIgnoreCase)
-        )
-        {
-            AdminRoll(context, actor, abort: true);
-            return;
-        }
+        foreach (string step in new[] { "abort", "rollback", "confirm" })
+            if (
+                context.Request.HttpMethod == "POST"
+                && path.Equals(prefix + "/roll/" + step, StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                AdminRoll(context, actor, "roll-" + step);
+                return;
+            }
         if (
             context.Request.HttpMethod == "PUT"
             && path.Equals(prefix + "/config", StringComparison.OrdinalIgnoreCase)

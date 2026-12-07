@@ -9,10 +9,11 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// SE-2209: Finish and Fail on a regular node without a game-thread WA wait. The node predicts the WA's arbitration
-/// (the contract is Active here, not settled, no other settlement of it in flight), lets vanilla's transition run now,
-/// and sends the settlement first on the WA outbox. Everything the transition then sends to the WA (its banking legs,
-/// its reputation changes) is gated on the settlement: the outbox is one ordered worker, so the settlement is answered
-/// before any of it runs, and a refused settlement (another node settled the contract first) skips them. The next
+/// (the contract is Active here, not settled, no other settlement of it in flight) and lets vanilla's transition run
+/// now. Everything the transition sends to the WA (its banking legs, its reputation changes) is held in the gate; when
+/// the transition ended, with its legs journaled, the settlement goes on the WA outbox first and the held work behind
+/// it. The outbox is one ordered worker, so the settlement is answered before any of it runs, and a refused settlement
+/// (another node settled the contract first) skips them. The next
 /// snapshots then take the transition back from the replicas here. A banking leg is journaled with the settlement's
 /// operation and payload, so after a restart the WA is asked again under the same operation before the leg pays.
 /// </summary>
@@ -27,6 +28,17 @@ internal static partial class ContractLedger
 
         /// <summary>Null until the WA answered; then whether it admitted the settlement.</summary>
         public volatile object Admitted;
+
+        /// <summary>
+        /// What the transition put on the outbox (its banking legs, reputation), held until the transition has
+        /// journaled its legs and ended: <see cref="SettleGateEnd"/> queues the settlement and then these, in order.
+        /// Sent earlier, the settlement could be admitted before a leg was on disk, and a crash then left a settled
+        /// contract with no leg to pay it (SE-2334's loss, on this path). Game thread only.
+        /// </summary>
+        public readonly List<(string Name, Action Work)> Held = new();
+
+        /// <summary>Asks the World Authority; queued by <see cref="SettleGateEnd"/>.</summary>
+        public Action Send;
 
         public int Skipped;
 
@@ -84,42 +96,39 @@ internal static partial class ContractLedger
             SettlesInFlight[id] = gate;
         SettleGates[gate.Operation] = gate;
         StorePaymentJournal.OpenSettleGate(gate.Operation, gate.Payload);
-        WaOutbox.Enqueue(
-            Subsystem,
-            () =>
-            {
-                Result result = WaOutbox.Answer(
-                    Subsystem,
-                    () =>
-                        Send(request, gate.Operation, gate.Payload)
-                        ?? throw new TimeoutException("contract ledger unanswered")
-                );
-                gate.Admitted = result.Success;
-                Console.WriteLine(
-                    "[ClusterPlugin] contract_settle_answered id="
-                        + id
-                        + " kind="
-                        + kind
-                        + " success="
-                        + result.Success
-                        + " async=true"
-                        + (result.Reason == null ? "" : " reason=" + result.Reason)
-                );
-                MySandboxGame.Static?.Invoke(
-                    () =>
+        gate.Send = () =>
+        {
+            Result result = WaOutbox.Answer(
+                Subsystem,
+                () =>
+                    Send(request, gate.Operation, gate.Payload)
+                    ?? throw new TimeoutException("contract ledger unanswered")
+            );
+            gate.Admitted = result.Success;
+            Console.WriteLine(
+                "[ClusterPlugin] contract_settle_answered id="
+                    + id
+                    + " kind="
+                    + kind
+                    + " success="
+                    + result.Success
+                    + " async=true"
+                    + (result.Reason == null ? "" : " reason=" + result.Reason)
+            );
+            MySandboxGame.Static?.Invoke(
+                () =>
+                {
+                    lock (Sync)
                     {
-                        lock (Sync)
-                        {
-                            SettlesInFlight.Remove(id);
-                            // Settled here or elsewhere: a replay is refused at once, as the WA would.
-                            if (result.Success || result.Reason == AlreadySettled)
-                                Remember(id);
-                        }
-                    },
-                    "ClusterPlugin contract settled"
-                );
-            }
-        );
+                        SettlesInFlight.Remove(id);
+                        // Settled here or elsewhere: a replay is refused at once, as the WA would.
+                        if (result.Success || result.Reason == AlreadySettled)
+                            Remember(id);
+                    }
+                },
+                "ClusterPlugin contract settled"
+            );
+        };
         t_settleGate = gate;
         return true;
     }
@@ -132,6 +141,11 @@ internal static partial class ContractLedger
         t_settleGate = previous as SettleGate;
         if (gate == null || ReferenceEquals(gate, previous))
             return;
+        // The legs are journaled now: the settlement first, then what the transition queued behind it.
+        WaOutbox.Enqueue(Subsystem, gate.Send);
+        foreach ((string name, Action work) in gate.Held)
+            WaOutbox.Enqueue(name, work);
+        gate.Held.Clear();
         WaOutbox.Enqueue(
             "store-payment",
             () =>
