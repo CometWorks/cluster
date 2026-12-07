@@ -390,6 +390,7 @@ internal static class StorePaymentJournal
         if (!File.Exists(m_path))
         {
             ContractLedger.RecoverPlayerAccepts(Path.GetDirectoryName(m_path), Array.Empty<Guid>());
+            StorePaymentOrphans.ReportReconcile(Array.Empty<Guid>()); // SE-2499: nothing here
             return;
         }
         List<Entry> entries = ReadEntries();
@@ -446,6 +447,16 @@ internal static class StorePaymentJournal
             )
         )
             Enqueue(new Work(null, entry, entry, false, "reconciled", command));
+        // SE-2499: the World Authority finishes a payment of this node id's earlier epoch only if this journal lacks it.
+        StorePaymentOrphans.ReportReconcile(
+            entries
+                .Where(entry =>
+                    entry.Op is "reserve" or "async" && !closed.Contains(entry.ReserveId)
+                )
+                .Select(entry => entry.ReserveId)
+                .Distinct()
+                .ToArray()
+        );
     }
 
     private static List<Entry> ReadEntries()

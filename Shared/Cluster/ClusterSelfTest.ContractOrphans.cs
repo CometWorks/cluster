@@ -170,5 +170,53 @@ internal static partial class ClusterSelfTest
             Legs(blocking with { Reserved = false }) == "",
             "blocking, nothing reserved: nothing to do"
         );
+        // Whose payment it is once the node that sent its legs is gone (SE-2499, WaLedger MainLiveSameIdNoWait).
+        var seen = blocking with
+        {
+            Epoch = 4,
+        };
+        var live4 = new ContractLedger.NodeRow("node-1", true, true, 4);
+        var live5 = live4 with { Epoch = 5 };
+        var report5 = new StorePaymentOrphans.Report(5, new[] { seen.ReserveId }, now);
+        var empty5 = report5 with { Open = Array.Empty<Guid>() };
+        StorePaymentOrphans.Verdict Decide(
+            StorePaymentOrphans.Awaiting payment,
+            ContractLedger.NodeRow origin,
+            StorePaymentOrphans.Report report
+        ) => StorePaymentOrphans.Decide(payment, origin, report);
+        Check(
+            Decide(seen, live4, null) == StorePaymentOrphans.Verdict.Alive,
+            "the epoch that sent the legs still runs"
+        );
+        Check(
+            Decide(seen, live4 with { Live = false }, null) == StorePaymentOrphans.Verdict.Finish
+                && Decide(seen, null, null) == StorePaymentOrphans.Verdict.Finish,
+            "the node id is gone: the World Authority finishes"
+        );
+        Check(
+            Decide(seen, live5, null) == StorePaymentOrphans.Verdict.Wait
+                && Decide(seen, live5, report5 with { Epoch = 4 })
+                    == StorePaymentOrphans.Verdict.Wait,
+            "a newer epoch that has not reported its journal: wait, however long"
+        );
+        Check(
+            Decide(seen, live5, report5) == StorePaymentOrphans.Verdict.Node,
+            "the newer epoch's journal has it: its replay finishes it, and a credit on its way is not refunded"
+        );
+        Check(
+            Decide(seen, live5, empty5) == StorePaymentOrphans.Verdict.Finish,
+            "the newer epoch's journal lacks it (a new data root): the World Authority finishes"
+        );
+        var first = seen with { Epoch = 0, SeenUtc = now.AddMinutes(-1) };
+        Check(
+            Decide(first, live5, null) == StorePaymentOrphans.Verdict.Stamp
+                && Decide(first, live5, empty5 with { ReportedUtc = now.AddMinutes(-2) })
+                    == StorePaymentOrphans.Verdict.Stamp,
+            "checked for the first time: the running epoch sent it"
+        );
+        Check(
+            Decide(first, live5, empty5) == StorePaymentOrphans.Verdict.Finish,
+            "checked for the first time, but the node reported a start after the legs and lacks it: finish"
+        );
     }
 }

@@ -64,6 +64,7 @@ public static class MyBankingSystemPatch
         MyBankingSystemSeams.ClusterChangeBalance = SeamChangeBalance;
         MyBankingSystemSeams.ClusterTransfer = SeamTransfer;
         GlobalStateChannel.RegisterCommandHandler(Subsystem, HandleCommand, journaled: true);
+        StorePaymentOrphans.Install(); // SE-2499: a restarted node's report of its open payments
         GlobalStateChannel.RegisterReplicaHandler(Subsystem, ApplySnapshot);
         GlobalStateChannel.RegisterSnapshot(Subsystem, CurrentSnapshot, ApplySnapshot);
     }

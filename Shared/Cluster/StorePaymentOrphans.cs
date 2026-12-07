@@ -39,11 +39,14 @@ internal static class StorePaymentOrphans
         bool Reserved = false,
         bool Clawed = false,
         bool CreditRefused = false,
-        long Epoch = 0,
-        DateTime OrphanedUtc = default
+        long Epoch = 0
     );
 
-    private sealed record Stored(Awaiting[] Awaiting, Guid[] Settled);
+    private sealed record Stored(
+        Awaiting[] Awaiting,
+        Guid[] Settled,
+        Dictionary<string, Report> Reports = null
+    );
 
     /// <summary>The origin of the legs the World Authority runs itself.</summary>
     internal const string Self = "wa-orphan";
@@ -51,12 +54,10 @@ internal static class StorePaymentOrphans
     private const int Kept = 4096;
     private static readonly TimeSpan Grace = TimeSpan.FromSeconds(30);
 
-    // A newer epoch of the same node id may be a restart on the same data root, which replays the journal itself.
-    private static readonly TimeSpan RestartPatience = TimeSpan.FromMinutes(5);
-
     private static Dictionary<Guid, Awaiting> m_awaiting;
     private static List<Guid> m_settled;
     private static HashSet<Guid> m_settledSet;
+    private static Dictionary<string, Report> m_reports;
     private static object m_session;
 
     /// <summary>A leg of a payment the World Authority already finished: refused.</summary>
@@ -191,9 +192,46 @@ internal static class StorePaymentOrphans
         bool OnlyIfCreditRefused = false
     );
 
+    /// <summary>What a node's journal held when the node started (<see cref="ReportReconcile"/>).</summary>
+    internal sealed record Report(long Epoch, Guid[] Open, DateTime ReportedUtc);
+
+    /// <summary>What the World Authority does with a payment it has kept past the grace.</summary>
+    internal enum Verdict
+    {
+        Alive, // the epoch that sent its legs still runs
+        Stamp, // the origin runs, and this is the first time the payment is checked: that epoch sent it
+        Wait, // a newer epoch of the same node id runs and has not reported its journal yet
+        Node, // that newer epoch's journal has the payment: its own replay finishes it
+        Finish, // nobody will: the World Authority runs the missing legs
+    }
+
     /// <summary>
-    /// World Authority game thread, with the Registry's node rows: finishes each payment whose node epoch is gone. The
-    /// epoch is taken from the first rows that show the origin live after the payment was seen.
+    /// SE-2499: a newer epoch of the same node id may be a restart on the same data root, whose journal replays the
+    /// payment, credit included, or a new data root, which has nothing. Only that node knows, so the World Authority
+    /// waits for its report. A fixed wait was not enough: a blocking payment's credit still on its way from a restarted
+    /// node would find the payment refunded, and the buyer kept the goods for free (WaLedger model,
+    /// MainLiveSameIdNoWait).
+    /// </summary>
+    internal static Verdict Decide(Awaiting payment, ContractLedger.NodeRow origin, Report report)
+    {
+        if (origin is not { Live: true })
+            return Verdict.Finish;
+        bool reported = report != null && report.Epoch == origin.Epoch;
+        // Checked for the first time: the live epoch sent the legs, unless it reported a start after they came.
+        bool newer =
+            payment.Epoch == 0
+                ? reported && report.ReportedUtc > payment.SeenUtc
+                : origin.Epoch != payment.Epoch;
+        if (!newer)
+            return payment.Epoch == 0 ? Verdict.Stamp : Verdict.Alive;
+        if (!reported)
+            return Verdict.Wait;
+        return report.Open.Contains(payment.ReserveId) ? Verdict.Node : Verdict.Finish;
+    }
+
+    /// <summary>
+    /// World Authority game thread, with the Registry's node rows: finishes each payment whose node epoch is gone and
+    /// whose node id, if it runs again, did not find the payment in its journal.
     /// </summary>
     internal static void Settle(IReadOnlyList<ContractLedger.NodeRow> rows)
     {
@@ -205,32 +243,92 @@ internal static class StorePaymentOrphans
             if (now - payment.SeenUtc < Grace)
                 continue;
             ContractLedger.NodeRow origin = rows.FirstOrDefault(row => row.Node == payment.Origin);
-            if (origin is { Live: true } && (payment.Epoch == 0 || origin.Epoch == payment.Epoch))
+            m_reports.TryGetValue(payment.Origin, out Report report);
+            switch (Decide(payment, origin, report))
             {
-                if (payment.Epoch == 0)
-                {
-                    m_awaiting[payment.ReserveId] = payment with { Epoch = origin.Epoch };
+                case Verdict.Stamp:
+                case Verdict.Node:
+                    // The running epoch owns the payment now; it is checked against that epoch from here on.
+                    m_awaiting[payment.ReserveId] = payment with
+                    {
+                        Epoch = origin.Epoch,
+                    };
                     changed = true;
-                }
-                continue;
-            }
-            Awaiting orphan =
-                payment.OrphanedUtc == default ? payment with { OrphanedUtc = now } : payment;
-            if (origin is { Live: true } && now - orphan.OrphanedUtc < RestartPatience)
-            {
-                if (orphan != payment)
-                {
-                    m_awaiting[payment.ReserveId] = orphan;
+                    break;
+                case Verdict.Finish:
+                    Finish(payment);
                     changed = true;
-                }
-                continue;
+                    break;
             }
-            Finish(orphan);
-            changed = true;
         }
         if (changed)
             Save();
     }
+
+    /// <summary>
+    /// World Authority, the "store-payment-reconcile" command: a node started and its journal holds these payments.
+    /// </summary>
+    internal static string HandleReport(string origin, string payload)
+    {
+        Report report =
+            JsonSerializer.Deserialize<Report>(payload)
+            ?? throw new InvalidOperationException("Invalid store payment report");
+        Sandbox.MySandboxGame.Static?.Invoke(
+            () =>
+            {
+                Load();
+                m_reports[origin] = report with { ReportedUtc = DateTime.UtcNow };
+                Save();
+                MyLog.Default?.WriteLineAndConsole(
+                    "[ClusterPlugin] store_payment_reconcile_report origin="
+                        + origin
+                        + " epoch="
+                        + report.Epoch
+                        + " open="
+                        + report.Open.Length
+                );
+            },
+            "ClusterPlugin store payment report"
+        );
+        return "ok";
+    }
+
+    /// <summary>
+    /// Regular node, after its journal was read at start: tells the World Authority which planned payments it holds,
+    /// asked again until answered. Reconcile thread.
+    /// </summary>
+    internal static void ReportReconcile(Guid[] open)
+    {
+        string payload = JsonSerializer.Serialize(
+            new Report(ClusterRuntime.RegistryNodeEpoch, open, default)
+        );
+        Guid operation = Guid.NewGuid();
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                GlobalStateChannel.SendCommand(ReportSubsystem, payload, operation);
+                return;
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine(
+                    "[ClusterPlugin] store_payment_reconcile_report unanswered attempt="
+                        + attempt
+                        + " error="
+                        + SecretRedactor.Redact(exception.Message)
+                );
+                if (exception.Message.StartsWith("No World Authority command handler"))
+                    return; // an older World Authority: it keeps no payments either
+            }
+            System.Threading.Thread.Sleep(TimeSpan.FromSeconds(Math.Min(30, 2 * attempt)));
+        }
+    }
+
+    internal const string ReportSubsystem = "store-payment-reconcile";
+
+    internal static void Install() =>
+        GlobalStateChannel.RegisterCommandHandler(ReportSubsystem, HandleReport);
 
     private static void Finish(Awaiting payment)
     {
@@ -290,6 +388,7 @@ internal static class StorePaymentOrphans
         m_session = session;
         m_awaiting = new Dictionary<Guid, Awaiting>();
         m_settled = new List<Guid>();
+        m_reports = new Dictionary<string, Report>();
         try
         {
             if (
@@ -303,6 +402,8 @@ internal static class StorePaymentOrphans
                 foreach (Awaiting payment in stored.Awaiting ?? Array.Empty<Awaiting>())
                     m_awaiting[payment.ReserveId] = payment;
                 m_settled.AddRange(stored.Settled ?? Array.Empty<Guid>());
+                foreach (var pair in stored.Reports ?? new Dictionary<string, Report>())
+                    m_reports[pair.Key] = pair.Value;
             }
         }
         catch (Exception exception)
@@ -321,7 +422,7 @@ internal static class StorePaymentOrphans
         if (MyAPIUtilities.Static?.Variables == null)
             return;
         MyAPIUtilities.Static.Variables[Variable] = JsonSerializer.Serialize(
-            new Stored(m_awaiting.Values.ToArray(), m_settled.ToArray())
+            new Stored(m_awaiting.Values.ToArray(), m_settled.ToArray(), m_reports)
         );
     }
 }
