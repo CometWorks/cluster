@@ -71,6 +71,7 @@ internal static partial class ClusterSelfTest
         ("game-thread-stacks", GameThreadStacksRender),
         ("heap-watch", HeapWatchDecide),
         ("command-in-flight", CommandInFlight),
+        ("contract-orphans", ContractOrphans),
         ("string-hash-collision", StringHashCollision),
         ("resync-backlog", ResyncBacklog),
         ("global-scrub", GlobalScrub),

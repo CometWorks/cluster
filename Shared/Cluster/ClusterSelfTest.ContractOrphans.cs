@@ -1,0 +1,97 @@
+using System;
+using System.Text.Json;
+
+namespace ClusterPlugin;
+
+internal static partial class ClusterSelfTest
+{
+    /// <summary>
+    /// SE-2499: who replays a settlement the World Authority admitted, from the Registry's node rows. Nobody while the
+    /// epoch that asked is alive or within the grace; the same id when a newer epoch of it runs; else a live regular
+    /// node, kept while patient and rotated after; never the World Authority; nobody without a live regular node.
+    /// </summary>
+    private static void ContractOrphans()
+    {
+        void Check(bool condition, string message)
+        {
+            if (!condition)
+                throw new InvalidOperationException("contract-orphans: " + message);
+        }
+        using JsonDocument document = JsonDocument.Parse(
+            "["
+                + "{\"Node\":\"wa-1\",\"Role\":\"WA\",\"State\":\"Active\",\"Epoch\":1},"
+                + "{\"Node\":\"node-1\",\"Role\":0,\"State\":2,\"Epoch\":4},"
+                + "{\"Node\":\"node-2\",\"Role\":\"Regular\",\"State\":\"Active\",\"Epoch\":7},"
+                + "{\"Node\":\"node-3\",\"Role\":0,\"State\":1,\"Epoch\":2},"
+                + "{\"Node\":\"node-4\",\"Role\":0,\"State\":\"Empty\",\"Epoch\":3}"
+                + "]"
+        );
+        var rows = ContractLedger.ParseNodeRows(document.RootElement);
+        Check(
+            rows.Count == 5
+                && !rows[0].Regular
+                && rows[1] is { Live: false, Epoch: 4 }
+                && rows[2] is { Live: true, Regular: true, Epoch: 7 }
+                && rows[3].Live
+                && !rows[4].Live,
+            "the rows parse: role and state as strings or numbers, Closed counts as live"
+        );
+        DateTime now = new DateTime(2026, 12, 7, 6, 0, 0, DateTimeKind.Utc);
+        var entry = new ContractLedger.Admitted(
+            9,
+            Guid.NewGuid(),
+            "{}",
+            "node-2",
+            7,
+            now.AddMinutes(-5)
+        );
+        Check(
+            ContractLedger.ChooseReplayer(entry, rows, now) == null,
+            "the asking epoch is alive: nobody replays"
+        );
+        var dead = entry with { Origin = "node-1", Epoch = 4 };
+        Check(
+            ContractLedger.ChooseReplayer(dead with { AdmittedUtc = now.AddSeconds(-5) }, rows, now)
+                == null,
+            "inside the grace nobody replays"
+        );
+        Check(
+            ContractLedger.ChooseReplayer(dead, rows, now) == "node-2",
+            "a Dead epoch: the first live regular node replays, never the World Authority"
+        );
+        Check(
+            ContractLedger.ChooseReplayer(entry with { Epoch = 6 }, rows, now) == "node-2",
+            "a newer epoch of the same id replays its own"
+        );
+        Check(
+            ContractLedger.ChooseReplayer(dead with { Origin = "node-9" }, rows, now) == "node-2",
+            "a node id the Registry forgot is gone too"
+        );
+        var assigned = dead with { Replayer = "node-2", AssignedUtc = now.AddSeconds(-30) };
+        Check(
+            ContractLedger.ChooseReplayer(assigned, rows, now) == "node-2",
+            "a patient replayer keeps it"
+        );
+        Check(
+            ContractLedger.ChooseReplayer(
+                assigned with
+                {
+                    AssignedUtc = now.AddMinutes(-3),
+                },
+                rows,
+                now
+            ) == "node-3",
+            "after its patience the next live node gets it"
+        );
+        Check(
+            ContractLedger.ChooseReplayer(assigned with { Replayer = "node-4" }, rows, now)
+                == "node-2",
+            "a replayer that died is replaced"
+        );
+        Check(
+            ContractLedger.ChooseReplayer(dead, rows.FindAll(row => !row.Regular || !row.Live), now)
+                == null,
+            "no live regular node: nobody yet"
+        );
+    }
+}
