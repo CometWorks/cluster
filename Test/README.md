@@ -75,7 +75,9 @@ player's only when it has to be) is in the same offline checks, on synthetic lay
 owners (`moon-153666-kinds.csv`). `python Test/bridge_cleanup_scenario.py` (P2-BRIDGE-CLEANUP) runs the removal on a
 real node with seconds for the timers: a player's bridge grid is a move, a kept one is never cut, with
 `bridge.cleanup` off nothing goes, a person within 200 m holds it, then it goes, the BeforeBridgeRemove hook sees it
-first and the partition splits.
+first and the partition splits. It runs with the balancer's saturated-node shed off (`SaturatedNodeLoad=0`). Given a
+CometWorks/grid-backups checkout as its argument it loads Grid Backups, turns `bridge.needsBackup` on and checks a
+copy of each removed grid; without one it checks that `bridge.needsBackup` keeps the grid.
 
 The suite deploys a cluster from an unpacked **release package** (the `ClusterForLinux-<version>`
 that `Build/release.sh` produces), joins headless clients to it, and asserts against structured

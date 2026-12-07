@@ -1,18 +1,24 @@
 """SE-2484: under load, the node removes the abandoned, ownerless and NPC grids that hold a partition together.
 
-    python Test/bridge_cleanup_scenario.py   (Test/'s virtualenv, host.env done)
+    python Test/bridge_cleanup_scenario.py [GRID_BACKUPS_REPO]   (Test/'s virtualenv, host.env done)
 
 WA + node-1, no client. Five probe grids far out, in a row: A and A2 150 m apart, a bridge grid 2.6 km on, then B and
 B2. Gaps under the merge distance (3000 m) chain them into one partition, while A and B are 5.2 km apart. A and B spin,
 so their physics share makes them the measured cores; the rest are static. With
 partition.oversizeMembers=3 it is over the member cap, and the bridge grid is the cut at the 4000 m floor. Short timers:
-partition.bridgeSeconds=1, bridge.triggerSeconds=2, bridge.removeSeconds=1, no Grid Backups (bridge.needsBackup off).
+partition.bridgeSeconds=1, bridge.triggerSeconds=2, bridge.removeSeconds=1. The balancer's saturated-node shed
+(SaturatedNodeLoad, SE-2388) is off: the cleanup acts on the node's own report, never through a balancer move.
+
+Without GRID_BACKUPS_REPO no Grid Backups is loaded and bridge.needsBackup is off. With it (a CometWorks/grid-backups
+checkout, built and loaded as in grid_backups_scenario.py, its own scans off) bridge.needsBackup is on, and every
+removed grid must have a Manual backup of its own.
 The bridge grid's owner changes between the steps:
 
 1. a player's: the cut is a move ("move" in the report, the BridgeMoves slot lists it), never removed;
 2. SPRT's, kept by npc.sweepKeepFactions and not in bridge.removeFactions: never cut, no bridge members;
 3. SPRT in bridge.removeFactions (as OAB is), bridge.cleanup off: the cut is a removal, but nothing goes (the
-   behavior without the feature);
+   behavior without the feature); without Grid Backups, also bridge.cleanup on with bridge.needsBackup: nothing goes,
+   "no Grid Backups copy";
 4. bridge.cleanup on, a person 100 m from the bridge grid: not cut while they are there;
 5. the person gone: the bridge grid goes, the BeforeBridgeRemove hook sees it before it closes, and the partition
    splits into A, A2 and B, B2;
@@ -25,6 +31,7 @@ Prints a pass/fail line per check and the timings.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from datetime import datetime, timezone
@@ -33,6 +40,20 @@ import bench as bench_module
 from cluster import ClusterError
 from scenarios_core import _lines, _partitions
 from scenarios_wa_ops import _poll
+
+GRID_BACKUPS = len(sys.argv) > 1
+if GRID_BACKUPS:
+    import grid_backups_scenario as backups_module  # reads the repo from sys.argv[1]
+
+    # Only the bridge cleanup's own backups: no scans of their own
+    backups_module.CONFIG.update(
+        {
+            "ScanIntervalSeconds": 3600,
+            "BackupNobodyGrids": False,
+            "BackupNpcGrids": False,
+            "ClusterSettleSeconds": 0,
+        }
+    )
 
 NODE = "node-1"
 X = 620_000.0
@@ -70,8 +91,40 @@ def slots(bench, grid: int) -> dict:
     return bench.cluster.node(NODE, f"/test-grid-cost?entities={grid}")
 
 
+def backup_of(bench, grid: int) -> list[str]:
+    """Grid Backups' copies of the grid, by its folder <name>_<id> in the store (anywhere under the cluster root)"""
+    return [
+        str(p)
+        for p in bench.cluster.config.root.rglob(f"*_{grid}")
+        if p.is_dir() and any(p.glob("*.sbc"))
+    ]
+
+
+def check_backup(bench, grid: int, what: str) -> None:
+    if not GRID_BACKUPS:
+        return
+    found = _poll(lambda: backup_of(bench, grid) or None, 30, 1) or []
+    saved = _lines(bench, NODE, rf"Grid backup saved.*_{grid}/")
+    bench.record(f"backup-{grid}", {"folders": found, "lines": saved})
+    bench.check(
+        f"{what}: Grid Backups has a copy of it",
+        bool(found),
+        json.dumps([found, saved]),
+    )
+
+
 def run(bench) -> None:
     bench.start_cluster(nodes=[NODE, "wa-1"])
+    # SE-2388's saturated-node shed off, as on live since 2026-12-07 (SE-2504): the cleanup must not need it
+    bench.cluster.post("/balance/cost-model?SaturatedNodeLoad=0")
+    model = bench.cluster.get("/balance/cost-model")
+    bench.record("cost-model", model)
+    saturated = model.get("SaturatedNodeLoad", model.get("saturatedNodeLoad"))
+    bench.check(
+        "the balancer's saturated-node shed is off (SaturatedNodeLoad 0)",
+        saturated == 0,
+        json.dumps({"SaturatedNodeLoad": saturated}),
+    )
     bench.record(
         "config-setup",
         bench.cluster.handover_config(
@@ -83,7 +136,7 @@ def run(bench) -> None:
                 "bridge.cleanup": "false",
                 "bridge.triggerSeconds": "2",
                 "bridge.removeSeconds": "1",
-                "bridge.needsBackup": "false",
+                "bridge.needsBackup": "true" if GRID_BACKUPS else "false",
                 "bridge.removeFactions": "NONE",
                 "npc.sweepKeepFactions": "SPRT",
             }
@@ -224,6 +277,29 @@ def run(bench) -> None:
         f"cleanup off (no feature): after {QUIET} s the bridge grid is there and the partition whole",
         present(bench, bridge) and whole is not None and len(whole["members"]) == 5,
     )
+    if not GRID_BACKUPS:
+        # 3b. Cleanup on, a copy required, no Grid Backups loaded: kept.
+        bench.record(
+            "config-3b",
+            bench.cluster.handover_config(
+                {"bridge.cleanup": "true", "bridge.needsBackup": "true"}
+            ),
+        )
+        time.sleep(QUIET)
+        kept = _lines(
+            bench, NODE, r"bridge cleanup kept bridge grid\(s\): .*no Grid Backups copy"
+        )
+        bench.check(
+            f"no Grid Backups, bridge.needsBackup on: after {QUIET} s the bridge grid is there, kept for want of a copy",
+            present(bench, bridge) and bool(kept),
+            json.dumps(kept),
+        )
+        bench.record(
+            "config-3c",
+            bench.cluster.handover_config(
+                {"bridge.cleanup": "false", "bridge.needsBackup": "false"}
+            ),
+        )
 
     # 4. Cleanup on, a person 100 m off the bridge grid: not cut.
     near = f"/bot-ship-test-person?key=se2484&steamId=76561199500024841&x={X + 2600}&y=100&z=0"
@@ -270,6 +346,7 @@ def run(bench) -> None:
         flush=True,
     )
     bench.check(f"removable: the bridge grid goes ({removed_after} s)", gone is True)
+    check_backup(bench, bridge, "removable")
     bench.check(
         "the BeforeBridgeRemove hook got its id while it was still there",
         any(c["ids"] == [bridge] and c["present"] == [True] for c in calls),
@@ -280,7 +357,8 @@ def run(bench) -> None:
         len(lines) == 1
         and f"grid {bridge} " in lines[0]
         and "kind keep" in lines[0]
-        and "(members," in lines[0],
+        and "(members," in lines[0]
+        and ("backup yes" in lines[0] if GRID_BACKUPS else True),
         json.dumps(lines),
     )
     bench.check(
@@ -307,6 +385,7 @@ def run(bench) -> None:
         gone is True and len(lines) == 1 and "kind unowned" in lines[0],
         json.dumps(lines),
     )
+    check_backup(bench, scrap, "ownerless")
     bench.check(
         "A, A2, B and B2 are all still there",
         all(present(bench, grids[n]) for n in ("A", "A2", "B", "B2")),
@@ -371,6 +450,13 @@ def run(bench) -> None:
 
 
 def main() -> int:
+    if GRID_BACKUPS:
+        backups_module.ROOT.mkdir(parents=True, exist_ok=True)
+        backups_module.build()
+        os.environ["CLUSTER_EXTRA_PLUGINS"] = str(
+            backups_module.PLUGINS / "GridBackups"
+        )
+        os.environ["QUASAR_DATA_DIR"] = str(backups_module.QUASAR_DATA)
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-bridge-cleanup")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
