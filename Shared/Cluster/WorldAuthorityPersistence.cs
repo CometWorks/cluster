@@ -36,7 +36,8 @@ internal sealed class WorldAuthorityPersistence
     private volatile bool m_saveSoon;
 
     // The newest registered save that nobody waited for, so it was not checked for recoverability, and the check of it
-    // that a plugin wait started (CheckRegisteredSave).
+    // that a plugin wait started (CheckRegisteredSave). The writer does not check every save: with no regular node to
+    // replicate it (a lone WA) each check holds the writer for RecoverableWait.
     private volatile RegisteredSave m_unchecked;
     private Task m_check;
 
@@ -186,11 +187,13 @@ internal sealed class WorldAuthorityPersistence
     /// </summary>
     private void CheckRegisteredSave()
     {
-        // Read after m_active: the writer records a save here, or marks it durable, before it ends the save in flight.
+        // m_check first: a check that ends clears m_unchecked. m_unchecked after m_active: the writer records a save here,
+        // or marks it durable, before it ends the save in flight.
+        if (m_check is { IsCompleted: false })
+            return;
         RegisteredSave registered = m_unchecked;
         if (
             registered == null
-            || m_check is { IsCompleted: false }
             || !GlobalSaveWaits.Instance.Waiting(
                 GlobalCommandLedger.DurableOrder,
                 registered.LedgerOrder
@@ -218,8 +221,12 @@ internal sealed class WorldAuthorityPersistence
     /// </summary>
     private bool PluginSaveDue()
     {
-        long held = Math.Max(GlobalCommandLedger.DurableOrder, m_unchecked?.LedgerOrder ?? 0);
-        return GlobalSaveWaits.Instance.Waiting(held, long.MaxValue)
+        // m_unchecked before the durable order: a check marks its save durable before it clears m_unchecked.
+        long registered = m_unchecked?.LedgerOrder ?? 0;
+        return GlobalSaveWaits.Instance.Waiting(
+                Math.Max(GlobalCommandLedger.DurableOrder, registered),
+                long.MaxValue
+            )
             && DateTime.UtcNow
                 >= m_lastCapture.AddSeconds(ClusterConfig.GetInt("wa.saveWaitSpacingSeconds"));
     }
@@ -707,7 +714,7 @@ internal sealed class WorldAuthorityPersistence
                         + saveSequence
                         + " has no holder besides this World Authority after "
                         + RecoverableWait.TotalSeconds.ToString("F0", CultureInfo.InvariantCulture)
-                        + " s; its command answers stay held (#1270)"
+                        + " s; it is not marked durable, and the answers and waits it holds stay (#1270)"
                 );
                 return false;
             }

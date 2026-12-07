@@ -38,19 +38,20 @@ internal sealed class GlobalSaveWaits
     /// <summary>
     /// Done once a recoverable global save holds the ledger up to <paramref name="order"/>, at once when one does or this
     /// World Authority writes no saves. Faulted at the cap, after the bound, and when this WA is not serving or stops
-    /// meanwhile (<see cref="Fail"/>); cancelled with <paramref name="cancellationToken"/>, or with the next wait for the
-    /// same order when <paramref name="latest"/>. The plugin's caller sees Unavailable for all of them.
+    /// meanwhile (<see cref="Fail"/>); cancelled with <paramref name="cancellationToken"/>, when the caller gives up.
+    /// The plugin's caller sees Unavailable for all of them.
     /// </summary>
-    /// <param name="latest">
-    /// Only the latest such wait for the order counts: <c>cluster.global-save</c>, whose caller's deadline the WA does not
-    /// know. A retry has the same order, so it ends the wait its caller gave up on and takes over its place under the cap.
-    /// Such a wait has no token of its own: <paramref name="cancellationToken"/> is ignored.
-    /// </param>
-    internal async Task UntilDurable(
-        long order,
-        CancellationToken cancellationToken = default,
-        bool latest = false
-    )
+    internal Task UntilDurable(long order, CancellationToken cancellationToken = default) =>
+        Wait(order, cancellationToken, latest: false);
+
+    /// <summary>
+    /// As <see cref="UntilDurable"/> for <c>cluster.global-save</c>, whose caller's deadline the WA does not know: only the
+    /// latest such wait for the order counts. A retry has the same order, so it cancels the wait its caller gave up on
+    /// and takes over its place under the cap.
+    /// </summary>
+    internal Task UntilDurableLatest(long order) => Wait(order, default, latest: true);
+
+    private async Task Wait(long order, CancellationToken cancellationToken, bool latest)
     {
         if (!ClusterRuntime.GlobalSavesPersist || GlobalCommandLedger.IsDurable(order))
             return;
@@ -110,11 +111,12 @@ internal sealed class GlobalSaveWaits
     /// <summary>Ends the waits for orders up to <paramref name="durable"/>.</summary>
     internal void Release(long durable)
     {
-        var done = new List<Registration>();
+        List<Registration> done;
         lock (sync)
         {
             if (registrations.Count == 0)
                 return;
+            done = new List<Registration>();
             foreach (long order in registrations.Keys.Where(key => key <= durable).ToList())
             {
                 done.Add(registrations[order]);
@@ -139,7 +141,8 @@ internal sealed class GlobalSaveWaits
     internal bool Waiting(long after, long through)
     {
         lock (sync)
-            return registrations.Keys.Any(key => key > after && key <= through);
+            return registrations.Count > 0
+                && registrations.Keys.Any(key => key > after && key <= through);
     }
 
     /// <summary>This World Authority stopped serving (it is stopping, or fenced and exiting): every wait faults.</summary>

@@ -438,7 +438,7 @@ internal sealed class PluginServices
             () => new GlobalCommandResult(true, string.Empty, string.Empty),
             out long order
         );
-        await GlobalSaveWaits.Instance.UntilDurable(order, latest: true).ConfigureAwait(false);
+        await GlobalSaveWaits.Instance.UntilDurableLatest(order).ConfigureAwait(false);
         return new PluginResult { Code = PluginResultCode.Success, Payload = new byte[1] }; // What PluginGlobalCommands.Decode reads as Success, no result.
     }
 

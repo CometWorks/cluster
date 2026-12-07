@@ -963,10 +963,11 @@ def suite_sdk_13(bench) -> None:
     global save holds it.
 
     With the WA's saves held before registration, the command is answered at once and the wait lasts the hold. An
-    operation id the WA's ledger keeps nothing for is NotFound. Killed while its save is held, the WA never said
-    Success, and its replacement answers NotFound: the command runs again. After a Success, killed again: the
-    replacement answers Success and replays the outcome. The WA self-test plugin-command-saved checks the waits
-    themselves: one registration per order, the cap, the bound, and Unavailable when the WA stops serving."""
+    operation id the WA's ledger keeps nothing for is NotFound. A wait for a command a periodic save already holds ends
+    with a check of that save, no new one. Killed while its save is held, the WA never said Success, and its replacement
+    answers NotFound: the command runs again. After a Success, killed again: the replacement answers Success and replays
+    the outcome. The WA self-test plugin-command-saved checks the waits themselves: one registration per order, the cap,
+    the bound, and Unavailable when the WA stops serving."""
     bench.start_cluster(nodes=["node-1", "wa-1"])
     cluster = bench.cluster
     report: dict = {"config": cluster.handover_config({"wa.saveWaitSpacingSeconds": "2"})}
@@ -1014,6 +1015,22 @@ def suite_sdk_13(bench) -> None:
                 code(wait) == "Success" and waited >= hold_ms / 1000 * 0.9, f"{waited:.2f}s: {json.dumps(wait)}")
     unknown = saved(str(uuid.uuid4()))
     bench.check("an operation id the WA never ran is NotFound", code(unknown) == "NotFound", json.dumps(unknown))
+
+    # A periodic save nobody waited for already holds the command: the WA checks that save, with no new one. The second
+    # save registered after the command was surely captured after it.
+    def newest() -> tuple:
+        row = cluster.get("/registry/global-saves/recovery?without=wa-1")["SaveId"]
+        return row["Generation"], row["Sequence"]
+
+    early = str(uuid.uuid4())
+    answered(early, "gamma")
+    marks = [newest()]
+    for _ in range(2):
+        marks.append(wait_until(lambda: (lambda n: n if n > marks[-1] else None)(newest()), 150, "a periodic save"))
+    checked = settled(early)
+    report["registeredSave"] = {"saves": marks, "wait": checked, "after": newest()}
+    bench.check("a registered save that holds the command ends the wait without a new save",
+                code(checked) == "Success" and newest() == marks[-1], json.dumps(report["registeredSave"]))
 
     # Killed while the save is held: no Success before, NotFound after, and the command runs again.
     cluster.node("wa-1", "/global-save-register-hold?ms=600000", "POST")

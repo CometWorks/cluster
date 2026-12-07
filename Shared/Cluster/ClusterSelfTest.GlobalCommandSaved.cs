@@ -71,8 +71,8 @@ internal static partial class ClusterSelfTest
             waits.Release(First + 2);
             Check(Ended(other).IsCompletedSuccessfully, "and the save ends it");
         }
-        Task first = waits.UntilDurable(First + 3, latest: true),
-            retry = waits.UntilDurable(First + 3, latest: true),
+        Task first = waits.UntilDurableLatest(First + 3),
+            retry = waits.UntilDurableLatest(First + 3),
             beside = waits.UntilDurable(First + 4, deadline.Token);
         Check(
             Ended(first).IsCanceled && !retry.IsCompleted && !beside.IsCompleted,
