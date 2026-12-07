@@ -10,14 +10,16 @@ Two modules about what the World Authority (WA) arbitrates for the nodes:
 - `WaContracts.tla`: one contract. Its acceptance through the non-player path, its Finish or Fail,
   and the reward payment, as the blocking calls of `main` and as outbox commands (SE-2201, SE-2209).
 
-`Mode = "Sync"` is `main` (cluster 0.3.49, `4d84a7d`, read on 2026-12-06). `Mode = "Async"` is the
+`Mode = "Sync"` is `main` (cluster 0.3.49, `4d84a7d`, read on 2026-12-06), with the contract
+settlement journal of SE-2334 (`SettleJournal = TRUE`, `LegIds = TRUE`). `Mode = "Async"` is the
 multi-region integration branch `se-2189-multi-region-integration` (`cedcd24`) with its default
 `wa.asyncCommands=true`; it is not on `main`.
 
 The model was written against `main` at `12466a7`. Since then `main` got the Gateway swap (SE-2104)
 and the Quasar-managed warm standby (SE-2155). Neither changed a file of the banking, store payment
 or contract code. What they add to the model is the planned WA swap, the unplanned Gateway restart
-and the resend of unanswered commands; see `WaSwap`, `GwCrash` and finding F5.
+and the resend of unanswered commands; see `WaSwap`, `GwCrash` and finding F5. SE-2414 changed the
+journal's code for F5: `Rejournal`, `WaRejournal`.
 
 Left to other models: the WA's lease, generation and fencing (Models 2), the global save catalog
 (Models 3), the region link (Models 7).
@@ -44,7 +46,7 @@ Where the documents and the code differ (the models follow the code):
 | Store saga | §6.2: debit, wait, inventory, compensating `Credit` with the same `txnId` | The wait happens only when the replica does not cover the price or `store.asyncPayments` is off. Three operation ids per payment (reserve, refund, credit), not one `txnId`. The refund id doubles as the clawback id |
 | Unanswered call | §10: P2 operations "fail fast" while the WA is down | A store reserve without an answer is asked again in the background and refunded if it applied (SE-1226). A plain balance change on `main` just throws (finding F1) |
 | Account leases | MultiRegion §8, table: the WA leases an account to one node | Not built. §8 "As built" says so: replica approval and clawback instead |
-| WA durability | §10: acknowledged mutations may roll back to the last global save | Banking answers wait for a journal append at the Gateway (#1318) and a replacement replays the journal; contract answers wait for a global save (#1270). The journal is in the Gateway's memory: a fail-open answer (1.5 s without the acknowledgment) can be lost, and so can everything journaled before a Gateway restart that is not a swap (F5) |
+| WA durability | §10: acknowledged mutations may roll back to the last global save | Banking answers wait for a journal append at the Gateway (#1318) and a replacement replays the journal; contract answers wait for a global save (#1270). The journal is in the Gateway's memory: a fail-open answer (1.5 s without the acknowledgment) can be lost, and so can everything journaled since the save if the WA dies before it appended it again to a Gateway restarted without a swap (F5, SE-2414) |
 | Contracts | §6.3: the lifecycle runs on the WA, which is "the only one that pays out" | The WA arbitrates acceptance and the terminal transition; vanilla's transition and its payments run on the node that asked (findings F3, F4) |
 | Node outbox | §10: P1 mutations queue in a bounded per-node outbox while the WA is down | `main` has no outbox for banking. `WaOutbox` (integration) is unbounded, in memory, with store payments in their own journal and the rest journaled only at a stop (SE-2236) |
 
@@ -59,7 +61,7 @@ Where the documents and the code differ (the models follow the code):
 | Store saga (replica short, or `store.asyncPayments=false`) | WA | reserve, refund, credit | "reserve" before the call, "commit" before the credit | reserve: 5 s, then asked again in the background and refunded if it applied; credit and refund: until answered | nothing |
 | Contract accept, `main` | WA | acceptance operation | none on the node | twice 5 s, then refused and a `Withdraw` | nothing |
 | Contract accept, async (SE-2201) | node says yes unless it knows the contract settled | same | none (stop journal only) | outbox until answered | active copy, deposit taken; a refusal brings the offer and the deposit back |
-| Finish or Fail, `main` | WA | one per settlement | memory (`UnansweredSettlements`) | asked again every 15 s until answered | nothing; the transition and its payments run after a yes |
+| Finish or Fail, `main` | WA | one per settlement; the transition's commands get ids derived from it (SE-2334) | node: "settle-sync" entry with the request and the contract's builder, closed when the transition ended or the WA said no (SE-2334) | asked again every 15 s until answered, and after a restart from the journal | nothing; the transition and its payments run after a yes |
 | Finish or Fail, async (SE-2209) | node predicts, WA admits | one per settlement | "settle" entry, and each banking leg with the settlement's operation | outbox until answered | transition ran locally; its legs wait for the admission and are skipped on a refusal |
 
 ## Actors and state
@@ -71,7 +73,7 @@ Where the documents and the code differ (the models follow the code):
 | `wa.bal`, `wa.payee`, `wa.debt` | The payer's and the payee's balance and the payer's store debt at the WA | WorldAuthority §6.1 | `MyBankingSystem` on the WA, `StoreDebt` |
 | `wa.led` | Result kept per operation id | §6.2 (`txnId`) | `GlobalCommandLedger.Results` |
 | `waSave` | Newest recoverable global save | §9 | `WorldAuthorityPersistence`, `GlobalCommandLedger.TryCapture` and `Restore` |
-| `journal` | Journaled commands since that save, in the Gateway's memory | `GatewaySwap.md` | `GlobalCommandJournal` on the WA, `GatewayRegistry._globalJournal` (`GlobalJournal.cs`) |
+| `journal` | Journaled commands since that save. `gw`: the Gateway holds the entry; FALSE after a Gateway restart until the WA appended it again (only the WA holds it) | `GatewaySwap.md` | `GlobalCommandJournal.Entries` on the WA (kept since the newest registered save, `GlobalCommandLedger.DurableOrder`), `GatewayRegistry._globalJournal` (`GlobalJournal.cs`) |
 | `ver` | Banking version (generation and mutation count) | none | `MyBankingSystemPatch.Version` |
 | `msgs`, `resp` | Commands to the WA and its answers, never removed | §2, §10 | `GlobalStateChannel` `Command` and `Response` envelopes; `UnansweredCommands` and `ResendUnanswered` are why one command can arrive twice |
 | `kind`, `st` | What a payment is and whether its game-thread call waits | | |
@@ -89,7 +91,8 @@ Where the documents and the code differ (the models follow the code):
 | `wa.led`, `waSave` | Contract results in the command ledger; the global save | §9 | `GlobalCommandLedger`, durable handlers |
 | `paid` | Reward payments applied by the WA's banking | §6.3 | banking `Change` behind the settlement |
 | `loc`, `cown` | A node's copy of the contract and the owner it names | §6.3 | the node's contract system, `ContractLedger.Apply` |
-| `jr` | The node's journaled settlement with its reward leg | none | "settle" entry and `SettleOperation` of the legs |
+| `jr` | The node's journaled settlement with its reward leg | none | Async: "settle" entry and `SettleOperation` of the legs. Sync: "settle-sync" entry (SE-2334) |
+| `payled`, `twice` | Reward legs the WA's banking handled, and whether one node's reward was applied a second time | §6.2 (`txnId`) | `GlobalCommandLedger.Results`; the leg ids of `ContractLedger.NextCommandOperation` |
 | `q` | Outbox entries: an acceptance, a settlement with the answers it has | MultiRegion §8 | `WaOutbox`, `ContractLedger.SettleGate` |
 | `claim`, `owner`, `reported` | History | | |
 
@@ -102,8 +105,9 @@ Where the documents and the code differ (the models follow the code):
 | `WaHandle` | Runs a command once under its id, journals it, answers; `failOpen`: answers without the append | §2, §10 | `GlobalStateChannel.ReceiveAtAuthority`, `GlobalCommandLedger.Execute`, `MyBankingSystemPatch.HandleCommand`, `GlobalCommandJournal.Append`, `ReleaseHeldResponses` |
 | `WaSave` | A global save is registered. Also the save of a Gateway swap, whose new process starts with an empty journal | §9, `GatewaySwap.md` step 3 | `WorldAuthorityPersistence`, `GlobalCommandLedger.MarkDurable`, `GatewaySwap.cs` (`/cluster/global-save-capture`) |
 | `WaSwap` | Planned swap onto the warm standby: freeze, settle, Final save, promotion under a new generation | `WorldAuthoritySwap.md` | `ClusterRegistry/WorldAuthoritySwap.cs`, `ClusterRuntime.WaitAsStandby`, `ManagedDeployment.cs` (the standby slot) |
-| `GwCrash` | The Gateway process is replaced without a swap: its journal is gone, the WA keeps appending | `GatewaySwap.md` ("lives in the Gateway's memory only") | `GlobalJournal.cs` (class comment), `GlobalCommandJournal.WriteLoop` |
-| `WaCrash` | The WA dies; the replacement (a new process, or the standby promoted when the lease lapsed) restores the save and replays the journal | §10, `WorldAuthoritySwap.md` | `GlobalCommandLedger.Restore`, `GlobalCommandJournal.LoadForReplay` and `ReplayRestored` |
+| `GwCrash` | The Gateway process is replaced without a swap: its journal is gone. Before SE-2414 the WA kept appending to the new process (`Rejournal = FALSE`); since then it still holds its entries since the save | `GatewaySwap.md` ("lives in the Gateway's memory only") | `GlobalJournal.cs` (class comment), `GlobalCommandJournal.WriteLoop` |
+| `WaRejournal` | SE-2414: the WA sees the new Gateway process (heartbeat, or an append refused with 412) and appends its entries since the save to it again, ahead of new ones. In `WaHandle` the same happens in the append's own batch | none | `DirectGateway` (`POST /registry/global-journal`, `instance`), `ClusterRuntime` heartbeat, `GlobalCommandJournal.GatewaySeen`, `Rejournal` |
+| `WaCrash` | The WA dies; the replacement (a new process, or the standby promoted when the lease lapsed) restores the save and replays the journal | §10, `WorldAuthoritySwap.md` | `GlobalCommandLedger.Restore`, `GlobalCommandJournal.LoadForReplay` and `ReplayRestored`. It replays only what the Gateway holds; what only the dead WA held is gone. `WaCrashOutsideGwWindow` replaces it where a configuration leaves out the window after a Gateway restart |
 | `StartChangeSync`, `SyncChangeAnswer`, `SyncChangeTimeout` | Blocking balance change | §6.1 | `ChangeBalancePrefix`, `GlobalStateChannel.SendCommandCore` |
 | `StartChangeAsync` | Replica approval of a balance change | MultiRegion §8 | `MyBankingSystemPatch.ChangeAsync`, `StorePaymentJournal.SettleBanking` |
 | `StartTrade` | Replica approval of a store trade | none | `StorePaymentHolds.TryHold`, `StorePaymentScope.CommitAsync` |
@@ -124,10 +128,10 @@ Where the documents and the code differ (the models follow the code):
 | `WaCrash` | Replacement restores the save | §10 | |
 | `AcceptSync`, `AcceptAnswer`, `AcceptTimeout` | Blocking acceptance, `Withdraw` after no answer | §6.3 | `ContractLedger.Accept`, `Send` |
 | `AcceptAsync`, `WorkerAccepted` | Optimistic acceptance, taken back on a refusal | MultiRegion §8 | `ContractLedger.AcceptAsync`, `AcceptRefused` |
-| `SettleSync`, `SettleAnswer` | Blocking Finish or Fail | §6.3 | `ContractLedger.TrySettle`, `RetryUnanswered` |
+| `SettleSync`, `SettleAnswer`, `SettlePaid` | Blocking Finish or Fail: journaled and asked, the transition runs after a yes, its entry closes after the reward leg | §6.3 | `ContractLedger.TrySettle`, `StorePaymentJournal.OpenSettlement`, `RetryUnanswered`, `SettleEnd` (finalizer of Finish/Fail) |
 | `SettleAsync`, `WorkerSend`, `WorkerAnswer`, `WorkerDone` | Finish or Fail on the outbox with gated legs | MultiRegion §8 | `ContractLedger.TrySettleAsync`, `SettleGate.Guard`, `SettleAdmitted`, `SettleEnd` |
 | `NodeRefresh` | The published ledger arrives | §6.3 | `ContractLedger.Apply` |
-| `NodeCrash`, `NodeRestart` | Crash; restart with a journaled settlement back in the outbox | §10 | `StorePaymentJournal.Reconcile`, `ContractLedger.RestoreSettleGate` |
+| `NodeCrash`, `NodeRestart` | Crash; restart with a journaled settlement back in the outbox | §10 | `StorePaymentJournal.Reconcile`; Async: `ContractLedger.RestoreSettleGate`; Sync: `RestoreSettlement`, then `RetryUnanswered` with `Reinstall` |
 
 ## Simplifications and assumptions
 
@@ -160,6 +164,13 @@ Where the documents and the code differ (the models follow the code):
 - Contracts: one contract; a node stands for one player; only the non-player acceptance (the
   player path with its reservation is not modeled); a settlement and its reward leg are journaled
   in one step (the code writes two lines within one call); reputation and deposits are not modeled.
+  In Sync mode a restart's replay is the outbox worker's `set` and `pay` legs: the code's
+  `RetryUnanswered` runs vanilla's transition again from the journaled builder, and its reward leg
+  goes under the id derived from the settlement. A leg that times out (F1) leaves the entry open
+  until the next start; the model's reward leg is always answered in the end.
+- Goods are outside this model too: the courier package that SE-1923 gives back to a character
+  recovered from a save older than the grant (`ContractLedger.PackageRestore.cs`) reads the
+  acceptance time the WA publishes with the ledger, which changes nothing the properties read.
 - Account leases are not modeled. They were not built, and MultiRegion §8 gives no grant and revoke
   protocol to check. For leases to make S4 hold, a lease needs one holder at a time, a revoke that
   waits until the holder's journal reached the WA, and no new grant while a crashed holder's
@@ -201,9 +212,10 @@ The models promise nothing there.
 
 ## Runs
 
-On sirius (Linux), 8 workers, 8 GB heap, 2026-12-06 (all 30 runs of `runs.txt`). Every configuration
+On sirius (Linux), 8 workers, 8 GB heap, 2026-12-06 (all 30 runs of `runs.txt`); the contract runs
+again on 2026-12-07 for SE-2334 (with other runs on the host, so slower). Every configuration
 has 2 nodes. `WaLedger.tla` runs have one payment per node, `Start = 5` and `Price = 3` unless
-noted. "nc", "wc": node and WA crashes allowed. The CI set of both modules (27 runs) takes about 100
+noted. "nc", "wc": node and WA crashes allowed. The CI set of both modules (29 runs) takes about 100
 s here. A run that expects a violation stops at the first counterexample, so its state counts change
 a little from run to run.
 
@@ -213,39 +225,46 @@ a little from run to run.
 | `MainSagaTimeout.cfg` | Sync, Saga, 1 nc, 1 wc, 1 timeout | S1 to S6 hold | 1,943,448, 215,929 | 3 s |
 | `MainLateDebit.cfg` | Sync, Change, 1 timeout | S6 violated (F1) | 88, 45 | 1 s |
 | `MainTradeTwoWinners.cfg` | Sync, Trade | S4 violated (by design, SE-1525) | 6, 3 | 1 s |
-| `MainGatewayRestartLost.cfg` | Sync, Change, 1 wc, 1 Gateway restart | S5 violated (F5, the documented part) | 837, 284 | 1 s |
-| `MainGatewayRestartDiverges.cfg` | same | S2 violated (F5) | 1,832, 520 | 1 s |
-| `MainGatewayRestartFixed.cfg` | Sync, Change and Saga, 1 nc, 1 wc, 1 Gateway restart, `SaveOnGwRestart` | S1 to S6 hold | 2,420,093, 264,640 | 3 s |
+| `MainGatewayRestartLost.cfg` | Sync, Change, 1 wc, 1 Gateway restart, before SE-2414 | S5 violated (F5, the documented part) | 1,023, 325 | 1 s |
+| `MainGatewayRestartDiverges.cfg` | same | S2 violated (F5) | 3,867, 857 | 2 s |
+| `MainGatewayRestartWindow.cfg` | `MainGatewayRestartLost.cfg` with `Rejournal` | S5 violated (the WA dies before it appended again) | 2,351, 544 | 2 s |
+| `MainGatewayRestartFixed.cfg` | Sync, Change and Saga, 1 nc, 1 wc, 1 Gateway restart, `Rejournal`, no WA crash in the window | S1 to S6 hold | 3,552,166, 367,273 | 25 s |
 | `AsyncTwoWinners.cfg` | Async, Change | S4 violated (by design, SE-2223) | 6, 3 | 1 s |
 | `AsyncClawback.cfg` | Async, Change | S7 violated (the clawback trace) | 1,007, 203 | 1 s |
 | `Async.cfg` | Async, Change and Trade, 1 nc, 1 wc, 1 WA swap | S1, S2, S3, S5, S6 hold | 11,115,435, 1,069,067 | 12 s |
 | `AsyncFailOpenLost.cfg` | Async, Change, 1 wc, 1 fail-open answer | S5 violated (F2, accepted) | 1,406, 499 | 1 s |
 | `AsyncReplayDiverges.cfg` | same | S2 violated (F2) | 2,943, 867 | 1 s |
-| `AsyncGatewayRestartFixed.cfg` | Async, Change and Trade, 1 nc, 1 wc, 1 Gateway restart, `SaveOnGwRestart` | S1, S2, S3, S5, S6 hold | 8,014,386, 755,462 | 9 s |
+| `AsyncGatewayRestartFixed.cfg` | Async, Change and Trade, 1 nc, 1 wc, 1 Gateway restart, `Rejournal`, no WA crash in the window | S1, S2, S3, S5, S6 hold | 12,168,168, 1,076,829 | 62 s |
 | `MainLive.cfg` | Sync, Change and Saga, 1 nc, 1 timeout | L1, L2 hold | 1,165,245, 136,488 | 15 s |
 | `AsyncLive.cfg` | Async, Change and Trade, 1 nc | L1, L2 hold | 1,865,155, 188,830 | 24 s |
 | `MainLiveWaCrash.cfg` (manual) | `MainLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 14,431,183, 1,589,754 | 189 s |
 | `AsyncLiveWaCrash.cfg` (manual) | `AsyncLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 22,230,377, 2,138,054 | 279 s |
 | `AsyncPipelined.cfg` (manual) | Async, Change, 2 payments per node, `Start = 7`, pipelined, no crash | S1, S2, S3, S5, S6 hold | 42,164,699, 3,247,504 | 63 s |
-| `ContractsMain.cfg` | Sync, offer on both nodes, WA sweep, 1 nc, 1 wc, 1 timeout | C1, C2, C3 hold | 4,784,951, 1,518,946 | 7 s |
-| `ContractsMainWrongSettler.cfg` | same | C4 violated (F4) | 60,328, 24,547 | 1 s |
-| `ContractsMainLostReward.cfg` | Sync, starts accepted, 1 nc | L1 violated (F3) | 1,923, 824 | 1 s |
-| `ContractsMainLateAccept.cfg` | Sync, offer, 1 timeout | L3 violated (not filed) | 18,189, 7,358 | 1 s |
-| `ContractsMainFixed.cfg` | `ContractsMain.cfg` with both fixes | C1 to C4 hold | 4,549,893, 1,441,306 | 5 s |
-| `ContractsMainLive.cfg` | Sync, offer, WA sweep, 1 wc | L1, L2, L3 hold | 11,797, 5,080 | 1 s |
-| `ContractsMainFixedLive.cfg` | Sync, starts accepted, WA sweep, 1 nc, 1 wc, both fixes | L1, L2 hold | 18,685, 7,256 | 2 s |
-| `ContractsAsync.cfg` | Async, offer, WA sweep, 1 nc, 1 wc | C2, C3 hold | 704,077, 235,372 | 1 s |
-| `ContractsAsyncTwoAcceptors.cfg` | Async, offer | C1 violated (by design, SE-2201) | 26, 21 | 1 s |
-| `ContractsAsyncWrongSettler.cfg` | Async, offer | C4 violated (F4) | 2,050, 940 | 1 s |
-| `ContractsAsyncFixed.cfg` | `ContractsAsync.cfg` with `SettleByOwner` | C2, C3, C4 hold | 644,323, 211,212 | 1 s |
-| `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc, `SettleByOwner` | L1, L2 hold | 152,397, 53,664 | 4 s |
+| `ContractsMain.cfg` | Sync, offer on both nodes, WA sweep, 1 nc, 1 wc, 1 timeout | C1, C2, C3 hold | 5,900,389, 1,920,374 | 33 s |
+| `ContractsMainWrongSettler.cfg` | same | C4 violated (F4) | 74,571, 30,182 | 3 s |
+| `ContractsMainLostReward.cfg` | Sync, starts accepted, 1 nc, `SettleJournal = FALSE` (before SE-2334) | L1 violated (F3) | 1,819, 824 | 2 s |
+| `ContractsMainSettleJournal.cfg` | `ContractsMainLostReward.cfg` with the journal (SE-2334) | L1, L2 hold | 2,887, 1,404 | 2 s |
+| `ContractsMainSettleJournalNewIds.cfg` | same, the replayed reward leg under a new id (`LegIds = FALSE`) | C3 violated | 2,745, 1,383 | 2 s |
+| `ContractsMainLateAccept.cfg` | Sync, offer, 1 timeout | L3 violated (not filed) | 19,607, 8,222 | 2 s |
+| `ContractsMainFixed.cfg` | `ContractsMain.cfg` with `SettleByOwner` | C1 to C4 hold | 4,635,093, 1,484,904 | 25 s |
+| `ContractsMainLive.cfg` | Sync, offer, WA sweep, 1 wc | L1, L2, L3 hold | 12,123, 5,340 | 3 s |
+| `ContractsMainFixedLive.cfg` | Sync, starts accepted, WA sweep, 1 nc, 1 wc, `SettleByOwner` | L1, L2 hold | 19,589, 7,880 | 4 s |
+| `ContractsAsync.cfg` | Async, offer, WA sweep, 1 nc, 1 wc | C2, C3 hold | 683,323, 235,372 | 6 s |
+| `ContractsAsyncTwoAcceptors.cfg` | Async, offer | C1 violated (by design, SE-2201) | 25, 21 | 1 s |
+| `ContractsAsyncWrongSettler.cfg` | Async, offer | C4 violated (F4) | 2,024, 935 | 2 s |
+| `ContractsAsyncFixed.cfg` | `ContractsAsync.cfg` with `SettleByOwner` | C2, C3, C4 hold | 630,043, 211,212 | 6 s |
+| `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc, `SettleByOwner` | L1, L2 hold | 147,531, 53,664 | 13 s |
 
 `AsyncPipelined.cfg` with store trades and a node crash added did not finish in 10 minutes (over
 45 million distinct states), so the pipelined check covers balance changes without crashes only.
 
-Switches: `SettleJournal` and `SettleByOwner` in `WaContracts.tla` are the proposed fixes of F3 and
-F4, and `SaveOnGwRestart` in `WaLedger.tla` that of F5 (`FALSE` is the code). `Pipelined` in
-`WaLedger.tla` is SE-2204, which is not built.
+Switches: `SettleJournal` in `WaContracts.tla` is the fix of F3, on `main` since SE-2334 (`TRUE` is
+the code; `ContractsMainLostReward.cfg` keeps `FALSE` as the record of the defect). `LegIds` says
+whether a replayed transition sends its reward leg under the same operation id (`TRUE` is the code
+on both branches); `ContractsMainSettleJournalNewIds.cfg` shows that a journal without it pays
+twice. `SettleByOwner` in `WaContracts.tla` is the proposed fix of F4 (`FALSE` is the code).
+`Rejournal` in `WaLedger.tla` is the fix of F5 (SE-2414, `TRUE` is the code; `FALSE` keeps the two
+configurations that show the defect). `Pipelined` in `WaLedger.tla` is SE-2204, which is not built.
 
 ## Findings
 
@@ -271,14 +290,23 @@ The caller gets a `TimeoutException`, the WA applies the debit later. Real on `m
 (`MainSagaTimeout.cfg` passes). Gone with `wa.asyncCommands`. Ticket
 [SE-2333](https://tasks.cometworks.se/tasks/SE-2333).
 
-**F5, a Gateway restart leaves a journal with a hole.** `MainGatewayRestartLost.cfg`, S5, and
-`MainGatewayRestartDiverges.cfg`, S2. After a Gateway restart that was not a swap the journal is
-empty and the WA is not told. It keeps appending, and if it dies before its next global save the
-replacement replays only the commands after the restart, on balances that miss the ones before.
-Losing those is the documented trade (`GlobalJournal.cs`: the journal does not outlive the Gateway);
-replaying the tail is not: a debit recorded as refused applies, with no warning (`DroppedThrough` is
-0 in the new process). From code reading. Proposed fix `SaveOnGwRestart`: the WA saves when it sees
-a new Gateway instance. Ticket [SE-2414](https://tasks.cometworks.se/tasks/SE-2414).
+**F5, a Gateway restart leaves a journal with a hole.** Fixed by
+[SE-2414](https://tasks.cometworks.se/tasks/SE-2414). `MainGatewayRestartLost.cfg`, S5, and
+`MainGatewayRestartDiverges.cfg`, S2, with `Rejournal = FALSE`. After a Gateway restart that was not
+a swap the journal was empty and the WA was not told. It kept appending, and if it died before its
+next global save the replacement replayed only the commands after the restart, on balances that
+missed the ones before: a debit recorded as refused applied, with no warning (`DroppedThrough` was 0
+in the new process). Confirmed on a rig by `P2-WA-09-GW` (`Test/scenarios_wa.py`): account 1000,
+a debit of 300 told yes, the Gateway restarted, a debit of 800 told no, the WA killed; the
+replacement came back with 200. Since SE-2414 an append names the Gateway process, the WA appends
+its entries since its newest registered save again to a new one (on its heartbeat or on the 412
+of an append), and the same rig ends with 700. What remains is the window before that append:
+`MainGatewayRestartWindow.cfg`, S5, the loss a Gateway and WA that die together already have.
+`MainGatewayRestartFixed.cfg` and `AsyncGatewayRestartFixed.cfg` leave the window out
+(`WaCrashOutsideGwWindow`) and hold. The idealized fix the model first checked, a global save in
+the same step as the restart (`SaveOnGwRestart`), is gone: the code does not have it. A replacement
+that finds a journal with a hole after its save (`DroppedThrough`) now replays none of it, which the
+model does not cover (the 16384 and 4096 entry limits are not modeled).
 
 **F2, a fail-open answer followed by a WA crash.** Known and accepted in the code
 (`GlobalCommandJournal`: "an effect the WA applied but the node never heard of is worse than the
@@ -295,7 +323,11 @@ is about that counter.
 `ContractsMainLostReward.cfg`, L1. The WA settles and forgets the contract; the transition that
 pays runs on the node after the answer, which waits for a global save. Real on `main` by reading
 `TrySettle` and `Settle`. With SE-2209 the settlement and its legs are journaled before the WA is
-asked. Proposed fix `SettleJournal`. Ticket [SE-2334](https://tasks.cometworks.se/tasks/SE-2334).
+asked. Fixed on `main` by [SE-2334](https://tasks.cometworks.se/tasks/SE-2334) (`SettleJournal`):
+the node journals the settlement before it asks and replays it after a restart; the transition's
+commands get ids derived from the settlement (`LegIds`), so a crash in the middle of the transition
+does not pay a leg twice. `ContractsMainSettleJournal.cfg` passes L1 and L2;
+`ContractsMainSettleJournalNewIds.cfg` violates C3 without the derived ids.
 
 **F4, the WA admits a settlement from a copy that names another owner.**
 `ContractsAsyncWrongSettler.cfg` and `ContractsMainWrongSettler.cfg`, C4. A node whose optimistic

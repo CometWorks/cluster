@@ -6111,6 +6111,10 @@ internal sealed partial class ClusterControlServer
                     + ClusterConfig.GetBool("import.deferPhysics").ToString().ToLowerInvariant()
                     + " keptAsleep="
                     + keptAsleep
+                    + " gearsRelocked="
+                    + transfer.GearsRelocked
+                    + " gearsLeft="
+                    + transfer.GearsLeft
                     + " deferred="
                     + transfer.PhysicsDeferred
                     + " deferredChildren="
@@ -6527,6 +6531,7 @@ internal sealed partial class ClusterControlServer
     private static int RestoreFrozen(Transfer transfer, HashSet<long> clearOnly = null)
     {
         int count = 0;
+        List<MyEntity> restored = new List<MyEntity>();
         // Parents before children: a hierarchy child re-activates into its topmost parent's Havok
         // world, so the grid must be back in one first. Dictionary enumeration order is insertion
         // order only by accident; sort explicitly (OrderBy is stable, so the recorded order is kept
@@ -6555,12 +6560,16 @@ internal sealed partial class ClusterControlServer
                     // under a seated character.
                     if (entity.Parent == null)
                         RestoreCharacterProxy(entity);
+                    restored.Add(entity);
                     count++;
                 }
             }
             ClusterRuntime.ClearFrozen(id, transfer.Id);
         }
         transfer.Frozen.Clear();
+        // SE-2432: every body is enabled, so a gear's saved partner is in the world: lock it again now, before the first
+        // frame, rather than leaving it to vanilla's FindBody retry (which unlocks it when the query comes back empty).
+        (transfer.GearsRelocked, transfer.GearsLeft) = LandingGearRelock.Relock(restored);
         return count;
     }
 
@@ -7398,6 +7407,10 @@ internal sealed partial class ClusterControlServer
         /// </summary>
         public Dictionary<long, ulong> KeptLive = new Dictionary<long, ulong>();
         public Dictionary<long, FrozenState> Frozen = new Dictionary<long, FrozenState>();
+
+        /// <summary>SE-2432: the last thaw's landing gears locked from their saved state, and those left to vanilla.</summary>
+        public int GearsRelocked;
+        public int GearsLeft;
         public ulong BodyChecksum;
         public int ImportCount;
 
