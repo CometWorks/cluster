@@ -9,6 +9,8 @@ namespace ClusterTestPlugin;
 /// subsystem, the way a lost frame on the way back loses them. A Harmony prefix on the cluster plugin's
 /// <c>GlobalStateChannel.ReceiveAtReplica</c>, installed on first arm, on this test plugin only; inert while nothing
 /// is armed. The command still runs at the World Authority; only its Response never reaches the waiting sender.
+/// SE-2334: <c>kill=1</c> kills this node process (SIGKILL) as the last armed Response arrives, so the node dies right
+/// after the World Authority decided a command and before the node acted on its answer.
 /// </summary>
 internal static class CommandResponseDropRoutes
 {
@@ -16,10 +18,12 @@ internal static class CommandResponseDropRoutes
     private static long m_armed;
     private static long m_dropped;
     private static bool m_patched;
+    private static volatile bool m_kill;
 
     public static void Register()
     {
-        // POST /test-drop-command-responses?subsystem=&count= - arm: drop the next `count` Responses of `subsystem`.
+        // POST /test-drop-command-responses?subsystem=&count=[&kill=1] - arm: drop the next `count` Responses of `subsystem`,
+        // and with kill=1 kill this process at the last of them.
         TestRoutes.Add(
             "POST",
             "/test-drop-command-responses",
@@ -31,17 +35,28 @@ internal static class CommandResponseDropRoutes
                     System.Globalization.CultureInfo.InvariantCulture
                 );
                 ArgumentOutOfRangeException.ThrowIfNegative(count);
+                bool kill = TestRoutes.Query(context, "kill", "0") == "1";
                 lock (typeof(CommandResponseDropRoutes))
                 {
                     EnsurePatched();
                     m_subsystem = subsystem;
+                    m_kill = kill;
                     Interlocked.Exchange(ref m_armed, count);
                     Interlocked.Exchange(ref m_dropped, 0);
                 }
                 Plugin.Log(
-                    $"command-response-drop armed subsystem={subsystem} count={count} (#1271)"
+                    $"command-response-drop armed subsystem={subsystem} count={count} kill={kill} (#1271)"
                 );
-                TestRoutes.Json(context, 200, new { armed = count, subsystem });
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new
+                    {
+                        armed = count,
+                        subsystem,
+                        kill,
+                    }
+                );
             }
         );
         // GET /test-drop-command-responses - how many Responses were dropped since the last arm, and how many are left.
@@ -103,6 +118,11 @@ internal static class CommandResponseDropRoutes
         Plugin.Log(
             $"command-response-drop dropped subsystem={m_subsystem} sequence={fields.Property("Sequence").GetValue()} (#1271)"
         );
+        if (m_kill && Interlocked.Read(ref m_armed) == 0)
+        {
+            Plugin.Log("command-response-drop killing this node (SE-2334)");
+            System.Diagnostics.Process.GetCurrentProcess().Kill();
+        }
         return false;
     }
 }

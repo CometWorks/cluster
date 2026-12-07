@@ -213,6 +213,14 @@ public static class ClusterConfig
         // partition only whole (an estimated 335 s of lag, never worth it). At 5 km it falls into 51 pieces, the largest
         // 215. A compact base stays whole at any cut. Read every membership pass; a non-negative integer; "0" = off.
         ["partition.oversizeMembers"] = "150",
+        // SE-2483: the partition report lists each partition's this many costliest members ("cost": id and measured
+        // us/s, members under 1 us/s left out); 0 = no list.
+        ["partition.costTop"] = "10",
+        // SE-2483: a partition over partition.oversizeMembers members or over this many measured sim-us/s gets a
+        // "bridge" in the partition report: the fewest members whose removal lets it split. 0 = the load trigger off.
+        ["partition.bridgeLoadUs"] = "300000",
+        // SE-2483: how old a partition's bridge may get before it is computed again, seconds (tests: 1).
+        ["partition.bridgeSeconds"] = "30",
         // T-0319: judge a non-atomic merge on the cores (PartitionMembership.CoresHold): two layouts whose
         // only contact is a piece band-attached to its own core (a traveller between groups) are not
         // merged, so the split rule never has to undo it seconds later. Touching and attached grids merge
@@ -371,6 +379,7 @@ public static class ClusterConfig
         // #1354 (UnvisitedNpcSweeper): an NPC grid (a top-level grid whose big owners are all NPC identities) that has
         // been online for unvisitedMinutes with no player or viewed camera within visitRadius ("auto" = the sync
         // distance) is removed; inside a gap band of the mod-mes spawn pattern after unvisitedMinutes / gapRemovalFactor.
+        // The bots of cleanup.botSteamIds are no visitors (SE-2481), here and for the unowned rule below.
         // The sweep runs every sweepSeconds; 0 = no removals (the census and its unvisited counts keep running).
         // unvisitedMinutes 0 = no NPC grid is removed (#1379; it used to mean "at once").
         ["npc.sweepSeconds"] = "60",
@@ -383,15 +392,23 @@ public static class ClusterConfig
         // spawned or not (a piece split off an MES grid loses MES's storage key), goes by the npc.* rule above. A grid with
         // no big owner (container drops, debris, cut-off pieces) goes after unownedMinutes with no player or viewed camera
         // within unownedVisitRadius metres - a fly-by at the sync distance is not a visit - divided by gapRemovalFactor in a
-        // gap band; 0 = never. A static one only with unownedStatic (the world's trade lane computers are static and ownerless).
+        // gap band; 0 = never. A static one only with unownedStatic, and never one a player built a block of (armor-only
+        // walls and pads have no owner) or one holding a block of unownedStaticKeepBlocks, a comma list of block subtype
+        // ids (the world's trade lane computers are static and ownerless; SE-2480).
         // A grid of a live global encounter is never taken by this sweep or the wreck cleanup: vanilla's removal timer ends it.
         ["npc.sweepKeepFactions"] = "OCT",
+        // SE-2487: a static NPC grid (MES installations and stations; MES never removes its IgnoreCleanupRules groups) also goes
+        // after installationMinutes with no player or viewed camera within installationVisitRadius metres of any grid of its
+        // installation (the static NPC grids within that distance of each other), players inside visitRadius or not; 0 = off.
+        ["npc.installationMinutes"] = "240",
+        ["npc.installationVisitRadius"] = "300",
         // At most sweepMaxRemovals top-level grids go per pass and node, the most overdue first; 0 = no limit.
         ["npc.sweepMaxRemovals"] = "50",
         ["cleanup.keepTradeStations"] = "true",
         ["cleanup.unownedMinutes"] = "5",
         ["cleanup.unownedVisitRadius"] = "200",
         ["cleanup.unownedStatic"] = "false",
+        ["cleanup.unownedStaticKeepBlocks"] = "",
         // #1390 (WreckageCleaner), whatever the owner: a dynamic physical group of at most wreckMaxBlocks blocks, of which at
         // most wreckMaxOtherBlocks are not cheap (a cheap block has only components of wreckCheapComponents, a comma list of
         // component subtype ids), is wreckage. Never removed: a group with a grid that has a player among its big owners and
@@ -517,6 +534,10 @@ public static class ClusterConfig
         // its Final captured after the last one. "inline" restores creating every entity in the load frame.
         ["recovery.mode"] = "staged",
         ["recovery.activatePerFrame"] = "8",
+        // SE-2432, staged recovery only: "true" freezes each slice's entities as a handover import does and thaws them
+        // together after the last slice, so nothing simulates beside a missing neighbor (a ship on a pad in a later
+        // slice fell, a gear on rock unlocked). "false" restores simulating each slice from its own frame.
+        ["recovery.freeze"] = "true",
         // SE-1317: POST /cluster/grid-delete refuses a grid for this long after its handover commit or recovery load,
         // while its links re-form (T-0254's 60 s). Not the trash's 300 s recovery grace: an offline wake is a recovery
         // load and the woken partition goes offline again before that ends. A bench sets a few seconds.
@@ -716,17 +737,19 @@ public static class ClusterConfig
         "offline.wakeOverloadRatio",
         "npc.visitRadius",
         "npc.gapRemovalFactor",
+        "npc.installationVisitRadius",
         "cleanup.unownedVisitRadius",
         "cleanup.wreckAggressiveSimSpeed",
         "cleanup.wreckTouchMeters",
     };
 
     // #1379: comma lists of faction tags (letters, digits, '-' and '_'); order is kept, blanks dropped, empty allowed.
-    // #1390: and of component subtype ids, which have the same shape.
+    // #1390: and of component subtype ids, which have the same shape. SE-2480: and of block subtype ids.
     private static readonly HashSet<string> FactionTags = new HashSet<string>
     {
         "npc.sweepKeepFactions",
         "cleanup.wreckCheapComponents",
+        "cleanup.unownedStaticKeepBlocks",
     };
 
     internal static string Normalize(string key, string value)
