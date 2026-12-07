@@ -61,7 +61,7 @@ internal sealed class ManagedRollStep
 ///    spare.
 /// A step has settled when the slot's new incarnation proved its configuration on the candidate. After
 /// <c>roll.settleSeconds</c> more the health gates run: no handover aborted and no forced drain, every serving node at
-/// or above <c>roll.minSimSpeed</c>, no failed recovery load, no slot failure (crash, dead node, failed spawn). A failed
+/// or above <c>roll.minSimSpeed</c> (a dormant node that owns no partition is left out, SE-2498), no failed recovery load, no slot failure (crash, dead node, failed spawn). A failed
 /// gate, or a step that does not settle in <c>roll.stepTimeoutSeconds</c>, stops the round where it is (Aborted), as an
 /// operator abort does. The round is Rolled once every regular slot spawns from the candidate and every live regular
 /// node runs it. The World Authority is not rolled here: SE-2096 swaps it to the warm standby, which
@@ -84,6 +84,11 @@ internal sealed partial class GatewayRegistry
     /// <summary>The simulation ratio of each node from the newest complete partition-report pass, or null when that pass is
     /// stale. The Gateway sets it; the registry has no other view of sim speed.</summary>
     internal Func<IReadOnlyDictionary<string, double>?>? SimulationRatios { get; set; }
+
+    /// <summary>SE-2498: the nodes whose newest partition report owns no partition. Such a node without clients ticks at
+    /// <c>dormant.hz</c> by design (T-0355), so its ratio says nothing about load and the sim speed gate leaves it out.
+    /// Null when unknown.</summary>
+    internal Func<IReadOnlySet<string>?>? DormantNodes { get; set; }
 
     private bool RevisionAdmitted(string? revision) =>
         revision != null
@@ -594,6 +599,7 @@ internal sealed partial class GatewayRegistry
                 .NodePlan.Values.Where(slot => slot.Failures.Any(at => at >= step.StartedAt))
                 .Select(slot => $"{slot.SlotKey}: {slot.LastFailure ?? "failed"}"),
         ];
+        IReadOnlySet<string>? dormant = DormantNodes?.Invoke();
         string[] serving =
         [
             .. _state
@@ -602,6 +608,7 @@ internal sealed partial class GatewayRegistry
                     && x.State == NodeState.Active
                     && x.Serving
                     && !x.Spare
+                    && dormant?.Contains(x.Node) != true
                 )
                 .Select(x => x.Node),
         ];
