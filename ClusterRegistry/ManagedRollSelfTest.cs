@@ -224,6 +224,36 @@ internal static partial class SelfTest
             Directory.Delete(root, true);
         }
 
+        // SE-2498: a dormant node (no partition, 4 Hz by design) at its dormant ratio does not stop the round.
+        root = Path.Combine(Path.GetTempPath(), "cluster-managed-roll-dormant-" + Guid.NewGuid());
+        fleet = null;
+        try
+        {
+            fleet = Boot(root);
+            GatewayRegistry registry = fleet.Registry;
+            registry.StartRoll(new(candidate), "self-test");
+            fleet.Tick(2);
+            fleet.Respawn("s1", candidate);
+            fleet.Ratios["r2"] = 0.07;
+            fleet.Dormant.Add("r2");
+            fleet.Tick(8);
+            Admin.RollStatus status = registry.RollStatus();
+            Check(
+                status.State != Admin.RollState.Aborted
+                    && status.LastGates.Single(g => g.Name == "sim-speed") is { Passed: true },
+                "SE-2498: a dormant node at 0.07 passes the sim speed gate: "
+                    + (
+                        status.AbortReason
+                        ?? string.Join("; ", status.LastGates.Select(g => $"{g.Name} {g.Detail}"))
+                    )
+            );
+        }
+        finally
+        {
+            fleet?.Dispose();
+            Directory.Delete(root, true);
+        }
+
         // The gates: a slow node after step 1 stops the round; resume continues; an operator abort stops it.
         root = Path.Combine(Path.GetTempPath(), "cluster-managed-roll-gates-" + Guid.NewGuid());
         fleet = null;
@@ -292,6 +322,7 @@ internal static partial class SelfTest
         public GatewayRegistry Registry { get; private set; }
         public Dictionary<string, string> Revisions { get; } = [];
         public Dictionary<string, double> Ratios { get; } = [];
+        public HashSet<string> Dormant { get; } = [];
 
         public RollFleet(string root, ManagedDeployment deployment)
         {
@@ -326,6 +357,7 @@ internal static partial class SelfTest
                     .Nodes()
                     .Where(x => x.State == NodeState.Active)
                     .ToDictionary(x => x.Node, x => Ratios.GetValueOrDefault(x.Node, 1));
+            registry.DormantNodes = () => Dormant;
             return registry;
         }
 
