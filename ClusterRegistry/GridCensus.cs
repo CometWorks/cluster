@@ -95,7 +95,7 @@ internal sealed partial class DirectGateway
             partitions,
             _gridReports,
             _registry.OfflineGrids(null).Grids,
-            _registry.OfflineGridsMissing(0, int.MaxValue).Select(x => x.Partition),
+            _registry.OfflineGridsUnknown(),
             now - GridCensusStale(seconds),
             now
         );
@@ -104,8 +104,8 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// The census by registry ownership: an owned partition's rows come only from its owner's report (that incarnation,
     /// no older than <paramref name="staleBefore"/>); one whose owner has no such report, does not list it or lists it
-    /// with pending members (grids null) is unknown, and so is an offline row whose grids are not read yet. Offline rows
-    /// follow, each grid once: an online row wins over a stale offline one.
+    /// with pending members (grids null) is unknown, and so is an offline row whose grids are not read yet unless its
+    /// partition is owned and known. Offline rows follow, each grid once: an online row wins over a stale offline one.
     /// </summary>
     internal static GridCensusSnapshot BuildGridCensus(
         IEnumerable<PartitionOwnership> partitions,
@@ -166,6 +166,7 @@ internal sealed partial class DirectGateway
                 && partition.Grids is { } rows
             )
             {
+                unknown.Remove(owner.Partition);
                 if (reports[owner.Node].At < oldest)
                     oldest = reports[owner.Node].At;
                 foreach (OfflineGrid grid in rows)

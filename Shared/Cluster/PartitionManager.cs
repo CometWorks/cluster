@@ -966,8 +966,8 @@ internal sealed class PartitionManager
                         ? string.Join(',', users)
                         : string.Empty,
                     !grids ? string.Empty
-                    : partition.HasPending ? ",\"grids\":null"
-                    : ",\"grids\":[" + OfflineGridRows.RowsJson(partition.Members) + "]"
+                        : partition.HasPending ? ",\"grids\":null"
+                        : ",\"grids\":[" + OfflineGridRows.RowsJson(partition.Members) + "]"
                 )
             )
         ); // #1354: the cluster-wide NPC census

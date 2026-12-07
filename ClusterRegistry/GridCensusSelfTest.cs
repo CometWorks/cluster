@@ -131,7 +131,7 @@ internal static partial class SelfTest
                 ["old"] = (1, now.AddSeconds(-60), Report((11, [late]))),
             },
             [new(9, frozen, ship with { X = -1 }), new(9, frozen, parked)],
-            [14],
+            [7, 14],
             now.AddSeconds(-30),
             now
         );
@@ -149,7 +149,7 @@ internal static partial class SelfTest
         Check(
             built.Unknown.Order().SequenceEqual<ulong>([10, 11, 12, 13, 14])
                 && built.OldestReport == now.AddSeconds(-5),
-            "unknown: pending, a stale report, not listed by its owner, another incarnation's report, an unread offline row"
+            "unknown: pending, a stale report, not listed by its owner, another incarnation's report, an unread offline row unless owned and known"
         );
 
         string directory = Directory.CreateTempSubdirectory("grid-census-").FullName;
@@ -330,7 +330,7 @@ internal static partial class SelfTest
                         && Ids("/grids") is [1, 2, 3]
                         && all.GetProperty("unknown").GetInt32() == 1
                         && !all.TryGetProperty("nextCursor", out _),
-                    "one ?grids=1 poll: the owner's grids and the offline one, the pending partition unknown: "
+                    "one ?grids=1 poll: the owner's grids and the offline one (known without its usage), the pending partition unknown: "
                         + all
                 );
                 JsonElement first = all.GetProperty("grids")[0];
