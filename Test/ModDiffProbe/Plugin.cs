@@ -204,6 +204,7 @@ public sealed class Plugin : IPlugin
                 "census" => Census,
                 "spawn" => Spawn,
                 "state" => State,
+                "roundtrip" => () => Roundtrip(name),
                 _ => () => new { error = "unknown command" },
             };
             Answer(name, action);
@@ -358,7 +359,8 @@ public sealed class Plugin : IPlugin
         {
             if (entity.DisplayName?.StartsWith(GridPrefix) == true)
                 continue;
-            var name = entity.GetType().Name;
+            // Unsaved entities are local to this process; the runner keeps them out of the sum.
+            var name = entity.GetType().Name + (entity.Save ? "" : "~local");
             types[name] = types.TryGetValue(name, out var n) ? n + 1 : 1;
             if (entity is MyCubeGrid grid)
                 blocks += grid.BlocksCount;
@@ -602,6 +604,51 @@ public sealed class Plugin : IPlugin
             };
         }
         return new { grids, previews };
+    }
+
+    private static readonly List<MyObjectBuilder_EntityBase> roundtrip = new();
+
+    private static List<MyCubeGrid> ProbeGrids() =>
+        MyEntities
+            .GetEntities()
+            .OfType<MyCubeGrid>()
+            .Where(grid => grid.DisplayName?.StartsWith(GridPrefix) == true)
+            .OrderBy(grid => grid.DisplayName)
+            .ToList();
+
+    /// <summary>
+    /// Diagnostic, not one of the probes: a standalone reload of the probe grids. roundtrip-a saves
+    /// their object builders and closes them, roundtrip-b creates them again from those builders
+    /// and serializes them at once (where the handover gate compares), roundtrip-c serializes them
+    /// again after the updates since. The XML goes to out/NAME.xml for the runner to compare.
+    /// </summary>
+    private object Roundtrip(string name)
+    {
+        List<MyObjectBuilder_EntityBase> builders;
+        if (name.StartsWith("roundtrip-a"))
+        {
+            var grids = ProbeGrids();
+            roundtrip.Clear();
+            roundtrip.AddRange(grids.Select(grid => grid.GetObjectBuilder()));
+            builders = roundtrip;
+            WriteBuilders(name, builders);
+            foreach (var grid in grids)
+                grid.Close();
+            return new { grids = builders.Count };
+        }
+        if (name.StartsWith("roundtrip-b"))
+            foreach (var builder in roundtrip)
+                MyEntities.CreateFromObjectBuilderAndAdd(builder, false);
+        builders = ProbeGrids().Select(grid => grid.GetObjectBuilder()).ToList();
+        WriteBuilders(name, builders);
+        return new { grids = builders.Count };
+    }
+
+    private void WriteBuilders(string name, List<MyObjectBuilder_EntityBase> builders)
+    {
+        var sector = new MyObjectBuilder_Sector { SectorObjects = builders };
+        using var stream = File.Create(Path.Combine(root, "out", name + ".xml"));
+        MyObjectBuilderSerializerKeen.SerializeXML(stream, sector);
     }
 
     public void Dispose() => harmony.UnpatchAll(harmony.Id);

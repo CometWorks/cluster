@@ -141,6 +141,14 @@ def observe_standalone(bench, world, staged, plugins):
         facts["state2"] = ask(bench, "stock", "state-2")
         facts["census_b"] = ask(bench, "stock", "census-b")
         facts["errors"] = sorted(signatures(bench, "stock"))
+        if os.environ.get("MOD_T2_ROUNDTRIP"):
+            # Diagnostic: reload the probe grids on standalone, as a handover imports them.
+            for step in ("roundtrip-a", "roundtrip-b", "roundtrip-c"):
+                facts[step] = ask(bench, "stock", step)
+                time.sleep(GAP)
+            out = bench.cluster.config.root / "stock-data/ModDiffProbe/out"
+            for xml in out.glob("roundtrip-*.xml"):
+                shutil.copy2(xml, bench.dir / xml.name)
         return facts
     finally:
         stock.stop()
@@ -263,6 +271,19 @@ def def_diff(a, b):
     return {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
 
 
+# A world storage file a mod reads right after writing it on another thread (Real Gas Giants,
+# Real Stars, Nuclear Weapons: the default config on first start) is missing or still open for
+# writing, by timing, on any server; which of the two errors a run gets says nothing.
+STORAGE_IO = re.compile(
+    r"^(FileNotFoundException|IOException)"
+    r"( ClientPlugin\.Patches\.PathHandling\.ModApiWrappers\.WrappedUtilities\..*)?$"
+)
+
+
+def storage_io(signatures):
+    return {STORAGE_IO.sub("WorldStorageIOException", s) for s in signatures}
+
+
 def census_delta(census, base):
     types = census["types"]
     delta = {
@@ -288,8 +309,10 @@ def compare(stock, cluster, baseline):
         )
         if changed:
             probes["defs"].append(f"{role}:{len(changed)} e.g. {sorted(changed)[0]}")
-        new = set(cluster[role]["errors"]) - set(baseline["errors"].get(role, []))
-        new -= set(stock["errors"]) - set(baseline["errors"]["stock"])
+        new = storage_io(cluster[role]["errors"]) - storage_io(
+            baseline["errors"].get(role, [])
+        )
+        new -= storage_io(stock["errors"]) - storage_io(baseline["errors"]["stock"])
         if new:
             probes["errors"].append(f"{role}:{sorted(new)[0]}")
         # The cluster registers its own mod channel; only handlers the mod adds count.
@@ -299,7 +322,16 @@ def compare(stock, cluster, baseline):
         expected = set(stock["census_b"]["handlers"]) - set(
             baseline["handlers"]["stock"]
         )
-        if handlers != expected:
+        if role == "wa-1":
+            # The WA holds no grids, so handlers that a mod's block logic registers when its
+            # block initializes never exist there; it must have those of the session load.
+            at_load = set(stock["load"]["handlers"]) - set(
+                baseline["handlers"]["stock"]
+            )
+            if not at_load <= handlers <= expected:
+                missing, extra = at_load - handlers, handlers - expected
+                probes["messages"].append(f"{role}:handlers {sorted(missing | extra)}")
+        elif handlers != expected:
             probes["messages"].append(f"{role}:handlers {sorted(handlers ^ expected)}")
     sent_stock = set(stock["census_b"]["sends"])
     sent_cluster = set().union(*(cluster[r]["census_b"]["sends"] for r in NODES))
@@ -313,6 +345,10 @@ def compare(stock, cluster, baseline):
         ).items():
             got[t] = got.get(t, 0) + n
     for t in sorted(set(want) | set(got)):
+        # Entities a mod creates with Save off exist in each process on its own (render
+        # proxies, effect anchors); every role has its own, so they do not add up.
+        if t.endswith("~local"):
+            continue
         if want.get(t, 0) != got.get(t, 0):
             probes["entities"].append(f"{t} {want.get(t, 0)}/{got.get(t, 0)}")
     node1 = cluster["node-1"]
@@ -769,6 +805,12 @@ def run_mod(corpus, results, mods, plugins, baseline=None):
             staged.mkdir()
             for mod in mods:
                 stage(corpus / "244850" / mod, staged)
+            if os.environ.get("MOD_T2_PLACEMENT"):
+                # Diagnostic: an admin placement file for every role (Docs/ModCompat.md).
+                shutil.copy(
+                    os.environ["MOD_T2_PLACEMENT"],
+                    staged / "cluster-mod-placement.txt",
+                )
             world = work / "World"
             world_with_mods(HOST.package / "examples/Cluster-Simple", world, mods)
             config = bench.cluster.config
@@ -812,6 +854,20 @@ def run_mod(corpus, results, mods, plugins, baseline=None):
                 save_snapshot(bench.run_root / "wa-1-magnetar" / "Sources", results)
             # A crashed start can leave its other processes running on this worker's ports.
             kill_leftovers(HOST.test_root)
+            if os.environ.get("MOD_T2_KEEP_RUN_ROOT"):
+                # Diagnostic reruns keep the worlds, saves and the gate's handover-diff dumps.
+                try:
+                    shutil.copytree(
+                        bench.run_root,
+                        bench.dir / "run-root",
+                        symlinks=True,
+                        ignore=shutil.ignore_patterns(
+                            "Mods", "*-magnetar", "*.log", "*.sock"
+                        ),
+                        dirs_exist_ok=True,
+                    )
+                except shutil.Error as exc:
+                    print(f"run root kept in part: {exc}"[:500])
             # The logs are in the results; the run root (worlds, node data) would fill the disk.
             clean_run_root(bench.run_root)
     return facts, times

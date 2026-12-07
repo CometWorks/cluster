@@ -363,3 +363,87 @@ class Queue(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def run_facts(**over):
+    """Minimal standalone and cluster facts in which every probe is SAME, with overrides."""
+
+    def role(**extra):
+        load = {
+            "scripts": {},
+            "components": [],
+            "errors": [],
+            "definitions": {},
+            "handlers": [],
+        }
+        found = {"load": load, "errors": [], "census": census(types={}, blocks=0)}
+        found["census_b"] = census(types={}, blocks=0)
+        found.update(extra)
+        return found
+
+    stock = role(spawn={"spawned": []}, state1={"grids": {}}, state2={"grids": {}})
+    cluster = {r: role() for r in ROLES}
+    cluster["node-1"].update(
+        spawn={"spawned": []}, state1={"grids": {}}, state2={"grids": {}}
+    )
+    cluster["handover"] = {}
+    for path, value in over.items():
+        target = stock if path.startswith("stock.") else cluster[path.split(".")[0]]
+        *keys, last = path.split(".")[1:]
+        for key in keys:
+            target = target[key]
+        target[last] = value
+    zero = {"types": {}, "blocks": 0}
+    baseline = {
+        "defs": {},
+        "errors": {r: [] for r in ("stock", *ROLES)},
+        "handlers": {r: [] for r in ("stock", *ROLES)},
+        "census": {r: zero for r in ("stock", *ROLES)},
+    }
+    return {p: d for p, d in t2.compare(stock, cluster, baseline).items() if d}
+
+
+class HardProbes(unittest.TestCase):
+    """The SE-1846 DIFF root causes that were the harness's, not the cluster's or the mod's."""
+
+    def test_handlers_of_block_logic_are_not_expected_on_the_wa(self):
+        # FSD Supercruise registers three handlers when its first warp drive initializes.
+        late = {
+            "stock.load.handlers": [4376, 4389],
+            "stock.census_b.handlers": [4374, 4375, 4376, 4378, 4389],
+            "wa-1.census_b.handlers": [4376, 4389],
+            "node-1.census_b.handlers": [4374, 4375, 4376, 4378, 4389],
+            "node-2.census_b.handlers": [4374, 4375, 4376, 4378, 4389],
+        }
+        self.assertEqual(run_facts(**late), {})
+        late["wa-1.census_b.handlers"] = [4389]
+        self.assertEqual(run_facts(**late), {"messages": ["wa-1:handlers [4376]"]})
+
+    def test_unsaved_entities_are_per_process(self):
+        local = census(types={"MyEntity~local": 2}, blocks=0)
+        same = {f"{r}.census": local for r in ROLES}
+        self.assertEqual(run_facts(**{"stock.census": local}, **same), {})
+        saved = census(types={"MyEntity": 1}, blocks=0)
+        self.assertEqual(
+            run_facts(
+                **{"stock.census": saved},
+                **{"node-1.census": saved, "node-2.census": saved},
+            ),
+            {"entities": ["MyEntity 1/2"]},
+        )
+
+    def test_a_storage_read_race_is_one_error(self):
+        wrapper = "ClientPlugin.Patches.PathHandling.ModApiWrappers.WrappedUtilities.x"
+        found = run_facts(
+            **{
+                "stock.errors": ["IOException " + wrapper],
+                "node-1.errors": ["FileNotFoundException " + wrapper],
+                "node-2.errors": ["FileNotFoundException"],
+            }
+        )
+        self.assertEqual(found, {})
+        # Without a failed read on standalone, the cluster's is still a difference.
+        self.assertEqual(
+            run_facts(**{"node-1.errors": ["FileNotFoundException"]}),
+            {"errors": ["node-1:WorldStorageIOException"]},
+        )

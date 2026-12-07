@@ -151,6 +151,29 @@ worker hours and about 3.3 hours of wall clock with the pilot's split (four work
 two-thirds of the queue on one host, two workers and a third on the other), and under 1 GB
 of results; run roots are deleted after each mod.
 
+### Root-causing a DIFF
+
+Three switches for reruns of single mods (`--only ID`), none of them for a full run:
+
+- `MOD_T2_KEEP_RUN_ROOT=1` keeps the run root in `T2-<id>/run-root`, without the staged mods
+  and Magnetar folders: the worlds, the node data and the handover gate's diff dumps
+  (`node-2-data/cluster/handover-diff`).
+- `MOD_T2_ROUNDTRIP=1` reloads the probe grids on standalone: they are saved, closed, created
+  again from those builders and serialized at once and after the next updates.
+  `mod_t2_roundtrip.py T2-<id> [FIELD...]` prints what changed. A handover gate residual
+  that a standalone reload shows too is a load-time change, not a transfer loss.
+- `MOD_T2_PLACEMENT=FILE` stages an admin placement file (`<id> everywhere`, see
+  [ModCompat.md](ModCompat.md)) for every role, to test whether the automatic placement causes
+  a DIFF.
+
+Three probe rules came out of the SE-1846 root-cause pass. The WA has no grids, so it is
+checked only for the mod message handlers standalone had at load, not for those that block
+logic registers later. Entities a mod creates with `Save` off are counted as `<type>~local`
+and left out of the cross-role sum, since every process makes its own. And a failed world
+storage read (`FileNotFoundException` or `IOException` from the storage wrapper) counts as
+the same error whichever of the two a run gets: a mod that writes its default config on
+another thread and reads it back at once gets either, by timing, on any server.
+
 ## Cost
 
 | Tier | Per mod | 100 mods |
