@@ -1807,6 +1807,7 @@ public static class ClusterRuntime
         if (IsClustered && IsServing && !IsWorldAuthority)
         {
             UnvisitedNpcSweeper.Update(m_partitions, m_persistence); // #1354: unvisited/gap NPC removal; npc.sweepSeconds (default 60, 0 = off)
+            BridgeCleanup.Update(m_partitions, m_persistence); // SE-2484: bridge grids of overloaded partitions; bridge.removeSeconds (default 60, 0 = off)
             WreckageCleaner.Update(m_partitions, m_persistence); // #1390: small cheap wreckage; cleanup.wreckSeconds (default 0 = off)
             BotShipCleaner.Update(m_partitions, m_persistence); // SE-1316: ships bots left, after each backup; cleanup.botShips (default off)
             DropContainerRemovalService.Update(m_partitions, m_persistence); // #1391: drops with no removal deadline get vanilla's
