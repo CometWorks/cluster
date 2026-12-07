@@ -124,7 +124,8 @@ internal static partial class SelfTest
             // When a lookup may answer. 42's envelope edge is 3000 m from 7010 m and 490 m from 4500 m; 44's covers
             // 46,990 to 53,010 m and 46's 48,990 to 55,010 m; 43's edge is 38,990 m from 57,000 m.
             Assert(Answers(1_000_000)); // Uncovered, complete, fresh.
-            Assert(!Answers(1_000_000, live: [.. registry.LivePartitions(), new(99, null, false)])); // 99 is live with no known position: the space may not be empty.
+            // 99 is live with no known position: the space may not be empty.
+            Assert(!Answers(1_000_000, live: [.. registry.LivePartitions(), new(99, null, false)]));
             Assert(!Answers(4_500, age: 14)); // 1400 m of reach: past 42's margin.
             Assert(Answers(7_010, age: 20)); // 2000 m of reach, 3000 m away.
             Assert(!Answers(7_010, age: 60)); // 6000 m of reach.
@@ -134,7 +135,8 @@ internal static partial class SelfTest
             Assert(Answers(50_000, age: 60)); // Offline, 43 too far to have come.
             Assert(!Answers(50_000, age: 600)); // 43 may have moved onto 44.
             Assert(Answers(57_000, age: 60)); // Next to 46, which does not move.
-            Assert(!Answers(50_000, live: [.. registry.LivePartitions(), new(99, null, false)])); // 99 may cover it.
+            // 99 may cover it.
+            Assert(!Answers(50_000, live: [.. registry.LivePartitions(), new(99, null, false)]));
             // Fast: 45, alone at 0 m at 2000 m/s, never covers, but no answer may say nobody simulates it, nor anything
             // it could have reached at its speed: 7010 m is 3000 m past its envelope.
             bool FastAnswers(double x, double age) =>

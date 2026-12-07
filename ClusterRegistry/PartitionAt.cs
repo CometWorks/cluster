@@ -136,11 +136,12 @@ internal sealed partial class DirectGateway
         DateTime now = DateTime.UtcNow;
         lock (_occupancyLock)
         {
+            // A lookup that read the pass before another cached a newer one keeps the newer.
             if (
                 _occupancy is not { } built
-                || built.At != pass.At
-                || built.Revision != offline.Revision
-                || !built.Live.SequenceEqual(live)
+                || built.At < pass.At
+                || built.At == pass.At
+                    && (built.Revision != offline.Revision || !built.Live.SequenceEqual(live))
             )
                 _occupancy = built = (
                     pass.At,
@@ -154,7 +155,7 @@ internal sealed partial class DirectGateway
                         _voxelResetMemory
                     )
                 );
-            return built.Occupancy with { AgeSeconds = VoxelResetOccupancy.AgeAt(now, pass.At) };
+            return built.Occupancy with { AgeSeconds = VoxelResetOccupancy.AgeAt(now, built.At) };
         }
     }
 

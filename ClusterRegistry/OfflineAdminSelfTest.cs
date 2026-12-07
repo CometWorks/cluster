@@ -438,17 +438,17 @@ internal static partial class SelfTest
             // 19 claimed since, never seen: the live partitions changed, so the occupancy is built again, incomplete.
             registry.ClaimPartition(19, node.Node, node.Epoch, 0);
             Assert(Placement("1e9") == "Unavailable");
-            // A fenced node's lookups cost the plugin's budget nothing; within a second's window (a second, if the test
-            // crosses into it), the budget runs out.
+            // A fenced node's lookups cost the plugin's budget nothing; then the budget runs out (within two windows, if
+            // the test crosses into the next; PluginLocateSelfTest counts it exactly).
             for (int i = 0; i <= PluginLocate.PerPluginPerSecond; i++)
                 Assert(
                     Locate("{\"X\":0,\"Y\":0,\"Z\":0,\"Radius\":0}", node.Epoch + 1).Code
                         == PluginResultCode.Fenced
                 );
             int lookups = 0;
-            while (lookups <= PluginLocate.PerPluginPerSecond && Placement("1e9") != "Capacity")
+            while (lookups <= 2 * PluginLocate.PerPluginPerSecond && Placement("1e9") != "Capacity")
                 lookups++;
-            Assert(lookups > 0 && lookups <= PluginLocate.PerPluginPerSecond);
+            Assert(lookups > 0 && lookups <= 2 * PluginLocate.PerPluginPerSecond);
             var before = JsonSerializer.Serialize(registry.OfflineRow(17));
             Assert(Request("/offline/details?node=one&partition=17").Status == 200);
             Assert(

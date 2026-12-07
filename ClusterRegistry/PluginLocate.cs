@@ -15,7 +15,7 @@ internal static class PluginLocate
     internal const double FreshSeconds = 15;
 
     /// <summary>What a lookup found: the covering partition (0 = none) and whether it is online, plus the offline rows
-    /// within reach, which LocatedPlacement refuses when a node has claimed one.</summary>
+    /// within reach, which LocateReply refuses when a node has claimed one.</summary>
     internal sealed record Found(ulong Partition, bool Online, ulong[] OfflineNear);
 
     /// <summary>
@@ -114,6 +114,13 @@ internal sealed partial class DirectGateway
 
 internal sealed partial class GatewayRegistry
 {
+    /// <summary>Whether the caller's node may ask: checked before the budget, and again by LocatePlugin.</summary>
+    internal bool LocateCallerReady(PluginRequest request)
+    {
+        lock (_lock)
+            return PluginNodeReady(request.Node, request.Incarnation);
+    }
+
     /// <summary>
     /// PluginSdk LocatePointAsync ("locate"), once DirectGateway checked the request and found the partition at its
     /// sphere outside the lock (PluginLocate.Answer): the caller's node is checked as in PluginOperation, then the
@@ -122,12 +129,6 @@ internal sealed partial class GatewayRegistry
     /// answer near an offline row a node has claimed: the row stays until the node reports it loaded, and it is being
     /// simulated.
     /// </summary>
-    internal bool LocateCallerReady(PluginRequest request)
-    {
-        lock (_lock)
-            return PluginNodeReady(request.Node, request.Incarnation);
-    }
-
     internal PluginResult LocatePlugin(PluginRequest request, PluginLocate.Found found)
     {
         lock (_lock)
@@ -135,11 +136,11 @@ internal sealed partial class GatewayRegistry
             EnsurePersistenceHealthy();
             if (!PluginNodeReady(request.Node, request.Incarnation))
                 return PluginResult.Failure(PluginResultCode.Fenced);
-            return LocatedPlacement(found);
+            return LocateReply(found);
         }
     }
 
-    private PluginResult LocatedPlacement(PluginLocate.Found found)
+    private PluginResult LocateReply(PluginLocate.Found found)
     {
         if (
             found.OfflineNear.Any(id =>
