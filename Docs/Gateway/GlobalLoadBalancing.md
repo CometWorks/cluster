@@ -188,3 +188,9 @@ Both knobs are 0 in `new CostModel()` (every decision as before) and live-tunabl
 `POST /balance/cost-model`. `--balance-replay --decisions LOG` re-decides a gateway log's
 pins under a model: the SE-1130 log's 36 pins in 23:10Z-00:15Z all fall under the floor
 with the sustain, and fix 2 alone refuses 5 of them, Alpha's among them.
+
+## Co-location under the load floor ([SE-2459](https://tasks.cometworks.se/tasks/SE-2459), 2026-12-07)
+
+On live Octahedron (0.3.50) a balance migration moved the Kosher base (266k sim-us/s) onto local-node-4 at 174k. Co-location then pulled the four partitions that had been homed with it on local-node-6 after it within 30 s, at envelope gaps of 3300-3490 m. Node-4 went to 1.05M sim-us/s and its sim speed dropped to 0.85.
+
+Co-location now has a capacity guard ([SE-1558](https://tasks.cometworks.se/tasks/SE-1558)). When the home node's load plus every member of the component still to come over reaches `BalanceMinPeakLoad` (800k), a member stays on its node while its gap is at least the sync distance (3000 m). Inside the sync distance it co-locates as before, since that is the invariant. The home load is the higher of the smoothed load and the latest report, because the smoothed load lags an import. Nothing moves in place of a held member: the guard prefers leaving the group split across two nodes to moving more. The Gateway logs `Co-location held by the load floor` when the held set changes. `BalanceMinPeakLoad` 0 turns the guard off.

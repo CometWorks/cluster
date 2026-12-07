@@ -107,7 +107,8 @@ internal static partial class SelfTest
         );
 
         // 2. Co-location: the base on a node at 1.1M, a lone neighbour on a 200k node 3300 m away (inside the 3500 m
-        // engage distance, outside the 3000 m sync distance). It is pulled onto the base's node, as before PR 313.
+        // engage distance, outside the 3000 m sync distance). Without the load floor it is pulled onto the base's node, as
+        // before PR 313. SE-2459: with it, co-location's capacity guard holds it (colocation-capacity has the details).
         static PartitionReport Report(params PartitionInfo[] parts) =>
             new(3000, 1000, parts, 0, 50, SimLoadSupported: true);
         Move? pulled = ChooseMove(
@@ -116,7 +117,7 @@ internal static partial class SelfTest
             4000,
             [],
             _ => false,
-            model,
+            model with { BalanceMinPeakLoad = 0 },
             loadSource: 1_100_000,
             loadTarget: 200_000
         );
