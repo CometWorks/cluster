@@ -161,7 +161,7 @@ internal static partial class SelfTest
                         [x, 0, 0, 10],
                     ]
                 );
-            // 42 is node-1's; 43 is reported but has no owner in the registry; 44 is offline.
+            // 42 is node-1's; 43 is reported but has no owner in the registry; 44 and 46 are offline.
             (DateTime, (string, PartitionReport)[]) pass = (
                 now.UtcDateTime,
                 [
@@ -183,6 +183,16 @@ internal static partial class SelfTest
                         [50_000, 0, 0, 10],
                     ],
                 },
+                new()
+                {
+                    Partition = 46,
+                    X = 52_000,
+                    Radius = 10,
+                    MemberSpheres =
+                    [
+                        [52_000, 0, 0, 10],
+                    ],
+                },
             ];
             // The occupancy age seconds after the pass, as the Gateway builds it.
             VoxelResetOccupancy Occupancy(
@@ -196,9 +206,9 @@ internal static partial class SelfTest
                     live ?? registry.LivePartitions(),
                     new VoxelResetOccupancy.Memory()
                 );
+            const double speed = 100;
             Admin.PartitionAtPosition Found(double x, double radius = 0) =>
                 PartitionAt.Locate(x, 0, 0, Occupancy(), 3000, null, radius);
-            const double speed = 100;
             bool Answers(
                 double x,
                 double age = 0,
@@ -213,7 +223,7 @@ internal static partial class SelfTest
                         Node = first.Node,
                         Incarnation = incarnation ?? first.Epoch,
                     },
-                    Found(x)
+                    PluginLocate.Answer(Occupancy(), x, 0, 0, 0, 3000, speed)!
                 );
             string Placement(double x)
             {
@@ -239,19 +249,19 @@ internal static partial class SelfTest
                     && Found(4_100, radius: 100) is { Covered: true, Partition: 42 }
             );
 
-            // When a lookup may answer. 42's envelope edge is 3000 m from 7010 m; 44's covers 46,990 to 53,010 m, and
-            // 43's edge is 41,990 m from 54,000 m.
+            // When a lookup may answer. 42's envelope edge is 3000 m from 7010 m and 490 m from 4500 m; 44's covers
+            // 46,990 to 53,010 m and 46's 48,990 to 55,010 m; 43's edge is 38,990 m from 57,000 m.
             Assert(Answers(1_000_000)); // Uncovered, complete, fresh.
             Assert(!Answers(1_000_000, live: [.. registry.LivePartitions(), new(99, null, false)])); // 99 is live with no known position: the space may not be empty.
-            Assert(Answers(7_010, age: 15)); // Fresh enough anywhere.
-            Assert(Answers(7_010, age: 20)); // 500 m of reach, 3000 m away.
-            Assert(!Answers(7_010, age: 60)); // 4500 m of reach.
+            Assert(!Answers(4_500, age: 14)); // 1400 m of reach: past 42's margin.
+            Assert(Answers(7_010, age: 20)); // 2000 m of reach, 3000 m away.
+            Assert(!Answers(7_010, age: 60)); // 6000 m of reach.
             Assert(Answers(1_000_000, age: 600)); // Far from everything.
             Assert(Answers(1_000, age: 15)); // Covered online, fresh.
             Assert(!Answers(1_000, age: 20)); // 42 may have moved off since.
             Assert(Answers(50_000, age: 60)); // Offline, 43 too far to have come.
             Assert(!Answers(50_000, age: 600)); // 43 may have moved onto 44.
-            Assert(Answers(54_000, age: 60)); // Next to 44, which does not move.
+            Assert(Answers(57_000, age: 60)); // Next to 46, which does not move.
             Assert(!Answers(50_000, live: [.. registry.LivePartitions(), new(99, null, false)])); // 99 may cover it.
             // Fast: 45 never covers, but no answer may say nobody simulates it.
             Assert(
@@ -285,8 +295,9 @@ internal static partial class SelfTest
                 )
                     is null
             );
-            // Claimed by node-1 while its row stays offline (until the node reports it loaded): being simulated.
-            registry.ClaimPartition(44, first.Node, first.Epoch, 0);
+            // 46 claimed by node-1 while its row stays offline (until the node reports it loaded): being simulated,
+            // and it covers 50,000 m too, behind 44.
+            registry.ClaimPartition(46, first.Node, first.Epoch, 0);
             Assert(Placement(50_000) == "Unavailable");
 
             // The request's sphere, as the node sends it; anything else is Invalid.
