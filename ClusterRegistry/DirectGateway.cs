@@ -11777,6 +11777,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private async Task ReconcileHandovers()
     {
         GatewayRegistry registry = _registry!;
+        // After a failed write the Registry's memory is ahead of its disk: settle nothing on it (StateDurability.md).
+        if (registry.PersistenceFailed)
+            return;
         NodeRegistration[] nodes = registry.Nodes();
         foreach (HandoverRecord handover in registry.PendingReconciliation())
         {

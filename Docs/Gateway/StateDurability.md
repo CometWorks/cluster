@@ -238,7 +238,7 @@ acknowledgement or backoff state. Lease renewal and unchanged observations do no
 other pending world mutations. The normal persistence interval still batches those.
 
 After a persistence failure, the Gateway deliberately stays alive but fails closed:
-control requests return 503, client relay pauses and handover advancement stops.
+control requests return 503, client relay pauses and handover advancement stops, reconciliation included.
 Supervision must check control health, not only PID liveness. Correct the storage fault
 before restarting with the recorded generation. A new generation after dirty shutdown
 requires the explicit stopped-fleet procedure in [ManagedDeployment.md](ManagedDeployment.md).
