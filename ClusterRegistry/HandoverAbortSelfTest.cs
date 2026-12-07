@@ -1152,9 +1152,14 @@ internal static partial class SelfTest
                     (call, _) =>
                     {
                         // Back, the target answers its status probe with an unknown transfer: reachable, so the abort
-                        // discards there.
+                        // discards there. The probe takes a moment, so two overlapping passes would both see it.
                         if (!Volatile.Read(ref cut))
-                            return call == "target status" ? 404 : 200;
+                        {
+                            if (call != "target status")
+                                return 200;
+                            Thread.Sleep(200);
+                            return 404;
+                        }
                         if (!call.StartsWith("target ", StringComparison.Ordinal))
                             return 200;
                         if (call != "target import")
@@ -1177,7 +1182,8 @@ internal static partial class SelfTest
                     detaches = b.SwitchFrames.Count(x => x == "target detach");
                 // The target answers again and still has the client bound.
                 Volatile.Write(ref cut, false);
-                b.Reconcile();
+                // SE-2443: two passes at once (the Gateway's own loop runs one every second) settle the record once.
+                Parallel.Invoke(b.Reconcile, b.Reconcile);
                 for (
                     int waited = 0;
                     waited < 50 && b.SwitchFrames.Count(x => x == "target detach") == detaches;
