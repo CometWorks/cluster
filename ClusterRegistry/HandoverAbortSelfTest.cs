@@ -986,10 +986,14 @@ internal static partial class SelfTest
                     int toTarget = Array.LastIndexOf(frames, "target attach");
                     int detached =
                         toTarget < 0 ? -1 : Array.IndexOf(frames, "target detach", toTarget);
+                    // SE-2443: an import that fails at once cancels the switch before "target attach"; the client
+                    // then never left the source, and any source detach was followed by a source attach.
                     Check(
-                        toTarget >= 0
-                            && detached > toTarget
-                            && Array.LastIndexOf(frames, "source attach") > detached,
+                        toTarget < 0
+                            ? Array.LastIndexOf(frames, "source detach")
+                                <= Array.LastIndexOf(frames, "source attach")
+                            : detached > toTarget
+                                && Array.LastIndexOf(frames, "source attach") > detached,
                         point
                             + ": the client was attached to the source before it was detached from the target: "
                             + string.Join(", ", frames)
