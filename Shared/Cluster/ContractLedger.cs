@@ -120,7 +120,8 @@ internal static partial class ContractLedger
         long Block,
         long BlockOwner,
         long Player,
-        Guid Operation = default
+        Guid Operation = default,
+        long Granted = 0 // SE-1923: cluster time of the grant on the accepting node; 0 before SE-1923
     );
 
     internal sealed record Settlement(long Id, string Kind, long Player);
@@ -137,12 +138,18 @@ internal static partial class ContractLedger
         long FirstOwner = 0,
         long[] Owners = null,
         bool ConditionFinished = false,
-        Guid AcceptanceOperation = default
+        Guid AcceptanceOperation = default,
+        long Granted = 0
     );
 
     private sealed record Result(bool Success, string Reason = null);
 
-    private sealed record Snapshot(string Contracts, Settlement[] Settled);
+    // Granted: SE-1923, the acceptance times of the active contracts (cluster milliseconds).
+    private sealed record Snapshot(
+        string Contracts,
+        Settlement[] Settled,
+        Dictionary<long, long> Granted = null
+    );
 
     private sealed record Reservation(
         string Origin,
@@ -159,7 +166,14 @@ internal static partial class ContractLedger
         Reservation[] Reserved = null
     );
 
-    private sealed record Unanswered(string Kind, Guid Operation, string Payload, bool PunishOwner);
+    // Contract: the builder at the head of the transition (SE-2334), to run it again after a restart.
+    private sealed record Unanswered(
+        string Kind,
+        Guid Operation,
+        string Payload,
+        bool PunishOwner,
+        string Contract = null
+    );
 
     private sealed class Callbacks
     {
@@ -180,6 +194,8 @@ internal static partial class ContractLedger
         MyContractSeams.ClusterAccept = Accept;
         MyContractSeams.ClusterWithdraw = Withdraw;
         MyContractSeams.ClusterTrySettle = TrySettle;
+        MyContractSeams.ClusterSettleBegin = SettleBegin;
+        MyContractSeams.ClusterSettleEnd = SettleEnd;
         MyContractSeams.ClusterChanged = Changed;
         MyContractSeams.ClusterPosted = Posted;
         MyContractSeams.ClusterRemoveContractGps = RemoveContractGps;
@@ -225,7 +241,14 @@ internal static partial class ContractLedger
         }
         if (WaOutbox.Enabled) // SE-2201
             return AcceptAsync(contract, playerId, blockOwner, operation);
-        Result result = Send(AcceptRequest(contract, playerId, blockOwner, operation), operation);
+        // SE-1923: vanilla grants a courier's package right after this, on this thread, so no save is captured between.
+        Result result = Send(
+            AcceptRequest(contract, playerId, blockOwner, operation) with
+            {
+                Granted = ClusterRuntime.CatalogClusterMilliseconds(),
+            },
+            operation
+        );
         if (result?.Success != true)
         {
             Console.WriteLine(
@@ -280,7 +303,11 @@ internal static partial class ContractLedger
                 System?.RemoveInactiveContract(contract.Id);
                 return false;
             }
-        Request request = AcceptRequest(contract, playerId, blockOwner, operation);
+        // SE-1923: the grant time is taken here, on the accepting thread, as on the synchronous path.
+        Request request = AcceptRequest(contract, playerId, blockOwner, operation) with
+        {
+            Granted = ClusterRuntime.CatalogClusterMilliseconds(),
+        };
         long payer = contract.Owners.Count > 0 ? contract.Owners[0] : playerId;
         long deposit = Math.Max(0, contract.StartingDeposit);
         long id = contract.Id;
@@ -440,12 +467,22 @@ internal static partial class ContractLedger
         }
         bool again = unanswered != null;
         // The same request again (the start block may have moved since), so the World Authority's ledger replays it.
-        unanswered ??= new Unanswered(
-            kind,
-            Guid.NewGuid(),
-            JsonSerializer.Serialize(request),
-            punishOwner
-        );
+        if (!again)
+        {
+            unanswered = new Unanswered(
+                kind,
+                Guid.NewGuid(),
+                JsonSerializer.Serialize(request),
+                punishOwner,
+                Serialize(new[] { contract.GetObjectBuilder() })
+            );
+            // SE-2334: before the World Authority can admit it, so a crash of this node cannot lose an admitted one.
+            StorePaymentJournal.OpenSettlement(
+                unanswered.Operation,
+                unanswered.Payload,
+                unanswered.Contract
+            );
+        }
         Result result = Send(request, unanswered.Operation, unanswered.Payload);
         lock (Sync)
         {
@@ -456,6 +493,10 @@ internal static partial class ContractLedger
             else
                 UnansweredSettlements.Remove(contract.Id);
         }
+        if (result?.Success == true)
+            t_settle = new SettleScope(contract.Id, unanswered.Operation); // closed by SettleEnd
+        else if (result != null)
+            StorePaymentJournal.Close(unanswered.Operation);
         if (again && result != null)
             Console.WriteLine(
                 "[ClusterPlugin] contract_settle_answered id="
@@ -792,7 +833,13 @@ internal static partial class ContractLedger
         if (reserved == null)
             return LateConfirm(origin, request);
         if (request.Kind == "Confirm")
-            InstallAcceptance(reserved.Offer, Parse(reserved.Offer.Contract).Single());
+            InstallAcceptance(
+                reserved.Offer with
+                {
+                    Granted = request.Granted,
+                },
+                Parse(reserved.Offer.Contract).Single()
+            );
         lock (Sync)
             Reservations.Remove(request.ContractId);
         return new Result(true);
@@ -851,7 +898,12 @@ internal static partial class ContractLedger
                 request.Block,
                 request.BlockOwner,
                 request.Player,
-                request.AcceptanceOperation
+                request.AcceptanceOperation,
+                // Unknown (a confirmation recovered from the intent file, a grant installed ahead of it): now, which is
+                // after the grant. A late time can only restore a package the save already had.
+                request.Granted != 0
+                    ? request.Granted
+                    : ClusterRuntime.CatalogClusterMilliseconds()
             );
     }
 
@@ -1056,6 +1108,7 @@ internal static partial class ContractLedger
         if (RegularNode)
         {
             RetryUnanswered();
+            RestorePackages();
             return;
         }
         if (
@@ -1078,6 +1131,7 @@ internal static partial class ContractLedger
             .OrderBy(contract => contract.Id)
             .ToArray();
         Settlement[] settled;
+        Dictionary<long, long> granted;
         lock (Sync)
         {
             // Accepted records of contracts vanilla removed on its own (a mod's RemoveContract) are no use any more.
@@ -1088,6 +1142,9 @@ internal static partial class ContractLedger
             )
                 Accepted.Remove(gone);
             settled = Settlements.ToArray();
+            granted = Accepted
+                .Values.Where(acceptance => acceptance.Granted > 0)
+                .ToDictionary(acceptance => acceptance.Id, acceptance => acceptance.Granted);
         }
         string signature =
             string.Join(
@@ -1110,7 +1167,11 @@ internal static partial class ContractLedger
         )
             return;
         string snapshot = JsonSerializer.Serialize(
-            new Snapshot(Serialize(active.Select(contract => contract.GetObjectBuilder())), settled)
+            new Snapshot(
+                Serialize(active.Select(contract => contract.GetObjectBuilder())),
+                settled,
+                granted
+            )
         );
         lock (Sync)
             m_snapshot = snapshot;
@@ -1215,13 +1276,18 @@ internal static partial class ContractLedger
             return;
         foreach ((long id, Unanswered unanswered) in pending)
         {
+            // SE-2334: restored from the journal after a restart. The World Authority let go of an admitted contract,
+            // so no replica brings it back; the journaled builder does.
             if (
                 !system.m_activeContracts.TryGetValue(id, out MyContract contract)
-                || contract.State != MyContractStateEnum.Active
+                && unanswered.Contract != null
             )
+                contract = Reinstall(system, unanswered);
+            if (contract == null || contract.State != MyContractStateEnum.Active)
             {
                 lock (Sync)
                     UnansweredSettlements.Remove(id);
+                StorePaymentJournal.Close(unanswered.Operation);
                 continue;
             }
             Console.WriteLine(
@@ -1237,6 +1303,7 @@ internal static partial class ContractLedger
                     {
                         lock (Sync)
                             UnansweredSettlements.Remove(id);
+                        StorePaymentJournal.Close(unanswered.Operation);
                         Console.WriteLine(
                             "[ClusterPlugin] contract_settle_retry_dropped id="
                                 + id
@@ -1268,6 +1335,7 @@ internal static partial class ContractLedger
         Snapshot snapshot =
             JsonSerializer.Deserialize<Snapshot>(payload)
             ?? throw new InvalidDataException("Invalid contract ledger snapshot");
+        m_granted = snapshot.Granted ?? new Dictionary<long, long>();
         foreach (Settlement settlement in snapshot.Settled ?? Array.Empty<Settlement>())
         {
             lock (Sync)

@@ -2414,6 +2414,113 @@ def p2_wa_09(bench) -> None:
                     journal=journal, saved=saved["SaveId"])
 
 
+def _restart_gateway(bench) -> None:
+    """A Gateway restart that is not a swap (a supervisor restart): SIGTERM to the process, then a new one on the same
+    registry directory while every node stays up (P2-WAR-04). The new process starts with an empty command journal."""
+    cluster = bench.cluster
+    gateway = [pid for pid in cluster._pgrep(f"ClusterRegistry.*{re.escape(str(cluster.config.root))}/gateway-registry")
+               if open(f"/proc/{pid}/comm").read().strip() != "bash"]
+    _require(bench, "the Gateway process is found", len(gateway) == 1, str(gateway))
+    os.kill(gateway[0], signal.SIGTERM)
+    _require(bench, "the Gateway exited on SIGTERM",
+             _poll(lambda: not os.path.exists(f"/proc/{gateway[0]}"), 30, 0.2))
+    # start() brings its own gateway-rs; the old one would hold on to the relay socket.
+    for pid in cluster.gateway_rs_pids():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    cluster.start(nodes=[])
+    cluster.wait_node_log("gateway", "Gateway listening", timeout=120)
+    _require(bench, "the new Gateway answers", _poll(lambda: cluster.get("/registry/status"), 60))
+
+
+def _banking_change(bench, node_id: str, owner: int, amount: int, operation: str) -> dict | None:
+    """One balance change under a fixed operation id, asked again until a node link carries it (after a Gateway
+    restart the links come back within seconds); a retry is answered from the WA's ledger, never applied twice."""
+    return _poll(lambda: _post(bench, node_id, f"/banking-test-change?ownerId={owner}&amount={amount}&operationId={operation}",
+                               timeout=15), HANDOVER_TIMEOUT, 2)
+
+
+def p2_wa_09_gw(bench) -> None:
+    """SE-2414: a Gateway restart that is not a swap must not leave a hole in the World Authority's command journal.
+    A global save holding an account of 1000 is catalogued, later saves of wa-1 are held unregistered (test seam), and
+    node-1 debits 300 (journaled, 700). The Gateway restarts; its journal is gone. node-2 debits 800, which wa-1
+    refuses (700 < 800) and journals. wa-1 is SIGKILLed before any save; wa-2 restores the save of 1000 and replays the
+    journal. Green: the new Gateway's journal holds both commands, wa-2 comes back with 700, nothing diverged. Red
+    (main before the fix): the journal holds only the refused debit, wa-2 replays it on 1000 and takes 800 (200), the
+    debit node-1 was told yes about is gone, and the replay is counted as diverged."""
+    ctx = _wa_cluster(bench)
+    generation = ctx.generation
+    owner = 940000000000000000 + random.randrange(32768)
+    _post(bench, "node-1", f"/banking-test-create?ownerId={owner}&balance=1000")
+    _require(bench, "the account holds 1000 on every role", _poll(lambda: _balances(bench, owner, 1000), HANDOVER_TIMEOUT))
+
+    def replicated():
+        save = _newest_global(bench) or {}
+        return save if save.get("SaveId", {}).get("Sequence", 0) > before \
+            and any(holder != "wa-1" for holder in (save.get("LocationHolders") or {}).values()) else None
+    before = ((_newest_global(bench) or {}).get("SaveId") or {}).get("Sequence", 0)
+    _poll(lambda: _post(bench, "wa-1", "/global-save-capture", timeout=5) is not None, HANDOVER_TIMEOUT)
+    saved = _poll(replicated, HANDOVER_TIMEOUT)
+    _require(bench, "a global save holding the account is catalogued and replicated", saved)
+    held = _post(bench, "wa-1", f"/global-save-register-hold?ms={JOURNAL_HOLD_MS}")
+    _require(bench, "wa-1 holds its later global saves unregistered", held.get("until", 0) > 0, json.dumps(held)[:300])
+
+    first = _banking_change(bench, "node-1", owner, -300, str(uuid.uuid4()))
+    _require(bench, "node-1's debit of 300 was accepted", (first or {}).get("success") is True, json.dumps(first))
+    _require(bench, "wa-1 holds 700", _poll(lambda: _balances(bench, owner, 700, ("wa-1",)), HANDOVER_TIMEOUT))
+    journal_before = bench.cluster.get("/registry/global-journal?after=0")
+
+    _restart_gateway(bench)
+    _require(bench, "wa-1 is still the World Authority after the Gateway restart", _poll(
+        lambda: (lambda a: a.get("Node") == "wa-1" and a.get("Generation") == generation)(
+            bench.cluster.get("/registry/world-authority")), HANDOVER_TIMEOUT))
+    second = _banking_change(bench, "node-2", owner, -800, str(uuid.uuid4()))
+    _require(bench, "node-2's debit of 800 was refused (700 < 800)", (second or {}).get("success") is False, json.dumps(second))
+    journal_after = bench.cluster.get("/registry/global-journal?after=0")
+    wa_journal = _node(bench, "wa-1", "/global-state").get("journal") or {}
+    at_kill = _newest_global(bench) or {}
+    bench.record("p2-wa-09-gw-before-kill", {"journalBefore": journal_before, "journalAfter": journal_after,
+                                             "waJournal": wa_journal, "newestSave": at_kill, "saved": saved})
+    _require(bench, "no global save after the account's was catalogued (the window is open at the kill)",
+             at_kill.get("SaveId") == saved["SaveId"], json.dumps(at_kill.get("SaveId")))
+    held_orders = [entry.get("Order") for entry in journal_after.get("Entries") or []]
+    bench.check("the new Gateway's journal holds both debits, the one from before its restart too",
+                len(held_orders) >= 2, f"orders {held_orders}, before the restart "
+                f"{[entry.get('Order') for entry in journal_before.get('Entries') or []]}")
+
+    bench.cluster.kill(slot="wa-1")
+    _require(bench, "the Gateway fenced the killed wa-1", _poll(
+        lambda: (lambda a: a if not a.get("Node") and (a.get("Generation") or 0) > generation else None)(
+            bench.cluster.get("/registry/world-authority")), RECOVERY_TIMEOUT))
+    replacement = bench.cluster.config.add_node("wa-2", role="WA")
+    bench.cluster.propagate_sources(_nodes(bench)["wa-1"], [replacement])
+    bench.cluster.start_node("wa-2")
+    bench.cluster.wait_node_log("wa-2", "Game ready", SERVER_TIMEOUT)
+    _require(bench, "wa-2 serves banking", _poll(lambda: (_balance(bench, "wa-2", owner) or {}).get("exists"), HANDOVER_TIMEOUT))
+    _require(bench, "wa-2 has no journal replay pending", _poll(
+        lambda: (_node(bench, "wa-2", "/global-state").get("journal") or {}).get("replayPending") is False, HANDOVER_TIMEOUT))
+    restored = {"balance": (_balance(bench, "wa-2", owner) or {}).get("balance"),
+                "journal": (_node(bench, "wa-2", "/global-state").get("journal") or {})}
+    bench.record("p2-wa-09-gw-restored", restored)
+    bench.check("wa-2 came back with 700: the debit node-1 was told yes about, the refused one not taken",
+                restored["balance"] == 700, f"balance {restored['balance']}")
+    # SE-2212: a replayed banking answer carries the replacement's version, so every replay counts as diverged; the
+    # outcome is what must match.
+    unversioned = [re.sub(r"Version\\u0022:\d+", "Version", line) for line in _lines(bench, "wa-2", r"replay_diverged")]
+    outcome_differs = [line for line in unversioned
+                       if (lambda m: m and m.group(1) != m.group(2))(re.search(r"recorded=(.*) replayed=(.*)$", line))]
+    bench.check("wa-2's replay gave every command its recorded outcome (the banking version aside, SE-2212)",
+                restored["journal"].get("replayed", 0) >= 2 and restored["journal"].get("replayFailed") == 0
+                and not outcome_differs, "; ".join(outcome_differs)[:600] or json.dumps(restored["journal"]))
+    bench.check("both regular nodes converge on wa-2's balance",
+                _poll(lambda: _balances(bench, owner, restored["balance"], ("node-1", "node-2")), HANDOVER_TIMEOUT),
+                f"balance {restored['balance']}")
+    bench.exercised(route="debit journaled -> Gateway SIGTERM and respawn -> refused debit journaled -> wa-1 killed"
+                          " -> wa-2 replays", saved=saved["SaveId"], orders=held_orders)
+
+
 def p2_wa_01(bench) -> None:
     """Faction, chat and GPS across nodes, through the vanilla UI of two real clients, with the founder
     respawning at a medbay that moved to the other node."""
@@ -3415,6 +3522,8 @@ SCENARIOS_WA = {
     "P2-WA-07": (p2_wa_07, "a WA killed before its newest global save replicated boots from a live replica (T-0230)", "3"),
     "P2-WA-09": (p2_wa_09, "#1318: banking and identity answers after the last global save survive a WA kill "
                            "(write-ahead journal)", "3"),
+    "P2-WA-09-GW": (p2_wa_09_gw, "SE-2414: the journaled answers from before a Gateway restart survive a WA kill "
+                                 "after it, and the later ones replay on the balances they were answered on", "3"),
     "P2-WA-01": (p2_wa_01, "cross-node chat, faction and GPS", "3"),
     "P2-WA-03": (p2_wa_03, "global encounter dispatched once cluster-wide; counts converge", "3"),
     "P2-WA-RENAME": (p2_wa_rename, "SE-1100: a player logging in under a new name keeps it on every role after the WA's next "
