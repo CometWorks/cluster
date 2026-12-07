@@ -136,20 +136,22 @@ internal sealed partial class DirectGateway
                     : GetNodeLink(
                         EndpointParser.Parse(wa.Endpoint, DirectTransportConstants.DefaultPort)
                     );
-            while (_frozenFrames.TryDequeue(out (byte[] Payload, string Kind) frame))
-            {
-                if (link == null)
-                {
-                    Interlocked.Increment(ref _rejectedGlobalMessages);
-                    continue;
-                }
-                SendGlobal(
-                    link,
-                    WithGeneration(frame.Payload, authority.Generation),
-                    GlobalDelivery(frame.Kind)
+            (sent, int rejected) = SendFrozenFrames(
+                _frozenFrames,
+                link == null
+                    ? null
+                    : (payload, kind) =>
+                        SendGlobal(
+                            link,
+                            WithGeneration(payload, authority.Generation),
+                            GlobalDelivery(kind)
+                        )
+            );
+            Interlocked.Add(ref _rejectedGlobalMessages, rejected);
+            if (link != null && rejected > 0)
+                Console.Error.WriteLine(
+                    $"global thaw: {rejected} queued frame(s) rejected, the World Authority link {link.Endpoint} is not connected"
                 );
-                sent++;
-            }
             _thawedFrom = _frozenGeneration;
             _thawedTo = authority.Generation;
             _carryUntil = DateTimeOffset.UtcNow + FrozenCarryWindow;
@@ -157,6 +159,36 @@ internal sealed partial class DirectGateway
             _thawed.TrySetResult();
             return sent;
         }
+    }
+
+    /// <summary>SE-2409: sends the frames a freeze queued, in order. A frame that cannot go (no World Authority, or
+    /// its link is not connected, as when a swapped Gateway's links are not back by the freeze deadline) is dropped
+    /// and counted as rejected, as RouteGlobalMessage would, instead of ending the process with an IOException.</summary>
+    internal static (int Sent, int Rejected) SendFrozenFrames(
+        Queue<(byte[] Payload, string Kind)> frames,
+        Action<byte[], string>? send
+    )
+    {
+        int sent = 0,
+            rejected = 0;
+        while (frames.TryDequeue(out (byte[] Payload, string Kind) frame))
+        {
+            if (send == null)
+            {
+                rejected++;
+                continue;
+            }
+            try
+            {
+                send(frame.Payload, frame.Kind);
+                sent++;
+            }
+            catch (IOException)
+            {
+                rejected++;
+            }
+        }
+        return (sent, rejected);
     }
 
     private void AdminWorldAuthoritySwap(HttpListenerContext context, AdminActor actor)
