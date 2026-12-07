@@ -77,13 +77,14 @@ registration and asks for that save; other commands don't wait for it. `Timeout`
 same operation id, which keeps its place, because a new id waits for a newer save. A fenced WA and a WA whose saves fail
 never answer. `Unsupported` is a cluster from before this command. A cluster with no global saves answers at once.
 
-`LocatePointAsync` asks the Gateway which partition covers a point (plugin operation `locate`), by the
-[partition at a position](AdminAPI.md#partition-at-a-position) rule over its last complete partition report pass.
+`LocatePointAsync` asks the Gateway which partition covers a sphere (plugin operation `locate`), by the
+[partition at a position](AdminAPI.md#partition-at-a-position) rule, the sphere covering when it touches an envelope.
 `Online` names the partition's ready owner, which a `RequestAsync` to the partition reaches; `Offline` names only the
-partition. A covering online partition with no ready owner, or no complete pass in the last 15 s, answers
-`Unavailable`, never `None`. Past 20 lookups a second for one plugin across the cluster, or 50 for all, the Gateway
-answers `Capacity`. The request carries the sphere's radius, but the Gateway places only its centre for now. A Gateway
-from before `locate` answers `Unsupported`. Needs PluginSdk contract 1.4.
+partition. `None` needs a `complete` occupancy and, from a pass older than 15 s (a silent node), no partition that
+could have moved within reach since, at `lookahead.maxSpeed`. Otherwise, and for a covering online partition with no
+ready owner, the answer is `Unavailable`, never `None`. Past 20 lookups a second for one plugin across the cluster, or
+50 for all, the Gateway answers `Capacity`. A Gateway from before `locate` answers `Unsupported`. Needs PluginSdk
+contract 1.4.
 
 CLI-launched unmanaged clusters have no executor node plan. Plugin stop/restart requests
 therefore return `Unavailable`; operators use the cluster CLI to stop/restart that fleet.

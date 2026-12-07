@@ -28,14 +28,17 @@ internal static class PartitionAt
     internal const double MaxCoordinate = 1e12;
 
     /// <summary>The partition at a position in a built occupancy. <paramref name="syncDistance"/> is the envelope of an
-    /// occupant without a report row; <paramref name="partial"/> is why the newest pass was partial, passed through.</summary>
+    /// occupant without a report row; <paramref name="partial"/> is why the newest pass was partial, passed through.
+    /// <paramref name="radius"/> makes the position a sphere (PluginSdk LocatePointAsync): it covers when it touches an
+    /// envelope, and Distance is from its surface.</summary>
     internal static Admin.PartitionAtPosition Locate(
         double x,
         double y,
         double z,
         VoxelResetOccupancy occupancy,
         double syncDistance,
-        string? partial
+        string? partial,
+        double radius = 0
     )
     {
         Candidate? found = occupancy
@@ -44,7 +47,7 @@ internal static class PartitionAt
             {
                 double envelope = o.Envelope ?? syncDistance;
                 double gap = o.Spheres.Min(s => Distance(x, y, z, s[0], s[1], s[2]) - s[3]);
-                return new Candidate(o.Id, o.Offline, o.Node, gap - envelope, envelope);
+                return new Candidate(o.Id, o.Offline, o.Node, gap - envelope - radius, envelope);
             })
             // Covered on a node in the pass, then covered elsewhere, then the rest; nearest within each, the lower id on a tie.
             .MinBy(c => (c.Distance < 0 ? (c.Node != null ? 0 : 1) : 2, c.Distance, c.Id));
@@ -81,9 +84,14 @@ internal static class PartitionAt
 
 internal sealed partial class DirectGateway
 {
-    /// <summary>partitionAt=v1: the partition at a position now, or null without a registry or before the first
-    /// complete report pass.</summary>
-    internal Admin.PartitionAtPosition? PartitionAtNow(double x, double y, double z) =>
+    /// <summary>partitionAt=v1: the partition at a position (a sphere of <paramref name="radius"/>) now, or null without a
+    /// registry or before the first complete report pass.</summary>
+    internal Admin.PartitionAtPosition? PartitionAtNow(
+        double x,
+        double y,
+        double z,
+        double radius = 0
+    ) =>
         _registry is { } registry && _lastPartitionReports is { } pass
             ? PartitionAt.Locate(
                 x,
@@ -92,15 +100,36 @@ internal sealed partial class DirectGateway
                 VoxelResetOccupancy.Build(
                     DateTime.UtcNow,
                     pass,
-                    registry.OfflinePartitions(0).Partitions,
+                    PartitionAtOfflineRows(registry),
                     registry.LivePartitions(),
                     _voxelResetMemory
                 ),
                 // A registry is built only with an admission (the constructor).
                 _options.Admission!.SyncDistance,
-                _missingReports
+                _missingReports,
+                radius
             )
             : null;
+
+    private readonly object _partitionAtLock = new();
+    private long _partitionAtOfflineRevision;
+    private OfflinePartition[] _partitionAtOfflineRows = [];
+
+    /// <summary>The offline rows, copied again only when the offline table changed (as NpcCensusNow): a lookup per
+    /// plugin call must not sort and copy every row under the registry lock.</summary>
+    private OfflinePartition[] PartitionAtOfflineRows(GatewayRegistry registry)
+    {
+        lock (_partitionAtLock)
+        {
+            OfflineTable offline = registry.OfflinePartitions(_partitionAtOfflineRevision);
+            if (!offline.Unchanged)
+            {
+                _partitionAtOfflineRows = offline.Partitions;
+                _partitionAtOfflineRevision = offline.Revision;
+            }
+            return _partitionAtOfflineRows;
+        }
+    }
 
     /// <summary><c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>: query scope, coordinates in metres.</summary>
     private void AdminPartitionAt(HttpListenerContext context)

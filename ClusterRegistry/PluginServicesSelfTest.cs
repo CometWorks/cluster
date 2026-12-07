@@ -1,5 +1,6 @@
 using System.Text.Json;
 using PluginSdk.Clustering;
+using Admin = CometWorks.ClusterGateway.AdminContract.V1;
 
 namespace ClusterRegistry;
 
@@ -133,9 +134,10 @@ internal static partial class SelfTest
     }
 
     /// <summary>PluginSdk LocatePointAsync ("locate"): a covering online partition names its ready owner, an offline one
-    /// no node, and uncovered space is None. An online partition with no ready owner, or no recent complete report
-    /// pass, is Unavailable, never None; a payload that is not a finite {X, Y, Z} is Invalid, and lookups over a
-    /// plugin's budget are Capacity.</summary>
+    /// no node, and uncovered space is None. A sphere covers when it touches an envelope. An online partition with no
+    /// ready owner is Unavailable, and so is an uncovered answer from an incomplete occupancy or one a partition could
+    /// have reached since an old pass, never None; a malformed sphere is Invalid, and lookups over a plugin's budget
+    /// are Capacity.</summary>
     private static void TestPluginLocate()
     {
         string directory = Path.Combine(Path.GetTempPath(), "plugin-locate-" + Guid.NewGuid());
@@ -182,7 +184,29 @@ internal static partial class SelfTest
                     ],
                 },
             ];
-            PluginResult Locate(double x, double? passAge = 0, long? incarnation = null) =>
+            // The partition at a sphere, from an occupancy built age seconds after the pass, as PartitionAtNow does.
+            Admin.PartitionAtPosition Found(
+                double x,
+                double age = 0,
+                double radius = 0,
+                VoxelResetOccupancy.LivePartition[]? live = null
+            ) =>
+                PartitionAt.Locate(
+                    x,
+                    0,
+                    0,
+                    VoxelResetOccupancy.Build(
+                        now.UtcDateTime.AddSeconds(age),
+                        pass,
+                        offline,
+                        live ?? registry.LivePartitions(),
+                        new VoxelResetOccupancy.Memory()
+                    ),
+                    3000,
+                    null,
+                    radius
+                );
+            PluginResult Locate(double x, long? incarnation = null) =>
                 registry.LocatePlugin(
                     new PluginRequest
                     {
@@ -191,17 +215,7 @@ internal static partial class SelfTest
                         Node = first.Node,
                         Incarnation = incarnation ?? first.Epoch,
                     },
-                    passAge is { } age
-                        ? PartitionAt.Locate(
-                            x,
-                            0,
-                            0,
-                            now.UtcDateTime.AddSeconds(age),
-                            pass,
-                            offline,
-                            3000
-                        )
-                        : null
+                    Found(x)
                 );
             string Placement(double x)
             {
@@ -219,9 +233,28 @@ internal static partial class SelfTest
             );
             Assert(Placement(1_000_000) == "{\"Coverage\":\"None\",\"Partition\":0,\"Node\":null}");
             Assert(Placement(100_000) == "Unavailable"); // Covered online, but no ready owner.
-            foreach (double? age in new double?[] { null, 16 }) // No complete pass; a stale one.
-                Assert(Locate(1_000_000, age).Code == PluginResultCode.Unavailable);
             Assert(Locate(1_000, incarnation: first.Epoch + 1).Code == PluginResultCode.Fenced);
+
+            // The radius: 42's envelope ends 4010 m out; a sphere of 100 m at 4100 m touches it.
+            Assert(
+                !Found(4_100).Covered
+                    && Found(4_100, radius: 100) is { Covered: true, Partition: 42 }
+            );
+
+            // When a lookup may answer. 42's envelope edge is 3000 m from 7010 m.
+            const double speed = 100;
+            Assert(PluginLocate.Answers(Found(1_000_000), speed)); // Uncovered, complete, fresh.
+            Assert(
+                !PluginLocate.Answers(
+                    Found(1_000_000, live: [.. registry.LivePartitions(), new(99, null, false)]),
+                    speed
+                )
+            ); // 99 is live with no known position: the space may not be empty.
+            Assert(PluginLocate.Answers(Found(7_010, age: 15), speed)); // Fresh enough anywhere.
+            Assert(PluginLocate.Answers(Found(7_010, age: 20), speed)); // 500 m of reach, 3000 m away.
+            Assert(!PluginLocate.Answers(Found(7_010, age: 60), speed)); // 4500 m of reach.
+            Assert(PluginLocate.Answers(Found(1_000_000, age: 600), speed)); // Far from everything.
+            Assert(PluginLocate.Answers(Found(1_000, age: 600), speed)); // Covered: its owner decides.
 
             // The request's sphere, as the node sends it (a node from before the radius sends none); anything else is
             // Invalid.

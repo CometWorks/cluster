@@ -203,18 +203,14 @@ internal sealed partial class GatewayRegistry
         };
     }
 
-    // As IsFastPartition: a pass older than a few report intervals may have missed a partition moving in.
-    private const double LocateMaxAgeSeconds = 15;
-
     /// <summary>
     /// PluginSdk LocatePointAsync ("locate"), once DirectGateway found the partition at the requested sphere outside the
-    /// lock: the caller is checked as in PluginOperation, then the answer is JSON
-    /// {Coverage: "Online"|"Offline"|"None", Partition, Node} (PluginSdk PluginPointCoverage by name): covered per
-    /// partitionAt=v1, Node the owner's when Online. Unavailable without a complete report pass from the last
-    /// LocateMaxAgeSeconds, and for an online partition with no ready owner, since a wrong None would let the caller
-    /// act where another node simulates.
+    /// lock and judged that it may answer (PluginLocate.Answers): the caller is checked as in PluginOperation, then the
+    /// answer is JSON {Coverage: "Online"|"Offline"|"None", Partition, Node} (PluginSdk PluginPointCoverage by name),
+    /// Node the owner's when Online. A covering online partition with no ready owner is Unavailable, since a None would
+    /// let the caller act where another node simulates.
     /// </summary>
-    internal PluginResult LocatePlugin(PluginRequest request, Admin.PartitionAtPosition? located)
+    internal PluginResult LocatePlugin(PluginRequest request, Admin.PartitionAtPosition found)
     {
         lock (_lock)
         {
@@ -223,14 +219,12 @@ internal sealed partial class GatewayRegistry
                 return PluginResult.Failure(PluginResultCode.Invalid);
             if (!PluginNodeReady(request.Node, request.Incarnation))
                 return PluginResult.Failure(PluginResultCode.Fenced);
-            return LocatedPlacement(located);
+            return LocatedPlacement(found);
         }
     }
 
-    private PluginResult LocatedPlacement(Admin.PartitionAtPosition? located)
+    private PluginResult LocatedPlacement(Admin.PartitionAtPosition found)
     {
-        if (located is not { AgeSeconds: <= LocateMaxAgeSeconds } found)
-            return PluginResult.Failure(PluginResultCode.Unavailable);
         if (found is not { Covered: true, Partition: ulong covering })
             return Placement("None", 0, null);
         if (found.Offline)
@@ -439,12 +433,15 @@ internal sealed partial class DirectGateway
             return PluginResult.Failure(PluginResultCode.Unavailable);
         if (!PluginRecordStore.ValidName(request.Plugin))
             return PluginResult.Failure(PluginResultCode.Invalid);
-        // The radius is read and checked; partitionAt=v1 places the centre.
-        if (PluginLocate.Sphere(request.Payload) is not var (x, y, z, _))
+        if (PluginLocate.Sphere(request.Payload) is not var (x, y, z, radius))
             return PluginResult.Failure(PluginResultCode.Invalid);
         if (!_pluginLocates.Accept(request.Plugin, DateTimeOffset.UtcNow))
             return PluginResult.Failure(PluginResultCode.Capacity);
-        return _registry.LocatePlugin(request, PartitionAtNow(x, y, z));
+        return
+            PartitionAtNow(x, y, z, radius) is { } found
+            && PluginLocate.Answers(found, LookaheadMaxSpeed)
+            ? _registry.LocatePlugin(request, found)
+            : PluginResult.Failure(PluginResultCode.Unavailable);
     }
 
     private void RoutePluginMessage(NodeLink source, byte[] payload)
@@ -600,6 +597,22 @@ internal static class PluginLocate
     // Each lookup scans every partition sphere and offline row: milliseconds on a large cluster.
     internal const int PerPluginPerSecond = 20;
     internal const int PerSecond = 50;
+
+    // As IsFastPartition: within a few report intervals a partition moves too little to matter.
+    internal const double FreshSeconds = 15;
+
+    /// <summary>
+    /// Whether a lookup may answer, since a wrong None would let the caller act where another node simulates. A covered
+    /// answer may: its partition's owner, or an offline partition, is a safe place to act or wait. An uncovered one only
+    /// when every live partition has a known position (Complete), and no partition, moving at
+    /// <paramref name="maxSpeed"/> since its pass (beyond FreshSeconds), could have reached the sphere: an old pass, as
+    /// while a node is silent, refuses near partitions only.
+    /// </summary>
+    internal static bool Answers(Admin.PartitionAtPosition found, double maxSpeed) =>
+        found.Covered
+        || found.Complete
+            && (found.Distance ?? double.PositiveInfinity)
+                >= Math.Max(0, found.AgeSeconds - FreshSeconds) * maxSpeed;
 
     private sealed record Request(double? X, double? Y, double? Z, double? Radius);
 
