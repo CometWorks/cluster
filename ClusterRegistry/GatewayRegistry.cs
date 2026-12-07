@@ -1147,6 +1147,11 @@ internal sealed partial class GatewayRegistry : IDisposable
                 Host = string.IsNullOrWhiteSpace(request.Host) ? controlled?.Host : request.Host,
                 Pid = request.Pid,
                 Compatibility = request.Compatibility,
+                // SE-2445: an epoch that was Dead or is replaced while live keeps being known as such after the
+                // restart, so the World Authority refuses the voxel entries the new process replays for it.
+                DeadEpoch = old is { State: NodeState.Active or NodeState.Dead }
+                    ? old.Epoch
+                    : old?.DeadEpoch ?? 0,
             };
             registration.Activated = registration.Spare ? null : now;
             if (controlled != null)
@@ -9761,6 +9766,13 @@ internal sealed record NodeRegistration(
     /// <summary>Hot spare (HotSpareNodes.md): registered and warm but excluded from every
     /// placement decision until activated. Mirrors RegistryState.SpareNodes for status readers.</summary>
     public bool Spare { get; set; }
+
+    /// <summary>
+    /// SE-2445: the newest earlier epoch of this node that was declared Dead, or was replaced by a restart while still
+    /// Active. The World Authority refuses voxel journal entries of this epoch and older ones: they belong to a
+    /// timeline whose partitions were recovered from saves. 0: none.
+    /// </summary>
+    public long DeadEpoch { get; set; }
 
     /// <summary>The node's own lifecycle has reached Serving (session loaded, voxel replica caught
     /// up, claims registered). State=Active is set at REGISTRATION, minutes before that, and every
