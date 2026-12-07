@@ -1143,6 +1143,11 @@ public static class ClusterRuntime
                             Epoch = epoch,
                             Ownerships = Array.Empty<object>(),
                             Liveness = true,
+                            // SE-2509: the frame too, so the Registry's stall clock reads the game thread from any
+                            // heartbeat that gets through. Only the persistence heartbeat carried it, and that one
+                            // can sit in a request timeout through a link-loss return or miss the one heartbeat
+                            // that leaks through a cut; the stall branch then took a live region node for stalled.
+                            SimulationFrame = MySession.Static?.GameplayFrameCounter ?? -1,
                             LocalSendMilliseconds = clockSend,
                             Serving = IsServing,
                             AccessLobby = AdminSafeZones.AccessLobby,

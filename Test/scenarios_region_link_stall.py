@@ -26,8 +26,9 @@ import os
 import re
 import signal
 import time
+import urllib.request
 
-from cluster import wait_until
+from cluster import JOIN_TOKEN, wait_until
 from scenarios_core import _lines
 
 import netem
@@ -55,8 +56,47 @@ def _try(function, default=None):
         return default
 
 
+LEAK_AT_S = 14  # P2-REGION-LINK-LEAK: one liveness heartbeat of each surviving region node this far into the cut,
+# so the nodes' first heartbeat after the cut (about 2 s after it ends) comes under 90 s after it, as on the live hosts
+LEAKED = r"(node-\d+) epoch=\d+ reported again after (\d+\.\d) s of silence"
+
+
 def p2_region_link_stall(bench) -> None:
     """SE-2503, see the module docstring."""
+    _link_stall(bench, leak=False)
+
+
+def p2_region_link_leak(bench) -> None:
+    """SE-2509 (LINK-STALL on 0.3.65): as P2-REGION-LINK-STALL, with one liveness heartbeat of each surviving region
+    node getting through LEAK_AT_S into the cut. On the live hosts node-3's did; it used up the Registry's
+    once-per-90-s forgiveness of a silence, and on the return, about 89 s later, the liveness heartbeat carried no frame
+    and was not forgiven: the stall branch declared node-3 Dead before its frame heartbeat came. Since SE-2509 the
+    liveness heartbeat carries the frame. Lifting the netem cut for a moment does not let a heartbeat through on time
+    (the nodes' requests sit in 10 s timeouts), so the bench sends that one heartbeat to the Registry for each node,
+    as the 0.3.65 node sent it: liveness, no frame, with the join token. The return is the nodes' own."""
+    _link_stall(bench, leak=True)
+
+
+def _leak(cluster, node: str, epoch) -> str:
+    """One liveness heartbeat for ``node`` as a 0.3.65 node sends it, straight to the Gateway on the main host."""
+    secrets = getattr(cluster.config, "secrets", None)
+    secret = secrets / "join.token" if secrets else None
+    token = secret.read_text().strip() if secret and secret.exists() else JOIN_TOKEN
+    request = urllib.request.Request(
+        f"http://{cluster.config.gateway_bind}/registry/nodes/heartbeat",
+        data=json.dumps({"Node": node, "Epoch": epoch, "Ownerships": [], "Liveness": True}).encode(),
+        method="POST",
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            response.read()
+        return "ok"
+    except Exception as error:  # noqa: BLE001 - recorded, and the check below fails on it
+        return str(error)[:200]
+
+
+def _link_stall(bench, leak: bool) -> None:
     hold = int(os.environ.get("CLUSTER_MR_HOLD_SECONDS", "0"))
     ready = (
         multiregion.regions()
@@ -109,11 +149,16 @@ def p2_region_link_stall(bench) -> None:
     killed = multiregion.signal_node(bench, victim, signal.SIGKILL)
     netem.cut(config, True)
     cut_at = time.time()
+    leaked0 = len(_lines(bench, "gateway", LEAKED))
     try:
+        if leak:
+            time.sleep(max(0.0, LEAK_AT_S - (time.time() - cut_at)))
+            injected = {n: _leak(cluster, n, before[n].get("Epoch")) for n in before if n != victim}
         held = _try(
             lambda: wait_until(lambda: link() if link().get("state") == "held" else None, 60, "the window to open"), {}
         )
         time.sleep(max(0.0, CUT_S - (time.time() - cut_at)))
+        leaked = [line for line in _lines(bench, "gateway", LEAKED)[leaked0:]]
     finally:
         netem.cut(config, False)
     returned = time.time()
@@ -136,6 +181,8 @@ def p2_region_link_stall(bench) -> None:
         "before": {n: [r.get("Epoch"), _state(r)] for n, r in before.items()},
         "after": {n: [r.get("Epoch"), _state(r)] for n, r in after.items()},
         "failed": failed[:8],
+        "leaked": leaked[:8],
+        "injected": injected if leak else None,
     }
     bench.record("link-stall", result)
     detail = json.dumps(result)
@@ -149,6 +196,14 @@ def p2_region_link_stall(bench) -> None:
         all((w or {}).get("held") for n, w in waited.items() if _state(after.get(n)) == "Active"),
         detail,
     )
+    if leak:
+        through = {m.group(1) for m in (re.search(LEAKED, line) for line in leaked) if m}
+        bench.check(
+            f"one liveness heartbeat of every surviving region node reached the Registry {LEAK_AT_S} s into the cut and "
+            f"was forgiven (forgiven: {sorted(through)})",
+            all(injected.get(n) == "ok" for n in survivors) and set(survivors) <= through,
+            detail,
+        )
     bench.check("the link-loss window opened during the cut", held.get("state") == "held", detail)
     bench.check("the link came back inside the window", back.get("state") == "up", detail)
     bench.check(
@@ -178,10 +233,17 @@ def p2_region_link_stall(bench) -> None:
 
 p2_region_link_stall.regular_nodes = REGION_NODES + 1
 
+p2_region_link_leak.regular_nodes = REGION_NODES + 1
+
 SCENARIOS_REGION_LINK_STALL = {
     "P2-REGION-LINK-STALL": (
         p2_region_link_stall,
         "SE-2503: region nodes that simulated through a cut longer than the 90 s stall stay Active",
+        "2",
+    ),
+    "P2-REGION-LINK-LEAK": (
+        p2_region_link_leak,
+        "SE-2509: a heartbeat that leaks through the cut does not make the return a stall",
         "2",
     ),
 }
