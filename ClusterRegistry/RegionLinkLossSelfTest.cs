@@ -330,17 +330,90 @@ internal static partial class SelfTest
             Scenario(
                 (registry, advance, m1, r1, r2, beat) =>
                 {
-                    // r2 heartbeats, r1 does not: a node failure, not a link loss. r1 goes Dead at its TTL.
-                    advance(11);
+                    // SE-2508 (LINK-HOLD on 0.3.64): r1, the import target, went silent with the cut; r2 got a
+                    // heartbeat through 6 s later. r1 lapses while r2 was heard in the last half TTL. It used to be
+                    // declared Dead there, before the window could open.
+                    int mark = log.ToString().Length;
+                    advance(6);
                     beat(m1);
                     beat(r2);
+                    advance(4); // r1 lapses now
+                    beat(m1);
                     registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r1") && Owner(registry, 7) == "r1",
+                        S,
+                        "early lapse: r1 waits for the window while r2 was heard"
+                    );
+                    advance(1.5); // r2 silent for 5.5 s: the window opens, from r1's lapse
+                    beat(m1);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r1")
+                            && Owner(registry, 7) == "r1"
+                            && registry.LinkLossStatus().Single()
+                                is { State: "held", HoldSecondsLeft: 28.5 },
+                        S,
+                        "early lapse: the window opens and counts from r1's lapse: "
+                            + registry.LinkLossStatus().Single()
+                    );
+                    advance(10); // r2 lapses too, inside the window
+                    beat(m1);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r1")
+                            && Active(registry, "r2")
+                            && Owner(registry, 7) == "r1"
+                            && Owner(registry, 8) == "r2",
+                        S,
+                        "early lapse: both region nodes are held"
+                    );
+                    advance(5);
+                    beat(m1);
+                    beat(r1);
+                    beat(r2);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        registry.LinkLossStatus().Single().State == "up"
+                            && Owner(registry, 7) == "r1"
+                            && Owner(registry, 8) == "r2"
+                            && !log.ToString()[mark..].Contains("declared Dead"),
+                        S,
+                        "early lapse: the return keeps both, nobody declared Dead"
+                    );
+                }
+            );
+
+            Scenario(
+                (registry, advance, m1, r1, r2, beat) =>
+                {
+                    // r2 heartbeats, r1 does not: a node failure, not a link loss. r1 waits one TTL past its lapse
+                    // for a window that does not come (SE-2508), then goes Dead.
+                    for (int i = 0; i < 2; i++)
+                    {
+                        advance(5.5);
+                        beat(m1);
+                        beat(r2);
+                        registry.ExpireLeases();
+                    }
+                    MultiHostCheck(
+                        Active(registry, "r1") && Owner(registry, 7) == "r1",
+                        S,
+                        "one silent node of a live host: it waits one TTL past its lapse (SE-2508)"
+                    );
+                    for (int i = 0; i < 2; i++)
+                    {
+                        advance(5);
+                        beat(m1);
+                        beat(r2);
+                        registry.ExpireLeases();
+                    }
                     MultiHostCheck(
                         !Active(registry, "r1")
                             && Active(registry, "r2")
                             && registry.LinkLossStatus().Single().State == "up",
                         S,
-                        "one silent node of a live host: Dead at its TTL, no window"
+                        "one silent node of a live host: Dead a TTL after its lapse, no window"
                     );
                     MultiHostCheck(
                         !registry.DiedOfLinkLoss(r1.Node, r1.Epoch),
