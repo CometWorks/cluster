@@ -746,7 +746,7 @@ public static class RichTestHarness
             ?? throw new InvalidOperationException($"No {typeof(T).Name} on grid {grid.EntityId}");
     }
 
-    private static void Fill<TBlock>(
+    internal static void Fill<TBlock>(
         MyEntity grid,
         params (MyObjectBuilder_PhysicalObject content, int amount)[] items
     )
@@ -771,14 +771,14 @@ public static class RichTestHarness
             turret.GunBase?.RefreshAmmunitionAmount(forceUpdate: true);
     }
 
-    private static MyObjectBuilder_PhysicalObject NewItem<T>(string subtype)
+    internal static MyObjectBuilder_PhysicalObject NewItem<T>(string subtype)
         where T : MyObjectBuilder_PhysicalObject, new()
     {
         return MyObjectBuilderSerializerKeen.CreateNewObject<T>(subtype);
     }
 
     /// <summary>Accumulates block builders for one dynamic large grid and spawns it.</summary>
-    private sealed class GridBuilder
+    internal sealed class GridBuilder
     {
         private readonly MyObjectBuilder_CubeGrid m_grid;
         private readonly long m_builtBy;
@@ -807,6 +807,12 @@ public static class RichTestHarness
             );
             Place(armor, x, y, z, null);
             m_grid.CubeBlocks.Add(armor);
+        }
+
+        /// <summary>SE-2432: a static grid, as a station is.</summary>
+        public bool IsStatic
+        {
+            set => m_grid.IsStatic = value;
         }
 
         public T Add<T>(

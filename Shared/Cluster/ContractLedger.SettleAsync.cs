@@ -124,8 +124,9 @@ internal static partial class ContractLedger
         return true;
     }
 
-    /// <summary>Finalizer of Finish/Fail: the transition's legs are queued; the gate closes after the last of them.</summary>
-    internal static void SettleEnd(object previous)
+    /// <summary>Finalizer of Finish/Fail (through <see cref="SettleEnd"/>): the transition's legs are queued; the gate
+    /// closes after the last of them.</summary>
+    private static void SettleGateEnd(object previous)
     {
         SettleGate gate = t_settleGate;
         t_settleGate = previous as SettleGate;
@@ -141,7 +142,7 @@ internal static partial class ContractLedger
         );
     }
 
-    internal static object SettleBegin() => t_settleGate;
+    private static object SettleGateBegin() => t_settleGate;
 
     /// <summary>Outbox worker: whether the settlement of <paramref name="operation"/> was admitted. A gate from the journal
     /// (after a restart) asks the WA again under the same operation, so its ledger answers what it decided. A closed gate
