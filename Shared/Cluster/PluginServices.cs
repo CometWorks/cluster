@@ -500,7 +500,7 @@ internal sealed class PluginServices
         return code == PluginResultCode.Success ? nodes : null;
     }
 
-    /// <summary>The partition covering a sphere, from the gateway's "locate" (partitionAt=v1), budgeted per plugin. The
+    /// <summary>The partition covering a sphere, from the gateway's "locate" (partitionAt=v1), which budgets per plugin. The
     /// plugin and the sphere are checked here as the Gateway checks them, so an Invalid from the Gateway is one from
     /// before "locate".</summary>
     public async Task<PluginPointPlacement> LocatePointAsync(

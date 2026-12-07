@@ -11,7 +11,7 @@ internal static class PluginLocate
     internal const int PerPluginPerSecond = 20;
     internal const int PerSecond = 50;
 
-    // Passes come every few seconds; an older one means a node went silent.
+    // Passes come every few seconds; an older one means they stalled: a silent node, a pause, a long handover.
     internal const double FreshSeconds = 15;
 
     /// <summary>What a lookup found: the covering partition (0 = none) and whether it is online, plus the offline rows
@@ -46,11 +46,13 @@ internal static class PluginLocate
             radius,
             syncDistance
         );
-        PartitionAt.Measured? best = PartitionAt.Best(measured);
+        // Picked among the partitions the pass lists (Envelope) and the offline rows: one only remembered where it was
+        // last seen names no simulated space, but still counts as near below.
+        PartitionAt.Measured? best = PartitionAt.Best([
+            .. measured.Where(m => m.Occupant.Envelope != null || m.Occupant.Offline),
+        ]);
         if (best is { Distance: < 0, Occupant.Offline: false })
-            return occupancy.AgeSeconds <= FreshSeconds && best.Occupant.Envelope != null
-                ? new(best.Occupant.Id, true, [])
-                : null;
+            return occupancy.AgeSeconds <= FreshSeconds ? new(best.Occupant.Id, true, []) : null;
         var near = measured
             .Where(m =>
                 m.Distance < occupancy.AgeSeconds * Math.Max(maxSpeed, m.Occupant.FastSpeed)
@@ -74,8 +76,9 @@ internal sealed partial class DirectGateway
         PluginLocate.PerSecond
     );
 
-    /// <summary>PluginSdk LocatePointAsync: the request, the budget and the geometry outside the registry lock, which
-    /// then only checks the caller's node (its lookups count even when fenced) and the owners. The geometry takes the
+    /// <summary>PluginSdk LocatePointAsync: the request, the caller's node (before the budget, so a fenced node costs
+    /// neither budget nor geometry), the budget and the geometry outside the registry lock, which then checks the
+    /// caller's node again and the owners. The geometry takes the
     /// lock to copy the live partition rows, and the offline rows when they changed.</summary>
     internal PluginResult LocatePoint(PluginRequest request)
     {
@@ -87,6 +90,8 @@ internal sealed partial class DirectGateway
             || PluginLocateWire.ReadRequest(request.Payload) is not var (x, y, z, radius)
         )
             return PluginResult.Failure(PluginResultCode.Invalid);
+        if (!_registry.LocateCallerReady(request))
+            return PluginResult.Failure(PluginResultCode.Fenced);
         if (!_pluginLocates.Accept(request.Plugin, DateTimeOffset.UtcNow))
             return PluginResult.Failure(PluginResultCode.Capacity);
         return
@@ -117,6 +122,12 @@ internal sealed partial class GatewayRegistry
     /// answer near an offline row a node has claimed: the row stays until the node reports it loaded, and it is being
     /// simulated.
     /// </summary>
+    internal bool LocateCallerReady(PluginRequest request)
+    {
+        lock (_lock)
+            return PluginNodeReady(request.Node, request.Incarnation);
+    }
+
     internal PluginResult LocatePlugin(PluginRequest request, PluginLocate.Found found)
     {
         lock (_lock)

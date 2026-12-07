@@ -168,30 +168,39 @@ internal static partial class SelfTest
                 )
                     is not null;
             Assert(!FastAnswers(0, 0) && FastAnswers(7_010, 1) && !FastAnswers(7_010, 2));
-            // 47 is node-1's, but its report left it out: where it was last seen is no Online answer.
+            // 47 and 48 are node-1's, but its report left them out: where 47 was last seen is no Online answer, and 48,
+            // last seen at 2000 m, does not hide 42 there, which the pass lists.
             var seen = new VoxelResetOccupancy.Memory();
             seen.LastSpheres[47] =
             [
                 [20_000, 0, 0, 10],
             ];
-            Assert(
+            seen.LastSpheres[48] =
+            [
+                [2_000, 0, 0, 10],
+            ];
+            PluginLocate.Found? Remembered(double x) =>
                 PluginLocate.Answer(
                     VoxelResetOccupancy.Build(
                         now.UtcDateTime,
                         pass,
                         offline,
-                        [.. registry.LivePartitions(), new(47, first.Node, false)],
+                        [
+                            .. registry.LivePartitions(),
+                            new(47, first.Node, false),
+                            new(48, first.Node, false),
+                        ],
                         seen
                     ),
-                    20_000,
+                    x,
                     0,
                     0,
                     0,
                     3000,
                     speed
-                )
-                    is null
-            );
+                );
+            Assert(Remembered(20_000) is null);
+            Assert(Remembered(2_000) is { Partition: 42, Online: true });
             // 46 claimed by node-1 while its row stays offline (until the node reports it loaded): being simulated,
             // and it covers 50,000 m too, behind 44.
             registry.ClaimPartition(46, first.Node, first.Epoch, 0);

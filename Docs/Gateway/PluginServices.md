@@ -80,14 +80,14 @@ never answer. `Unsupported` is a cluster from before this command. A cluster wit
 `LocatePointAsync` asks the Gateway which partition covers a sphere (plugin operation `locate`), by the
 [partition at a position](AdminAPI.md#partition-at-a-position) rule, the sphere covering when it touches an envelope.
 `Online` names the partition's ready owner, which a `RequestAsync` to the partition reaches, and needs a pass of the
-last 15 s that lists the partition. `Offline` names only the partition, and `None` neither; both need a `complete`
+last 15 s that lists the partition (one only remembered where it was last seen never covers). `Offline` names only the partition, and `None` neither; both need a `complete`
 occupancy and no online partition within reach: its envelope plus as far as it could have moved since the pass, at
 `lookahead.maxSpeed` or a fast partition's own speed. Offline rows do not move, but one a node has claimed counts as
 online until the node reports it loaded. A fast partition never covers, as in the rule. Otherwise, and for a covering
 online partition with no ready owner, the answer is `Unavailable`. The pass is the last complete one: while any node is
 silent, or automatic passes are paused with no offline partition, it ages for every node, so `Online` stops after
 15 s and the refused space grows around every online partition. Past 20 lookups a second for one plugin across the
-cluster, or 50 for all, the Gateway answers `Capacity`; a fenced node's lookups count too. A Gateway from before
+cluster, or 50 for all, the Gateway answers `Capacity`; a fenced node's lookups do not count. A Gateway from before
 `locate` answers `Unsupported`; an invalid plugin id, or a sphere past 1e12 m (the query's bound), is `Invalid`. Needs
 PluginSdk contract 1.4.
 

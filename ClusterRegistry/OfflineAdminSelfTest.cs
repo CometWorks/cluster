@@ -399,14 +399,14 @@ internal static partial class SelfTest
             // PluginSdk LocatePointAsync through the Gateway: a malformed sphere is Invalid; while 18 has no known
             // position nothing is sure, then row 17 covers, Offline, and far space is None; past a plugin's budget,
             // Capacity.
-            PluginResult Locate(string payload) =>
+            PluginResult Locate(string payload, long incarnation = 0) =>
                 gateway.LocatePoint(
                     new PluginRequest
                     {
                         Plugin = "locate-test",
                         Action = "locate",
                         Node = node.Node,
-                        Incarnation = node.Epoch,
+                        Incarnation = incarnation == 0 ? node.Epoch : incarnation,
                         Payload = Encoding.UTF8.GetBytes(payload),
                     }
                 );
@@ -438,11 +438,17 @@ internal static partial class SelfTest
             // 19 claimed since, never seen: the live partitions changed, so the occupancy is built again, incomplete.
             registry.ClaimPartition(19, node.Node, node.Epoch, 0);
             Assert(Placement("1e9") == "Unavailable");
-            // Within a second's window (a second, if the test crosses into it), the budget runs out.
+            // A fenced node's lookups cost the plugin's budget nothing; within a second's window (a second, if the test
+            // crosses into it), the budget runs out.
+            for (int i = 0; i <= PluginLocate.PerPluginPerSecond; i++)
+                Assert(
+                    Locate("{\"X\":0,\"Y\":0,\"Z\":0,\"Radius\":0}", node.Epoch + 1).Code
+                        == PluginResultCode.Fenced
+                );
             int lookups = 0;
             while (lookups <= PluginLocate.PerPluginPerSecond && Placement("1e9") != "Capacity")
                 lookups++;
-            Assert(lookups <= PluginLocate.PerPluginPerSecond);
+            Assert(lookups > 0 && lookups <= PluginLocate.PerPluginPerSecond);
             var before = JsonSerializer.Serialize(registry.OfflineRow(17));
             Assert(Request("/offline/details?node=one&partition=17").Status == 200);
             Assert(
