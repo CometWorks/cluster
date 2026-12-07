@@ -21,6 +21,11 @@ the player profile codec on a live-sized record: one-player deltas, the camera c
 that a reader from before the delta format rejects a delta. In a real cluster, `P3-PLR-03` measures
 the `player-profiles` broadcasts on the WA under a live-sized record and checks camera expiry.
 
+The character registry's election (one body per identity; a corpse is never a duplicate, SE-2341) can be
+checked without game processes: `dotnet run --project Test/CharacterElection/CharacterElection.csproj`.
+In a real cluster, `P2-CHR-CORPSE-KEPT` and `P2-HND-SUICIDE-IN-FLIGHT-CORPSE` check that a corpse
+outlives the respawn and that the items are in the backpack.
+
 Player moderation can be checked without game processes or Steam:
 `dotnet run --project Test/PlayerModeration/PlayerModeration.csproj` exercises the
 production promotion owner, command ledger and global-save section codec using
