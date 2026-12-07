@@ -31,9 +31,12 @@ CONSTANTS
                     \* control (SE-2499): a new id on an empty data root; the old journal is gone
     WaFinishesPayments, \* TRUE: PR 365, the WA runs a store payment's missing legs once its node's
                     \* epoch is gone, and refuses every later leg of it
-    SameIdReconcile \* TRUE: PR 365: a node reports its open payments at start (store-payment-
+    SameIdReconcile, \* TRUE: PR 365: a node reports its open payments at start (store-payment-
                     \* reconcile), and the WA finishes a payment of a live newer epoch only once that
                     \* epoch reported and did not list it. FALSE: no wait at all
+    ReportRecharges \* TRUE: PR 365 at 95f7f345: a report that lists a blocking payment the WA refunded
+                    \* charges the payer again (as debt if short) and lifts the credit's refusal; the
+                    \* node sends its report before any leg
 
 ASSUME /\ OpsPerNode \in Nat /\ Mode \in {"Sync", "Async"}
        /\ Kinds \subseteq {"Change", "Trade", "Saga"}
@@ -42,7 +45,7 @@ ASSUME /\ OpsPerNode \in Nat /\ Mode \in {"Sync", "Async"}
        /\ MaxTimeouts \in Nat
        /\ Pipelined \in BOOLEAN /\ Rejournal \in BOOLEAN
        /\ MaxWaSwaps \in Nat /\ MaxGwCrashes \in Nat
-       /\ FailedIdRestarts \in BOOLEAN /\ WaFinishesPayments \in BOOLEAN /\ SameIdReconcile \in BOOLEAN
+       /\ FailedIdRestarts \in BOOLEAN /\ WaFinishesPayments \in BOOLEAN /\ SameIdReconcile \in BOOLEAN /\ ReportRecharges \in BOOLEAN
 
 VARIABLES
     wa,             \* the WA's memory: balances, store debt and the command ledger
@@ -359,6 +362,7 @@ HeadLeg(n) == LET h == Head(q[n]) IN NextLeg(h.w, h.r, kind[h.op])
 \* Sends the leg. The set of commands never shrinks, which stands for every retry under the same id.
 WorkerSend(n) ==
     /\ Working(n) /\ HeadLeg(n) # Done
+    /\ (WaFinishesPayments /\ SameIdReconcile /\ ReportRecharges) => n \in recd
     /\ LET m == Cmd(Head(q[n]).op, HeadLeg(n)[1], HeadLeg(n)[2]) IN
           /\ m \notin msgs
           /\ msgs' = msgs \cup {m}
@@ -368,6 +372,8 @@ WorkerSend(n) ==
 
 WorkerAnswer(n) ==
     /\ Working(n) /\ HeadLeg(n) # Done
+    \* 95f7f345: a restarted process takes answers only to what it sent after its report.
+    /\ (WaFinishesPayments /\ SameIdReconcile /\ ReportRecharges) => n \in recd
     /\ \E a \in Answers(Head(q[n]).op, HeadLeg(n)[1]) :
           q' = [q EXCEPT ![n][1].r[HeadLeg(n)[1]] = IF a.ok THEN "yes" ELSE "no"]
     /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st, jr,
@@ -466,7 +472,8 @@ WaComplete(op) ==
     /\ WaFinishesPayments /\ kind[op] \in {"Trade", "Saga"} /\ op \in orphan
     /\ Reached(op) /\ \E leg \in LegNames : wa.led[<<op, leg>>] = "none"
     /\ alive[n] => (SameIdReconcile => n \in recd /\ op \notin recOpen[n])
-    /\ wa' = RunCompletion(wa, op, 1)
+    /\ wa' = [RunCompletion(wa, op, 1) EXCEPT
+                !.wr = IF CompletionReq(op, "refund") = "refund" THEN @ \cup {op} ELSE @]
     /\ journal' = AtGateway(journal) \o CompletionEntries(op)
     /\ ver' = ver + 1
     /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, waSave, msgs, resp, alive, kind, st, jr, q, rep, snapBal,
@@ -474,12 +481,28 @@ WaComplete(op) ==
 
 \* PR 365: after reading its journal at start, a node reports its epoch and its open payments; it
 \* retries until the WA answers.
+\* 95f7f345: a listed blocking payment the WA refunded is charged again (StoreDebt.Collect) and its
+\* credit's refusal lifted; the answer to the old credit was for the dead process. Not journaled
+\* in the model (the configurations that use it have no WA crash).
+RECURSIVE Recharge(_, _)
+Recharge(w, S) ==
+    IF S = {} THEN w
+    ELSE LET op == CHOOSE x \in S : TRUE IN
+         Recharge([Effect(w, "collect") EXCEPT !.led[<<op, "refund">>] = "recharge",
+                                              !.led[<<op, "credit">>] = "none", !.wr = @ \ {op}],
+                  S \ {op})
+
 NodeReport(n) ==
+    LET listed == {op \in Ops : NodeOf(op) = n /\ jr[op] \in {"reserve", "commit", "async"}}
+        back == IF ReportRecharges THEN {op \in listed : op \in wa.wr /\ jr[op] = "commit"} ELSE {}
+    IN
     /\ WaFinishesPayments /\ SameIdReconcile /\ alive[n] /\ n \notin recd
     /\ recd' = recd \cup {n}
-    /\ recOpen' = [recOpen EXCEPT ![n] = {op \in Ops : NodeOf(op) = n
-                                                     /\ jr[op] \in {"reserve", "commit", "async"}}]
-    /\ UNCHANGED <<orphan, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st,
+    /\ recOpen' = [recOpen EXCEPT ![n] = listed]
+    /\ wa' = Recharge(wa, back)
+    /\ ver' = IF back = {} THEN ver ELSE ver + 1
+    /\ resp' = resp \ {a \in resp : a.op \in back /\ a.leg = "credit" /\ ~a.ok}
+    /\ UNCHANGED <<orphan, waSwaps, gwCrashes, waSave, journal, msgs, alive, kind, st,
                    jr, q, rep, snapBal, applied, pend, held, rel, reported, nodeCrashes, waCrashes,
                    failOpens, timeouts>>
 
@@ -531,7 +554,7 @@ NodeRestart(n) ==
 
 -----------------------------------------------------------------------------
 
-NoWa == [bal |-> Start, payee |-> 0, debt |-> 0, led |-> [k \in Legs |-> "none"]]
+NoWa == [bal |-> Start, payee |-> 0, debt |-> 0, led |-> [k \in Legs |-> "none"], wr |-> {}]
 
 Init ==
     /\ wa = NoWa /\ waSave = NoWa /\ journal = <<>> /\ ver = 1
@@ -591,11 +614,11 @@ NodeSymmetry == Permutations(Nodes)
 -----------------------------------------------------------------------------
 (* Properties *)
 
-Marks == {"none", "no", "debit", "credit", "refund", "collect", "block"}
+Marks == {"none", "no", "debit", "credit", "refund", "collect", "block", "recharge"}
 
 TypeOK ==
-    /\ wa \in [bal : Int, payee : Nat, debt : Int, led : [Legs -> Marks]]
-    /\ waSave \in [bal : Int, payee : Nat, debt : Int, led : [Legs -> Marks]]
+    /\ wa \in [bal : Int, payee : Nat, debt : Int, led : [Legs -> Marks], wr : SUBSET Ops]
+    /\ waSave \in [bal : Int, payee : Nat, debt : Int, led : [Legs -> Marks], wr : SUBSET Ops]
     /\ journal \in Seq([op : Ops, leg : LegNames, req : Reqs, ok : BOOLEAN, gw : BOOLEAN])
     /\ ver \in Nat
     /\ msgs \subseteq [op : Ops, leg : LegNames, req : Reqs]

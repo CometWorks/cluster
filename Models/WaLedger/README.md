@@ -116,7 +116,7 @@ Where the documents and the code differ (the models follow the code):
 | `WorkerRotate` | Variant: several entries in flight | SE-2204 | not built |
 | `NodeRefresh` | A snapshot arrives; releases end | §2 | `MyBankingSystemPatch.ApplySnapshot`, `ReleasePending`, `StorePaymentHolds.Update` |
 | `NodeCrash`, `NodeRestart` | Process crash; restart with the open journal entries back in the outbox. Without `FailedIdRestarts` the restart is a new node id on an empty data root: the open entries are `lost` (SE-2499) | §10 | `StorePaymentJournal.Reconcile` |
-| `WaComplete`, `orphan`, `NodeReport`, `recd`, `recOpen` | PR 365: once the payment's node epoch is gone, the WA runs the missing legs (a trade: clawback if the reserve was refused, then the credit; a blocking saga: a refund of an admitted reserve with no credit) and refuses the rest (`block`). With `SameIdReconcile` a live newer epoch of the same id must have sent its store-payment-reconcile report without the payment first | MultiRegion §8 | PR 365 (stacked on 364): `StorePaymentPlan` on each leg, the WA's payment record |
+| `WaComplete`, `orphan`, `NodeReport`, `recd`, `recOpen` | PR 365: once the payment's node epoch is gone, the WA runs the missing legs (a trade: clawback if the reserve was refused, then the credit; a blocking saga: a refund of an admitted reserve with no credit) and refuses the rest (`block`). With `SameIdReconcile` a live newer epoch of the same id must have sent its store-payment-reconcile report without the payment first. With `ReportRecharges` (`wr`, `Recharge`) the WA keeps the blocking payments it refunded and charges the payer again when a report lists one | MultiRegion §8 | PR 365 (stacked on 364): `StorePaymentPlan` on each leg, the WA's payment record, `StorePaymentOrphans` |
 
 `WaContracts.tla`:
 
@@ -247,7 +247,8 @@ a little from run to run.
 | `MainLiveRetiredId.cfg` | Sync, Saga, 1 nc, 1 timeout, without `FailedIdRestarts` | violates L3 `Completes` (SE-2499) | 191,880, 33,904 | 3 s |
 | `MainLiveRetiredIdFixed.cfg` | the same with `WaFinishesPayments` (PR 365) | S1-S6, L3 hold | 2,106,521, 246,724 | 32 s |
 | `MainLiveSameIdNoWait.cfg` | Sync, Saga, `WaFinishesPayments`, the same id restarts, without `SameIdReconcile` | violates S5 `SettledIsCharged`: what the report protects | 66,990, 16,752 | 2 s |
-| `MainLiveSameIdReconcile.cfg` | the same with `SameIdReconcile` (PR 365) | violates S5 `SettledIsCharged` in 11 steps: the WA finishes while the id is down, then the same id restarts on its own data root | 184,827, 44,219 | 11 s |
+| `MainLiveSameIdReconcileNoRecharge.cfg` | the same with `SameIdReconcile` (PR 365 before 95f7f345) | violates S5 `SettledIsCharged` in 11 steps: the WA finishes while the id is down, then the same id restarts on its own data root | 185,283, 44,370 | 10 s |
+| `MainLiveSameIdReconcile.cfg` | the same with `ReportRecharges` (PR 365 at 95f7f345) | S1-S6, L3 hold | 12,224,745, 1,393,992 | 310 s |
 | `AsyncPipelined.cfg` (manual) | Async, Change, 2 payments per node, `Start = 7`, pipelined, no crash | S1, S2, S3, S5, S6 hold | 42,164,699, 3,247,504 | 63 s |
 | `ContractsMain.cfg` | Sync, offer on both nodes, WA sweep, 1 nc, 1 wc, 1 timeout | C1, C2, C3 hold | 5,900,389, 1,920,374 | 33 s |
 | `ContractsMainWrongSettler.cfg` | same | C4 violated (F4) | 74,571, 30,182 | 3 s |
@@ -281,6 +282,9 @@ on both branches); `ContractsMainSettleJournalNewIds.cfg` shows that a journal w
 twice. `SettleByOwner` in `WaContracts.tla` is the proposed fix of F4 (`FALSE` is the code).
 `Rejournal` in `WaLedger.tla` is the fix of F5 (SE-2414, `TRUE` is the code; `FALSE` keeps the two
 configurations that show the defect). `Pipelined` in `WaLedger.tla` is SE-2204, which is not built.
+`WaFinishesPayments`, `SameIdReconcile` and `ReportRecharges` in `WaLedger.tla` are PR 365 (`TRUE`
+is the PR; `ReportRecharges` is its commit 95f7f345, and `MainLiveSameIdReconcileNoRecharge.cfg`
+keeps `FALSE` to show what it closes).
 
 ## Findings
 
@@ -434,14 +438,23 @@ PR 365 waited a fixed 5 min here. Since then (`SameIdReconcile`, `NodeReport`, `
 node reports its epoch and its open payments after it reads its journal at start
 (store-payment-reconcile), and the WA finishes a payment of a live newer epoch only once that epoch
 reported and did not list it. That closes the race while the newer epoch runs, but not the one
-before it starts: `MainLiveSameIdReconcile.cfg` still breaks S5 in 11 steps. The node dies with the
-credit sent and the entry open; while no epoch of the id is live the WA finishes the payment
+before it starts: `MainLiveSameIdReconcileNoRecharge.cfg` breaks S5 in 11 steps. The node dies with
+the credit sent and the entry open; while no epoch of the id is live the WA finishes the payment
 (refund, credit refused); then the same id restarts on its own data root, reports the entry, and
 its credit gets the stored refusal. Under node control a failed id never restarts on its data
 root (`FailedIdRestarts` off), so this needs a same-id restart after the WA finished: an
-unmanaged cluster, or a host restart that brings the old id back. The async trade passes even
-without it (`AsyncLiveSameIdNoWait.cfg`): the WA's completion credits, and the node's late credit
-gets the stored answer. Left out of the report: the rule for a payment that was not checked before
+unmanaged cluster, or a host restart that brings the old id back.
+
+PR 365 at 95f7f345 closes it (`ReportRecharges`, `wr`, `Recharge`): the WA keeps the blocking
+payments it refunded, and when a reconcile report lists one it charges the payer again and drops
+the stored refusal, so the node's credit goes through as before. The node sends its report before
+it sends or answers any leg again (`WorkerSend` and `WorkerAnswer` wait for `recd`), and the WA
+answers it once applied. `MainLiveSameIdReconcile.cfg` passes S1 to S6 and L3 with it. The model
+keeps `wr` in memory and does not crash the WA in these configurations; the code keeps the refunded
+payments in `StorePaymentOrphans`. The charge again takes what the payer has and books
+the rest as store debt (`Effect` "collect"), as a clawback does. The async trade passes even
+without the recharge (`AsyncLiveSameIdNoWait.cfg`): the WA's completion credits, and the node's
+late credit gets the stored answer. Left out of the report: the rule for a payment that was not checked before
 the restart (it is the newer epoch's only when the report came after its legs).
 
 Left out: a payment none of whose legs reached the WA (nothing moved there; the trade sits in the
