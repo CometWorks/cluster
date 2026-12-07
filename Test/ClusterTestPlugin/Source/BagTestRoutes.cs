@@ -72,6 +72,51 @@ internal static class BagTestRoutes
                 );
             }
         );
+        // GET /bag-test-near?x=&y=&z=&radius=m - SE-2341: the bags within radius of a point and what they hold, such
+        // as the backpack vanilla spawns from a dead character's inventory (MyInventorySpawnComponent)
+        TestRoutes.Add(
+            "GET",
+            "/bag-test-near",
+            context =>
+            {
+                Vector3D point = new Vector3D(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                double radius = TestRoutes.Double(context, "radius");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        new
+                        {
+                            bags = MyEntities
+                                .GetEntities()
+                                .OfType<MyInventoryBagEntity>()
+                                .Where(bag =>
+                                    !bag.MarkedForClose
+                                    && Vector3D.Distance(bag.PositionComp.GetPosition(), point)
+                                        <= radius
+                                )
+                                .Select(bag => new
+                                {
+                                    entityId = bag.EntityId,
+                                    items = bag.GetInventory()
+                                        ?.GetItems()
+                                        .Select(item => new
+                                        {
+                                            subtype = item.Content.SubtypeName,
+                                            amount = (double)item.Amount,
+                                        })
+                                        .ToArray(),
+                                })
+                                .ToArray(),
+                        }
+                    )
+                );
+            }
+        );
     }
 
     private static object Spawn(Vector3D origin, int count, double spacing)

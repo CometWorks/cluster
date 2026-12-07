@@ -19,23 +19,28 @@ CONSTANTS
     MaxNodeCrashes, \* node process crashes in one behavior
     MaxWaCrashes,   \* World Authority crashes (each followed by its replacement) in one behavior
     MaxTimeouts,    \* blocking Accept calls that give up before the answer
-    SettleJournal,  \* TRUE: proposed fix, see README finding F3. FALSE: main.
-    SettleByOwner   \* TRUE: proposed fix, see README finding F4. FALSE: the integration branch.
+    SettleJournal,  \* TRUE: main since SE-2334 (README finding F3). FALSE: main before it.
+    SettleByOwner,  \* TRUE: proposed fix, see README finding F4. FALSE: the integration branch.
+    LegIds          \* TRUE: a replayed transition sends its reward leg under the same operation id
+                    \* (SE-2334, and the integration branch's journaled legs). FALSE: a new one.
 
 ASSUME /\ Mode \in {"Sync", "Async"} /\ WithAccept \in BOOLEAN /\ WaSweeps \in BOOLEAN
        /\ MaxNodeCrashes \in Nat /\ MaxWaCrashes \in Nat /\ MaxTimeouts \in Nat
-       /\ SettleJournal \in BOOLEAN /\ SettleByOwner \in BOOLEAN
+       /\ SettleJournal \in BOOLEAN /\ SettleByOwner \in BOOLEAN /\ LegIds \in BOOLEAN
 
 VARIABLES
     wa,             \* the WA's contract system and the command ledger's contract results (memory)
     waSave,         \* the newest recoverable global save: a copy of wa
     paid,           \* nodes whose reward payment the WA's banking applied (journaled: survives)
+    payled,         \* reward legs the WA's banking handled, by message (one result per operation id)
+    twice,          \* the WA's banking applied a node's reward a second time, under another id
     msgs,           \* commands sent to the WA; never removed (late, duplicated, reordered)
     resp,           \* answers sent to the nodes; never removed
     alive,          \* node -> process is up
     loc,            \* node -> its copy of the contract: "offer", "active" or "gone"
     cown,           \* node -> the player its copy names as the contract's owner
-    st,             \* <<node, call>> -> "new", "wait" (the game thread waits) or "done"
+    st,             \* <<node, call>> -> "new", "wait" (the game thread waits), "pay" (the
+                    \* transition waits for its reward leg) or "done"
     kindOf,         \* node -> the transition it ran or asked for: "Finish", "Fail" or "none"
     jr,             \* node -> its journaled settlement and reward leg (durable)
     q,              \* node -> its WA outbox, in order (memory)
@@ -45,7 +50,7 @@ VARIABLES
     owner,          \* history: node -> the WA's acceptor when it admitted the node's settlement
     nodeCrashes, waCrashes, timeouts
 
-vars == <<wa, waSave, paid, msgs, resp, alive, loc, cown, st, kindOf, jr, q, res, reported, claim,
+vars == <<wa, waSave, paid, payled, twice, msgs, resp, alive, loc, cown, st, kindOf, jr, q, res, reported, claim,
           owner,
           nodeCrashes, waCrashes, timeouts>>
 
@@ -81,7 +86,7 @@ WaContract(m) ==
        IN  /\ wa' = [c |-> c2, acc |-> a2, by |-> IF ok /\ m.t = "set" THEN m.n ELSE wa.by,
                      led |-> [wa.led EXCEPT ![k] = IF ok THEN "yes" ELSE "no"]]
            /\ owner' = IF ok /\ m.t = "set" THEN [owner EXCEPT ![m.n] = wa.acc] ELSE owner
-    /\ UNCHANGED <<cown, claim, waSave, paid, msgs, resp, alive, loc, st, kindOf, jr, q, res,
+    /\ UNCHANGED <<cown, claim, waSave, paid, payled, twice, msgs, resp, alive, loc, st, kindOf, jr, q, res,
                    reported,
                    nodeCrashes, waCrashes, timeouts>>
 
@@ -91,14 +96,16 @@ WaSave ==
     /\ waSave' = wa
     /\ resp' = resp \cup {Ans(k[1], k[2], wa.led[k] = "yes") :
                               k \in {x \in Stored : x[2] # "wd" /\ wa.led[x] # "none"}}
-    /\ UNCHANGED <<cown, claim, wa, paid, msgs, alive, loc, st, kindOf, jr, q, res, reported, owner,
+    /\ UNCHANGED <<cown, claim, wa, paid, payled, twice, msgs, alive, loc, st, kindOf, jr, q, res, reported, owner,
                    nodeCrashes,
                    waCrashes, timeouts>>
 
 \* The reward: a banking credit, applied once per operation id and journaled at once (WaLedger).
 WaPay(m) ==
-    /\ m \in msgs /\ m.t = "pay"
+    /\ m \in msgs /\ m.t \in {"pay", "repay"} /\ m \notin payled
+    /\ payled' = payled \cup {m}
     /\ paid' = paid \cup {m.n}
+    /\ twice' = (twice \/ m.n \in paid)
     /\ resp' = resp \cup {Ans(m.n, "pay", TRUE)}
     /\ UNCHANGED <<cown, claim, wa, waSave, msgs, alive, loc, st, kindOf, jr, q, res, reported,
                    owner,
@@ -108,7 +115,7 @@ WaPay(m) ==
 WaSweep ==
     /\ WaSweeps /\ wa.c = "active"
     /\ wa' = [wa EXCEPT !.c = "settled", !.by = NoNode]
-    /\ UNCHANGED <<cown, claim, waSave, paid, msgs, resp, alive, loc, st, kindOf, jr, q, res,
+    /\ UNCHANGED <<cown, claim, waSave, paid, payled, twice, msgs, resp, alive, loc, st, kindOf, jr, q, res,
                    reported, owner,
                    nodeCrashes, waCrashes, timeouts>>
 
@@ -117,7 +124,7 @@ WaCrash ==
     /\ waCrashes < MaxWaCrashes
     /\ waCrashes' = waCrashes + 1
     /\ wa' = waSave
-    /\ UNCHANGED <<cown, claim, waSave, paid, msgs, resp, alive, loc, st, kindOf, jr, q, res,
+    /\ UNCHANGED <<cown, claim, waSave, paid, payled, twice, msgs, resp, alive, loc, st, kindOf, jr, q, res,
                    reported, owner,
                    nodeCrashes, timeouts>>
 
@@ -134,7 +141,7 @@ AcceptSync(n) ==
     /\ Mode = "Sync" /\ Idle(n, "acc") /\ loc[n] = "offer"
     /\ msgs' = msgs \cup {Cmd(n, "acc")}
     /\ st' = [st EXCEPT ![<<n, "acc">>] = "wait"]
-    /\ UNCHANGED <<cown, claim, wa, waSave, paid, resp, alive, loc, kindOf, jr, q, res, reported,
+    /\ UNCHANGED <<cown, claim, wa, waSave, paid, payled, twice, resp, alive, loc, kindOf, jr, q, res, reported,
                    owner,
                    nodeCrashes, waCrashes, timeouts>>
 
@@ -146,7 +153,7 @@ AcceptAnswer(n) ==
           /\ loc' = IF a.ok THEN [loc EXCEPT ![n] = "active"] ELSE loc
           /\ cown' = IF a.ok THEN [cown EXCEPT ![n] = n] ELSE cown
     /\ Ended(n, "acc")
-    /\ UNCHANGED <<claim, wa, waSave, paid, msgs, resp, alive, kindOf, jr, q, res, owner,
+    /\ UNCHANGED <<claim, wa, waSave, paid, payled, twice, msgs, resp, alive, kindOf, jr, q, res, owner,
                    nodeCrashes,
                    waCrashes, timeouts>>
 
@@ -158,7 +165,7 @@ AcceptTimeout(n) ==
     /\ msgs' = msgs \cup {Cmd(n, "wd")}
     /\ Told(n, "acc", "no")
     /\ Ended(n, "acc")
-    /\ UNCHANGED <<cown, claim, wa, waSave, paid, resp, alive, loc, kindOf, jr, q, res, owner,
+    /\ UNCHANGED <<cown, claim, wa, waSave, paid, payled, twice, resp, alive, loc, kindOf, jr, q, res, owner,
                    nodeCrashes,
                    waCrashes>>
 
@@ -170,12 +177,12 @@ AcceptAsync(n) ==
     /\ Enqueue(n, "acc")
     /\ Told(n, "acc", "yes")
     /\ Ended(n, "acc")
-    /\ UNCHANGED <<claim, wa, waSave, paid, msgs, resp, alive, kindOf, jr, res, owner, nodeCrashes,
+    /\ UNCHANGED <<claim, wa, waSave, paid, payled, twice, msgs, resp, alive, kindOf, jr, res, owner, nodeCrashes,
                    waCrashes, timeouts>>
 
 \* ContractLedger.TrySettle on main, at the head of Finish or Fail: waits for the WA. An
-\* unanswered settlement is asked again under its operation, so the wait has no timeout here. With
-\* the proposed fix the node journals the settlement before it asks.
+\* unanswered settlement is asked again under its operation, so the wait has no timeout here. Since
+\* SE-2334 the node journals the settlement before it asks.
 SettleSync(n, k) ==
     /\ Mode = "Sync" /\ Idle(n, "set") /\ loc[n] = "active"
     /\ kindOf' = [kindOf EXCEPT ![n] = k]
@@ -183,22 +190,35 @@ SettleSync(n, k) ==
     /\ msgs' = msgs \cup {Cmd(n, "set")}
     /\ st' = [st EXCEPT ![<<n, "set">>] = "wait"]
     /\ jr' = IF SettleJournal THEN [jr EXCEPT ![n] = "open"] ELSE jr
-    /\ UNCHANGED <<cown, wa, waSave, paid, resp, alive, loc, q, res, reported, owner, nodeCrashes,
+    /\ UNCHANGED <<cown, wa, waSave, paid, payled, twice, resp, alive, loc, q, res, reported, owner, nodeCrashes,
                    waCrashes, timeouts>>
 
 \* Admitted: vanilla's transition runs here and pays the reward. Refused: another node settled.
+\* A journaled settlement stays open until the transition's reward leg is answered (SettleEnd), so
+\* a crash in between replays the transition; the leg goes again under the same operation id.
 SettleAnswer(n) ==
     /\ alive[n] /\ st[<<n, "set">>] = "wait"
     /\ \E a \in resp :
           /\ a.n = n /\ a.t = "set"
           /\ Told(n, "set", IF a.ok THEN "yes" ELSE "no")
           /\ msgs' = IF a.ok /\ kindOf[n] = "Finish" THEN msgs \cup {Cmd(n, "pay")} ELSE msgs
+          /\ LET paying == a.ok /\ kindOf[n] = "Finish" /\ jr[n] = "open"
+             IN  /\ st' = [st EXCEPT ![<<n, "set">>] = IF paying THEN "pay" ELSE "done"]
+                 /\ jr' = IF jr[n] = "open" /\ ~paying THEN [jr EXCEPT ![n] = "closed"] ELSE jr
     /\ loc' = [loc EXCEPT ![n] = "gone"]
-    /\ jr' = IF jr[n] = "open" THEN [jr EXCEPT ![n] = "closed"] ELSE jr
-    /\ Ended(n, "set")
-    /\ UNCHANGED <<cown, claim, wa, waSave, paid, resp, alive, kindOf, q, res, owner, nodeCrashes,
+    /\ UNCHANGED <<cown, claim, wa, waSave, paid, payled, twice, resp, alive, kindOf, q, res, owner, nodeCrashes,
                    waCrashes,
                    timeouts>>
+
+\* SE-2334: the reward leg was answered, the transition ends and its journal entry is closed.
+SettlePaid(n) ==
+    /\ alive[n] /\ st[<<n, "set">>] = "pay"
+    /\ Ans(n, "pay", TRUE) \in resp
+    /\ jr' = [jr EXCEPT ![n] = "closed"]
+    /\ Ended(n, "set")
+    /\ UNCHANGED <<cown, claim, wa, waSave, paid, payled, twice, msgs, resp, alive, loc, kindOf, q, res, reported,
+                   owner,
+                   nodeCrashes, waCrashes, timeouts>>
 
 \* SE-2209, ContractLedger.TrySettleAsync: the node predicts the WA's answer, runs the transition
 \* now, journals the settlement and its reward leg, and asks from the outbox.
@@ -211,13 +231,16 @@ SettleAsync(n, k) ==
     /\ Enqueue(n, "set")
     /\ Told(n, "set", "yes")
     /\ Ended(n, "set")
-    /\ UNCHANGED <<cown, wa, waSave, paid, msgs, resp, alive, res, owner, nodeCrashes, waCrashes,
+    /\ UNCHANGED <<cown, wa, waSave, paid, payled, twice, msgs, resp, alive, res, owner, nodeCrashes, waCrashes,
                    timeouts>>
 
 -----------------------------------------------------------------------------
 (* A node's outbox worker *)
 
 Working(n) == alive[n] /\ q[n] # <<>>
+
+\* The message of a leg: a reward leg replayed with a new operation id is another command.
+Leg(n, t) == IF t = "pay" /\ ~LegIds THEN Cmd(n, "repay") ELSE Cmd(n, t)
 
 \* The command the worker needs answered next for its entry.
 NextLeg(n) ==
@@ -228,9 +251,9 @@ NextLeg(n) ==
 
 WorkerSend(n) ==
     /\ Working(n) /\ NextLeg(n) # "done"
-    /\ Cmd(n, NextLeg(n)) \notin msgs
-    /\ msgs' = msgs \cup {Cmd(n, NextLeg(n))}
-    /\ UNCHANGED <<cown, claim, wa, waSave, paid, resp, alive, loc, st, kindOf, jr, q, res,
+    /\ Leg(n, NextLeg(n)) \notin msgs
+    /\ msgs' = msgs \cup {Leg(n, NextLeg(n))}
+    /\ UNCHANGED <<cown, claim, wa, waSave, paid, payled, twice, resp, alive, loc, st, kindOf, jr, q, res,
                    reported, owner,
                    nodeCrashes, waCrashes, timeouts>>
 
@@ -241,7 +264,7 @@ WorkerAccepted(n) ==
           /\ a.n = n /\ a.t = "acc"
           /\ loc' = IF ~a.ok /\ loc[n] = "active" THEN [loc EXCEPT ![n] = "offer"] ELSE loc
     /\ q' = [q EXCEPT ![n] = Tail(@)]
-    /\ UNCHANGED <<cown, claim, wa, waSave, paid, msgs, resp, alive, st, kindOf, jr, res, reported,
+    /\ UNCHANGED <<cown, claim, wa, waSave, paid, payled, twice, msgs, resp, alive, st, kindOf, jr, res, reported,
                    owner,
                    nodeCrashes, waCrashes, timeouts>>
 
@@ -252,7 +275,7 @@ WorkerAnswer(n) ==
     /\ \E a \in resp :
           /\ a.n = n /\ a.t = NextLeg(n)
           /\ res' = [res EXCEPT ![n][NextLeg(n)] = IF a.ok THEN "yes" ELSE "no"]
-    /\ UNCHANGED <<cown, claim, wa, waSave, paid, msgs, resp, alive, loc, st, kindOf, jr, q,
+    /\ UNCHANGED <<cown, claim, wa, waSave, paid, payled, twice, msgs, resp, alive, loc, st, kindOf, jr, q,
                    reported, owner,
                    nodeCrashes, waCrashes, timeouts>>
 
@@ -261,7 +284,7 @@ WorkerDone(n) ==
     /\ jr' = [jr EXCEPT ![n] = "closed"]
     /\ q' = [q EXCEPT ![n] = Tail(@)]
     /\ res' = [res EXCEPT ![n] = NoRes]
-    /\ UNCHANGED <<cown, claim, wa, waSave, paid, msgs, resp, alive, loc, st, kindOf, reported,
+    /\ UNCHANGED <<cown, claim, wa, waSave, paid, payled, twice, msgs, resp, alive, loc, st, kindOf, reported,
                    owner,
                    nodeCrashes, waCrashes, timeouts>>
 
@@ -277,11 +300,11 @@ Seen(n) == CASE wa.c = "active" -> "active"
 \* answered (AcceptedHere, UnansweredSettlements, SettlesInFlight).
 NodeRefresh(n) ==
     /\ alive[n] /\ q[n] = <<>>
-    /\ \A call \in {"acc", "set"} : st[<<n, call>>] # "wait"
+    /\ \A call \in {"acc", "set"} : st[<<n, call>>] \notin {"wait", "pay"}
     /\ loc[n] # Seen(n)
     /\ loc' = [loc EXCEPT ![n] = Seen(n)]
     /\ cown' = [cown EXCEPT ![n] = wa.acc]
-    /\ UNCHANGED <<claim, wa, waSave, paid, msgs, resp, alive, st, kindOf, jr, q, res, reported,
+    /\ UNCHANGED <<claim, wa, waSave, paid, payled, twice, msgs, resp, alive, st, kindOf, jr, q, res, reported,
                    owner,
                    nodeCrashes, waCrashes, timeouts>>
 
@@ -292,8 +315,8 @@ NodeCrash(n) ==
     /\ alive' = [alive EXCEPT ![n] = FALSE]
     /\ q' = [q EXCEPT ![n] = <<>>]
     /\ res' = [res EXCEPT ![n] = NoRes]
-    /\ st' = [c \in Calls |-> IF c[1] = n /\ st[c] = "wait" THEN "done" ELSE st[c]]
-    /\ UNCHANGED <<cown, claim, wa, waSave, paid, msgs, resp, loc, kindOf, jr, reported, owner,
+    /\ st' = [c \in Calls |-> IF c[1] = n /\ st[c] \in {"wait", "pay"} THEN "done" ELSE st[c]]
+    /\ UNCHANGED <<cown, claim, wa, waSave, paid, payled, twice, msgs, resp, loc, kindOf, jr, reported, owner,
                    waCrashes,
                    timeouts>>
 
@@ -305,7 +328,7 @@ NodeRestart(n) ==
     /\ q' = [q EXCEPT ![n] = IF jr[n] = "open" THEN <<"set">> ELSE <<>>]
     /\ loc' = [loc EXCEPT ![n] = Seen(n)]
     /\ cown' = [cown EXCEPT ![n] = wa.acc]
-    /\ UNCHANGED <<claim, wa, waSave, paid, msgs, resp, st, kindOf, jr, res, reported, owner,
+    /\ UNCHANGED <<claim, wa, waSave, paid, payled, twice, msgs, resp, st, kindOf, jr, res, reported, owner,
                    nodeCrashes,
                    waCrashes, timeouts>>
 
@@ -318,7 +341,7 @@ NoWa == [c |-> IF WithAccept THEN "offer" ELSE "active",
          led |-> [k \in Stored |-> "none"]]
 
 Init ==
-    /\ wa = NoWa /\ waSave = NoWa /\ paid = {}
+    /\ wa = NoWa /\ waSave = NoWa /\ paid = {} /\ payled = {} /\ twice = FALSE
     /\ msgs = {} /\ resp = {}
     /\ alive = [n \in Nodes |-> TRUE]
     /\ loc = [n \in Nodes |-> IF WithAccept THEN "offer" ELSE "active"]
@@ -339,7 +362,7 @@ Next ==
     \/ \E n \in Nodes :
           \/ AcceptSync(n) \/ AcceptAnswer(n) \/ AcceptTimeout(n) \/ AcceptAsync(n)
           \/ \E k \in {"Finish", "Fail"} : SettleSync(n, k) \/ SettleAsync(n, k)
-          \/ SettleAnswer(n)
+          \/ SettleAnswer(n) \/ SettlePaid(n)
           \/ WorkerSend(n) \/ WorkerAccepted(n) \/ WorkerAnswer(n) \/ WorkerDone(n)
           \/ NodeRefresh(n) \/ NodeCrash(n) \/ NodeRestart(n)
 
@@ -352,7 +375,7 @@ FairSpec ==
     /\ WF_vars(\E m \in msgs : WaContract(m)) /\ WF_vars(\E m \in msgs : WaPay(m))
     /\ WF_vars(WaSave)
     /\ \A n \in Nodes :
-          /\ WF_vars(AcceptAnswer(n)) /\ WF_vars(SettleAnswer(n))
+          /\ WF_vars(AcceptAnswer(n)) /\ WF_vars(SettleAnswer(n)) /\ WF_vars(SettlePaid(n))
           /\ WF_vars(WorkerSend(n)) /\ WF_vars(WorkerAccepted(n)) /\ WF_vars(WorkerAnswer(n))
           /\ WF_vars(WorkerDone(n)) /\ WF_vars(NodeRefresh(n)) /\ WF_vars(NodeRestart(n))
 
@@ -362,12 +385,13 @@ FairSpec ==
 TypeOK ==
     /\ wa \in [c : {"offer", "active", "settled"}, acc : Nodes \cup {NoNode},
                by : Nodes \cup {NoNode}, led : [Stored -> {"none", "yes", "no"}]]
-    /\ paid \subseteq Nodes
-    /\ msgs \subseteq [n : Nodes, t : {"acc", "wd", "set", "pay"}]
+    /\ paid \subseteq Nodes /\ twice \in BOOLEAN
+    /\ payled \subseteq [n : Nodes, t : {"pay", "repay"}]
+    /\ msgs \subseteq [n : Nodes, t : {"acc", "wd", "set", "pay", "repay"}]
     /\ resp \subseteq [n : Nodes, t : {"acc", "set", "pay"}, ok : BOOLEAN]
     /\ alive \in [Nodes -> BOOLEAN]
     /\ loc \in [Nodes -> {"offer", "active", "gone"}]
-    /\ st \in [Calls -> {"new", "wait", "done"}]
+    /\ st \in [Calls -> {"new", "wait", "pay", "done"}]
     /\ kindOf \in [Nodes -> {"none", "Finish", "Fail"}]
     /\ jr \in [Nodes -> {"none", "open", "closed"}]
     /\ \A n \in Nodes : \A i \in 1..Len(q[n]) : q[n][i] \in {"acc", "set"}
@@ -386,7 +410,7 @@ OneAcceptor == Cardinality({n \in Nodes : reported[<<n, "acc">>] = "yes"}) <= 1
 SettledOnce == Cardinality(Admitted) <= 1
 
 \* C3. The reward is paid once at most, and only behind an admitted Finish.
-PaidOnce == Cardinality(paid) <= 1
+PaidOnce == Cardinality(paid) <= 1 /\ ~twice
 PaidIsAdmitted == \A n \in paid : n \in Admitted /\ kindOf[n] = "Finish"
 
 \* C4. A settlement is admitted only from a copy that names the player the WA holds the contract
