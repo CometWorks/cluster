@@ -80,12 +80,14 @@ internal static partial class SelfTest
                 );
             const double speed = 100;
             PartitionAt.Measured? Found(double x, double radius = 0) =>
-                PartitionAt.Best(PartitionAt.Measure(Occupancy(), x, 0, 0, radius, 3000));
+                PartitionAt.Best(PartitionAt.Measure(Occupancy(), x, 0, 0, radius), 3000);
             bool Answers(
                 double x,
                 double age = 0,
                 VoxelResetOccupancy.LivePartition[]? live = null
-            ) => PluginLocate.Answer(Occupancy(age, live), x, 0, 0, 0, 3000, speed) is not null;
+            ) =>
+                PluginLocate.Answer(Occupancy(age, live), x, 0, 0, 0, 3000, 4000, speed)
+                    is not null;
             PluginResult Locate(double x, long? incarnation = null) =>
                 registry.LocatePlugin(
                     new PluginRequest
@@ -95,7 +97,7 @@ internal static partial class SelfTest
                         Node = first.Node,
                         Incarnation = incarnation ?? first.Epoch,
                     },
-                    PluginLocate.Answer(Occupancy(), x, 0, 0, 0, 3000, speed)!
+                    PluginLocate.Answer(Occupancy(), x, 0, 0, 0, 3000, 4000, speed)!
                 );
             string Placement(double x)
             {
@@ -117,8 +119,9 @@ internal static partial class SelfTest
 
             // The radius: 42's envelope ends 4010 m out; a sphere of 100 m at 4100 m touches it.
             Assert(
-                Found(4_100) is { Distance: >= 0 }
-                    && Found(4_100, radius: 100) is { Distance: < 0, Occupant.Id: 42 }
+                Found(4_100)!.Outside(3000) >= 0
+                    && Found(4_100, radius: 100) is { Occupant.Id: 42 } touching
+                    && touching.Outside(3000) < 0
             );
 
             // When a lookup may answer. 42's envelope edge is 3000 m from 7010 m and 490 m from 4500 m; 44's covers
@@ -166,6 +169,7 @@ internal static partial class SelfTest
                     0,
                     0,
                     3000,
+                    4000,
                     speed
                 )
                     is not null;
@@ -199,12 +203,43 @@ internal static partial class SelfTest
                     0,
                     0,
                     3000,
+                    4000,
                     speed
                 );
             Assert(Remembered(20_000) is null);
             // 23,510 m is 500 m past 47's D, but within the D + m node-1 simulates it with.
             Assert(Remembered(23_510) is null);
             Assert(Remembered(2_000) is { Partition: 42, Online: true });
+            // A pass that lists nothing yet: an offline row is still near within D + m, for its claim to be checked.
+            Assert(
+                PluginLocate.Answer(
+                    VoxelResetOccupancy.Build(
+                        now.UtcDateTime,
+                        (now.UtcDateTime, [("node-1", new PartitionReport(3000, 1000, [], 0))]),
+                        [
+                            new()
+                            {
+                                Partition = 60,
+                                Radius = 10,
+                                MemberSpheres =
+                                [
+                                    [0, 0, 0, 10],
+                                ],
+                            },
+                        ],
+                        [],
+                        new VoxelResetOccupancy.Memory()
+                    ),
+                    3_510,
+                    0,
+                    0,
+                    0,
+                    3000,
+                    4000,
+                    speed
+                )
+                    is { Partition: 0, OfflineNear: [60] }
+            );
             // 46 claimed by node-1 while its row stays offline (until the node reports it loaded): being simulated,
             // and it covers 50,000 m too, behind 44.
             registry.ClaimPartition(46, first.Node, first.Epoch, 0);

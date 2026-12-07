@@ -38,14 +38,15 @@ internal static class PartitionAt
         string? partial
     )
     {
-        Measured? found = Best(Measure(occupancy, x, y, z, 0, syncDistance));
+        Measured? found = Best(Measure(occupancy, x, y, z, 0), syncDistance);
+        double? distance = found?.Outside(syncDistance);
         return new(
-            found?.Distance < 0,
+            distance < 0,
             found?.Occupant.Id,
             found?.Occupant.Offline == true,
             found?.Occupant.Node,
-            found?.Distance,
-            found?.Envelope,
+            distance,
+            found is null ? null : found.Occupant.Envelope ?? syncDistance,
             Math.Round(occupancy.AgeSeconds, 1),
             occupancy.Complete,
             occupancy.Reason,
@@ -53,42 +54,46 @@ internal static class PartitionAt
         );
     }
 
-    /// <summary>Each occupant with spheres and how far a sphere of <paramref name="radius"/> at a position is outside its
-    /// envelope: below 0 when it touches it. The query's position is a point; PluginSdk LocatePointAsync asks for a
-    /// sphere and reads the measures again (PluginLocate.Answer).</summary>
+    /// <summary>Each occupant with spheres and how far a sphere of <paramref name="radius"/> at a position is from its
+    /// nearest member sphere. The query's position is a point; PluginSdk LocatePointAsync asks for a sphere and reads
+    /// the measures again (PluginLocate.Answer).</summary>
     internal static Measured[] Measure(
         VoxelResetOccupancy occupancy,
         double x,
         double y,
         double z,
-        double radius,
-        double syncDistance
+        double radius
     ) =>
         [
             .. occupancy
                 .Occupants.Where(o => o.Spheres.Length > 0)
-                .Select(o =>
-                {
-                    double envelope = o.Envelope ?? syncDistance;
-                    double gap = o.Spheres.Min(s => Distance(x, y, z, s[0], s[1], s[2]) - s[3]);
-                    return new Measured(o, gap - envelope - radius, envelope);
-                }),
+                .Select(o => new Measured(
+                    o,
+                    o.Spheres.Min(s => Distance(x, y, z, s[0], s[1], s[2]) - s[3]) - radius
+                )),
         ];
 
     /// <summary>The occupant the rule picks: covered on a node in the pass, then covered elsewhere, then the rest;
     /// nearest within each, the lower id on a tie. A fast one never.</summary>
-    internal static Measured? Best(Measured[] measured) =>
+    internal static Measured? Best(Measured[] measured, double syncDistance) =>
         measured
             .Where(m => !m.Occupant.Fast)
             .MinBy(m =>
-                (m.Distance < 0 ? (m.Occupant.Node != null ? 0 : 1) : 2, m.Distance, m.Occupant.Id)
-            );
+            {
+                double distance = m.Outside(syncDistance);
+                return (
+                    distance < 0 ? (m.Occupant.Node != null ? 0 : 1) : 2,
+                    distance,
+                    m.Occupant.Id
+                );
+            });
 
-    internal sealed record Measured(
-        VoxelResetOccupancy.Occupant Occupant,
-        double Distance,
-        double Envelope
-    );
+    internal sealed record Measured(VoxelResetOccupancy.Occupant Occupant, double Gap)
+    {
+        /// <summary>How far outside the occupant's envelope, below 0 when it touches it: the D + m of the report that
+        /// lists it, or <paramref name="unlisted"/>.</summary>
+        internal double Outside(double unlisted) => Gap - (Occupant.Envelope ?? unlisted);
+    }
 
     private static double Distance(double x, double y, double z, double cx, double cy, double cz)
     {
@@ -136,6 +141,9 @@ internal sealed partial class DirectGateway
             // Its inputs are read under the lock, so a slower lookup never replaces a newer build with an older.
             if (_lastPartitionReports is not { } pass)
                 return null;
+            // The offline rows before the live ones: a partition loading in between is in both (its row stays until
+            // the load is reported), never in neither. One unloading in between is in neither, for this lookup only:
+            // the next sees the new revision and builds again.
             OfflineTable offline = OfflineRowsNow();
             VoxelResetOccupancy.LivePartition[] live = registry.LivePartitions();
             DateTime now = DateTime.UtcNow;
