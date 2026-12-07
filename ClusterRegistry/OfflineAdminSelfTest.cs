@@ -2,6 +2,7 @@ using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using PluginSdk.Clustering;
 using Admin = CometWorks.ClusterGateway.AdminContract.V1;
 
 namespace ClusterRegistry;
@@ -395,6 +396,35 @@ internal static partial class SelfTest
                     .GetProperty("partial")
                     .GetString() == "no partition report from two"
             );
+            // PluginSdk LocatePointAsync through the Gateway: a malformed sphere is Invalid; uncovered while 18 has no
+            // known position is Unavailable, never None; row 17 covers, Offline; past a plugin's budget, Capacity.
+            PluginResult Locate(string payload) =>
+                (PluginResult)
+                    typeof(DirectGateway)
+                        .GetMethod("LocateOutsideLock", flags)!
+                        .Invoke(
+                            gateway,
+                            [
+                                new PluginRequest
+                                {
+                                    Plugin = "locate-test",
+                                    Action = "locate",
+                                    Node = node.Node,
+                                    Incarnation = node.Epoch,
+                                    Payload = Encoding.UTF8.GetBytes(payload),
+                                },
+                            ]
+                        )!;
+            Assert(Locate("{\"X\":0}").Code == PluginResultCode.Invalid);
+            Assert(Locate("{\"X\":1e9,\"Y\":0,\"Z\":0}").Code == PluginResultCode.Unavailable);
+            Assert(
+                Locate("{\"X\":0.5,\"Y\":0,\"Z\":0}").Payload is { } placement
+                    && Encoding.UTF8.GetString(placement)
+                        == "{\"Coverage\":\"Offline\",\"Partition\":17,\"Node\":null}"
+            );
+            for (int i = 2; i < PluginLocate.PerPluginPerSecond; i++)
+                Locate("{\"X\":1e9,\"Y\":0,\"Z\":0}");
+            Assert(Locate("{\"X\":1e9,\"Y\":0,\"Z\":0}").Code == PluginResultCode.Capacity);
             var before = JsonSerializer.Serialize(registry.OfflineRow(17));
             Assert(Request("/offline/details?node=one&partition=17").Status == 200);
             Assert(

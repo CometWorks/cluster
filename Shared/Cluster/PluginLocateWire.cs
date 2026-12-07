@@ -43,11 +43,15 @@ internal static class PluginLocateWire
             };
             ulong partition = root.GetProperty("Partition").GetUInt64();
             string node = root.GetProperty("Node").GetString();
-            // Online must name the partition and its owner, or Target would route nowhere.
-            if (
-                coverage != PluginPointCoverage.Unknown
-                && (coverage != PluginPointCoverage.Online || partition != 0 && node != null)
-            )
+            // Online names the partition and its owner (Target routes there), Offline the partition only, None neither.
+            bool shaped = coverage switch
+            {
+                PluginPointCoverage.Online => partition != 0 && node != null,
+                PluginPointCoverage.Offline => partition != 0 && node == null,
+                PluginPointCoverage.None => partition == 0 && node == null,
+                _ => false,
+            };
+            if (shaped)
                 return new PluginPointPlacement
                 {
                     Code = PluginResultCode.Success,

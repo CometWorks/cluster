@@ -254,7 +254,9 @@ internal static partial class SelfTest
             Assert(PluginLocate.Answers(Found(7_010, age: 20), speed)); // 500 m of reach, 3000 m away.
             Assert(!PluginLocate.Answers(Found(7_010, age: 60), speed)); // 4500 m of reach.
             Assert(PluginLocate.Answers(Found(1_000_000, age: 600), speed)); // Far from everything.
-            Assert(PluginLocate.Answers(Found(1_000, age: 600), speed)); // Covered: its owner decides.
+            Assert(PluginLocate.Answers(Found(1_000, age: 15), speed)); // Covered online, fresh.
+            Assert(!PluginLocate.Answers(Found(1_000, age: 20), speed)); // 42 may have moved off since.
+            Assert(PluginLocate.Answers(Found(50_000, age: 600), speed)); // Offline rows are current.
 
             // The request's sphere, as the node sends it (a node from before the radius sends none); anything else is
             // Invalid.
