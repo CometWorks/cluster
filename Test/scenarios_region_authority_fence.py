@@ -20,8 +20,9 @@ WA applied the rolled-back timeline's credits. With it:
 SE-2445 adds terrain: node-2 also writes one voxel cube of an asteroid every 2 s, during the cut and after the return,
 as a player mining there would. Its voxel outbox held those entries and sent them when the link returned, and a World
 Authority that checked only its own generation appended them: the rolled-back timeline's terrain reached the world.
-With the fix the World Authority's hash of the cube after the return equals the one before the cut, and the entries
-were refused (``voxel-epoch-fenced``) or dropped at the fence.
+With the fix the World Authority's journal of the asteroid has no entry it did not have before the cut, node-1 (main
+host) still has the cube as it was, and node-2's entries were refused (``voxel-epoch-fenced``) or dropped at the fence.
+The World Authority holds no voxel maps, so the cube is compared on node-1.
 """
 
 from __future__ import annotations
@@ -106,8 +107,13 @@ def p2_region_authority_fence(bench) -> None:
     def cube_hash(node: str):
         return _try(lambda: bench.cluster.node(node, f"/voxel-range-hash?{cube}", timeout=10).get("hash"))
 
-    wait_until(lambda: cube_hash(REGION_NODE), 180, "the asteroid on node-2")
-    terrain = cube_hash("wa-1")
+    def journal_tail():
+        answer = _try(lambda: bench.cluster.node("wa-1", "/voxel-journal-tails", timeout=10))
+        return None if answer is None else (answer.get("tails") or {}).get(storage, 0)
+
+    wait_until(lambda: cube_hash(REGION_NODE) and cube_hash("node-1"), 180, "the asteroid on node-2 and node-1")
+    terrain = cube_hash("node-1")
+    tail = journal_tail()
     owner = 940000000000000000 + random.randrange(32768)
     bench.cluster.node("node-1", f"/banking-test-create?ownerId={owner}&balance={START_BALANCE}", "POST")
     wait_until(
@@ -177,7 +183,8 @@ def p2_region_authority_fence(bench) -> None:
     after = balance("wa-1")
     refused = _lines(bench, "gateway", REFUSED)[refused0:]
     dropped = _lines(bench, REGION_NODE, r"wa_outbox fenced: dropping|wa_outbox dropped ")
-    terrain_after = cube_hash("wa-1")
+    terrain_after = cube_hash("node-1")
+    tail_after = journal_tail()
     voxel_refused = _lines(bench, "wa-1", VOXEL_REFUSED)[voxel_refused0:]
     voxel_dropped = _lines(bench, REGION_NODE, VOXEL_DROPPED)
     result = {
@@ -193,6 +200,8 @@ def p2_region_authority_fence(bench) -> None:
         "minedOnNode2": mined,
         "terrainBefore": terrain,
         "terrainAfter": terrain_after,
+        "journalTailBefore": tail,
+        "journalTailAfter": tail_after,
         "voxelRefused": len(voxel_refused),
         "voxelRefusedSample": voxel_refused[:2],
         "voxelDropped": voxel_dropped[:3],
@@ -223,7 +232,12 @@ def p2_region_authority_fence(bench) -> None:
         json.dumps(result),
     )
     bench.check(
-        "SE-2445: the WA's cube after the return equals the one before the cut",
+        "SE-2445: the WA's journal of the asteroid gained no entry from the cut-off node",
+        tail is not None and tail_after == tail,
+        json.dumps(result),
+    )
+    bench.check(
+        "SE-2445: node-1's cube after the return equals the one before the cut",
         terrain is not None and terrain_after == terrain,
         json.dumps(result),
     )
