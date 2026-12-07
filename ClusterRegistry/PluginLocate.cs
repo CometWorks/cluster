@@ -12,28 +12,47 @@ internal static class PluginLocate
     internal const int PerPluginPerSecond = 20;
     internal const int PerSecond = 50;
 
-    // As IsFastPartition: within a few report intervals a partition moves too little to matter.
+    // Passes come every few seconds; an older one means a node went silent.
     internal const double FreshSeconds = 15;
 
     /// <summary>
-    /// Whether a lookup may answer, since a wrong answer would let the caller act where another node simulates. Covered by
-    /// an offline partition: always, as offline rows are the registry's own. Covered by an online one: from a pass of the
-    /// last FreshSeconds, as the partition may have moved off and another on. Uncovered: only when every live partition
-    /// has a known position (Complete), and no partition, moving at <paramref name="maxSpeed"/> since its pass (beyond
-    /// FreshSeconds), could have reached the sphere. So an old pass, as while a node is silent, refuses only near
-    /// partitions. Fast partitions are left out as partitionAt=v1 leaves them out.
+    /// The partition at the sphere in an occupancy, or null when the lookup may not answer, since a wrong answer would
+    /// let the caller act where another node simulates. Covered by an online partition: from a pass of the last
+    /// FreshSeconds, as the partition may have moved off and another on. Otherwise (Offline or None): only when every
+    /// live partition has a known position (Complete), and no online partition, moving at <paramref name="maxSpeed"/>
+    /// since its pass (beyond FreshSeconds), could have reached the sphere; offline rows do not move. So an old pass,
+    /// as while a node is silent, refuses only near online partitions. Fast partitions are left out as partitionAt=v1
+    /// leaves them out.
     /// </summary>
-    internal static bool Answers(Admin.PartitionAtPosition found, double maxSpeed) =>
-        found.Covered
-            ? found.Offline || found.AgeSeconds <= FreshSeconds
-            : found.Complete
-                && (found.Distance ?? double.PositiveInfinity)
-                    >= Math.Max(0, found.AgeSeconds - FreshSeconds) * maxSpeed;
+    internal static Admin.PartitionAtPosition? Answer(
+        VoxelResetOccupancy occupancy,
+        double x,
+        double y,
+        double z,
+        double radius,
+        double syncDistance,
+        double maxSpeed
+    )
+    {
+        var found = PartitionAt.Locate(x, y, z, occupancy, syncDistance, null, radius);
+        if (found is { Covered: true, Offline: false })
+            return found.AgeSeconds <= FreshSeconds ? found : null;
+        var online = occupancy with { Occupants = [.. occupancy.Occupants.Where(o => !o.Offline)] };
+        double reach = Math.Max(0, found.AgeSeconds - FreshSeconds) * maxSpeed;
+        return
+            found.Complete
+            && (
+                PartitionAt.Locate(x, y, z, online, syncDistance, null, radius).Distance
+                ?? double.PositiveInfinity
+            ) >= reach
+            ? found
+            : null;
+    }
 
     private sealed record Request(double? X, double? Y, double? Z, double? Radius);
 
-    /// <summary>The sphere in the payload, JSON {X, Y, Z, Radius}: a finite centre and a finite radius of 0 or more,
-    /// 0 when absent (a node from before the radius); null otherwise.</summary>
+    /// <summary>The sphere in the payload, JSON {X, Y, Z, Radius}: a finite centre and a finite radius of 0 or more;
+    /// null otherwise.</summary>
     internal static (double X, double Y, double Z, double Radius)? Sphere(byte[]? payload)
     {
         Request? request;
@@ -46,11 +65,10 @@ internal static class PluginLocate
             return null;
         }
         return
-            request is { X: double x, Y: double y, Z: double z }
+            request is { X: double x, Y: double y, Z: double z, Radius: double radius and >= 0 }
             && double.IsFinite(x)
             && double.IsFinite(y)
             && double.IsFinite(z)
-            && request.Radius.GetValueOrDefault() is var radius and >= 0
             && double.IsFinite(radius)
             ? (x, y, z, radius)
             : null;
@@ -64,22 +82,34 @@ internal sealed partial class DirectGateway
         PluginLocate.PerSecond
     );
 
-    /// <summary>PluginSdk LocatePointAsync: the budget, the sphere and the geometry outside the registry lock, which
-    /// then only checks the caller and resolves the covering partition's owner. The geometry takes the lock only for
-    /// the offline snapshot; the caller is checked last, rarely refused, since the node checks itself before asking.</summary>
-    private PluginResult LocateOutsideLock(PluginRequest request)
+    /// <summary>PluginSdk LocatePointAsync: the request, the budget and the geometry outside the registry lock, which
+    /// then only checks the caller's node and resolves the covering partition's owner. The geometry takes the lock only
+    /// for the offline snapshot when it changed.</summary>
+    internal PluginResult LocatePoint(PluginRequest request)
     {
         if (_registry is null)
             return PluginResult.Failure(PluginResultCode.Unavailable);
-        if (!PluginRecordStore.ValidName(request.Plugin))
-            return PluginResult.Failure(PluginResultCode.Invalid);
-        if (PluginLocate.Sphere(request.Payload) is not var (x, y, z, radius))
+        if (
+            request.Protocol != 1
+            || !PluginRecordStore.ValidName(request.Plugin)
+            || PluginLocate.Sphere(request.Payload) is not var (x, y, z, radius)
+        )
             return PluginResult.Failure(PluginResultCode.Invalid);
         if (!_pluginLocates.Accept(request.Plugin, DateTimeOffset.UtcNow))
             return PluginResult.Failure(PluginResultCode.Capacity);
         return
-            PartitionAtNow(x, y, z, radius) is { } found
-            && PluginLocate.Answers(found, LookaheadMaxSpeed)
+            OccupancyNow() is { } occupancy
+            && PluginLocate.Answer(
+                occupancy,
+                x,
+                y,
+                z,
+                radius,
+                // A registry is built only with an admission (the constructor).
+                _options.Admission!.SyncDistance,
+                LookaheadMaxSpeed
+            )
+                is { } found
             ? _registry.LocatePlugin(request, found)
             : PluginResult.Failure(PluginResultCode.Unavailable);
     }
@@ -88,8 +118,8 @@ internal sealed partial class DirectGateway
 internal sealed partial class GatewayRegistry
 {
     /// <summary>
-    /// PluginSdk LocatePointAsync ("locate"), once DirectGateway found the partition at the requested sphere outside the
-    /// lock and judged that it may answer (PluginLocate.Answers): the caller is checked as in PluginOperation, then the
+    /// PluginSdk LocatePointAsync ("locate"), once DirectGateway checked the request and found the partition at its
+    /// sphere outside the lock (PluginLocate.Answer): the caller's node is checked as in PluginOperation, then the
     /// answer is JSON {Coverage: "Online"|"Offline"|"None", Partition, Node} (PluginSdk PluginPointCoverage by name),
     /// Node the owner's when Online. A covering online partition with no ready owner is Unavailable, since a None would
     /// let the caller act where another node simulates.
@@ -99,8 +129,6 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             EnsurePersistenceHealthy();
-            if (request.Protocol != 1 || !PluginRecordStore.ValidName(request.Plugin))
-                return PluginResult.Failure(PluginResultCode.Invalid);
             if (!PluginNodeReady(request.Node, request.Incarnation))
                 return PluginResult.Failure(PluginResultCode.Fenced);
             return LocatedPlacement(found);

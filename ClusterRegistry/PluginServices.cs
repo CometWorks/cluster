@@ -364,7 +364,7 @@ internal sealed partial class DirectGateway
         }
         var result =
             request?.Action == "locate"
-                ? LocateOutsideLock(request)
+                ? LocatePoint(request)
                 : _registry?.PluginOperation(request!)
                     ?? PluginResult.Failure(PluginResultCode.Unavailable);
         WriteJson(context, 200, result, redact: false);

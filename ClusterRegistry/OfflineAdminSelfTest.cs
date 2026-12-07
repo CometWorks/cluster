@@ -396,35 +396,41 @@ internal static partial class SelfTest
                     .GetProperty("partial")
                     .GetString() == "no partition report from two"
             );
-            // PluginSdk LocatePointAsync through the Gateway: a malformed sphere is Invalid; uncovered while 18 has no
-            // known position is Unavailable, never None; row 17 covers, Offline; past a plugin's budget, Capacity.
+            // PluginSdk LocatePointAsync through the Gateway: a malformed sphere is Invalid; while 18 has no known
+            // position nothing is sure, then row 17 covers, Offline, and far space is None; past a plugin's budget,
+            // Capacity.
             PluginResult Locate(string payload) =>
-                (PluginResult)
-                    typeof(DirectGateway)
-                        .GetMethod("LocateOutsideLock", flags)!
-                        .Invoke(
-                            gateway,
-                            [
-                                new PluginRequest
-                                {
-                                    Plugin = "locate-test",
-                                    Action = "locate",
-                                    Node = node.Node,
-                                    Incarnation = node.Epoch,
-                                    Payload = Encoding.UTF8.GetBytes(payload),
-                                },
-                            ]
-                        )!;
-            Assert(Locate("{\"X\":0}").Code == PluginResultCode.Invalid);
-            Assert(Locate("{\"X\":1e9,\"Y\":0,\"Z\":0}").Code == PluginResultCode.Unavailable);
-            Assert(
-                Locate("{\"X\":0.5,\"Y\":0,\"Z\":0}").Payload is { } placement
-                    && Encoding.UTF8.GetString(placement)
-                        == "{\"Coverage\":\"Offline\",\"Partition\":17,\"Node\":null}"
-            );
-            for (int i = 2; i < PluginLocate.PerPluginPerSecond; i++)
-                Locate("{\"X\":1e9,\"Y\":0,\"Z\":0}");
-            Assert(Locate("{\"X\":1e9,\"Y\":0,\"Z\":0}").Code == PluginResultCode.Capacity);
+                gateway.LocatePoint(
+                    new PluginRequest
+                    {
+                        Plugin = "locate-test",
+                        Action = "locate",
+                        Node = node.Node,
+                        Incarnation = node.Epoch,
+                        Payload = Encoding.UTF8.GetBytes(payload),
+                    }
+                );
+            string Placement(string x)
+            {
+                var result = Locate("{\"X\":" + x + ",\"Y\":0,\"Z\":0,\"Radius\":0}");
+                return result.Code == PluginResultCode.Success
+                    ? Encoding.UTF8.GetString(result.Payload)
+                    : result.Code.ToString();
+            }
+            Assert(Locate("{\"X\":0,\"Y\":0,\"Z\":0}").Code == PluginResultCode.Invalid);
+            Assert(Placement("1e9") == "Unavailable" && Placement("0.5") == "Unavailable");
+            var memory = (VoxelResetOccupancy.Memory)
+                typeof(DirectGateway).GetField("_voxelResetMemory", flags)!.GetValue(gateway)!;
+            lock (memory)
+                memory.LastSpheres[18] =
+                [
+                    [1e6, 0, 0, 10],
+                ];
+            Assert(Placement("0.5") == "{\"Coverage\":\"Offline\",\"Partition\":17,\"Node\":null}");
+            Assert(Placement("1e9") == "{\"Coverage\":\"None\",\"Partition\":0,\"Node\":null}");
+            for (int i = 4; i < PluginLocate.PerPluginPerSecond; i++)
+                Placement("1e9");
+            Assert(Placement("1e9") == "Capacity");
             var before = JsonSerializer.Serialize(registry.OfflineRow(17));
             Assert(Request("/offline/details?node=one&partition=17").Status == 200);
             Assert(

@@ -74,8 +74,9 @@ internal sealed partial class DirectGateway
     private readonly object _npcCensusLock = new();
     private DateTime _npcCensusReportsAt;
     private long _npcCensusOfflineRevision;
-    private OfflinePartition[] _npcCensusOfflineRows = [];
     private NpcCensus? _npcCensus;
+    private readonly object _offlineRowsLock = new();
+    private OfflineTable _offlineRows = new(0, false, []);
 
     /// <summary>SE-1316: the unix second the newest stored registry backup was released, 0 = none since start.</summary>
     private long _lastBackupAt;
@@ -92,25 +93,25 @@ internal sealed partial class DirectGateway
             return null;
         lock (_npcCensusLock)
         {
-            OfflineTable offline = _registry!.OfflinePartitions(_npcCensusOfflineRevision);
-            if (!offline.Unchanged)
-            {
-                _npcCensusOfflineRows = offline.Partitions;
-                _npcCensusOfflineRevision = offline.Revision;
-            }
-            if (_npcCensus == null || !offline.Unchanged || _npcCensusReportsAt != reports.At)
+            OfflineTable offline = OfflineRowsNow();
+            if (
+                _npcCensus == null
+                || _npcCensusOfflineRevision != offline.Revision
+                || _npcCensusReportsAt != reports.At
+            )
             {
                 NpcGrid[] grids = MergeNpcCensus(
                     reports.Reports.Select(x => x.Report),
-                    _npcCensusOfflineRows,
+                    offline.Partitions,
                     out int online,
                     out int offlineNpc
                 );
                 var encounters = MergeEncounters(
                     reports.Reports.Select(x => x.Report),
-                    _npcCensusOfflineRows
+                    offline.Partitions
                 );
                 _npcCensus = new NpcCensus(0, online, offlineNpc, grids, Encounters: encounters);
+                _npcCensusOfflineRevision = offline.Revision;
                 _npcCensusReportsAt = reports.At;
             }
             return _npcCensus with
@@ -121,6 +122,19 @@ internal sealed partial class DirectGateway
                     1
                 ),
             };
+        }
+    }
+
+    /// <summary>The offline table, copied again only when it changed: the census and each plugin lookup
+    /// (PluginLocate) read it without sorting and copying every row under the registry lock.</summary>
+    private OfflineTable OfflineRowsNow()
+    {
+        lock (_offlineRowsLock)
+        {
+            OfflineTable offline = _registry!.OfflinePartitions(_offlineRows.Revision);
+            if (!offline.Unchanged)
+                _offlineRows = offline;
+            return _offlineRows;
         }
     }
 

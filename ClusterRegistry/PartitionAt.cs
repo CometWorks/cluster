@@ -84,52 +84,33 @@ internal static class PartitionAt
 
 internal sealed partial class DirectGateway
 {
-    /// <summary>partitionAt=v1: the partition at a position (a sphere of <paramref name="radius"/>) now, or null without a
-    /// registry or before the first complete report pass.</summary>
-    internal Admin.PartitionAtPosition? PartitionAtNow(
-        double x,
-        double y,
-        double z,
-        double radius = 0
-    ) =>
-        _registry is { } registry && _lastPartitionReports is { } pass
+    /// <summary>partitionAt=v1: the partition at a position now, or null without a registry or before the first
+    /// complete report pass.</summary>
+    internal Admin.PartitionAtPosition? PartitionAtNow(double x, double y, double z) =>
+        OccupancyNow() is { } occupancy
             ? PartitionAt.Locate(
                 x,
                 y,
                 z,
-                VoxelResetOccupancy.Build(
-                    DateTime.UtcNow,
-                    pass,
-                    PartitionAtOfflineRows(registry),
-                    registry.LivePartitions(),
-                    _voxelResetMemory
-                ),
+                occupancy,
                 // A registry is built only with an admission (the constructor).
                 _options.Admission!.SyncDistance,
-                _missingReports,
-                radius
+                _missingReports
             )
             : null;
 
-    private readonly object _partitionAtLock = new();
-    private long _partitionAtOfflineRevision;
-    private OfflinePartition[] _partitionAtOfflineRows = [];
-
-    /// <summary>The offline rows, copied again only when the offline table changed (as NpcCensusNow): a lookup per
-    /// plugin call must not sort and copy every row under the registry lock.</summary>
-    private OfflinePartition[] PartitionAtOfflineRows(GatewayRegistry registry)
-    {
-        lock (_partitionAtLock)
-        {
-            OfflineTable offline = registry.OfflinePartitions(_partitionAtOfflineRevision);
-            if (!offline.Unchanged)
-            {
-                _partitionAtOfflineRows = offline.Partitions;
-                _partitionAtOfflineRevision = offline.Revision;
-            }
-            return _partitionAtOfflineRows;
-        }
-    }
+    /// <summary>partitionAt=v1's occupancy now, or null without a registry or before the first complete report
+    /// pass.</summary>
+    private VoxelResetOccupancy? OccupancyNow() =>
+        _registry is { } registry && _lastPartitionReports is { } pass
+            ? VoxelResetOccupancy.Build(
+                DateTime.UtcNow,
+                pass,
+                OfflineRowsNow().Partitions,
+                registry.LivePartitions(),
+                _voxelResetMemory
+            )
+            : null;
 
     /// <summary><c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>: query scope, coordinates in metres.</summary>
     private void AdminPartitionAt(HttpListenerContext context)

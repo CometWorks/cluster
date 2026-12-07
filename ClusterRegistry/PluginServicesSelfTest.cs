@@ -184,28 +184,26 @@ internal static partial class SelfTest
                     ],
                 },
             ];
-            // The partition at a sphere, from an occupancy built age seconds after the pass, as PartitionAtNow does.
-            Admin.PartitionAtPosition Found(
-                double x,
+            // The occupancy age seconds after the pass, as the Gateway builds it.
+            VoxelResetOccupancy Occupancy(
                 double age = 0,
-                double radius = 0,
                 VoxelResetOccupancy.LivePartition[]? live = null
             ) =>
-                PartitionAt.Locate(
-                    x,
-                    0,
-                    0,
-                    VoxelResetOccupancy.Build(
-                        now.UtcDateTime.AddSeconds(age),
-                        pass,
-                        offline,
-                        live ?? registry.LivePartitions(),
-                        new VoxelResetOccupancy.Memory()
-                    ),
-                    3000,
-                    null,
-                    radius
+                VoxelResetOccupancy.Build(
+                    now.UtcDateTime.AddSeconds(age),
+                    pass,
+                    offline,
+                    live ?? registry.LivePartitions(),
+                    new VoxelResetOccupancy.Memory()
                 );
+            Admin.PartitionAtPosition Found(double x, double radius = 0) =>
+                PartitionAt.Locate(x, 0, 0, Occupancy(), 3000, null, radius);
+            const double speed = 100;
+            bool Answers(
+                double x,
+                double age = 0,
+                VoxelResetOccupancy.LivePartition[]? live = null
+            ) => PluginLocate.Answer(Occupancy(age, live), x, 0, 0, 0, 3000, speed) is not null;
             PluginResult Locate(double x, long? incarnation = null) =>
                 registry.LocatePlugin(
                     new PluginRequest
@@ -241,30 +239,26 @@ internal static partial class SelfTest
                     && Found(4_100, radius: 100) is { Covered: true, Partition: 42 }
             );
 
-            // When a lookup may answer. 42's envelope edge is 3000 m from 7010 m.
-            const double speed = 100;
-            Assert(PluginLocate.Answers(Found(1_000_000), speed)); // Uncovered, complete, fresh.
-            Assert(
-                !PluginLocate.Answers(
-                    Found(1_000_000, live: [.. registry.LivePartitions(), new(99, null, false)]),
-                    speed
-                )
-            ); // 99 is live with no known position: the space may not be empty.
-            Assert(PluginLocate.Answers(Found(7_010, age: 15), speed)); // Fresh enough anywhere.
-            Assert(PluginLocate.Answers(Found(7_010, age: 20), speed)); // 500 m of reach, 3000 m away.
-            Assert(!PluginLocate.Answers(Found(7_010, age: 60), speed)); // 4500 m of reach.
-            Assert(PluginLocate.Answers(Found(1_000_000, age: 600), speed)); // Far from everything.
-            Assert(PluginLocate.Answers(Found(1_000, age: 15), speed)); // Covered online, fresh.
-            Assert(!PluginLocate.Answers(Found(1_000, age: 20), speed)); // 42 may have moved off since.
-            Assert(PluginLocate.Answers(Found(50_000, age: 600), speed)); // Offline rows are current.
+            // When a lookup may answer. 42's envelope edge is 3000 m from 7010 m; 44's covers 46,990 to 53,010 m, and
+            // 43's edge is 41,990 m from 54,000 m.
+            Assert(Answers(1_000_000)); // Uncovered, complete, fresh.
+            Assert(!Answers(1_000_000, live: [.. registry.LivePartitions(), new(99, null, false)])); // 99 is live with no known position: the space may not be empty.
+            Assert(Answers(7_010, age: 15)); // Fresh enough anywhere.
+            Assert(Answers(7_010, age: 20)); // 500 m of reach, 3000 m away.
+            Assert(!Answers(7_010, age: 60)); // 4500 m of reach.
+            Assert(Answers(1_000_000, age: 600)); // Far from everything.
+            Assert(Answers(1_000, age: 15)); // Covered online, fresh.
+            Assert(!Answers(1_000, age: 20)); // 42 may have moved off since.
+            Assert(Answers(50_000, age: 60)); // Offline, 43 too far to have come.
+            Assert(!Answers(50_000, age: 600)); // 43 may have moved onto 44.
+            Assert(Answers(54_000, age: 60)); // Next to 44, which does not move.
+            Assert(!Answers(50_000, live: [.. registry.LivePartitions(), new(99, null, false)])); // 99 may cover it.
 
-            // The request's sphere, as the node sends it (a node from before the radius sends none); anything else is
-            // Invalid.
+            // The request's sphere, as the node sends it; anything else is Invalid.
             Assert(
                 PluginLocate.Sphere("{\"X\":1.5,\"Y\":-2000000,\"Z\":3,\"Radius\":25}"u8.ToArray())
                     == (1.5, -2_000_000, 3, 25)
             );
-            Assert(PluginLocate.Sphere("{\"X\":1,\"Y\":2,\"Z\":3}"u8.ToArray()) == (1, 2, 3, 0));
             foreach (
                 string malformed in new[]
                 {
@@ -272,6 +266,7 @@ internal static partial class SelfTest
                     "null",
                     "[0,0,0]",
                     "{\"X\":0,\"Y\":0}",
+                    "{\"X\":0,\"Y\":0,\"Z\":0}",
                     "{\"X\":\"0\",\"Y\":0,\"Z\":0}",
                     "{\"X\":1e999,\"Y\":0,\"Z\":0}",
                     "{\"X\":0,\"Y\":0,\"Z\":0,\"Radius\":-1}",
