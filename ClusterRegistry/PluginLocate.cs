@@ -37,15 +37,19 @@ internal static class PluginLocate
         double maxSpeed
     )
     {
-        var found = PartitionAt.Locate(x, y, z, occupancy, syncDistance, null, radius);
+        PartitionAt.Measured[] measured = PartitionAt.Measure(
+            occupancy,
+            x,
+            y,
+            z,
+            radius,
+            syncDistance
+        );
+        var found = PartitionAt.Pick(occupancy, measured, null);
         if (found is { Covered: true, Offline: false })
             return found.AgeSeconds <= FreshSeconds ? new(found.Partition!.Value, true, []) : null;
         double reach = found.AgeSeconds * maxSpeed;
-        var near = occupancy
-            .Occupants.Where(o =>
-                o.Spheres.Length > 0 && PartitionAt.Gap(o, x, y, z, radius, syncDistance) < reach
-            )
-            .ToArray();
+        var near = measured.Where(m => m.Distance < reach).Select(m => m.Occupant).ToArray();
         return found.Complete && near.All(o => o.Offline)
             ? new(found.Covered ? found.Partition!.Value : 0, false, [.. near.Select(o => o.Id)])
             : null;

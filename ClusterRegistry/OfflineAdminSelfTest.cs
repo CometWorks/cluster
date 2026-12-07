@@ -419,6 +419,7 @@ internal static partial class SelfTest
             }
             Assert(Locate("{\"X\":0,\"Y\":0,\"Z\":0}").Code == PluginResultCode.Invalid);
             Assert(Placement("1e9") == "Unavailable" && Placement("0.5") == "Unavailable");
+            // 18 seen somewhere far, and a new pass: the lookup builds its occupancy again.
             var memory = (VoxelResetOccupancy.Memory)
                 typeof(DirectGateway).GetField("_voxelResetMemory", flags)!.GetValue(gateway)!;
             lock (memory)
@@ -426,8 +427,17 @@ internal static partial class SelfTest
                 [
                     [1e6, 0, 0, 10],
                 ];
+            typeof(DirectGateway)
+                .GetProperty("_lastPartitionReports", flags)!
+                .SetValue(
+                    gateway,
+                    (DateTime.UtcNow.AddTicks(1), Array.Empty<(string, PartitionReport)>())
+                );
             Assert(Placement("0.5") == "{\"Coverage\":\"Offline\",\"Partition\":17,\"Node\":null}");
             Assert(Placement("1e9") == "{\"Coverage\":\"None\",\"Partition\":0,\"Node\":null}");
+            // 19 claimed since, never seen: the live partitions changed, so the occupancy is built again, incomplete.
+            registry.ClaimPartition(19, node.Node, node.Epoch, 0);
+            Assert(Placement("1e9") == "Unavailable");
             // Within a second's window (a second, if the test crosses into it), the budget runs out.
             int lookups = 0;
             while (lookups <= PluginLocate.PerPluginPerSecond && Placement("1e9") != "Capacity")

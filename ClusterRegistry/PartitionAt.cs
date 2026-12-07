@@ -28,35 +28,56 @@ internal static class PartitionAt
     internal const double MaxCoordinate = 1e12;
 
     /// <summary>The partition at a position in a built occupancy. <paramref name="syncDistance"/> is the envelope of an
-    /// occupant without a report row; <paramref name="partial"/> is why the newest pass was partial, passed through.
-    /// <paramref name="radius"/> makes the position a sphere (PluginSdk LocatePointAsync): it covers when it touches an
-    /// envelope, and Distance is from its surface.</summary>
+    /// occupant without a report row; <paramref name="partial"/> is why the newest pass was partial, passed through.</summary>
     internal static Admin.PartitionAtPosition Locate(
         double x,
         double y,
         double z,
         VoxelResetOccupancy occupancy,
         double syncDistance,
-        string? partial,
-        double radius = 0
+        string? partial
+    ) => Pick(occupancy, Measure(occupancy, x, y, z, 0, syncDistance), partial);
+
+    /// <summary>Each occupant with spheres and how far a sphere of <paramref name="radius"/> at a position is outside its
+    /// envelope: below 0 when it touches it. The query's position is a point; PluginSdk LocatePointAsync asks for a
+    /// sphere and reads the measures again (PluginLocate.Answer).</summary>
+    internal static Measured[] Measure(
+        VoxelResetOccupancy occupancy,
+        double x,
+        double y,
+        double z,
+        double radius,
+        double syncDistance
+    ) =>
+        [
+            .. occupancy
+                .Occupants.Where(o => o.Spheres.Length > 0)
+                .Select(o =>
+                {
+                    double envelope = o.Envelope ?? syncDistance;
+                    double gap = o.Spheres.Min(s => Distance(x, y, z, s[0], s[1], s[2]) - s[3]);
+                    return new Measured(o, gap - envelope - radius, envelope);
+                }),
+        ];
+
+    /// <summary>The partition at a measured position.</summary>
+    internal static Admin.PartitionAtPosition Pick(
+        VoxelResetOccupancy occupancy,
+        Measured[] measured,
+        string? partial
     )
     {
-        Candidate? found = occupancy
-            .Occupants.Where(o => o.Spheres.Length > 0 && !o.Fast)
-            .Select(o => new Candidate(
-                o.Id,
-                o.Offline,
-                o.Node,
-                Gap(o, x, y, z, radius, syncDistance),
-                o.Envelope ?? syncDistance
-            ))
+        Measured? found = measured
+            .Where(m => !m.Occupant.Fast)
             // Covered on a node in the pass, then covered elsewhere, then the rest; nearest within each, the lower id on a tie.
-            .MinBy(c => (c.Distance < 0 ? (c.Node != null ? 0 : 1) : 2, c.Distance, c.Id));
+            .MinBy(m =>
+                (m.Distance < 0 ? (m.Occupant.Node != null ? 0 : 1) : 2, m.Distance, m.Occupant.Id)
+            );
         return new(
             found?.Distance < 0,
-            found?.Id,
-            found?.Offline == true,
-            found?.Node,
+            found?.Occupant.Id,
+            found?.Occupant.Offline == true,
+            found?.Occupant.Node,
             found?.Distance,
             found?.Envelope,
             occupancy.AgeSeconds,
@@ -66,24 +87,8 @@ internal static class PartitionAt
         );
     }
 
-    /// <summary>How far a sphere of <paramref name="radius"/> at a position is outside an occupant's envelope: below 0
-    /// when it touches it. The occupant has spheres.</summary>
-    internal static double Gap(
-        VoxelResetOccupancy.Occupant occupant,
-        double x,
-        double y,
-        double z,
-        double radius,
-        double syncDistance
-    ) =>
-        occupant.Spheres.Min(s => Distance(x, y, z, s[0], s[1], s[2]) - s[3])
-        - (occupant.Envelope ?? syncDistance)
-        - radius;
-
-    private sealed record Candidate(
-        ulong Id,
-        bool Offline,
-        string? Node,
+    internal sealed record Measured(
+        VoxelResetOccupancy.Occupant Occupant,
         double Distance,
         double Envelope
     );
@@ -114,18 +119,50 @@ internal sealed partial class DirectGateway
             )
             : null;
 
-    /// <summary>partitionAt=v1's occupancy now, or null without a registry or before the first complete report
-    /// pass.</summary>
-    private VoxelResetOccupancy? OccupancyNow() =>
-        _registry is { } registry && _lastPartitionReports is { } pass
-            ? VoxelResetOccupancy.Build(
-                DateTime.UtcNow,
-                pass,
-                OfflineRowsNow().Partitions,
-                registry.LivePartitions(),
-                _voxelResetMemory
+    private readonly object _occupancyLock = new();
+    private (
+        DateTime At,
+        long Revision,
+        VoxelResetOccupancy.LivePartition[] Live,
+        VoxelResetOccupancy Occupancy
+    )? _occupancy;
+
+    /// <summary>partitionAt=v1's occupancy now, or null without a registry or before the first complete report pass.
+    /// Built again only when the pass, the offline table or the live partitions changed: with the same inputs a build
+    /// differs only in its age.</summary>
+    private VoxelResetOccupancy? OccupancyNow()
+    {
+        if (_registry is not { } registry || _lastPartitionReports is not { } pass)
+            return null;
+        OfflineTable offline = OfflineRowsNow();
+        VoxelResetOccupancy.LivePartition[] live = registry.LivePartitions();
+        DateTime now = DateTime.UtcNow;
+        lock (_occupancyLock)
+        {
+            if (
+                _occupancy is not { } built
+                || built.At != pass.At
+                || built.Revision != offline.Revision
+                || !built.Live.SequenceEqual(live)
             )
-            : null;
+                _occupancy = built = (
+                    pass.At,
+                    offline.Revision,
+                    live,
+                    VoxelResetOccupancy.Build(
+                        now,
+                        pass,
+                        offline.Partitions,
+                        live,
+                        _voxelResetMemory
+                    )
+                );
+            return built.Occupancy with
+            {
+                AgeSeconds = Math.Round(Math.Max(0, (now - pass.At).TotalSeconds), 1),
+            };
+        }
+    }
 
     private readonly object _offlineRowsLock = new();
     private OfflineTable _offlineRows = new(0, false, []);

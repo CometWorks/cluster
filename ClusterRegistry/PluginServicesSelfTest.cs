@@ -208,8 +208,15 @@ internal static partial class SelfTest
                     new VoxelResetOccupancy.Memory()
                 );
             const double speed = 100;
-            Admin.PartitionAtPosition Found(double x, double radius = 0) =>
-                PartitionAt.Locate(x, 0, 0, Occupancy(), 3000, null, radius);
+            Admin.PartitionAtPosition Found(double x, double radius = 0)
+            {
+                var occupancy = Occupancy();
+                return PartitionAt.Pick(
+                    occupancy,
+                    PartitionAt.Measure(occupancy, x, 0, 0, radius, 3000),
+                    null
+                );
+            }
             bool Answers(
                 double x,
                 double age = 0,
