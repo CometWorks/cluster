@@ -158,7 +158,7 @@ internal static class BotShipCleaner
     /// <summary>Test seam: set a grid's last use, as if it had been carried in.</summary>
     internal static void SetLastUse(long entityId, long lastUse) => m_lastUse[entityId] = lastUse;
 
-    private static SteamIdRanges Bots()
+    internal static SteamIdRanges Bots()
     {
         string text = ClusterConfig.Get("cleanup.botSteamIds");
         if (text != m_botsText)
@@ -203,28 +203,11 @@ internal static class BotShipCleaner
 
     /// <summary>
     /// Every player who is no bot of <paramref name="bots"/>: the cluster position registry's (a viewed camera, ClientId 0,
-    /// counts: its viewer is unknown) and this node's online players at their exact positions.
+    /// counts: its viewer is unknown) and this node's online players at their exact positions. The NPC sweep's visitors
+    /// too (SE-2481).
     /// </summary>
-    internal static List<Vector3D> HumanPositions(SteamIdRanges bots)
-    {
-        var positions = new List<Vector3D>();
-        foreach (ClusterPlayerPosition player in PositionRegistryService.Players)
-            if (!bots.Contains(player.ClientId))
-                positions.Add(new Vector3D(player.X, player.Y, player.Z));
-        foreach (MyPlayer player in MySession.Static.Players.GetOnlinePlayers())
-        {
-            if (bots.Contains(player.Id.SteamId))
-                continue;
-            if (
-                player.Controller?.ControlledEntity?.Entity is MyEntity controlled
-                && controlled.PositionComp != null
-            )
-                positions.Add(controlled.PositionComp.GetPosition());
-            else if (player.Character?.PositionComp != null)
-                positions.Add(player.Character.PositionComp.GetPosition());
-        }
-        return positions;
-    }
+    internal static List<Vector3D> HumanPositions(SteamIdRanges bots) =>
+        People().Where(person => !bots.Contains(person.Steam)).Select(person => person.At).ToList();
 
     /// <summary>
     /// Every player and viewed camera the cluster position registry knows, plus this node's online players at their exact
