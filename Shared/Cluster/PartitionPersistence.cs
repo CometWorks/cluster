@@ -6606,6 +6606,13 @@ internal sealed partial class PartitionPersistence
             PartitionSaveFile.MergeEntities(entities, selected, null);
             if (save.Profiles != null)
                 offlineProfiles.Add((save.Profiles, selected.Select(e => e.EntityId).ToHashSet()));
+            // SE-1923: a body from a save older than a courier's grant lacks the package; checked once it is loaded.
+            foreach (MyObjectBuilder_Character character in CharactersIn(selected))
+                ContractLedger.CharacterRecovered(
+                    character.OwningPlayerIdentityId ?? 0,
+                    character.EntityId,
+                    save.ClusterTime
+                );
         }
         long readMs = phase.ElapsedMilliseconds;
         int saved = entities.Count;
@@ -6723,7 +6730,10 @@ internal sealed partial class PartitionPersistence
                 Claim = recovery,
                 Entities = entities,
                 Saved = saved,
-                Stage = ClusterControlServer.BeginRecoveryStage(entities.Values),
+                Stage = ClusterControlServer.BeginRecoveryStage(
+                    entities.Values,
+                    recovery.Partition
+                ),
                 PrepareMs = phase.ElapsedMilliseconds,
                 Times =
                     "read "

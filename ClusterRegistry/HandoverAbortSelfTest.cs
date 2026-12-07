@@ -1676,6 +1676,33 @@ internal static partial class SelfTest
                 "reconciliation reached a node after the persistence failure"
             );
         }
+        // The registry flush on commit (#318): the Commit's own flush fails, so memory says Committed while the disk
+        // does not. The cleanup must not take that for a commit: no target discard, no source release or thaw.
+        using (
+            var committing = new ScriptedHandover((call, _) => call == "target status" ? 404 : 200)
+        )
+        {
+            committing.Registry.TestFaultOnCommitted = new IOException(
+                "injected commit flush failure"
+            );
+            Exception? failure = committing.Handover();
+            Console.WriteLine(
+                $"handover-persistence-fail-closed: commit flush: failure={failure?.GetType().Name ?? "none"} "
+                    + $"calls=[{string.Join(", ", committing.Calls)}]"
+            );
+            Check(failure != null, "the handover with a failed commit flush did not fail");
+            Check(committing.Registry.PersistenceFailed, "the failed commit flush was not seen");
+            string[] cleanup = ["target discard", "target commit", "source thaw", "source release"];
+            Check(
+                cleanup.All(call => committing.Count(call) == 0),
+                "a handover whose commit flush failed reached a node"
+            );
+            committing.Reconcile();
+            Check(
+                cleanup.All(call => committing.Count(call) == 0),
+                "reconciliation reached a node after the failed commit flush"
+            );
+        }
     }
 
     private static void TestHandoverCutKeepsClient()

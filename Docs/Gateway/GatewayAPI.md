@@ -57,10 +57,10 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   or at the least-loaded serving node). `/registry/partitions` rows carry `Offline`; `/registry/status`
   carries `offlinePartitions`.
 - **Offline grids** (SE-810): `GET /registry/partitions/offline/grids[?owner=<identityId>]` answers
-  `{unknown, grids: [{partition, offlineAt, grid: {id, n, l, s, b, x, y, z, o, m, g, f, p, t}}]}`: every grid of the offline
+  `{unknown, grids: [{partition, offlineAt, grid: {id, n, l, s, b, x, y, z, o, m, g, mg, f, p, t, u}}]}`: every grid of the offline
   partitions, or those with that big owner, as it was at the freeze (name, large, static, blocks, position, big owners,
-  mass of its blocks in kg without cargo or tank fill, physical group = its smallest entity id, a functional terminal block, a working power source, a registered
-  station), without loading anything. A row read back from a Final has no m, g, f, p or t: unknown, not false. `OfflineRequest.Grids` carries them in; they stay out of the proxy table. `unknown` counts the rows
+  mass of its blocks in kg without cargo or tank fill, physical group (connectors and landing gear too) and mechanical group (rotors, pistons and hinges: one ship, SE-2492), each its smallest entity id, a functional terminal block, a working power source, a registered
+  station), without loading anything. A row read back from a Final has no m, g, mg, f, p or t: unknown, not false. `OfflineRequest.Grids` carries them in; they stay out of the proxy table. `unknown` counts the rows
   whose grids aren't known yet: they went offline from a node that predates the field. The nodes fill those in from
   the Final, one row per node every `offline.gridBackfillSeconds`, with `GET .../grids/missing?after=&limit=` and `POST .../grids`.
   A row a load has claimed is listed until it drops, so prefer what the nodes report for the same id.
@@ -114,7 +114,9 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   (`?withdraw=1`, T-0399: a holder takes back a copy its scrub found unreadable), `/recovery`), `GET|POST /registry/global-journal`
   (#1318: the World Authority appends each banking, faction, identity, player-binding and time-of-day command before it
   answers it, fenced like a global save; a replacement reads `?after=<restored ledger order>` and replays them; memory
-  only, 16384 entries), `GET|POST /registry/snapshots`(+`/online`), `GET /registry/lineage`,
+  only, 16384 entries. SE-2414: both answers name this process (`instance`); an append with `?instance=` of another
+  process is refused with 412, and the World Authority then appends its entries since its last registered save again;
+  `?droppedThrough=` reports what it no longer held, and a replacement replays nothing after such a hole), `GET|POST /registry/snapshots`(+`/online`), `GET /registry/lineage`,
   `GET|POST /registry/retention`, `GET /registry/deletions`, `POST /registry/deletions/ack`,
   `POST /registry/checkpoint`, `POST /registry/rebuild`, `GET|POST /registry/quarantine`,
   `GET|POST /registry/replicas`, `POST /registry/recoveries/claim`
