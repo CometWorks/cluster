@@ -23,9 +23,11 @@ public static class MyContractSeams
     // Fail's punishOwner).
     public static Func<MyContract, string, bool, bool> ClusterTrySettle;
 
-    // SE-2209: brackets Finish/Fail, so what the transition sends waits for its settlement.
+    // SE-2209, SE-2334: brackets Finish/Fail, so what the transition sends waits for its settlement (async path) and
+    // the journal entry of a blocking settlement closes when it ended. Begin returns the state End gets back, with the
+    // exception the transition threw.
     public static Func<object> ClusterSettleBegin;
-    public static Action<object> ClusterSettleEnd;
+    public static Action<object, Exception> ClusterSettleEnd;
 
     // An accepted contract changed without a terminal transition: its condition finished, an owner joined or left.
     public static Action<MyContract> ClusterChanged;
