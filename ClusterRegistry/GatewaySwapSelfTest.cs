@@ -45,6 +45,27 @@ internal static partial class SelfTest
             );
             using (GatewayRegistry registry = Open(deployment))
             {
+                Check(
+                    Throws<IOException>(() =>
+                        DirectGateway.AuthorizedExit(
+                            registry,
+                            candidate.Revision,
+                            () => throw new IOException("the swap marker")
+                        )
+                    ),
+                    "a step after the authorization fails the swap"
+                );
+                Check(
+                    registry.GatewayRevision == null,
+                    "SE-2418: a failed swap authorizes nothing"
+                );
+            }
+            Check(
+                Throws<RegistryConflictException>(() => Open(candidate).Dispose()),
+                "SE-2418: after a failed swap the candidate still needs a swap"
+            );
+            using (GatewayRegistry registry = Open(deployment))
+            {
                 registry.AuthorizeGatewayRevision(candidate.Revision);
                 Check(
                     registry.GatewayRevision == candidate.Revision,
@@ -63,6 +84,23 @@ internal static partial class SelfTest
                 );
             }
             using (Open(candidate)) { } // a restart of the swapped Gateway keeps it
+            using (GatewayRegistry registry = Open(candidate))
+            {
+                Check(
+                    Throws<IOException>(() =>
+                        DirectGateway.AuthorizedExit(
+                            registry,
+                            "config-other",
+                            () => throw new IOException("the swap marker")
+                        )
+                    ),
+                    "a step after the authorization fails the swap"
+                );
+                Check(
+                    registry.GatewayRevision == candidate.Revision,
+                    "SE-2418: a failed swap of a swapped Gateway keeps its own authorization"
+                );
+            }
             using (GatewayRegistry registry = Open(deployment))
                 Check(registry.GatewayRevision == null, "the swap back clears it");
             Check(

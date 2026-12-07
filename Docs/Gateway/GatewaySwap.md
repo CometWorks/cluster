@@ -12,6 +12,9 @@ the World Authority keep running. Every client reconnects once, and its characte
 - **The global commands.** The command journal lives in the Gateway's memory only, and a command in flight to the
   World Authority goes through the Gateway. A swap therefore freezes the commands, has the World Authority write a
   global save after the last one, and the nodes send their unanswered commands again to the new process.
+  A Gateway restarted without a swap (a crash, a supervisor restart) has no such save. The World Authority sees the
+  new process in its heartbeat, or when the new process refuses an append meant for the old one, and appends its
+  entries since its last registered save to it again (SE-2414). Only a World Authority that dies before that loses them.
 - **The clients.** Their connections end with the process. The old Gateway sends each one the "host left" control
   message before it exits, so the client reconnects by itself.
 
