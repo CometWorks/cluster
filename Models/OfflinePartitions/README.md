@@ -31,6 +31,7 @@ The model found two defects on `main` and reproduces
 - `Shared/Cluster/PartitionPersistence.cs`: `LoadRecovery`, `RegistryLoop`, `Update` (the lost
   ownership queue), `ReleaseFailedRecoveries`, `RecoveryLoading`, `VoxelBehindHoldsClaims`;
   `PartitionPersistence.StagedRecovery.cs`: `AdoptRecovered`, `CompleteRecovery`, `FailRecovery`;
+  `ClusterControlServer.RecoveryStage.cs`: `ActivateRecoverySlice`, `ThawRecovery`;
   `SaveSequencePolicy.cs`
 - `Shared/Cluster/Offline/AccountingClock.cs`: `ReadFresh`, `Receive`, `Read`, `Ready`, `Update`,
   `Proposal`; `OfflineCompensation.cs`: `CaptureFor`, `BeginWake`, `Apply`
@@ -111,7 +112,7 @@ F1, F2 and SE-2211 stand as they were. No switch changed and the state space is 
 | `ReqExpires` | The request is not re-asserted for 60 s | `OfflineLoadRequestTtl` |
 | `Claim` | The recovery claim: a directed one for an offline row, any node for an unowned partition without a row | `RegistryLoop` (not while `VoxelBehindHoldsClaims`), `ClaimRecoveries`, `DirectedOfflineLoads` |
 | `WakeBegin` | Read the save; with a profile, wait for a ready clock and ask for the wake frame | `LoadRecovery`, `OfflineLoadReady`, `BeginWake` |
-| `WakeCommit` | Settle the profile from its freeze frame to the wake frame and create the entities. For a staged load this is the last slice | `LoadRecovery`, `OfflineCompensation.Apply`, `AdoptRecovered`, `CompleteRecovery` |
+| `WakeCommit` | Settle the profile from its freeze frame to the wake frame and create the entities. For a staged load this is the last slice, which also thaws what the earlier slices Added frozen (SE-2432) | `LoadRecovery`, `OfflineCompensation.Apply`, `ActivateRecoverySlice` (`ThawRecovery`, `LandingGearRelock`), `AdoptRecovered`, `CompleteRecovery` |
 | `NodeSave` | A save of the live copy is registered, without a profile, under an id of its own | `AdoptRecovered` (the Final right after a load), the periodic capture (none while `RecoveryLoading`), `RegisterSave`, `SaveSequencePolicy` |
 | `RegHeartbeat` | The owner reports the loaded partition with members: the row ends. A claim still loading is reported at zero members | `RegistryLoop` (`Ownerships`), `Heartbeat`, `DropOfflineRow("loaded on ...")` |
 | `RegSettle` | A row claimed 5 minutes ago and never reported is dropped | `SettleOfflineRows` |

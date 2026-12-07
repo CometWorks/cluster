@@ -70,7 +70,11 @@ internal static class StorePaymentJournal
         [property: System.Text.Json.Serialization.JsonIgnore(
             Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
         )]
-            string SettlePayload = null
+            string SettlePayload = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(
+            Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
+        )]
+            string SettleContract = null
     );
 
     /// <summary><paramref name="Reserved"/>: the reserve leg is known to have applied, so only the refund is left.</summary>
@@ -111,6 +115,20 @@ internal static class StorePaymentJournal
         Append(new Entry("settle", operation, Guid.Empty, 0, 0, SettlePayload: payload));
 
     internal static void CloseSettleGate(Guid operation) => Close(operation);
+
+    /// <summary>SE-2334: a blocking contract settlement about to be sent; <see cref="Close"/> ends it.</summary>
+    internal static void OpenSettlement(Guid operation, string payload, string contract) =>
+        Append(
+            new Entry(
+                "settle-sync",
+                operation,
+                Guid.Empty,
+                0,
+                0,
+                SettlePayload: payload,
+                SettleContract: contract
+            )
+        );
 
     internal static void CommitWithoutDeposit(Guid operation) =>
         Append(new Entry("contract", Guid.Empty, Guid.Empty, 0, 0, ContractOperation: operation));
@@ -435,6 +453,31 @@ internal static class StorePaymentJournal
             .Where(entry => entry.Op == "closed")
             .Select(entry => entry.ReserveId)
             .ToHashSet();
+        // SE-2334: settlements the node asked for and whose transition it never saw end.
+        foreach (
+            Entry entry in entries.Where(entry =>
+                entry.Op == "settle-sync" && !closed.Contains(entry.ReserveId)
+            )
+        )
+        {
+            try
+            {
+                ContractLedger.RestoreSettlement(
+                    entry.ReserveId,
+                    entry.SettlePayload,
+                    entry.SettleContract
+                );
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine(
+                    "[ClusterPlugin] ERROR: journaled contract settlement unreadable operation="
+                        + entry.ReserveId
+                        + " error="
+                        + exception.Message
+                );
+            }
+        }
         Dictionary<Guid, Entry> commits = entries
             .Where(entry => entry.Op == "commit")
             .GroupBy(entry => entry.ReserveId)
