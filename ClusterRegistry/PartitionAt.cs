@@ -109,7 +109,7 @@ internal sealed partial class DirectGateway
     /// <summary>partitionAt=v1: the partition at a position now, or null without a registry or before the first
     /// complete report pass.</summary>
     internal Admin.PartitionAtPosition? PartitionAtNow(double x, double y, double z) =>
-        OccupancyNow() is var (occupancy, _)
+        OccupancyNow() is { } occupancy
             ? PartitionAt.Locate(
                 x,
                 y,
@@ -129,10 +129,10 @@ internal sealed partial class DirectGateway
         VoxelResetOccupancy Occupancy
     )? _occupancy;
 
-    /// <summary>partitionAt=v1's occupancy now, or null without a registry or before the first complete report pass,
-    /// with the envelope its pass's nodes simulate a partition with, D + m. Built again only when the pass, the offline
-    /// table or the live partitions changed: with the same inputs a build differs only in its age.</summary>
-    private (VoxelResetOccupancy Occupancy, double Simulated)? OccupancyNow()
+    /// <summary>partitionAt=v1's occupancy now, or null without a registry or before the first complete report pass.
+    /// Built again only when the pass, the offline table or the live partitions changed: with the same inputs a build
+    /// differs only in its age.</summary>
+    private VoxelResetOccupancy? OccupancyNow()
     {
         if (_registry is not { } registry)
             return null;
@@ -166,15 +166,10 @@ internal sealed partial class DirectGateway
                     )
                 );
             // Unrounded: the lookup's reach reads it; the admin query rounds it (Locate).
-            return (
-                built.Occupancy with
-                {
-                    AgeSeconds = Math.Max(0, (now - built.At).TotalSeconds),
-                },
-                pass.Reports.Select(r => r.Report.SyncDistance + r.Report.Margin)
-                    .DefaultIfEmpty(_options.Admission!.SyncDistance)
-                    .Max()
-            );
+            return built.Occupancy with
+            {
+                AgeSeconds = Math.Max(0, (now - built.At).TotalSeconds),
+            };
         }
     }
 

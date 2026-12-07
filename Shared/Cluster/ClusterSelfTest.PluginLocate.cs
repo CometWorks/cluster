@@ -23,7 +23,7 @@ internal static partial class ClusterSelfTest
             PluginServices.LocatedPlacement(
                 new PluginResult { Code = PluginResultCode.Success, Payload = payload }
             );
-        var online = Reply(PluginLocateWire.Online(42, "node-1"));
+        var online = Reply(PluginLocateWire.Reply(PluginLocateWire.Coverage.Online, 42, "node-1"));
         Check(
             online
                 is {
@@ -36,7 +36,7 @@ internal static partial class ClusterSelfTest
             "Online names the owner and targets the partition"
         );
         Check(
-            Reply(PluginLocateWire.Offline(44))
+            Reply(PluginLocateWire.Reply(PluginLocateWire.Coverage.Offline, 44, null))
                 is {
                     Code: PluginResultCode.Success,
                     Coverage: PluginPointCoverage.Offline,
@@ -47,7 +47,7 @@ internal static partial class ClusterSelfTest
             "Offline names the partition only"
         );
         Check(
-            Reply(PluginLocateWire.None())
+            Reply(PluginLocateWire.Reply(PluginLocateWire.Coverage.None, 0, null))
                 is {
                     Code: PluginResultCode.Success,
                     Coverage: PluginPointCoverage.None,

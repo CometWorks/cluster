@@ -16,27 +16,23 @@ internal sealed partial class PluginServices : IPluginClusterLocateProvider
         Vector3D position,
         double radius,
         CancellationToken cancellationToken
-    ) =>
-        !PluginRecordStore.ValidName(plugin)
-        || !PluginLocateWire.Valid(position.X, position.Y, position.Z, radius)
-            ? PluginPointPlacement.Failure(PluginResultCode.Invalid)
-            : LocatedPlacement(
-                await ExecuteAsync(
-                        new PluginRequest
-                        {
-                            Action = "locate",
-                            Plugin = plugin,
-                            Payload = PluginLocateWire.Request(
-                                position.X,
-                                position.Y,
-                                position.Z,
-                                radius
-                            ),
-                        },
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false)
-            );
+    )
+    {
+        if (
+            !PluginRecordStore.ValidName(plugin)
+            || !PluginLocateWire.Valid(position.X, position.Y, position.Z, radius)
+        )
+            return PluginPointPlacement.Failure(PluginResultCode.Invalid);
+        var request = new PluginRequest
+        {
+            Action = "locate",
+            Plugin = plugin,
+            Payload = PluginLocateWire.Request(position.X, position.Y, position.Z, radius),
+        };
+        return LocatedPlacement(
+            await ExecuteAsync(request, cancellationToken).ConfigureAwait(false)
+        );
+    }
 
     /// <summary>The "locate" reply as a placement; a malformed one is Unavailable, and an Invalid is Unsupported.</summary>
     internal static PluginPointPlacement LocatedPlacement(PluginResult result) =>

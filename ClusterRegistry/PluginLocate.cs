@@ -30,8 +30,8 @@ internal static class PluginLocate
     /// <para>Offline or None: every live partition has a known position (Complete), and no online partition could
     /// have reached the sphere since the pass, moving at <paramref name="maxSpeed"/> (a fast one at its own speed).
     /// Offline rows do not move, unless a node has claimed one. A partition the pass does not list (remembered, or an
-    /// offline row a node may have claimed) is near within <paramref name="simulated"/>, the D + m its node simulates
-    /// it with, not just D. A fast partition never covers, as in partitionAt=v1.</para>
+    /// offline row a node may have claimed) is near within the D + m a node may simulate it with (Simulated), not just
+    /// D. A fast partition never covers, as in partitionAt=v1.</para>
     /// <para>The pass is the last complete one, so while any node is silent it ages for all, and the refused space
     /// grows around every online partition.</para>
     /// </summary>
@@ -42,10 +42,10 @@ internal static class PluginLocate
         double z,
         double radius,
         double syncDistance,
-        double simulated,
         double maxSpeed
     )
     {
+        double simulated = occupancy.Simulated ?? syncDistance;
         PartitionAt.Measured[] measured = PartitionAt.Measure(occupancy, x, y, z, radius);
         // Picked among the partitions the pass lists (Envelope) and the offline rows: one only remembered where it was
         // last seen names no simulated space, but still counts as near below.
@@ -105,7 +105,7 @@ internal sealed partial class DirectGateway
         if (!_pluginLocates.Accept(request.Plugin, DateTimeOffset.UtcNow))
             return PluginResult.Failure(PluginResultCode.Capacity);
         return
-            OccupancyNow() is var (occupancy, simulated)
+            OccupancyNow() is { } occupancy
             && PluginLocate.Answer(
                 occupancy,
                 x,
@@ -114,7 +114,6 @@ internal sealed partial class DirectGateway
                 radius,
                 // A registry is built only with an admission (the constructor).
                 _options.Admission!.SyncDistance,
-                simulated,
                 LookaheadMaxSpeed
             )
                 is { } found
@@ -160,15 +159,13 @@ internal sealed partial class GatewayRegistry
             )
         )
             return PluginResult.Failure(PluginResultCode.Unavailable);
-        if (found.Coverage == PluginLocateWire.Coverage.None)
-            return Placement(PluginLocateWire.None());
-        if (found.Coverage == PluginLocateWire.Coverage.Offline)
-            return Placement(PluginLocateWire.Offline(found.Partition));
+        if (found.Coverage != PluginLocateWire.Coverage.Online)
+            return Placement(PluginLocateWire.Reply(found.Coverage, found.Partition, null));
         var owner = ResolvePluginOwner(
             new PluginTarget { Kind = PluginTargetKind.Partition, Partition = found.Partition }
         );
         return owner.Code == PluginResultCode.Success
-            ? Placement(PluginLocateWire.Online(found.Partition, owner.Owner.Node))
+            ? Placement(PluginLocateWire.Reply(found.Coverage, found.Partition, owner.Owner.Node))
             : PluginResult.Failure(PluginResultCode.Unavailable);
 
         static PluginResult Placement(byte[] payload) =>

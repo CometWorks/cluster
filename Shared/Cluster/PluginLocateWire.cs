@@ -45,38 +45,35 @@ internal static class PluginLocateWire
         Offline,
     }
 
-    internal static byte[] Online(ulong partition, string node) =>
-        Reply(Coverage.Online, partition, node);
-
-    internal static byte[] Offline(ulong partition) => Reply(Coverage.Offline, partition, null);
-
-    internal static byte[] None() => Reply(Coverage.None, 0, null);
-
-    private static byte[] Reply(Coverage coverage, ulong partition, string? node) =>
+    /// <summary>The reply: the partition 0 for None, the node the owner's for Online only (ReadReply).</summary>
+    internal static byte[] Reply(Coverage coverage, ulong partition, string? node) =>
         JsonSerializer.SerializeToUtf8Bytes(new Placement(coverage.ToString(), partition, node));
 
     /// <summary>The reply's coverage, partition and node, or null when it is malformed (a coverage not named exactly)
     /// or not shaped as its coverage says.</summary>
-    internal static (Coverage Coverage, ulong Partition, string? Node)? ReadReply(
-        byte[]? payload
-    ) =>
-        Read<Placement>(payload) is { Coverage: string name, Partition: ulong partition } reply
-        && name switch
+    internal static (Coverage Coverage, ulong Partition, string? Node)? ReadReply(byte[]? payload)
+    {
+        if (
+            Read<Placement>(payload)
+            is not { Coverage: string name, Partition: ulong partition } reply
+        )
+            return null;
+        Coverage? coverage = name switch
         {
             nameof(Coverage.Online) => Coverage.Online,
             nameof(Coverage.Offline) => Coverage.Offline,
             nameof(Coverage.None) => Coverage.None,
-            _ => (Coverage?)null,
-        }
-            is { } coverage
-        && coverage switch
+            _ => null,
+        };
+        bool shaped = coverage switch
         {
             Coverage.Online => partition != 0 && reply.Node != null,
             Coverage.Offline => partition != 0 && reply.Node == null,
-            _ => partition == 0 && reply.Node == null,
-        }
-            ? (coverage, partition, reply.Node)
-            : null;
+            Coverage.None => partition == 0 && reply.Node == null,
+            _ => false,
+        };
+        return shaped ? (coverage!.Value, partition, reply.Node) : null;
+    }
 
     private static T? Read<T>(byte[]? payload)
         where T : class

@@ -85,9 +85,7 @@ internal static partial class SelfTest
                 double x,
                 double age = 0,
                 VoxelResetOccupancy.LivePartition[]? live = null
-            ) =>
-                PluginLocate.Answer(Occupancy(age, live), x, 0, 0, 0, 3000, 4000, speed)
-                    is not null;
+            ) => PluginLocate.Answer(Occupancy(age, live), x, 0, 0, 0, 3000, speed) is not null;
             PluginResult Locate(double x, long? incarnation = null) =>
                 registry.LocatePlugin(
                     new PluginRequest
@@ -97,7 +95,7 @@ internal static partial class SelfTest
                         Node = first.Node,
                         Incarnation = incarnation ?? first.Epoch,
                     },
-                    PluginLocate.Answer(Occupancy(), x, 0, 0, 0, 3000, 4000, speed)!
+                    PluginLocate.Answer(Occupancy(), x, 0, 0, 0, 3000, speed)!
                 );
             string Placement(double x)
             {
@@ -169,7 +167,6 @@ internal static partial class SelfTest
                     0,
                     0,
                     3000,
-                    4000,
                     speed
                 )
                     is not null;
@@ -203,7 +200,6 @@ internal static partial class SelfTest
                     0,
                     0,
                     3000,
-                    4000,
                     speed
                 );
             Assert(Remembered(20_000) is null);
@@ -237,7 +233,6 @@ internal static partial class SelfTest
                     0,
                     0,
                     3000,
-                    4000,
                     speed
                 )
                     is { Coverage: PluginLocateWire.Coverage.None, OfflineNear: [60] }
@@ -284,8 +279,9 @@ internal static partial class SelfTest
                     == (PluginLocateWire.Coverage.None, 0UL, null)
             );
             Assert(
-                PluginLocateWire.ReadReply(PluginLocateWire.Offline(44))
-                    == (PluginLocateWire.Coverage.Offline, 44UL, null)
+                PluginLocateWire.ReadReply(
+                    PluginLocateWire.Reply(PluginLocateWire.Coverage.Offline, 44, null)
+                ) == (PluginLocateWire.Coverage.Offline, 44UL, null)
             );
             foreach (
                 string malformed in new[]
