@@ -67,12 +67,7 @@ internal static class PartitionAt
         string? partial
     )
     {
-        Measured? found = measured
-            .Where(m => !m.Occupant.Fast)
-            // Covered on a node in the pass, then covered elsewhere, then the rest; nearest within each, the lower id on a tie.
-            .MinBy(m =>
-                (m.Distance < 0 ? (m.Occupant.Node != null ? 0 : 1) : 2, m.Distance, m.Occupant.Id)
-            );
+        Measured? found = Best(measured);
         return new(
             found?.Distance < 0,
             found?.Occupant.Id,
@@ -86,6 +81,15 @@ internal static class PartitionAt
             partial
         );
     }
+
+    /// <summary>The occupant the rule picks: covered on a node in the pass, then covered elsewhere, then the rest;
+    /// nearest within each, the lower id on a tie. A fast one never.</summary>
+    internal static Measured? Best(Measured[] measured) =>
+        measured
+            .Where(m => !m.Occupant.Fast)
+            .MinBy(m =>
+                (m.Distance < 0 ? (m.Occupant.Node != null ? 0 : 1) : 2, m.Distance, m.Occupant.Id)
+            );
 
     internal sealed record Measured(
         VoxelResetOccupancy.Occupant Occupant,

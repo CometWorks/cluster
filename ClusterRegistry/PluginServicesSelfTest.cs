@@ -271,11 +271,12 @@ internal static partial class SelfTest
             Assert(!Answers(50_000, age: 600)); // 43 may have moved onto 44.
             Assert(Answers(57_000, age: 60)); // Next to 46, which does not move.
             Assert(!Answers(50_000, live: [.. registry.LivePartitions(), new(99, null, false)])); // 99 may cover it.
-            // Fast: 45 never covers, but no answer may say nobody simulates it.
-            Assert(
+            // Fast: 45, alone at 0 m at 2000 m/s, never covers, but no answer may say nobody simulates it, nor anything
+            // it could have reached at its speed: 7010 m is 3000 m past its envelope.
+            bool FastAnswers(double x, double age) =>
                 PluginLocate.Answer(
                     VoxelResetOccupancy.Build(
-                        now.UtcDateTime,
+                        now.UtcDateTime.AddSeconds(age),
                         (
                             now.UtcDateTime,
                             [
@@ -284,7 +285,7 @@ internal static partial class SelfTest
                                     new PartitionReport(
                                         3000,
                                         1000,
-                                        [Online(45, 0) with { Fast = true }],
+                                        [Online(45, 0) with { Fast = true, FastSpeed = 2000 }],
                                         0
                                     )
                                 ),
@@ -294,7 +295,31 @@ internal static partial class SelfTest
                         [],
                         new VoxelResetOccupancy.Memory()
                     ),
+                    x,
                     0,
+                    0,
+                    0,
+                    3000,
+                    speed
+                )
+                    is not null;
+            Assert(!FastAnswers(0, 0) && FastAnswers(7_010, 1) && !FastAnswers(7_010, 2));
+            // 47 is node-1's, but its report left it out: where it was last seen is no Online answer.
+            var seen = new VoxelResetOccupancy.Memory();
+            seen.LastSpheres[47] =
+            [
+                [20_000, 0, 0, 10],
+            ];
+            Assert(
+                PluginLocate.Answer(
+                    VoxelResetOccupancy.Build(
+                        now.UtcDateTime,
+                        pass,
+                        offline,
+                        [.. registry.LivePartitions(), new(47, first.Node, false)],
+                        seen
+                    ),
+                    20_000,
                     0,
                     0,
                     0,
@@ -340,8 +365,7 @@ internal static partial class SelfTest
             Assert(PluginLocateWire.ReadReply(Locate(1_000).Payload) == ("Online", 42UL, "node-1"));
             Assert(PluginLocateWire.ReadReply(Locate(1_000_000).Payload) == ("None", 0UL, null));
             Assert(
-                PluginLocateWire.ReadReply(PluginLocateWire.Reply("Offline", 44, null))
-                    == ("Offline", 44UL, null)
+                PluginLocateWire.ReadReply(PluginLocateWire.Offline(44)) == ("Offline", 44UL, null)
             );
             foreach (
                 string malformed in new[]

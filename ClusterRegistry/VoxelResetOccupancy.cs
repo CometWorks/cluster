@@ -31,14 +31,15 @@ internal sealed record VoxelResetOccupancy(
 
     /// <summary>partitionAt=v1: one partition's spheres as Build counts them. Node: the node that reported it, or for a
     /// remembered one its registry owner when that node is in the pass; null for an offline one. Envelope: D + m of the
-    /// report that listed it, null when remembered or offline. Fast: the report marks it fast.</summary>
+    /// report that listed it, null when remembered or offline. Fast: the report marks it fast, at FastSpeed.</summary>
     internal readonly record struct Occupant(
         ulong Id,
         string? Node,
         bool Offline,
         double[][] Spheres,
         double? Envelope,
-        bool Fast
+        bool Fast,
+        double FastSpeed = 0
     );
 
     /// <summary>partitionAt=v1: the partitions behind <see cref="Spheres"/>, one each.</summary>
@@ -114,7 +115,8 @@ internal sealed record VoxelResetOccupancy(
                     false,
                     rows,
                     report.SyncDistance + report.Margin,
-                    partition.Fast
+                    partition.Fast,
+                    partition.FastSpeed
                 )
             );
             memory.LastSpheres[partition.Id] = rows;

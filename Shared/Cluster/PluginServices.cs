@@ -501,14 +501,16 @@ internal sealed class PluginServices
     }
 
     /// <summary>The partition covering a sphere, from the gateway's "locate" (partitionAt=v1), budgeted per plugin. The
-    /// sphere is checked here as the Gateway checks it, so an Invalid from the Gateway is one from before "locate".</summary>
+    /// plugin and the sphere are checked here as the Gateway checks them, so an Invalid from the Gateway is one from
+    /// before "locate".</summary>
     public async Task<PluginPointPlacement> LocatePointAsync(
         string plugin,
         Vector3D position,
         double radius,
         CancellationToken cancellationToken
     ) =>
-        !PluginLocateWire.Valid(position.X, position.Y, position.Z, radius)
+        !PluginRecordStore.ValidName(plugin)
+        || !PluginLocateWire.Valid(position.X, position.Y, position.Z, radius)
             ? PluginPointPlacement.Failure(PluginResultCode.Invalid)
             : LocatedPlacement(
                 await ExecuteAsync(

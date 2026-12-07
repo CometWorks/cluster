@@ -20,12 +20,12 @@ internal static class PluginLocate
 
     /// <summary>
     /// The partition at the sphere in an occupancy, or null when the lookup may not answer, since a wrong answer would
-    /// let the caller act where another node simulates. Covered by an online partition: from a pass of the last
-    /// FreshSeconds, as the partition may have moved off and another on. Otherwise (Offline or None): only when every
-    /// live partition has a known position (Complete), and no online partition, moving at <paramref name="maxSpeed"/>
-    /// since its pass, could have reached the sphere; offline rows do not move, unless a node has claimed one. So an
-    /// old pass, as while a node is silent, refuses only near online partitions. A fast partition never covers, as in
-    /// partitionAt=v1, but counts here, from where it was reported.
+    /// let the caller act where another node simulates. Covered by an online partition: one the pass lists, from a pass
+    /// of the last FreshSeconds, as the partition may have moved off and another on. Otherwise (Offline or None): only
+    /// when every live partition has a known position (Complete), and no online partition, moving at
+    /// <paramref name="maxSpeed"/> (a fast one at its own speed) since its pass, could have reached the sphere; offline
+    /// rows do not move, unless a node has claimed one. So an old pass, as while a node is silent, refuses only near
+    /// online partitions. A fast partition never covers, as in partitionAt=v1.
     /// </summary>
     internal static Found? Answer(
         VoxelResetOccupancy occupancy,
@@ -45,13 +45,23 @@ internal static class PluginLocate
             radius,
             syncDistance
         );
-        var found = PartitionAt.Pick(occupancy, measured, null);
-        if (found is { Covered: true, Offline: false })
-            return found.AgeSeconds <= FreshSeconds ? new(found.Partition!.Value, true, []) : null;
-        double reach = found.AgeSeconds * maxSpeed;
-        var near = measured.Where(m => m.Distance < reach).Select(m => m.Occupant).ToArray();
-        return found.Complete && near.All(o => o.Offline)
-            ? new(found.Covered ? found.Partition!.Value : 0, false, [.. near.Select(o => o.Id)])
+        PartitionAt.Measured? best = PartitionAt.Best(measured);
+        if (best is { Distance: < 0, Occupant.Offline: false })
+            return occupancy.AgeSeconds <= FreshSeconds && best.Occupant.Envelope != null
+                ? new(best.Occupant.Id, true, [])
+                : null;
+        var near = measured
+            .Where(m =>
+                m.Distance < occupancy.AgeSeconds * Math.Max(maxSpeed, m.Occupant.FastSpeed)
+            )
+            .Select(m => m.Occupant)
+            .ToArray();
+        return occupancy.Complete && near.All(o => o.Offline)
+            ? new(
+                best is { Distance: < 0 } ? best.Occupant.Id : 0,
+                false,
+                [.. near.Select(o => o.Id)]
+            )
             : null;
     }
 }
@@ -127,21 +137,17 @@ internal sealed partial class GatewayRegistry
         )
             return PluginResult.Failure(PluginResultCode.Unavailable);
         if (found.Partition == 0)
-            return Placement("None", 0, null);
+            return Placement(PluginLocateWire.None());
         if (!found.Online)
-            return Placement("Offline", found.Partition, null);
+            return Placement(PluginLocateWire.Offline(found.Partition));
         var owner = ResolvePluginOwner(
             new PluginTarget { Kind = PluginTargetKind.Partition, Partition = found.Partition }
         );
         return owner.Code == PluginResultCode.Success
-            ? Placement("Online", found.Partition, owner.Owner.Node)
+            ? Placement(PluginLocateWire.Online(found.Partition, owner.Owner.Node))
             : PluginResult.Failure(PluginResultCode.Unavailable);
 
-        static PluginResult Placement(string coverage, ulong partition, string? node) =>
-            new()
-            {
-                Code = PluginResultCode.Success,
-                Payload = PluginLocateWire.Reply(coverage, partition, node),
-            };
+        static PluginResult Placement(byte[] payload) =>
+            new() { Code = PluginResultCode.Success, Payload = payload };
     }
 }

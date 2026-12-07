@@ -80,14 +80,14 @@ never answer. `Unsupported` is a cluster from before this command. A cluster wit
 `LocatePointAsync` asks the Gateway which partition covers a sphere (plugin operation `locate`), by the
 [partition at a position](AdminAPI.md#partition-at-a-position) rule, the sphere covering when it touches an envelope.
 `Online` names the partition's ready owner, which a `RequestAsync` to the partition reaches, and needs a pass of the
-last 15 s. `Offline` names only the partition, and `None` neither; both need a `complete` occupancy and no online
-partition within reach: its envelope plus as far as it could have moved since the pass, at `lookahead.maxSpeed`, so a
-silent node refuses only the space near its partitions. Offline rows do not move, but one a node has claimed counts as
-online until the node reports it loaded. A fast partition never covers, as in the rule, but counts here from where it
-was reported. Otherwise, and for a covering online partition with no ready owner, the answer is `Unavailable`. Past
-20 lookups a second for one plugin across the cluster, or 50 for all, the Gateway answers `Capacity`. A Gateway from
-before `locate` answers `Unsupported`; a sphere past 1e12 m, the query's bound, is `Invalid`. Needs PluginSdk
-contract 1.4.
+last 15 s that lists the partition. `Offline` names only the partition, and `None` neither; both need a `complete`
+occupancy and no online partition within reach: its envelope plus as far as it could have moved since the pass, at
+`lookahead.maxSpeed` or a fast partition's own speed, so a silent node refuses only the space near its partitions.
+Offline rows do not move, but one a node has claimed counts as online until the node reports it loaded. A fast
+partition never covers, as in the rule. Otherwise, and for a covering online partition with no ready owner, the answer
+is `Unavailable`. Past 20 lookups a second for one plugin across the cluster, or 50 for all, the Gateway answers
+`Capacity`. A Gateway from before `locate` answers `Unsupported`; an invalid plugin id, or a sphere past 1e12 m (the
+query's bound), is `Invalid`. Needs PluginSdk contract 1.4.
 
 CLI-launched unmanaged clusters have no executor node plan. Plugin stop/restart requests
 therefore return `Unavailable`; operators use the cluster CLI to stop/restart that fleet.

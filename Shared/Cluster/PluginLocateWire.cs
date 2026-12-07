@@ -37,7 +37,13 @@ internal static class PluginLocateWire
             ? (x, y, z, radius)
             : null;
 
-    internal static byte[] Reply(string coverage, ulong partition, string? node) =>
+    internal static byte[] Online(ulong partition, string node) => Reply("Online", partition, node);
+
+    internal static byte[] Offline(ulong partition) => Reply("Offline", partition, null);
+
+    internal static byte[] None() => Reply("None", 0, null);
+
+    private static byte[] Reply(string coverage, ulong partition, string? node) =>
         JsonSerializer.SerializeToUtf8Bytes(new Placement(coverage, partition, node));
 
     /// <summary>The reply's coverage, partition and node, or null when it is malformed or not shaped as its coverage
