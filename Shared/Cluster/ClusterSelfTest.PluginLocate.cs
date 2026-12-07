@@ -1,16 +1,16 @@
 using System;
 using System.Text;
+using ClusterProtocol;
 using PluginSdk.Clustering;
-using VRageMath;
 
 namespace ClusterPlugin;
 
 internal static partial class ClusterSelfTest
 {
     /// <summary>
-    /// PluginSdk LocatePointAsync on the node: the request's sphere as the Gateway reads it, the Gateway's replies
-    /// (ClusterRegistry plugin-services self-test) as placements, and every other answer as no answer: a malformed or
-    /// Unknown coverage is Unavailable, and Invalid, from a Gateway that predates "locate", is Unsupported.
+    /// PluginSdk LocatePointAsync on the node: the Gateway's replies (whose JSON the ClusterRegistry plugin-services
+    /// self-test covers) as placements, Online targeting its partition; a malformed reply is Unavailable, and Invalid,
+    /// from a Gateway that predates "locate", is Unsupported.
     /// </summary>
     private static void PluginLocateWireRules()
     {
@@ -19,23 +19,11 @@ internal static partial class ClusterSelfTest
             if (!condition)
                 throw new InvalidOperationException("plugin-locate-wire: " + message);
         }
-        string payload = Encoding.UTF8.GetString(
-            PluginLocateWire.Payload(new Vector3D(1.5, -2_000_000, 3), 25)
-        );
-        Check(
-            payload == "{\"X\":1.5,\"Y\":-2000000,\"Z\":3,\"Radius\":25}",
-            "request payload " + payload
-        );
-
-        PluginPointPlacement Reply(string json) =>
-            PluginLocateWire.Reply(
-                new PluginResult
-                {
-                    Code = PluginResultCode.Success,
-                    Payload = Encoding.UTF8.GetBytes(json),
-                }
+        PluginPointPlacement Reply(byte[] payload) =>
+            PluginServices.LocatedPlacement(
+                new PluginResult { Code = PluginResultCode.Success, Payload = payload }
             );
-        var online = Reply("{\"Coverage\":\"Online\",\"Partition\":42,\"Node\":\"node-1\"}");
+        var online = Reply(PluginLocateWire.Reply("Online", 42, "node-1"));
         Check(
             online
                 is {
@@ -48,7 +36,7 @@ internal static partial class ClusterSelfTest
             "Online names the owner and targets the partition"
         );
         Check(
-            Reply("{\"Coverage\":\"Offline\",\"Partition\":44,\"Node\":null}")
+            Reply(PluginLocateWire.Reply("Offline", 44, null))
                 is {
                     Code: PluginResultCode.Success,
                     Coverage: PluginPointCoverage.Offline,
@@ -59,39 +47,19 @@ internal static partial class ClusterSelfTest
             "Offline names the partition only"
         );
         Check(
-            Reply("{\"Coverage\":\"None\",\"Partition\":0,\"Node\":null}")
+            Reply(PluginLocateWire.Reply("None", 0, null))
                 is {
                     Code: PluginResultCode.Success,
                     Coverage: PluginPointCoverage.None,
-                    Partition: 0,
-                    Target: null,
+                    Target: null
                 },
             "None"
         );
-        foreach (
-            string malformed in new[]
-            {
-                "{\"Coverage\":\"Unknown\",\"Partition\":0,\"Node\":null}",
-                "{\"Coverage\":\"7\",\"Partition\":0,\"Node\":null}",
-                "{\"Coverage\":\"1\",\"Partition\":0,\"Node\":null}",
-                "{\"Coverage\":\"Online, None\",\"Partition\":0,\"Node\":null}",
-                "{\"Coverage\":\"Online\"}",
-                "{\"Coverage\":\"Online\",\"Partition\":42,\"Node\":null}",
-                "{\"Coverage\":\"Online\",\"Partition\":0,\"Node\":\"node-1\"}",
-                "{\"Coverage\":\"Offline\",\"Partition\":44,\"Node\":\"node-1\"}",
-                "{\"Coverage\":\"None\",\"Partition\":7,\"Node\":null}",
-                "garbage",
-                "",
-            }
-        )
-            Check(
-                Reply(malformed)
-                    is {
-                        Code: PluginResultCode.Unavailable,
-                        Coverage: PluginPointCoverage.Unknown
-                    },
-                "a malformed reply is Unavailable: " + malformed
-            );
+        Check(
+            Reply(Encoding.UTF8.GetBytes("garbage"))
+                is { Code: PluginResultCode.Unavailable, Coverage: PluginPointCoverage.Unknown },
+            "a malformed reply is Unavailable"
+        );
         foreach (
             var (code, expected) in new[]
             {
@@ -102,7 +70,7 @@ internal static partial class ClusterSelfTest
             }
         )
             Check(
-                PluginLocateWire.Reply(PluginResult.Failure(code))
+                PluginServices.LocatedPlacement(PluginResult.Failure(code))
                     is { Coverage: PluginPointCoverage.Unknown } failure
                     && failure.Code == expected,
                 code + " answers " + expected

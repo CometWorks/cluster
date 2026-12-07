@@ -86,7 +86,8 @@ silent node refuses only the space near its partitions. Offline rows do not move
 online until the node reports it loaded. A fast partition never covers, as in the rule, but counts here from where it
 was reported. Otherwise, and for a covering online partition with no ready owner, the answer is `Unavailable`. Past
 20 lookups a second for one plugin across the cluster, or 50 for all, the Gateway answers `Capacity`. A Gateway from
-before `locate` answers `Unsupported`. Needs PluginSdk contract 1.4.
+before `locate` answers `Unsupported`; a sphere past 1e12 m, the query's bound, is `Invalid`. Needs PluginSdk
+contract 1.4.
 
 CLI-launched unmanaged clusters have no executor node plan. Plugin stop/restart requests
 therefore return `Unavailable`; operators use the cluster CLI to stop/restart that fleet.

@@ -53,6 +53,8 @@
     <Compile Include="../Shared/Cluster/WorldSettingsHash.cs" Link="Protocol/WorldSettingsHash.cs" />
     <!-- SE1-0018: the PluginSdk contract the cluster needs, shared with the plugins' runtime check. -->
     <Compile Include="../Shared/Cluster/PluginSdkContract.cs" Link="Protocol/PluginSdkContract.cs" />
+    <!-- PluginSdk LocatePointAsync's "locate" request and reply, shared with the node that asks. -->
+    <Compile Include="../Shared/Cluster/PluginLocateWire.cs" Link="Protocol/PluginLocateWire.cs" />
     <Compile Include="../Shared/Cluster/Compatibility.cs" Link="Protocol/Compatibility.cs" />
     <!-- T-0374: the placeholder id range a Closed node may claim for its drain handover. -->
     <Compile Include="../Shared/Cluster/PlaceholderPartitionIds.cs" Link="Protocol/PlaceholderPartitionIds.cs" />

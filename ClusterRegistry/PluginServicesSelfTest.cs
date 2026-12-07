@@ -1,4 +1,5 @@
 using System.Text.Json;
+using ClusterProtocol;
 using PluginSdk.Clustering;
 using Admin = CometWorks.ClusterGateway.AdminContract.V1;
 
@@ -300,10 +301,14 @@ internal static partial class SelfTest
             registry.ClaimPartition(46, first.Node, first.Epoch, 0);
             Assert(Placement(50_000) == "Unavailable");
 
-            // The request's sphere, as the node sends it; anything else is Invalid.
+            // The wire, as the node writes and reads it (PluginLocateWire, shared with the node). The request: what
+            // the node sends reads back; anything else is Invalid, within the partitionAt=v1 query's bound.
+            Assert(PluginLocateWire.MaxCoordinate == PartitionAt.MaxCoordinate);
+            byte[] request = PluginLocateWire.Request(1.5, -2_000_000, 3, 25);
             Assert(
-                PluginLocate.Sphere("{\"X\":1.5,\"Y\":-2000000,\"Z\":3,\"Radius\":25}"u8.ToArray())
-                    == (1.5, -2_000_000, 3, 25)
+                System.Text.Encoding.UTF8.GetString(request)
+                    == "{\"X\":1.5,\"Y\":-2000000,\"Z\":3,\"Radius\":25}"
+                    && PluginLocateWire.ReadRequest(request) == (1.5, -2_000_000, 3, 25)
             );
             foreach (
                 string malformed in new[]
@@ -314,12 +319,43 @@ internal static partial class SelfTest
                     "{\"X\":0,\"Y\":0}",
                     "{\"X\":0,\"Y\":0,\"Z\":0}",
                     "{\"X\":\"0\",\"Y\":0,\"Z\":0}",
-                    "{\"X\":1e999,\"Y\":0,\"Z\":0}",
+                    "{\"X\":1e999,\"Y\":0,\"Z\":0,\"Radius\":0}",
+                    "{\"X\":2e12,\"Y\":0,\"Z\":0,\"Radius\":0}",
                     "{\"X\":0,\"Y\":0,\"Z\":0,\"Radius\":-1}",
-                    "{\"X\":0,\"Y\":0,\"Z\":0,\"Radius\":1e999}",
+                    "{\"X\":0,\"Y\":0,\"Z\":0,\"Radius\":2e12}",
                 }
             )
-                Assert(PluginLocate.Sphere(System.Text.Encoding.UTF8.GetBytes(malformed)) is null);
+                Assert(
+                    PluginLocateWire.ReadRequest(System.Text.Encoding.UTF8.GetBytes(malformed))
+                        is null
+                );
+            // The reply: the Gateway's (above) reads back; any other shape is no answer.
+            Assert(PluginLocateWire.ReadReply(Locate(1_000).Payload) == ("Online", 42UL, "node-1"));
+            Assert(PluginLocateWire.ReadReply(Locate(1_000_000).Payload) == ("None", 0UL, null));
+            Assert(
+                PluginLocateWire.ReadReply(PluginLocateWire.Reply("Offline", 44, null))
+                    == ("Offline", 44UL, null)
+            );
+            foreach (
+                string malformed in new[]
+                {
+                    "{\"Coverage\":\"Unknown\",\"Partition\":0,\"Node\":null}",
+                    "{\"Coverage\":\"1\",\"Partition\":0,\"Node\":null}",
+                    "{\"Coverage\":\"online\",\"Partition\":42,\"Node\":\"node-1\"}",
+                    "{\"Coverage\":1,\"Partition\":0,\"Node\":null}",
+                    "{\"Coverage\":\"Online\"}",
+                    "{\"Coverage\":\"Online\",\"Partition\":42,\"Node\":null}",
+                    "{\"Coverage\":\"Online\",\"Partition\":0,\"Node\":\"node-1\"}",
+                    "{\"Coverage\":\"Offline\",\"Partition\":44,\"Node\":\"node-1\"}",
+                    "{\"Coverage\":\"None\",\"Partition\":7,\"Node\":null}",
+                    "garbage",
+                    "",
+                }
+            )
+                Assert(
+                    PluginLocateWire.ReadReply(System.Text.Encoding.UTF8.GetBytes(malformed))
+                        is null
+                );
 
             // The budget: PerPluginPerSecond lookups per plugin and PerSecond in all in each second, then Capacity.
             var budget = new PluginRateWindow(

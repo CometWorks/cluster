@@ -1,10 +1,10 @@
-using System.Text.Json;
+using ClusterProtocol;
 using PluginSdk.Clustering;
 
 namespace ClusterRegistry;
 
-/// <summary>PluginSdk LocatePointAsync's request ("locate"): its sphere, and the budget of lookups (DirectGateway's
-/// PluginRateWindow), per plugin across the cluster and in all.</summary>
+/// <summary>PluginSdk LocatePointAsync's "locate" (PluginLocateWire) on the Gateway: when a lookup may answer, and the
+/// budget of lookups (DirectGateway's PluginRateWindow), per plugin across the cluster and in all.</summary>
 internal static class PluginLocate
 {
     // Each lookup scans every partition sphere and offline row: milliseconds on a large cluster.
@@ -50,31 +50,6 @@ internal static class PluginLocate
             ? new(found.Covered ? found.Partition!.Value : 0, false, [.. near.Select(o => o.Id)])
             : null;
     }
-
-    private sealed record Request(double? X, double? Y, double? Z, double? Radius);
-
-    /// <summary>The sphere in the payload, JSON {X, Y, Z, Radius}: a finite centre and a finite radius of 0 or more;
-    /// null otherwise.</summary>
-    internal static (double X, double Y, double Z, double Radius)? Sphere(byte[]? payload)
-    {
-        Request? request;
-        try
-        {
-            request = JsonSerializer.Deserialize<Request>(payload ?? []);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-        return
-            request is { X: double x, Y: double y, Z: double z, Radius: double radius and >= 0 }
-            && double.IsFinite(x)
-            && double.IsFinite(y)
-            && double.IsFinite(z)
-            && double.IsFinite(radius)
-            ? (x, y, z, radius)
-            : null;
-    }
 }
 
 internal sealed partial class DirectGateway
@@ -94,7 +69,7 @@ internal sealed partial class DirectGateway
         if (
             request.Protocol != 1
             || !PluginRecordStore.ValidName(request.Plugin)
-            || PluginLocate.Sphere(request.Payload) is not var (x, y, z, radius)
+            || PluginLocateWire.ReadRequest(request.Payload) is not var (x, y, z, radius)
         )
             return PluginResult.Failure(PluginResultCode.Invalid);
         if (!_pluginLocates.Accept(request.Plugin, DateTimeOffset.UtcNow))
@@ -162,14 +137,7 @@ internal sealed partial class GatewayRegistry
             new()
             {
                 Code = PluginResultCode.Success,
-                Payload = JsonSerializer.SerializeToUtf8Bytes(
-                    new
-                    {
-                        Coverage = coverage,
-                        Partition = partition,
-                        Node = node,
-                    }
-                ),
+                Payload = PluginLocateWire.Reply(coverage, partition, node),
             };
     }
 }

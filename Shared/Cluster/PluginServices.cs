@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using ClusterProtocol;
 using PluginSdk;
 using PluginSdk.Clustering;
 using VRageMath;
@@ -499,25 +500,49 @@ internal sealed class PluginServices
         return code == PluginResultCode.Success ? nodes : null;
     }
 
-    /// <summary>The partition covering a sphere, from the gateway's "locate" (partitionAt=v1), budgeted per plugin.</summary>
+    /// <summary>The partition covering a sphere, from the gateway's "locate" (partitionAt=v1), budgeted per plugin. The
+    /// sphere is checked here as the Gateway checks it, so an Invalid from the Gateway is one from before "locate".</summary>
     public async Task<PluginPointPlacement> LocatePointAsync(
         string plugin,
         Vector3D position,
         double radius,
         CancellationToken cancellationToken
     ) =>
-        PluginLocateWire.Reply(
-            await ExecuteAsync(
-                    new PluginRequest
-                    {
-                        Action = "locate",
-                        Plugin = plugin,
-                        Payload = PluginLocateWire.Payload(position, radius),
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
-        );
+        !PluginLocateWire.Valid(position.X, position.Y, position.Z, radius)
+            ? PluginPointPlacement.Failure(PluginResultCode.Invalid)
+            : LocatedPlacement(
+                await ExecuteAsync(
+                        new PluginRequest
+                        {
+                            Action = "locate",
+                            Plugin = plugin,
+                            Payload = PluginLocateWire.Request(
+                                position.X,
+                                position.Y,
+                                position.Z,
+                                radius
+                            ),
+                        },
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+            );
+
+    /// <summary>The "locate" reply as a placement; a malformed one is Unavailable, and an Invalid is Unsupported.</summary>
+    internal static PluginPointPlacement LocatedPlacement(PluginResult result) =>
+        result.Code != PluginResultCode.Success
+            ? PluginPointPlacement.Failure(
+                result.Code == PluginResultCode.Invalid ? PluginResultCode.Unsupported : result.Code
+            )
+        : PluginLocateWire.ReadReply(result.Payload) is var (coverage, partition, node)
+            ? new PluginPointPlacement
+            {
+                Code = PluginResultCode.Success,
+                Coverage = (PluginPointCoverage)Enum.Parse(typeof(PluginPointCoverage), coverage),
+                Partition = partition,
+                Node = node,
+            }
+        : PluginPointPlacement.Failure(PluginResultCode.Unavailable);
 
     private void Raise(PluginClusterEvent change)
     {

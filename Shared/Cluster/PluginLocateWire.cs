@@ -1,68 +1,69 @@
+#nullable enable
 using System;
 using System.Text.Json;
-using PluginSdk.Clustering;
-using VRageMath;
 
-namespace ClusterPlugin;
+namespace ClusterProtocol;
 
-/// <summary>PluginSdk LocatePointAsync's Gateway operation "locate" (PluginServices.LocatePointAsync), as plain data.</summary>
+/// <summary>
+/// PluginSdk LocatePointAsync's Gateway operation "locate" as plain data, shared by the node that asks and the Gateway
+/// that answers. The request is JSON {X, Y, Z, Radius}, the reply {Coverage, Partition, Node}: "Online" names the
+/// partition and its owner, "Offline" the partition only, "None" neither (PluginSdk PluginPointCoverage by name).
+/// </summary>
 internal static class PluginLocateWire
 {
-    /// <summary>The "locate" request's sphere, JSON {X, Y, Z, Radius}: Vector3D has fields, which System.Text.Json
-    /// skips.</summary>
-    internal static byte[] Payload(Vector3D position, double radius) =>
-        JsonSerializer.SerializeToUtf8Bytes(
-            new
-            {
-                position.X,
-                position.Y,
-                position.Z,
-                Radius = radius,
-            }
-        );
+    /// <summary>The largest coordinate or radius, in metres, as the partitionAt=v1 query's (PartitionAt.MaxCoordinate):
+    /// far beyond any world, far below a squared overflow.</summary>
+    internal const double MaxCoordinate = 1e12;
 
-    /// <summary>The "locate" reply as a placement: JSON {Coverage, Partition, Node}, Coverage by exact name. Other codes
-    /// pass through, except Invalid: the node always sends a valid plugin id and sphere, so it is a Gateway from
-    /// before "locate", which does not know the operation.</summary>
-    internal static PluginPointPlacement Reply(PluginResult result)
+    private sealed record Sphere(double? X, double? Y, double? Z, double? Radius);
+
+    private sealed record Placement(string? Coverage, ulong? Partition, string? Node);
+
+    /// <summary>A finite centre and a radius of 0 or more, none beyond <see cref="MaxCoordinate"/>.</summary>
+    internal static bool Valid(double x, double y, double z, double radius) =>
+        Math.Abs(x) <= MaxCoordinate
+        && Math.Abs(y) <= MaxCoordinate
+        && Math.Abs(z) <= MaxCoordinate
+        && radius >= 0
+        && radius <= MaxCoordinate;
+
+    internal static byte[] Request(double x, double y, double z, double radius) =>
+        JsonSerializer.SerializeToUtf8Bytes(new Sphere(x, y, z, radius));
+
+    /// <summary>The request's sphere, or null when it is malformed or not <see cref="Valid"/>.</summary>
+    internal static (double X, double Y, double Z, double Radius)? ReadRequest(byte[]? payload) =>
+        Read<Sphere>(payload) is { X: double x, Y: double y, Z: double z, Radius: double radius }
+        && Valid(x, y, z, radius)
+            ? (x, y, z, radius)
+            : null;
+
+    internal static byte[] Reply(string coverage, ulong partition, string? node) =>
+        JsonSerializer.SerializeToUtf8Bytes(new Placement(coverage, partition, node));
+
+    /// <summary>The reply's coverage, partition and node, or null when it is malformed or not shaped as its coverage
+    /// says.</summary>
+    internal static (string Coverage, ulong Partition, string? Node)? ReadReply(byte[]? payload) =>
+        Read<Placement>(payload) is { Coverage: string coverage, Partition: ulong partition } reply
+        && coverage switch
+        {
+            "Online" => partition != 0 && reply.Node != null,
+            "Offline" => partition != 0 && reply.Node == null,
+            "None" => partition == 0 && reply.Node == null,
+            _ => false,
+        }
+            ? (coverage, partition, reply.Node)
+            : null;
+
+    private static T? Read<T>(byte[]? payload)
+        where T : class
     {
-        if (result.Code != PluginResultCode.Success)
-            return PluginPointPlacement.Failure(
-                result.Code == PluginResultCode.Invalid ? PluginResultCode.Unsupported : result.Code
-            );
         try
         {
-            using var reply = JsonDocument.Parse(result.Payload ?? Array.Empty<byte>());
-            var root = reply.RootElement;
-            var coverage = root.GetProperty("Coverage").GetString() switch
-            {
-                "Online" => PluginPointCoverage.Online,
-                "Offline" => PluginPointCoverage.Offline,
-                "None" => PluginPointCoverage.None,
-                _ => PluginPointCoverage.Unknown,
-            };
-            ulong partition = root.GetProperty("Partition").GetUInt64();
-            string node = root.GetProperty("Node").GetString();
-            // Online names the partition and its owner (Target routes there), Offline the partition only, None neither.
-            bool shaped = coverage switch
-            {
-                PluginPointCoverage.Online => partition != 0 && node != null,
-                PluginPointCoverage.Offline => partition != 0 && node == null,
-                PluginPointCoverage.None => partition == 0 && node == null,
-                _ => false,
-            };
-            if (shaped)
-                return new PluginPointPlacement
-                {
-                    Code = PluginResultCode.Success,
-                    Coverage = coverage,
-                    Partition = partition,
-                    Node = node,
-                };
+            return JsonSerializer.Deserialize<T>(payload ?? Array.Empty<byte>());
         }
-        catch
-        { /* A malformed reply is no answer. */
+        catch (JsonException)
+        {
+            return null;
         }
-        return PluginPointPlacement.Failure(PluginResultCode.Unavailable);
     }
 }
