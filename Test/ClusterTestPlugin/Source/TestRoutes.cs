@@ -103,6 +103,7 @@ internal static class TestRoutes
         GlobalSaveHoldRoutes.Register(); // #1270 a global save held before its registration
         AccountingClockHoldRoutes.Register(); // SE-2231 no accounting clock commits for a while
         NpcCensusRoutes.Register(); // #1354 the NPC census slot as mod-mes calls it, and a stand-in gap band
+        GridCostRoutes.Register(); // SE-2483 the per-grid cost and bridge slots as the Octahedron plugin reads them
         MeteorRoutes.Register(); // #1381 a meteor probe and its carried lifetime
         BagTestRoutes.Register(); // SE-1313 inventory bags for the parallel staged build
         HandDrillTestRoutes.Register(); // SE-1940 a character holding a hand drill across a handover
@@ -126,6 +127,7 @@ internal static class TestRoutes
         AdminSyncRoutes.Register(); // SE-1596 Alt-F10 trash settings and admin weather changes made on a node
         HelmetTestRoutes.Register(); // SE-1976 the server's copy of a client's helmet
         VoxelFenceRoutes.Register(); // SE-2263 a grid in a fresh pit under a planet surface across a handover
+        DockHandoverRoutes.Register(); // SE-2432 docked, gear-locked and resting grids in a planet pit across a handover
         AddAsyncResultRoute(); // SE-2096 the outcome of a route started with async=1
     }
 
