@@ -86,6 +86,9 @@ public static class ClusterConfig
         // released this long no longer blocks the offer or counts against the contract limit. A later confirmation
         // still installs the contract if nobody else took the offer in the meantime.
         ["contracts.reservationSeconds"] = "900",
+        // SE-2499: how long the World Authority waits, once the node that asked for an admitted contract settlement is
+        // gone, before it hands the settlement to another node to replay.
+        ["contracts.orphanGraceSeconds"] = "30",
         // SE-1892: a station purchase of ore, ingots, components or ammo adds its items in one call, not one per unit.
         // false: vanilla's per-unit loop (a 78,063-ingot purchase was a 300-840 ms frame on the live cluster).
         ["store.batchPurchases"] = "true",

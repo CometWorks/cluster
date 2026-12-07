@@ -83,9 +83,12 @@ def _settle_replaced(bench, flood: int) -> None:
             0,
         )
         if flood:
+            # The WA hands the settlement on 30 s after node's epoch is gone: hold that until the flood is through.
+            bench.record("config-hold", bench.cluster.handover_config({"contracts.orphanGraceSeconds": "3600"}))
             other = next(n for n in ("node-1", "node-2") if n != node)
             flooded = _try(lambda: bench.cluster.node(other, f"/test-command-flood?count={flood}", "POST", timeout=900))
             bench.record("flood", flooded)
+            bench.record("config-release", bench.cluster.handover_config({"contracts.orphanGraceSeconds": "0"}))
             _require(
                 bench,
                 f"{other} sent {flood} contract commands while {node} was down",
