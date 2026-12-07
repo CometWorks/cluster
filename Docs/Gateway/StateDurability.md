@@ -277,7 +277,8 @@ The registry now persists to `registry.db`, a SQLite database in WAL mode with `
   delta.
 - **Handover Begin and Commit and node registrations are commit points too.** A handover's Begin is
   durable before the source is frozen, and its Commit before the Gateway tells the target to commit
-  and the source to release. A node registration is durable before its epoch is answered, so an epoch is never
+  and the source to release; a Commit whose write fails is undone in memory and throws, so the Gateway
+  thaws the source. A node registration is durable before its epoch is answered, so an epoch is never
   handed out twice. These writes skip the store audit (below), which reads every live partition row,
   because a Commit's write falls inside the handover's blackout; the interval flush still audits.
 - **Completeness of change tracking.**

@@ -361,6 +361,7 @@ internal static partial class SelfTest
         ("character-reap-permits", TestCharacterReapPermits),
         ("allocation-crash-durability", TestAllocationCrashDurability),
         ("commit-flush", TestCommitFlush),
+        ("commit-flush-failure", TestCommitFlushFailure),
         ("network-id-cold-start-reclaim", TestNetworkIdColdStartReclaim),
         ("character-home-lineage", TestCharacterHomeFollowsLineage),
         ("restart-reconciliation", TestRestartReconciliationDecision),
@@ -6132,6 +6133,65 @@ internal static partial class SelfTest
         {
             foreach (string copy in copies)
                 Directory.Delete(copy, true);
+            Directory.Delete(directory, true);
+        }
+    }
+
+    /// <summary>
+    /// A handover commit whose flush fails is not a commit: Commit throws with the record Active, the source owning the
+    /// row and the target's lease as before, so the Gateway's rollback thaws the source instead of releasing it.
+    /// </summary>
+    private static void TestCommitFlushFailure()
+    {
+        string directory = Directory.CreateTempSubdirectory("gw-selftest-commit-fail-").FullName;
+        try
+        {
+            using var registry = new GatewayRegistry(directory, Admission);
+            NodeRegistration source = Register(registry, "source", "source", Guid.NewGuid());
+            NodeRegistration target = Register(registry, "target", "target", Guid.NewGuid());
+            PartitionOwnership owner = registry.ClaimPartition(1, source.Node, source.Epoch, 0);
+            registry.Begin(
+                "h",
+                1,
+                source.Node,
+                source.Epoch,
+                owner.Generation,
+                target.Node,
+                target.Epoch
+            );
+            registry.Activate("h");
+            DateTimeOffset lease = target.LeaseExpires;
+            // The store's SQLite connection closes under the Registry, as a failing disk would leave it.
+            (
+                (IDisposable)
+                    typeof(GatewayRegistry)
+                        .GetField(
+                            "_store",
+                            System.Reflection.BindingFlags.NonPublic
+                                | System.Reflection.BindingFlags.Instance
+                        )!
+                        .GetValue(registry)!
+            ).Dispose();
+            bool threw = false;
+            try
+            {
+                registry.Commit("h");
+            }
+            catch (Exception)
+            {
+                threw = true;
+            }
+            Assert(
+                threw
+                    && registry.PersistenceFailed
+                    && registry.Get("h")
+                        is { State: HandoverState.Active, CommittedGeneration: null }
+                    && registry.OwnedAt(1, source.Node, source.Epoch, owner.Generation)
+                    && target.LeaseExpires == lease
+            );
+        }
+        finally
+        {
             Directory.Delete(directory, true);
         }
     }

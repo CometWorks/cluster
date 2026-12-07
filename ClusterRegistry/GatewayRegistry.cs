@@ -5319,6 +5319,8 @@ internal sealed partial class GatewayRegistry : IDisposable
             DateTimeOffset expires =
                 _clock()
                 + (_leaseTtl > HandoverFinalizationLease ? _leaseTtl : HandoverFinalizationLease);
+            PartitionOwnership previousOwner = _state.Partitions[handover.Partition];
+            DateTimeOffset previousLease = _state.Nodes[handover.TargetNode].LeaseExpires;
             _state.Nodes[handover.TargetNode].LeaseExpires = expires;
             _state.Partitions[handover.Partition] = new PartitionOwnership(
                 handover.Partition,
@@ -5340,8 +5342,22 @@ internal sealed partial class GatewayRegistry : IDisposable
             Touch(handover);
             ClearHandoverBlockLocked(handover.Partition, "committed-handover");
             // Durable before it is answered: on this answer the target takes the partition and the source deletes its copy.
-            Persist();
-            FlushCommitPoint();
+            try
+            {
+                Persist();
+                FlushCommitPoint();
+            }
+            catch
+            {
+                // Not durable, so not committed: the Gateway rolls the handover back on this throw, and what it asks
+                // the Registry next must still say Active with the source owning the row.
+                _state.Partitions[handover.Partition] = previousOwner;
+                _state.Nodes[handover.TargetNode].LeaseExpires = previousLease;
+                handover.CommittedGeneration = null;
+                handover.State = HandoverState.Active;
+                Touch(handover);
+                throw;
+            }
             return handover;
         }
     }
