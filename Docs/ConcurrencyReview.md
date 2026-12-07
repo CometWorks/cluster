@@ -8,7 +8,8 @@ Every change that touches claims, recovery, handover, offline, balance or regist
 
 The races that reached the live cluster so far were rarely in the registry itself. The registry
 decides under ONE lock (`GatewayRegistry._lock`), fences every ownership change on
-`(node, epoch, generation)`, and persists before it answers. They were in the space AROUND it:
+`(node, epoch, generation)`, and flushes its commit points before it answers. They were in the
+space AROUND it:
 
 * a node acting on its own **stale belief** about what the registry decided (it still thinks it
   owns, it thinks a claim is not yet live, it thinks nothing newer was saved);
@@ -159,8 +160,8 @@ Search patterns (run over `Shared/Cluster` and `ClusterRegistry`):
 * **acknowledged before durable** (round 5, F28): any answer that lets the caller act irreversibly
   (close the grids, pay, delete) must follow the durable write that a replacement process would
   restore. Grep each command handler for "mutate, then respond" with the save only requested
-  (`SaveSoon`, `RequestGlobalSave`, a dirty flag). The registry persists before it answers; the
-  World Authority's global commands did not.
+  (`SaveSoon`, `RequestGlobalSave`, a dirty flag). The registry flushes before it answers at its
+  commit points (StateDurability.md); the World Authority's global commands did not.
 * **a remote reservation whose answer is lost** (round 5, F27, F29): a command that reserves or
   consumes something on the other side (a take, a settlement) and then times out must either be
   retried under the SAME op id until it is answered (the ledger replays it), or be released by a
@@ -185,9 +186,13 @@ skipped the members because node-1 had them, and node-1 discarded them because n
 
 ## 5. Linearization points
 
-Every ownership change is one call under `GatewayRegistry._lock` that checks the token and persists
-before answering: ClaimPartition, ClaimRecoveries, ReleasePartition, ExpireLeases, handover
-Begin/Activate/Commit/Abort/FinalizeReconciliation, topology apply, offline registration. A node that
+Every ownership change is one call under `GatewayRegistry._lock` that checks the token and records
+the change before answering: ClaimPartition, ClaimRecoveries, ReleasePartition, ExpireLeases, handover
+Begin/Activate/Commit/Abort/FinalizeReconciliation, topology apply, offline registration. Recording is
+not flushing: a registry crash loses what the interval flush has not written yet (StateDurability.md).
+A handover commit is flushed before it is answered, so before the target commits and the source
+releases; an offline commit before the owner closes the entities; a node registration before its
+epoch is answered. A node that
 changes what it SIMULATES (loads, discards, closes entities) must do it only after the matching
 registry answer, and must treat its own belief as stale the moment a heartbeat says otherwise.
 
