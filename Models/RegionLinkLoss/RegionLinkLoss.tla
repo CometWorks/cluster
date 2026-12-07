@@ -59,9 +59,15 @@ CONSTANTS
                         \* frame heartbeat forgives, only a lapsed lease's silence.
     Skew,               \* SE-2508: a second node of r's host is still heard this many ticks into
                         \* a cut (one import busy, the other not). 0: no second node modeled.
-    SiblingWait         \* SE-2508 (PR 372): a lapsed lease whose host still had a node heard in
+    SiblingWait,        \* SE-2508 (PR 372): a lapsed lease whose host still had a node heard in
                         \* the last half TTL waits one more TTL for the window decision. FALSE: it
                         \* is the node's own failure at once.
+    FrameOnLiveness,    \* SE-2509 (PR 373): the liveness heartbeat carries the simulation frame too, so
+                        \* any heartbeat of a running r shows its frame moved. FALSE (0.3.63 to
+                        \* 0.3.65): only the persistence heartbeat carries it.
+    FrameLag,           \* after a return the frame heartbeat may come this many ticks after the
+                        \* liveness one (its loop sat in a request timeout). 0: at once.
+    MaxLeaks            \* heartbeats of r (liveness or frame) that get through during a cut
 
 ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in Nat /\ Detect \in Nat \ {0}
        /\ Reap \in Nat \ {0} /\ SaveEvery \in Nat \ {0} /\ PersistEvery \in Nat \ {0}
@@ -73,7 +79,8 @@ ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in 
        /\ WindowCommitPoint \in BOOLEAN /\ VoxelFence \in BOOLEAN /\ StorageFence \in BOOLEAN
        /\ StorageGrace \in Nat /\ SnapshotByConnection \in BOOLEAN
        /\ StallKill \in Nat /\ (StallKill = 0 \/ StallKill > TTL) /\ StallFromHeard \in BOOLEAN
-       /\ Skew \in Nat /\ SiblingWait \in BOOLEAN
+       /\ Skew \in Nat /\ SiblingWait \in BOOLEAN /\ FrameOnLiveness \in BOOLEAN
+       /\ FrameLag \in Nat /\ MaxLeaks \in Nat
 
 VARIABLES
     link,       \* the link between the hosts is up
@@ -123,7 +130,7 @@ Writes == {"wa", "voxel", "storage"}
 Max(a, b) == IF a >= b THEN a ELSE b
 Min(a, b) == IF a <= b THEN a ELSE b
 Cap == Max(Hold, TTL)                       \* held-source cap: max(lease TTL, HeldSourceFloor)
-UnsavedCap == SaveEvery + TTL + 2 * Hold + 3
+UnsavedCap == SaveEvery + (2 + MaxLeaks) * (TTL + Hold) + Hold + Skew + 3
 
 NoRec == [state |-> "None", src |-> None, dst |-> None, srcEp |-> 0, dstEp |-> 0, gen |-> 0,
           claimed |-> FALSE, fenced |-> FALSE]
@@ -152,7 +159,11 @@ SweepDue == reg.rState = "Active" /\ Lapsed /\ ~Held /\ ~SibWaits
 StallDue == /\ StallKill > 0 /\ reg.rState = "Active" /\ ~Lapsed /\ reg.stall >= StallKill /\ ~Held
             /\ StallFromHeard => 2 * reg.heard < TTL
 \* ForgiveFrozenSilence: the silence before this heartbeat is forgiven.
-Forgiven == IF StallFromHeard THEN 2 * reg.heard >= TTL ELSE Lapsed
+\* Once per StallKill (reg.fgv: ticks since the last forgiveness), so a process that keeps freezing
+\* whole still accrues stall time.
+Forgiven == IF StallFromHeard THEN 2 * reg.heard >= TTL /\ reg.fgv >= StallKill ELSE Lapsed
+\* The rate limit's stamp after a heartbeat.
+Fgv == IF StallKill > 0 /\ StallFromHeard /\ Forgiven THEN 0 ELSE reg.fgv
 \* LinkLossPause: balancing is paused while the window holds and for Quiet after a return.
 Paused == Held \/ (reg.win.st = "resumed" /\ reg.win.since < Quiet)
 
@@ -205,6 +216,10 @@ SaveDue == /\ unsaved >= SaveEvery /\ reg.owner.node # None /\ Sim(reg.owner.nod
 BeatDue == link /\ up /\ reg.rEp = ep /\ reg.rState = "Active"
                /\ (reg.lease > 0 \/ reg.win.st = "open")
 FrameDue == StallKill > 0 /\ link /\ up /\ reg.rEp = ep /\ reg.rState = "Active" /\ reg.stall > 0
+\* The frame heartbeat may wait FrameLag ticks after a return.
+FrameUrgent == FrameDue /\ reg.upFor >= FrameLag
+\* SE-2509: one heartbeat of r gets through the cut.
+LeakDue == ~link /\ up /\ reg.rEp = ep /\ reg.rState = "Active" /\ budget.leaks < MaxLeaks
 FenceDue == link /\ Zombie
 DetectDue == ~link /\ cutAge >= Detect /\ rhold.st = "none" /\ ~gwLost.on
 RelayEndDue == rhold.st = "hold" /\ rhold.age >= Hold
@@ -234,7 +249,7 @@ ReconcileDue ==
 StorageVerdict == IF NodeActive(R, ep) THEN 0 ELSE -1
 StoragePingDue == StorageGrace > 0 /\ ~st.down /\ link /\ up /\ st.age # StorageVerdict
 FlushDue == winDisk # reg.win /\ flushAge >= PersistEvery
-Urgent == \/ StallDue \/ FrameDue
+Urgent == \/ StallDue \/ FrameUrgent
           \/ FlushDue \/ StoragePingDue \/ SweepDue \/ ReconcileDue \/ SaveDue \/ BeatDue \/ FenceDue \/ DetectDue \/ RelayEndDue \/ GwEndDue
           \/ SnapshotDue \/ ReapDue \/ ReconnectDue \/ MainBackDue \/ CapDue
 
@@ -249,6 +264,8 @@ Tick ==
             !.lease = Min(LeaseCap, @ + 1),
             !.sib = IF Skew = 0 \/ link THEN 0 ELSE Min(TTL, @ + 1),
             !.late = IF @ > 0 THEN @ - 1 ELSE 0,
+            !.fgv = IF StallKill = 0 THEN @ ELSE Min(StallKill, @ + 1),
+            !.upFor = IF FrameLag = 0 \/ ~link THEN 0 ELSE Min(FrameLag, @ + 1),
             !.stall = IF StallKill > 0 THEN Min(StallKill, @ + 1) ELSE 0,
             !.heard = IF StallKill > 0 THEN Min(TTL, @ + 1) ELSE 0,
             !.win.age = IF reg.win.st = "none" THEN @ ELSE Min(Hold, @ + 1),
@@ -290,7 +307,7 @@ Cut ==
     /\ budget' = [budget EXCEPT !.cuts = @ + 1]
     /\ link' = FALSE
     /\ cutAge' = 0
-    /\ reg' = [reg EXCEPT !.late = Skew]
+    /\ reg' = [reg EXCEPT !.late = Skew, !.upFor = 0]
     /\ UNCHANGED <<up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
                    rhold, gwLost, diskVars, outbox, hist, st, snap>>
 
@@ -340,13 +357,13 @@ Sweep ==
 
 \* An accepted heartbeat renews the lease, lapsed or not, and closes an open window
 \* (LinkLossHeard). The node closes a copy the Registry no longer has as its own. This is the
-\* liveness heartbeat (RegistrationHeartbeat): it carries no frame. With StallFromHeard it forgives
-\* the silence before it (ForgiveFrozenSilence) as the persistence heartbeat does.
-Beat ==
-    /\ BeatDue
+\* liveness heartbeat (RegistrationHeartbeat): before SE-2509 it carries no frame. With StallFromHeard
+\* it forgives the silence before it (ForgiveFrozenSilence) as the persistence heartbeat does; with
+\* FrameOnLiveness it carries r's moved frame and restarts the stall clock.
+BeatBody ==
     /\ reg' = [reg EXCEPT !.lease = 0,
-                          !.stall = IF StallFromHeard /\ Forgiven THEN 0 ELSE @,
-                          !.heard = 0,
+                          !.stall = IF FrameOnLiveness \/ (StallFromHeard /\ Forgiven) THEN 0 ELSE @,
+                          !.heard = 0, !.fgv = Fgv,
                           !.win = IF @.st = "open"
                                      THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
     /\ LET purge == live[R] > 0 /\ ~frozen[R] /\ ~OwnedAt(R, ep, live[R])
@@ -354,26 +371,38 @@ Beat ==
            /\ cl' = IF purge THEN DropAt(R) ELSE cl
     /\ WindowWritten
     /\ UNCHANGED <<link, up, ep, frozen, staged, gw, body, held, unsaved, lost, gwHas,
-                   cutAge, rhold, gwLost, budget, outbox, hist, st, snap>>
+                   cutAge, rhold, gwLost, outbox, hist, st, snap>>
+
+Beat == BeatDue /\ BeatBody /\ UNCHANGED budget
 
 \* The persistence heartbeat (PartitionPersistence) carries the simulation frame: r simulates all
 \* the time it runs, so the frame has moved and the stall clock starts again. It renews the lease
 \* and closes the window too.
-FrameBeat ==
-    /\ FrameDue
-    /\ reg' = [reg EXCEPT !.lease = 0, !.stall = 0, !.heard = 0,
+FrameBody ==
+    /\ reg' = [reg EXCEPT !.lease = 0, !.stall = 0, !.heard = 0, !.fgv = Fgv,
                           !.win = IF @.st = "open"
                                      THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
     /\ WindowWritten
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
-                   cutAge, rhold, gwLost, budget, outbox, hist, st, snap>>
+                   cutAge, rhold, gwLost, outbox, hist, st, snap>>
 
-\* ExpireLeases' stall branch declares r Dead with its lease live. r never stops simulating in this
-\* model, so every such death is a cut read as a game-thread stall (SE-2503).
+FrameBeat == FrameDue /\ FrameBody /\ UNCHANGED budget
+
+\* SE-2509 (LINK-STALL on 0.3.65): one heartbeat of r, the liveness or the frame one, gets through
+\* during the cut. It renews the lease, resumes an open window, and with the rate limit uses up
+\* r's one forgiveness for the next StallKill.
+Leak ==
+    /\ LeakDue
+    /\ budget' = [budget EXCEPT !.leaks = @ + 1]
+    /\ \/ BeatBody
+       \/ StallKill > 0 /\ FrameBody
+
+\* ExpireLeases' stall branch declares r Dead with its lease live. r never stops simulating while it
+\* runs, so every such death of a running r is a cut read as a game-thread stall (SE-2503).
 StallSweep ==
     /\ StallDue
     /\ reg' = Dead(reg)
-    /\ hist' = [hist EXCEPT !.stallDead = TRUE]
+    /\ hist' = [hist EXCEPT !.stallDead = @ \/ up]
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
                    cutAge, rhold, gwLost, budget, diskVars, outbox, st, snap>>
 
@@ -453,7 +482,7 @@ Crash ==
 Restart ==
     /\ ~up /\ link
     /\ reg' = [Dead(reg) EXCEPT !.rEp = reg.rEp + 1, !.rState = "Active", !.lease = 0, !.stall = 0,
-                                !.heard = 0,
+                                !.heard = 0, !.fgv = StallKill,
                                 !.win = IF @.st = "open"
                                            THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
     /\ ep' = reg.rEp + 1
@@ -483,7 +512,7 @@ GwRestart(clean) ==
     /\ budget.restarts < MaxGwRestarts
     /\ budget' = [budget EXCEPT !.restarts = @ + 1]
     \* NormalizeState starts the stall clocks again from the boot; no node has been heard yet.
-    /\ reg' = [reg EXCEPT !.lease = 0, !.stall = 0, !.heard = TTL,
+    /\ reg' = [reg EXCEPT !.lease = 0, !.stall = 0, !.heard = TTL, !.fgv = StallKill,
                           !.win = IF ~WindowDurable THEN NoWin
                                   ELSE IF clean THEN reg.win ELSE winDisk]
     /\ winDisk' = reg'.win
@@ -856,7 +885,7 @@ Init ==
     \E o \in Nodes :
         /\ link = TRUE
         /\ reg = [owner |-> Row(o, 1, 1), rEp |-> 1, rState |-> "Active", lease |-> 0,
-                  stall |-> 0, heard |-> 0, sib |-> 0, late |-> 0, win |-> NoWin, rec |-> NoRec]
+                  stall |-> 0, heard |-> 0, sib |-> 0, late |-> 0, fgv |-> StallKill, upFor |-> FrameLag, win |-> NoWin, rec |-> NoRec]
         /\ up = TRUE
         /\ ep = 1
         /\ live = [n \in Nodes |-> IF n = o THEN 1 ELSE 0]
@@ -873,7 +902,7 @@ Init ==
         /\ cutAge = 0
         /\ rhold = NoHold
         /\ gwLost = NoLost
-        /\ budget = [cuts |-> 0, transfers |-> 0, crashes |-> 0, restarts |-> 0]
+        /\ budget = [cuts |-> 0, transfers |-> 0, crashes |-> 0, restarts |-> 0, leaks |-> 0]
         /\ winDisk = NoWin
         /\ flushAge = 0
         /\ outbox = {}
@@ -891,7 +920,7 @@ RejoinAny == \E c \in Clients, via \in {"main", "region"} : Rejoin(c, via)
 
 Zombies == \E k \in Writes : ZombieWork(k) \/ ZombieWrite(k)
 Next == \/ StallSweep \/ FrameBeat
-        \/ Tick \/ Flush \/ StoragePing \/ StorageNoVerdict \/ StorageBack \/ Cut \/ Straggler \/ Heal \/ Sweep \/ Beat \/ Fence409 \/ Zombies \/ Crash \/ Restart
+        \/ Tick \/ Flush \/ StoragePing \/ StorageNoVerdict \/ StorageBack \/ Cut \/ Straggler \/ Leak \/ Heal \/ Sweep \/ Beat \/ Fence409 \/ Zombies \/ Crash \/ Restart
         \/ (\E clean \in BOOLEAN : GwRestart(clean)) \/ GwStall \/ Save \/ Recover \/ RecoverR \/ PurgeM \/ Handover \/ CapHeld \/ Sessions \/ RejoinAny
 
 Spec == Init /\ [][Next]_vars
@@ -918,6 +947,7 @@ TypeOK ==
     /\ reg.owner.node \in Nodes \cup {None} /\ reg.owner.gen \in Nat
     /\ reg.rState \in {"Active", "Dead"} /\ reg.lease \in 0..LeaseCap
     /\ reg.sib \in 0..TTL /\ reg.late \in 0..Skew
+    /\ reg.fgv \in 0..StallKill /\ reg.upFor \in 0..FrameLag
     /\ reg.stall \in 0..StallKill /\ reg.heard \in 0..TTL
     /\ reg.win.st \in {"none", "open", "resumed"} /\ reg.win.age \in 0..Hold
     /\ reg.win.since \in 0..Quiet
@@ -974,10 +1004,21 @@ NoStallFromCut == ~hist.stallDead
 \* S13 (SE-2508): a region node that is up is not declared Dead during a cut before its host's
 \* window could decide: no other node of the host keeps being heard while the link is down.
 NoDeadBeforeWindow == ~hist.earlyDead
+\* S14 (SE-2509): the whole family in one. r is up all the time, so whatever its host's link does
+\* (cuts, heartbeats of r or another node getting through in any order, the frame heartbeat late
+\* after a return), r is never declared Dead because of it: not by the stall branch (S12), not for
+\* another node heard (S13), not inside its window (S7). Only a window that runs out may end it.
+NoDeathFromCut == ~hist.stallDead /\ ~hist.earlyDead /\ ~hist.deadInWindow
 
 \* S8: a takeover loses at most the save age, the lease that has to lapse and one window, and
-\* one more lease per Gateway restart (nothing expires for a TTL after a start).
+\* one more lease per Gateway restart (nothing expires for a TTL after a start). Another node heard
+\* late (SE-2508) delays the window by up to Skew plus the one TTL a lapse waits for it. A heartbeat
+\* of r that leaks through the cut closes the window as a return; the cut is seen again only a TTL
+\* later, past Quiet when Quiet < TTL, so a new window starts (finding F9): up to one more TTL and
+\* window per leak.
 RollbackBound == lost <= SaveEvery + TTL + Hold + budget.restarts * TTL
+                         + budget.leaks * (TTL + Hold)
+                         + (IF SiblingWait /\ Skew > 0 THEN Skew + TTL ELSE 0)
 
 \* S9: the commit point is the Registry's alone: a target is live only at a committed generation.
 CommitNeedsRegistry == live[R] > 0 /\ ~Zombie => reg.owner.gen >= live[R]
