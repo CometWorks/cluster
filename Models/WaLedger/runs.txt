@@ -20,6 +20,8 @@ MainLiveWaCrash.cfg      WaLedger.tla pass                         manual
 ContractsMain.cfg              WaContracts.tla pass                        ci
 ContractsMainWrongSettler.cfg  WaContracts.tla violates:SettledByAcceptor  ci
 ContractsMainLostReward.cfg    WaContracts.tla violates:AdmittedIsPaid     ci
+ContractsMainSettleJournal.cfg WaContracts.tla pass                        ci
+ContractsMainSettleJournalNewIds.cfg WaContracts.tla violates:PaidOnce  ci
 ContractsMainLateAccept.cfg    WaContracts.tla violates:NoOrphan           ci
 ContractsMainFixed.cfg         WaContracts.tla pass                        ci
 ContractsMainLive.cfg          WaContracts.tla pass                        ci
