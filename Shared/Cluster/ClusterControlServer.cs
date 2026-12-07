@@ -5318,8 +5318,40 @@ internal sealed partial class ClusterControlServer
             character.LinearVelocity = frozen.LinearVelocity;
     }
 
+    /// <summary>
+    /// SE-2250: a player whose character died less than 5 s before the capture. Vanilla starts the respawn from the
+    /// dead body's countdown (MyCharacter.UpdateRespawnAndLooting: KillPlayer tells the client it is dead, the client
+    /// asks to respawn, the node answers with the medical screen). The body stays here, in no partition (SE-1876), and
+    /// the client moves on without it, so the countdown ran out where the client no longer was and the player sat
+    /// without a character and without a medical screen (SE-2199 0.3.48 case 2/eu, 3+ minutes). The countdown ends
+    /// here instead, while the client is still on this node; its respawn request follows it to the node it ends on.
+    /// Game thread.
+    /// </summary>
+    internal static bool FinishPendingDeath(ulong client)
+    {
+        if (
+            !MySession.Static.Players.TryGetPlayerBySteamId(client, out MyPlayer player)
+            || player.Character is not { IsDead: true } body
+            || body.CurrentRespawnCounter <= 0
+        )
+            return false;
+        float left = body.CurrentRespawnCounter;
+        body.DeactivateRespawn();
+        MySession.Static.Players.KillPlayer(player);
+        Log(
+            "client-view export finished a pending death client="
+                + client
+                + " body="
+                + body.EntityId
+                + " countdownLeft="
+                + left.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)
+        );
+        return true;
+    }
+
     private static string ExportClientState(ulong client, HashSet<long> members)
     {
+        FinishPendingDeath(client);
         ClientHandoverState snapshot = ReplicationServerPatch.Export(client, members);
         snapshot.MirrorHeld = RemotePlayerMirrorService.HeldBy(client); // SE-1192
         AdminPlayerMarkers.Withdraw(client); // SE-1596
@@ -5827,6 +5859,10 @@ internal sealed partial class ClusterControlServer
                     + ClusterConfig.GetBool("import.deferPhysics").ToString().ToLowerInvariant()
                     + " keptAsleep="
                     + keptAsleep
+                    + " gearsRelocked="
+                    + transfer.GearsRelocked
+                    + " gearsLeft="
+                    + transfer.GearsLeft
                     + " deferred="
                     + transfer.PhysicsDeferred
                     + " deferredChildren="
@@ -6237,6 +6273,7 @@ internal sealed partial class ClusterControlServer
     private static int RestoreFrozen(Transfer transfer, HashSet<long> clearOnly = null)
     {
         int count = 0;
+        List<MyEntity> restored = new List<MyEntity>();
         // Parents before children: a hierarchy child re-activates into its topmost parent's Havok
         // world, so the grid must be back in one first. Dictionary enumeration order is insertion
         // order only by accident; sort explicitly (OrderBy is stable, so the recorded order is kept
@@ -6265,12 +6302,16 @@ internal sealed partial class ClusterControlServer
                     // under a seated character.
                     if (entity.Parent == null)
                         RestoreCharacterProxy(entity);
+                    restored.Add(entity);
                     count++;
                 }
             }
             ClusterRuntime.ClearFrozen(id, transfer.Id);
         }
         transfer.Frozen.Clear();
+        // SE-2432: every body is enabled, so a gear's saved partner is in the world: lock it again now, before the first
+        // frame, rather than leaving it to vanilla's FindBody retry (which unlocks it when the query comes back empty).
+        (transfer.GearsRelocked, transfer.GearsLeft) = LandingGearRelock.Relock(restored);
         return count;
     }
 
@@ -7089,6 +7130,10 @@ internal sealed partial class ClusterControlServer
         /// </summary>
         public Dictionary<long, ulong> KeptLive = new Dictionary<long, ulong>();
         public Dictionary<long, FrozenState> Frozen = new Dictionary<long, FrozenState>();
+
+        /// <summary>SE-2432: the last thaw's landing gears locked from their saved state, and those left to vanilla.</summary>
+        public int GearsRelocked;
+        public int GearsLeft;
         public ulong BodyChecksum;
         public int ImportCount;
 

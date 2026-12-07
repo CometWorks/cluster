@@ -13,7 +13,8 @@ internal sealed record GlobalJournalEntry(
 
 internal sealed record GlobalJournalAppend(GlobalJournalEntry[]? Entries);
 
-/// <param name="DroppedThrough">The highest order the capacity has dropped: a replay after an older save would miss entries.</param>
+/// <param name="DroppedThrough">The highest order the capacity, or the World Authority (SE-2414), has dropped: a replay
+/// after an older save would miss entries.</param>
 internal sealed record GlobalJournalPage(GlobalJournalEntry[] Entries, long DroppedThrough);
 
 /// <summary>
@@ -30,6 +31,11 @@ internal sealed record GlobalJournalPage(GlobalJournalEntry[] Entries, long Drop
 /// own commands from the save it restored, so it never replayed them (its journal read failed) and they describe a
 /// history that is gone. Memory only: it outlives a WA, which is what it is for, and not the Gateway, whose own
 /// unclean stop already loses up to a flush interval of registrations (T-0194). Capacity-bounded, oldest first.
+///
+/// SE-2414: a Gateway restarted without a swap starts with an empty journal while the WA keeps running. An append
+/// names the Gateway process the WA appended to before (DirectGateway refuses it with 412 from another one), and the WA
+/// then appends again every entry since its newest registered save, oldest first, before its new ones. So this journal
+/// never holds a tail without the entries before it. What the WA no longer holds it reports as dropped.
 /// </summary>
 internal sealed partial class GatewayRegistry
 {
@@ -42,11 +48,13 @@ internal sealed partial class GatewayRegistry
         string node,
         long epoch,
         long generation,
-        GlobalJournalEntry[] entries
+        GlobalJournalEntry[] entries,
+        long droppedThrough = 0
     )
     {
         if (
             entries.Length == 0
+            || droppedThrough < 0
             || entries.Any(entry =>
                 entry.Order <= 0
                 || string.IsNullOrWhiteSpace(entry.Subsystem)
@@ -83,6 +91,7 @@ internal sealed partial class GatewayRegistry
                 _globalJournal.Remove(stale);
             foreach (GlobalJournalEntry entry in entries)
                 _globalJournal[entry.Order] = entry with { Generation = generation };
+            _globalJournalDroppedThrough = Math.Max(_globalJournalDroppedThrough, droppedThrough);
             while (_globalJournal.Count > GlobalJournalCapacity)
             {
                 long oldest = _globalJournal.Keys.First();
