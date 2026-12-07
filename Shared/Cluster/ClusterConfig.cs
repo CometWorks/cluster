@@ -383,6 +383,11 @@ public static class ClusterConfig
         // ids (the world's trade lane computers are static and ownerless; SE-2480).
         // A grid of a live global encounter is never taken by this sweep or the wreck cleanup: vanilla's removal timer ends it.
         ["npc.sweepKeepFactions"] = "OCT",
+        // SE-2487: a static NPC grid (MES installations and stations; MES never removes its IgnoreCleanupRules groups) also goes
+        // after installationMinutes with no player or viewed camera within installationVisitRadius metres of any grid of its
+        // installation (the static NPC grids within that distance of each other), players inside visitRadius or not; 0 = off.
+        ["npc.installationMinutes"] = "240",
+        ["npc.installationVisitRadius"] = "300",
         // At most sweepMaxRemovals top-level grids go per pass and node, the most overdue first; 0 = no limit.
         ["npc.sweepMaxRemovals"] = "50",
         ["cleanup.keepTradeStations"] = "true",
@@ -714,6 +719,7 @@ public static class ClusterConfig
         "offline.wakeOverloadRatio",
         "npc.visitRadius",
         "npc.gapRemovalFactor",
+        "npc.installationVisitRadius",
         "cleanup.unownedVisitRadius",
         "cleanup.wreckAggressiveSimSpeed",
         "cleanup.wreckTouchMeters",
