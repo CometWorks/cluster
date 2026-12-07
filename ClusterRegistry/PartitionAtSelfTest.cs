@@ -47,21 +47,21 @@ internal static partial class SelfTest
                 x,
                 0,
                 0,
-                at.AddSeconds(2.04),
-                (at, reports),
-                offline ?? [],
-                live
-                    ??
-                    [
-                        .. reports.SelectMany(r =>
-                            r.Report.Partitions.Select(p => new VoxelResetOccupancy.LivePartition(
-                                p.Id,
-                                r.Node,
-                                false
-                            ))
-                        ),
-                    ],
-                memory ?? new(),
+                VoxelResetOccupancy.Build(
+                    at.AddSeconds(2.04),
+                    (at, reports),
+                    offline ?? [],
+                    live
+                        ??
+                        [
+                            .. reports.SelectMany(r =>
+                                r.Report.Partitions.Select(
+                                    p => new VoxelResetOccupancy.LivePartition(p.Id, r.Node, false)
+                                )
+                            ),
+                        ],
+                    memory ?? new()
+                ),
                 3000,
                 partial
             );

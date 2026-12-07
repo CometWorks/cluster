@@ -386,6 +386,15 @@ internal static partial class SelfTest
                     // Partition 18 is live and was never in a pass: no known position.
                     && !at.Json.GetProperty("data").GetProperty("complete").GetBoolean()
             );
+            typeof(DirectGateway)
+                .GetField("_missingReports", flags)!
+                .SetValue(gateway, "no partition report from two");
+            Assert(
+                Request("/partitions/at?x=0&y=0&z=0")
+                    .Json.GetProperty("data")
+                    .GetProperty("partial")
+                    .GetString() == "no partition report from two"
+            );
             var before = JsonSerializer.Serialize(registry.OfflineRow(17));
             Assert(Request("/offline/details?node=one&partition=17").Status == 200);
             Assert(

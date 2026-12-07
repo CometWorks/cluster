@@ -24,73 +24,51 @@ namespace ClusterRegistry;
 /// </summary>
 internal static class PartitionAt
 {
-    /// <summary>The largest coordinate magnitude accepted, in metres: far beyond any world, far below a squared overflow.
-    /// The admin error message names it.</summary>
+    /// <summary>The largest coordinate magnitude accepted, in metres: far beyond any world, far below a squared overflow.</summary>
     internal const double MaxCoordinate = 1e12;
 
+    /// <summary>The partition at a position in a built occupancy. <paramref name="syncDistance"/> is the envelope of an
+    /// occupant without a report row; <paramref name="partial"/> is why the newest pass was partial, passed through.</summary>
     internal static Admin.PartitionAtPosition Locate(
         double x,
         double y,
         double z,
-        DateTime now,
-        (DateTime At, (string Node, PartitionReport Report)[] Reports) pass,
-        IEnumerable<OfflinePartition> offline,
-        IEnumerable<VoxelResetOccupancy.LivePartition> live,
-        VoxelResetOccupancy.Memory memory,
+        VoxelResetOccupancy occupancy,
         double syncDistance,
         string? partial
     )
     {
-        var occupants = new List<VoxelResetOccupancy.Occupant>();
-        VoxelResetOccupancy occupancy = VoxelResetOccupancy.Build(
-            now,
-            pass,
-            offline,
-            live,
-            memory,
-            occupants
-        );
-        var candidates = occupants
-            .Where(o => o.Spheres.Length > 0 && o.Reported?.Partition.Fast != true)
+        Candidate? found = occupancy
+            .Occupants.Where(o => o.Spheres.Length > 0 && !o.Fast)
             .Select(o =>
             {
-                double envelope = o.Reported is { } r
-                    ? r.Report.SyncDistance + r.Report.Margin
-                    : syncDistance;
+                double envelope = o.Envelope ?? syncDistance;
                 double gap = o.Spheres.Min(s => Distance(x, y, z, s[0], s[1], s[2]) - s[3]);
-                return (o.Id, o.Offline, o.Node, Distance: gap - envelope, Envelope: envelope);
+                return new Candidate(o.Id, o.Offline, o.Node, gap - envelope, envelope);
             })
-            .ToArray();
-        if (candidates.Length == 0)
-            return new(
-                false,
-                null,
-                false,
-                null,
-                null,
-                null,
-                occupancy.AgeSeconds,
-                occupancy.Complete,
-                occupancy.Reason,
-                partial
-            );
-        // Covered on a node in the pass, then covered elsewhere, then the rest; nearest within each, the lower id on a tie.
-        var found = candidates.MinBy(c =>
-            (c.Distance < 0 ? (c.Node != null ? 0 : 1) : 2, c.Distance, c.Id)
-        );
+            // Covered on a node in the pass, then covered elsewhere, then the rest; nearest within each, the lower id on a tie.
+            .MinBy(c => (c.Distance < 0 ? (c.Node != null ? 0 : 1) : 2, c.Distance, c.Id));
         return new(
-            found.Distance < 0,
-            found.Id,
-            found.Offline,
-            found.Node,
-            found.Distance,
-            found.Envelope,
+            found?.Distance < 0,
+            found?.Id,
+            found?.Offline == true,
+            found?.Node,
+            found?.Distance,
+            found?.Envelope,
             occupancy.AgeSeconds,
             occupancy.Complete,
             occupancy.Reason,
             partial
         );
     }
+
+    private sealed record Candidate(
+        ulong Id,
+        bool Offline,
+        string? Node,
+        double Distance,
+        double Envelope
+    );
 
     private static double Distance(double x, double y, double z, double cx, double cy, double cz)
     {
@@ -106,19 +84,20 @@ internal sealed partial class DirectGateway
     /// <summary>partitionAt=v1: the partition at a position now, or null without a registry or before the first
     /// complete report pass.</summary>
     internal Admin.PartitionAtPosition? PartitionAtNow(double x, double y, double z) =>
-        _registry is { } registry
-        && _options.Admission is { } admission
-        && _lastPartitionReports is { } pass
+        _registry is { } registry && _lastPartitionReports is { } pass
             ? PartitionAt.Locate(
                 x,
                 y,
                 z,
-                DateTime.UtcNow,
-                pass,
-                registry.OfflinePartitions(0).Partitions,
-                registry.LivePartitions(),
-                _voxelResetMemory,
-                admission.SyncDistance,
+                VoxelResetOccupancy.Build(
+                    DateTime.UtcNow,
+                    pass,
+                    registry.OfflinePartitions(0).Partitions,
+                    registry.LivePartitions(),
+                    _voxelResetMemory
+                ),
+                // A registry is built only with an admission (the constructor).
+                _options.Admission!.SyncDistance,
                 _missingReports
             )
             : null;
@@ -136,7 +115,7 @@ internal sealed partial class DirectGateway
             && Math.Abs(value) <= PartitionAt.MaxCoordinate
                 ? value
                 : throw new ArgumentException(
-                    $"Query parameter '{key}' must be a number between -1e12 and 1e12"
+                    $"Query parameter '{key}' must be a number of magnitude at most {PartitionAt.MaxCoordinate:0e0}"
                 );
         double x = Coordinate("x"),
             y = Coordinate("y"),

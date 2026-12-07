@@ -41,7 +41,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness |
 | `GET /admin/v1/world-authority` | WA incarnation: node, epoch, authority generation, lease |
 | `GET /admin/v1/partitions` | read-only partition map (owner node/epoch/generation, lease, recovering, quarantined, retired, `lobby` for the partition in lobby mode) for the UI; partition mutations stay internal |
-| `GET /admin/v1/partitions/at?x=&y=&z=` | `PartitionAtPosition`: the partition (online or offline) whose envelope (D + m online, D offline) holds a world position, or the nearest one, with its node and the distance to the envelope; see [Partition at a position](#partition-at-a-position) |
+| `GET /admin/v1/partitions/at?x=&y=&z=` | `PartitionAtPosition`: the partition (online or offline) whose envelope (D + m for a partition in the report pass, D otherwise) holds a world position, or the nearest one, with its node and the distance to the envelope; see [Partition at a position](#partition-at-a-position) |
 | `GET /admin/v1/snapshots` | snapshot manifests, newest first: kind, cluster time, partition/global/voxel coverage, dirty set |
 | `GET /admin/v1/recovery-readiness` | newest reconstructible snapshot, partition/global/voxel coverage, rollback exposure, replica-host floor, missing artifacts, Registry store durability (registry.db checkpoint time, commits, WAL bytes) |
 | `GET /admin/v1/events?cursor=N&limit=M` | ordered event/audit tail: phase changes, node lifecycle transitions, alarms, admin audit records. Resume with the returned `nextCursor`; a gap between the cursor and the first event means bounded retention truncated the tail |
@@ -456,7 +456,8 @@ draining, a handover or recovery since the pass), the member spheres the Gateway
   owned by a node that did not report, or new since the pass); `reason` names them. Only a `complete` answer with
   `covered: false` says the position is empty.
 - `partial` is set while the newest automatic pass is partial (`no partition report from <nodes>`): one node that does
-  not answer keeps the last complete pass in use, so `ageSeconds` grows for as long as that lasts.
+  not answer keeps the last complete pass in use, so `ageSeconds` grows for as long as that lasts. While automatic
+  handovers are suspended the pass runs only when a partition is offline; with none, `ageSeconds` grows too.
 
 `distance` is metres from the position to the envelope's edge (negative inside) and `envelope` the D + m or D applied.
 Errors: `invalid_arguments` 400 for a missing, non-finite or out-of-range coordinate, `partition_reports_unavailable`
