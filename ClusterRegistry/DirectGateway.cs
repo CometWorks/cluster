@@ -130,6 +130,25 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ? residence
             : 600;
 
+    /// <summary>
+    /// SE-2464: a partition carrying a client stays this long after it arrived (a balance migration or an offline
+    /// load), whatever its size. Client moves (tier 2) only even out the player split, and each one switches the
+    /// players to another node: they see their ship vanish and come back, and a respawn screen open during the
+    /// switch loses its point. On the live cluster (0.3.50, 2026-12-07) Welcemir's ship partition was moved
+    /// node-4 -> node-1 at 00:30:53Z, one second after the 600 s residence ran out, and node-1 -> node-6 at
+    /// 00:42:59Z, for 30k sim-us/s each time. A node at SaturatedNodeLoad still sheds (SE-2388). 0 disables it.
+    /// </summary>
+    private static readonly double BalanceClientResidenceSeconds =
+        double.TryParse(
+            Environment.GetEnvironmentVariable("CLUSTER_BALANCE_CLIENT_RESIDENCE_SECONDS"),
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out double clientResidence
+        )
+        && clientResidence >= 0
+            ? clientResidence
+            : 1800;
+
     /// <summary>Only a partition whose migration is itself a stall is held: the residence must not freeze
     /// the many small approach loads around the fleet in place. T-0393: the threshold is the cost model's
     /// <see cref="CostModel.ResidenceMinFreezeMs"/> (formerly the const 2000), so 0 holds every arrival.</summary>
@@ -143,16 +162,43 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private bool RecentlyArrived(
         ulong partition,
         IReadOnlyDictionary<ulong, PartitionInfo> reported,
-        CostModel model
+        CostModel model,
+        HashSet<ulong> routed,
+        IReadOnlySet<ulong> onSaturatedNode
     ) =>
-        BalanceResidenceSeconds > 0
+        reported.TryGetValue(partition, out PartitionInfo? info)
+        && ResidenceHolds(
+            _registry?.IsOffline(partition) == true ? 0
+                : _registry?.ArrivedAt(partition) is DateTime at
+                    ? (DateTime.UtcNow - at).TotalSeconds
+                : null,
+            ResidenceSizeHeld(model, info),
+            ClientCount(info, routed),
+            onSaturatedNode.Contains(partition),
+            BalanceResidenceSeconds,
+            BalanceClientResidenceSeconds
+        );
+
+    /// <summary>T-0251 and SE-2464: whether the residence holds a partition that arrived <paramref name="ageSeconds"/>
+    /// ago (null: no arrival recorded). A large one (its migration is a stall) stays <paramref name="residenceSeconds"/>;
+    /// one carrying clients stays <paramref name="clientResidenceSeconds"/> whatever its size, unless its node is
+    /// saturated. Each rule is off at 0.</summary>
+    internal static bool ResidenceHolds(
+        double? ageSeconds,
+        bool sizeHeld,
+        int clients,
+        bool saturatedNode,
+        double residenceSeconds,
+        double clientResidenceSeconds
+    ) =>
+        ageSeconds is double age
         && (
-            _registry?.IsOffline(partition) == true
-            || _registry?.ArrivedAt(partition) is DateTime at
-                && (DateTime.UtcNow - at).TotalSeconds < BalanceResidenceSeconds
-        )
-        && reported.TryGetValue(partition, out PartitionInfo? info)
-        && ResidenceSizeHeld(model, info);
+            residenceSeconds > 0 && sizeHeld && age < residenceSeconds
+            || clientResidenceSeconds > 0
+                && clients > 0
+                && !saturatedNode
+                && age < clientResidenceSeconds
+        );
 
     /// <summary>
     /// T-0251 instrument: residence is silent unless it changed the plan, so the pass is planned again
@@ -1329,6 +1375,22 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         foreach (PartitionInfo info in x.Report.Partitions)
                             reported[info.Id] = info;
                         HashSet<ulong> resident = [];
+                        // SE-2464: the client residence gives way on a saturated node, so the SE-2388 shed still runs.
+                        HashSet<ulong> onSaturatedNode =
+                        [
+                            .. reports
+                                .Where(x =>
+                                    reports.All(r => r.Report.SimLoadSupported)
+                                    && model.Saturated(
+                                        Math.Max(
+                                            EffectiveNodeLoad(x.Report, true),
+                                            x.Report.Partitions.Sum(p => PartitionLoad(p, true))
+                                        )
+                                    )
+                                )
+                                .SelectMany(x => x.Report.Partitions)
+                                .Select(p => p.Id),
+                        ];
                         // #1454 case 4: the residence does not keep a component on a heavy node - it leaves for good.
                         HashSet<string> heavyNodes = [.. _heavyNodes];
                         HashSet<ulong> evacuees =
@@ -1349,7 +1411,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         {
                             if (Pinned(id))
                                 return true;
-                            if (evacuees.Contains(id) || !RecentlyArrived(id, reported, model))
+                            if (
+                                evacuees.Contains(id)
+                                || !RecentlyArrived(id, reported, model, routed, onSaturatedNode)
+                            )
                                 return false;
                             resident.Add(id);
                             return true;
@@ -11569,7 +11634,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // presented it. Otherwise a body still in flight, across a cut region link for one, could be imported after
                 // the thaw (SE-2199: 34 s later). Then the source stays frozen and reconciliation settles the handover.
                 bool targetFenced = !prepared;
-                if (prepared)
+                // SE-2468: after a persistence failure the Registry's memory may hold what the disk never got (a
+                // Commit whose flush threw). The nodes are told nothing more; the restart reconciles from the disk.
+                if (prepared && !registry.PersistenceFailed)
                 {
                     try
                     {
@@ -11701,7 +11768,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 if (!targetFenced && captured)
                     AnnounceHeld(transferId, partition, switchedSessions.Select(x => x.ClientId));
                 bool sourceHadNoCapture = false;
-                if (captured && targetFenced)
+                if (captured && targetFenced && !registry.PersistenceFailed)
                 {
                     try
                     {
@@ -12277,7 +12344,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // presented it. Otherwise a body still in flight, across a cut region link for one, could be imported after
                 // the thaw (SE-2199: 34 s later). Then the source stays frozen and reconciliation settles the handover.
                 bool targetFenced = !prepared;
-                if (prepared)
+                // SE-2468: after a persistence failure the Registry's memory may hold what the disk never got (a
+                // Commit whose flush threw). The nodes are told nothing more; the restart reconciles from the disk.
+                if (prepared && !registry.PersistenceFailed)
                 {
                     try
                     {
@@ -12313,7 +12382,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         NoteHeld(transferId, partition);
                 }
                 bool sourceHadNoCapture = false;
-                if (captured && targetFenced)
+                if (captured && targetFenced && !registry.PersistenceFailed)
                 {
                     try
                     {
@@ -12493,6 +12562,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         NodeRegistration[] nodes = registry.Nodes();
         foreach (HandoverRecord handover in registry.PendingReconciliation())
         {
+            // SE-2468 (StateDurability.md, "Executor acknowledgements and persistence faults"): handover advancement
+            // stops at a persistence failure. No release, thaw or discard is decided on records the disk may not have.
+            if (registry.PersistenceFailed)
+                return;
             // T-0296 round 2: one record that cannot be settled this pass (a node answering an error, a registry
             // fence) must not end the pass. The automatic loop runs this FIRST, so a throw here used to repeat at the
             // same record every second and wedge the whole loop: balancing, scale-in drains, the catalogue GC and
@@ -15491,6 +15564,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
         /// <summary>gateway-rs's session number for this client (Docs/Gateway/RelayIpc.md); 0 in process.</summary>
         public ulong RelaySession;
+
+        /// <summary>SE-2478: the region relay's IPC connection the join arrived on (<see cref="RelayContext.Connection"/>).</summary>
+        public long RelayConnection;
 
         /// <summary>SE-2194: the relay that terminates this client (null: the main relay or the in-process one).</summary>
         public RelayContext? Relay;

@@ -220,7 +220,8 @@ internal sealed partial class DirectGateway
         RelayIpcMessage message,
         ulong session,
         string service,
-        string remote
+        string remote,
+        long connection
     ) : IJoinRequest
     {
         private int _answered;
@@ -243,6 +244,7 @@ internal sealed partial class DirectGateway
             // pinned to one core, "no relay message 20").
             // Hooked before anything can attach it, so the first Link assignment already reaches gateway-rs.
             created.RelaySession = session;
+            created.RelayConnection = connection;
             created.Relay = relay;
             created.IngressRegion = relay.Region;
             created.RoutingChanged = changed => gateway.PushRouting(changed);
@@ -379,13 +381,16 @@ internal sealed partial class DirectGateway
         switch (message.Type)
         {
             case RelayIpcType.JoinRequest:
+            {
                 // Admission reads the registry and may take its lock; never on the IPC receive thread.
+                long connection = Interlocked.Read(ref relay.Connection);
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
                     lock (_relayAdmissionLock)
-                        OnRelayJoin(relay, message);
+                        OnRelayJoin(relay, message, connection);
                 });
                 return;
+            }
             case RelayIpcType.ClientMessage:
                 OnRelayClientMessage(relay, message.Json);
                 return;
@@ -410,11 +415,14 @@ internal sealed partial class DirectGateway
             case RelayIpcType.SessionsSnapshot:
                 // The main relay's sessions die with it (OnRelayLost); only a region relay's are held.
                 if (!relay.IsMain)
+                {
+                    long connection = Interlocked.Read(ref relay.Connection);
                     ThreadPool.QueueUserWorkItem(_ =>
                     {
                         lock (_relayAdmissionLock)
-                            OnSessionsSnapshot(relay, message.Json);
+                            OnSessionsSnapshot(relay, message.Json, connection);
                     });
+                }
                 return;
             case RelayIpcType.SteamEvent:
                 // Verdicts run admission, which reads the registry: never on the IPC receive thread.
@@ -427,7 +435,7 @@ internal sealed partial class DirectGateway
         }
     }
 
-    private void OnRelayJoin(RelayContext relay, RelayIpcMessage message)
+    private void OnRelayJoin(RelayContext relay, RelayIpcMessage message, long connection)
     {
         try
         {
@@ -443,7 +451,15 @@ internal sealed partial class DirectGateway
                 && n.ValueKind == JsonValueKind.String
                     ? n.GetString()
                     : null;
-            var request = new ExternalJoinRequest(this, relay, message, session, service, remote);
+            var request = new ExternalJoinRequest(
+                this,
+                relay,
+                message,
+                session,
+                service,
+                remote,
+                connection
+            );
             if (service == "Steam")
             {
                 OnRelaySteamJoin(request, clientId);

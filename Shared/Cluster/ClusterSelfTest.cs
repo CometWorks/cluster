@@ -141,6 +141,7 @@ internal static partial class ClusterSelfTest
         ("store-payment-async", StorePaymentAsync), // SE-1525
         ("wa-outbox-stop", WaOutboxStop), // SE-2236
         ("wa-outbox-fence", WaOutboxFence), // SE-2366
+        ("voxel-outbox-fence", VoxelOutboxFence), // SE-2445
         ("admin-player-markers", AdminPlayerMarkerRules),
         ("admin-menu", AdminMenuRules),
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036

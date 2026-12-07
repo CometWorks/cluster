@@ -410,6 +410,7 @@ internal static partial class SelfTest
         }
         TestRegionLinkLossReplica();
         TestRegionLinkLossRestart();
+        TestRegionLinkLossCrash();
         Console.WriteLine($"self-test section {S}: OK");
 
         void Scenario(
@@ -722,6 +723,100 @@ internal static partial class SelfTest
         finally
         {
             GatewayRegistry.LateSaveHold = configured;
+            Directory.Delete(directory, true);
+        }
+    }
+
+    /// <summary>
+    /// SE-2444: a window opening, resuming or running out, and the epochs it declares Dead, are on disk when they happen.
+    /// A copy of the store taken without a flush stands in for a Gateway crash: before the fix it had none of them, as
+    /// the interval flush (60 s by default) had not run yet.
+    /// </summary>
+    private static void TestRegionLinkLossCrash()
+    {
+        const string S = "region-link-loss";
+        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        int crashes = 0;
+        try
+        {
+            DateTimeOffset now = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(400);
+            TimeSpan ttl = TimeSpan.FromSeconds(10);
+            GatewayRegistry Open(string from)
+            {
+                var registry = new GatewayRegistry(from, Admission, () => now, ttl);
+                registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(
+                    null,
+                    name => name == "CLUSTER_REGION_LINK_HOSTS" ? "eu1=30,eu2=30" : null
+                );
+                return registry;
+            }
+            // The store as a crash leaves it: the database and its WAL, nothing flushed on the way out.
+            GatewayRegistry Crashed()
+            {
+                string to = Path.Combine(directory, "crash-" + ++crashes);
+                Directory.CreateDirectory(to);
+                foreach (string file in Directory.GetFiles(directory, RegistryStore.FileName + "*"))
+                    if (!file.EndsWith("-shm", StringComparison.Ordinal))
+                        File.Copy(file, Path.Combine(to, Path.GetFileName(file)), true);
+                return Open(to);
+            }
+            RegionLinkState Window(GatewayRegistry registry, string host) =>
+                registry.LinkLossStatus().Single(x => x.Host == host);
+            using GatewayRegistry registry = Open(directory);
+            NodeRegistration m1 = registry.RegisterNode(
+                Join("m1", "m1-ep", Guid.NewGuid()) with
+                {
+                    Host = "main",
+                }
+            );
+            NodeRegistration r1 = registry.RegisterNode(
+                Join("r1", "r1-ep", Guid.NewGuid()) with
+                {
+                    Host = "eu1",
+                }
+            );
+            NodeRegistration r2 = registry.RegisterNode(
+                Join("r2", "r2-ep", Guid.NewGuid()) with
+                {
+                    Host = "eu2",
+                }
+            );
+            registry.ClaimPartition(7, r1.Node, r1.Epoch, 0);
+            registry.Flush();
+            now += TimeSpan.FromSeconds(15); // both region hosts lapsed at 10 s: their windows hold to 40 s
+            registry.Heartbeat(m1.Node, m1.Epoch, []);
+            registry.ExpireLeases();
+            using (GatewayRegistry crashed = Crashed())
+                MultiHostCheck(
+                    Window(crashed, "eu1") is { State: "held", HoldSecondsLeft: 25 }
+                        && Window(crashed, "eu2") is { State: "held" },
+                    S,
+                    "crash: the windows are on disk as they open: " + Window(crashed, "eu1")
+                );
+            now += TimeSpan.FromSeconds(5);
+            registry.Heartbeat(m1.Node, m1.Epoch, []);
+            registry.Heartbeat(r2.Node, r2.Epoch, []); // eu2 is back
+            using (GatewayRegistry crashed = Crashed())
+                MultiHostCheck(
+                    Window(crashed, "eu2").Resumed == now,
+                    S,
+                    "crash: a return is on disk at once: " + Window(crashed, "eu2")
+                );
+            now += TimeSpan.FromSeconds(21); // 41 s: eu1's window ran out
+            registry.Heartbeat(m1.Node, m1.Epoch, []);
+            registry.Heartbeat(r2.Node, r2.Epoch, []);
+            registry.ExpireLeases();
+            using (GatewayRegistry crashed = Crashed())
+                MultiHostCheck(
+                    Window(crashed, "eu1").State == "lost"
+                        && crashed.DiedOfLinkLoss(r1.Node, r1.Epoch),
+                    S,
+                    "crash: the run-out window and the epoch it declared Dead are on disk at once: "
+                        + Window(crashed, "eu1")
+                );
+        }
+        finally
+        {
             Directory.Delete(directory, true);
         }
     }
