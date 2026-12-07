@@ -23,7 +23,7 @@ internal static class Program
                    | gateway-restart | save-all [--sweep]
                    | handover-config | handover-config-set FILE
                    | rotation | rotation-set FILE (RotationPublication JSON)
-                   | roll | roll-start CANDIDATE_REVISION | roll-abort REASON (SE-2095)
+                   | roll | roll-start CANDIDATE_REVISION | roll-abort REASON (SE-2095) | roll-rollback REASON | roll-confirm (SE-2097)
                    | client-diagnostics --node NODE
                    | config-set FILE (AdminConfigUpdate JSON; '-' reads stdin)
                    | player-access-set FILE (PlayerAccessPolicy JSON; '-' reads stdin)
@@ -92,6 +92,8 @@ internal static class Program
         ("roll", "GET /admin/v1/roll", []),
         ("roll-start {candidate}", "POST /admin/v1/roll", []),
         ("roll-abort {reason}", "POST /admin/v1/roll/abort", []),
+        ("roll-rollback {reason}", "POST /admin/v1/roll/rollback", []),
+        ("roll-confirm", "POST /admin/v1/roll/confirm", []),
         ("client-diagnostics", "GET /admin/v1/client-diagnostics", ["--node", "node-1"]),
         ("config", "GET /admin/v1/config", []),
         ("handover-config", "GET /admin/v1/handover-config", []),
@@ -800,6 +802,8 @@ internal static class Program
                             or "roll"
                             or "roll-start"
                             or "roll-abort"
+                            or "roll-rollback"
+                            or "roll-confirm"
                             or "client-diagnostics"
                             or "handover-config"
                             or "handover-config-set"
@@ -937,10 +941,20 @@ internal static class Program
                         JsonOptions
                     );
                     break;
+                case "roll-confirm":
+                    if (positional.Count != 0)
+                        throw new ArgumentException(Usage);
+                    (method, command) = ("POST", "roll/confirm");
+                    body = "{}";
+                    break;
+                case "roll-rollback":
                 case "roll-abort":
                     if (positional.Count != 1)
                         throw new ArgumentException(Usage);
-                    (method, command) = ("POST", "roll/abort");
+                    (method, command) = (
+                        "POST",
+                        command == "roll-abort" ? "roll/abort" : "roll/rollback"
+                    );
                     body = JsonSerializer.Serialize(
                         new Admin.RollAbortRequest(positional[0]),
                         JsonOptions

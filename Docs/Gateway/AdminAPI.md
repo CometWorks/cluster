@@ -38,7 +38,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `GET /admin/v1/capabilities` | protocol version, the operation list this build serves, feature flags, and the caller's own scope |
 | `GET /admin/v1/status` | one Registry-consistent snapshot: lifecycle phase, startup kind, shutdown markers, nodes, executors, World Authority, catalog counts — plus `acceptingPlayers`, server-computed `health` (`Healthy`/`Warning`/`Unhealthy`), stable `reasonCodes[]` (`bootstrapping`, `draining`, `clusterDown`, `paused`, `nodeDead`, `saveFailure`, `globalSaveStale`, `executorSilence`, `globalSpawnFailure`, `spawnFailureAlert`, `capacityShortfall`, `networkIdSpaceLow`), and `observedAt`, so a control plane never decodes internals to judge severity |
 | `GET /admin/v1/plan` | Registry-published NodePlan: slot goals, spawn observations, incumbent actions, failure/retry state |
-| `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness |
+| `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness. `node` is the id the node registered with (`CLUSTER_NODE_ID`), equal to PluginSdk `Context.Node`, and `epoch` is its `Context.Incarnation`. `slotKey` is a deployment label, the node plan slot that observes the node: it may differ from the node id, and is null without a node plan |
 | `GET /admin/v1/world-authority` | WA incarnation: node, epoch, authority generation, lease |
 | `GET /admin/v1/partitions` | read-only partition map (owner node/epoch/generation, lease, recovering, quarantined, retired, `lobby` for the partition in lobby mode) for the UI; partition mutations stay internal |
 | `GET /admin/v1/partitions/at?x=&y=&z=` | `PartitionAtPosition`: the partition (online or offline) whose envelope (D + m for a partition in the report pass, D otherwise) holds a world position, or the nearest one, with its node and the distance to the envelope; see [Partition at a position](#partition-at-a-position) |
@@ -422,7 +422,7 @@ The [lobby anchor contract](Lobby.md) defines the versioned read and write used 
 
 ## Partition at a position
 
-Contract 0.18.0 adds `features.partitionAt == "v1"` and `GET /admin/v1/partitions/at?x=&y=&z=` (query scope; world
+Contract 0.19.0 adds `features.partitionAt == "v1"` and `GET /admin/v1/partitions/at?x=&y=&z=` (query scope; world
 coordinates in metres, at most 1e12 in magnitude). It answers which partition's neighbourhood holds a position, so a
 caller can act there (create a grid, inspect, clean up) on the node that already simulates it. A grid created anywhere
 belongs to its creating node first; when it lands inside another node's envelope, the co-location pass moves it a few

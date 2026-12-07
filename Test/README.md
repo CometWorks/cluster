@@ -21,6 +21,11 @@ the player profile codec on a live-sized record: one-player deltas, the camera c
 that a reader from before the delta format rejects a delta. In a real cluster, `P3-PLR-03` measures
 the `player-profiles` broadcasts on the WA under a live-sized record and checks camera expiry.
 
+The character registry's election (one body per identity; a corpse is never a duplicate, SE-2341) can be
+checked without game processes: `dotnet run --project Test/CharacterElection/CharacterElection.csproj`.
+In a real cluster, `P2-CHR-CORPSE-KEPT` and `P2-HND-SUICIDE-IN-FLIGHT-CORPSE` check that a corpse
+outlives the respawn and that the items are in the backpack.
+
 Player moderation can be checked without game processes or Steam:
 `dotnet run --project Test/PlayerModeration/PlayerModeration.csproj` exercises the
 production promotion owner, command ledger and global-save section codec using
@@ -53,6 +58,19 @@ it off (the known positive) it piles up 10,050 and its close takes hundreds of m
 checks that a GPS table doesn't count an entity GPS's coordinate drift as a change. About a second.
 In a real cluster, `P2-GPS-BIND` sends 30 GPS tables to the node holding a drop and checks that its
 container's OnClose handlers don't grow.
+
+The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
+`dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on
+the SE-2456 Moon partition (`moon-153666.csv`, 224 members from a live report: the cut is the two parked drones
+CCP LRD 5 and CCP LRD 11 at 4000 m) and on synthetic layouts, checks the per-member cost smoothing and rows, and
+prints their timings. Given a file of partition reports (a `post-commit partitions` JSON, or an object of them by
+node) it prints the bridge of every partition over 150 members or 300k sim-us/s instead.
+`dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/SimCostCharge/SimCostChargeChecks.csproj` runs
+`MyEntitySimCostPatch`'s wrapper on real `MyEntity` objects: a block's and a subpart's update time goes to the
+grid, and it prints what the parent walk costs per update. `--self-test partition-cost-bridge` of the registry
+binds the report fields as the node writes them. In a real cluster, `python Test/partition_cost_scenario.py`
+(P2-PARTITION-COST) spawns five stations, two of them with busy PBs, and checks the `cost` rows, the
+`members` and `load` bridges and the two AppDomain slots.
 
 The suite deploys a cluster from an unpacked **release package** (the `ClusterForLinux-<version>`
 that `Build/release.sh` produces), joins headless clients to it, and asserts against structured
@@ -92,6 +110,7 @@ Nothing here names a host, a user or a path outside the repository: everything h
 | `scenarios_recovery_frames.py` | SE-1892: an offline wake of a 10,203-block station partition is staged (builds off the game thread, Adds in short frames) and its longest frame is measured against `recovery.mode=inline`; a partition re-woken soon after going offline is held online, so repeated wakes reload it once (P2-REC-STAGED) |
 | `scenarios_voxel_catchup.py` | SE-1946: a fresh node replays a voxel journal of large range entries (40 passes over 27 cubes of a 128^3 asteroid) in frames under 100 ms, dormant and awake, and ends identical to the WA, which ends identical to node-1's last writes (SE-1950); the frames and the `voxel_journal catch_up` line are recorded (P2-VOX-CATCHUP). Before SE-1946 the replay was 64 entries per 250 ms, 160-630 ms frames |
 | `scenarios_voxel_fence.py` | SE-2263: node-1 cuts a pit under the Earth planet's surface while the World Authority holds every journal append for 4 s, spawns a ship in it and hands it to node-2 at once. With `voxel.fenceSeconds=0` node-2 thaws the ship in uncut rock; with the fence node-2 holds the pit when the handover commits and the ship stays in it (P2-VOX-FENCE, no client; on a build without the fence both legs behave like the first) |
+| `scenarios_dock_handover.py` | SE-2432: on a planet pit floor, a ship docked by connector, grids held by a landing gear and a magnetic plate, an unlocked ship resting on the base slab and a gear locked to the rock. P2-HND-DOCKED hands the partition node-1 -> node-2 and back with a seated client; P2-OFF-DOCKED takes it offline and wakes it in a staged recovery of one group per frame. Every lock holds at every sample, relative poses stay put, nothing moves or spins, and the client shows the true connector link. On a build without `recovery.freeze` the wake drops the rock gear's lock and the resting ship falls |
 | `scenarios_voxel_octant.py` | SE-1950: node-1 writes 32^3 cubes of uniform content into a WA-dispatched asteroid, all inside its storage; node-1 holds what it wrote and the WA holds what node-1 holds, voxel by voxel, with every journal entry recorded against both (P2-VOX-OCTANT). Before SE-1950 a 16^3 leaf left uniform at a value between 0 and 255 read back changed (114 as 121) and the WA's copy changed once more (124) |
 | `scenarios_voxel_compact.py` | SE-1893: the WA's scheduled voxel journal compaction (`voxel.compactEverySeconds`) waits for a fresh node that replays the journal, then cuts it, the node ends identical to the WA, and a later fresh node starts from the base with no replay (P2-VOX-COMPACT, with entries, bytes, save time and WA frames before and after); a voxel reset turns the entries it overwrote into stubs and a fresh node replays to the reset asteroid (P2-VOX-RESET-SUPERSEDE) |
 | `scenarios_jump.py` | SE-1871: a jump drive's arrival stays off a grid at its target wherever that grid is: in the ship's own partition, another partition of its node, on the other node, or in an offline partition either node took offline (P2-JUMP-OBSTACLES, jumps started through the test plugin's `/jump-test`, no client) |
@@ -110,6 +129,7 @@ Nothing here names a host, a user or a path outside the repository: everything h
 | `scenarios_planet.py` | voxel broadcast and journal, dual-base drilling, planet differential, vanilla conversion (with a stock server) |
 | `scenarios_blocks.py` | SE1-0163: every vanilla functional block type (generated from the game's CubeBlocks definitions) through a handover, an offline round trip and a node restart; ship storage with its retrieval orders, auto-deploy switches and combat cooldowns, a store and a retrieval answered only once the WA's global save is recoverable (#1270, P3-BLK-04-DURABLE), a store, order or delete whose answer was lost (#1317, P3-BLK-04-RETRY, a node self-test section), the stored ships in a `to-vanilla` export, safe zone and contract blocks across nodes, a safe zone's player-set settings through a faction snapshot and a re-creation with the drift log (SE-1997, P3-BLK-05), an admin safe zone from the world file on every node, a safe zone block from a converted world, admin safe zones changed in game; writes a per-TypeId table |
 | `scenarios_contracts.py` | SE1-0247: accepted contracts on the World Authority's ledger, settled once across nodes, node restarts and a WA failover, mod API callbacks fired once; a settled contract not offered again after a partition rollback (#1272, P3-CON-ROLLBACK); an admitted settlement whose answers were lost is paid once (#1271, P3-CON-LOST); two clients accept on one node and deliver on another |
+| `scenarios_contract_crash.py` | A regular node killed around a contract: right after the World Authority admitted its Finish, and right after the transition's reward leg was answered, the restarted node pays reward and collateral once (SE-2334, P3-CON-SETTLE-CRASH; the test plugin's `/test-drop-command-responses` with `kill=1`). A courier recovered from a player save taken before its acceptance gets its package back, a later recovery from a save that has it adds none, and the delivery pays once (SE-1923, P3-CON-COURIER-ROLLBACK) |
 | `scenarios_admin_sync.py` | SE-1596: an Alt-F10 Trash Removal upload on node-1 reaches node-2 and the WA within seconds and survives a node restart and a WA replacement; a weather set on node-1 and an admin client's `/weather clear` on node-2 reach every role (P2-ADMIN-SYNC) |
 | `scenarios_suite.py` | suite self-checks (the test plugin, the production route surface without it) |
 | `coverage.py` | which `TestPlan.md` ids are native, retired, a plan gap, or need a host capability this host lacks |
