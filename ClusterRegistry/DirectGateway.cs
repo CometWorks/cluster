@@ -589,6 +589,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && DateTime.UtcNow - reports.At <= TimeSpan.FromSeconds(30)
                     ? reports.Reports.ToDictionary(x => x.Node, x => x.Report.SimulationRatio)
                     : null;
+            _registry.DormantNodes = () =>
+                _lastPartitionReports is { } reports
+                && DateTime.UtcNow - reports.At <= TimeSpan.FromSeconds(30)
+                    ? reports
+                        .Reports.Where(x => x.Report.Partitions.Length == 0)
+                        .Select(x => x.Node)
+                        .ToHashSet()
+                    : null;
             // T-0321 P4: lease hold for remote nodes inside the configured network windows (off unless configured).
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
             // SE-2197: link-loss windows for the region hosts (relay hosts, CLUSTER_REGION_LINK_HOSTS).
