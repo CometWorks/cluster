@@ -204,16 +204,23 @@ internal static partial class SelfTest
                 ?? throw new InvalidOperationException("region gateway-rs did not start")
         );
         using var http = new HttpClient();
-        RegionPumpUntil(
-            () =>
-                http.GetStringAsync($"http://127.0.0.1:{controlPort}/transport/status")
+        // The Gateway opens its control listener after the relay socket the relays waited for, so a refused
+        // connection here only means "not yet".
+        bool RelaysConnected()
+        {
+            try
+            {
+                return http.GetStringAsync($"http://127.0.0.1:{controlPort}/transport/status")
                     .GetAwaiter()
                     .GetResult()
-                    .Contains("\"connected\":true"),
-            [node],
-            [],
-            20
-        );
+                    .Contains("\"connected\":true");
+            }
+            catch (HttpRequestException)
+            {
+                return false;
+            }
+        }
+        RegionPumpUntil(RelaysConnected, [node], [], 20);
 
         Dictionary<ulong, TestClient> clients = [];
         // Joins and waits until the Gateway accepted or refused it; true when it plays.
