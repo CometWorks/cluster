@@ -6121,6 +6121,8 @@ internal static partial class SelfTest
                 target.Node,
                 target.Epoch
             );
+            using (var crashed = new GatewayRegistry(Copy(), Admission))
+                Assert(crashed.Get("h") is { State: HandoverState.Begun });
             registry.Activate("h");
             long committed = registry.Commit("h").CommittedGeneration!.Value;
             using (var crashed = new GatewayRegistry(Copy(), Admission))
@@ -6139,7 +6141,8 @@ internal static partial class SelfTest
 
     /// <summary>
     /// A handover commit whose flush fails is not a commit: Commit throws with the record Active, the source owning the
-    /// row and the target's lease as before, so the Gateway's rollback thaws the source instead of releasing it.
+    /// row, the target's lease and the partition's handover block as before and no claim logged, so the Gateway's
+    /// rollback thaws the source instead of releasing it.
     /// </summary>
     private static void TestCommitFlushFailure()
     {
@@ -6160,6 +6163,9 @@ internal static partial class SelfTest
                 target.Epoch
             );
             registry.Activate("h");
+            registry.RecordValidationAbort(1, "signature", "an earlier abort");
+            var emitted = new List<string>();
+            registry.EventSink = (type, _, _) => emitted.Add(type);
             DateTimeOffset lease = target.LeaseExpires;
             // The store's SQLite connection closes under the Registry, as a failing disk would leave it.
             (
@@ -6188,6 +6194,8 @@ internal static partial class SelfTest
                         is { State: HandoverState.Active, CommittedGeneration: null }
                     && registry.OwnedAt(1, source.Node, source.Epoch, owner.Generation)
                     && target.LeaseExpires == lease
+                    && registry.HandoverBlocks().Any(x => x.Partition == 1)
+                    && !emitted.Contains("partition.claimed")
             );
         }
         finally

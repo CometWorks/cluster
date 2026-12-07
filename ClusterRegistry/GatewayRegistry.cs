@@ -250,7 +250,8 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// WHOLE registry and fsync it, inside the global lock: 99 MB/s and ~8.5 TB/day on w18,
     /// climbing with state size, and blocking every handover behind each fsync. Losing up to
     /// this much state on an unclean stop is an accepted trade; the explicit commit points
-    /// (clean shutdown, operator checkpoint) still flush immediately.
+    /// (clean shutdown, operator checkpoint, a node registration, a handover Begin and Commit)
+    /// still flush immediately.
     /// </summary>
     public static readonly TimeSpan PersistInterval = TimeSpan.FromSeconds(
         double.TryParse(
@@ -1194,8 +1195,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 }
             );
             // Durable before the epoch is answered: a crash that lost it would hand the same (node, epoch) out twice.
-            Persist();
-            FlushCommitPoint();
+            PersistCommitPoint();
             return registration;
         }
     }
@@ -5044,6 +5044,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     {
         lock (_lock)
         {
+            EnsurePersistenceHealthy();
             if (string.IsNullOrWhiteSpace(id) || sourceNode == targetNode)
                 throw new ArgumentException(
                     "Handover requires an id and different source and target nodes"
@@ -5105,8 +5106,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             _state.Handovers[id] = handover;
             IndexHandover(handover);
             // Durable before the source is frozen, so a restarted Registry knows to reconcile it. Precedes the blackout.
-            Persist();
-            FlushCommitPoint();
+            PersistCommitPoint();
             return handover;
         }
     }
@@ -5303,6 +5303,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     {
         lock (_lock)
         {
+            EnsurePersistenceHealthy();
             HandoverRecord handover = GetRequiredHandover(id);
             if (handover.State == HandoverState.Committed)
                 return handover;
@@ -5319,8 +5320,13 @@ internal sealed partial class GatewayRegistry : IDisposable
             DateTimeOffset expires =
                 _clock()
                 + (_leaseTtl > HandoverFinalizationLease ? _leaseTtl : HandoverFinalizationLease);
+            // What the commit changes, for the undo of a write that fails.
             PartitionOwnership previousOwner = _state.Partitions[handover.Partition];
             DateTimeOffset previousLease = _state.Nodes[handover.TargetNode].LeaseExpires;
+            _state.HandoverBlocks.TryGetValue(
+                handover.Partition,
+                out HandoverBlockRecord? previousBlock
+            );
             _state.Nodes[handover.TargetNode].LeaseExpires = expires;
             _state.Partitions[handover.Partition] = new PartitionOwnership(
                 handover.Partition,
@@ -5329,6 +5335,28 @@ internal sealed partial class GatewayRegistry : IDisposable
                 generation,
                 expires
             );
+            handover.CommittedGeneration = generation;
+            handover.State = HandoverState.Committed;
+            Touch(handover);
+            ClearHandoverBlockLocked(handover.Partition, "committed-handover");
+            // Durable before it is answered: on this answer the target takes the partition and the source deletes its copy.
+            try
+            {
+                PersistCommitPoint();
+            }
+            catch
+            {
+                // Not durable, so not committed: the Gateway rolls the handover back on this throw, and what it asks
+                // the Registry next must still say Active with the source owning the row.
+                _state.Partitions[handover.Partition] = previousOwner;
+                _state.Nodes[handover.TargetNode].LeaseExpires = previousLease;
+                if (previousBlock is not null)
+                    _state.HandoverBlocks[handover.Partition] = previousBlock;
+                handover.CommittedGeneration = null;
+                handover.State = HandoverState.Active;
+                Touch(handover);
+                throw;
+            }
             EmitPartition(
                 "claimed",
                 handover.Partition,
@@ -5337,27 +5365,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 generation,
                 "handover-commit"
             );
-            handover.CommittedGeneration = generation;
-            handover.State = HandoverState.Committed;
-            Touch(handover);
-            ClearHandoverBlockLocked(handover.Partition, "committed-handover");
-            // Durable before it is answered: on this answer the target takes the partition and the source deletes its copy.
-            try
-            {
-                Persist();
-                FlushCommitPoint();
-            }
-            catch
-            {
-                // Not durable, so not committed: the Gateway rolls the handover back on this throw, and what it asks
-                // the Registry next must still say Active with the source owning the row.
-                _state.Partitions[handover.Partition] = previousOwner;
-                _state.Nodes[handover.TargetNode].LeaseExpires = previousLease;
-                handover.CommittedGeneration = null;
-                handover.State = HandoverState.Active;
-                Touch(handover);
-                throw;
-            }
             return handover;
         }
     }
@@ -9025,11 +9032,13 @@ internal sealed partial class GatewayRegistry : IDisposable
     }
 
     /// <summary>
-    /// A commit point inside a handover's path (Begin, Commit) or a registration: writes what is pending, but without
-    /// the store audit, which reads every live partition row. The interval flush still audits.
+    /// <see cref="Persist"/> for a commit point inside a handover's path (Begin, Commit) or a registration: written
+    /// before the caller answers, but without the store audit, which reads every live partition row. The interval
+    /// flush still audits.
     /// </summary>
-    private void FlushCommitPoint()
+    private void PersistCommitPoint()
     {
+        Persist();
         if (_dirty)
             FlushState(audit: false);
     }
