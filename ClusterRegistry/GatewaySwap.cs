@@ -212,27 +212,32 @@ internal sealed partial class DirectGateway
             Mark("replicated");
             // Answers the World Authority held for that save go out before this process does.
             Thread.Sleep(300);
-            if (revision != null)
-                _registry.AuthorizeGatewayRevision(revision);
-            WriteSwapMarker(
-                new GatewaySwapResume(
-                    authority.Generation,
-                    frozenAt,
-                    maxFreeze.TotalSeconds,
-                    phases
-                )
+            AuthorizedExit(
+                _registry,
+                revision,
+                () =>
+                {
+                    WriteSwapMarker(
+                        new GatewaySwapResume(
+                            authority.Generation,
+                            frozenAt,
+                            maxFreeze.TotalSeconds,
+                            phases
+                        )
+                    );
+                    int clients = 0;
+                    foreach (ClientSession session in _clients.Values)
+                    {
+                        ForceReconnect(session, "gateway-swap");
+                        clients++;
+                    }
+                    phases["clients"] = clients.ToString();
+                    Mark("exit");
+                    _lastGatewaySwap = phases;
+                    _registry.CompleteAdminOperation(record.OperationId, phases);
+                    _registry.Checkpoint();
+                }
             );
-            int clients = 0;
-            foreach (ClientSession session in _clients.Values)
-            {
-                ForceReconnect(session, "gateway-swap");
-                clients++;
-            }
-            phases["clients"] = clients.ToString();
-            Mark("exit");
-            _lastGatewaySwap = phases;
-            _registry.CompleteAdminOperation(record.OperationId, phases);
-            _registry.Checkpoint();
             exiting = true;
             Console.WriteLine("gateway_swap exiting " + Line());
             // Lets the reconnect messages go out; the supervisor starts the next build.
@@ -262,6 +267,28 @@ internal sealed partial class DirectGateway
         {
             if (!exiting)
                 Volatile.Write(ref _swapRunning, 0);
+        }
+    }
+
+    /// <summary>SE-2104/SE-2418: authorizes <paramref name="revision"/> (null: the swap stays on this bundle) for the next
+    /// Gateway, then runs the swap's steps up to its exit. When one of them throws, the swap fails and changes nothing,
+    /// so the authorization goes back to what it was before rethrowing.</summary>
+    internal static void AuthorizedExit(GatewayRegistry registry, string? revision, Action steps)
+    {
+        if (revision == null)
+        {
+            steps();
+            return;
+        }
+        string? previous = registry.AuthorizeGatewayRevision(revision);
+        try
+        {
+            steps();
+        }
+        catch
+        {
+            registry.RestoreGatewayRevision(previous);
+            throw;
         }
     }
 
