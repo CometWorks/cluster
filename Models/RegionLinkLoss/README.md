@@ -92,7 +92,8 @@ reduced to what a cut touches; their own models check them in full.
 | `RelayHoldEnd` | The relay's hold ends: its clients are force-reconnected | §4.5 | `control.rs` (`WorkerCmd::IpcLost`) |
 | `GwHoldEnd` | The Gateway's hold of the relay's sessions ends | §4.5 | `DirectGateway.EndRegionHold` |
 | `Reaper` | A session not connected for 45 s is removed; not one of a held relay (`ReaperSkipsHeld`) | | `DirectGateway.ReapDeadClientSession`, `DeadClientGrace` |
-| `Reconnect` | The IPC is back: the relay's snapshot is reconciled, kept clients are attached again (`RegionReattach`) | §4.5 | `DirectGateway.OnSessionsSnapshot`, `OnRegionRelayReady`, `OnRegionLinkState` |
+| `Reconnect` | The IPC is back (Ready): the relay's holds end and it sends its sessions snapshot, made now | §4.5 | `DirectGateway.OnRegionRelayReady`, `OnRegionLinkState`; gateway-rs control thread on Ready |
+| `Snapshot` | The snapshot is reconciled: a session the Gateway does not know is ended, one the relay does not list is removed, kept clients are attached again (`RegionReattach`). A region `Rejoin` can land between `Reconnect` and `Snapshot`; with `SnapshotByConnection` the snapshot leaves it alone (SE-2478) | §4.5 | `OnSessionsSnapshot`, `OnRelayMessage` (JoinRequest and SessionsSnapshot carry the connection), `RelayContext.Connection`, `ClientSession.RelayConnection` |
 | `MainBack` | A main-relay client of r is attached again, or reconnected when r is Dead | §11 | `HoldForLinkLoss`, `OnLinkConnected` |
 | `Rejoin` | A disconnected client joins again and is routed to the owner | | |
 
@@ -142,6 +143,7 @@ reduced to what a cut touches; their own models check them in full.
 | S8 | `RollbackBound` | A takeover loses at most `SaveEvery + TTL + Hold` ticks, plus one `TTL` per Gateway restart |
 | S9 | `CommitNeedsRegistry` | A target is live only at a generation the Registry committed |
 | S10 | `NoStaleCopy` | A node that is not a Dead epoch simulates only the copy the Registry has as its own (SE-2362) |
+| S11 | `JoinSurvivesSnapshot` | A client that joined through a region relay as it reconnected keeps its session (SE-2478) |
 | L1 | `WindowCloses` | Every window closes, by a return or by running out |
 | L2 | `BalancingResumes` | The balancing pause ends |
 | L3 | `SessionsSettle` | A held or disconnected client plays again |
@@ -174,11 +176,16 @@ are below `Hold` by less than in production.
 
 Three families of configurations:
 
-- `Stack*`: the model PR's tree. Every switch is on except `HoldFollowsWindow` (F5 is still open),
-  and `StorageGrace = 1` (the code's 8 s: lease time less one ping, under one 15 s tick). `Stack.cfg`
+- `Stack*`: the model PR's tree. Every switch is on except `HoldFollowsWindow` (F5 is still open)
+  and `SnapshotByConnection` (SE-2478, fixed on PR 288's branch, not in this tree), and
+  `StorageGrace = 1` (the code's 8 s: lease time less one ping, under one 15 s tick) where a
+  Gateway restart is in the bounds. Without one the Registry always answers, the grace is never
+  used, and `StorageGrace = 0` leaves out the ping states. `Stack.cfg`
   checks every invariant but S3, which that code violates (`StackEndedHoldFlap.cfg`,
-  `StackCrashWindowFlap.cfg`), and S4, which the storage grace replaces with S4a.
-- `Fixed*`: the same with `HoldFollowsWindow` on as well. Everything but S4 holds.
+  `StackCrashWindowFlap.cfg`), S4, which the storage grace replaces with S4a, and S11
+  (`StackSnapshotJoin.cfg`).
+- `Fixed*`: the same with `HoldFollowsWindow` and `SnapshotByConnection` on as well. Everything
+  but S4 holds.
 - `Integration*`: the code before a fix, to show that the model still catches each defect. Each
   has one switch off and expects that defect's violation. `MainLateImport.cfg` is `main`'s
   failure path. `IntegrationStorageGrace.cfg` is `Stack.cfg` with one Gateway restart and S4 alone:
@@ -310,6 +317,16 @@ configurations stay as regression runs with the fix switched off.
   `IntegrationStorageGrace.cfg` reaches it. A node behind a cut gets no verdict, so its last one
   is older than the grace by the time it is Dead. Not covered by the fix, and not by the model: a write admitted just before `DeclareDead` (as before a cut), a connection that
   never identifies (operator tools, older nodes) and an older Registry without the route.
+- **[SE-2478](https://tasks.cometworks.se/tasks/SE-2478): a join through a region relay as it
+  reconnects is removed by the sessions snapshot.** `StackSnapshotJoin.cfg`, 14 steps: the region
+  client's hold ends, the IPC comes back, the client joins again through the region relay, and
+  the snapshot, made at Ready without it, removes it as unlisted. gateway-rs sends the snapshot
+  from its control thread on Ready, while the data plane forwards the join, which reaches the
+  Registry first. The first version of this model reconciled the snapshot in the same step as the
+  return and could not see it. Fixed on `se-2478-snapshot-order` (6efe871e, on PR 288): each Hello
+  starts a new relay connection, each join records the connection it came on, and a snapshot
+  reconciles only sessions of earlier connections, so held sessions the relay lost are still
+  removed (SE-2330). Switch `SnapshotByConnection`.
 - **F1, [SE-2364](https://tasks.cometworks.se/tasks/SE-2364): after a flapping link the Registry takes the region over while its relay
   still holds players on it.** `IntegrationFlapZombie.cfg`, 18 steps. A cut lapses the lease and
   opens the window; the link returns inside it; a second cut starts before the lease would lapse

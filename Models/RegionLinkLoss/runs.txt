@@ -3,6 +3,7 @@ Stack.cfg                       RegionLinkLoss.tla pass                         
 StackLive.cfg                   RegionLinkLoss.tla pass                           ci
 StackEndedHoldFlap.cfg          RegionLinkLoss.tla violates:NoClientOnZombie      ci
 StackCrashWindowFlap.cfg        RegionLinkLoss.tla violates:NoClientOnZombie      ci
+StackSnapshotJoin.cfg           RegionLinkLoss.tla violates:JoinSurvivesSnapshot  ci
 IntegrationGwCrash.cfg          RegionLinkLoss.tla violates:RollbackBound         ci
 IntegrationZombieVoxel.cfg      RegionLinkLoss.tla violates:ZombieWriteInGrace    ci
 IntegrationZombieStorage.cfg    RegionLinkLoss.tla violates:NoZombieWrite         ci

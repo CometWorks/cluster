@@ -46,6 +46,8 @@ CONSTANTS
     VoxelFence,         \* Proposed (finding F7), FALSE in the code: a Dead epoch's voxel
                         \* journal entries are refused and its voxel outbox is dropped.
     StorageFence,       \* SE-2446 (PR 279): the storage service refuses a Dead epoch's writes.
+    SnapshotByConnection, \* SE-2478 (on PR 288's branch, not in this tree): a sessions snapshot
+                          \* reconciles only sessions that joined on an earlier relay connection.
     StorageGrace        \* SE-2446: while the Registry gives no verdict, the storage service admits
                         \* a write if the connection's last verdict was "member" and is younger
                         \* than this many ticks (lease time less one ping). 0: no write without a verdict.
@@ -58,7 +60,7 @@ ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in 
        /\ AuthorityFence \in BOOLEAN /\ WindowDurable \in BOOLEAN
        /\ StaleSourceRelease \in BOOLEAN /\ HoldFollowsWindow \in BOOLEAN
        /\ WindowCommitPoint \in BOOLEAN /\ VoxelFence \in BOOLEAN /\ StorageFence \in BOOLEAN
-       /\ StorageGrace \in Nat
+       /\ StorageGrace \in Nat /\ SnapshotByConnection \in BOOLEAN
 
 VARIABLES
     link,       \* the link between the hosts is up
@@ -84,12 +86,15 @@ VARIABLES
                 \* since the file holds absolute times)
     flushAge,   \* ticks the state file has differed from reg.win
     outbox,     \* writes r made as a Dead epoch that wait to be sent: wa, voxel, storage
+    snap,       \* the region relay's sessions snapshot: sent at Ready, not yet reconciled
+                \* (pending), whether it ends a hold that had not run out (inHold), and the
+                \* clients that joined through the new connection meanwhile (fresh)
     st,         \* the storage service: Registry unreachable (down), and the age of r's
                 \* connection's last "member" verdict (-1: none)
     hist        \* history flags that the properties read
 
 vars == <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
-          cutAge, rhold, gwLost, budget, winDisk, flushAge, outbox, st, hist>>
+          cutAge, rhold, gwLost, budget, winDisk, flushAge, outbox, snap, st, hist>>
 diskVars == <<winDisk, flushAge>>
 
 M == "m"
@@ -179,6 +184,7 @@ GwEndDue == gwLost.on /\ gwLost.age >= Hold /\ \E c \in Clients : cl[c].via = "r
 ReapDue == /\ gwLost.on /\ gwLost.age >= Reap /\ ~ReaperSkipsHeld
            /\ \E c \in Clients : cl[c].via = "region" /\ gwHas[c]
 ReconnectDue == link /\ (rhold.st # "none" \/ gwLost.on)
+SnapshotDue == snap.pending
 MainBackDue == \E c \in Clients : /\ cl[c].via = "main" /\ cl[c].st = "held" /\ cl[c].at = R
                                   /\ (reg.rState = "Dead" \/ (link /\ up /\ reg.rEp = ep))
 \* With CapFromWindow the cap waits while the target's host is inside its window.
@@ -201,7 +207,7 @@ StorageVerdict == IF NodeActive(R, ep) THEN 0 ELSE -1
 StoragePingDue == StorageGrace > 0 /\ ~st.down /\ link /\ up /\ st.age # StorageVerdict
 FlushDue == winDisk # reg.win /\ flushAge >= PersistEvery
 Urgent == \/ FlushDue \/ StoragePingDue \/ SweepDue \/ ReconcileDue \/ SaveDue \/ BeatDue \/ FenceDue \/ DetectDue \/ RelayEndDue \/ GwEndDue
-          \/ ReapDue \/ ReconnectDue \/ MainBackDue \/ CapDue
+          \/ SnapshotDue \/ ReapDue \/ ReconnectDue \/ MainBackDue \/ CapDue
 
 \* A hold the link came back from keeps counting from its start for Quiet; then it is forgotten.
 Aged(h) == IF h.back >= Quiet THEN h
@@ -227,7 +233,7 @@ Tick ==
     /\ flushAge' = IF winDisk # reg.win THEN Min(PersistEvery, flushAge + 1) ELSE 0
     /\ st' = [st EXCEPT !.age = IF @ >= 0 THEN Min(StorageGrace, @ + 1) ELSE -1]
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, lost, cl, gwHas, budget, outbox,
-                   hist>>
+                   hist, snap>>
 
 \* The coalesced flush of the Registry's state (Persist marks it dirty, FlushState writes it).
 Flush ==
@@ -235,7 +241,7 @@ Flush ==
     /\ winDisk' = reg.win
     /\ flushAge' = 0
     /\ UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl,
-                   gwHas, cutAge, rhold, gwLost, budget, outbox, hist, st>>
+                   gwHas, cutAge, rhold, gwLost, budget, outbox, hist, st, snap>>
 
 \* A change of the window: written at once with WindowCommitPoint, else by the next Flush.
 WindowWritten == /\ winDisk' = IF WindowCommitPoint THEN reg'.win ELSE winDisk
@@ -252,14 +258,14 @@ Cut ==
     /\ link' = FALSE
     /\ cutAge' = 0
     /\ UNCHANGED <<reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
-                   rhold, gwLost, diskVars, outbox, hist, st>>
+                   rhold, gwLost, diskVars, outbox, hist, st, snap>>
 
 Heal ==
     /\ ~link
     /\ link' = TRUE
     /\ cutAge' = 0
     /\ UNCHANGED <<reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
-                   rhold, gwLost, budget, diskVars, outbox, hist, st>>
+                   rhold, gwLost, budget, diskVars, outbox, hist, st, snap>>
 
 -----------------------------------------------------------------------------
 (* Registry: leases and the link-loss window *)
@@ -276,12 +282,12 @@ Sweep ==
                        expired |-> FALSE]
        IN  IF w1.age < Hold
               THEN /\ reg' = [reg EXCEPT !.win = w1]
-                   /\ UNCHANGED <<hist, st>>
+                   /\ UNCHANGED <<hist, st, snap>>
               ELSE /\ reg' = Dead([reg EXCEPT !.win = [w1 EXCEPT !.expired = TRUE]])
                    /\ hist' = [hist EXCEPT !.windowLost = TRUE]
     /\ WindowWritten
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
-                   cutAge, rhold, gwLost, budget, outbox, st>>
+                   cutAge, rhold, gwLost, budget, outbox, st, snap>>
 
 \* An accepted heartbeat renews the lease, lapsed or not, and closes an open window
 \* (LinkLossHeard). The node closes a copy the Registry no longer has as its own.
@@ -295,7 +301,7 @@ Beat ==
            /\ cl' = IF purge THEN DropAt(R) ELSE cl
     /\ WindowWritten
     /\ UNCHANGED <<link, up, ep, frozen, staged, gw, body, held, unsaved, lost, gwHas,
-                   cutAge, rhold, gwLost, budget, outbox, hist, st>>
+                   cutAge, rhold, gwLost, budget, outbox, hist, st, snap>>
 
 \* The heartbeat of a Dead epoch is answered 409: the node drops what it holds and exits.
 Fence409 ==
@@ -308,7 +314,7 @@ Fence409 ==
     \* FenceForRejection drops the WaOutbox (SE-2366); the voxel outbox only with VoxelFence.
     /\ outbox' = {k \in outbox : k = "voxel" /\ ~VoxelFence}
     /\ UNCHANGED <<link, reg, ep, gw, body, held, unsaved, lost, gwHas, cutAge, rhold, gwLost,
-                   budget, diskVars, hist, st>>
+                   budget, diskVars, hist, st, snap>>
 
 \* A Dead epoch that still runs (behind the cut, or after the return until its 409) writes:
 \* a World Authority command, a voxel edit, a plugin storage record. Each waits until the link
@@ -317,7 +323,7 @@ ZombieWork(k) ==
     /\ Zombie /\ live[R] > 0 /\ k \notin outbox
     /\ outbox' = outbox \cup {k}
     /\ UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl,
-                   gwHas, cutAge, rhold, gwLost, budget, diskVars, hist, st>>
+                   gwHas, cutAge, rhold, gwLost, budget, diskVars, hist, st, snap>>
 
 \* The write reaches the main host. The sender is any process of r: the voxel outbox is on disk
 \* and a restart from the same data root sends "entries left from a previous session". The World
@@ -329,13 +335,13 @@ ZombieWrite(k) ==
                ELSE [hist EXCEPT !.zombieWrote =
                         @ \cup {IF k = "storage" /\ StorageFence /\ StorageGraceOpen THEN "storage-grace" ELSE k}]
     /\ UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl,
-                   gwHas, cutAge, rhold, gwLost, budget, diskVars, st>>
+                   gwHas, cutAge, rhold, gwLost, budget, diskVars, st, snap>>
 
 StoragePing ==
     /\ StoragePingDue
     /\ st' = [st EXCEPT !.age = StorageVerdict]
     /\ UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl,
-                   gwHas, cutAge, rhold, gwLost, budget, diskVars, outbox, hist>>
+                   gwHas, cutAge, rhold, gwLost, budget, diskVars, outbox, hist, snap>>
 
 \* The Registry does not answer the storage service in time while the Gateway runs on (ask()
 \* returns no verdict). Counted with the Gateway restarts, which do the same.
@@ -345,14 +351,14 @@ StorageNoVerdict ==
     /\ budget' = [budget EXCEPT !.restarts = @ + 1]
     /\ st' = [st EXCEPT !.down = TRUE]
     /\ UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl,
-                   gwHas, cutAge, rhold, gwLost, diskVars, outbox, hist>>
+                   gwHas, cutAge, rhold, gwLost, diskVars, outbox, hist, snap>>
 
 \* The Registry answers the storage service again.
 StorageBack ==
     /\ st.down
     /\ st' = [st EXCEPT !.down = FALSE]
     /\ UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl,
-                   gwHas, cutAge, rhold, gwLost, budget, diskVars, outbox, hist>>
+                   gwHas, cutAge, rhold, gwLost, budget, diskVars, outbox, hist, snap>>
 
 Crash ==
     /\ up
@@ -366,7 +372,7 @@ Crash ==
     /\ outbox' = outbox \cap {"voxel"}            \* what is in memory dies with the process
     /\ st' = [st EXCEPT !.age = -1]                 \* and so does its storage connection
     /\ UNCHANGED <<link, reg, ep, gw, body, held, unsaved, lost, gwHas, cutAge, rhold, gwLost,
-                   diskVars, hist>>
+                   diskVars, hist, snap>>
 
 \* cluster-hostd starts r again as a spare. Registering needs the Registry; the old epoch is
 \* expired on the way.
@@ -379,7 +385,7 @@ Restart ==
     /\ up' = TRUE
     /\ WindowWritten
     /\ UNCHANGED <<link, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas, cutAge,
-                   rhold, gwLost, budget, outbox, hist, st>>
+                   rhold, gwLost, budget, outbox, hist, st, snap>>
 
 \* The Gateway restarts. Nothing expires for one lease TTL after a start (_expiryHoldUntil), so
 \* the leases start fresh. Before SE-2367 the window was a dictionary in memory and was lost;
@@ -403,14 +409,14 @@ GwRestart(clean) ==
     \* The storage service asks the Registry over HTTP: it gets no verdict until StorageBack.
     /\ st' = IF StorageGrace > 0 THEN [st EXCEPT !.down = TRUE] ELSE st
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, body, unsaved, lost, cutAge, rhold, outbox,
-                   hist>>
+                   hist, snap>>
 
 \* A save of the owner's copy reaches the main host.
 Save ==
     /\ SaveDue
     /\ unsaved' = 0
     /\ UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, lost, cl, gwHas,
-                   cutAge, rhold, gwLost, budget, hist, diskVars, outbox, st>>
+                   cutAge, rhold, gwLost, budget, hist, diskVars, outbox, st, snap>>
 
 \* The takeover: m claims the released partition and loads it from the save copies on its host.
 Recover ==
@@ -422,7 +428,7 @@ Recover ==
     /\ lost' = Max(lost, unsaved)
     /\ unsaved' = 0
     /\ UNCHANGED <<link, up, ep, frozen, staged, gw, body, held, cl, gwHas, cutAge, rhold,
-                   gwLost, budget, hist, diskVars, outbox, st>>
+                   gwLost, budget, hist, diskVars, outbox, st, snap>>
 
 \* A restarted r claims the released partition again from the saves on its own host
 \* (ClaimPartition at startup: any active node may claim a row whose owner is not live). The
@@ -435,7 +441,7 @@ RecoverR ==
     /\ reg' = [reg EXCEPT !.owner = Row(R, ep, @.gen)]
     /\ live' = [live EXCEPT ![R] = reg.owner.gen]
     /\ UNCHANGED <<link, up, ep, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas, cutAge,
-                   rhold, gwLost, budget, hist, diskVars, outbox, st>>
+                   rhold, gwLost, budget, hist, diskVars, outbox, st, snap>>
 
 \* The fenced-orphan purge on m.
 PurgeM ==
@@ -443,14 +449,14 @@ PurgeM ==
     /\ live' = [live EXCEPT ![M] = 0]
     /\ cl' = DropAt(M)
     /\ UNCHANGED <<link, reg, up, ep, frozen, staged, gw, body, held, unsaved, lost, gwHas,
-                   cutAge, rhold, gwLost, budget, hist, diskVars, outbox, st>>
+                   cutAge, rhold, gwLost, budget, hist, diskVars, outbox, st, snap>>
 
 -----------------------------------------------------------------------------
 (* The handover, reduced from Models/Handover: capture, import with the body, registry.Commit, *)
 (* the target's commit, the source's release, and the failure path with SE-2235's fence.       *)
 
 HoUnchanged == UNCHANGED <<link, up, ep, unsaved, lost, gwHas, cutAge, rhold, gwLost, diskVars,
-                            outbox, st>>
+                            outbox, st, snap>>
 
 GwBegin(s, d) ==
     /\ gw = "Idle" /\ s # d
@@ -467,7 +473,7 @@ GwBegin(s, d) ==
     /\ gw' = "Capture"
     /\ body' = FALSE
     /\ hist' = [hist EXCEPT !.thawed = FALSE]
-    /\ UNCHANGED <<live, frozen, staged, held, cl, st>>
+    /\ UNCHANGED <<live, frozen, staged, held, cl, st, snap>>
     /\ HoUnchanged
 
 GwCaptured ==
@@ -477,7 +483,7 @@ GwCaptured ==
         /\ frozen' = [frozen EXCEPT ![r.src] = TRUE]
         /\ body' = TRUE
         /\ gw' = "Import"
-        /\ UNCHANGED <<reg, live, staged, held, cl, budget, hist, st>>
+        /\ UNCHANGED <<reg, live, staged, held, cl, budget, hist, st, snap>>
         /\ HoUnchanged
 
 \* The body reaches the target, at any later time. The target has its grant validated by the
@@ -492,8 +498,8 @@ OnImport ==
         /\ IF valid
               THEN /\ staged' = [staged EXCEPT ![d] = "imported"]
                    /\ reg' = IF LateImportFence THEN [reg EXCEPT !.rec.claimed = TRUE] ELSE reg
-              ELSE UNCHANGED <<staged, reg, st>>
-        /\ UNCHANGED <<live, frozen, gw, held, cl, budget, hist, st>>
+              ELSE UNCHANGED <<staged, reg, st, snap>>
+        /\ UNCHANGED <<live, frozen, gw, held, cl, budget, hist, st, snap>>
         /\ HoUnchanged
 
 \* registry.Activate and registry.Commit: the commit point.
@@ -505,7 +511,7 @@ GwCommit ==
         /\ reg' = [reg EXCEPT !.rec.state = "Committed",
                               !.owner = Row(r.dst, r.dstEp, r.gen + 1)]
         /\ gw' = "TargetCommit"
-        /\ UNCHANGED <<live, frozen, staged, body, held, cl, budget, hist, st>>
+        /\ UNCHANGED <<live, frozen, staged, body, held, cl, budget, hist, st, snap>>
         /\ HoUnchanged
 
 GwTargetCommitted ==
@@ -516,7 +522,7 @@ GwTargetCommitted ==
         /\ staged' = [staged EXCEPT ![r.dst] = "none"]
         /\ cl' = Switch(r.src, r.dst)
         /\ gw' = "Release"
-        /\ UNCHANGED <<reg, frozen, body, held, budget, hist, st>>
+        /\ UNCHANGED <<reg, frozen, body, held, budget, hist, st, snap>>
         /\ HoUnchanged
 
 GwReleased ==
@@ -527,14 +533,14 @@ GwReleased ==
         /\ live' = [live EXCEPT ![r.src] = 0]
         /\ reg' = [reg EXCEPT !.rec.state = "Done"]
         /\ gw' = "Idle"
-        /\ UNCHANGED <<staged, body, held, cl, budget, hist, st>>
+        /\ UNCHANGED <<staged, body, held, cl, budget, hist, st, snap>>
         /\ HoUnchanged
 
 \* After the commit a failure cleans up nothing: reconciliation finishes the handover.
 GwGiveUp ==
     /\ gw \in {"TargetCommit", "Release"}
     /\ gw' = "Idle"
-    /\ UNCHANGED <<reg, live, frozen, staged, body, held, cl, budget, hist, st>>
+    /\ UNCHANGED <<reg, live, frozen, staged, body, held, cl, budget, hist, st, snap>>
     /\ HoUnchanged
 
 Thawed(s) == [frozen EXCEPT ![s] = FALSE]
@@ -556,7 +562,7 @@ GwFail ==
         /\ gw' = "Idle"
         /\ IF gw = "Capture"
               THEN /\ reg' = [reg EXCEPT !.rec.state = "Aborted"]
-                   /\ UNCHANGED <<frozen, staged, held, hist, live, cl, st>>
+                   /\ UNCHANGED <<frozen, staged, held, hist, live, cl, st, snap>>
               ELSE /\ staged' = IF dr /\ (staged[d] = "imported" \/ LateImportFence)
                                    THEN [staged EXCEPT ![d] = "discarded"] ELSE staged
                    /\ frozen' = IF sr /\ ~hold THEN Thawed(s) ELSE frozen
@@ -567,7 +573,7 @@ GwFail ==
                    /\ reg' = [reg EXCEPT
                         !.rec.state = IF dr /\ sr THEN "Aborted" ELSE @,
                         !.rec.fenced = IF LateImportFence /\ ~dr /\ ~r.claimed THEN TRUE ELSE @]
-        /\ UNCHANGED <<body, budget, st>>
+        /\ UNCHANGED <<body, budget, st, snap>>
         /\ HoUnchanged
 
 \* One reconciliation pass over an open record (DecideReconciliation). It waits while a side
@@ -606,7 +612,7 @@ Reconcile ==
                     /\ frozen' = IF sr THEN Thawed(s) ELSE frozen
                     /\ hist' = IF sr /\ frozen[s] THEN [hist EXCEPT !.thawed = TRUE] ELSE hist
                     /\ reg' = [reg EXCEPT !.rec.state = "Aborted"]
-                    /\ UNCHANGED <<live, cl, st>>
+                    /\ UNCHANGED <<live, cl, st, snap>>
              [] act = "complete" ->
                     /\ staged' = IF dr THEN [staged EXCEPT ![d] = "none"] ELSE staged
                     /\ live' = [n \in Nodes |->
@@ -616,7 +622,7 @@ Reconcile ==
                     /\ cl' = Switch(s, d)
                     /\ reg' = [reg EXCEPT !.rec.state = "Done",
                                           !.owner = Row(d, r.dstEp, r.gen + 1)]
-                    /\ UNCHANGED <<hist, st>>
+                    /\ UNCHANGED <<hist, st, snap>>
              [] act = "recover" ->
                     /\ staged' = IF discard THEN [staged EXCEPT ![d] = "discarded"] ELSE staged
                     /\ frozen' = IF sr THEN Thawed(s) ELSE frozen
@@ -627,7 +633,7 @@ Reconcile ==
                     /\ reg' = [reg EXCEPT
                             !.rec.state = IF @ = "Committed" THEN "Done" ELSE "Aborted",
                             !.owner = IF @ = expected THEN Row(None, 0, @.gen + 1) ELSE @]
-        /\ UNCHANGED <<gw, body, budget, st>>
+        /\ UNCHANGED <<gw, body, budget, st, snap>>
         /\ HoUnchanged
 
 \* CapHeldSource: a target that claimed its import, keeps its lease and cannot be reached is
@@ -638,7 +644,7 @@ CapHeld ==
     /\ held' = [on |-> FALSE, age |-> 0]
     /\ hist' = [hist EXCEPT !.deadInWindow = @ \/ Held, !.windowLost = TRUE]
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, unsaved, lost, cl, gwHas,
-                   cutAge, rhold, gwLost, budget, diskVars, outbox, st>>
+                   cutAge, rhold, gwLost, budget, diskVars, outbox, st, snap>>
 
 -----------------------------------------------------------------------------
 (* Relays and sessions *)
@@ -663,7 +669,7 @@ LinkTimeout ==
                   age |-> Max(IF gwLost.back < Quiet THEN gwLost.age ELSE 0, WindowHoldAge)]
     /\ cl' = [c \in Clients |->
                 IF cl[c].st = "play" /\ Cross(c) THEN [cl[c] EXCEPT !.st = "held"] ELSE cl[c]]
-    /\ UNCHANGED <<gwHas, hist, st>>
+    /\ UNCHANGED <<gwHas, hist, st, snap>>
     /\ SessUnchanged
 
 \* The relay's hold ends without the Gateway: every client is force-reconnected.
@@ -672,7 +678,7 @@ RelayHoldEnd ==
     /\ rhold' = [rhold EXCEPT !.st = "over"]
     /\ cl' = [c \in Clients |->
                 IF cl[c].via = "region" /\ cl[c].st # "gone" THEN Gone(c) ELSE cl[c]]
-    /\ UNCHANGED <<gwHas, gwLost, hist, st>>
+    /\ UNCHANGED <<gwHas, gwLost, hist, st, snap>>
     /\ SessUnchanged
 
 DropRegionSessions == gwHas' = [c \in Clients |-> gwHas[c] /\ cl[c].via # "region"]
@@ -681,14 +687,14 @@ DropRegionSessions == gwHas' = [c \in Clients |-> gwHas[c] /\ cl[c].via # "regio
 GwHoldEnd ==
     /\ GwEndDue
     /\ DropRegionSessions
-    /\ UNCHANGED <<cl, rhold, gwLost, hist, st>>
+    /\ UNCHANGED <<cl, rhold, gwLost, hist, st, snap>>
     /\ SessUnchanged
 
 \* ReapDeadClientSession: a session not connected for DeadClientGrace is removed.
 Reaper ==
     /\ ReapDue
     /\ DropRegionSessions
-    /\ UNCHANGED <<cl, rhold, gwLost, hist, st>>
+    /\ UNCHANGED <<cl, rhold, gwLost, hist, st, snap>>
     /\ SessUnchanged
 
 \* The IPC is back: SessionsSnapshot and OnSessionsSnapshot. A hold that had not run out is
@@ -697,20 +703,38 @@ Reaper ==
 \* knows is ended on the relay; a session the relay lost is removed on the Gateway. A kept client
 \* of a main-host node is attached again only with the SE-2330 fix.
 Reconnect ==
-    /\ ReconnectDue
-    /\ cl' = [c \in Clients |->
-                IF cl[c].via # "region" \/ cl[c].st = "gone" THEN cl[c]
-                ELSE IF ~gwHas[c] THEN Gone(c)
-                ELSE IF cl[c].st = "held" /\ RegionReattach THEN [cl[c] EXCEPT !.st = "play"]
-                ELSE cl[c]]
-    /\ gwHas' = [c \in Clients |-> gwHas[c] /\ ~(cl[c].via = "region" /\ cl[c].st = "gone")]
-    /\ hist' = [hist EXCEPT !.dropped = @ \/
-                    (/\ rhold.st = "hold" /\ gwLost.age < Hold /\ ~hist.windowLost
-                     /\ \E c \in Clients : cl[c].via = "region" /\ cl[c].st # "gone" /\ ~gwHas[c])]
+    /\ ReconnectDue /\ ~snap.pending
+    /\ snap' = [pending |-> TRUE, fresh |-> {},
+                inHold |-> rhold.st = "hold" /\ gwLost.age < Hold /\ ~hist.windowLost]
     /\ rhold' = IF OneHoldClock /\ Quiet > 0 /\ rhold.st = "hold"
                    THEN [st |-> "none", age |-> rhold.age, back |-> 0] ELSE NoHold
     /\ gwLost' = IF OneHoldClock /\ Quiet > 0 /\ gwLost.on /\ gwLost.age < Hold
                     THEN [on |-> FALSE, age |-> gwLost.age, back |-> 0] ELSE NoLost
+    /\ UNCHANGED <<cl, gwHas, hist>>
+    /\ SessUnchanged
+
+\* OnSessionsSnapshot reconciles the relay's list, which it made at Ready. A client that joined
+\* through the new connection in between (SE-2478: the data plane forwarded its join while the
+\* control thread sent the snapshot) is not on it; without SnapshotByConnection the Gateway
+\* removes it as unlisted and the relay then ends it.
+Snapshot ==
+    /\ snap.pending
+    /\ LET skip == IF SnapshotByConnection THEN snap.fresh ELSE {} IN
+       /\ cl' = [c \in Clients |->
+                   IF cl[c].via # "region" \/ cl[c].st = "gone" \/ c \in skip THEN cl[c]
+                   ELSE IF ~gwHas[c] \/ c \in snap.fresh THEN Gone(c)
+                   ELSE IF cl[c].st = "held" /\ RegionReattach THEN [cl[c] EXCEPT !.st = "play"]
+                   ELSE cl[c]]
+       /\ gwHas' = [c \in Clients |->
+                      gwHas[c] /\ ~(cl[c].via = "region" /\ cl[c].st = "gone")
+                      /\ (c \in snap.fresh => c \in skip)]
+       /\ hist' = [hist EXCEPT
+                     !.dropped = @ \/
+                        (/\ snap.inHold
+                         /\ \E c \in Clients : cl[c].via = "region" /\ cl[c].st # "gone" /\ ~gwHas[c]),
+                     !.joinDropped = @ \/ (snap.fresh \ skip # {})]
+    /\ snap' = [pending |-> FALSE, fresh |-> {}, inHold |-> FALSE]
+    /\ UNCHANGED <<rhold, gwLost>>
     /\ SessUnchanged
 
 \* HoldForLinkLoss for a main-relay client of r: the link's return attaches it again, the node
@@ -722,7 +746,7 @@ MainBack ==
                 THEN cl' = [cl EXCEPT ![c] = Gone(c)]
                 ELSE /\ link /\ up /\ reg.rEp = ep
                      /\ cl' = [cl EXCEPT ![c].st = "play"]
-    /\ UNCHANGED <<gwHas, rhold, gwLost, hist, st>>
+    /\ UNCHANGED <<gwHas, rhold, gwLost, hist, st, snap>>
     /\ SessUnchanged
 
 \* A disconnected client joins again, through the main relay or a connected region relay, and
@@ -735,6 +759,7 @@ Rejoin(c, via) ==
         /\ link \/ (via = "main" /\ n = M)
         /\ cl' = [cl EXCEPT ![c] = [st |-> "play", at |-> n, via |-> via]]
         /\ gwHas' = [gwHas EXCEPT ![c] = TRUE]
+        /\ snap' = IF snap.pending /\ via = "region" THEN [snap EXCEPT !.fresh = @ \cup {c}] ELSE snap
         /\ UNCHANGED <<rhold, gwLost, hist, st>>
         /\ SessUnchanged
 
@@ -765,14 +790,16 @@ Init ==
         /\ winDisk = NoWin
         /\ flushAge = 0
         /\ outbox = {}
+        /\ snap = [pending |-> FALSE, fresh |-> {}, inHold |-> FALSE]
         /\ st = [down |-> FALSE, age |-> IF StorageGrace > 0 THEN 0 ELSE -1]
         /\ hist = [thawed |-> FALSE, dropped |-> FALSE, zombieWrote |-> {},
-                   deadInWindow |-> FALSE, windowLost |-> FALSE]
+                   deadInWindow |-> FALSE, windowLost |-> FALSE,
+                   joinDropped |-> FALSE]
 
 Handover == \/ \E s, d \in Nodes : GwBegin(s, d)
             \/ GwCaptured \/ OnImport \/ GwCommit \/ GwTargetCommitted \/ GwReleased
             \/ GwGiveUp \/ GwFail \/ Reconcile
-Sessions == LinkTimeout \/ RelayHoldEnd \/ GwHoldEnd \/ Reaper \/ Reconnect \/ MainBack
+Sessions == LinkTimeout \/ RelayHoldEnd \/ GwHoldEnd \/ Reaper \/ Reconnect \/ Snapshot \/ MainBack
 RejoinAny == \E c \in Clients, via \in {"main", "region"} : Rejoin(c, via)
 
 Zombies == \E k \in Writes : ZombieWork(k) \/ ZombieWrite(k)
@@ -790,7 +817,7 @@ Fairness ==
     /\ WF_vars(GwTargetCommitted) /\ WF_vars(GwReleased) /\ WF_vars(GwFail \/ GwGiveUp)
     /\ SF_vars(Reconcile) /\ WF_vars(CapHeld)
     /\ WF_vars(LinkTimeout) /\ WF_vars(RelayHoldEnd) /\ WF_vars(GwHoldEnd) /\ WF_vars(Reaper)
-    /\ WF_vars(Reconnect) /\ WF_vars(MainBack) /\ SF_vars(RejoinAny)
+    /\ WF_vars(Reconnect) /\ WF_vars(Snapshot) /\ WF_vars(MainBack) /\ SF_vars(RejoinAny)
 
 FairSpec == Spec /\ Fairness
 
@@ -814,6 +841,7 @@ TypeOK ==
     /\ rhold.st \in {"none", "hold", "over"} /\ gwLost.on \in BOOLEAN
     /\ winDisk.st \in {"none", "open", "resumed"} /\ flushAge \in 0..PersistEvery
     /\ outbox \subseteq Writes /\ hist.zombieWrote \subseteq Writes \cup {"storage-grace"}
+    /\ snap.pending \in BOOLEAN /\ snap.inHold \in BOOLEAN /\ snap.fresh \subseteq Clients
     /\ st.down \in BOOLEAN /\ st.age \in -1..StorageGrace
 
 \* S1: two copies of the partition simulate only while one of them is a Dead epoch that has not
@@ -833,6 +861,8 @@ NoClientOnZombie ==
 NoZombieWrite == hist.zombieWrote = {}
 \* SE-2446's stated bound: the only write of a Dead epoch is a storage write the service admitted
 \* on the connection's last "member" verdict, while the Registry gave none, within StorageGrace.
+\* SE-2478: a client that joined through a region relay as it reconnected keeps its session.
+JoinSurvivesSnapshot == ~hist.joinDropped
 ZombieWriteInGrace == hist.zombieWrote \subseteq {"storage-grace"}
 
 \* S5: a copy imported by the target never exists after its source thawed (SE-2235), except on
