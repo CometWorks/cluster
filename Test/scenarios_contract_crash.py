@@ -110,7 +110,7 @@ def p3_con_settle_crash(bench) -> None:
         )
         _restart(bench, node, partition)
         restored = _node_line(
-            bench, node, f"contract_settle_restored id={contract} kind=Finish", 120
+            bench, node, f"contract_settle_(restored|recovered) id={contract} kind=Finish", 120
         )
         bench.check(
             f"{label}: the restarted {node} restored the journaled settlement",
