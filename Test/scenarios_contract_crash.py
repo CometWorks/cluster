@@ -394,10 +394,11 @@ def p3_con_settle_async_crash(bench) -> None:
     """SE-2209 - an async Finish whose admission arrives before its transition journaled the payments, and the node dies
     right then: the restarted node still pays the reward and the collateral, once.
 
-    The test plugin holds the game thread 3 s after the settlement was queued (a slow disk under the journal's fsync)
-    and kills node-1 as the World Authority's admission arrives. Before the fix the outbox sent the settlement at once,
-    so the WA admitted it during the hold, node-1 died with no payment journaled, and nobody paid. With it the
-    settlement waits for the transition's journal, so the payments are on disk when the admission comes.
+    The test plugin holds the game thread 12 s after the settlement was queued (a slow disk under the journal's
+    fsync), longer than the 10 s that 24411081 waited for the journal, and kills node-1 as the World Authority's
+    admission arrives. 0.3.62 sent the settlement at once and 24411081 after 10 s, so the WA admitted it during the
+    hold, node-1 died with no payment journaled, and nobody paid. Now the settlement is queued only when the
+    transition ended, so the payments are on disk when the admission comes.
     """
     bench.start_cluster()
     bench.quiesce()
@@ -426,7 +427,7 @@ def p3_con_settle_async_crash(bench) -> None:
             if int(row["Partition"]) == partition
         )
         _capture(bench, node, partition)
-        ledger.node(node, "/test-hold-settle-transition?ms=3000", "POST")
+        ledger.node(node, "/test-hold-settle-transition?ms=12000", "POST")
         ledger.node(
             node,
             "/test-drop-command-responses?subsystem=contracts&count=1&kill=1",
@@ -477,7 +478,7 @@ def p3_con_settle_async_crash(bench) -> None:
     bench.exercised(
         block=block,
         contract=contract,
-        hold="3 s after the settlement was queued, killed at the admission",
+        hold="12 s after the settlement was queued, killed at the admission",
     )
 
 
