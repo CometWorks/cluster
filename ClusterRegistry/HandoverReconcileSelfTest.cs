@@ -696,6 +696,7 @@ internal static partial class SelfTest
                     closing.CloseStoreForSelfTest();
                     try
                     {
+                        closing.TestPersist();
                         closing.Flush();
                     }
                     catch (Exception) { }
