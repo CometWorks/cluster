@@ -16,6 +16,18 @@ internal sealed class ManagedRollState
     public ManagedRollStep? Step { get; set; }
     public string? AbortReason { get; set; }
     public Admin.RollGate[] LastGates { get; set; } = [];
+
+    /// <summary>SE-2097: the round rolls back onto the deployment's own revision. The candidate stays admitted until
+    /// it ends RolledBack.</summary>
+    public bool Back { get; set; }
+
+    /// <summary>SE-2097: once Confirmed, the revision the deployment had before. A Host that has not promoted the
+    /// candidate yet still polls with it, and a Gateway restarted from its old bundle reads it from there.</summary>
+    public string? From { get; set; }
+
+    /// <summary>SE-2097 with SE-2104: confirmed without a round, a Gateway swapped onto a candidate whose change is the
+    /// Gateway's alone. The nodes keep running <see cref="From"/>, so it stays admitted until they restart.</summary>
+    public bool GatewayOnly { get; set; }
 }
 
 /// <summary>The step in flight. The baselines are the in-memory counters when it started: a Gateway restart zeroes the
@@ -31,6 +43,9 @@ internal sealed class ManagedRollStep
     public bool Forced { get; set; }
     public long HandoverAborts { get; set; }
     public long RecoveryFailures { get; set; }
+
+    /// <summary>SE-2097: the revision this step moves its slot to; null on records from before, the candidate.</summary>
+    public string? Revision { get; set; }
 }
 
 /// <summary>
@@ -46,7 +61,7 @@ internal sealed class ManagedRollStep
 ///    spare.
 /// A step has settled when the slot's new incarnation proved its configuration on the candidate. After
 /// <c>roll.settleSeconds</c> more the health gates run: no handover aborted and no forced drain, every serving node at
-/// or above <c>roll.minSimSpeed</c>, no failed recovery load, no slot failure (crash, dead node, failed spawn). A failed
+/// or above <c>roll.minSimSpeed</c> (a dormant node that owns no partition is left out, SE-2498), no failed recovery load, no slot failure (crash, dead node, failed spawn). A failed
 /// gate, or a step that does not settle in <c>roll.stepTimeoutSeconds</c>, stops the round where it is (Aborted), as an
 /// operator abort does. The round is Rolled once every regular slot spawns from the candidate and every live regular
 /// node runs it. The World Authority is not rolled here: SE-2096 swaps it to the warm standby, which
@@ -70,12 +85,56 @@ internal sealed partial class GatewayRegistry
     /// stale. The Gateway sets it; the registry has no other view of sim speed.</summary>
     internal Func<IReadOnlyDictionary<string, double>?>? SimulationRatios { get; set; }
 
+    /// <summary>SE-2498: the nodes whose newest partition report owns no partition. Such a node without clients ticks at
+    /// <c>dormant.hz</c> by design (T-0355), so its ratio says nothing about load and the sim speed gate leaves it out.
+    /// Null when unknown.</summary>
+    internal Func<IReadOnlySet<string>?>? DormantNodes { get; set; }
+
     private bool RevisionAdmitted(string? revision) =>
         revision != null
         && (
             revision == _state.ManagedDeployment?.Revision
-            || revision == _state.ManagedRoll?.Candidate
+            || _state.ManagedRoll is { State: not Admin.RollState.RolledBack } roll
+                && revision == roll.Candidate
+            // SE-2104: the nodes run on after a confirmed Gateway-only swap.
+            || _state.ManagedRoll
+                is { State: Admin.RollState.Confirmed, GatewayOnly: true } gatewayOnly
+                && revision == gatewayOnly.From
         );
+
+    /// <summary>SE-2097: the revision the round moves the regular slots to: the candidate, or back to the
+    /// deployment's own.</summary>
+    private string RollTarget(ManagedRollState roll) =>
+        roll.Back ? _state.ManagedDeployment!.Revision : roll.Candidate;
+
+    /// <summary>The revision the World Authority's live incarnation proved, or null when none serves.</summary>
+    private string? WorldAuthorityRevision() =>
+        _state.WorldAuthority.Node is { } node
+        && _state.Nodes.GetValueOrDefault(node) is { State: NodeState.Active } row
+            ? RunningRevision(row)
+            : null;
+
+    /// <summary>SE-2155/SE-2097: points every World Authority slot that does not hold the World Authority, the parked
+    /// standby, at <paramref name="revision"/> (null: the deployment's own). Host restarts a parked standby on the
+    /// bundle its plan names; it holds nothing, so nobody notices.</summary>
+    private void PointStandbys(string? revision, DateTimeOffset now)
+    {
+        foreach (
+            ManagedSlot standby in _state.ManagedDeployment!.Slots.Where(slot =>
+                slot.Role == NodeRole.WA && slot.Node != _state.WorldAuthority.Node
+            )
+        )
+        {
+            NodeSlotPlan plan = _state.NodePlan[standby.SlotKey];
+            if (plan.Revision == revision)
+                continue;
+            plan.Revision = revision;
+            _state.NodePlanUpdated = now;
+            Console.WriteLine(
+                $"Roll: standby World Authority {standby.Node} restarts on {revision ?? _state.ManagedDeployment.Revision}"
+            );
+        }
+    }
 
     /// <summary>The revision a slot spawns from.</summary>
     private string AssignedRevision(NodeSlotPlan slot) =>
@@ -103,8 +162,18 @@ internal sealed partial class GatewayRegistry
                 throw new ArgumentException("A candidate revision is required.");
             if (candidate == deployment.Revision)
                 throw new ArgumentException("The candidate is the deployment's own revision.");
+            // SE-2097: a confirmed or rolled back round is history; the next one replaces it.
+            if (
+                _state.ManagedRoll is
+                { State: Admin.RollState.Confirmed or Admin.RollState.RolledBack }
+            )
+                _state.ManagedRoll = null;
             if (_state.ManagedRoll is { } roll)
             {
+                if (roll.Back)
+                    throw new RegistryConflictException(
+                        $"The roll onto {roll.Candidate} is rolling back ({roll.State}); finish it with roll/rollback first."
+                    );
                 if (roll.Candidate != candidate)
                     throw new RegistryConflictException(
                         $"A roll onto {roll.Candidate} is recorded ({roll.State}); confirm or roll it back before another candidate."
@@ -132,18 +201,7 @@ internal sealed partial class GatewayRegistry
             _rollWaitLogged = null;
             // SE-2155: the warm standby World Authority restarts on the candidate, so a swap moves the World
             // Authority onto it. It holds nothing while parked; its Host restarts it on the planned revision.
-            foreach (
-                ManagedSlot standby in deployment.Slots.Where(slot =>
-                    slot.Role == NodeRole.WA && slot.Node != _state.WorldAuthority.Node
-                )
-            )
-            {
-                _state.NodePlan[standby.SlotKey].Revision = candidate;
-                _state.NodePlanUpdated = now;
-                Console.WriteLine(
-                    $"Roll: standby World Authority {standby.Node} restarts on {candidate}"
-                );
-            }
+            PointStandbys(candidate, now);
             Emit(
                 "roll.started",
                 data: new Dictionary<string, string>
@@ -176,6 +234,181 @@ internal sealed partial class GatewayRegistry
             Flush();
             return RollStatusCore();
         }
+    }
+
+    /// <summary>
+    /// SE-2097: rolls the recorded round back, the same round in reverse: spares first, then the oldest serving node
+    /// on the candidate drains into a spare on the deployment's revision, until every regular slot runs that revision
+    /// again. The parked standby World Authority goes back to it at once. The World Authority itself must run the
+    /// deployment's revision first: swap it back onto the standby, which the forward swap left on the old bundle. A
+    /// step in flight settles first. Calling it again resumes a stopped rollback, or answers the rolled back state.
+    /// </summary>
+    public Admin.RollStatus RollBack(Admin.RollAbortRequest request, string actor)
+    {
+        lock (_lock)
+        {
+            if (_state.ManagedRoll is not { } roll || roll.State == Admin.RollState.Confirmed)
+                throw new RegistryConflictException("No unconfirmed roll is recorded.");
+            if (
+                roll.State == Admin.RollState.RolledBack
+                || roll.Back && roll.State == Admin.RollState.Rolling
+            )
+                return RollStatusCore();
+            if (WorldAuthorityRevision() == roll.Candidate)
+                throw new RegistryConflictException(
+                    $"The World Authority runs the candidate {roll.Candidate}: swap it back onto the standby first."
+                );
+            DateTimeOffset now = _clock();
+            // Right after the swap back the old World Authority is still exiting; its Host would count that as a failed
+            // slot in the first step's gates. The round starts once it waits as the standby again.
+            if (
+                _state.ManagedDeployment!.Slots.Count(slot => slot.Role == NodeRole.WA) > 1
+                && !(
+                    _standby is { Promote: false } parked
+                    && parked.Node != _state.WorldAuthority.Node
+                    && now - parked.Seen < StandbyFreshness
+                )
+            )
+                throw new RegistryConflictException(
+                    "The standby World Authority has not parked yet since the last swap: retry once it waits."
+                );
+            // A step that stopped the round unsettled would never settle now; a recycle still draining finishes.
+            if (
+                roll.State == Admin.RollState.Aborted
+                && roll.Step is { SettledAt: null }
+                && _state.ManagedRotation == null
+            )
+                roll.Step = null;
+            roll.Back = true;
+            roll.State = Admin.RollState.Rolling;
+            roll.EndedAt = null;
+            roll.AbortReason = null;
+            _rollWaitLogged = null;
+            PointStandbys(null, now);
+            string reason = string.IsNullOrWhiteSpace(request.Reason)
+                ? "no reason given"
+                : request.Reason.Trim();
+            Emit(
+                "roll.rollback",
+                data: new Dictionary<string, string>
+                {
+                    ["candidate"] = roll.Candidate,
+                    ["actor"] = actor,
+                    ["reason"] = reason,
+                }
+            );
+            Console.WriteLine(
+                $"Roll: rolling back from {roll.Candidate} onto {_state.ManagedDeployment!.Revision} ({actor}: {reason})"
+            );
+            Persist();
+            Flush();
+            return RollStatusCore();
+        }
+    }
+
+    /// <summary>
+    /// SE-2097: makes a Rolled candidate the deployment's revision. Needs the World Authority on the candidate (swapped
+    /// onto the standby). Every slot is assigned the candidate by name, so a Host that has not promoted it to its
+    /// active bundle yet still spawns from it; the parked standby on the old bundle restarts on it. The old revision is
+    /// admitted no more, but a Host may poll with it until Quasar promotes the candidate there (<see
+    /// cref="ManagedRollState.From"/>). Calling it again answers the confirmed state.
+    /// </summary>
+    public Admin.RollStatus ConfirmRoll(string actor)
+    {
+        lock (_lock)
+        {
+            if (
+                _state.ManagedRoll is { State: Admin.RollState.Confirmed } confirmed
+                && (_state.GatewayRevision == null || _state.GatewayRevision == confirmed.Candidate)
+            )
+                return RollStatusCore();
+            if (
+                _state.GatewayRevision is { } swapped
+                && _state.ManagedRoll
+                    is null
+                        or { State: Admin.RollState.Confirmed or Admin.RollState.RolledBack }
+            )
+                return ConfirmGatewaySwap(swapped, actor);
+            if (_state.ManagedRoll is not { State: Admin.RollState.Rolled, Back: false } roll)
+                throw new RegistryConflictException(
+                    _state.ManagedRoll is { } other
+                        ? $"The roll onto {other.Candidate} is {(other.Back ? "rolling back" : other.State.ToString())}; only a Rolled round is confirmed."
+                        : "No roll is recorded."
+                );
+            if (WorldAuthorityRevision() is var authority && authority != roll.Candidate)
+                throw new RegistryConflictException(
+                    $"The World Authority runs {authority ?? "nothing proven"}, not {roll.Candidate}: swap it onto the standby first."
+                );
+            DateTimeOffset now = _clock();
+            ManagedDeployment deployment = _state.ManagedDeployment!;
+            roll.From = deployment.Revision;
+            _state.ManagedDeployment = deployment with { Revision = roll.Candidate };
+            foreach (NodeSlotPlan plan in _state.NodePlan.Values)
+                plan.Revision = roll.Candidate;
+            _state.NodePlanUpdated = now;
+            roll.State = Admin.RollState.Confirmed;
+            roll.EndedAt = now;
+            // SE-2104: a Gateway swapped onto the candidate runs the deployment's own revision now.
+            if (_state.GatewayRevision == roll.Candidate)
+                _state.GatewayRevision = null;
+            Emit(
+                "roll.confirmed",
+                data: new Dictionary<string, string>
+                {
+                    ["revision"] = roll.Candidate,
+                    ["from"] = roll.From,
+                    ["actor"] = actor,
+                }
+            );
+            Console.WriteLine(
+                $"Roll: {roll.Candidate} confirmed as the deployment's revision, replacing {roll.From} ({actor})"
+            );
+            Persist();
+            Flush();
+            return RollStatusCore();
+        }
+    }
+
+    /// <summary>SE-2097 with SE-2104: the Gateway was swapped onto a candidate whose change is the Gateway's alone, so
+    /// no round ran. Its revision becomes the deployment's; the nodes keep running the old one, which stays admitted
+    /// (<see cref="ManagedRollState.GatewayOnly"/>), and each slot spawns from the candidate from now on. Caller holds
+    /// _lock.</summary>
+    private Admin.RollStatus ConfirmGatewaySwap(string swapped, string actor)
+    {
+        DateTimeOffset now = _clock();
+        ManagedDeployment deployment = _state.ManagedDeployment!;
+        var roll = new ManagedRollState
+        {
+            Candidate = swapped,
+            State = Admin.RollState.Confirmed,
+            StartedBy = actor,
+            StartedAt = now,
+            EndedAt = now,
+            From = deployment.Revision,
+            GatewayOnly = true,
+        };
+        _state.ManagedRoll = roll;
+        _state.ManagedDeployment = deployment with { Revision = swapped };
+        foreach (NodeSlotPlan plan in _state.NodePlan.Values)
+            plan.Revision = swapped;
+        _state.NodePlanUpdated = now;
+        _state.GatewayRevision = null;
+        Emit(
+            "roll.confirmed",
+            data: new Dictionary<string, string>
+            {
+                ["revision"] = swapped,
+                ["from"] = roll.From,
+                ["actor"] = actor,
+                ["gatewayOnly"] = "true",
+            }
+        );
+        Console.WriteLine(
+            $"Roll: the Gateway's {swapped} confirmed as the deployment's revision, replacing {roll.From} ({actor})"
+        );
+        Persist();
+        Flush();
+        return RollStatusCore();
     }
 
     public Admin.RollStatus RollStatus()
@@ -217,7 +450,9 @@ internal sealed partial class GatewayRegistry
                         node is { State: NodeState.Active } ? RunningRevision(node) : null
                     );
                 }),
-            ]
+            ],
+            roll?.Back ?? false,
+            roll?.From
         );
     }
 
@@ -228,7 +463,12 @@ internal sealed partial class GatewayRegistry
         roll.EndedAt = _clock();
         roll.AbortReason = reason;
         Emit(
-            state == Admin.RollState.Rolled ? "roll.rolled" : "roll.aborted",
+            state switch
+            {
+                Admin.RollState.Rolled => "roll.rolled",
+                Admin.RollState.RolledBack => "roll.rolled-back",
+                _ => "roll.aborted",
+            },
             data: new Dictionary<string, string>
             {
                 ["candidate"] = roll.Candidate,
@@ -237,8 +477,9 @@ internal sealed partial class GatewayRegistry
             }
         );
         Console.WriteLine(
-            state == Admin.RollState.Rolled
-                ? $"Roll: every regular node runs {roll.Candidate} after {roll.StepsDone} step(s) in {Duration(roll.EndedAt!.Value - roll.StartedAt)}"
+            state is Admin.RollState.Rolled or Admin.RollState.RolledBack
+                ? $"Roll: every regular node runs {RollTarget(roll)} after {roll.StepsDone} step(s) in {Duration(roll.EndedAt!.Value - roll.StartedAt)}"
+                    + (roll.Back ? $"; {roll.Candidate} rolled back" : "")
                 : $"Roll: stopped after {roll.StepsDone} step(s): {reason}"
         );
     }
@@ -259,7 +500,7 @@ internal sealed partial class GatewayRegistry
             }
             if (step.SettledAt == null)
             {
-                string? unsettled = StepUnsettled(step, roll.Candidate, now);
+                string? unsettled = StepUnsettled(step, step.Revision ?? roll.Candidate, now);
                 if (unsettled != null)
                 {
                     double timeout = RotationSeconds(RollStepTimeoutKey, 900);
@@ -358,6 +599,7 @@ internal sealed partial class GatewayRegistry
                 .NodePlan.Values.Where(slot => slot.Failures.Any(at => at >= step.StartedAt))
                 .Select(slot => $"{slot.SlotKey}: {slot.LastFailure ?? "failed"}"),
         ];
+        IReadOnlySet<string>? dormant = DormantNodes?.Invoke();
         string[] serving =
         [
             .. _state
@@ -366,6 +608,7 @@ internal sealed partial class GatewayRegistry
                     && x.State == NodeState.Active
                     && x.Serving
                     && !x.Spare
+                    && dormant?.Contains(x.Node) != true
                 )
                 .Select(x => x.Node),
         ];
@@ -412,11 +655,14 @@ internal sealed partial class GatewayRegistry
         ];
     }
 
-    /// <summary>Starts the next step, or ends the round when every regular slot is on the candidate.</summary>
+    /// <summary>Starts the next step, or ends the round when every regular slot is on its target: the candidate, or
+    /// the deployment's revision when it rolls back (SE-2097).</summary>
     private bool StartRollStep(ManagedRollState roll, DateTimeOffset now)
     {
-        string candidate = roll.Candidate;
+        string candidate = RollTarget(roll);
         ManagedDeployment deployment = _state.ManagedDeployment!;
+        // The revision a slot is assigned: by name for the candidate, none (the deployment's own) when rolling back.
+        string? assign = roll.Back ? null : candidate;
         ManagedSlot[] regulars = [.. deployment.Slots.Where(slot => slot.Role == NodeRole.Regular)];
         bool OnCandidate(ManagedSlot slot) =>
             AssignedRevision(_state.NodePlan[slot.SlotKey]) == candidate
@@ -426,7 +672,14 @@ internal sealed partial class GatewayRegistry
             );
         if (regulars.All(OnCandidate))
         {
-            EndRoll(Admin.RollState.Rolled, null);
+            if (roll.Back)
+            {
+                // Every slot spawns from the deployment's bundle again, so Quasar may drop the candidate.
+                foreach (NodeSlotPlan plan in _state.NodePlan.Values)
+                    plan.Revision = null;
+                _state.NodePlanUpdated = now;
+            }
+            EndRoll(roll.Back ? Admin.RollState.RolledBack : Admin.RollState.Rolled, null);
             return true;
         }
         if (_state.Phase != ClusterPhase.Serving)
@@ -444,6 +697,7 @@ internal sealed partial class GatewayRegistry
             StartedAt = now,
             HandoverAborts = _handoverAborts,
             RecoveryFailures = _recoveryFailures,
+            Revision = candidate,
         };
         // 1. Spares first: a spare not on the candidate restarts on it. It holds nothing, so nobody notices.
         ManagedSlot? spareSlot = regulars.FirstOrDefault(slot =>
@@ -452,7 +706,7 @@ internal sealed partial class GatewayRegistry
         if (spareSlot != null)
         {
             NodeSlotPlan plan = _state.NodePlan[spareSlot.SlotKey];
-            plan.Revision = candidate;
+            plan.Revision = assign;
             _state.NodePlanUpdated = now;
             NodeRegistration? row = _state.Nodes.GetValueOrDefault(spareSlot.Node);
             newStep.Kind = "spare";
@@ -515,11 +769,11 @@ internal sealed partial class GatewayRegistry
             .FirstOrDefault();
         if (spare == null)
         {
-            RollWait("no live hot spare on the candidate");
+            RollWait($"no live hot spare on {candidate}");
             return false;
         }
         NodeSlotPlan slotPlan = StartManagedRecycle(oldest, spare, host, now, "roll");
-        slotPlan.Revision = candidate;
+        slotPlan.Revision = assign;
         newStep.Kind = "recycle";
         newStep.Node = oldest.Node;
         newStep.Epoch = oldest.Epoch;
@@ -528,7 +782,7 @@ internal sealed partial class GatewayRegistry
         _rollWaitLogged = null;
         Console.WriteLine(
             $"Roll: step {roll.StepsDone + 1}: recycling {oldest.Node} epoch={oldest.Epoch} "
-                + $"({OwnedPartitions(oldest.Node)} partition(s)) into candidate spare {spare.Node}; its slot restarts on {candidate}"
+                + $"({OwnedPartitions(oldest.Node)} partition(s)) into spare {spare.Node} on {candidate}; its slot restarts on {candidate}"
         );
         return true;
     }
