@@ -34,7 +34,9 @@ def p3_con_settle_replaced(bench) -> None:
     bench.start_cluster()
     bench.quiesce()
     bench.cluster.post("/automatic/pause")
-    selftest = node_self_test(bench, "contract-orphans")
+    selftest = _try(
+        lambda: node_self_test(bench, "contract-orphans")
+    )  # an older build lacks it: a failed check, no abort
     bench.check(
         "node self-test contract-orphans (who replays an orphaned settlement)",
         selftest.get("ok") is True and selftest.get("ran") == ["contract-orphans"],
