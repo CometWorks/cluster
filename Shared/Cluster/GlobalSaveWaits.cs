@@ -11,10 +11,10 @@ namespace ClusterPlugin;
 /// <c>cluster.global-save</c>, PluginSdk <c>UntilGlobalCommandSavedAsync</c>). Each wait holds one of the WA's 128 plugin
 /// request slots, so at most <c>wa.saveWaits</c> wait at once and each for at most <c>wa.saveWaitSeconds</c> or until its
 /// caller gives up; a <c>cluster.global-save</c> retry replaces the wait it retries. Waits for the same order share one
-/// registration, removed with its last waiter. A wait whose order the newest registered save holds has that save checked
-/// for recoverability, with no new save. Otherwise the saves they ask for come no sooner than
-/// <c>wa.saveWaitSpacingSeconds</c> after the last one, so a plugin that waits after every command does not make the WA
-/// save back to back.
+/// registration, removed with its last waiter. <see cref="WorldAuthorityPersistence"/> gets the saves: when the newest
+/// registered save nobody waited for holds a waited order, it checks that save for recoverability, with no new save;
+/// otherwise the saves come no sooner than <c>wa.saveWaitSpacingSeconds</c> after the last one, so a plugin that waits
+/// after every command does not make the WA save back to back.
 /// </summary>
 internal sealed class GlobalSaveWaits
 {
@@ -44,6 +44,7 @@ internal sealed class GlobalSaveWaits
     /// <param name="latest">
     /// Only the latest such wait for the order counts: <c>cluster.global-save</c>, whose caller's deadline the WA does not
     /// know. A retry has the same order, so it ends the wait its caller gave up on and takes over its place under the cap.
+    /// Such a wait has no token of its own: <paramref name="cancellationToken"/> is ignored.
     /// </param>
     internal async Task UntilDurable(
         long order,
@@ -103,31 +104,25 @@ internal sealed class GlobalSaveWaits
         }
     }
 
-    /// <summary>World Authority game thread: ends the waits the newest recoverable save covers, and asks for a save of the rest.</summary>
-    internal void Update() =>
-        ClusterRuntime.WaitForGlobalSave(Release(GlobalCommandLedger.DurableOrder));
+    /// <summary>World Authority game thread: ends the waits the newest recoverable save covers. WorldAuthorityPersistence asks for a save for the rest.</summary>
+    internal void Update() => Release(GlobalCommandLedger.DurableOrder);
 
-    /// <summary>Ends the waits for orders up to <paramref name="durable"/>; the lowest order still waited for, 0 for none.</summary>
-    internal long Release(long durable)
+    /// <summary>Ends the waits for orders up to <paramref name="durable"/>.</summary>
+    internal void Release(long durable)
     {
         var done = new List<Registration>();
-        long lowest = 0;
         lock (sync)
         {
             if (registrations.Count == 0)
-                return 0;
-            foreach (long order in registrations.Keys.ToList())
-                if (order <= durable)
-                {
-                    done.Add(registrations[order]);
-                    registrations.Remove(order);
-                }
-                else if (lowest == 0 || order < lowest)
-                    lowest = order;
+                return;
+            foreach (long order in registrations.Keys.Where(key => key <= durable).ToList())
+            {
+                done.Add(registrations[order]);
+                registrations.Remove(order);
+            }
         }
         foreach (Registration registration in done)
             registration.Done.TrySetResult();
-        return lowest;
     }
 
     /// <summary>Registered waits, one per order, for the WA's /cluster/global-state status.</summary>
@@ -140,11 +135,11 @@ internal sealed class GlobalSaveWaits
         }
     }
 
-    /// <summary>A wait for an order up to <paramref name="order"/> is registered: a save that holds it ends that wait.</summary>
-    internal bool HoldsThrough(long order)
+    /// <summary>A wait is registered for an order above <paramref name="after"/> and up to <paramref name="through"/>.</summary>
+    internal bool Waiting(long after, long through)
     {
         lock (sync)
-            return registrations.Keys.Any(key => key <= order);
+            return registrations.Keys.Any(key => key > after && key <= through);
     }
 
     /// <summary>This World Authority stopped serving (it is stopping, or fenced and exiting): every wait faults.</summary>

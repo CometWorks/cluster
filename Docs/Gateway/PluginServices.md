@@ -77,12 +77,13 @@ besides the WA, as for the [durable commands](StateDurability.md)) holds the com
 it ran: its checkpoint and the cluster's records, not a plugin's own files, SharedStore writes or messages. `NotFound`
 means the ledger keeps no outcome for that id now: it never ran, is still running, a WA crash lost it, or it left the
 4096 latest. A cluster with no global saves answers `Success` at once. Waits for one command share a registration. When
-a save in flight or the newest registered save holds the command, the WA waits for that save or only checks that it is
-recoverable; otherwise it asks for a save no sooner than `wa.saveWaitSpacingSeconds` (10) after its last one, so a wait
-takes up to that plus one save. Each wait holds one of the WA's 128 in-flight plugin requests until it ends or its caller's timeout passes, so at
-most `wa.saveWaits` (16) wait at once and each for at most `wa.saveWaitSeconds` (30); a wait past either, and one on a
-stopping WA, answers `Unavailable` (see [NodeAPI.md](NodeAPI.md)). A fenced WA exits: its waits answer `Unavailable` or
-nothing. After `Unavailable` or `Timeout`, wait again.
+a save in flight holds the command, the wait ends once it is recoverable; when the newest registered save that nobody
+waited for holds it, the WA only checks that save is recoverable; otherwise it asks for a save no sooner than
+`wa.saveWaitSpacingSeconds` (10) after its last one, so a wait takes up to that plus one save. Each wait holds one of
+the WA's 128 in-flight plugin requests until it ends or its caller's timeout passes, so at most `wa.saveWaits` (16)
+wait at once and each for at most `wa.saveWaitSeconds` (30); a wait past either, and one on a stopping WA, answers
+`Unavailable` (see [NodeAPI.md](NodeAPI.md)). A fenced WA exits: its waits answer `Unavailable` or nothing. After
+`Unavailable` or `Timeout`, wait again.
 
 The reserved command `cluster.global-save` waits for a save of everything before it instead, from a node or the WA:
 

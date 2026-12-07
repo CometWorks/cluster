@@ -42,15 +42,23 @@ internal static partial class ClusterSelfTest
         using var deadline = new CancellationTokenSource();
         Task a = waits.UntilDurable(First, deadline.Token),
             b = waits.UntilDurable(First, deadline.Token);
-        Check(!a.IsCompleted && !b.IsCompleted, "a wait lasts until a save holds its order");
+        Check(
+            !a.IsCompleted && !b.IsCompleted && waits.Count == 1,
+            "two waits for one order share a registration until a save holds it"
+        );
         Check(waits.UntilDurable(First + 1).IsFaulted, "past the cap: faulted at once");
-        Check(waits.Release(First) == 0, "the save ends the one registration of both waits");
+        Check(
+            waits.Waiting(First - 1, First) && !waits.Waiting(First, long.MaxValue),
+            "Waiting covers the registered order only"
+        );
+        waits.Release(First);
+        Check(waits.Count == 0, "the save ends the one registration of both waits");
         Check(
             Ended(a).IsCompletedSuccessfully && Ended(b).IsCompletedSuccessfully,
             "the save ends both"
         );
         Check(Ended(waits.UntilDurable(First + 1)).IsFaulted, "past the bound: faulted");
-        Check(!waits.HoldsThrough(long.MaxValue), "a wait that timed out is no longer registered");
+        Check(waits.Count == 0, "a wait that timed out is no longer registered");
         using (var caller = new CancellationTokenSource())
         {
             Task given = waits.UntilDurable(First + 2, caller.Token),
@@ -78,6 +86,14 @@ internal static partial class ClusterSelfTest
         Task stopped = waits.UntilDurable(First + 5);
         waits.Fail();
         Check(Ended(stopped).IsFaulted, "a WA that stops serving: faulted");
+        Task c = waits.UntilDurable(First + 6, deadline.Token),
+            d = waits.UntilDurable(First + 7, deadline.Token);
+        Check(!c.IsCompleted && !d.IsCompleted, "every place under the cap came back");
+        waits.Release(First + 7);
+        Check(
+            Ended(c).IsCompletedSuccessfully && Ended(d).IsCompletedSuccessfully,
+            "and a save ends them"
+        );
         IPluginDurableGlobalCommandLedger ledger = PluginServices.Instance;
         Task<PluginResultCode> unknown = ledger.UntilSavedAsync(
             "cluster.self-test",
