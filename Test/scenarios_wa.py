@@ -1506,6 +1506,14 @@ def _contract_settlement(bench, ctx) -> None:
     # If Finish won, the deposit came back to the payer at the WA; if Fail won (punishOwner false, NPC
     # contract), nothing moved. Either way the balance must converge and then hold.
     expected = 90 if finish.get("settled") else 50
+    # With wa.asyncCommands both nodes answer at once and the WA decides a round trip later: the kind it admitted won.
+    admitted = [
+        re.search(r"kind=(\w+)", line).group(1)
+        for node in ("node-1", "node-2")
+        for line in _lines(bench, node, rf"contract_settle_answered id={contract} kind=\w+ success=True async=true")
+    ]
+    if admitted:
+        expected = 90 if admitted[0] == "Finish" else 50
     bench.check(f"the contract settlement balance converged to {expected}",
                 _poll(lambda: _wa_balance(bench, payer) == expected, HANDOVER_TIMEOUT), json.dumps(_balance(bench, "wa-1", payer)))
     time.sleep(3)  # a late losing settlement would land inside this window

@@ -58,13 +58,20 @@ internal static class WaOutbox
 
     private static void Enqueue(string name, Action work, Journaled command)
     {
-        // SE-2209: what a contract Finish or Fail sends besides its payments (reputation) waits for its settlement.
-        if (
-            name != "store-payment"
-            && name != ContractLedger.Subsystem
-            && ContractLedger.CurrentSettleGate is { } gate
-        )
-            work = gate.Guard(name, work);
+        // SE-2209: what a contract Finish or Fail queues is held until its transition ended (SettleGateEnd sends the
+        // settlement first), and besides its payments (reputation) it runs only if the settlement was admitted.
+        if (ContractLedger.CurrentSettleGate is { } gate)
+        {
+            gate.Held.Add(
+                (
+                    name,
+                    name == "store-payment" || name == ContractLedger.Subsystem
+                        ? work
+                        : gate.Guard(name, work)
+                )
+            );
+            return;
+        }
         lock (Sync)
             if (m_worker == null)
             {
