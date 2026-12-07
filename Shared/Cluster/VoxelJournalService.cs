@@ -120,6 +120,10 @@ internal sealed partial class VoxelJournalService
     private readonly string m_node;
     private long m_cutoutRelays;
     private long m_outboxDrops;
+
+    // SE-2445: entries of a Dead epoch, refused (World Authority) or dropped on a refusal or a fence (regular node).
+    private long m_epochFenced;
+    private readonly VoxelEpochFence m_epochFence;
     private long m_truncatedEntries;
     private long m_unknownStorageSkips;
 
@@ -313,6 +317,11 @@ internal sealed partial class VoxelJournalService
             "voxel"
         );
         ClusterRuntime.AuthorizeRegistryClient(m_http);
+        m_epochFence = new VoxelEpochFence(() =>
+        {
+            using JsonDocument nodes = ClusterRuntime.Get(m_http, m_gateway + "/registry/nodes");
+            return VoxelEpochFence.Parse(nodes.RootElement);
+        });
         if (ClusterRuntime.IsWorldAuthority)
         {
             Directory.CreateDirectory(m_root);
@@ -716,6 +725,27 @@ internal sealed partial class VoxelJournalService
     }
 
     /// <summary>
+    /// SE-2445: the Registry fenced this node's epoch. The voxel outbox is dropped like the World Authority commands
+    /// (SE-2366): sent, its edits would reach the world after the takeover rolled the grids back.
+    /// </summary>
+    public void FenceOutbox(string reason)
+    {
+        if (m_outbox == null || m_outbox.Fenced)
+            return;
+        int dropped = m_outbox.Fence();
+        Interlocked.Add(ref m_epochFenced, dropped);
+        Console.WriteLine(
+            "[ClusterPlugin] voxel_outbox fenced: dropped "
+                + dropped
+                + " entr"
+                + (dropped == 1 ? "y" : "ies")
+                + " ("
+                + SecretRedactor.Redact(reason)
+                + ")"
+        );
+    }
+
+    /// <summary>
     /// Persists an entry to the durable outbox. This runs <em>after</em> the storage has already been written - the
     /// vanilla seam is a range-changed notification - so a lost entry is not a refused edit, it is a local edit
     /// the replicas will never see, and the owning node diverges permanently and silently. The disk write is what
@@ -725,7 +755,10 @@ internal sealed partial class VoxelJournalService
     {
         try
         {
-            m_outbox.Add(VoxelJournalCodec.Write(entry));
+            m_outbox.Add(
+                VoxelJournalCodec.Write(entry),
+                Interlocked.Read(ref ClusterRuntime.RegistryNodeEpoch)
+            );
             m_lastQueued[entry.StorageName] = entry.OperationId;
         }
         catch (Exception exception)
@@ -984,6 +1017,7 @@ internal sealed partial class VoxelJournalService
                 outboundQueued = m_outbox?.Count ?? 0,
                 outboundRetrying = m_headRetrying ? 1 : 0,
                 outboxDrops = Interlocked.Read(ref m_outboxDrops),
+                epochFenced = Interlocked.Read(ref m_epochFenced),
                 truncatedEntries = Interlocked.Read(ref m_truncatedEntries),
                 unknownStorageSkips = Interlocked.Read(ref m_unknownStorageSkips),
                 storageReplays = Interlocked.Read(ref m_storageReplays),
@@ -1006,13 +1040,19 @@ internal sealed partial class VoxelJournalService
             return m_dirty.Values.Sum(ranges => ranges.Count);
     }
 
-    public VoxelJournalCodec.Entry Accept(byte[] bytes)
+    public VoxelJournalCodec.Entry Accept(byte[] bytes, string node = null, long epoch = 0)
     {
         if (!ClusterRuntime.IsWorldAuthority)
             throw new InvalidOperationException("This node is not the World Authority");
         VoxelJournalCodec.Entry entry = VoxelJournalCodec.Read(bytes);
         if (!ClusterRuntime.AcceptAuthorityMessage(entry.AuthorityGeneration))
             throw new InvalidOperationException("Voxel journal authority generation is fenced");
+        // SE-2445: an entry of an epoch the Registry has as Dead belongs to a timeline the takeover rolled back.
+        if (m_epochFence.Refuses(node, epoch))
+        {
+            Interlocked.Increment(ref m_epochFenced);
+            throw new VoxelEpochFencedException(node, epoch);
+        }
         // Chaos-test knob: hold the append in flight BEFORE the durable write so a lane can kill the
         // WA mid-mutation deterministically. Zero in production traffic.
         int testDelay = Volatile.Read(ref m_testDelayMilliseconds);
@@ -2493,8 +2533,10 @@ internal sealed partial class VoxelJournalService
                 // acknowledged, and nothing behind it is attempted - so this node's own edits can never reorder
                 // against the replicas. Entries left from a previous session sort first and drain the same way;
                 // the WA deduplicates by operation id, so a crash between append and acknowledge is harmless.
-                foreach ((long id, byte[] envelope) in m_outbox.Pending())
+                foreach ((long id, long epoch, byte[] envelope) in m_outbox.Pending())
                 {
+                    if (m_outbox.Fenced)
+                        break;
                     VoxelJournalCodec.Entry outbound = VoxelJournalCodec.Read(envelope);
                     try
                     {
@@ -2506,10 +2548,53 @@ internal sealed partial class VoxelJournalService
                                 }
                             )
                         );
+                        // SE-2445: who wrote the entry, so the World Authority can refuse a Dead epoch's. An older
+                        // World Authority ignores the query.
                         using HttpResponseMessage response = m_http
-                            .PostAsync(endpoint + "/cluster/voxel-journal/append", content)
+                            .PostAsync(
+                                endpoint
+                                    + "/cluster/voxel-journal/append"
+                                    + (
+                                        epoch > 0
+                                            ? "?node="
+                                                + Uri.EscapeDataString(m_node)
+                                                + "&epoch="
+                                                + epoch.ToString(CultureInfo.InvariantCulture)
+                                            : ""
+                                    ),
+                                content
+                            )
                             .GetAwaiter()
                             .GetResult();
+                        if (response.StatusCode == HttpStatusCode.Conflict)
+                        {
+                            string refusal = response
+                                .Content.ReadAsStringAsync()
+                                .GetAwaiter()
+                                .GetResult();
+                            if (refusal.StartsWith("voxel-epoch-fenced", StringComparison.Ordinal))
+                            {
+                                // Never accepted, now or later: dropped, so it does not hold up the entries behind it.
+                                Interlocked.Increment(ref m_epochFenced);
+                                Console.WriteLine(
+                                    "[ClusterPlugin] voxel_outbox dropped operation="
+                                        + outbound.OperationId
+                                        + " storage="
+                                        + outbound.StorageName
+                                        + ": "
+                                        + refusal.Trim()
+                                );
+                                m_outbox.Acknowledge(id);
+                                m_liveSelfEdits.TryRemove(outbound.OperationId, out _);
+                                ((ICollection<KeyValuePair<string, Guid>>)m_lastQueued).Remove(
+                                    new KeyValuePair<string, Guid>(
+                                        outbound.StorageName,
+                                        outbound.OperationId
+                                    )
+                                );
+                                continue;
+                            }
+                        }
                         response.EnsureSuccessStatusCode();
                         NoteAcknowledged(
                             outbound,

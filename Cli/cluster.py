@@ -1682,15 +1682,12 @@ class Cluster:
             f" under {registry}) but no node data. Starting fresh nodes against it would fence them into a"
             " half-dead cluster. `cluster fresh --wipe` erases it and starts a new world.")
 
-    def start(self, nodes: list[str] | None = None) -> None:
-        self.require_plugin_sdk()
-        self.require_clean_run_root()
-        multi = self.config.multi_host
-        if multi:
-            if nodes is not None or not self.config.node_control:
-                raise ClusterError("a multi-host hosts file needs node control: no explicit node selection and no"
-                                   " CLUSTER_NODE_CONTROL=0")
-            self.prepare_multi_host()
+    def restart_gateway(self) -> None:
+        """SE-2444: starts the Gateway alone again on its registry folder, after a test killed it. Works on a
+        multi-host rig too, where start() refuses a partial start; the nodes reconnect by themselves."""
+        self._launch_gateway(self.config.multi_host)
+
+    def _launch_gateway(self, multi: bool) -> None:
         # MAGNETAR_GATEWAY_DLL runs a packaged gateway build; the default builds and runs from source.
         gateway_dll = os.environ.get("MAGNETAR_GATEWAY_DLL")
         gateway = (["dotnet", str(Path(gateway_dll).expanduser())] if gateway_dll else
@@ -1741,6 +1738,17 @@ class Cluster:
         self._spawn("gateway", gateway, self._gateway_env())
         if external:
             self._ensure_gateway_rs(binary, relay_socket)
+
+    def start(self, nodes: list[str] | None = None) -> None:
+        self.require_plugin_sdk()
+        self.require_clean_run_root()
+        multi = self.config.multi_host
+        if multi:
+            if nodes is not None or not self.config.node_control:
+                raise ClusterError("a multi-host hosts file needs node control: no explicit node selection and no"
+                                   " CLUSTER_NODE_CONTROL=0")
+            self.prepare_multi_host()
+        self._launch_gateway(multi)
         # T-0320: a plain start applies the hosts file and runs the registry's node plan with fresh node
         # ids. An explicit node selection (the test bench's staged starts), Config.node_control=False
         # (the scenario bench) and a registry without node control keep the positional start below.

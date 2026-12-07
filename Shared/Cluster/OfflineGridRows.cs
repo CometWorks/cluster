@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Sandbox.Definitions;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
@@ -15,7 +16,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-810: the grids of a partition going offline, for the registry's offline row (ClusterRegistry/OfflineGrids.cs), so plugins
 /// can tell a player's grids in offline partitions without loading any. The row's fields: id, n(ame), l(arge), s(tatic),
-/// b(locks), x, y, z, o(wners: the big owners).
+/// b(locks), x, y, z, o(wners: the big owners), u(sage: what the blocks count against their builders' block limits, SE-2021).
 /// </summary>
 internal static class OfflineGridRows
 {
@@ -56,6 +57,16 @@ internal static class OfflineGridRows
                         f = terminals.Any(block => block.IsFunctional),
                         p = terminals.Any(Producing),
                         t = stations.Contains(grid.EntityId),
+                        u = Usage(
+                            grid.GetBlocks()
+                                .Select(block =>
+                                    (
+                                        block.BuiltBy,
+                                        block.BlockDefinition,
+                                        block.ComponentStack.IsFunctional
+                                    )
+                                )
+                        ),
                     };
             })
             .ToArray();
@@ -92,9 +103,70 @@ internal static class OfflineGridRows
                         y = position.Y,
                         z = position.Z,
                         o = BigOwners(grid),
+                        u = Usage(
+                            grid.CubeBlocks.Select(block =>
+                                MyDefinitionManager.Static.TryGetCubeBlockDefinition(
+                                    block.GetId(),
+                                    out MyCubeBlockDefinition definition
+                                )
+                                    ? (
+                                        block.BuiltBy,
+                                        definition,
+                                        new MyComponentStack(
+                                            definition,
+                                            block.IntegrityPercent,
+                                            block.BuildPercent
+                                        ).IsFunctional
+                                    )
+                                    : (0L, null, false)
+                            )
+                        ),
                     };
             })
             .ToArray();
+
+    /// <summary>
+    /// SE-2021: per builder, what MySlimBlock.AddAuthorship adds to the block limits: the definition's PCU for a functional
+    /// block, PCU_CONSTRUCTION_STAGE_COST for one under construction, the block, and its limit type when the world limits that
+    /// type. A builder without an identity counts nothing, as there. The game takes it all off when the grid closes for the
+    /// freeze, so the World Authority's PCU ledger adds it back from the offline row.
+    /// </summary>
+    internal static object[] Usage(
+        IEnumerable<(long Builder, MyCubeBlockDefinition Definition, bool Functional)> blocks
+    )
+    {
+        MySession session = MySession.Static;
+        Dictionary<string, short> limited = session.BlockTypeLimits;
+        return blocks
+            .Where(block =>
+                block.Builder != 0
+                && block.Definition != null
+                && session.Players.TryGetIdentity(block.Builder) != null
+            )
+            .GroupBy(block => block.Builder)
+            .OrderBy(builder => builder.Key)
+            .Select(builder =>
+            {
+                Dictionary<string, int> types = builder
+                    .Select(block => block.Definition.GetLimitType())
+                    .Where(type => type != null && limited.ContainsKey(type))
+                    .GroupBy(type => type, StringComparer.Ordinal)
+                    .ToDictionary(type => type.Key, type => type.Count(), StringComparer.Ordinal);
+                return (object)
+                    new
+                    {
+                        i = builder.Key,
+                        p = builder.Sum(block =>
+                            block.Functional
+                                ? block.Definition.PCU
+                                : MyCubeBlockDefinition.PCU_CONSTRUCTION_STAGE_COST
+                        ),
+                        b = builder.Count(),
+                        t = types.Count == 0 ? null : types,
+                    };
+            })
+            .ToArray();
+    }
 
     /// <summary>As the game counts them: the owners with the most blocks.</summary>
     internal static long[] BigOwners(MyObjectBuilder_CubeGrid grid)

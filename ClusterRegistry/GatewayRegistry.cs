@@ -368,9 +368,15 @@ internal sealed partial class GatewayRegistry : IDisposable
         // ids these rows name. T-0296: ONLY those - the rest are still named by rows that stay archived, and clearing the
         // whole cache made the next pass rescan every archive-named gone id (~0.3 s each on w33).
         UncacheArchiveReferences(named);
-        Console.WriteLine(
-            $"registry: partition {partition}: {restored} archived save(s) brought back into memory"
-        );
+        if (_rehydrateTally is { } tally)
+        {
+            tally.Partitions++;
+            tally.Saves += restored;
+        }
+        else
+            Console.WriteLine(
+                $"registry: partition {partition}: {restored} archived save(s) brought back into memory"
+            );
         _dirty = true;
         return true;
     }
@@ -1141,6 +1147,11 @@ internal sealed partial class GatewayRegistry : IDisposable
                 Host = string.IsNullOrWhiteSpace(request.Host) ? controlled?.Host : request.Host,
                 Pid = request.Pid,
                 Compatibility = request.Compatibility,
+                // SE-2445: an epoch that was Dead or is replaced while live keeps being known as such after the
+                // restart, so the World Authority refuses the voxel entries the new process replays for it.
+                DeadEpoch = old is { State: NodeState.Active or NodeState.Dead }
+                    ? old.Epoch
+                    : old?.DeadEpoch ?? 0,
             };
             registration.Activated = registration.Spare ? null : now;
             if (controlled != null)
@@ -2274,6 +2285,8 @@ internal sealed partial class GatewayRegistry : IDisposable
         lock (_lock)
         {
             DateTimeOffset now = _clock();
+            // SE-2298 (StallShield.cs): a sweep that comes late after a long hold of the lock renews the leases first.
+            ShieldLeasesAfterStall(now);
             if (now < _expiryHoldUntil && _declaredDead.Count == 0)
                 return 0;
             // T-0321 P4: a remote node's lease is held inside a configured network window (LeaseHeld): not Dead, and its
@@ -6585,21 +6598,38 @@ internal sealed partial class GatewayRegistry : IDisposable
             // What a live partition, or any snapshot, may still recover from. Walked with the archive
             // readable: a live cover that reaches an archived save brings it back (and keeps it).
             HashSet<SaveId> needed = _state.Snapshots.SelectMany(x => x.PartitionRefs).ToHashSet();
-            foreach (
-                ulong partition in _state
-                    .Partitions.Keys.Where(partition => !IsRetired(partition))
-                    .ToArray()
-            )
-            foreach (
-                SaveCover cover in ResolveCover(
-                    partition,
-                    long.MaxValue,
-                    null,
-                    [],
-                    memo: retentionMemo
+            // SE-2298: what that brings back is logged as one line, not one per partition and save.
+            var tally = new RehydrateTally();
+            var walk = System.Diagnostics.Stopwatch.StartNew();
+            _rehydrateTally = tally;
+            try
+            {
+                foreach (
+                    ulong partition in _state
+                        .Partitions.Keys.Where(partition => !IsRetired(partition))
+                        .ToArray()
                 )
-            )
-                needed.Add(cover.Save.SaveId);
+                foreach (
+                    SaveCover cover in ResolveCover(
+                        partition,
+                        long.MaxValue,
+                        null,
+                        [],
+                        memo: retentionMemo
+                    )
+                )
+                    needed.Add(cover.Save.SaveId);
+            }
+            finally
+            {
+                _rehydrateTally = null;
+            }
+            if (tally.Partitions != 0)
+                Console.WriteLine(
+                    $"registry: retention: live covers brought {tally.Saves} archived save(s) of {tally.Partitions} "
+                        + $"partition(s) back into memory in {walk.ElapsedMilliseconds} ms; {tally.Unrecoverable} of them "
+                        + $"had all their files deleted by archive retention (not recoverable), {tally.PartlyDeleted} some"
+                );
             retained.UnionWith(needed);
             // Retired partitions still in memory keep their covers retained as before (a margin); an
             // archived one is walked from memory only - this loop never deletes it (archive retention
@@ -9750,6 +9780,13 @@ internal sealed record NodeRegistration(
     /// <summary>Hot spare (HotSpareNodes.md): registered and warm but excluded from every
     /// placement decision until activated. Mirrors RegistryState.SpareNodes for status readers.</summary>
     public bool Spare { get; set; }
+
+    /// <summary>
+    /// SE-2445: the newest earlier epoch of this node that was declared Dead, or was replaced by a restart while still
+    /// Active. The World Authority refuses voxel journal entries of this epoch and older ones: they belong to a
+    /// timeline whose partitions were recovered from saves. 0: none.
+    /// </summary>
+    public long DeadEpoch { get; set; }
 
     /// <summary>The node's own lifecycle has reached Serving (session loaded, voxel replica caught
     /// up, claims registered). State=Active is set at REGISTRATION, minutes before that, and every

@@ -4972,6 +4972,7 @@ internal sealed partial class PartitionPersistence
                 m_disconnectForFence = true;
                 WaOutbox.Fence("registry epoch fenced"); // SE-2366
                 ClusterRuntime.FenceSharedStore("registry epoch fenced"); // SE-2446
+                VoxelJournalService.Instance?.FenceOutbox("registry epoch fenced"); // SE-2445
                 lock (m_owned)
                     foreach (
                         KeyValuePair<ulong, uint> partition in m_owned
@@ -5184,6 +5185,7 @@ internal sealed partial class PartitionPersistence
         m_disconnectForFence = true;
         WaOutbox.Fence(reason); // SE-2366
         ClusterRuntime.FenceSharedStore(reason); // SE-2446
+        VoxelJournalService.Instance?.FenceOutbox(reason); // SE-2445
         lock (m_owned)
             foreach (
                 KeyValuePair<ulong, uint> partition in m_owned

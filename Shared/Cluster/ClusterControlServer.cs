@@ -1980,9 +1980,29 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/voxel-journal/append", StringComparison.OrdinalIgnoreCase)
             )
             {
-                VoxelJournalCodec.Entry entry = VoxelJournalService.Instance.Accept(
-                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
-                );
+                VoxelJournalCodec.Entry entry;
+                try
+                {
+                    entry = VoxelJournalService.Instance.Accept(
+                        ClusterProtocol.HttpListenerBodyRead.ReadAll(context),
+                        context.Request.QueryString["node"],
+                        long.TryParse(
+                            context.Request.QueryString["epoch"],
+                            NumberStyles.Integer,
+                            CultureInfo.InvariantCulture,
+                            out long epoch
+                        )
+                            ? epoch
+                            : 0
+                    );
+                }
+                catch (VoxelEpochFencedException refused)
+                {
+                    // SE-2445: final for this entry; the node drops it.
+                    Log("voxel journal append refused: " + refused.Message);
+                    WriteText(context, 409, refused.Message + "\n");
+                    return;
+                }
                 WriteText(
                     context,
                     200,

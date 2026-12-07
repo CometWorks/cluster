@@ -1624,6 +1624,60 @@ internal static partial class SelfTest
     /// its link comes up, and the client then moves to it. B: the target answers again before reconciliation and still
     /// has the client bound; reconciliation's discard (tombstone) goes with a fresh detach for it.
     /// </summary>
+    /// <summary>
+    /// SE-2468: after a persistence failure the Gateway tells the handover's nodes nothing more. A failed handover's
+    /// cleanup neither discards on the target nor thaws or releases the source, and reconciliation does not run: the
+    /// Registry's memory may hold what the disk never got, and the restart reconciles from the disk.
+    /// </summary>
+    private static void TestHandoverPersistenceFailClosed()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("handover-persistence-fail-closed: " + what);
+        }
+        ScriptedHandover? scripted = null;
+        using (
+            scripted = new ScriptedHandover(
+                (call, _) =>
+                {
+                    // The target answers its status probe with an unknown transfer: reachable, so reconciliation
+                    // would decide to abort and discard there.
+                    if (call == "target status")
+                        return 404;
+                    if (call != "target import")
+                        return 200;
+                    typeof(GatewayRegistry)
+                        .GetField(
+                            "_persistenceFailure",
+                            BindingFlags.NonPublic | BindingFlags.Instance
+                        )!
+                        .SetValue(scripted!.Registry, new IOException("injected flush failure"));
+                    return 500;
+                }
+            )
+        )
+        {
+            Exception? failure = scripted.Handover();
+            Console.WriteLine(
+                $"handover-persistence-fail-closed: failure={failure?.GetType().Name ?? "none"} "
+                    + $"calls=[{string.Join(", ", scripted.Calls)}]"
+            );
+            Check(failure != null, "the handover did not fail");
+            Check(scripted.Registry.PersistenceFailed, "the injected failure was not seen");
+            string[] cleanup = ["target discard", "source thaw", "source release"];
+            Check(
+                cleanup.All(call => scripted.Count(call) == 0),
+                "the failed handover's cleanup reached a node"
+            );
+            scripted.Reconcile();
+            Check(
+                cleanup.All(call => scripted.Count(call) == 0),
+                "reconciliation reached a node after the persistence failure"
+            );
+        }
+    }
+
     private static void TestHandoverCutKeepsClient()
     {
         static void Check(bool value, string what)
