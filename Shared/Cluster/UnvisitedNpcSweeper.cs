@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.World;
 using VRage.Game.Entity;
 using VRage.Network;
@@ -36,7 +37,9 @@ namespace ClusterPlugin;
 /// cut-off piece - goes after <c>cleanup.unownedMinutes</c>, and for it only a player or camera within
 /// <c>cleanup.unownedVisitRadius</c> (200 m) is a visit: drops lie along the pilots' routes, so a fly-by at the sync
 /// distance reset most of them every few minutes (#1379, 57 % of the Octahedron's drops within 5 min). A static one
-/// only with <c>cleanup.unownedStatic</c>.
+/// only with <c>cleanup.unownedStatic</c>, and never one a player built a block of (an armor-only wall or landing pad has
+/// no owner either) or one holding a block of <c>cleanup.unownedStaticKeepBlocks</c> (the world's trade lane computers,
+/// static and ownerless; SE-2480: without the rule, ownerless static scrap stayed for good and held partitions together).
 ///
 /// NEVER taken: a grid with a pilot seated or a player controlling it, a grid with a player or camera within the
 /// visit radius right now, a grid attached to a player or kept grid (a docked or landed player grid keeps the whole
@@ -208,6 +211,7 @@ internal static class UnvisitedNpcSweeper
         int npcMinutes = ClusterConfig.GetInt("npc.unvisitedMinutes"),
             unownedMinutes = ClusterConfig.GetInt("cleanup.unownedMinutes");
         bool unownedStatic = ClusterConfig.GetBool("cleanup.unownedStatic");
+        HashSet<string> keepBlocks = KeepBlocks();
         double factor = double.Parse(
             ClusterConfig.Get("npc.gapRemovalFactor"),
             CultureInfo.InvariantCulture
@@ -249,12 +253,20 @@ internal static class UnvisitedNpcSweeper
             double limit = RemovalLimitSeconds(minutes, factor, gap);
             if (seconds < limit)
                 continue;
+            // Checked only once due: it looks at every block.
+            if (
+                kind == NpcCensusService.GridKind.Unowned
+                && grid.IsStatic
+                && KeptStatic(grid, keepBlocks)
+            )
+                continue;
             string blocker = RemovalBlocker(
                 grid,
                 kind,
                 VisitRadius(kind, radius),
                 players,
                 unownedStatic,
+                keepBlocks,
                 out List<MyCubeGrid> group
             );
             holders ??= partitions.Holders();
@@ -390,6 +402,7 @@ internal static class UnvisitedNpcSweeper
         double radius,
         List<Vector3D> players,
         bool unownedStatic,
+        HashSet<string> keepBlocks,
         out List<MyCubeGrid> group
     )
     {
@@ -426,7 +439,11 @@ internal static class UnvisitedNpcSweeper
                 return "attached to a protected grid";
             if (!mechanical.Contains(grid))
             {
-                if (kind == NpcCensusService.GridKind.Unowned && grid.IsStatic && !unownedStatic)
+                if (
+                    kind == NpcCensusService.GridKind.Unowned
+                    && grid.IsStatic
+                    && (!unownedStatic || KeptStatic(grid, keepBlocks))
+                )
                     return "attached to a kept static grid";
                 if (
                     kind == NpcCensusService.GridKind.Npc
@@ -449,6 +466,32 @@ internal static class UnvisitedNpcSweeper
                 return "player controls it";
         return null;
     }
+
+    /// <summary>The block subtypes of <c>cleanup.unownedStaticKeepBlocks</c>.</summary>
+    private static HashSet<string> KeepBlocks() =>
+        ClusterConfig
+            .Get("cleanup.unownedStaticKeepBlocks")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// SE-2480: an ownerless static grid the sweep never takes, even with <c>cleanup.unownedStatic</c>: a player built
+    /// one of its blocks (a player's armor-only wall or pad), or it holds a block of <paramref name="keepBlocks"/>.
+    /// </summary>
+    internal static bool KeptStatic(MyCubeGrid grid, HashSet<string> keepBlocks)
+    {
+        foreach (MySlimBlock block in grid.GetBlocks())
+            if (
+                PlayerBuilt(block.BuiltBy)
+                || keepBlocks.Contains(block.BlockDefinition.Id.SubtypeName)
+            )
+                return true;
+        return false;
+    }
+
+    /// <summary>A block built by someone who is no NPC identity; an unknown one counts as a player.</summary>
+    internal static bool PlayerBuilt(long builtBy) =>
+        builtBy != 0 && !MySession.Static.Players.IdentityIsNpc(builtBy);
 
     public static string Describe() =>
         "npcSweep tracked="

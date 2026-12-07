@@ -179,6 +179,7 @@ internal static partial class ClusterSelfTest
                 && ClusterConfig.DefaultOf("cleanup.unownedMinutes") == "5"
                 && ClusterConfig.DefaultOf("cleanup.unownedVisitRadius") == "200"
                 && ClusterConfig.DefaultOf("cleanup.unownedStatic") == "false"
+                && ClusterConfig.DefaultOf("cleanup.unownedStaticKeepBlocks") == ""
                 && ClusterConfig.DefaultOf("npc.sweepMaxRemovals") == "50",
             "cleanup.* defaults"
         );
@@ -186,6 +187,11 @@ internal static partial class ClusterSelfTest
             ClusterConfig.Normalize("npc.sweepKeepFactions", " OCT , SPRT,,") == "OCT,SPRT"
                 && ClusterConfig.Normalize("npc.sweepKeepFactions", "") == "",
             "npc.sweepKeepFactions is a tag list, empty allowed"
+        );
+        Check(
+            ClusterConfig.Normalize("cleanup.unownedStaticKeepBlocks", " TradeLaneComputer ,,")
+                == "TradeLaneComputer",
+            "cleanup.unownedStaticKeepBlocks is a subtype list"
         );
         bool badTag = false;
         try
