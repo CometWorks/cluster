@@ -62,6 +62,11 @@ internal sealed class OfflinePartition
     /// node that predates the field, and a node is to read it from the Final. Never in the table the nodes poll.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OfflineGrid[]? Grids { get; set; }
+
+    /// <summary>SE-2021: the grids' usage summed per builder (<see cref="OfflineUsage.Total"/>), for the World Authority's PCU
+    /// ledger. Only in the table the nodes poll, never stored: null in the registry state, and in the table while not known.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OfflineUsage[]? Usage { get; set; }
 }
 
 internal sealed record OfflineRequest(
@@ -711,6 +716,7 @@ internal sealed partial class GatewayRegistry
             LoadClaims = row.LoadClaims,
             Npc = row.Npc,
             Encounters = row.Encounters,
+            Usage = OfflineUsage.Total(row.Grids),
         };
 }
 
