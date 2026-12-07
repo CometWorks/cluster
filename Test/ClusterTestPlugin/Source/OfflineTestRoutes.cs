@@ -1607,6 +1607,19 @@ internal static class OfflineTestRoutes
         if (mode == "no-relay")
             foreach (var antenna in grid.GetFatBlocks<MyRadioAntenna>())
                 antenna.Enabled = false;
+        else if (mode == "built-by-owner")
+        {
+            // SE-2021: the fixture's blocks count against their owner's block limits, as if the owner had welded them
+            long owner = grid.BigOwners.First();
+            foreach (MySlimBlock block in grid.GetBlocks())
+                block.TransferAuthorship(owner);
+            return new
+            {
+                grid = id,
+                owner,
+                pcu = grid.GetBlocks().Sum(block => block.BlockDefinition.PCU),
+            };
+        }
         else if (mode == "stay-online")
         {
             var gyro = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Gyro>(
