@@ -36,7 +36,22 @@ internal static class PartitionAt
         VoxelResetOccupancy occupancy,
         double syncDistance,
         string? partial
-    ) => Pick(occupancy, Measure(occupancy, x, y, z, 0, syncDistance), partial);
+    )
+    {
+        Measured? found = Best(Measure(occupancy, x, y, z, 0, syncDistance));
+        return new(
+            found?.Distance < 0,
+            found?.Occupant.Id,
+            found?.Occupant.Offline == true,
+            found?.Occupant.Node,
+            found?.Distance,
+            found?.Envelope,
+            occupancy.AgeSeconds,
+            occupancy.Complete,
+            occupancy.Reason,
+            partial
+        );
+    }
 
     /// <summary>Each occupant with spheres and how far a sphere of <paramref name="radius"/> at a position is outside its
     /// envelope: below 0 when it touches it. The query's position is a point; PluginSdk LocatePointAsync asks for a
@@ -59,28 +74,6 @@ internal static class PartitionAt
                     return new Measured(o, gap - envelope - radius, envelope);
                 }),
         ];
-
-    /// <summary>The partition at a measured position.</summary>
-    internal static Admin.PartitionAtPosition Pick(
-        VoxelResetOccupancy occupancy,
-        Measured[] measured,
-        string? partial
-    )
-    {
-        Measured? found = Best(measured);
-        return new(
-            found?.Distance < 0,
-            found?.Occupant.Id,
-            found?.Occupant.Offline == true,
-            found?.Occupant.Node,
-            found?.Distance,
-            found?.Envelope,
-            occupancy.AgeSeconds,
-            occupancy.Complete,
-            occupancy.Reason,
-            partial
-        );
-    }
 
     /// <summary>The occupant the rule picks: covered on a node in the pass, then covered elsewhere, then the rest;
     /// nearest within each, the lower id on a tie. A fast one never.</summary>
@@ -161,10 +154,7 @@ internal sealed partial class DirectGateway
                         _voxelResetMemory
                     )
                 );
-            return built.Occupancy with
-            {
-                AgeSeconds = Math.Round(Math.Max(0, (now - pass.At).TotalSeconds), 1),
-            };
+            return built.Occupancy with { AgeSeconds = VoxelResetOccupancy.AgeAt(now, pass.At) };
         }
     }
 

@@ -24,8 +24,9 @@ internal static class PluginLocate
     /// of the last FreshSeconds, as the partition may have moved off and another on. Otherwise (Offline or None): only
     /// when every live partition has a known position (Complete), and no online partition, moving at
     /// <paramref name="maxSpeed"/> (a fast one at its own speed) since its pass, could have reached the sphere; offline
-    /// rows do not move, unless a node has claimed one. So an old pass, as while a node is silent, refuses only near
-    /// online partitions. A fast partition never covers, as in partitionAt=v1.
+    /// rows do not move, unless a node has claimed one. The pass is the last complete one, so while any node is silent
+    /// it ages for all, and the refused space grows around every online partition. A fast partition never covers, as in
+    /// partitionAt=v1.
     /// </summary>
     internal static Found? Answer(
         VoxelResetOccupancy occupancy,

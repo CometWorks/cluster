@@ -27,6 +27,10 @@ internal sealed record VoxelResetOccupancy(
 {
     internal static readonly TimeSpan MemberlessAfter = TimeSpan.FromSeconds(60);
 
+    /// <summary>The age of a pass taken at <paramref name="at"/>, in seconds to a tenth.</summary>
+    internal static double AgeAt(DateTime now, DateTime at) =>
+        Math.Round(Math.Max(0, (now - at).TotalSeconds), 1);
+
     internal readonly record struct LivePartition(ulong Id, string? Node, bool Recovering);
 
     /// <summary>partitionAt=v1: one partition's spheres as Build counts them. Node: the node that reported it, or for a
@@ -39,7 +43,7 @@ internal sealed record VoxelResetOccupancy(
         double[][] Spheres,
         double? Envelope,
         bool Fast,
-        double FastSpeed = 0
+        double FastSpeed
     );
 
     /// <summary>partitionAt=v1: the partitions behind <see cref="Spheres"/>, one each.</summary>
@@ -135,7 +139,7 @@ internal sealed record VoxelResetOccupancy(
                     ];
             spheres.AddRange(rows);
             if (unlisted)
-                occupants.Add(new(row.Partition, null, true, rows, null, false));
+                occupants.Add(new(row.Partition, null, true, rows, null, false, 0));
             memory.LastSpheres[row.Partition] = rows;
             memory.UnlistedSince.Remove(row.Partition);
         }
@@ -159,7 +163,8 @@ internal sealed record VoxelResetOccupancy(
                         false,
                         last,
                         null,
-                        false
+                        false,
+                        0
                     )
                 );
                 remembered++;
@@ -183,7 +188,7 @@ internal sealed record VoxelResetOccupancy(
             memory.LastSpheres.Remove(gone);
         foreach (ulong gone in memory.UnlistedSince.Keys.Where(x => !alive.Contains(x)).ToArray())
             memory.UnlistedSince.Remove(gone);
-        double age = Math.Round(Math.Max(0, (now - reports.At).TotalSeconds), 1);
+        double age = AgeAt(now, reports.At);
         return missing.Count == 0
             ? new(true, null, age, spheres.ToArray(), remembered, memberless)
             {
