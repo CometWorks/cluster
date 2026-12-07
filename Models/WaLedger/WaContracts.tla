@@ -22,14 +22,17 @@ CONSTANTS
     SettleJournal,  \* TRUE: main since SE-2334 (README finding F3). FALSE: main before it.
     SettleByOwner,  \* TRUE: proposed fix, see README finding F4. FALSE: the integration branch.
     LegIds,         \* TRUE: a replayed transition sends its reward leg under the same operation id
-    SettleAfterJournal \* TRUE: the SE-2209 fix on #255's branch (13f93601): SettleGateEnd queues the
-                       \* async settlement after the transition's legs are journaled.
                     \* (SE-2334, and the integration branch's journaled legs). FALSE: a new one.
+    SettleAfterJournal, \* TRUE: the SE-2209 fix on #255's branch (13f93601): SettleGateEnd queues the
+                       \* async settlement after the transition's legs are journaled.
+    FailedIdRestarts   \* TRUE: a crashed node comes back on its own data root and journal. FALSE: node
+                       \* control (SE-2499): the Registry retires the failed id, a new id starts on an
+                       \* empty data root, and the old journal is swept with the stopped folder.
 
 ASSUME /\ Mode \in {"Sync", "Async"} /\ WithAccept \in BOOLEAN /\ WaSweeps \in BOOLEAN
        /\ MaxNodeCrashes \in Nat /\ MaxWaCrashes \in Nat /\ MaxTimeouts \in Nat
        /\ SettleJournal \in BOOLEAN /\ SettleByOwner \in BOOLEAN /\ LegIds \in BOOLEAN
-       /\ SettleAfterJournal \in BOOLEAN
+       /\ SettleAfterJournal \in BOOLEAN /\ FailedIdRestarts \in BOOLEAN
 
 VARIABLES
     wa,             \* the WA's contract system and the command ledger's contract results (memory)
@@ -338,14 +341,16 @@ NodeCrash(n) ==
 
 \* StorePaymentJournal.Reconcile restores an open settlement and its leg. A gate whose legs never
 \* reached the disk is restored (RestoreSettleGate) but nothing asks about it: no leg is queued. The contract copies
-\* come from the WA's ledger.
+\* come from the WA's ledger. Without FailedIdRestarts the node that starts is a new id on an empty
+\* data root: it has no journal to reconcile (SE-2499).
 NodeRestart(n) ==
     /\ ~alive[n]
     /\ alive' = [alive EXCEPT ![n] = TRUE]
-    /\ q' = [q EXCEPT ![n] = IF jr[n] = "open" THEN <<"set">> ELSE <<>>]
+    /\ q' = [q EXCEPT ![n] = IF FailedIdRestarts /\ jr[n] = "open" THEN <<"set">> ELSE <<>>]
+    /\ jr' = IF FailedIdRestarts THEN jr ELSE [jr EXCEPT ![n] = "none"]
     /\ loc' = [loc EXCEPT ![n] = Seen(n)]
     /\ cown' = [cown EXCEPT ![n] = wa.acc]
-    /\ UNCHANGED <<claim, wa, waSave, paid, payled, twice, msgs, resp, st, kindOf, jr, res, reported, owner,
+    /\ UNCHANGED <<claim, wa, waSave, paid, payled, twice, msgs, resp, st, kindOf, res, reported, owner,
                    nodeCrashes,
                    waCrashes, timeouts>>
 

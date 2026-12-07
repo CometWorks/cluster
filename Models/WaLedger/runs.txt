@@ -33,3 +33,5 @@ ContractsAsyncWrongSettler.cfg WaContracts.tla violates:SettledByAcceptor  ci
 ContractsAsyncFixed.cfg        WaContracts.tla pass                        ci
 ContractsAsyncLive.cfg         WaContracts.tla pass                        ci
 ContractsAsyncSettleEarly.cfg  WaContracts.tla violates:AdmittedIsPaid     ci
+ContractsMainRetiredId.cfg     WaContracts.tla violates:AdmittedIsPaid     ci
+ContractsAsyncRetiredId.cfg    WaContracts.tla violates:AdmittedIsPaid     ci

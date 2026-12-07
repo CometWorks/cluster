@@ -131,7 +131,7 @@ Where the documents and the code differ (the models follow the code):
 | `SettleSync`, `SettleAnswer`, `SettlePaid` | Blocking Finish or Fail: journaled and asked, the transition runs after a yes, its entry closes after the reward leg | §6.3 | `ContractLedger.TrySettle`, `StorePaymentJournal.OpenSettlement`, `RetryUnanswered`, `SettleEnd` (finalizer of Finish/Fail) |
 | `SettleAsyncQueue`, `SettleAsyncJournal`, `WorkerSend`, `WorkerAnswer`, `WorkerDone` | Finish or Fail on the outbox with gated legs. The gate is journaled and the ask queued first; vanilla's transition journals the legs in a later step. With `SettleAfterJournal` the settlement goes out only after the legs are on disk | MultiRegion §8 | `ContractLedger.TrySettleAsync`, `SettleGateEnd` (queues the settlement and the held work, 13f93601), `RestoreSettleGate`, `SettleGate.Guard`, `SettleEnd` |
 | `NodeRefresh` | The published ledger arrives | §6.3 | `ContractLedger.Apply` |
-| `NodeCrash`, `NodeRestart` | Crash; restart with a journaled settlement back in the outbox | §10 | `StorePaymentJournal.Reconcile`; Async: `ContractLedger.RestoreSettleGate`; Sync: `RestoreSettlement`, then `RetryUnanswered` with `Reinstall` |
+| `NodeCrash`, `NodeRestart` | Crash; restart with a journaled settlement back in the outbox | §10 | `StorePaymentJournal.Reconcile`; Async: `ContractLedger.RestoreSettleGate`; Sync: `RestoreSettlement`, then `RetryUnanswered` with `Reinstall`. Without `FailedIdRestarts` the restart is a new node id on an empty data root (SE-2499) |
 
 ## Simplifications and assumptions
 
@@ -244,6 +244,7 @@ a little from run to run.
 | `ContractsMainWrongSettler.cfg` | same | C4 violated (F4) | 74,571, 30,182 | 3 s |
 | `ContractsMainLostReward.cfg` | Sync, starts accepted, 1 nc, `SettleJournal = FALSE` (before SE-2334) | L1 violated (F3) | 1,819, 824 | 2 s |
 | `ContractsMainSettleJournal.cfg` | `ContractsMainLostReward.cfg` with the journal (SE-2334) | L1, L2 hold | 2,887, 1,404 | 2 s |
+| `ContractsMainRetiredId.cfg` | the same without `FailedIdRestarts` (node control) | violates `AdmittedIsPaid` (SE-2499) | 2,163, 1,012 | 1 s |
 | `ContractsMainSettleJournalNewIds.cfg` | same, the replayed reward leg under a new id (`LegIds = FALSE`) | C3 violated | 2,745, 1,383 | 2 s |
 | `ContractsMainLateAccept.cfg` | Sync, offer, 1 timeout | L3 violated (not filed) | 19,607, 8,222 | 2 s |
 | `ContractsMainFixed.cfg` | `ContractsMain.cfg` with `SettleByOwner` | C1 to C4 hold | 4,635,093, 1,484,904 | 25 s |
@@ -255,6 +256,7 @@ a little from run to run.
 | `ContractsAsyncFixed.cfg` | `ContractsAsync.cfg` with `SettleByOwner` | C2, C3, C4 hold | 630,043, 211,212 | 6 s |
 | `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc, `SettleByOwner`, `SettleAfterJournal` | L1, L2 hold | 238,339, 82,100 | 14 s |
 | `ContractsAsyncSettleEarly.cfg` | the same without `SettleAfterJournal` (the 0.3.62 tree) | violates `AdmittedIsPaid` (SE-2209 review) | 520,537, 168,194 | 18 s |
+| `ContractsAsyncRetiredId.cfg` | `ContractsAsyncLive.cfg` without `FailedIdRestarts` (node control) | violates `AdmittedIsPaid` (SE-2499) | 81,351, 26,470 | 4 s |
 
 `AsyncPipelined.cfg` with store trades and a node crash added did not finish in 10 minutes (over
 45 million distinct states), so the pipelined check covers balance changes without crashes only.
@@ -368,3 +370,15 @@ behind it. Nothing waits on the worker, and a transition that never ends sends n
 other async configurations have the fix on (`SettleAfterJournal`): the send waits for
 `SettleAsyncJournal`. A gate restored from the journal with no leg is registered
 (`RestoreSettleGate`), but nothing asks the WA about it.
+
+## SE-2499: a failed node id never comes back
+
+Every contract configuration assumes that a crashed node restarts on its own data root, so
+`NodeRestart` finds the journaled settlement and its leg (`jr`) and queues them again. Under node
+control the Registry answers `node_id_retired` to the failed id, a new id starts on an empty data
+root, and hostd's sweep deletes the stopped folder later. Nothing reconciles the old journal, so a
+settlement the WA admitted before the crash is never paid. With `FailedIdRestarts` FALSE,
+`NodeRestart` stands for the new id: no journal and an empty outbox.
+`ContractsMainRetiredId.cfg` (crash between the admitted settlement and its leg, 9 steps) and
+`ContractsAsyncRetiredId.cfg` (14 steps) break `AdmittedIsPaid`. The fix, and which actor takes
+over the dead id's journal, is not modeled yet.
