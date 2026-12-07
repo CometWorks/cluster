@@ -21,15 +21,12 @@ CONSTANTS
     MaxTimeouts,    \* blocking Accept calls that give up before the answer
     SettleJournal,  \* TRUE: main since SE-2334 (README finding F3). FALSE: main before it.
     SettleByOwner,  \* TRUE: proposed fix, see README finding F4. FALSE: the integration branch.
-    LegIds,         \* TRUE: a replayed transition sends its reward leg under the same operation id
-    SettleAfterJournal \* TRUE: the SE-2209 fix on #255's branch (24411081): the async settlement is
-                       \* sent only once the transition's legs are journaled (SettleGate.Journaled).
+    LegIds          \* TRUE: a replayed transition sends its reward leg under the same operation id
                     \* (SE-2334, and the integration branch's journaled legs). FALSE: a new one.
 
 ASSUME /\ Mode \in {"Sync", "Async"} /\ WithAccept \in BOOLEAN /\ WaSweeps \in BOOLEAN
        /\ MaxNodeCrashes \in Nat /\ MaxWaCrashes \in Nat /\ MaxTimeouts \in Nat
        /\ SettleJournal \in BOOLEAN /\ SettleByOwner \in BOOLEAN /\ LegIds \in BOOLEAN
-       /\ SettleAfterJournal \in BOOLEAN
 
 VARIABLES
     wa,             \* the WA's contract system and the command ledger's contract results (memory)
@@ -223,30 +220,19 @@ SettlePaid(n) ==
                    owner,
                    nodeCrashes, waCrashes, timeouts>>
 
-\* SE-2209, ContractLedger.TrySettleAsync: the node predicts the WA's answer, journals the
-\* settlement's gate ("settle", OpenSettleGate) and queues the ask on the outbox. Vanilla's
-\* transition then runs on the game thread and journals its legs (SettleAsyncJournal).
-SettleAsyncQueue(n, k) ==
+\* SE-2209, ContractLedger.TrySettleAsync: the node predicts the WA's answer, runs the transition
+\* now, journals the settlement and its reward leg, and asks from the outbox.
+SettleAsync(n, k) ==
     /\ Mode = "Async" /\ Idle(n, "set") /\ loc[n] = "active"
     /\ kindOf' = [kindOf EXCEPT ![n] = k]
     /\ claim' = [claim EXCEPT ![n] = cown[n]]
     /\ loc' = [loc EXCEPT ![n] = "gone"]
-    /\ jr' = [jr EXCEPT ![n] = "gate"]
+    /\ jr' = [jr EXCEPT ![n] = "open"]
     /\ Enqueue(n, "set")
     /\ Told(n, "set", "yes")
-    /\ st' = [st EXCEPT ![<<n, "set">>] = "legs"]
+    /\ Ended(n, "set")
     /\ UNCHANGED <<cown, wa, waSave, paid, payled, twice, msgs, resp, alive, res, owner, nodeCrashes, waCrashes,
                    timeouts>>
-
-\* The transition ran and its reward leg is journaled with the gate (SettleGateEnd sets Journaled).
-SettleAsyncJournal(n) ==
-    /\ alive[n] /\ st[<<n, "set">>] = "legs"
-    /\ jr' = [jr EXCEPT ![n] = "open"]
-    /\ Ended(n, "set")
-    /\ UNCHANGED <<cown, claim, wa, waSave, paid, payled, twice, msgs, resp, alive, loc, kindOf, q, res, reported,
-                   owner, nodeCrashes, waCrashes, timeouts>>
-
-SettleAsync(n, k) == SettleAsyncQueue(n, k)
 
 -----------------------------------------------------------------------------
 (* A node's outbox worker *)
@@ -265,8 +251,6 @@ NextLeg(n) ==
 
 WorkerSend(n) ==
     /\ Working(n) /\ NextLeg(n) # "done"
-    \* The settlement waits for its legs on disk (SettleGate.Journaled, bounded at 10 s in the code).
-    /\ (SettleAfterJournal /\ NextLeg(n) = "set") => jr[n] # "gate"
     /\ Leg(n, NextLeg(n)) \notin msgs
     /\ msgs' = msgs \cup {Leg(n, NextLeg(n))}
     /\ UNCHANGED <<cown, claim, wa, waSave, paid, payled, twice, resp, alive, loc, st, kindOf, jr, q, res,
@@ -316,7 +300,7 @@ Seen(n) == CASE wa.c = "active" -> "active"
 \* answered (AcceptedHere, UnansweredSettlements, SettlesInFlight).
 NodeRefresh(n) ==
     /\ alive[n] /\ q[n] = <<>>
-    /\ \A call \in {"acc", "set"} : st[<<n, call>>] \notin {"wait", "pay", "legs"}
+    /\ \A call \in {"acc", "set"} : st[<<n, call>>] \notin {"wait", "pay"}
     /\ loc[n] # Seen(n)
     /\ loc' = [loc EXCEPT ![n] = Seen(n)]
     /\ cown' = [cown EXCEPT ![n] = wa.acc]
@@ -331,13 +315,12 @@ NodeCrash(n) ==
     /\ alive' = [alive EXCEPT ![n] = FALSE]
     /\ q' = [q EXCEPT ![n] = <<>>]
     /\ res' = [res EXCEPT ![n] = NoRes]
-    /\ st' = [c \in Calls |-> IF c[1] = n /\ st[c] \in {"wait", "pay", "legs"} THEN "done" ELSE st[c]]
+    /\ st' = [c \in Calls |-> IF c[1] = n /\ st[c] \in {"wait", "pay"} THEN "done" ELSE st[c]]
     /\ UNCHANGED <<cown, claim, wa, waSave, paid, payled, twice, msgs, resp, loc, kindOf, jr, reported, owner,
                    waCrashes,
                    timeouts>>
 
-\* StorePaymentJournal.Reconcile restores an open settlement and its leg. A gate whose legs never
-\* reached the disk is restored (RestoreSettleGate) but nothing asks about it: no leg is queued. The contract copies
+\* StorePaymentJournal.Reconcile restores an open settlement and its leg. The contract copies
 \* come from the WA's ledger.
 NodeRestart(n) ==
     /\ ~alive[n]
@@ -379,7 +362,7 @@ Next ==
     \/ \E n \in Nodes :
           \/ AcceptSync(n) \/ AcceptAnswer(n) \/ AcceptTimeout(n) \/ AcceptAsync(n)
           \/ \E k \in {"Finish", "Fail"} : SettleSync(n, k) \/ SettleAsync(n, k)
-          \/ SettleAnswer(n) \/ SettlePaid(n) \/ SettleAsyncJournal(n)
+          \/ SettleAnswer(n) \/ SettlePaid(n)
           \/ WorkerSend(n) \/ WorkerAccepted(n) \/ WorkerAnswer(n) \/ WorkerDone(n)
           \/ NodeRefresh(n) \/ NodeCrash(n) \/ NodeRestart(n)
 
@@ -392,7 +375,7 @@ FairSpec ==
     /\ WF_vars(\E m \in msgs : WaContract(m)) /\ WF_vars(\E m \in msgs : WaPay(m))
     /\ WF_vars(WaSave)
     /\ \A n \in Nodes :
-          /\ WF_vars(AcceptAnswer(n)) /\ WF_vars(SettleAnswer(n)) /\ WF_vars(SettlePaid(n)) /\ WF_vars(SettleAsyncJournal(n))
+          /\ WF_vars(AcceptAnswer(n)) /\ WF_vars(SettleAnswer(n)) /\ WF_vars(SettlePaid(n))
           /\ WF_vars(WorkerSend(n)) /\ WF_vars(WorkerAccepted(n)) /\ WF_vars(WorkerAnswer(n))
           /\ WF_vars(WorkerDone(n)) /\ WF_vars(NodeRefresh(n)) /\ WF_vars(NodeRestart(n))
 
@@ -408,9 +391,9 @@ TypeOK ==
     /\ resp \subseteq [n : Nodes, t : {"acc", "set", "pay"}, ok : BOOLEAN]
     /\ alive \in [Nodes -> BOOLEAN]
     /\ loc \in [Nodes -> {"offer", "active", "gone"}]
-    /\ st \in [Calls -> {"new", "wait", "pay", "legs", "done"}]
+    /\ st \in [Calls -> {"new", "wait", "pay", "done"}]
     /\ kindOf \in [Nodes -> {"none", "Finish", "Fail"}]
-    /\ jr \in [Nodes -> {"none", "gate", "open", "closed"}]
+    /\ jr \in [Nodes -> {"none", "open", "closed"}]
     /\ \A n \in Nodes : \A i \in 1..Len(q[n]) : q[n][i] \in {"acc", "set"}
     /\ res \in [Nodes -> [set : {"?", "yes", "no"}, pay : {"?", "yes", "no"}]]
     /\ reported \in [Calls -> {"none", "yes", "no"}]
