@@ -17,9 +17,10 @@ reduced to what a cut touches; their own models check them in full.
   the branch `se-2191-multi-region-design`.
 - The code of `se-2189-multi-region-integration` at cedcd24 (the 0.3.59 candidate, 2026-12-06),
   which has `main` at 4d84a7d merged, checked again for SE-2441 against the 0.3.59 release tree
-  22ce5e3 and then against the 0.3.60 release tree 81392f3 with the fixes it found merged: PR 335
-  (c5619c8, SE-2444), PR 336 (1940c0a, SE-2445) and PR 279's branch (3a1bd73a, SE-2446). That
-  tree is the base of the model PR. The multi-region code is not on `main`. The model was first written from d9593e9 of
+  22ce5e3, then against the 0.3.60 release tree 81392f3 with the fixes it found merged, and last
+  against the 0.3.61 release tree a1fd36d5, which has those fixes (PR 335, PR 336, PR 279 at
+  c1d8b080), SE-2468 (PR 342), SE-2478 (PR 347) and SE-2298 (PR 339). a1fd36d5 is the base of
+  the model PR. The multi-region code is not on `main`. The model was first written from d9593e9 of
   the same branch; "Changes since d9593e9" and "Changes for SE-2441" below list what moved.
   `LateImportFence = FALSE` is `main` for the one part both have (the handover's failure path).
 - Models this one is reduced from, each on its own branch until merged:
@@ -78,6 +79,7 @@ reduced to what a cut touches; their own models check them in full.
 | `StoragePing` | The storage service asks the Registry about r's identified connection (every 2 s, inside a tick) and notes a "member" verdict's age; a cut connection gets none | | cluster-storage `server.rs` `ask`, `Caller.member_at` |
 | `StorageNoVerdict`, `StorageBack` | The Registry gives the storage service no verdict (it does not answer in time; `GwRestart` does the same), and answers again | | `server.rs` `ask` returning `None` |
 | `Crash`, `Restart` | r's process dies (what it held in memory is lost, the voxel outbox files are not); cluster-hostd starts it as a new epoch on the same data root | | |
+| `GwStall` | The Registry's lock was held so long that the lease sweep runs late: a lease still live gets a fresh TTL, as after a restart; counted with the restarts | | `GatewayRegistry.ShieldLeasesAfterStall` (SE-2298) |
 | `GwRestart(clean)` | The Gateway restarts: leases start fresh; the window is kept (`WindowDurable`), from memory after a clean stop or swap, from the state file after a crash; every session ends; the held-source cap counts again | | `RegistryState.LinkLoss`, `Checkpoint`, `_expiryHoldUntil`, `OnSessionsSnapshot`, `_heldSources` |
 | `Flush` | The coalesced flush writes the window to the state file, at the latest `PersistEvery` after it changed | | `GatewayRegistry.FlushDue`, `FlushState` |
 | `Save` | A save of the owner's copy reaches the main host | §11 | `MainCopyMissing`, `ReplicaQueue` |
@@ -176,16 +178,13 @@ are below `Hold` by less than in production.
 
 Three families of configurations:
 
-- `Stack*`: the model PR's tree. Every switch is on except `HoldFollowsWindow` (F5 is still open)
-  and `SnapshotByConnection` (SE-2478, fixed on PR 288's branch, not in this tree), and
-  `StorageGrace = 1` (the code's 8 s: lease time less one ping, under one 15 s tick) where a
+- `Stack*`: the model PR's tree. Every switch is on except `HoldFollowsWindow` (F5 is still open),
+  and `StorageGrace = 1` (the code's 8 s: lease time less one ping, under one 15 s tick) where a
   Gateway restart is in the bounds. Without one the Registry always answers, the grace is never
   used, and `StorageGrace = 0` leaves out the ping states. `Stack.cfg`
   checks every invariant but S3, which that code violates (`StackEndedHoldFlap.cfg`,
-  `StackCrashWindowFlap.cfg`), S4, which the storage grace replaces with S4a, and S11
-  (`StackSnapshotJoin.cfg`).
-- `Fixed*`: the same with `HoldFollowsWindow` and `SnapshotByConnection` on as well. Everything
-  but S4 holds.
+  `StackCrashWindowFlap.cfg`), and S4, which the storage grace replaces with S4a.
+- `Fixed*`: the same with `HoldFollowsWindow` on as well. Everything but S4 holds.
 - `Integration*`: the code before a fix, to show that the model still catches each defect. Each
   has one switch off and expects that defect's violation. `MainLateImport.cfg` is `main`'s
   failure path. `IntegrationStorageGrace.cfg` is `Stack.cfg` with one Gateway restart and S4 alone:
@@ -247,6 +246,9 @@ hung-release rig (PR 328).
 | The window reaches the state file by the coalesced flush (60 s), not at once | `winDisk`, `Flush`, `GwRestart(clean)`; proposed switch `WindowCommitPoint` (F6) |
 | A Gateway restart ends every session (`OnSessionsSnapshot` after a restart: "unknown after reconnect") and re-arms the held-source cap at its first pass | `GwRestart` drops the sessions and keeps `held.on` with a fresh age. Before, the model let held sessions survive a restart and a held source never be capped after one |
 | Writes of a Dead epoch besides World Authority commands: the voxel outbox and the storage service (PR 279) | `ZombieWork`, `ZombieWrite` replace `ZombieCommand`; switches `VoxelFence` (F7) and `StorageFence` (F8), proposed first, now the code |
+| 0.3.61 (a1fd36d5): SE-2298, PR 339: a late lease sweep after a long lock hold renews the live leases first (`StallShield`) | New action `GwStall`, on the restart budget; `RollbackBound` already allows one TTL per restart. NodeLifecycle models it too (PR 339) |
+| 0.3.61: SE-2478, PR 347: the sessions snapshot reconciles only sessions of earlier relay connections | `Reconnect` split into Ready and `Snapshot`, switch `SnapshotByConnection` (on in `Stack*`), S11 |
+| 0.3.61: SE-2443 (one reconciliation pass at a time) and SE-2468, PR 342 (no handover cleanup or reconciliation after a persistence failure) | No change: the model's `Reconcile` is one atomic step already, and it has no persistence failure |
 | The fixes: PR 335 (window flushed at once), PR 336 (voxel entries carry their epoch), PR 279's 8e30954d and 3a1bd73a (storage writes checked against the Registry, with a grace while it gives no verdict) | `WindowCommitPoint`, `VoxelFence`, `StorageFence` on in `Stack*`; new constant `StorageGrace`, variable `st`, actions `StoragePing`, `StorageNoVerdict`, `StorageBack`, invariant S4a. The `Stack*` configurations that showed F6 to F8 became `Integration*` |
 | SE-2400: a region move confirmed early because `Preferred.Since` is not refreshed during a pause (the balance loop skips `RegionPass`) | Not modeled: balancing policy. A move the model's `GwBegin` can start any time it is not paused already covers an early move |
 | PR 287 / SE-2326: no serving and no recovery claim while the voxel replica is behind | Not modeled: both gates fail open after their timeouts by design |
@@ -318,12 +320,12 @@ configurations stay as regression runs with the fix switched off.
   is older than the grace by the time it is Dead. Not covered by the fix, and not by the model: a write admitted just before `DeclareDead` (as before a cut), a connection that
   never identifies (operator tools, older nodes) and an older Registry without the route.
 - **[SE-2478](https://tasks.cometworks.se/tasks/SE-2478): a join through a region relay as it
-  reconnects is removed by the sessions snapshot.** `StackSnapshotJoin.cfg`, 14 steps: the region
+  reconnects is removed by the sessions snapshot.** `IntegrationSnapshotJoin.cfg`, 14 steps: the region
   client's hold ends, the IPC comes back, the client joins again through the region relay, and
   the snapshot, made at Ready without it, removes it as unlisted. gateway-rs sends the snapshot
   from its control thread on Ready, while the data plane forwards the join, which reaches the
   Registry first. The first version of this model reconciled the snapshot in the same step as the
-  return and could not see it. Fixed on `se-2478-snapshot-order` (6efe871e, on PR 288): each Hello
+  return and could not see it. Fixed by PR 347 (6efe871e, in a1fd36d5): each Hello
   starts a new relay connection, each join records the connection it came on, and a snapshot
   reconciles only sessions of earlier connections, so held sessions the relay lost are still
   removed (SE-2330). Switch `SnapshotByConnection`.

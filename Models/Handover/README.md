@@ -86,6 +86,12 @@ does for handovers and the automatic pass.
   refuses a second handover of the same one.
 - Registry writes are durable when made. The code flushes them every 60 s (see Sources); a Gateway
   killed inside that window is Models 5.
+  A flush that fails stops the handover protocol: since SE-2468 (PR 342) neither the failed
+  handover's cleanup nor reconciliation tells a node anything more, and the restart reconciles
+  from the disk. The model has no persistence failure.
+- `Reconcile` is one atomic step. Since SE-2443 the code matches: one reconciliation pass at a
+  time (`_reconcileGate`), where before the automatic loop and a direct call could probe and
+  decide the same record twice.
 - A node whose lease lapses has stopped. A node that runs on without a lease (a zombie) is Models 2.
   `FencedPurge` is the only place where a running node learns that it lost the partition.
 - A request reaches only the incarnation it was sent to. `ValidateGrant` on `main` would accept a

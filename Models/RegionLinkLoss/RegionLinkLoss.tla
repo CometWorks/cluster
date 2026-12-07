@@ -393,6 +393,17 @@ Restart ==
 \* a crash reloads the state file, which can be up to PersistEvery old. The new process knows
 \* no session and no lost relay: each relay's snapshot ends the sessions it reports. The
 \* held-source cap counts again from the first pass (_heldSources is in memory).
+\* SE-2298 (PR 339, StallShield): the Registry's lock was held for half a TTL or more, so the lease
+\* sweep runs late. A lease still live at the previous sweep gets a full TTL from now, as after a
+\* restart; a lapsed one (the window's included) expires as usual. Counted with the restarts.
+GwStall ==
+    /\ budget.restarts < MaxGwRestarts
+    /\ reg.rState = "Active" /\ ~Lapsed
+    /\ budget' = [budget EXCEPT !.restarts = @ + 1]
+    /\ reg' = [reg EXCEPT !.lease = 0]
+    /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
+                   cutAge, rhold, gwLost, diskVars, outbox, snap, st, hist>>
+
 GwRestart(clean) ==
     /\ budget.restarts < MaxGwRestarts
     /\ budget' = [budget EXCEPT !.restarts = @ + 1]
@@ -804,7 +815,7 @@ RejoinAny == \E c \in Clients, via \in {"main", "region"} : Rejoin(c, via)
 
 Zombies == \E k \in Writes : ZombieWork(k) \/ ZombieWrite(k)
 Next == \/ Tick \/ Flush \/ StoragePing \/ StorageNoVerdict \/ StorageBack \/ Cut \/ Heal \/ Sweep \/ Beat \/ Fence409 \/ Zombies \/ Crash \/ Restart
-        \/ (\E clean \in BOOLEAN : GwRestart(clean)) \/ Save \/ Recover \/ RecoverR \/ PurgeM \/ Handover \/ CapHeld \/ Sessions \/ RejoinAny
+        \/ (\E clean \in BOOLEAN : GwRestart(clean)) \/ GwStall \/ Save \/ Recover \/ RecoverR \/ PurgeM \/ Handover \/ CapHeld \/ Sessions \/ RejoinAny
 
 Spec == Init /\ [][Next]_vars
 
