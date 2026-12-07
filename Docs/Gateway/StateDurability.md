@@ -275,9 +275,11 @@ The registry now persists to `registry.db`, a SQLite database in WAL mode with `
   an operator checkpoint are durable before they answer. A plugin write now also carries any
   coalesced mutation pending at that moment, which is strictly more durable than the old CGR3
   delta.
-- **Handover commits and node registrations are commit points too.** A handover commit is durable
-  before it is answered, so before the Gateway tells the target to commit and the source to release.
-  A node registration is durable before its epoch is answered, so an epoch is never handed out twice.
+- **Handover Begin and Commit and node registrations are commit points too.** A handover's Begin is
+  durable before the source is frozen, and its Commit before the Gateway tells the target to commit
+  and the source to release. A node registration is durable before its epoch is answered, so an epoch is never
+  handed out twice. These writes skip the store audit (below), which reads every live partition row,
+  because a Commit's write falls inside the handover's blackout; the interval flush still audits.
 - **Completeness of change tracking.**
   - The self-test reloads the store after EVERY write in every section and compares it,
     property by property, with the live state. It was shown to fail by removing one `Touch`.

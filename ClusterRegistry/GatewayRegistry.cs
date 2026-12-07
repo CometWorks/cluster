@@ -1195,7 +1195,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             );
             // Durable before the epoch is answered: a crash that lost it would hand the same (node, epoch) out twice.
             Persist();
-            Flush();
+            FlushCommitPoint();
             return registration;
         }
     }
@@ -5104,7 +5104,9 @@ internal sealed partial class GatewayRegistry : IDisposable
             );
             _state.Handovers[id] = handover;
             IndexHandover(handover);
+            // Durable before the source is frozen, so a restarted Registry knows to reconcile it. Precedes the blackout.
             Persist();
+            FlushCommitPoint();
             return handover;
         }
     }
@@ -5339,7 +5341,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             ClearHandoverBlockLocked(handover.Partition, "committed-handover");
             // Durable before it is answered: on this answer the target takes the partition and the source deletes its copy.
             Persist();
-            Flush();
+            FlushCommitPoint();
             return handover;
         }
     }
@@ -9006,13 +9008,23 @@ internal sealed partial class GatewayRegistry : IDisposable
         return finished.Wait(timeout) && committed;
     }
 
-    private void FlushState()
+    /// <summary>
+    /// A commit point inside a handover's path (Begin, Commit) or a registration: writes what is pending, but without
+    /// the store audit, which reads every live partition row. The interval flush still audits.
+    /// </summary>
+    private void FlushCommitPoint()
+    {
+        if (_dirty)
+            FlushState(audit: false);
+    }
+
+    private void FlushState(bool audit = true)
     {
         EnsurePersistenceHealthy();
         long sequence = _state.StateSequence;
         try
         {
-            WritePendingState();
+            WritePendingState(audit);
             // SE-1967: a Down Gateway stays up until its host kills it, and it still writes (the shutdown
             // operation's result, later passes). Folded in at once, registry.db alone holds the stopped
             // state that backups and the ring reset read, whenever the kill comes.
@@ -9112,7 +9124,7 @@ internal sealed partial class GatewayRegistry : IDisposable
 
     private void Touch(HandoverRecord handover) => _state.Handovers.Touch(handover.Id);
 
-    private void WritePendingState()
+    private void WritePendingState(bool audit)
     {
         _store.Write(_state);
         if (VerifyStoreAfterWrite)
@@ -9123,7 +9135,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         // The live safety net: every live partition row and a rotating slice of every table are
         // compared with what the store holds; a row changed without a Touch is repaired by the next
         // write (and logged, so the missing Touch can be fixed). About 10 ms under the lock.
-        if (++_writesSinceAudit >= StoreAuditEvery)
+        if (audit && ++_writesSinceAudit >= StoreAuditEvery)
         {
             _writesSinceAudit = 0;
             _store.Audit(
