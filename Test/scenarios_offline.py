@@ -2448,6 +2448,80 @@ def offline_cfg_refinery(bench):
     bench.exercised(grid=grid, partition=partition, offlineSeconds=offline_seconds, creditedIron=credited,
                     expectedIron=rate * offline_seconds, compensate=deployed.get("offline.compensate", "default"))
 
+
+#: Cluster-Simple's TotalPCU (BlockLimitsEnabled GLOBALLY): the pool every identity's verdict reads.
+SIMPLE_TOTAL_PCU = 1_000_000
+
+
+def _pcu_view(bench, node, owner, probe=0):
+    status = bench.cluster.node(node, f"/pcu-test-status?owner={owner}&probe={probe}")
+    offline = sum(pool["PcuBuilt"] for row in status["ledger"]["nodes"] if row["origin"] == "offline:partitions"
+                  for pool in row["pools"])
+    return {"total": status["localPcuBuilt"] + status["ledger"]["remotePcuBuilt"], "local": status["localPcuBuilt"],
+            "offline": offline, "verdict": status.get("verdict"), "unknown": status["ledger"].get("offlineRowsWithoutUsage")}
+
+
+def offline_pcu(bench):
+    """SE-2021: a grid in an offline partition still counts against its builder's block limits.
+
+    The freeze closes the grid, and the game takes its blocks off the builders' limits. The offline row now carries the
+    blocks' usage per builder; the World Authority adds it to the PCU ledger under the origin ``offline:partitions``. So
+    every node's total (its own limits plus the ledger) holds through the freeze, a build that fits only without the
+    sleeping grid is refused while it sleeps, and after the wake the usage moves back to the loading node, counted once.
+    """
+    api, grid, _block, partition, _ = _call_fixture(bench, take_offline=False)
+    built = bench.cluster.node("node-1", f"/offline-test-options?grid={grid}&mode=built-by-owner", "POST")
+    owner, pcu = built["owner"], built["pcu"]
+    _require(bench, "the fixture's blocks count against their owner", pcu >= 2, json.dumps(built))
+    views = {}
+
+    def settled(node, predicate):
+        views[node] = _pcu_view(bench, node, owner)
+        return views[node] if predicate(views[node]) else None
+
+    # node-2 counts the grid through node-1's report: its total includes the fixture once that report arrived
+    online = {node: _poll(lambda node=node: settled(node, lambda v: v["offline"] == 0), 30) for node in ("node-1", "node-2")}
+    _require(bench, "both nodes see the owner's usage before the freeze", all(online.values()), json.dumps(views))
+    base = online["node-1"]["total"]
+    _require(bench, "the nodes agree on the owner's usage", _poll(lambda: settled("node-2", lambda v: v["total"] == base), 30),
+             json.dumps(views))
+
+    for node in _nodes(bench):
+        _put_config(bench, node, {"offline.wakeMeters": "0", "offline.leadSeconds": "0", "offline.quietMeters": "0"})
+    _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0",
+                                  "offline.settleFrames": "0"})
+    row = _poll(lambda: _offline_row(bench, partition), 120)
+    _require(bench, "the fixture's partition went offline", bool(row), str(partition))
+    _put_config(bench, "node-1", {"offline.enabled": "false"})
+    usage = {u["i"]: u for u in row.get("Usage") or []}
+    bench.check("the offline row carries the grid's usage for its builder", usage.get(owner, {}).get("p", 0) >= pcu,
+                json.dumps(row.get("Usage")))
+
+    # Without SE-2021 a build of this size fits while the grid sleeps: the grid's PCU is off every node's count
+    probe = SIMPLE_TOTAL_PCU - base + pcu // 2
+    held = {}
+    for node in ("node-1", "node-2"):
+        local = online[node]["local"] - (pcu if node == "node-1" else 0)
+        held[node] = _poll(lambda node=node, local=local: settled(
+            node, lambda v: v["local"] == local and v["offline"] == pcu and v["total"] == base), 30)
+        bench.check(f"{node}'s total holds through the freeze, the sleeping grid counted by the ledger", held[node],
+                    json.dumps(views.get(node)))
+        refused = _pcu_view(bench, node, owner, probe)
+        bench.check(f"{node} refuses a build that fits only without the sleeping grid", refused["verdict"] == "PCU",
+                    json.dumps(refused))
+
+    bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node=node-2&reason=remote")
+    woken = _poll(lambda: _offline_row(bench, partition) is None and _owner_of(bench, grid), 120)
+    _require(bench, "the partition woke", bool(woken), str(partition))
+    back = {node: _poll(lambda node=node: settled(node, lambda v: v["offline"] == 0 and v["total"] == base), 30)
+            for node in ("node-1", "node-2")}
+    bench.check("after the wake the grid counts once, on the loading node", all(back.values()), json.dumps(views))
+    numbers = {"owner": owner, "gridPcu": pcu, "base": base, "probe": probe, "online": online, "offline": held, "woken": back,
+               "row": row.get("Usage"), "node": woken}
+    bench.record("offline-pcu", numbers)
+    print(f"[SE-2021] {json.dumps(numbers)}", flush=True)
+    bench.exercised(grid=grid, partition=partition, gridPcu=pcu, base=base)
+
 SCENARIOS_OFFLINE.update({
     "P2-OFF-CALL-TERMINAL": (p2_off_call_terminal, "offline radio terminal, caller-node wake, pin and sweep lifecycle", "3"),
     "P2-OFF-CALL-RC": (p2_off_call_rc, "offline dynamic drone radio control, raw client driving and presence", "3"),
@@ -2480,4 +2554,5 @@ SCENARIOS_OFFLINE.update({
     "OFF-REMOTE-CAPTURE-RACE": (offline_remote_capture_race, "native terminal pin acquired after gateway read refuses source capture", "3"),
     "OFF-CFG-REFINERY": (offline_cfg_refinery, "SE-2376: an offline refinery makes progress under a deployment's handover config (CLUSTER_OFFLINE_CFG)", "3"),
     "OFF-GAS-IDLE": (offline_gas_idle, "native gas generator standby shares the actual grid power budget", "2"),
+    "OFF-PCU": (offline_pcu, "SE-2021: an offline partition's grids count against their builders' PCU limit on every node", "3"),
 })
