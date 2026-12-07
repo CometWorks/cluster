@@ -27,7 +27,9 @@ namespace ClusterPlugin;
 ///     the loading node's live report never blinks;
 ///   * the spawn trigger: the respawn points captured at the freeze are merged the same way, so an
 ///     offline medical room stays on every respawn screen; choosing it loads the partition (see
-///     RespawnRegistryService.RouteExactRespawn).
+///     RespawnRegistryService.RouteExactRespawn);
+///   * SE-2021: the rows' block-limit usage per builder, which the PCU ledger adds to every node's
+///     verdicts (PcuLedgerService), since the game took it off the limits when the grids closed.
 ///
 /// On every node it is the client for "please load this offline partition" (spawn, view).
 /// </summary>
@@ -42,6 +44,8 @@ public static class OfflinePartitionService
     private static long m_revision;
     private static AntennaGraphEntry[] m_antennas = Array.Empty<AntennaGraphEntry>();
     private static ClusterRespawnPoint[] m_respawns = Array.Empty<ClusterRespawnPoint>();
+    private static BuilderUsage[] m_usage = Array.Empty<BuilderUsage>();
+    private static int m_usageUnknown;
 
     /// <summary>Antennas of rows that just ended, published until the loading node's own report has had
     /// time to replace them (local milliseconds deadline).</summary>
@@ -73,6 +77,23 @@ public static class OfflinePartitionService
         DateTimeOffset OfflineAt,
         string LoadRequestedNode
     );
+
+    /// <summary>SE-2021: one builder's blocks in one offline row, the registry's OfflineUsage.</summary>
+    internal sealed record BuilderUsage(
+        [property: System.Text.Json.Serialization.JsonPropertyName("i")] long Builder,
+        [property: System.Text.Json.Serialization.JsonPropertyName("p")] int Pcu,
+        [property: System.Text.Json.Serialization.JsonPropertyName("b")] int Blocks,
+        [property: System.Text.Json.Serialization.JsonPropertyName("t")]
+            Dictionary<string, int> Types
+    );
+
+    /// <summary>SE-2021: the block-limit usage of every offline row that knows it (a builder once per row), and how many
+    /// rows don't know it yet, from the last poll of the offline table (the World Authority's).</summary>
+    internal static (BuilderUsage[] Usage, int Unknown) Usage()
+    {
+        lock (Sync)
+            return (m_usage, m_usageUnknown);
+    }
 
     public static void Install()
     {
@@ -217,6 +238,8 @@ public static class OfflinePartitionService
             var rows = new List<Row>();
             var antennas = new List<AntennaGraphEntry>();
             var respawns = new List<ClusterRespawnPoint>();
+            var usage = new List<BuilderUsage>();
+            int usageUnknown = 0;
             foreach (JsonElement row in root.GetProperty("Partitions").EnumerateArray())
             {
                 ulong partition = row.GetProperty("Partition").GetUInt64();
@@ -256,6 +279,28 @@ public static class OfflinePartitionService
                 );
                 // A row whose captured payload cannot be read keeps its location (the proxy) and loses
                 // only the extras; one bad row must not cost every other offline partition its antennas.
+                try
+                {
+                    if (
+                        row.TryGetProperty("Usage", out JsonElement usageJson)
+                        && usageJson.ValueKind == JsonValueKind.Array
+                    )
+                        usage.AddRange(
+                            usageJson.Deserialize<BuilderUsage[]>() ?? Array.Empty<BuilderUsage>()
+                        );
+                    else
+                        usageUnknown++;
+                }
+                catch (Exception exception)
+                {
+                    usageUnknown++;
+                    Console.WriteLine(
+                        "[ClusterPlugin] offline partition "
+                            + partition
+                            + " block usage unreadable: "
+                            + SecretRedactor.Redact(exception.Message)
+                    );
+                }
                 try
                 {
                     if (
@@ -354,6 +399,8 @@ public static class OfflinePartitionService
                     .Select(x => x.First())
                     .OrderBy(x => x.RespawnEntityId)
                     .ToArray();
+                m_usage = usage.ToArray();
+                m_usageUnknown = usageUnknown;
                 m_revision = revision;
             }
             AntennaGraphService.RequestPublish();
