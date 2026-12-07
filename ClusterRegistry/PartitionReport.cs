@@ -76,7 +76,7 @@ internal sealed record PartitionInfo(
     [property: JsonPropertyName("bridge")] PartitionBridge? Bridge = null
 );
 
-/// <summary>SE-2483: a member's measured simulation cost on its node: its own updates, its blocks' and its physics
+/// <summary>SE-2483: a member's measured simulation cost on its node: its own updates, its blocks' and PB scripts', and its physics
 /// share, us per wall second, EMA ~10 s. Without the node's unattributed background, so the rows of a partition sum
 /// to less than its <see cref="PartitionInfo.SimLoadUs"/>.</summary>
 internal sealed record MemberCost(

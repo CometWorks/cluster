@@ -48,6 +48,8 @@ internal static class MyEntitySimCostPatch
     /// </summary>
     private static bool m_enabled = true;
 
+    internal static bool Enabled => m_enabled;
+
     internal static void RefreshEnabled()
     {
         m_enabled =
@@ -62,7 +64,7 @@ internal static class MyEntitySimCostPatch
     // before this patch existed too, and swallowing it here would hide it. The two parallel ones
     // do (SE-1583), see below.
 
-    private static void Charge(MyEntity entity, long started)
+    internal static void Charge(MyEntity entity, long started)
     {
         // Interlocked inside AddSimCostTicks: the parallel handlers run on worker threads.
         // SE-2483: to the top of the entity's hierarchy, the partition member. A functional block registers for
@@ -392,4 +394,58 @@ internal static class MyEntitySimCostPatch
         HarmonyPatch(nameof(MyParallelEntityUpdateOrchestrator.DispatchBeforeSimulation))
     ]
     private static void RefreshBefore() => RefreshEnabled();
+}
+
+/// <summary>
+/// SE-2483. The other half of the per-entity time: game logic components that the game updates from
+/// <see cref="MyGameLogic"/>'s own lists, not through their entity. A programmable block's script runs there
+/// (MyIngameScriptComponent), as do mod game logic components. On the 2026-12-07 bench a PB spinning 0.3 ms a
+/// run at 60 runs a second added under 1 ms/s to its grid without this. MyGameLogic calls each with entityUpdate
+/// false (the orchestrator path passes true, and MyEntitySimCostPatch times that one already), through these
+/// seven explicit interface methods of MyGameLogicComponent. A composite component implements them anew and
+/// forwards to its children, so a child is timed once. Charged like the orchestrator's calls, to the top of the
+/// hierarchy.
+/// </summary>
+[HarmonyPatch]
+internal static class MyGameLogicSimCostPatch
+{
+    private static readonly string[] Updates =
+    {
+        "UpdateOnceBeforeFrame",
+        "UpdateBeforeSimulation",
+        "UpdateBeforeSimulation10",
+        "UpdateBeforeSimulation100",
+        "UpdateAfterSimulation",
+        "UpdateAfterSimulation10",
+        "UpdateAfterSimulation100",
+    };
+
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        InterfaceMapping map = typeof(VRage.Game.Components.MyGameLogicComponent).GetInterfaceMap(
+            typeof(VRage.Game.Entity.EntityComponents.Interfaces.IMyGameLogicComponent)
+        );
+        foreach (string name in Updates)
+        {
+            int at = Array.FindIndex(
+                map.InterfaceMethods,
+                x => x.Name == name && x.GetParameters().Length == 1
+            );
+            if (at < 0)
+                throw new CodeInstructionNotFound($"IMyGameLogicComponent.{name}(bool) not found");
+            yield return map.TargetMethods[at];
+        }
+    }
+
+    private static void Prefix(out long __state) => __state = Stopwatch.GetTimestamp();
+
+    private static void Postfix(
+        VRage.Game.Components.MyGameLogicComponent __instance,
+        bool entityUpdate,
+        long __state
+    )
+    {
+        if (!entityUpdate && MyEntitySimCostPatch.Enabled && __instance.Entity is MyEntity entity)
+            MyEntitySimCostPatch.Charge(entity, __state);
+    }
 }

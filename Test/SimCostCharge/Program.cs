@@ -5,7 +5,10 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using ClusterPlugin;
+using HarmonyLib;
+using VRage.Game.Components;
 using VRage.Game.Entity;
+using VRage.Game.Entity.EntityComponents.Interfaces;
 
 // SE-2483: a functional block registers for updates itself, so MyEntitySimCostPatch used to charge a grid's
 // programmable blocks, turrets and AI blocks to the block entities, which no partition report reads. It now charges
@@ -70,8 +73,64 @@ static class SimCostChargeChecks
             $"TIME wrapper per update: top-level {top:F1} ns, block (1 parent) {child:F1} ns, subpart (2 parents) {nested:F1} ns; "
                 + $"the parent walk adds {child - top:F1} / {nested - top:F1} ns"
         );
-        Console.WriteLine(charged ? "PASS" : "FAIL");
-        return charged ? 0 : 1;
+        // 2. A game logic component that MyGameLogic updates (entityUpdate false), as a PB's script component: its
+        // time goes to the grid too, through MyGameLogicSimCostPatch; the entity path (true) is left to the wrapper.
+        new Harmony("SE-2483.test")
+            .CreateClassProcessor(
+                typeof(MyEntitySeams).Assembly.GetType(
+                    "ClusterPlugin.MyGameLogicSimCostPatch",
+                    true
+                )
+            )
+            .Patch();
+        MyEntity pbGrid = new MyEntity(true) { EntityId = 5 };
+        MyEntity pb = new MyEntity(true) { EntityId = 6 };
+        pb.Hierarchy.Parent = pbGrid.Hierarchy;
+        var script = new SpinLogic();
+        pb.GameLogic = script;
+        var logic = (IMyGameLogicComponent)script;
+        logic.UpdateAfterSimulation(true);
+        long viaEntity = pbGrid.SimCostTicks;
+        for (int i = 0; i < 10; i++)
+            logic.UpdateAfterSimulation(false);
+        double chargedMs = pbGrid.SimCostTicks * 1000.0 / Stopwatch.Frequency;
+        bool logicCharged =
+            viaEntity == 0 && chargedMs >= 10 * SpinLogic.Ms && pb.SimCostTicks == 0;
+        Console.WriteLine(
+            $"{(logicCharged ? "PASS" : "FAIL")}: 10 MyGameLogic updates of a component spinning {SpinLogic.Ms} ms each "
+                + $"charge {chargedMs:F2} ms to the grid (the entity-path call charged {viaEntity} ticks)"
+        );
+        double logicNs = 0;
+        var idle = new IdleLogic();
+        new MyEntity(true) { EntityId = 7 }.GameLogic = idle;
+        var idleLogic = (IMyGameLogicComponent)idle;
+        for (int round = 0; round < 5; round++)
+        {
+            long started = Stopwatch.GetTimestamp();
+            for (int i = 0; i < Calls; i++)
+                idleLogic.UpdateAfterSimulation(false);
+            double ns = (Stopwatch.GetTimestamp() - started) * 1e9 / Stopwatch.Frequency / Calls;
+            if (round != 0)
+                logicNs = logicNs == 0 ? ns : Math.Min(logicNs, ns);
+        }
+        Console.WriteLine($"TIME a timed game logic update (empty body): {logicNs:F1} ns");
+
+        bool ok = charged && logicCharged;
+        Console.WriteLine(ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
+    sealed class IdleLogic : MyGameLogicComponent { }
+
+    sealed class SpinLogic : MyGameLogicComponent
+    {
+        public const double Ms = 0.2;
+
+        public override void UpdateAfterSimulation()
+        {
+            long until = Stopwatch.GetTimestamp() + (long)(Ms * Stopwatch.Frequency / 1000);
+            while (Stopwatch.GetTimestamp() < until) { }
+        }
     }
 
     static double Time(Action<MyEntity> update, MyEntity entity, int calls)

@@ -1219,8 +1219,8 @@ internal sealed class PartitionManager
         foreach (ulong stale in m_simLoadUs.Keys.Where(id => !raw.ContainsKey(id)).ToArray())
             m_simLoadUs.Remove(stale);
 
-        // SE-2483: per member, the measured terms only (its own updates, its blocks' and subparts' charged to it by
-        // MyEntitySimCostPatch, and its physics share), without the unattributed remainder spread by member count:
+        // SE-2483: per member, the measured terms only (its own updates with its blocks', subparts' and PB scripts',
+        // which the SimCost patches charge to it, and its physics share), without the remainder spread by count:
         // that share is the same for every member and says nothing about which one costs.
         Volatile.Write(
             ref m_memberCostUs,

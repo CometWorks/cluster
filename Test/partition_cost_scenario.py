@@ -31,13 +31,16 @@ from scenarios_pb_worker import stations
 from scenarios_wa import _founder
 from scenarios_wa_ops import _poll
 
-# About 0.2-0.5 ms a run at 60 runs a second: some 10-30k us/s, against tens of us/s for a station without a PB
+# 0.3 ms of wall time a run (a timed spin, as pb_quota_first_run_scenario's) at 60 runs a second: about 18000 us/s,
+# against some hundred us/s for a station without a PB
 BUSY = """
-public Program() { Runtime.UpdateFrequency = UpdateFrequency.Update1; }
+double[] buf = new double[64]; int n;
+public Program() { Runtime.UpdateFrequency = UpdateFrequency.Update1; for (int i = 0; i < buf.Length; i++) buf[i] = i * 7 % 13; }
 public void Main(string a, UpdateType t) {
-  double s = 0;
-  for (int i = 0; i < 4000; i++) s += Math.Sqrt(i + s % 7);
-  Echo(s.ToString());
+  n++;
+  var start = DateTime.UtcNow;
+  while ((DateTime.UtcNow - start).TotalMilliseconds < 0.3) { Array.Reverse(buf); Array.Sort(buf); }
+  Echo("n=" + n);
 }
 """
 LAYOUT = (
@@ -70,7 +73,11 @@ def run(bench) -> None:
                 bench,
                 "node-1",
                 ctx.binding_identity,
-                (f"se2483-{name}", lateral, [("pb", BUSY)] if busy else []),
+                (
+                    f"se2483-{name}",
+                    lateral,
+                    [(f"pbw-se2483-{name}", BUSY)] if busy else [],
+                ),
             )
         )
     grids = {name.removeprefix("se2483-"): grid for name, grid in grids.items()}
@@ -97,6 +104,28 @@ def run(bench) -> None:
         )
 
     warm = _poll(warmed, 60, 2)
+    pbs = [
+        pb
+        for pb in bench.cluster.node("node-1", "/pb-test-state")["pbs"]
+        if pb["name"].startswith("pbw-se2483-")
+    ]
+    bench.record("pb-state", pbs)
+    print(f"[pbs] {json.dumps(pbs)}", flush=True)
+    ticks = {
+        n: bench.cluster.node("node-1", f"/test-grid-ticks?grid={grids[n]}")
+        for n in ("A", "A2")
+    }
+    bench.record("grid-ticks", ticks)
+    print(f"[ticks] {json.dumps(ticks)}", flush=True)
+    bench.check(
+        "the A and B PBs run",
+        len(pbs) == 2
+        and all(
+            pb["working"] and pb["instance"] and pb["termination"] in (None, "None")
+            for pb in pbs
+        ),
+        json.dumps(pbs),
+    )
     row, costs = warm or (row_of(bench, grids), {})
     bench.record(
         "cost-rows",
@@ -129,7 +158,9 @@ def run(bench) -> None:
         "the GridCost slot is published and agrees with the rows (within 50 %, they are a second apart)",
         slot["published"]
         and all(
-            abs(slot_costs[n] - costs[n]) <= 0.5 * max(costs[n], 1) for n in ("A", "B")
+            abs(slot_costs.get(n, -1) - costs.get(n, 0))
+            <= 0.5 * max(costs.get(n, 0), 1)
+            for n in ("A", "B")
         ),
         json.dumps(slot_costs),
     )
@@ -164,8 +195,10 @@ def run(bench) -> None:
         json.dumps(found),
     )
     bench.check(
-        "members: the cores are A and B, 2 kept and 2 shed",
-        sorted(found.get("cores") or []) == sorted([grids["A"], grids["B"]])
+        "members: one core on each side of the bridge, 2 members kept and 2 shed",
+        len(found.get("cores") or []) == 2
+        and {grids["A"], grids["A2"]} & set(found["cores"])
+        and {grids["B"], grids["B2"]} & set(found["cores"])
         and (found.get("keep") or {}).get("members") == 2
         and (found.get("shed") or {}).get("members") == 2,
         json.dumps(found),

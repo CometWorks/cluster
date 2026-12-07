@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using ClusterPlugin;
 
 namespace ClusterTestPlugin;
 
@@ -37,6 +38,45 @@ internal static class GridCostRoutes
                             bridges = bridges?.Invoke(),
                         }
                     )
+                );
+            }
+        );
+        // GET /test-grid-ticks?grid= - the SimCostTicks of a grid and of its blocks by type, and whether the timing
+        // wrappers are on: where a grid's update time is charged.
+        TestRoutes.Add(
+            "GET",
+            "/test-grid-ticks",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        Sandbox.Game.Entities.MyEntities.TryGetEntityById(
+                            id,
+                            out VRage.Game.Entity.MyEntity entity
+                        );
+                        var grid = entity as Sandbox.Game.Entities.MyCubeGrid;
+                        object enabled = typeof(ClusterPlugin.MyEntitySeams)
+                            .Assembly.GetType("ClusterPlugin.MyEntitySimCostPatch")
+                            ?.GetField(
+                                "m_enabled",
+                                System.Reflection.BindingFlags.NonPublic
+                                    | System.Reflection.BindingFlags.Static
+                            )
+                            ?.GetValue(null);
+                        return new
+                        {
+                            enabled,
+                            grid = grid == null ? (long?)null : grid.SimCostTicks,
+                            blocks = grid
+                                ?.GetFatBlocks()
+                                .GroupBy(b => b.GetType().Name)
+                                .ToDictionary(g => g.Key, g => g.Sum(b => b.SimCostTicks)),
+                        };
+                    })
                 );
             }
         );
