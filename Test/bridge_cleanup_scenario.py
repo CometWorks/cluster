@@ -4,8 +4,9 @@
 
 WA + node-1, no client. Five probe grids far out, in a row: A and A2 150 m apart, a bridge grid 2.6 km on, then B and
 B2. Gaps under the merge distance (3000 m) chain them into one partition, while A and B are 5.2 km apart. A and B spin,
-so their physics share makes them the measured cores; the rest are static. With
-partition.oversizeMembers=3 it is over the member cap, and the bridge grid is the cut at the 4000 m floor. Short timers:
+so their physics share makes them the measured cores; the rest are static. Once they are one partition,
+partition.oversizeMembers=3 puts it over the member cap, and the bridge grid is the cut at the 4000 m floor. The cap is
+off while grids join (SE-2389: no plain merge over the cap). Short timers:
 partition.bridgeSeconds=1, bridge.triggerSeconds=2, bridge.removeSeconds=1. The balancer's saturated-node shed
 (SaturatedNodeLoad, SE-2388) is off: the cleanup acts on the node's own report, never through a balancer move.
 
@@ -133,7 +134,7 @@ def run(bench) -> None:
             {
                 "npc.sweepSeconds": "0",
                 "offline.enabled": "false",
-                "partition.oversizeMembers": "3",
+                "partition.oversizeMembers": "0",
                 "partition.bridgeSeconds": "1",
                 "bridge.cleanup": "false",
                 "bridge.triggerSeconds": "2",
@@ -173,6 +174,8 @@ def run(bench) -> None:
     bench.check("the five grids are one partition", row is not None, json.dumps(grids))
     if row is None:
         raise ClusterError("the grids never formed one partition")
+    cap = {"partition.oversizeMembers": "3"}
+    bench.record("config-cap", bench.cluster.handover_config(cap))
 
     ids = {grid: name for name, grid in grids.items()}
     costs = _poll(
@@ -372,8 +375,10 @@ def run(bench) -> None:
     )
 
     # 6. An ownerless static grid in its place chains them again, and goes too.
+    bench.cluster.handover_config({"partition.oversizeMembers": "0"})
     scrap = spawn(bench, 2600, None)
     joined = _poll(lambda: row_with(bench, grids["A"], grids["B"], scrap), 60, 1)
+    bench.cluster.handover_config(cap)
     bench.check(
         "an ownerless grid in its place joins the partition again", joined is not None
     )
