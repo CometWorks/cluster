@@ -7,7 +7,8 @@ namespace ClusterRegistry;
 /// SE-810: one grid of an offline partition as it was at the freeze. Nothing can change it while the partition is offline, so
 /// plugins can answer "whose grids are where" without loading anything: Essentials' grid list, Octahedron's salvage contracts.
 /// Owners = the grid's big owners. A null fact is unknown: a row read back from a Final has no live blocks to ask.
-/// Group = the smallest entity id of the grid's physical group (connectors and landing gear too). Powered = a functional
+/// Group = the smallest entity id of the grid's physical group (connectors and landing gear too). Mechanical = the same of its
+/// mechanical group (rotors, pistons, hinges: one ship), so a list can show a ship docked to another as its own (SE-2492). Powered = a functional
 /// working power source (a charged battery, a fueled producer, any other). Functional = a functional terminal block.
 /// Station = a registered faction station. Usage = what its blocks count against their builders' block limits, null while not
 /// known (SE-2021).
@@ -33,7 +34,9 @@ internal sealed record OfflineGrid(
     [property: JsonPropertyName("t"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         bool? Station = null,
     [property: JsonPropertyName("u"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        OfflineUsage[]? Usage = null
+        OfflineUsage[]? Usage = null,
+    [property: JsonPropertyName("mg"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        long? Mechanical = null
 );
 
 /// <summary>

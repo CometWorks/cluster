@@ -25,8 +25,16 @@ CONSTANTS
     Replication,    \* TRUE: the newest save of a partition is copied to a second holder
     ClockSkew,      \* TRUE: every node has its own cluster clock. FALSE: one clock
     ClockTies,      \* TRUE: two stamps can be equal. FALSE: every stamp moves the clock on
-    GenCuts         \* TRUE: the fix of SE-2332, the cover is cut by generations.
+    GenCuts,        \* TRUE: the fix of SE-2332, the cover is cut by generations.
                     \* FALSE: main, by cluster time
+    Bodies,         \* the entities of Ents that are player bodies: they can die
+    MaxDestroys,    \* grids closed by something other than the cluster (Hangar, grinder, delete)
+    MaxDeaths,      \* bodies that die: out of the census, not saved, not closed
+    MaxDrains,      \* a drain's release of a memberless partition
+    DeadBodyCounts, \* TRUE: the fix of SE-2458, a dead body does not keep a partition its
+                    \* last member left from its empty Final. FALSE: main
+    FrozenStoreRefused  \* TRUE: nothing destroys a grid of a partition frozen for a handover
+                    \* (SE-2466). FALSE: main, the Hangar does not check the frozen mark
 
 VARIABLES
     owner,      \* registry: partition -> ownership row [node, gen]; gen 0 = id not in use
@@ -35,6 +43,7 @@ VARIABLES
     saves,      \* registry: the catalogued saves
     nparts,     \* registry: highest partition id in use
     world,      \* history: the members each partition should have (never read by an action)
+    gone,       \* history: the grids destroyed (never read by an action)
     reqs,       \* registrations sent by nodes; never removed (late, repeated, lost)
     live,       \* node memory: node -> partition -> the copy it simulates [gen, mem, seq]
     up,         \* node process is running
@@ -44,8 +53,8 @@ VARIABLES
     topo,       \* node memory: cluster time of its last lineage operation
     cnt         \* budgets used
 
-vars == <<owner, retired, lineage, saves, nparts, world, reqs, live, up, fenced, reach, clk, topo,
-          cnt>>
+vars == <<owner, retired, lineage, saves, nparts, world, gone, reqs, live, up, fenced, reach, clk,
+          topo, cnt>>
 
 Parts == 1..MaxPart
 Inf == 1000         \* later than every time and generation
@@ -136,6 +145,7 @@ Init ==
                          mem |-> members[p], node |-> n, holders |-> {n}] : p \in used}
             /\ nparts = Cardinality(used)
             /\ world = members
+            /\ gone = {}
             /\ reqs = {}
             /\ live = [m \in Nodes |-> [p \in Parts |->
                         IF m = n /\ p \in used THEN [gen |-> 1, mem |-> members[p], seq |-> 1]
@@ -146,7 +156,8 @@ Init ==
             /\ clk = [m \in Nodes |-> 1]
             /\ topo = [m \in Nodes |-> 0]
             /\ cnt = [saves |-> 0, splits |-> 0, merges |-> 0, transfers |-> 0, handovers |-> 0,
-                      crashes |-> 0, falseDeaths |-> 0, hostLosses |-> 0, gwLosses |-> 0]
+                      crashes |-> 0, falseDeaths |-> 0, hostLosses |-> 0, gwLosses |-> 0,
+                      destroys |-> 0, deaths |-> 0, drains |-> 0]
 
 \* The node holds the partition and the registry agrees.
 Owns(n, p) == /\ up[n] /\ ~fenced[n]
@@ -163,7 +174,7 @@ Tick(n) ==
     /\ (ClockSkew \/ ClockTies) /\ ~GenCuts      \* GenCuts reads no time: the clocks stand still
     /\ clk[n] < MaxTime
     /\ clk' = [m \in Nodes |-> IF m = n \/ ~ClockSkew THEN clk[m] + 1 ELSE clk[m]]
-    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, reqs,
+    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, gone, reqs,
                    live, up, fenced, reach, topo, cnt>>
 
 (* PartitionPersistence.QueueCaptured / QueueHandoverTeeAsync and WriteLoop: *)
@@ -173,6 +184,7 @@ Tick(n) ==
 (* given back only when no file was written, which is no step here.         *)
 Capture(n, p, kind) ==
     /\ up[n] /\ live[n][p] # NoCopy
+    /\ live[n][p].mem # {}      \* a memberless partition gets no capture (SE-2039)
     /\ kind = "HandoverTee" => Owns(n, p) /\ cnt.handovers < MaxHandovers
     /\ cnt.saves < MaxSaves
     /\ clk[n] <= MaxTime
@@ -183,7 +195,7 @@ Capture(n, p, kind) ==
         /\ live' = [live EXCEPT ![n][p].seq = copy.seq + 1]
     /\ clk' = Stamped(n, clk[n])
     /\ cnt' = [cnt EXCEPT !.saves = @ + 1]
-    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, up, fenced, reach, topo>>
+    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, gone, up, fenced, reach, topo>>
 
 \* SaveId: partition, generation and sequence name one save.
 SameId(x, y) == x.p = y.p /\ x.gen = y.gen /\ x.seq = y.seq
@@ -201,7 +213,7 @@ RegisterSave(r) ==
     /\ \A s \in SavesOf(saves, r.p) : s.gen = r.gen => s.seq < r.seq
     /\ saves' = saves \cup {[p |-> r.p, gen |-> r.gen, seq |-> r.seq, kind |-> r.kind,
                              time |-> r.time, mem |-> r.mem, node |-> r.node, holders |-> {r.node}]}
-    /\ UNCHANGED <<owner, retired, lineage, nparts, world, reqs, live,
+    /\ UNCHANGED <<owner, retired, lineage, nparts, world, gone, reqs, live,
                    up, fenced, reach, clk, topo, cnt>>
 
 \* GatewayRegistry.RegisterHolder after a replica push: a second location of the newest save.
@@ -210,7 +222,7 @@ Replicate(s, n) ==
     /\ s = NewestOf(SavesOf(saves, s.p))
     /\ Reachable(s) /\ reach[n] /\ n \notin s.holders
     /\ saves' = (saves \ {s}) \cup {[s EXCEPT !.holders = @ \cup {n}]}
-    /\ UNCHANGED <<owner, retired, lineage, nparts, world, reqs, live,
+    /\ UNCHANGED <<owner, retired, lineage, nparts, world, gone, reqs, live,
                    up, fenced, reach, clk, topo, cnt>>
 
 \* PartitionMembership.NextChangeTime: the clock, but strictly after the node's previous change.
@@ -250,7 +262,7 @@ Split(n, p, keep, part) ==
         /\ topo' = [topo EXCEPT ![n] = t]
         /\ clk' = Stamped(n, t)
         /\ cnt' = [cnt EXCEPT !.splits = @ + 1]
-        /\ UNCHANGED <<saves, reqs, up, fenced, reach>>
+        /\ UNCHANGED <<saves, gone, reqs, up, fenced, reach>>
 
 \* ApplyLineage, Merge: q is absorbed and retired, p survives one generation on.
 Merge(n, q, p) ==
@@ -259,6 +271,7 @@ Merge(n, q, p) ==
         gq == owner[q].gen
         all == live[n][p].mem \cup live[n][q].mem
     IN  /\ p # q /\ Owns(n, p) /\ Owns(n, q)
+        /\ live[n][p].mem # {} /\ live[n][q].mem # {}
         /\ cnt.merges < MaxMerges
         /\ t <= MaxTime
         /\ lineage' = Append(lineage, [kind |-> "M", src |-> 0, ins |-> {<<p, gp>>, <<q, gq>>},
@@ -272,7 +285,7 @@ Merge(n, q, p) ==
         /\ topo' = [topo EXCEPT ![n] = t]
         /\ clk' = Stamped(n, t)
         /\ cnt' = [cnt EXCEPT !.merges = @ + 1]
-        /\ UNCHANGED <<saves, nparts, reqs, up, fenced, reach>>
+        /\ UNCHANGED <<saves, nparts, gone, reqs, up, fenced, reach>>
 
 (* ApplyLineage, a transfer (T-0339 design C): a split with two inputs      *)
 (* whose outputs are the same two ids, each one generation on. `moved`      *)
@@ -284,6 +297,7 @@ Transfer(n, s, d, moved) ==
         left == live[n][s].mem \ moved
         joined == live[n][d].mem \cup moved
     IN  /\ s # d /\ Owns(n, s) /\ Owns(n, d)
+        /\ live[n][d].mem # {}
         /\ cnt.transfers < MaxTransfers
         /\ moved # {} /\ moved \subseteq live[n][s].mem /\ left # {}
         /\ t <= MaxTime
@@ -297,7 +311,7 @@ Transfer(n, s, d, moved) ==
         /\ topo' = [topo EXCEPT ![n] = t]
         /\ clk' = Stamped(n, t)
         /\ cnt' = [cnt EXCEPT !.transfers = @ + 1]
-        /\ UNCHANGED <<retired, saves, nparts, reqs, up, fenced, reach>>
+        /\ UNCHANGED <<retired, saves, nparts, gone, reqs, up, fenced, reach>>
 
 (* GatewayRegistry.Commit of a handover, reduced to what the catalog sees:  *)
 (* the tee of this generation is catalogued (the Gateway waits for it:      *)
@@ -309,14 +323,15 @@ HandoverCommit(src, dst, tee) ==
     /\ src # dst
     /\ owner[p].node = src /\ owner[p].gen = tee.gen
     \* the source froze the partition at the tee: nothing was captured after it
-    /\ up[src] => (live[src][p].gen = tee.gen /\ live[src][p].seq = tee.seq)
+    /\ up[src] => (live[src][p].gen = tee.gen /\ live[src][p].seq = tee.seq
+                   /\ live[src][p].mem # {})
     /\ up[dst] /\ ~fenced[dst]
     /\ cnt.handovers < MaxHandovers
     /\ owner' = [owner EXCEPT ![p] = [node |-> dst, gen |-> tee.gen + 1]]
     /\ live' = [live EXCEPT ![src][p] = NoCopy,
                             ![dst][p] = [gen |-> tee.gen + 1, mem |-> tee.mem, seq |-> 0]]
     /\ cnt' = [cnt EXCEPT !.handovers = @ + 1]
-    /\ UNCHANGED <<retired, lineage, saves, nparts, world, reqs, up, fenced, reach, clk, topo>>
+    /\ UNCHANGED <<retired, lineage, saves, nparts, world, gone, reqs, up, fenced, reach, clk, topo>>
 
 (* GatewayRegistry.ClaimRecoveries and PartitionPersistence.LoadRecovery in *)
 (* one step: an unowned, not retired partition with a cover goes to a       *)
@@ -331,15 +346,74 @@ Recover(n, p) ==
     /\ live' = [live EXCEPT ![n][p] =
                     [gen |-> owner[p].gen, mem |-> CoverEnts(saves, p), seq |-> 0]]
     /\ world' = [world EXCEPT ![p] = CoverEnts(saves, p)]
-    /\ UNCHANGED <<retired, lineage, saves, nparts, reqs, up, fenced, reach, clk, topo, cnt>>
+    /\ UNCHANGED <<retired, lineage, saves, nparts, gone, reqs, up, fenced, reach, clk, topo, cnt>>
 
 \* PlanRetention and AcknowledgeDelete in one step: every row that is not retained goes.
 Retention ==
     /\ \E n \in Nodes : up[n] /\ reach[n]       \* "never plan retention while no holder is usable"
     /\ Retained # saves
     /\ saves' = Retained
-    /\ UNCHANGED <<owner, retired, lineage, nparts, world, reqs, live,
+    /\ UNCHANGED <<owner, retired, lineage, nparts, world, gone, reqs, live,
                    up, fenced, reach, clk, topo, cnt>>
+
+(* SE-2039 and SE-2458: a member leaves the census without the cluster     *)
+(* closing it. PartitionManager drops a layout whose members all left and   *)
+(* classifies it: destroyed, unless a member is still alive outside the     *)
+(* census (main) or still alive AND saved (DeadBodyCounts). A destroyed one  *)
+(* gets its empty Final (PartitionPersistence.ReleaseDestroyed and           *)
+(* ReleaseEmptied); else the row stays here with its newest save as it was.  *)
+Leave(n, p, e, counts) ==
+    LET copy == live[n][p]
+        rest == copy.mem \ {e}
+    IN  /\ IF rest = {} /\ counts
+           THEN /\ clk[n] <= MaxTime
+                /\ reqs' = reqs \cup {[p |-> p, gen |-> copy.gen, seq |-> copy.seq + 1,
+                                       kind |-> "Final", time |-> IF GenCuts THEN 0 ELSE clk[n],
+                                       mem |-> {}, node |-> n]}
+                /\ live' = [live EXCEPT ![n][p] = [gen |-> copy.gen, mem |-> {}, seq |-> copy.seq + 1]]
+                /\ clk' = Stamped(n, clk[n])
+           ELSE /\ live' = [live EXCEPT ![n][p].mem = rest]
+                /\ UNCHANGED <<reqs, clk>>
+        /\ world' = [world EXCEPT ![p] = @ \ {e}]
+
+(* A handover froze the partition at its tee and has not released the copy *)
+(* yet: the tee is the copy's last capture.                                 *)
+Frozen(n, p) == \E r \in reqs : /\ r.node = n /\ r.p = p /\ r.kind = "HandoverTee"
+                                /\ r.gen = live[n][p].gen /\ r.seq = live[n][p].seq
+
+\* The Hangar stores a grid, a grinder takes its last block, a plugin or an admin deletes it.
+Destroy(n, p, e) ==
+    /\ Owns(n, p) /\ e \in live[n][p].mem \ Bodies
+    /\ FrozenStoreRefused => ~Frozen(n, p)
+    /\ cnt.destroys < MaxDestroys
+    /\ Leave(n, p, e, TRUE)
+    /\ gone' = gone \cup {e}
+    /\ cnt' = [cnt EXCEPT !.destroys = @ + 1]
+    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, up, fenced, reach, topo>>
+
+(* A body dies: MyCharacter.Die sets Save false, so it leaves the census,   *)
+(* but the corpse stays an entity. A recovered stale body is screened by    *)
+(* T-0237, so bodies are not in `gone`.                                     *)
+Die(n, p, b) ==
+    /\ Owns(n, p) /\ b \in live[n][p].mem \cap Bodies
+    /\ ~Frozen(n, p)            \* a frozen body takes no damage
+    /\ cnt.deaths < MaxDeaths
+    /\ Leave(n, p, b, DeadBodyCounts)
+    /\ cnt' = [cnt EXCEPT !.deaths = @ + 1]
+    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, gone, up, fenced, reach, topo>>
+
+(* PartitionPersistence.UpdateDrain: a closed node releases a memberless    *)
+(* row unowned once no save of it is pending; its newest save stands. The   *)
+(* earlier release of an empty Final (ReleaseEmptyRecoveries) ends the same.*)
+DrainRelease(n, p) ==
+    LET copy == live[n][p] IN
+    /\ Owns(n, p) /\ copy.mem = {}
+    /\ cnt.drains < MaxDrains
+    /\ copy.seq = 0 \/ \E s \in saves : s.p = p /\ s.gen = copy.gen /\ s.seq = copy.seq
+    /\ owner' = [owner EXCEPT ![p] = [node |-> None, gen |-> owner[p].gen + 1]]
+    /\ live' = [live EXCEPT ![n][p] = NoCopy]
+    /\ cnt' = [cnt EXCEPT !.drains = @ + 1]
+    /\ UNCHANGED <<retired, lineage, saves, nparts, world, gone, reqs, up, fenced, reach, clk, topo>>
 
 -----------------------------------------------------------------------------
 (* Failures *)
@@ -352,7 +426,7 @@ NodeCrash(n) ==
     /\ live' = [live EXCEPT ![n] = [p \in Parts |-> NoCopy]]
     /\ topo' = [topo EXCEPT ![n] = 0]
     /\ cnt' = [cnt EXCEPT !.crashes = @ + 1]
-    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, reqs, reach, clk>>
+    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, gone, reqs, reach, clk>>
 
 \* The host is gone for good, with the node and every save file on it.
 HostLoss(n) ==
@@ -364,7 +438,7 @@ HostLoss(n) ==
     /\ live' = [live EXCEPT ![n] = [p \in Parts |-> NoCopy]]
     /\ topo' = [topo EXCEPT ![n] = 0]
     /\ cnt' = [cnt EXCEPT !.hostLosses = @ + 1]
-    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, reqs, clk>>
+    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, gone, reqs, clk>>
 
 (* GatewayRegistry.ExpireLeases / ReleaseOwnership: the node's lease lapsed, *)
 (* every row it owned is released one generation on. A node that still runs *)
@@ -377,7 +451,7 @@ NodeDeclaredDead(n) ==
           /\ cnt' = [cnt EXCEPT !.falseDeaths = @ + 1]
     /\ owner' = [p \in Parts |-> IF owner[p].node = n THEN [node |-> None, gen |-> owner[p].gen + 1]
                                  ELSE owner[p]]
-    /\ UNCHANGED <<retired, lineage, saves, nparts, world, reqs, live, up, reach, clk, topo>>
+    /\ UNCHANGED <<retired, lineage, saves, nparts, world, gone, reqs, live, up, reach, clk, topo>>
 
 \* The zombie learns it is fenced: it drops what it held and comes back as a new incarnation.
 FencedExit(n) ==
@@ -385,14 +459,14 @@ FencedExit(n) ==
     /\ fenced' = [fenced EXCEPT ![n] = FALSE]
     /\ live' = [live EXCEPT ![n] = [p \in Parts |-> NoCopy]]
     /\ topo' = [topo EXCEPT ![n] = 0]
-    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, reqs, up, reach, clk, cnt>>
+    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, gone, reqs, up, reach, clk, cnt>>
 
 \* A crashed node starts again once the registry has released what its old incarnation held.
 NodeRestart(n) ==
     /\ ~up[n] /\ reach[n]
     /\ \A p \in Parts : owner[p].node # n
     /\ up' = [up EXCEPT ![n] = TRUE]
-    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, reqs,
+    /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, gone, reqs,
                    live, fenced, reach, clk, topo, cnt>>
 
 (* An unclean Gateway stop loses up to a flush interval of registry writes  *)
@@ -403,7 +477,7 @@ GatewayLosesSave(s) ==
     /\ s = NewestOf(SavesOf(saves, s.p)) /\ s.kind # "Conversion"
     /\ saves' = saves \ {s}
     /\ cnt' = [cnt EXCEPT !.gwLosses = @ + 1]
-    /\ UNCHANGED <<owner, retired, lineage, nparts, world, reqs,
+    /\ UNCHANGED <<owner, retired, lineage, nparts, world, gone, reqs,
                    live, up, fenced, reach, clk, topo>>
 
 -----------------------------------------------------------------------------
@@ -422,7 +496,8 @@ Next ==
     \/ \E n \in Nodes : Tick(n) \/ NodeCrash(n) \/ HostLoss(n) \/ NodeDeclaredDead(n)
                         \/ FencedExit(n) \/ NodeRestart(n)
     \/ \E n \in Nodes, p \in Parts : Capture(n, p, "Periodic") \/ Capture(n, p, "HandoverTee")
-                                     \/ Recover(n, p)
+                                     \/ Recover(n, p) \/ DrainRelease(n, p)
+    \/ \E n \in Nodes, p \in Parts, e \in Ents : Destroy(n, p, e) \/ Die(n, p, e)
     \/ \E n \in Nodes, p, q \in Parts : Merge(n, q, p)
     \/ Register \/ ReplicaPush \/ GatewayRestart \/ SplitAny \/ TransferAny \/ Handover
     \/ Retention
@@ -437,6 +512,7 @@ TypeOK ==
     /\ retired \subseteq Parts
     /\ nparts \in 0..MaxPart
     /\ world \in [Parts -> SUBSET Ents]
+    /\ gone \subseteq Ents \ Bodies
     /\ \A s \in saves : s.p \in Parts /\ s.gen >= 1 /\ s.seq >= 1 /\ s.mem \subseteq Ents
                         /\ s.holders \subseteq Nodes /\ s.holders # {}
     /\ \A n \in Nodes, p \in Parts : live[n][p].mem \subseteq Ents
@@ -503,6 +579,13 @@ RetentionKeepsCovers ==
 SaveIdNamesOneContent ==
     /\ \A x, y \in reqs : SameId(x, y) => x = y
     /\ \A s \in saves : \A r \in reqs : SameId(s, r) => SameContent(s, r) /\ s.node = r.node
+
+(* S10. No resurrection (SE-2039, SE-2458): a destroyed grid never comes   *)
+(* back. With the Hangar it is in storage and in the world at once. Only    *)
+(* without failures: a crash rolls back to the newest save, so a grid      *)
+(* destroyed since then comes back by design (the rollback window).         *)
+NoResurrection ==
+    \A e \in gone : \A n \in Nodes, p \in Parts : e \notin live[n][p].mem
 
 \* S8. Monotonic history (invariant 4): a partition's generation never goes back.
 GenerationsGrow == [][\A p \in Parts : owner'[p].gen >= owner[p].gen]_vars
