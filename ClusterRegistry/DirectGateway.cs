@@ -508,7 +508,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             _registry != null
             && options.RegionPolicy?.RegionLinkRttMs is int rttMs
             && (
-                !_registry.HandoverConfig().Values.TryGetValue("regionLink.rttMs", out string? current)
+                !_registry
+                    .HandoverConfig()
+                    .Values.TryGetValue("regionLink.rttMs", out string? current)
                 || current != rttMs.ToString(CultureInfo.InvariantCulture)
             )
         )
@@ -11525,7 +11527,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // presented it. Otherwise a body still in flight, across a cut region link for one, could be imported after
                 // the thaw (SE-2199: 34 s later). Then the source stays frozen and reconciliation settles the handover.
                 bool targetFenced = !prepared;
-                if (prepared)
+                // SE-2468: after a persistence failure the Registry's memory may hold what the disk never got (a
+                // Commit whose flush threw). The nodes are told nothing more; the restart reconciles from the disk.
+                if (prepared && !registry.PersistenceFailed)
                 {
                     try
                     {
@@ -11657,7 +11661,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 if (!targetFenced && captured)
                     AnnounceHeld(transferId, partition, switchedSessions.Select(x => x.ClientId));
                 bool sourceHadNoCapture = false;
-                if (captured && targetFenced)
+                if (captured && targetFenced && !registry.PersistenceFailed)
                 {
                     try
                     {
@@ -12233,7 +12237,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // presented it. Otherwise a body still in flight, across a cut region link for one, could be imported after
                 // the thaw (SE-2199: 34 s later). Then the source stays frozen and reconciliation settles the handover.
                 bool targetFenced = !prepared;
-                if (prepared)
+                // SE-2468: after a persistence failure the Registry's memory may hold what the disk never got (a
+                // Commit whose flush threw). The nodes are told nothing more; the restart reconciles from the disk.
+                if (prepared && !registry.PersistenceFailed)
                 {
                     try
                     {
@@ -12269,7 +12275,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         NoteHeld(transferId, partition);
                 }
                 bool sourceHadNoCapture = false;
-                if (captured && targetFenced)
+                if (captured && targetFenced && !registry.PersistenceFailed)
                 {
                     try
                     {
@@ -12429,6 +12435,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         NodeRegistration[] nodes = registry.Nodes();
         foreach (HandoverRecord handover in registry.PendingReconciliation())
         {
+            // SE-2468 (StateDurability.md, "Executor acknowledgements and persistence faults"): handover advancement
+            // stops at a persistence failure. No release, thaw or discard is decided on records the disk may not have.
+            if (registry.PersistenceFailed)
+                return;
             // T-0296 round 2: one record that cannot be settled this pass (a node answering an error, a registry
             // fence) must not end the pass. The automatic loop runs this FIRST, so a throw here used to repeat at the
             // same record every second and wedge the whole loop: balancing, scale-in drains, the catalogue GC and
