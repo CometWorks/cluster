@@ -41,6 +41,13 @@ namespace ClusterPlugin;
 /// no owner either) or one holding a block of <c>cleanup.unownedStaticKeepBlocks</c> (the world's trade lane computers,
 /// static and ownerless; SE-2480: without the rule, ownerless static scrap stayed for good and held partitions together).
 ///
+/// SE-2487, installations: a STATIC NPC grid (MES's planetary installations and stations, the Abandoned Settlements and
+/// Wasteland groups MES itself never removes) also goes after <c>npc.installationMinutes</c> with no player or viewed
+/// camera within <c>npc.installationVisitRadius</c> (300 m) of any grid of its installation, even with players inside the
+/// visit radius: next to a player base the sync distance reset its count for good. An installation is the static NPC
+/// grids within that distance of each other, and the smallest count of its grids is every grid's, so it goes whole.
+/// That count rides the census too ("c").
+///
 /// NEVER taken: a grid with a pilot seated or a player controlling it, a grid with a player or camera within the
 /// visit radius right now, a grid attached to a player or kept grid (a docked or landed player grid keeps the whole
 /// group) or to a kept static ownerless one, an ownerless grid attached to an NPC grid (that one has its own, slower
@@ -56,11 +63,15 @@ internal static class UnvisitedNpcSweeper
 
     /// <summary>Seconds unvisited per census grid (every kind but Player) on this node. Game thread only.</summary>
     private static readonly Dictionary<long, double> m_unvisited = new Dictionary<long, double>();
+
+    /// <summary>SE-2487: seconds with nobody within <c>npc.installationVisitRadius</c>, per installation grid. Game thread.</summary>
+    private static readonly Dictionary<long, double> m_close = new Dictionary<long, double>();
     private static double m_lastTrack = double.NaN,
         m_nextSweep;
     private static int m_removedTotal,
         m_removedInGap,
-        m_removedUnowned;
+        m_removedUnowned,
+        m_removedInstallations;
     private static string m_lastSkip;
 
     /// <summary>The grid's unvisited seconds: this node's count, else the census's (a grid not tracked here yet), else 0.</summary>
@@ -69,6 +80,10 @@ internal static class UnvisitedNpcSweeper
             ? seconds
             : NpcCensusService.SnapshotUnvisited(entityId) ?? 0;
 
+    /// <summary>SE-2487: an installation grid's count of seconds with nobody near it, else null.</summary>
+    internal static double? CloseSeconds(long entityId) =>
+        m_close.TryGetValue(entityId, out double seconds) ? seconds : null;
+
     internal static double VisitRadius()
     {
         string configured = ClusterConfig.Get("npc.visitRadius");
@@ -76,6 +91,12 @@ internal static class UnvisitedNpcSweeper
             ? MyLayers.GetSyncDistance()
             : double.Parse(configured, CultureInfo.InvariantCulture);
     }
+
+    private static double InstallationRadius() =>
+        double.Parse(
+            ClusterConfig.Get("npc.installationVisitRadius"),
+            CultureInfo.InvariantCulture
+        );
 
     /// <summary>The visit radius of a kind: an ownerless grid needs a player close to it, not a fly-by (#1379).</summary>
     private static double VisitRadius(NpcCensusService.GridKind kind, double radius) =>
@@ -163,6 +184,9 @@ internal static class UnvisitedNpcSweeper
     {
         var grids = new List<(MyCubeGrid, NpcCensusService.GridKind)>();
         var seen = new HashSet<long>();
+        var installations = new List<MyCubeGrid>();
+        int installationMinutes = ClusterConfig.GetInt("npc.installationMinutes");
+        double installationRadius = InstallationRadius();
         foreach (MyEntity entity in MyEntities.GetEntities())
         {
             if (entity is not MyCubeGrid grid || !grid.Save)
@@ -179,10 +203,59 @@ internal static class UnvisitedNpcSweeper
             m_unvisited[grid.EntityId] = Visited(grid, VisitRadius(kind, radius), players)
                 ? 0
                 : seconds;
+            if (installationMinutes <= 0 || kind != NpcCensusService.GridKind.Npc || !grid.IsStatic)
+                continue;
+            // Seeded from the census, else from the count above: nobody near within the visit radius means nobody near
+            // within the smaller installation radius, so it never starts high.
+            double close = m_close.TryGetValue(grid.EntityId, out double closeTracked)
+                ? closeTracked + elapsed
+                : NpcCensusService.SnapshotClose(grid.EntityId) ?? m_unvisited[grid.EntityId];
+            m_close[grid.EntityId] = Visited(grid, installationRadius, players) ? 0 : close;
+            installations.Add(grid);
         }
         foreach (long gone in m_unvisited.Keys.Where(id => !seen.Contains(id)).ToArray())
             m_unvisited.Remove(gone);
+        var current = installations.Select(grid => grid.EntityId).ToHashSet();
+        foreach (long gone in m_close.Keys.Where(id => !current.Contains(id)).ToArray())
+            m_close.Remove(gone);
+        int[] installation = Installations(
+            installations.Select(grid => grid.PositionComp.WorldVolume).ToArray(),
+            installationRadius
+        );
+        var least = new Dictionary<int, double>();
+        for (int i = 0; i < installations.Count; i++)
+        {
+            double close = m_close[installations[i].EntityId];
+            least[installation[i]] = least.TryGetValue(installation[i], out double other)
+                ? Math.Min(other, close)
+                : close;
+        }
+        for (int i = 0; i < installations.Count; i++)
+            m_close[installations[i].EntityId] = least[installation[i]];
         return grids;
+    }
+
+    /// <summary>
+    /// SE-2487: which installation each grid belongs to (an index into <paramref name="grids"/>): grids whose bounding
+    /// spheres are at most <paramref name="radius"/> apart are one, and so is a chain of them.
+    /// </summary>
+    internal static int[] Installations(BoundingSphereD[] grids, double radius)
+    {
+        int[] root = Enumerable.Range(0, grids.Length).ToArray();
+        int Find(int i)
+        {
+            while (root[i] != i)
+                i = root[i] = root[root[i]];
+            return i;
+        }
+        for (int i = 0; i < grids.Length; i++)
+        for (int j = i + 1; j < grids.Length; j++)
+        {
+            double reach = radius + grids[i].Radius + grids[j].Radius;
+            if (Vector3D.DistanceSquared(grids[i].Center, grids[j].Center) <= reach * reach)
+                root[Find(i)] = Find(j);
+        }
+        return Enumerable.Range(0, grids.Length).Select(Find).ToArray();
     }
 
     /// <summary>The unvisited minutes after which a grid of this kind goes; 0 = never (a kept grid, or a rule switched off).</summary>
@@ -209,7 +282,9 @@ internal static class UnvisitedNpcSweeper
     )
     {
         int npcMinutes = ClusterConfig.GetInt("npc.unvisitedMinutes"),
-            unownedMinutes = ClusterConfig.GetInt("cleanup.unownedMinutes");
+            unownedMinutes = ClusterConfig.GetInt("cleanup.unownedMinutes"),
+            installationMinutes = ClusterConfig.GetInt("npc.installationMinutes");
+        double installationRadius = InstallationRadius();
         bool unownedStatic = ClusterConfig.GetBool("cleanup.unownedStatic");
         HashSet<string> keepBlocks = KeepBlocks();
         double factor = double.Parse(
@@ -228,7 +303,8 @@ internal static class UnvisitedNpcSweeper
                     NpcCensusService.GridKind Kind,
                     List<MyCubeGrid> Group,
                     bool Gap,
-                    double Seconds
+                    double Seconds,
+                    bool Installation
                 ) Grid
             )>();
         var skips = new Dictionary<string, int>();
@@ -241,17 +317,26 @@ internal static class UnvisitedNpcSweeper
                 unownedMinutes,
                 unownedStatic
             );
-            if (minutes <= 0)
-                continue;
             double seconds = m_unvisited.TryGetValue(grid.EntityId, out double tracked)
                 ? tracked
                 : 0;
-            if (seconds < RemovalLimitSeconds(minutes, factor, inGap: true))
+            // SE-2487: an installation grid goes by either rule.
+            bool installation = m_close.TryGetValue(grid.EntityId, out double close);
+            if (
+                (minutes <= 0 || seconds < RemovalLimitSeconds(minutes, factor, inGap: true))
+                && (
+                    !installation
+                    || close < RemovalLimitSeconds(installationMinutes, factor, inGap: true)
+                )
+            )
                 continue;
             Vector3D position = grid.PositionComp.WorldAABB.Center;
             bool gap = inGap != null && InGap(inGap, position);
-            double limit = RemovalLimitSeconds(minutes, factor, gap);
-            if (seconds < limit)
+            double limit = minutes > 0 ? RemovalLimitSeconds(minutes, factor, gap) : 0;
+            double closeLimit = RemovalLimitSeconds(installationMinutes, factor, gap);
+            bool byVisit = minutes > 0 && seconds >= limit;
+            bool byInstallation = !byVisit && installation && close >= closeLimit;
+            if (!byVisit && !byInstallation)
                 continue;
             // Checked only once due: it looks at every block.
             if (
@@ -263,7 +348,7 @@ internal static class UnvisitedNpcSweeper
             string blocker = RemovalBlocker(
                 grid,
                 kind,
-                VisitRadius(kind, radius),
+                byInstallation ? installationRadius : VisitRadius(kind, radius),
                 players,
                 unownedStatic,
                 keepBlocks,
@@ -285,7 +370,11 @@ internal static class UnvisitedNpcSweeper
                 skips[blocker] = skips.TryGetValue(blocker, out int count) ? count + 1 : 1;
                 continue;
             }
-            due.Add((partition, seconds / limit, (grid, kind, group, gap, seconds)));
+            due.Add(
+                byInstallation
+                    ? (partition, close / closeLimit, (grid, kind, group, gap, close, true))
+                    : (partition, seconds / limit, (grid, kind, group, gap, seconds, false))
+            );
         }
         // #1379: a backlog (the Octahedron's ~400 drops at the first pass) goes over several passes, most overdue first,
         // so one frame never closes hundreds of grids.
@@ -316,7 +405,8 @@ internal static class UnvisitedNpcSweeper
                     NpcCensusService.GridKind kind,
                     List<MyCubeGrid> group,
                     bool gap,
-                    double seconds
+                    double seconds,
+                    bool installation
                 ) in list
             )
             {
@@ -330,11 +420,14 @@ internal static class UnvisitedNpcSweeper
                     m_removedInGap++;
                 if (kind == NpcCensusService.GridKind.Unowned)
                     m_removedUnowned++;
+                if (installation)
+                    m_removedInstallations++;
                 Console.WriteLine(
                     string.Format(
                         CultureInfo.InvariantCulture,
                         "[ClusterPlugin] npc sweep removed grid {0} '{1}' ({2} grid(s), {3} blocks) at {4:F0},{5:F0},{6:F0} in partition {7}: "
-                            + "unvisited {8:F0}s, gap {9}, kind {12}; {10} removed since start, {11} in gaps, {13} unowned",
+                            + "unvisited {8:F0}s, gap {9}, kind {12}, installation {14}; {10} removed since start, {11} in gaps, "
+                            + "{13} unowned, {15} by the installation rule",
                         root.EntityId,
                         name,
                         group.Count,
@@ -348,7 +441,9 @@ internal static class UnvisitedNpcSweeper
                         m_removedTotal,
                         m_removedInGap,
                         NpcCensusService.Name(kind),
-                        m_removedUnowned
+                        m_removedUnowned,
+                        installation.ToString().ToLowerInvariant(),
+                        m_removedInstallations
                     )
                 );
             }
@@ -501,5 +596,9 @@ internal static class UnvisitedNpcSweeper
         + " removedInGap="
         + m_removedInGap
         + " removedUnowned="
-        + m_removedUnowned;
+        + m_removedUnowned
+        + " installations="
+        + m_close.Count
+        + " removedInstallations="
+        + m_removedInstallations;
 }

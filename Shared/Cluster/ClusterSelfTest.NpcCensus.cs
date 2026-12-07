@@ -1,5 +1,6 @@
 using System;
 using System.Text;
+using VRageMath;
 
 namespace ClusterPlugin;
 
@@ -187,6 +188,29 @@ internal static partial class ClusterSelfTest
             ClusterConfig.Normalize("npc.sweepKeepFactions", " OCT , SPRT,,") == "OCT,SPRT"
                 && ClusterConfig.Normalize("npc.sweepKeepFactions", "") == "",
             "npc.sweepKeepFactions is a tag list, empty allowed"
+        );
+        Check(
+            ClusterConfig.DefaultOf("npc.installationMinutes") == "240"
+                && ClusterConfig.DefaultOf("npc.installationVisitRadius") == "300"
+                && ClusterConfig.Normalize("npc.installationVisitRadius", "300.5") == "300.5",
+            "npc.installation* defaults"
+        );
+        // SE-2487: A and C are 280 m apart (gap 260 m), B 400 m from A (gap 380 m) but 120 m from C: one installation. D is
+        // 380 m from the rest's nearest grid: its own.
+        int[] installations = UnvisitedNpcSweeper.Installations(
+            [
+                new BoundingSphereD(new Vector3D(0, 0, 0), 10),
+                new BoundingSphereD(new Vector3D(400, 0, 0), 10),
+                new BoundingSphereD(new Vector3D(280, 0, 0), 10),
+                new BoundingSphereD(new Vector3D(800, 0, 0), 10),
+            ],
+            300
+        );
+        Check(
+            installations[0] == installations[1]
+                && installations[1] == installations[2]
+                && installations[3] != installations[0],
+            "an installation is the static NPC grids within the installation radius of each other, chains too"
         );
         Check(
             ClusterConfig.Normalize("cleanup.unownedStaticKeepBlocks", " TradeLaneComputer ,,")
