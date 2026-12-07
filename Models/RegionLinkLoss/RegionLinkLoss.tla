@@ -48,9 +48,15 @@ CONSTANTS
     StorageFence,       \* SE-2446 (PR 279): the storage service refuses a Dead epoch's writes.
     SnapshotByConnection, \* SE-2478 (on PR 288's branch, not in this tree): a sessions snapshot
                           \* reconciles only sessions that joined on an earlier relay connection.
-    StorageGrace        \* SE-2446: while the Registry gives no verdict, the storage service admits
+    StorageGrace,       \* SE-2446: while the Registry gives no verdict, the storage service admits
                         \* a write if the connection's last verdict was "member" and is younger
                         \* than this many ticks (lease time less one ping). 0: no write without a verdict.
+    StallKill,          \* SimulationStallKill in ticks: the sweep ends a node whose last
+                        \* frame report is this old. 0: the stall clock is not modeled.
+    StallFromHeard      \* SE-2503 (PR 371): the stall clock counts only while heartbeats arrive. A
+                        \* heartbeat after half a TTL of silence forgives it, and the stall
+                        \* branch skips a node not heard for half a TTL. FALSE: only the
+                        \* frame heartbeat forgives, only a lapsed lease's silence.
 
 ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in Nat /\ Detect \in Nat \ {0}
        /\ Reap \in Nat \ {0} /\ SaveEvery \in Nat \ {0} /\ PersistEvery \in Nat \ {0}
@@ -61,10 +67,12 @@ ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in 
        /\ StaleSourceRelease \in BOOLEAN /\ HoldFollowsWindow \in BOOLEAN
        /\ WindowCommitPoint \in BOOLEAN /\ VoxelFence \in BOOLEAN /\ StorageFence \in BOOLEAN
        /\ StorageGrace \in Nat /\ SnapshotByConnection \in BOOLEAN
+       /\ StallKill \in Nat /\ (StallKill = 0 \/ StallKill > TTL) /\ StallFromHeard \in BOOLEAN
 
 VARIABLES
     link,       \* the link between the hosts is up
-    reg,        \* the Registry: ownership row, r's node row and lease age, window, handover record
+    reg,        \* the Registry: ownership row, r's node row and lease age, window, handover record,
+                \* the age of r's last frame report (stall) and of its last heartbeat (heard)
     up,         \* r's process runs
     ep,         \* epoch of r's current incarnation
     live,       \* node -> generation at which it holds the partition, 0 if it does not
@@ -126,6 +134,13 @@ Lapsed == reg.lease >= TTL
 Held == reg.win.st = "open" /\ reg.win.age < Hold
 \* A lapsed lease that nothing holds: the next read opens the window or expires the node.
 SweepDue == reg.rState = "Active" /\ Lapsed /\ ~Held
+\* The stall branch of ExpireLeases: a live lease whose last frame report is StallKill old.
+\* LinkLossHeld holds nothing for a live lease, so only an open window keeps the node. With
+\* StallFromHeard it needs a heartbeat in the last half TTL: a silent node is the lease's to end.
+StallDue == /\ StallKill > 0 /\ reg.rState = "Active" /\ ~Lapsed /\ reg.stall >= StallKill /\ ~Held
+            /\ StallFromHeard => 2 * reg.heard < TTL
+\* ForgiveFrozenSilence: the silence before this heartbeat is forgiven.
+Forgiven == IF StallFromHeard THEN 2 * reg.heard >= TTL ELSE Lapsed
 \* LinkLossPause: balancing is paused while the window holds and for Quiet after a return.
 Paused == Held \/ (reg.win.st = "resumed" /\ reg.win.since < Quiet)
 
@@ -177,6 +192,7 @@ SaveDue == /\ unsaved >= SaveEvery /\ reg.owner.node # None /\ Sim(reg.owner.nod
            /\ (reg.owner.node = M \/ link) /\ ~(reg.owner.node = R /\ Zombie)
 BeatDue == link /\ up /\ reg.rEp = ep /\ reg.rState = "Active"
                /\ (reg.lease > 0 \/ reg.win.st = "open")
+FrameDue == StallKill > 0 /\ link /\ up /\ reg.rEp = ep /\ reg.rState = "Active" /\ reg.stall > 0
 FenceDue == link /\ Zombie
 DetectDue == ~link /\ cutAge >= Detect /\ rhold.st = "none" /\ ~gwLost.on
 RelayEndDue == rhold.st = "hold" /\ rhold.age >= Hold
@@ -206,7 +222,8 @@ ReconcileDue ==
 StorageVerdict == IF NodeActive(R, ep) THEN 0 ELSE -1
 StoragePingDue == StorageGrace > 0 /\ ~st.down /\ link /\ up /\ st.age # StorageVerdict
 FlushDue == winDisk # reg.win /\ flushAge >= PersistEvery
-Urgent == \/ FlushDue \/ StoragePingDue \/ SweepDue \/ ReconcileDue \/ SaveDue \/ BeatDue \/ FenceDue \/ DetectDue \/ RelayEndDue \/ GwEndDue
+Urgent == \/ StallDue \/ FrameDue
+          \/ FlushDue \/ StoragePingDue \/ SweepDue \/ ReconcileDue \/ SaveDue \/ BeatDue \/ FenceDue \/ DetectDue \/ RelayEndDue \/ GwEndDue
           \/ SnapshotDue \/ ReapDue \/ ReconnectDue \/ MainBackDue \/ CapDue
 
 \* A hold the link came back from keeps counting from its start for Quiet; then it is forgotten.
@@ -218,6 +235,8 @@ Tick ==
     /\ ~Urgent
     /\ reg' = [reg EXCEPT
             !.lease = Min(TTL, @ + 1),
+            !.stall = IF StallKill > 0 THEN Min(StallKill, @ + 1) ELSE 0,
+            !.heard = IF StallKill > 0 THEN Min(TTL, @ + 1) ELSE 0,
             !.win.age = IF reg.win.st = "none" THEN @ ELSE Min(Hold, @ + 1),
             !.win.since = IF reg.win.st = "resumed" THEN Min(Quiet, @ + 1) ELSE @]
     /\ held' = IF held.on THEN [held EXCEPT !.age = Min(Cap, @ + 1)] ELSE held
@@ -290,10 +309,14 @@ Sweep ==
                    cutAge, rhold, gwLost, budget, outbox, st, snap>>
 
 \* An accepted heartbeat renews the lease, lapsed or not, and closes an open window
-\* (LinkLossHeard). The node closes a copy the Registry no longer has as its own.
+\* (LinkLossHeard). The node closes a copy the Registry no longer has as its own. This is the
+\* liveness heartbeat (RegistrationHeartbeat): it carries no frame. With StallFromHeard it forgives
+\* the silence before it (ForgiveFrozenSilence) as the persistence heartbeat does.
 Beat ==
     /\ BeatDue
     /\ reg' = [reg EXCEPT !.lease = 0,
+                          !.stall = IF StallFromHeard /\ Forgiven THEN 0 ELSE @,
+                          !.heard = 0,
                           !.win = IF @.st = "open"
                                      THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
     /\ LET purge == live[R] > 0 /\ ~frozen[R] /\ ~OwnedAt(R, ep, live[R])
@@ -302,6 +325,27 @@ Beat ==
     /\ WindowWritten
     /\ UNCHANGED <<link, up, ep, frozen, staged, gw, body, held, unsaved, lost, gwHas,
                    cutAge, rhold, gwLost, budget, outbox, hist, st, snap>>
+
+\* The persistence heartbeat (PartitionPersistence) carries the simulation frame: r simulates all
+\* the time it runs, so the frame has moved and the stall clock starts again. It renews the lease
+\* and closes the window too.
+FrameBeat ==
+    /\ FrameDue
+    /\ reg' = [reg EXCEPT !.lease = 0, !.stall = 0, !.heard = 0,
+                          !.win = IF @.st = "open"
+                                     THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
+    /\ WindowWritten
+    /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
+                   cutAge, rhold, gwLost, budget, outbox, hist, st, snap>>
+
+\* ExpireLeases' stall branch declares r Dead with its lease live. r never stops simulating in this
+\* model, so every such death is a cut read as a game-thread stall (SE-2503).
+StallSweep ==
+    /\ StallDue
+    /\ reg' = Dead(reg)
+    /\ hist' = [hist EXCEPT !.stallDead = TRUE]
+    /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
+                   cutAge, rhold, gwLost, budget, diskVars, outbox, st, snap>>
 
 \* The heartbeat of a Dead epoch is answered 409: the node drops what it holds and exits.
 Fence409 ==
@@ -378,7 +422,8 @@ Crash ==
 \* expired on the way.
 Restart ==
     /\ ~up /\ link
-    /\ reg' = [Dead(reg) EXCEPT !.rEp = reg.rEp + 1, !.rState = "Active", !.lease = 0,
+    /\ reg' = [Dead(reg) EXCEPT !.rEp = reg.rEp + 1, !.rState = "Active", !.lease = 0, !.stall = 0,
+                                !.heard = 0,
                                 !.win = IF @.st = "open"
                                            THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
     /\ ep' = reg.rEp + 1
@@ -407,7 +452,8 @@ GwStall ==
 GwRestart(clean) ==
     /\ budget.restarts < MaxGwRestarts
     /\ budget' = [budget EXCEPT !.restarts = @ + 1]
-    /\ reg' = [reg EXCEPT !.lease = 0,
+    \* NormalizeState starts the stall clocks again from the boot; no node has been heard yet.
+    /\ reg' = [reg EXCEPT !.lease = 0, !.stall = 0, !.heard = TTL,
                           !.win = IF ~WindowDurable THEN NoWin
                                   ELSE IF clean THEN reg.win ELSE winDisk]
     /\ winDisk' = reg'.win
@@ -780,7 +826,7 @@ Init ==
     \E o \in Nodes :
         /\ link = TRUE
         /\ reg = [owner |-> Row(o, 1, 1), rEp |-> 1, rState |-> "Active", lease |-> 0,
-                  win |-> NoWin, rec |-> NoRec]
+                  stall |-> 0, heard |-> 0, win |-> NoWin, rec |-> NoRec]
         /\ up = TRUE
         /\ ep = 1
         /\ live = [n \in Nodes |-> IF n = o THEN 1 ELSE 0]
@@ -805,7 +851,7 @@ Init ==
         /\ st = [down |-> FALSE, age |-> IF StorageGrace > 0 THEN 0 ELSE -1]
         /\ hist = [thawed |-> FALSE, dropped |-> FALSE, zombieWrote |-> {},
                    deadInWindow |-> FALSE, windowLost |-> FALSE,
-                   joinDropped |-> FALSE]
+                   joinDropped |-> FALSE, stallDead |-> FALSE]
 
 Handover == \/ \E s, d \in Nodes : GwBegin(s, d)
             \/ GwCaptured \/ OnImport \/ GwCommit \/ GwTargetCommitted \/ GwReleased
@@ -814,7 +860,8 @@ Sessions == LinkTimeout \/ RelayHoldEnd \/ GwHoldEnd \/ Reaper \/ Reconnect \/ S
 RejoinAny == \E c \in Clients, via \in {"main", "region"} : Rejoin(c, via)
 
 Zombies == \E k \in Writes : ZombieWork(k) \/ ZombieWrite(k)
-Next == \/ Tick \/ Flush \/ StoragePing \/ StorageNoVerdict \/ StorageBack \/ Cut \/ Heal \/ Sweep \/ Beat \/ Fence409 \/ Zombies \/ Crash \/ Restart
+Next == \/ StallSweep \/ FrameBeat
+        \/ Tick \/ Flush \/ StoragePing \/ StorageNoVerdict \/ StorageBack \/ Cut \/ Heal \/ Sweep \/ Beat \/ Fence409 \/ Zombies \/ Crash \/ Restart
         \/ (\E clean \in BOOLEAN : GwRestart(clean)) \/ GwStall \/ Save \/ Recover \/ RecoverR \/ PurgeM \/ Handover \/ CapHeld \/ Sessions \/ RejoinAny
 
 Spec == Init /\ [][Next]_vars
@@ -823,6 +870,7 @@ Spec == Init /\ [][Next]_vars
 \* and Gateway restarts are bounded and carry no fairness.
 Fairness ==
     /\ WF_vars(Tick) /\ WF_vars(Flush) /\ WF_vars(StoragePing) /\ WF_vars(StorageBack) /\ WF_vars(Heal) /\ WF_vars(Sweep) /\ WF_vars(Beat) /\ WF_vars(Fence409)
+    /\ WF_vars(StallSweep) /\ WF_vars(FrameBeat)
     /\ WF_vars(Restart) /\ WF_vars(Save) /\ WF_vars(Recover \/ RecoverR) /\ WF_vars(PurgeM)
     /\ WF_vars(GwCaptured) /\ WF_vars(OnImport) /\ WF_vars(GwCommit)
     /\ WF_vars(GwTargetCommitted) /\ WF_vars(GwReleased) /\ WF_vars(GwFail \/ GwGiveUp)
@@ -839,6 +887,7 @@ TypeOK ==
     /\ link \in BOOLEAN /\ up \in BOOLEAN /\ ep \in Nat /\ body \in BOOLEAN
     /\ reg.owner.node \in Nodes \cup {None} /\ reg.owner.gen \in Nat
     /\ reg.rState \in {"Active", "Dead"} /\ reg.lease \in 0..TTL
+    /\ reg.stall \in 0..StallKill /\ reg.heard \in 0..TTL
     /\ reg.win.st \in {"none", "open", "resumed"} /\ reg.win.age \in 0..Hold
     /\ reg.win.since \in 0..Quiet
     /\ reg.rec.state \in {"None", "Begun", "Committed", "Aborted", "Done"}
@@ -887,6 +936,10 @@ KeptInsideHold == ~hist.dropped
 
 \* S7: inside the link-loss window no node of the region host is declared Dead.
 NoDeadInsideWindow == ~hist.deadInWindow
+
+\* S12 (SE-2503): a node that simulates is not declared Dead as stalled. Its silence behind a cut
+\* is the link's, not its game thread's.
+NoStallFromCut == ~hist.stallDead
 
 \* S8: a takeover loses at most the save age, the lease that has to lapse and one window, and
 \* one more lease per Gateway restart (nothing expires for a TTL after a start).

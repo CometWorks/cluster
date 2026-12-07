@@ -50,6 +50,7 @@ reduced to what a cut touches; their own models check them in full.
 | --- | --- | --- | --- |
 | `link`, `cutAge` | The link between the hosts, and the ticks since it went down | §11 | the rig's netem cut |
 | `reg.rState`, `reg.rEp`, `reg.lease` | r's node row, its epoch and the age of its lease | Partitioning §5 | `GatewayRegistry.Heartbeat`, `NodeRegistration.LeaseExpires` |
+| `reg.stall`, `reg.heard` | The age of r's last frame report as the Registry sees it, and of its last accepted heartbeat (SE-2503); only with `StallKill > 0` | | `NodeRegistration.SimulationProgress`, `Heard` |
 | `reg.win` | The link-loss window of the region host: open or resumed, its age since it opened, the ticks since the return | §11 | `GatewayRegistry.LinkLossWindow` (`Opened`, `Resumed`, `Expired`) |
 | `reg.owner` | The partition's ownership row | Partitioning §5 | `PartitionOwnership` |
 | `reg.rec` | The handover record with the SE-2235 `claimed` and `fenced` marks | §9 | `HandoverRecord.TargetClaimed`, `TargetFenced` |
@@ -72,7 +73,9 @@ reduced to what a cut touches; their own models check them in full.
 | `Tick` | One tick on every timer; waits for every step that is due | | |
 | `Cut`, `Heal` | The link goes down and comes back | §11 | |
 | `Sweep` | A lapsed lease opens the window, continues the old one, or (window run out) makes r Dead and releases its partition | §11 | `GatewayRegistry.ExpireLeases`, `LeaseHeld`, `LinkLossHeld` |
-| `Beat` | An accepted heartbeat: lease renewed, an open window closed, a copy the Registry does not have as r's closed | §11 | `GatewayRegistry.Heartbeat`, `LinkLossHeard`; the node's fenced-orphan purge |
+| `Beat` | An accepted heartbeat: lease renewed, an open window closed, a copy the Registry does not have as r's closed. It is the liveness heartbeat, with no frame; with `StallFromHeard` it forgives the silence before it | §11 | `GatewayRegistry.Heartbeat`, `LinkLossHeard`, `ForgiveFrozenSilence`; `ClusterRuntime.RegistrationHeartbeat`; the node's fenced-orphan purge |
+| `FrameBeat` | The persistence heartbeat: it carries the simulation frame, which moved, so the stall clock starts again; it renews the lease and closes the window too | | `PartitionPersistence` heartbeat (`SimulationFrame`), `Heartbeat` |
+| `StallSweep` | The stall branch of the lease sweep: a live lease whose last frame report is `StallKill` old, not held by an open window, makes r Dead. With `StallFromHeard` it needs a heartbeat in the last half TTL | Partitioning §5 | `GatewayRegistry.ExpireLeases` (`SimulationStallKill`), `LinkLossHeld` (nothing to hold for a live lease) |
 | `Fence409` | The heartbeat of a Dead epoch is refused; r drops everything and exits | §11 | `Heartbeat` ("is dead"), `PartitionPersistence.FenceForRejection` |
 | `ZombieWork(k)` | A Dead epoch that still runs writes: `k` is `wa`, `voxel` or `storage` | | `WaOutbox.Enqueue`, `VoxelJournalService` outbox, `StorageClient` |
 | `ZombieWrite(k)` | The write reaches the main host and is accepted unless a fence refuses it (`Refused`: `AuthorityFence` checks the sending process, `VoxelFence` the entry's epoch, `StorageFence` the caller) | | the global frame check in `DirectGateway` (since SE-2366), `VoxelJournalService.Accept`, cluster-storage `server.rs` |
@@ -146,6 +149,7 @@ reduced to what a cut touches; their own models check them in full.
 | S9 | `CommitNeedsRegistry` | A target is live only at a generation the Registry committed |
 | S10 | `NoStaleCopy` | A node that is not a Dead epoch simulates only the copy the Registry has as its own (SE-2362) |
 | S11 | `JoinSurvivesSnapshot` | A client that joined through a region relay as it reconnected keeps its session (SE-2478) |
+| S12 | `NoStallFromCut` | A node is not declared Dead as stalled: r simulates whenever it runs, so its silence behind a cut is the link's (SE-2503) |
 | L1 | `WindowCloses` | Every window closes, by a return or by running out |
 | L2 | `BalancingResumes` | The balancing pause ends |
 | L3 | `SessionsSettle` | A held or disconnected client plays again |
@@ -216,10 +220,17 @@ Run on sirius (Linux), 2 workers and 4 GB heap each, three at a time, 2026-12-07
 | `IntegrationStuckClient.cfg` (ci) | 1, 0, 0, 0; `RegionReattach` off | violates L3 `SessionsSettle` | 46,951 / 6,888 | 4 s |
 | `IntegrationStaleThaw.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off | violates S10 `NoStaleCopy` | 12,421 / 5,626 | 1 s |
 | `IntegrationStaleThawCopies.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off, S1 only | violates S1 `OneLiveCopy` | 23,076 / 9,985 | 2 s |
+| `IntegrationReturnStall.cfg` (ci) | 1, 0, 0, 0; `TTL = 2`, `StallKill = 3`, `Hold = 5`, `StallFromHeard` off | violates S12 `NoStallFromCut` (SE-2503, the return) | 933 / 351 | 1 s |
+| `IntegrationStallShield.cfg` (ci) | 1, 0, 0, 1; `TTL = 3`, `StallKill = 4`, `Hold = 6`, `StallFromHeard` off | violates S12 `NoStallFromCut` (SE-2503, the StallShield) | 4,921 / 1,619 | 1 s |
+| `FixedReturnStall.cfg` (ci) | 1, 0, 0, 1; `TTL = 3`, `StallKill = 4`, `Hold = 6` | S1 to S3, S4a to S12 hold | 582,251 / 78,061 | 2 s |
 | `StackLarge.cfg` (manual) | 2, 1, 1, 1 | S1, S2, S4a to S11 hold | see SE-2441 |  |
 | `FixedLarge.cfg` (manual) | 2, 1, 1, 1 | S1 to S3, S4a to S11 hold | see SE-2441 |  |
 | `FixedLiveCrash.cfg` (manual) | 1, 1, 1, 0 | L1 to L6 hold | see SE-2441 |  |
 | `FixedLiveLarge.cfg` (manual) | 2, 1, 0, 0 | L1 to L6 hold | 11,179,558 / 1,724,676 | 566 s (sdx0, 8 workers) |
+
+Every other configuration has `StallKill = 0`: no stall clock, as before. The three stall
+configurations were run on sirius, 4 workers, on 2026-12-07; the whole set again on sdx3 (see
+SE-2503).
 
 The CI set took 2006 s of TLC time on sirius in that setting; `Stack.cfg` and `Fixed.cfg` are most of it.
 
@@ -255,6 +266,7 @@ hung-release rig (PR 328).
 | 0.3.61: SE-2478, PR 347: the sessions snapshot reconciles only sessions of earlier relay connections | `Reconnect` split into Ready and `Snapshot`, switch `SnapshotByConnection` (on in `Stack*`), S11 |
 | 0.3.61: SE-2443 (one reconciliation pass at a time) and SE-2468, PR 342 (no handover cleanup or reconciliation after a persistence failure) | No change: the model's `Reconcile` is one atomic step already, and it has no persistence failure |
 | The fixes: PR 335 (window flushed at once), PR 336 (voxel entries carry their epoch), PR 279's 8e30954d and 3a1bd73a (storage writes checked against the Registry, with a grace while it gives no verdict) | `WindowCommitPoint`, `VoxelFence`, `StorageFence` on in `Stack*`; new constant `StorageGrace`, variable `st`, actions `StoragePing`, `StorageNoVerdict`, `StorageBack`, invariant S4a. The `Stack*` configurations that showed F6 to F8 became `Integration*` |
+| SE-2503 (0.3.63 live world): the lease sweep's stall branch (`SimulationStallKill`, 90 s) and the two node heartbeats, the liveness one without a frame | New constant `StallKill`, `reg.stall` and `reg.heard`, actions `FrameBeat` and `StallSweep`, switch `StallFromHeard` (off in `Stack*` and `Integration*`, the 0.3.63 code), S12 |
 | SE-2400: a region move confirmed early because `Preferred.Since` is not refreshed during a pause (the balance loop skips `RegionPass`) | Not modeled: balancing policy. A move the model's `GwBegin` can start any time it is not paused already covers an early move |
 | PR 287 / SE-2326: no serving and no recovery claim while the voxel replica is behind | Not modeled: both gates fail open after their timeouts by design |
 | The warm standby World Authority and the Gateway swap's freeze | Assumption above: the Authority runs on the main host; the swap's freeze is bounded |
@@ -365,6 +377,21 @@ configurations stay as regression runs with the fix switched off.
   leases start fresh, lapse again and open a new full window, so the takeover comes up to a lease
   and a window later than the bound says, and `DiedOfLinkLoss` forgets its epochs. Fixed by
   PR 309, switch `WindowDurable`; one lease TTL per restart remains (see the rollback bound).
+- **[SE-2503](https://tasks.cometworks.se/tasks/SE-2503): a region node that simulated through a cut over 90 s is declared Dead
+  as stalled.** Found on the 0.3.63 live world (node-37), then modeled. Two routes to the sweep's
+  stall branch, which declares a node Dead whose lease is live and whose last frame report is
+  `SimulationStallKill` old. `LinkLossHeld` holds nothing for a live lease:
+  - `IntegrationReturnStall.cfg`, 10 steps. The cut outlasts the stall kill inside the window. On
+    the return the liveness heartbeat comes first and renews the lease. `ForgiveFrozenSilence` ran
+    only for the frame heartbeat and only on a lapsed lease, so the silence stays on the stall
+    clock, and the sweep runs before the frame heartbeat.
+  - `IntegrationStallShield.cfg`, 9 steps, no return. The StallShield (SE-2298) renews the live
+    lease during the cut, the stall clock reaches the kill before the lease lapses, and the window
+    never opens.
+
+  PR [cluster#371](https://github.com/CometWorks/cluster/pull/371), switch `StallFromHeard`: the Registry keeps
+  when it last heard each epoch; any heartbeat after half a TTL of silence forgives it, and the stall
+  branch skips a node not heard for half a TTL.
 - **Reproduced, SE-2235:** `MainLateImport.cfg`, 5 steps. The shortest trace needs a delayed body
   and no cut: the handover fails after the capture, the discard reaches a target that does not
   know the transfer, the source thaws, then the body arrives and is imported. A cut during a
