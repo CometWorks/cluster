@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import signal
 import time
 
 from cluster import wait_until
@@ -26,7 +28,6 @@ from cluster import wait_until
 import netem
 import remote as multiregion
 from rigconfig import load
-from scenarios_recovery import _kill_gateway
 
 
 def _try(function, default=None):
@@ -34,6 +35,21 @@ def _try(function, default=None):
         return function()
     except Exception:  # noqa: BLE001 - a polled read that fails is "not yet"
         return default
+
+
+def _kill_gateway(bench) -> None:
+    """SIGKILL the Gateway alone and start it again on its registry folder (the multi-host start refuses a partial
+    start, so this uses Cluster.restart_gateway)."""
+    cluster = bench.cluster
+    pattern = f"ClusterRegistry.*{re.escape(str(cluster.config.root))}/gateway-registry"
+    pids = cluster._pgrep(pattern)
+    bench.check("the Gateway process is found", bool(pids), str(pids))
+    for pid in pids:
+        os.kill(pid, signal.SIGKILL)
+    wait_until(lambda: not cluster._pgrep(pattern) or None, 30, "the killed Gateway to exit")
+    cluster.restart_gateway()
+    cluster.wait_node_log("gateway", "Gateway listening", timeout=120)
+    wait_until(lambda: _try(lambda: cluster.get("/registry/nodes")) or None, 60, "the restarted Registry to answer")
 
 
 def p2_region_window_crash(bench) -> None:
