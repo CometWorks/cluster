@@ -6,6 +6,7 @@ MainTradeTwoWinners.cfg  WaLedger.tla violates:OneWinner           ci
 MainGatewayRestartLost.cfg     WaLedger.tla violates:SettledIsCharged  ci
 MainGatewayRestartDiverges.cfg WaLedger.tla violates:LedgerBalanced    ci
 MainGatewayRestartFixed.cfg    WaLedger.tla pass                       ci
+MainGatewayRestartWindow.cfg   WaLedger.tla violates:SettledIsCharged  ci
 AsyncTwoWinners.cfg      WaLedger.tla violates:OneWinner           ci
 AsyncClawback.cfg        WaLedger.tla violates:NoDebt              ci
 Async.cfg                WaLedger.tla pass                         ci
@@ -20,6 +21,8 @@ MainLiveWaCrash.cfg      WaLedger.tla pass                         manual
 ContractsMain.cfg              WaContracts.tla pass                        ci
 ContractsMainWrongSettler.cfg  WaContracts.tla violates:SettledByAcceptor  ci
 ContractsMainLostReward.cfg    WaContracts.tla violates:AdmittedIsPaid     ci
+ContractsMainSettleJournal.cfg WaContracts.tla pass                        ci
+ContractsMainSettleJournalNewIds.cfg WaContracts.tla violates:PaidOnce  ci
 ContractsMainLateAccept.cfg    WaContracts.tla violates:NoOrphan           ci
 ContractsMainFixed.cfg         WaContracts.tla pass                        ci
 ContractsMainLive.cfg          WaContracts.tla pass                        ci
