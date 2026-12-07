@@ -261,7 +261,7 @@ a little from run to run.
 | `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc, `SettleByOwner`, `SettleAfterJournal` | L1, L2 hold | 238,339, 82,100 | 14 s |
 | `ContractsAsyncSettleEarly.cfg` | the same without `SettleAfterJournal` (the 0.3.62 tree) | violates `AdmittedIsPaid` (SE-2209 review) | 520,537, 168,194 | 18 s |
 | `ContractsAsyncRetiredId.cfg` | `ContractsAsyncLive.cfg` without `FailedIdRestarts` (node control) | violates `AdmittedIsPaid` (SE-2499) | 193,067, 65,579 | 11 s |
-| `ContractsAsyncRetiredIdFixed.cfg` | the same with `OrphanReplay` | L1, L2, C3 hold | 198,865, 66,743 | 11 s |
+| `ContractsAsyncRetiredIdFixed.cfg` | the same with `OrphanReplay` (the async gate entries take this path once main is merged into PR 255) | L1, L2, C3 hold | 198,865, 66,743 | 11 s |
 
 `AsyncPipelined.cfg` with store trades and a node crash added did not finish in 10 minutes (over
 45 million distinct states), so the pipelined check covers balance changes without crashes only.
@@ -392,7 +392,8 @@ records every settlement it admits (`wa.aw`) in the contract record, so a WA cra
 loses the record together with the admission. When the Registry says the origin epoch is dead
 (`retired`), a live node replays the settlement (`ReplayBy`): the command ledger answers the stored
 admission and the reward leg goes under its derived id. `ContractsMainRetiredIdFixed.cfg` and
-`ContractsAsyncRetiredIdFixed.cfg` pass L1 with C3. `ContractsMainReplayRace.cfg` lets the same id
+`ContractsAsyncRetiredIdFixed.cfg` pass L1 with C3. The async gate entries of PR 255 use this path
+only after main is merged into that branch; until then the async case is `ContractsAsyncRetiredId.cfg`. `ContractsMainReplayRace.cfg` lets the same id
 restart and reconcile while the WA replays as well, and any number of replays; C3 holds because
 the leg id is derived. Without that (`ContractsMainReplayNewIds.cfg`) a replay pays twice.
 
