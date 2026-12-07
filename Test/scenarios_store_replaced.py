@@ -1,0 +1,128 @@
+"""SE-2499: store payments of a node that dies and does not come back on its data root.
+
+The node journals each store payment and settles its legs in the background; only a process started on the same data
+root replays an open entry (``P2-STORE-SETTLE-RESTART``). Under node control a failed node id never comes back, so here
+node-1 is killed and stays down until the Registry has its epoch as Dead.
+
+* ``P2-STORE-PAY-REPLACED`` (SE-1525 async payments): node-1 makes two store payments of 100 SC from a payer with
+  1,000. The first settles its reserve and is killed before the credit (the worker pauses between them); the second is
+  killed before either leg. The World Authority finishes the first itself: the payee gets 100
+  (``store_payment_orphan_settled``). The second never reached it, so nothing moves for it: payer 900, payee 100.
+  Before, the first payment's money was gone: payer 900, payee 0.
+* ``P2-STORE-PAY-REPLACED-SYNC`` (``store.asyncPayments=false``, the blocking reserve): node-1 reserves 100 SC and
+  finishes the trade, and is killed before its credit (the worker waits). The World Authority refunds the payer, since
+  it cannot know whether the node's trade outlived the node: payer 1,000, payee 0. Before: payer 900, payee 0.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+from scenarios_core import _lines
+from scenarios_wa_ops import _poll, _require, _store_accounts, _try, _wa_money
+
+#: How long the World Authority may take after node-1's epoch is Dead (30 s grace, 15 s checks, slack).
+SETTLE_SECONDS = 240
+
+
+def _dead(bench, node: str) -> bool:
+    _try(lambda: bench.cluster.post("/registry/leases/expire"))
+    rows = _try(lambda: bench.cluster.get("/registry/nodes"), []) or []
+    rows = rows.get("data", rows) if isinstance(rows, dict) else rows
+    return any(row.get("Node") == node and row.get("State") in (2, "Dead", 3, "Empty") for row in rows)
+
+
+def _kill_for_good(bench, node: str) -> None:
+    bench.cluster.kill(slot=node)
+    _require(bench, f"the Registry has {node}'s epoch as gone", bool(_poll(lambda: _dead(bench, node) or None, 300)))
+
+
+def _money(bench, payer: int, payee: int) -> dict:
+    return {"payer": _wa_money(bench, payer), "payee": _wa_money(bench, payee)}
+
+
+def p2_store_pay_replaced(bench) -> None:
+    """SE-2499, async payments: see the module docstring."""
+    bench.start_cluster()
+    payer, payee = _store_accounts(bench, 1000)
+    bench.cluster.node("node-1", "/test-store-settle-hold?afterReserveMs=60000", "POST")
+    pay = f"/banking-test-store-payment?payerId={payer}&payeeId={payee}&amount=100&commit=true"
+    first = bench.cluster.node("node-1", pay, "POST")
+    _require(
+        bench, "the first trade finished at once", first.get("approved") and first.get("credit"), json.dumps(first)
+    )
+    _require(
+        bench,
+        "its reserve reached the WA, its credit not yet",
+        bool(_poll(lambda: _money(bench, payer, payee) == {"payer": 900, "payee": 0} or None, 30)),
+        json.dumps(_money(bench, payer, payee)),
+    )
+    second = bench.cluster.node("node-1", pay, "POST")
+    _require(
+        bench, "the second trade finished at once", second.get("approved") and second.get("credit"), json.dumps(second)
+    )
+    time.sleep(2)
+    before = _money(bench, payer, payee)
+    bench.check(
+        "before the kill the WA has the first reserve only", before == {"payer": 900, "payee": 0}, json.dumps(before)
+    )
+    _kill_for_good(bench, "node-1")
+    settled = _poll(lambda: _money(bench, payer, payee) == {"payer": 900, "payee": 100} or None, SETTLE_SECONDS)
+    after = _money(bench, payer, payee)
+    bench.check(
+        "SE-2499: the WA finished the payment whose reserve it had: payer 900, payee 100",
+        bool(settled),
+        json.dumps(after),
+    )
+    orphaned = _lines(bench, "wa-1", rf"store_payment_orphan_settled .*payer={payer} ")
+    bench.check("[INFO] the WA's line: " + " | ".join(orphaned[-2:]), True)
+    time.sleep(20)
+    final = _money(bench, payer, payee)
+    bench.check("the balances hold", final == after, json.dumps(final))
+    bench.exercised(before=before, after=after, final=final)
+
+
+def p2_store_pay_replaced_sync(bench) -> None:
+    """SE-2499, the blocking reserve: see the module docstring."""
+    bench.start_cluster()
+    bench.record("config", bench.cluster.handover_config({"store.asyncPayments": "false"}))
+    payer, payee = _store_accounts(bench, 1000)
+    bench.cluster.node("node-1", "/test-store-settle-hold?ms=120000", "POST")
+    pay = f"/banking-test-store-payment?payerId={payer}&payeeId={payee}&amount=100&commit=true"
+    trade = bench.cluster.node("node-1", pay, "POST")
+    _require(bench, "the trade finished", trade.get("approved") and trade.get("credit"), json.dumps(trade))
+    _require(
+        bench,
+        "its reserve reached the WA, its credit not yet",
+        bool(_poll(lambda: _money(bench, payer, payee) == {"payer": 900, "payee": 0} or None, 30)),
+        json.dumps(_money(bench, payer, payee)),
+    )
+    time.sleep(2)
+    before = _money(bench, payer, payee)
+    _kill_for_good(bench, "node-1")
+    settled = _poll(lambda: _money(bench, payer, payee) == {"payer": 1000, "payee": 0} or None, SETTLE_SECONDS)
+    after = _money(bench, payer, payee)
+    bench.check(
+        "SE-2499: the WA refunded the reserve whose credit never came: payer 1000", bool(settled), json.dumps(after)
+    )
+    orphaned = _lines(bench, "wa-1", rf"store_payment_orphan_settled .*payer={payer} ")
+    bench.check("[INFO] the WA's line: " + " | ".join(orphaned[-2:]), True)
+    time.sleep(20)
+    final = _money(bench, payer, payee)
+    bench.check("the balances hold", final == after, json.dumps(final))
+    bench.exercised(before=before, after=after, final=final)
+
+
+SCENARIOS_STORE_REPLACED = {
+    "P2-STORE-PAY-REPLACED": (
+        p2_store_pay_replaced,
+        "SE-2499: an async store payment of a node that never comes back is finished by the WA",
+        "3",
+    ),
+    "P2-STORE-PAY-REPLACED-SYNC": (
+        p2_store_pay_replaced_sync,
+        "SE-2499: a blocking store reserve of a node that never comes back is refunded by the WA",
+        "3",
+    ),
+}

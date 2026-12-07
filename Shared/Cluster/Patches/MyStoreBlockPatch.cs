@@ -136,7 +136,10 @@ public static class MyStoreBlockPatch
                 StorePaymentJournal.Reserve(m_reserveOperation, m_refundOperation, payerId, amount);
                 try
                 {
-                    Approved = change(payerId, -amount, m_reserveOperation);
+                    Approved = StorePaymentJournal.SendReserve(
+                        m_reserveOperation,
+                        () => change(payerId, -amount, m_reserveOperation)
+                    );
                 }
                 catch (Exception exception)
                 {

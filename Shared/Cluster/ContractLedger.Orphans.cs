@@ -238,7 +238,10 @@ internal static partial class ContractLedger
         DateTime utc = DateTime.UtcNow;
         lock (Sync)
         {
-            if (!AwaitingEnd.Values.Any(entry => utc - entry.AdmittedUtc >= OrphanGrace))
+            if (
+                !AwaitingEnd.Values.Any(entry => utc - entry.AdmittedUtc >= OrphanGrace)
+                && !StorePaymentOrphans.Due(utc)
+            )
                 return;
         }
         string gateway = Environment
@@ -291,6 +294,7 @@ internal static partial class ContractLedger
 
     private static void AssignOrphans(IReadOnlyList<NodeRow> rows)
     {
+        StorePaymentOrphans.Settle(rows); // SE-2499: store payments of a node that is gone
         DateTime now = DateTime.UtcNow;
         bool changed = false;
         lock (Sync)

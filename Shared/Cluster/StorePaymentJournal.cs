@@ -68,8 +68,41 @@ internal static class StorePaymentJournal
         [property: System.Text.Json.Serialization.JsonIgnore(
             Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
         )]
-            string SettleContract = null
+            string SettleContract = null,
+        // SE-2499: its legs carry a StorePaymentPlan. Entries an older build journaled have none, so their legs keep the
+        // payload (and the command ledger fingerprint) they were first sent with.
+        [property: System.Text.Json.Serialization.JsonIgnore(
+            Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
+        )] bool Planned = false
     );
+
+    /// <summary>The plan of the leg this thread is sending, for MyBankingSystemPatch.ChangeBalanceWithOperation.</summary>
+    [ThreadStatic]
+    private static StorePaymentPlan t_plan;
+
+    internal static StorePaymentPlan CurrentPlan => t_plan;
+
+    /// <summary>Runs <paramref name="send"/> with the leg's plan set, when <paramref name="entry"/> has one.</summary>
+    private static T Planned<T>(Entry entry, string leg, Func<T> send)
+    {
+        StorePaymentPlan previous = t_plan;
+        t_plan = entry.Planned ? PlanOf(entry, leg) : null;
+        try
+        {
+            return send();
+        }
+        finally
+        {
+            t_plan = previous;
+        }
+    }
+
+    private static StorePaymentPlan PlanOf(Entry entry, string leg) =>
+        new(entry.ReserveId, leg, entry.Async, entry.Payee, entry.Credit);
+
+    /// <summary>The blocking reserve of a new store payment, sent with its plan (SE-2499).</summary>
+    internal static bool SendReserve(Guid reserveId, Func<bool> send) =>
+        Planned(new Entry("reserve", reserveId, Guid.Empty, 0, 0, Planned: true), "reserve", send);
 
     /// <summary><paramref name="Reserved"/>: the reserve leg is known to have applied, so only the refund is left.</summary>
     private sealed record Work(
@@ -96,7 +129,7 @@ internal static class StorePaymentJournal
     }
 
     internal static void Reserve(Guid reserveId, Guid refundId, long payer, long amount) =>
-        Append(new Entry("reserve", reserveId, refundId, payer, amount));
+        Append(new Entry("reserve", reserveId, refundId, payer, amount, Planned: true));
 
     internal static void Close(Guid reserveId, Guid contractOperation = default) =>
         Append(
@@ -135,7 +168,7 @@ internal static class StorePaymentJournal
         Enqueue(
             new Work(
                 change,
-                new Entry("reserve", reserveId, refundId, payer, amount),
+                new Entry("reserve", reserveId, refundId, payer, amount, Planned: true),
                 null,
                 reserved,
                 "settled"
@@ -164,13 +197,14 @@ internal static class StorePaymentJournal
             creditId,
             payee,
             credit,
-            ContractOperation: contractOperation
+            ContractOperation: contractOperation,
+            Planned: true
         );
         Append(commit);
         Enqueue(
             new Work(
                 change,
-                new Entry("reserve", reserveId, refundId, payer, amount),
+                new Entry("reserve", reserveId, refundId, payer, amount, Planned: true),
                 commit,
                 true,
                 "settled"
@@ -204,7 +238,8 @@ internal static class StorePaymentJournal
             payee,
             credit,
             Async: true,
-            ContractOperation: contractOperation
+            ContractOperation: contractOperation,
+            Planned: true
         );
         Append(entry);
         Enqueue(new Work(null, entry, entry, false, "settled", command));
@@ -506,20 +541,35 @@ internal static class StorePaymentJournal
             credited = Answer(
                 work,
                 "credit",
-                () => work.Change(commit.Payee, commit.Credit, commit.CreditId)
+                () =>
+                    Planned(
+                        commit,
+                        "credit",
+                        () => work.Change(commit.Payee, commit.Credit, commit.CreditId)
+                    )
             );
         else if (!reserved)
             reserved = Answer(
                 work,
                 "reserve",
-                () => work.Change(reserve.Payer, -reserve.Amount, reserve.ReserveId)
+                () =>
+                    Planned(
+                        reserve,
+                        "reserve",
+                        () => work.Change(reserve.Payer, -reserve.Amount, reserve.ReserveId)
+                    )
             );
         // Only a definite no to the credit, or a reserve that applied without a settlement, gives the payer back the money.
         if (reserved && !credited)
             refunded = Answer(
                 work,
                 "refund",
-                () => work.Change(reserve.Payer, reserve.Amount, reserve.RefundId)
+                () =>
+                    Planned(
+                        reserve,
+                        "refund",
+                        () => work.Change(reserve.Payer, reserve.Amount, reserve.RefundId)
+                    )
             );
         Console.WriteLine(
             "[ClusterPlugin] store payment "
@@ -565,6 +615,8 @@ internal static class StorePaymentJournal
         long version = 0;
         BankingAuthorityResult Leg(string leg, BankingAuthorityRequest request, Guid operation)
         {
+            if (entry.Planned)
+                request = request with { Plan = PlanOf(entry, leg) };
             BankingAuthorityResult result = Answer(
                 work,
                 leg,

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text.Json;
 
 namespace ClusterPlugin;
@@ -108,6 +109,66 @@ internal static partial class ClusterSelfTest
                 && !ContractLedger.PinMatches(settlement, Guid.NewGuid(), leg: true)
                 && !ContractLedger.PinMatches(settlement, Guid.NewGuid(), leg: false),
             "the settlement's own answer is pinned, other operations are not"
+        );
+        // Store payments (SE-2499): the legs the World Authority runs for a payment whose node is gone.
+        string Legs(StorePaymentOrphans.Awaiting payment) =>
+            string.Join(
+                ",",
+                StorePaymentOrphans
+                    .Completion(payment)
+                    .Select(leg =>
+                        leg.Name
+                        + ":"
+                        + leg.Kind
+                        + ":"
+                        + leg.Owner
+                        + ":"
+                        + leg.Amount
+                        + (leg.OnlyIfCreditRefused ? "?" : "")
+                    )
+            );
+        var async = new StorePaymentOrphans.Awaiting(
+            Guid.NewGuid(),
+            "node-1",
+            true,
+            11,
+            100,
+            22,
+            100,
+            now,
+            Reserved: true
+        );
+        Check(
+            Legs(async) == "credit:Change:22:100,refund:Change:11:100?",
+            "async, reserved: the payee is credited, the payer refunded only if the credit is refused: "
+                + Legs(async)
+        );
+        Check(
+            Legs(async with { Reserved = false }) == "clawback:Collect:11:100,credit:Change:22:100",
+            "async, reserve refused: clawed back, then credited: "
+                + Legs(async with { Reserved = false })
+        );
+        Check(
+            Legs(async with { Reserved = false, Clawed = true }) == "credit:Change:22:100",
+            "async, clawed back already: only the credit"
+        );
+        Check(
+            Legs(async with { CreditRefused = true }) == "refund:Change:11:100",
+            "async, credit refused: the refund"
+        );
+        var blocking = async with { Async = false, Payee = 0, Credit = 0 };
+        Check(
+            Legs(blocking) == "refund:Change:11:100",
+            "blocking, reserved without a credit: the payer gets the money back"
+        );
+        Check(
+            Legs(blocking with { Payee = 22, Credit = 100, CreditRefused = true })
+                == "refund:Change:11:100",
+            "blocking, credit refused: the refund"
+        );
+        Check(
+            Legs(blocking with { Reserved = false }) == "",
+            "blocking, nothing reserved: nothing to do"
         );
     }
 }
