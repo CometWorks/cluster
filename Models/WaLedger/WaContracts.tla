@@ -23,7 +23,7 @@ CONSTANTS
     SettleByOwner,  \* TRUE: proposed fix, see README finding F4. FALSE: the integration branch.
     LegIds,         \* TRUE: a replayed transition sends its reward leg under the same operation id
                     \* (SE-2334, and the integration branch's journaled legs). FALSE: a new one.
-    SettleAfterJournal, \* TRUE: the SE-2209 fix on #255's branch (13f93601): SettleGateEnd queues the
+    SettleAfterJournal, \* TRUE: the SE-2209 fix (13f93601, PR 255, in 0.3.63): SettleGateEnd queues the
                        \* async settlement after the transition's legs are journaled.
     FailedIdRestarts,  \* TRUE: a crashed node comes back on its own data root and journal. FALSE: node
                        \* control (SE-2499): the Registry retires the failed id, a new id starts on an

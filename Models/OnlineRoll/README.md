@@ -5,7 +5,7 @@ move to a candidate one at a time. The World Authority moves by a swap onto the 
 admits a node only on a revision it admits. Two revisions: `old`, the deployment's at the start, and `new`, the
 candidate. One roll per behavior.
 
-Sources: cluster main dcb85fbd (PR 326, PR 363), `ClusterRegistry/ManagedRoll.cs`, `WorldAuthoritySwap.cs`,
+Sources: the 0.3.63 release tree (6b8cef04, on main dcb85fbd: PR 326, PR 363), `ClusterRegistry/ManagedRoll.cs`, `WorldAuthoritySwap.cs`,
 `Docs/Gateway/ManagedDeployment.md` "Roll", `Docs/Gateway/WorldAuthoritySwap.md`; Quasar `Quasar.Host/NodeActualizer.cs`
 (the standby restart).
 

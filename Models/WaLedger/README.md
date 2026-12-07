@@ -259,7 +259,7 @@ a little from run to run.
 | `ContractsAsyncWrongSettler.cfg` | Async, offer | C4 violated (F4) | 2,024, 935 | 2 s |
 | `ContractsAsyncFixed.cfg` | `ContractsAsync.cfg` with `SettleByOwner` | C2, C3, C4 hold | 630,043, 211,212 | 6 s |
 | `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc, `SettleByOwner`, `SettleAfterJournal` | L1, L2 hold | 238,339, 82,100 | 14 s |
-| `ContractsAsyncSettleEarly.cfg` | the same without `SettleAfterJournal` (the 0.3.62 tree) | violates `AdmittedIsPaid` (SE-2209 review) | 520,537, 168,194 | 18 s |
+| `ContractsAsyncSettleEarly.cfg` | the same without `SettleAfterJournal` (0.3.62, before PR 255) | violates `AdmittedIsPaid` (SE-2209 review) | 520,537, 168,194 | 18 s |
 | `ContractsAsyncRetiredId.cfg` | `ContractsAsyncLive.cfg` without `FailedIdRestarts` (node control) | violates `AdmittedIsPaid` (SE-2499) | 193,067, 65,579 | 11 s |
 | `ContractsAsyncRetiredIdFixed.cfg` | the same with `OrphanReplay` (the async gate entries take this path once main is merged into PR 255) | L1, L2, C3 hold | 198,865, 66,743 | 11 s |
 
@@ -362,13 +362,13 @@ answer (`SettleGate.Guard`), not by the queue, so a pipelined outbox must keep t
 ## SE-2209: the async settlement and its legs (2026-12-07)
 
 `TrySettleAsync` journals the settlement's gate. The game thread then runs vanilla's transition,
-which journals the reward leg. In the 0.3.62 tree the settlement is queued on the outbox in
+which journals the reward leg. In 0.3.62, before PR 255, the settlement is queued on the outbox in
 `TrySettleAsync`, so the outbox could send it and have it admitted before the leg was on disk. A
 node crash in that gap leaves the WA's contract settled, a restored gate with no leg, and nobody
 to pay the reward: `ContractsAsyncSettleEarly.cfg` breaks `AdmittedIsPaid` (SE-2334's loss on the
 async path).
 
-The fix on PR 255's branch (13f93601) queues nothing in `TrySettleAsync`. The gate holds what the
+The fix (13f93601, PR 255, in the 0.3.63 tree) queues nothing in `TrySettleAsync`. The gate holds what the
 transition queues on the WA outbox. `SettleGateEnd`, the Finish/Fail finalizer, runs after the
 legs are journaled (also on an exception) and queues the settlement first, with the held work
 behind it. Nothing waits on the worker, and a transition that never ends sends nothing. The
