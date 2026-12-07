@@ -11,6 +11,7 @@ The World Authority hands the settlement to a live node (``contract_settle_orpha
 
 from __future__ import annotations
 
+import json
 import random
 import time
 
@@ -20,6 +21,7 @@ from scenarios_blocks import _identity
 from scenarios_contract_origin import _capture
 from scenarios_contracts import COLLATERAL, REWARD, _block_grid, _Ledger
 from scenarios_core import _lines
+from scenarios_ext import node_self_test
 from scenarios_recovery import RECOVERY_TIMEOUT
 from scenarios_wa_ops import _poll, _require, _try
 
@@ -32,6 +34,12 @@ def p3_con_settle_replaced(bench) -> None:
     bench.start_cluster()
     bench.quiesce()
     bench.cluster.post("/automatic/pause")
+    selftest = node_self_test(bench, "contract-orphans")
+    bench.check(
+        "node self-test contract-orphans (who replays an orphaned settlement)",
+        selftest.get("ok") is True and selftest.get("ran") == ["contract-orphans"],
+        json.dumps(selftest)[:400],
+    )
     ledger = _Ledger(bench)
     suffix = random.randrange(10**6)
     poster = _identity(bench, f"se2499-poster-{suffix}")
