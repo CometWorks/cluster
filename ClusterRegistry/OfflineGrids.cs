@@ -9,7 +9,8 @@ namespace ClusterRegistry;
 /// Owners = the grid's big owners. A null fact is unknown: a row read back from a Final has no live blocks to ask.
 /// Group = the smallest entity id of the grid's physical group (connectors and landing gear too). Powered = a functional
 /// working power source (a charged battery, a fueled producer, any other). Functional = a functional terminal block.
-/// Station = a registered faction station.
+/// Station = a registered faction station. Usage = what its blocks count against their builders' block limits, null while not
+/// known (SE-2021).
 /// </summary>
 internal sealed record OfflineGrid(
     [property: JsonPropertyName("id")] long Id,
@@ -30,8 +31,53 @@ internal sealed record OfflineGrid(
     [property: JsonPropertyName("p"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         bool? Powered = null,
     [property: JsonPropertyName("t"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        bool? Station = null
+        bool? Station = null,
+    [property: JsonPropertyName("u"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        OfflineUsage[]? Usage = null
 );
+
+/// <summary>
+/// SE-2021: what one builder's blocks add to the block limits, as MySlimBlock.AddAuthorship counts them: PCU (the definition's
+/// for a functional block, 1 for one under construction), blocks, and the blocks of each type the world limits by type.
+/// The World Authority adds an offline partition's usage to the PCU ledger, since its grids are loaded on no node.
+/// </summary>
+internal sealed record OfflineUsage(
+    [property: JsonPropertyName("i")] long Builder,
+    [property: JsonPropertyName("p")] int Pcu,
+    [property: JsonPropertyName("b")] int Blocks,
+    [property: JsonPropertyName("t"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        Dictionary<string, int>? Types = null
+)
+{
+    /// <summary>A row's usage summed per builder; null while any of its grids' usage is unknown.</summary>
+    public static OfflineUsage[]? Total(OfflineGrid[]? grids) =>
+        grids == null || grids.Any(grid => grid.Usage == null)
+            ? null
+            :
+            [
+                .. grids
+                    .SelectMany(grid => grid.Usage!)
+                    .GroupBy(usage => usage.Builder)
+                    .OrderBy(builder => builder.Key)
+                    .Select(builder => new OfflineUsage(
+                        builder.Key,
+                        builder.Sum(usage => usage.Pcu),
+                        builder.Sum(usage => usage.Blocks),
+                        builder
+                            .Where(usage => usage.Types != null)
+                            .SelectMany(usage => usage.Types!)
+                            .GroupBy(type => type.Key, StringComparer.Ordinal)
+                            .ToDictionary(
+                                type => type.Key,
+                                type => type.Sum(x => x.Value),
+                                StringComparer.Ordinal
+                            )
+                            is { Count: > 0 } types
+                            ? types
+                            : null
+                    )),
+            ];
+}
 
 /// <summary>A grid with the offline row it is in, as GET /registry/partitions/offline/grids answers.</summary>
 internal sealed record OfflineGridRow(
@@ -79,7 +125,8 @@ internal sealed partial class GatewayRegistry
             );
     }
 
-    /// <summary>The saves of the next rows whose grids aren't known, after a partition id: the caller walks them round.</summary>
+    /// <summary>The saves of the next rows whose grids, or their usage (SE-2021), aren't known, after a partition id: the caller
+    /// walks them round.</summary>
     public SaveId[] OfflineGridsMissing(ulong after, int limit)
     {
         lock (_lock)
@@ -87,7 +134,9 @@ internal sealed partial class GatewayRegistry
             SaveId[] missing =
             [
                 .. _state
-                    .OfflinePartitions.Values.Where(row => row.Grids == null)
+                    .OfflinePartitions.Values.Where(row =>
+                        row.Grids == null || row.Grids.Any(grid => grid.Usage == null)
+                    )
                     .Select(row => row.Save)
                     .OrderBy(x => x.Partition),
             ];
@@ -101,18 +150,43 @@ internal sealed partial class GatewayRegistry
         }
     }
 
-    /// <summary>A node read the grids of a row from its Final. A row that has since woken, or gone offline again, stays as it is.</summary>
+    /// <summary>A node read the grids of a row from its Final. A row that has since woken, or gone offline again, stays as it is.
+    /// A row whose grids are known takes only the usage they lack (SE-2021: rows frozen before the offers carried it), so the
+    /// facts only a live grid can tell stay. A grid the Final doesn't have counts nothing.</summary>
     public bool SetOfflineGrids(OfflineGridsRequest request)
     {
         lock (_lock)
         {
             if (
                 !_state.OfflinePartitions.TryGetValue(request.Partition, out OfflinePartition? row)
-                || row.Grids != null
                 || row.Save != new SaveId(request.Partition, request.Generation, request.Sequence)
             )
                 return false;
-            row.Grids = request.Grids;
+            if (row.Grids == null)
+                row.Grids = request.Grids;
+            else if (row.Grids.Any(grid => grid.Usage == null))
+            {
+                Dictionary<long, OfflineUsage[]?> read = request
+                    .Grids.GroupBy(grid => grid.Id)
+                    .ToDictionary(grid => grid.Key, grid => grid.First().Usage);
+                if (read.Values.Any(usage => usage == null))
+                    return false;
+                row.Grids =
+                [
+                    .. row.Grids.Select(grid =>
+                        grid.Usage != null
+                            ? grid
+                            : grid with
+                            {
+                                Usage = read.GetValueOrDefault(grid.Id) ?? [],
+                            }
+                    ),
+                ];
+            }
+            else
+                return false;
+            // The table carries the rows' usage now: the World Authority's poll sees it
+            _state.OfflineRevision++;
             Persist();
             return true;
         }

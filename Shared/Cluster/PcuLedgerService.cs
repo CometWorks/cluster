@@ -20,6 +20,12 @@ namespace ClusterPlugin;
 /// Enforcement stays local and advisory-fresh: a verdict can be up to a report cycle stale, so two nodes racing
 /// the last sliver of a cap can still both pass - the same window vanilla accepts between check and build. The
 /// ledger bounds the error to one cycle of building instead of letting the caps diverge without bound.
+/// <para>
+/// SE-2021: grids in offline partitions are loaded on no node, and the game took their blocks off the limits when they
+/// closed for the freeze. The World Authority adds the usage the offline rows recorded at the freeze as one more origin,
+/// <see cref="OfflineOrigin"/>, until a load drops the row. While the loading node already reports the grids and the row has
+/// not dropped yet, they count twice for a few seconds: a verdict errs strict, never lets a player past the cap.
+/// </para>
 /// </summary>
 public static class PcuLedgerService
 {
@@ -38,6 +44,12 @@ public static class PcuLedgerService
     private static readonly Dictionary<string, StampedReport> Reports = new(StringComparer.Ordinal);
     private static readonly string Node =
         Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? string.Empty;
+
+    /// <summary>The origin of the offline partitions' usage in the merge. Never a node id: those are node names.</summary>
+    internal const string OfflineOrigin = "offline:partitions";
+
+    private static PcuUsageEntry[] m_offline = Array.Empty<PcuUsageEntry>();
+    private static int m_offlineUnknown;
 
     private sealed record StampedReport(double Received, PcuUsageEntry[] Pools);
 
@@ -79,11 +91,18 @@ public static class PcuLedgerService
         if (ClusterRuntime.IsWorldAuthority)
         {
             // The World Authority loads no grids, so it contributes no usage of its own.
+            (OfflinePartitionService.BuilderUsage[] usage, int unknown) =
+                OfflinePartitionService.Usage();
+            PcuUsageEntry[] offline = Pools(usage);
             lock (Sync)
+            {
                 Reports[Node] = new StampedReport(
                     ClusterRuntime.LocalMilliseconds,
                     Array.Empty<PcuUsageEntry>()
                 );
+                m_offline = offline;
+                m_offlineUnknown = unknown;
+            }
             PublishMerged();
         }
         else
@@ -148,6 +167,7 @@ public static class PcuLedgerService
                 key,
                 remotePcuBuilt = remotePcu,
                 remoteBlocksBuilt = remoteBlocks,
+                offlineRowsWithoutUsage = m_offlineUnknown,
                 nodes = m_merged
                     .Select(entry => new
                     {
@@ -161,6 +181,33 @@ public static class PcuLedgerService
                     })
                     .ToArray(),
             };
+    }
+
+    /// <summary>
+    /// SE-2021: the offline rows' usage per builder, summed into the pools the builders' limits count in. Game thread: the keys
+    /// read factions and identities. Usage of a builder whose pool is node-local (an NPC) or unknown counts nowhere, as for a
+    /// loaded grid.
+    /// </summary>
+    internal static PcuUsageEntry[] Pools(IEnumerable<OfflinePartitionService.BuilderUsage> usage)
+    {
+        var pools = new Dictionary<long, PcuUsageEntry>();
+        foreach (OfflinePartitionService.BuilderUsage builder in usage)
+        {
+            if (!TryResolveKey(builder.Builder, out long key))
+                continue;
+            PcuUsageEntry pool = pools.TryGetValue(key, out PcuUsageEntry existing)
+                ? existing
+                : new PcuUsageEntry(key, 0, 0, new Dictionary<string, int>(StringComparer.Ordinal));
+            if (builder.Types != null)
+                foreach ((string type, int count) in builder.Types)
+                    pool.TypeBuilt[type] = pool.TypeBuilt.GetValueOrDefault(type) + count;
+            pools[key] = pool with
+            {
+                PcuBuilt = pool.PcuBuilt + builder.Pcu,
+                BlocksBuilt = pool.BlocksBuilt + builder.Blocks,
+            };
+        }
+        return pools.Values.OrderBy(pool => pool.Key).ToArray();
     }
 
     /// <summary>
@@ -266,6 +313,9 @@ public static class PcuLedgerService
                 entry => entry.Value.Pools,
                 StringComparer.Ordinal
             );
+            // Never expires like a node's report: the rows can't change while offline, and a failed poll keeps the last ones
+            if (m_offline.Length != 0)
+                m_merged[OfflineOrigin] = m_offline;
             payload = JsonSerializer.Serialize(
                 new PcuLedgerSnapshot(
                     m_merged
