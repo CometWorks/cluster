@@ -572,6 +572,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && DateTime.UtcNow - reports.At <= TimeSpan.FromSeconds(30)
                     ? reports.Reports.ToDictionary(x => x.Node, x => x.Report.SimulationRatio)
                     : null;
+            _registry.DormantNodes = () =>
+                _lastPartitionReports is { } reports
+                && DateTime.UtcNow - reports.At <= TimeSpan.FromSeconds(30)
+                    ? reports
+                        .Reports.Where(x => x.Report.Partitions.Length == 0)
+                        .Select(x => x.Node)
+                        .ToHashSet()
+                    : null;
             // T-0321 P4: lease hold for remote nodes inside the configured network windows (off unless configured).
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
             if (_registry.LeaseHold is { } hold)
@@ -8605,6 +8613,21 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 // #1318 (GlobalJournal.cs): the World Authority's commands, journaled before it answers them.
+                // SE-2414: an append meant for another Gateway process finds a journal without the entries before it.
+                string? instance = context.Request.QueryString["instance"];
+                if (!string.IsNullOrEmpty(instance) && instance != GatewayInstanceId)
+                {
+                    WriteJson(
+                        context,
+                        412,
+                        new
+                        {
+                            instance = GatewayInstanceId,
+                            error = "This Gateway process does not hold the journal of " + instance,
+                        }
+                    );
+                    return;
+                }
                 WriteJson(
                     context,
                     200,
@@ -8614,8 +8637,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             Required(context, "node"),
                             long.Parse(Required(context, "epoch")),
                             long.Parse(Required(context, "generation")),
-                            ReadJson<GlobalJournalAppend>(context).Entries ?? []
+                            ReadJson<GlobalJournalAppend>(context).Entries ?? [],
+                            long.Parse(context.Request.QueryString["droppedThrough"] ?? "0")
                         ),
+                        instance = GatewayInstanceId,
                     }
                 );
                 return;
@@ -8627,12 +8652,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 // Not redacted: the replacement replays these payloads and results as they were, like the global save holding them.
+                GlobalJournalPage page = _registry.GlobalJournal(
+                    long.Parse(context.Request.QueryString["after"] ?? "0")
+                );
                 WriteJson(
                     context,
                     200,
-                    _registry.GlobalJournal(
-                        long.Parse(context.Request.QueryString["after"] ?? "0")
-                    ),
+                    new
+                    {
+                        page.Entries,
+                        page.DroppedThrough,
+                        Instance = GatewayInstanceId,
+                    },
                     redact: false
                 );
                 return;

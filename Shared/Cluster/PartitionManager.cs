@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Sandbox;
 using Sandbox.Engine.Physics;
 using Sandbox.Game.Entities;
@@ -603,12 +605,17 @@ internal sealed class PartitionManager
             gameNow
         );
         // SE-2039: a layout the pass dropped as empty was destroyed unless the cluster closed a member itself, or a
-        // member is still alive outside the census (not saved, so not a member).
+        // member is still alive outside the census and still saved (a pilot in a cockpit of another layout).
+        // SE-2458: a dead character is alive but no longer saved (MyCharacter.Die sets Save false), so it does not
+        // count. A player who stored his ship in the Hangar and died in its partition before the next save left the
+        // row with the save that held the ship; the drain released it and the recovery put the ship back beside the
+        // Hangar copy.
         foreach (PartitionMembership.Layout emptied in m_membership.Emptied)
             if (
                 !emptied.Members.Any(member =>
                     m_movedOut.Contains(member)
                     || MyEntities.TryGetEntityById(member, out MyEntity alive)
+                        && alive.Save
                         && !alive.MarkedForClose
                         && !alive.Closed
                 )
@@ -922,6 +929,9 @@ internal sealed class PartitionManager
     {
         IReadOnlyCollection<Partition> evaluated = Evaluate();
         SampleSimLoad(evaluated);
+        RefreshBridges(evaluated);
+        int costTop = ClusterConfig.GetInt("partition.costTop");
+        Dictionary<long, double> memberCosts = Volatile.Read(ref m_memberCostUs);
         ClientPartition[] routes = ClientPartitions(evaluated);
         var remoteUsers = RemoteUse.Capture(evaluated);
         // One pass over the routes instead of re-scanning them per partition, and one PCU walk per partition
@@ -935,7 +945,7 @@ internal sealed class PartitionManager
             evaluated.Select(partition =>
                 string.Format(
                     CultureInfo.InvariantCulture,
-                    "{{\"id\":{0},\"memberCount\":{1},\"anchored\":{2},\"fenced\":{12},\"fast\":{16},\"fastSpeed\":{17:R},\"sphere\":{{\"x\":{3:R},\"y\":{4:R},\"z\":{5:R},\"radius\":{6:R}}},\"maxMemberSpeed\":{7:R},\"pcu\":{10},\"estimatedSnapshotBytes\":{11},\"simLoadUs\":{14},\"clients\":[{8}],\"members\":[{9}],\"seated\":[{15}],\"memberSpheres\":[{13}],\"npc\":[{18}],\"remoteUsers\":[{19}]{20}}}",
+                    "{{\"id\":{0},\"memberCount\":{1},\"anchored\":{2},\"fenced\":{12},\"fast\":{16},\"fastSpeed\":{17:R},\"sphere\":{{\"x\":{3:R},\"y\":{4:R},\"z\":{5:R},\"radius\":{6:R}}},\"maxMemberSpeed\":{7:R},\"pcu\":{10},\"estimatedSnapshotBytes\":{11},\"simLoadUs\":{14},\"clients\":[{8}],\"members\":[{9}],\"seated\":[{15}],\"memberSpheres\":[{13}],\"npc\":[{18}],\"remoteUsers\":[{19}],\"cost\":[{20}],\"bridge\":{21}{22}}}",
                     partition.Id,
                     partition.Members.Count,
                     partition.Anchored.ToString().ToLowerInvariant(),
@@ -965,6 +975,8 @@ internal sealed class PartitionManager
                     remoteUsers.TryGetValue(partition.Id, out var users)
                         ? string.Join(',', users)
                         : string.Empty,
+                    MemberCosts.TopJson(partition.Members, memberCosts, costTop),
+                    BridgeJson(partition.Id),
                     !grids ? string.Empty
                         : partition.HasPending ? ",\"grids\":null"
                         : ",\"grids\":[" + OfflineGridRows.RowsJson(partition.Members) + "]"
@@ -1039,6 +1051,14 @@ internal sealed class PartitionManager
     private long m_lastSampleStamp;
     private long m_lastPhysTicks;
 
+    // SE-2483: each member's measured cost, us/s, smoothed like the partition's; replaced whole per sample.
+    private Dictionary<long, double> m_memberCostUs = new Dictionary<long, double>();
+
+    /// <summary>SE-2483: an entity's measured simulation cost on this node, us/s (EMA ~10 s), -1 when it is not a
+    /// partition member here or not sampled yet. Any thread.</summary>
+    public double MemberCostUs(long entityId) =>
+        Volatile.Read(ref m_memberCostUs).TryGetValue(entityId, out double value) ? value : -1;
+
     /// <summary>The smoothed measured load of a partition for diag display; 0 until sampled.
     /// Refreshed by ReportJson (the balancer's poll), merely read here.</summary>
     public long SimLoadUs(ulong id) =>
@@ -1107,6 +1127,10 @@ internal sealed class PartitionManager
             (double, int)
         >(evaluated.Count);
         Dictionary<long, long> seenTicks = new Dictionary<long, long>(m_lastSimTicks.Count);
+        // SE-2483: the same per member, for the per-grid cost.
+        List<(long Id, double Ticks, bool Active)> memberRows = new List<(long, double, bool)>(
+            m_lastSimTicks.Count
+        );
         double totalActiveBodies = 0;
         foreach (Partition partition in evaluated)
         {
@@ -1120,10 +1144,12 @@ internal sealed class PartitionManager
                 seenTicks[member] = ticks;
                 // No previous sample (fresh spawn or a just-imported copy): its counter IS the
                 // delta - the entity accumulated everything since it appeared here.
-                updateTicks +=
-                    ticks - (m_lastSimTicks.TryGetValue(member, out long last) ? last : 0);
-                if (entity.Physics != null && entity.Physics.IsActive)
+                long delta = ticks - (m_lastSimTicks.TryGetValue(member, out long last) ? last : 0);
+                updateTicks += delta;
+                bool active = entity.Physics != null && entity.Physics.IsActive;
+                if (active)
                     activeBodies++;
+                memberRows.Add((member, delta, active));
             }
             raw[partition.Id] = (updateTicks, activeBodies);
             totalActiveBodies += activeBodies;
@@ -1201,8 +1227,198 @@ internal sealed class PartitionManager
         }
         foreach (ulong stale in m_simLoadUs.Keys.Where(id => !raw.ContainsKey(id)).ToArray())
             m_simLoadUs.Remove(stale);
+
+        // SE-2483: per member, the measured terms only (its own updates with its blocks', subparts' and PB scripts',
+        // which the SimCost patches charge to it, and its physics share), without the remainder spread by count:
+        // that share is the same for every member and says nothing about which one costs.
+        Volatile.Write(
+            ref m_memberCostUs,
+            MemberCosts.Smooth(
+                m_memberCostUs,
+                memberRows,
+                physDeltaTicks,
+                totalActiveBodies,
+                ticksToUsPerSecond,
+                alpha
+            )
+        );
         m_lastSampleStamp = stamp;
         m_lastPhysTicks = physTicks;
+    }
+
+    // ---- SE-2483: per-grid cost and bridge members --------------------------------------------------
+    // Both go into the partition report (Docs/Gateway/NodeAPI.md, "Partition report") for the cleanup under load
+    // (SE-2484), the Hangar move of a player's bridging grid (SE-2486) and the /grids screen (SE-2485). The
+    // Octahedron plugin reads them in-process through two AppDomain slots, BCL delegates as NpcCensusService's.
+
+    /// <summary><c>Func&lt;long, double&gt;</c>: <see cref="MemberCostUs"/>.</summary>
+    public const string GridCostSlot = "CometWorks.Cluster.GridCost.v1";
+
+    /// <summary><c>Func&lt;long[]&gt;</c>: <see cref="BridgeMembers"/>.</summary>
+    public const string BridgesSlot = "CometWorks.Cluster.Bridges.v1";
+
+    /// <summary>An overloaded partition's bridge: why it was looked for ("members" over partition.oversizeMembers,
+    /// "load" over partition.bridgeLoadUs), the cut distance, what PartitionBridges found, and when (local s).</summary>
+    private sealed record Bridge(
+        string Reason,
+        double CutDistance,
+        PartitionBridges.Result Result,
+        double At
+    );
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, Bridge> m_bridges =
+        new System.Collections.Concurrent.ConcurrentDictionary<ulong, Bridge>();
+    private int m_bridgeRunning;
+
+    internal void InstallSlots()
+    {
+        AppDomain.CurrentDomain.SetData(GridCostSlot, (Func<long, double>)MemberCostUs);
+        AppDomain.CurrentDomain.SetData(BridgesSlot, (Func<long[]>)BridgeMembers);
+    }
+
+    /// <summary>SE-2483: the bridge members of this node's overloaded partitions, as of the last report. Any thread.</summary>
+    public long[] BridgeMembers() =>
+        m_bridges.Values.SelectMany(x => x.Result.Members).Distinct().ToArray();
+
+    private string BridgeJson(ulong partition)
+    {
+        if (!m_bridges.TryGetValue(partition, out Bridge bridge))
+            return "null";
+        PartitionBridges.Result found = bridge.Result;
+        return string.Format(
+            CultureInfo.InvariantCulture,
+            "{{\"reason\":\"{0}\",\"cutDistance\":{1:R},\"members\":[{2}],\"cores\":[{3}],\"keep\":{{\"members\":{4},\"us\":{5}}},\"shed\":{{\"members\":{6},\"us\":{7}}},\"ageS\":{8:R}}}",
+            bridge.Reason,
+            bridge.CutDistance,
+            string.Join(',', found.Members),
+            string.Join(',', found.Cores),
+            found.Keep.Members,
+            (long)Math.Round(found.Keep.CostUs),
+            found.Shed.Members,
+            (long)Math.Round(found.Shed.CostUs),
+            Math.Round(ClusterRuntime.LocalMilliseconds / 1000.0 - bridge.At, 1)
+        );
+    }
+
+    /// <summary>
+    /// SE-2483: keeps a bridge for every overloaded partition, at most partition.bridgeSeconds old. The members'
+    /// geometry is read here on the game thread (a few us per member); PartitionBridges.Find runs on the thread
+    /// pool, one batch at a time, as a 1000-member partition takes ~40 ms. The report carries the last result.
+    /// </summary>
+    private void RefreshBridges(IReadOnlyCollection<Partition> evaluated)
+    {
+        int oversize = ClusterConfig.GetInt("partition.oversizeMembers");
+        long loadUs = ClusterConfig.GetInt("partition.bridgeLoadUs");
+        double seconds = ClusterConfig.GetInt("partition.bridgeSeconds");
+        double now = ClusterRuntime.LocalMilliseconds / 1000.0;
+        Dictionary<ulong, string> overloaded = new Dictionary<ulong, string>();
+        foreach (Partition partition in evaluated)
+        {
+            if (oversize > 0 && partition.Members.Count > oversize)
+                overloaded[partition.Id] = "members";
+            else if (loadUs > 0 && SimLoadUs(partition.Id) > loadUs)
+                overloaded[partition.Id] = "load";
+        }
+        foreach (ulong gone in m_bridges.Keys.Where(id => !overloaded.ContainsKey(id)).ToArray())
+            m_bridges.TryRemove(gone, out _);
+        Partition[] due = evaluated
+            .Where(x =>
+                overloaded.TryGetValue(x.Id, out string reason)
+                && !(
+                    m_bridges.TryGetValue(x.Id, out Bridge last)
+                    && last.Reason == reason
+                    && now - last.At < seconds
+                )
+            )
+            .ToArray();
+        if (due.Length == 0 || Interlocked.CompareExchange(ref m_bridgeRunning, 1, 0) != 0)
+            return;
+        double sync = MyLayers.GetSyncDistance();
+        double split = SplitDistance(sync);
+        double floor = m_membership.OversizeSplitFloor;
+        Dictionary<long, double> costs = Volatile.Read(ref m_memberCostUs);
+        var work = due.Select(partition =>
+            {
+                Dictionary<long, MyEntity> entities = new Dictionary<long, MyEntity>();
+                foreach (long member in partition.Members)
+                    if (
+                        MyEntities.TryGetEntityById(member, out MyEntity entity)
+                        && entity.PositionComp != null
+                    )
+                        entities[member] = entity;
+                Dictionary<long, long> groups = AtomicGroups(entities);
+                string reason = overloaded[partition.Id];
+                return (
+                    partition.Id,
+                    Reason: reason,
+                    // The distance the split pass would cut it at: the oversize floor for a partition over the
+                    // member cap (PartitionMembership.SplitGroups), the split distance otherwise.
+                    Cut: reason == "members" && floor > sync && floor < split ? floor : split,
+                    Members: entities
+                        .Select(x =>
+                        {
+                            BoundingSphereD sphere = BoundingSphereD.CreateFromBoundingBox(
+                                x.Value.PositionComp.WorldAABB
+                            );
+                            return new PartitionMembership.Member(
+                                x.Key,
+                                sphere.Center.X,
+                                sphere.Center.Y,
+                                sphere.Center.Z,
+                                sphere.Radius,
+                                0,
+                                groups[x.Key]
+                            );
+                        })
+                        .ToArray()
+                );
+            })
+            .ToArray();
+        Task.Run(() =>
+        {
+            try
+            {
+                foreach (var item in work)
+                {
+                    long started = Stopwatch.GetTimestamp();
+                    PartitionBridges.Result found = PartitionBridges.Find(
+                        item.Members,
+                        id => costs.TryGetValue(id, out double us) ? us : 0,
+                        item.Cut,
+                        item.Reason == "members"
+                    );
+                    double ms = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
+                    m_bridges.TryGetValue(item.Id, out Bridge before);
+                    m_bridges[item.Id] = new Bridge(item.Reason, item.Cut, found, now);
+                    // One line when a partition's bridge set changes, with what it cost to find.
+                    if (before == null || !before.Result.Members.SequenceEqual(found.Members))
+                        VRage.Utils.MyLog.Default?.WriteLineAndConsole(
+                            string.Format(
+                                CultureInfo.InvariantCulture,
+                                "[ClusterPlugin] partition_bridge partition={0} reason={1} cutM={2:F0} members={3} bridge={4} keep={5} shed={6} computeMs={7:F1}",
+                                item.Id,
+                                item.Reason,
+                                item.Cut,
+                                item.Members.Length,
+                                found.Members.Length == 0 ? "-" : string.Join(',', found.Members),
+                                found.Keep.Members,
+                                found.Shed.Members,
+                                ms
+                            )
+                        );
+                }
+            }
+            catch (Exception exception)
+            {
+                VRage.Utils.MyLog.Default?.WriteLineAndConsole(
+                    "[ClusterPlugin] partition_bridge failed: " + exception
+                );
+            }
+            finally
+            {
+                Volatile.Write(ref m_bridgeRunning, 0);
+            }
+        });
     }
 
     /// <summary>

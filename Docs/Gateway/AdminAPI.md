@@ -38,7 +38,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `GET /admin/v1/capabilities` | protocol version, the operation list this build serves, feature flags, and the caller's own scope |
 | `GET /admin/v1/status` | one Registry-consistent snapshot: lifecycle phase, startup kind, shutdown markers, nodes, executors, World Authority, catalog counts — plus `acceptingPlayers`, server-computed `health` (`Healthy`/`Warning`/`Unhealthy`), stable `reasonCodes[]` (`bootstrapping`, `draining`, `clusterDown`, `paused`, `nodeDead`, `saveFailure`, `globalSaveStale`, `executorSilence`, `globalSpawnFailure`, `spawnFailureAlert`, `capacityShortfall`, `networkIdSpaceLow`), and `observedAt`, so a control plane never decodes internals to judge severity |
 | `GET /admin/v1/plan` | Registry-published NodePlan: slot goals, spawn observations, incumbent actions, failure/retry state |
-| `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness |
+| `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness. `node` is the id the node registered with (`CLUSTER_NODE_ID`), equal to PluginSdk `Context.Node`, and `epoch` is its `Context.Incarnation`. `slotKey` is a deployment label, the node plan slot that observes the node: it may differ from the node id, and is null without a node plan |
 | `GET /admin/v1/world-authority` | WA incarnation: node, epoch, authority generation, lease |
 | `GET /admin/v1/partitions` | read-only partition map (owner node/epoch/generation, lease, recovering, quarantined, retired, `lobby` for the partition in lobby mode) for the UI; partition mutations stay internal |
 | `GET /admin/v1/grids?owner=&partition=&limit=&cursor=` | the grid census: every partition member grid, online and in offline partitions, by big owner and partition, paged by id; see [Grid census](#grid-census) |
@@ -172,7 +172,7 @@ finite hours, CAS/replay, legacy nodes and audit using a private fake node.
 
 ## Grid census
 
-Contract package 0.18.0 adds `GET /admin/v1/grids?owner=&partition=&limit=&cursor=` and
+Contract package 0.19.0 adds `GET /admin/v1/grids?owner=&partition=&limit=&cursor=` and
 `features.gridCensus == "v1"`; wire protocol stays 1. Query scope. DTOs are in `GridCensusContract.cs`.
 
 ```text

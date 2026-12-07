@@ -207,6 +207,14 @@ public static class ClusterConfig
         // partition only whole (an estimated 335 s of lag, never worth it). At 5 km it falls into 51 pieces, the largest
         // 215. A compact base stays whole at any cut. Read every membership pass; a non-negative integer; "0" = off.
         ["partition.oversizeMembers"] = "150",
+        // SE-2483: the partition report lists each partition's this many costliest members ("cost": id and measured
+        // us/s, members under 1 us/s left out); 0 = no list.
+        ["partition.costTop"] = "10",
+        // SE-2483: a partition over partition.oversizeMembers members or over this many measured sim-us/s gets a
+        // "bridge" in the partition report: the fewest members whose removal lets it split. 0 = the load trigger off.
+        ["partition.bridgeLoadUs"] = "300000",
+        // SE-2483: how old a partition's bridge may get before it is computed again, seconds (tests: 1).
+        ["partition.bridgeSeconds"] = "30",
         // T-0319: judge a non-atomic merge on the cores (PartitionMembership.CoresHold): two layouts whose
         // only contact is a piece band-attached to its own core (a traveller between groups) are not
         // merged, so the split rule never has to undo it seconds later. Touching and attached grids merge
@@ -523,6 +531,10 @@ public static class ClusterConfig
         // its Final captured after the last one. "inline" restores creating every entity in the load frame.
         ["recovery.mode"] = "staged",
         ["recovery.activatePerFrame"] = "8",
+        // SE-2432, staged recovery only: "true" freezes each slice's entities as a handover import does and thaws them
+        // together after the last slice, so nothing simulates beside a missing neighbor (a ship on a pad in a later
+        // slice fell, a gear on rock unlocked). "false" restores simulating each slice from its own frame.
+        ["recovery.freeze"] = "true",
         // SE-1317: POST /cluster/grid-delete refuses a grid for this long after its handover commit or recovery load,
         // while its links re-form (T-0254's 60 s). Not the trash's 300 s recovery grace: an offline wake is a recovery
         // load and the woken partition goes offline again before that ends. A bench sets a few seconds.
