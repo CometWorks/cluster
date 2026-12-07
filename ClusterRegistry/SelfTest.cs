@@ -403,6 +403,7 @@ internal static partial class SelfTest
         ("replica-queue", TestReplicaQueue),
         ("save-archive", TestSaveArchive),
         ("snapshot-expiry", TestSnapshotExpiry),
+        ("lease-stall-shield", TestLeaseStallShield),
         ("archive-retention", TestArchiveRetention),
         ("archive-retention-guards", TestArchiveRetentionGuards),
         ("archive-retention-first-sight", TestArchiveRetentionFirstSight),
