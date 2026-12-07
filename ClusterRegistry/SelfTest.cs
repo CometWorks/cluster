@@ -383,6 +383,7 @@ internal static partial class SelfTest
         ("live-process-hold-recovery", TestLiveProcessHoldRecovery),
         ("live-process-hold-host-store", TestLiveProcessHoldHostStore),
         ("handover-reconcile-committed-pruned", TestHandoverReconcileCommittedPruned),
+        ("handover-reconcile-persistence-failed", TestHandoverReconcilePersistenceFailed),
         ("handover-finalization-lease", TestHandoverFinalizationLease),
         ("store-recovery", TestStoreRecovery),
         ("store-growth", TestStoreGrowth),

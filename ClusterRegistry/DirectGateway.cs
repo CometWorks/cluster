@@ -11777,9 +11777,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private async Task ReconcileHandovers()
     {
         GatewayRegistry registry = _registry!;
-        // After a failed write the Registry's memory is ahead of its disk: settle nothing on it (StateDurability.md).
-        if (registry.PersistenceFailed)
-            return;
         NodeRegistration[] nodes = registry.Nodes();
         foreach (HandoverRecord handover in registry.PendingReconciliation())
         {
@@ -11870,7 +11867,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             targetNodeLive,
             sourceGenerationCurrent
         );
-        if (action == ReconciliationAction.Wait)
+        // After a failed write the Registry's memory is ahead of its disk: settle nothing on it (StateDurability.md).
+        // Checked here, after the probes, because a write can fail while they are in flight.
+        if (action == ReconciliationAction.Wait || registry.PersistenceFailed)
             return;
         if (TargetDiedMidHandover(handover, action, targetNodeLive))
             registry.RecordValidationAbort(

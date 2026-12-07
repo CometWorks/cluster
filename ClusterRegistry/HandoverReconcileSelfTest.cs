@@ -646,3 +646,153 @@ internal static partial class SelfTest
         }
     }
 }
+
+internal static partial class SelfTest
+{
+    /// <summary>
+    /// After a failed write the Registry's memory is ahead of its disk, and a restart will reconcile from the disk:
+    /// reconciliation must not act on the memory. The stale-source case above, which aborts and discards the target's
+    /// copy, is run with the store failed first: the pass sends the target nothing and leaves the record Begun.
+    /// </summary>
+    private static void TestHandoverReconcilePersistenceFailed()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException(
+                    "handover-reconcile-persistence-failed: " + what
+                );
+        }
+        string directory = Path.Combine(
+            Path.GetTempPath(),
+            "cluster-reconcile-failed-" + Guid.NewGuid()
+        );
+        int targetPort = FreeTcpPort(),
+            deadPort = FreeTcpPort();
+        var requests = new System.Collections.Concurrent.ConcurrentBag<string>();
+        using var fakeTarget = new HttpListener();
+        fakeTarget.Prefixes.Add($"http://127.0.0.1:{targetPort}/cluster/");
+        fakeTarget.Start();
+        var targetThread = new Thread(() =>
+        {
+            while (fakeTarget.IsListening)
+            {
+                HttpListenerContext context;
+                try
+                {
+                    context = fakeTarget.GetContext();
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                string path = context.Request.Url!.AbsolutePath;
+                requests.Add(path);
+                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(
+                    path.EndsWith("/cluster/status", StringComparison.Ordinal)
+                        ? """{"captured":false,"imported":true,"stateVerified":true,"adopted":false,"clientless":true,"committedGeneration":0,"released":false,"thawed":false,"discarded":false}"""
+                        : "{}"
+                );
+                context.Response.StatusCode = 200;
+                context.Response.ContentType = "application/json";
+                context.Response.OutputStream.Write(bytes);
+                context.Response.Close();
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "Reconcile-Fake-Target",
+        };
+        targetThread.Start();
+        var options = new GatewayOptions(
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, FreeUdpPort()),
+            null,
+            false,
+            null,
+            null,
+            null,
+            directory,
+            TimeSpan.FromSeconds(1),
+            Admission,
+            null,
+            []
+        );
+        using var gateway = new DirectGateway(options);
+        try
+        {
+            GatewayRegistry registry = (GatewayRegistry)
+                typeof(DirectGateway)
+                    .GetField("_registry", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .GetValue(gateway)!;
+            NodeRegistration source = registry.RegisterNode(
+                Join("node-1", "127.0.0.1:27101", Guid.NewGuid()) with
+                {
+                    ControlEndpoint = $"127.0.0.1:{deadPort}",
+                }
+            );
+            NodeRegistration target = registry.RegisterNode(
+                Join("node-2", "127.0.0.1:27102", Guid.NewGuid()) with
+                {
+                    ControlEndpoint = $"127.0.0.1:{targetPort}",
+                }
+            );
+            PartitionOwnership one = registry.ClaimPartition(1, source.Node, source.Epoch, 0);
+            registry.Begin(
+                "h",
+                1,
+                source.Node,
+                source.Epoch,
+                one.Generation,
+                target.Node,
+                target.Epoch
+            );
+            Stopwatch waited = Stopwatch.StartNew();
+            while (waited.Elapsed < TimeSpan.FromSeconds(1.5))
+            {
+                registry.Heartbeat(target.Node, target.Epoch, []);
+                Thread.Sleep(100);
+            }
+            registry.ExpireLeases();
+            Check(!registry.HasLiveNode(source.Node, source.Epoch), "the source is dead");
+            // The store's SQLite connection closes under the Registry, and the next write fails.
+            (
+                (IDisposable)
+                    typeof(GatewayRegistry)
+                        .GetField("_store", BindingFlags.NonPublic | BindingFlags.Instance)!
+                        .GetValue(registry)!
+            ).Dispose();
+            try
+            {
+                registry.Flush();
+            }
+            catch (Exception) { }
+            Check(registry.PersistenceFailed, "the write failed");
+            (
+                (Task)
+                    typeof(DirectGateway)
+                        .GetMethod(
+                            "ReconcileHandovers",
+                            BindingFlags.NonPublic | BindingFlags.Instance
+                        )!
+                        .Invoke(gateway, null)!
+            )
+                .GetAwaiter()
+                .GetResult();
+            Check(
+                requests.All(x => x.EndsWith("/cluster/status", StringComparison.Ordinal)),
+                "the target was only probed: " + string.Join(",", requests)
+            );
+            Check(registry.Get("h")!.State == HandoverState.Begun, "the record stays Begun");
+        }
+        finally
+        {
+            fakeTarget.Stop();
+            try
+            {
+                Directory.Delete(directory, true);
+            }
+            catch (IOException) { }
+        }
+    }
+}
