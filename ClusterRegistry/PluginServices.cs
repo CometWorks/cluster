@@ -439,11 +439,11 @@ internal sealed partial class DirectGateway
             return PluginResult.Failure(PluginResultCode.Unavailable);
         if (!PluginRecordStore.ValidName(request.Plugin))
             return PluginResult.Failure(PluginResultCode.Invalid);
-        if (!_pluginLocates.Accept(request.Plugin, DateTimeOffset.UtcNow))
-            return PluginResult.Failure(PluginResultCode.Capacity);
         // The radius is read and checked; partitionAt=v1 places the centre.
         if (PluginLocate.Sphere(request.Payload) is not var (x, y, z, _))
             return PluginResult.Failure(PluginResultCode.Invalid);
+        if (!_pluginLocates.Accept(request.Plugin, DateTimeOffset.UtcNow))
+            return PluginResult.Failure(PluginResultCode.Capacity);
         return _registry.LocatePlugin(request, PartitionAtNow(x, y, z));
     }
 
