@@ -218,6 +218,8 @@ internal static partial class SelfTest
         ("managed-rotation", TestManagedRotation),
         ("managed-roll", TestManagedRoll),
         ("managed-standby", TestManagedStandby),
+        ("managed-roll-back", TestManagedRollBack),
+        ("managed-roll-gateway-only", TestManagedRollGatewayOnly),
         ("managed-removed-slots", TestManagedRemovedSlots),
         ("managed-configuration-drift", TestManagedConfigurationDrift),
         ("managed-restore", TestManagedRestore),
