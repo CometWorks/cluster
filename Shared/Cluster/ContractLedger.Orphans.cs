@@ -49,7 +49,10 @@ internal static partial class ContractLedger
 
     private const int AwaitingKept = 4096;
     private const double OrphanCheckMilliseconds = 15_000;
-    private static readonly TimeSpan OrphanGrace = TimeSpan.FromSeconds(30);
+
+    // How long an admitted settlement whose epoch is gone waits before another node replays it.
+    private static TimeSpan OrphanGrace =>
+        TimeSpan.FromSeconds(ClusterConfig.GetInt("contracts.orphanGraceSeconds"));
     private static readonly TimeSpan ReplayerPatience = TimeSpan.FromMinutes(2);
 
     // World Authority, by operation.
