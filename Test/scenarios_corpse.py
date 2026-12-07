@@ -80,8 +80,19 @@ def _carry_gold(bench, node: str, body: int) -> None:
     )
 
 
+def _medicals(bench) -> bool:
+    screens = _try(bench.apis[CLIENT_ID].list_screens)
+    return isinstance(screens, list) and any(s.get("type") == "MyGuiScreenMedicals" for s in screens)
+
+
 def _corpse_kept(bench, corpse: int, leg: str) -> None:
     """The corpse stays, with the gold, while the registry runs WATCH_SECONDS passes over both bodies."""
+    # The client learns of the death a moment after the node; respawning before that reads the old body back.
+    _require(
+        bench,
+        f"{leg}: SETUP: the client is on the medical screen",
+        _poll(lambda: _medicals(bench) or None, 30, 0.5) is not None,
+    )
     respawned = bench.wait_spawned(CLIENT_ID)
     body = _body(bench)
     bench.record(f"{leg}-respawned", respawned)
