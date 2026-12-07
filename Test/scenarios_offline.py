@@ -2542,10 +2542,14 @@ def offline_grid_groups(bench):
     head = _poll(lambda: (bench.cluster.node("node-1", f"/rich-test-state?grid={piston[0]}").get("pistons") or [{}])[0].get("topGrid"), 60)
     _require(bench, "the piston has its head grid", bool(head), str(piston))
     piston.append(head)
+    # A connector connects, and a gear locks, only once its partner is in range: asked again until it holds
+    def act_until(grid, action, field, value):
+        return _poll(lambda: bench.cluster.node("node-1", f"/rich-test-act?grid={grid}&action={action}", "POST").get(field) == value, 60)
+
     docked = spawn("connectorpair", 630000)
-    bench.cluster.node("node-1", f"/rich-test-act?grid={docked[0]}&action=connect", "POST")
+    _require(bench, "the pair's connectors are connected", act_until(docked[0], "connect", "status", "Connected"), str(docked))
     locked = spawn("gearpair", 660000)
-    bench.cluster.node("node-1", f"/rich-test-act?grid={locked[0]}&action=gear-lock", "POST")
+    _require(bench, "the pair's gear is locked", act_until(locked[0], "gear-lock", "lockMode", "Locked"), str(locked))
     sets = {"piston": piston, "connector-docked": docked, "gear-locked": locked}
 
     def one_partition(grids):
