@@ -49,7 +49,7 @@ internal sealed record VoxelResetOccupancy(
     /// <summary>PluginSdk LocatePointAsync: the widest D + m of the pass's reports, the envelope a node may simulate an
     /// occupant the pass does not list with; null when no node reported.</summary>
     [JsonIgnore]
-    public double? Simulated { get; init; }
+    public double? WidestEnvelope { get; init; }
 
     /// <summary>What the Gateway has seen of each partition, across passes. Lives as long as the Gateway process.</summary>
     internal sealed class Memory
@@ -190,14 +190,14 @@ internal sealed record VoxelResetOccupancy(
         foreach (ulong gone in memory.UnlistedSince.Keys.Where(x => !alive.Contains(x)).ToArray())
             memory.UnlistedSince.Remove(gone);
         double age = Math.Round(Math.Max(0, (now - reports.At).TotalSeconds), 1);
-        double? simulated = reports.Reports.Max(x =>
+        double? widest = reports.Reports.Max(x =>
             (double?)(x.Report.SyncDistance + x.Report.Margin)
         );
         return missing.Count == 0
             ? new(true, null, age, spheres.ToArray(), remembered, memberless)
             {
                 Occupants = [.. occupants],
-                Simulated = simulated,
+                WidestEnvelope = widest,
             }
             : new(
                 false,
@@ -210,7 +210,7 @@ internal sealed record VoxelResetOccupancy(
             )
             {
                 Occupants = [.. occupants],
-                Simulated = simulated,
+                WidestEnvelope = widest,
             };
     }
 }

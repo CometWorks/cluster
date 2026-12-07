@@ -86,17 +86,8 @@ internal static partial class SelfTest
                 double age = 0,
                 VoxelResetOccupancy.LivePartition[]? live = null
             ) => PluginLocate.Answer(Occupancy(age, live), x, 0, 0, 0, 3000, speed) is not null;
-            PluginResult Locate(double x, long? incarnation = null) =>
-                registry.LocatePlugin(
-                    new PluginRequest
-                    {
-                        Plugin = "example",
-                        Action = "locate",
-                        Node = first.Node,
-                        Incarnation = incarnation ?? first.Epoch,
-                    },
-                    PluginLocate.Answer(Occupancy(), x, 0, 0, 0, 3000, speed)!
-                );
+            PluginResult Locate(double x) =>
+                registry.LocatePlugin(PluginLocate.Answer(Occupancy(), x, 0, 0, 0, 3000, speed)!);
             string Placement(double x)
             {
                 var result = Locate(x);
@@ -113,7 +104,6 @@ internal static partial class SelfTest
             );
             Assert(Placement(1_000_000) == "{\"Coverage\":\"None\",\"Partition\":0,\"Node\":null}");
             Assert(Placement(100_000) == "Unavailable"); // Covered online, but no ready owner.
-            Assert(Locate(1_000, incarnation: first.Epoch + 1).Code == PluginResultCode.Fenced);
 
             // The radius: 42's envelope ends 4010 m out; a sphere of 100 m at 4100 m touches it.
             Assert(
@@ -304,6 +294,23 @@ internal static partial class SelfTest
                         is null
                 );
 
+            // Admission, on the registry's clock, which stands still here: a fenced node's lookups cost the plugin's
+            // budget nothing, then PerPluginPerSecond lookups and Capacity.
+            PluginResultCode Admit(long incarnation) =>
+                registry.AdmitLocate(
+                    new PluginRequest
+                    {
+                        Plugin = "admitted",
+                        Action = "locate",
+                        Node = first.Node,
+                        Incarnation = incarnation,
+                    }
+                );
+            for (int i = 0; i <= PluginLocate.PerPluginPerSecond; i++)
+                Assert(Admit(first.Epoch + 1) == PluginResultCode.Fenced);
+            for (int i = 0; i < PluginLocate.PerPluginPerSecond; i++)
+                Assert(Admit(first.Epoch) == PluginResultCode.Success);
+            Assert(Admit(first.Epoch) == PluginResultCode.Capacity);
             // The budget: PerPluginPerSecond lookups per plugin and PerSecond in all in each second, then Capacity.
             var budget = new PluginRateWindow(
                 PluginLocate.PerPluginPerSecond,

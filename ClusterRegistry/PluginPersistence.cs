@@ -21,8 +21,6 @@ internal sealed partial class GatewayRegistry
     private bool _pluginBaseline;
     private readonly PluginRateWindow _pluginWrites = new(perPlugin: 10, total: 20);
 
-    private bool AcceptPluginWrite(string plugin) => _pluginWrites.Accept(plugin, _clock());
-
     private void EnsurePluginBaseline()
     {
         if (_pluginBaseline)

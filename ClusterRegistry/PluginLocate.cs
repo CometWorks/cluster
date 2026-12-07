@@ -4,7 +4,7 @@ using PluginSdk.Clustering;
 namespace ClusterRegistry;
 
 /// <summary>PluginSdk LocatePointAsync's "locate" (PluginLocateWire) on the Gateway: when a lookup may answer, and the
-/// budget of lookups (DirectGateway's PluginRateWindow), per plugin across the cluster and in all.</summary>
+/// budget of lookups (GatewayRegistry.AdmitLocate), per plugin across the cluster and in all.</summary>
 internal static class PluginLocate
 {
     // Each lookup scans every partition sphere and offline row: milliseconds on a large cluster.
@@ -30,8 +30,8 @@ internal static class PluginLocate
     /// <para>Offline or None: every live partition has a known position (Complete), and no online partition could
     /// have reached the sphere since the pass, moving at <paramref name="maxSpeed"/> (a fast one at its own speed).
     /// Offline rows do not move, unless a node has claimed one. A partition the pass does not list (remembered, or an
-    /// offline row a node may have claimed) is near within the D + m a node may simulate it with (Simulated), not just
-    /// D. A fast partition never covers, as in partitionAt=v1.</para>
+    /// offline row a node may have claimed) is near within the D + m a node may simulate it with (WidestEnvelope), not
+    /// just D. A fast partition never covers, as in partitionAt=v1.</para>
     /// <para>The pass is the last complete one, so while any node is silent it ages for all, and the refused space
     /// grows around every online partition.</para>
     /// </summary>
@@ -45,7 +45,7 @@ internal static class PluginLocate
         double maxSpeed
     )
     {
-        double simulated = occupancy.Simulated ?? syncDistance;
+        double simulated = occupancy.WidestEnvelope ?? syncDistance;
         PartitionAt.Measured[] measured = PartitionAt.Measure(occupancy, x, y, z, radius);
         // Picked among the partitions the pass lists (Envelope) and the offline rows: one only remembered where it was
         // last seen names no simulated space, but still counts as near below.
@@ -77,18 +77,12 @@ internal static class PluginLocate
 
 internal sealed partial class DirectGateway
 {
-    private readonly PluginRateWindow _pluginLocates = new(
-        PluginLocate.PerPluginPerSecond,
-        PluginLocate.PerSecond
-    );
-
     /// <summary>PluginSdk LocatePointAsync, in this order:
     /// <list type="number">
     /// <item>the request (Invalid);</item>
-    /// <item>the caller's node (Fenced), so a fenced node costs neither budget nor geometry;</item>
-    /// <item>the budget (Capacity);</item>
+    /// <item>the caller's node (Fenced), then the budget (Capacity): GatewayRegistry.AdmitLocate;</item>
     /// <item>the geometry, outside the registry lock but for copying its rows (PluginLocate.Answer);</item>
-    /// <item>under the lock, the caller's node again, claims and owners, and the reply (LocatePlugin).</item>
+    /// <item>under the lock, claims and owners, and the reply (LocatePlugin).</item>
     /// </list></summary>
     internal PluginResult LocatePoint(PluginRequest request)
     {
@@ -100,10 +94,8 @@ internal sealed partial class DirectGateway
             || PluginLocateWire.ReadRequest(request.Payload) is not var (x, y, z, radius)
         )
             return PluginResult.Failure(PluginResultCode.Invalid);
-        if (!_registry.LocateCallerReady(request))
-            return PluginResult.Failure(PluginResultCode.Fenced);
-        if (!_pluginLocates.Accept(request.Plugin, DateTimeOffset.UtcNow))
-            return PluginResult.Failure(PluginResultCode.Capacity);
+        if (_registry.AdmitLocate(request) is var admitted and not PluginResultCode.Success)
+            return PluginResult.Failure(admitted);
         return
             OccupancyNow() is { } occupancy
             && PluginLocate.Answer(
@@ -117,56 +109,60 @@ internal sealed partial class DirectGateway
                 LookaheadMaxSpeed
             )
                 is { } found
-            ? _registry.LocatePlugin(request, found)
+            ? _registry.LocatePlugin(found)
             : PluginResult.Failure(PluginResultCode.Unavailable);
     }
 }
 
 internal sealed partial class GatewayRegistry
 {
-    /// <summary>Whether the caller's node may ask: checked before the budget, and again under the lock that answers.</summary>
-    internal bool LocateCallerReady(PluginRequest request)
+    private readonly PluginRateWindow _pluginLocates = new(
+        PluginLocate.PerPluginPerSecond,
+        PluginLocate.PerSecond
+    );
+
+    /// <summary>Whether a lookup may go on: Fenced unless the caller's node is ready, Capacity past the plugin's budget
+    /// (PluginRateWindow), which a fenced node's lookups cost nothing.</summary>
+    internal PluginResultCode AdmitLocate(PluginRequest request)
     {
         lock (_lock)
         {
             EnsurePersistenceHealthy();
-            return PluginNodeReady(request.Node, request.Incarnation);
+            return !PluginNodeReady(request.Node, request.Incarnation) ? PluginResultCode.Fenced
+                : !_pluginLocates.Accept(request.Plugin, _clock()) ? PluginResultCode.Capacity
+                : PluginResultCode.Success;
         }
     }
 
     /// <summary>
-    /// PluginSdk LocatePointAsync ("locate"), once DirectGateway checked the request and found the partition at its
-    /// sphere outside the lock (PluginLocate.Answer): the caller's node is checked as in PluginOperation, then the
-    /// answer is JSON {Coverage: "Online"|"Offline"|"None", Partition, Node} (PluginSdk PluginPointCoverage by name),
-    /// Node the owner's when Online. A covering online partition with no ready owner is Unavailable, and so is any
-    /// answer near an offline row a node has claimed: the row stays until the node reports it loaded, and it is being
-    /// simulated.
+    /// PluginSdk LocatePointAsync ("locate"), once DirectGateway admitted the request and found the partition at its
+    /// sphere outside the lock (PluginLocate.Answer): JSON {Coverage: "Online"|"Offline"|"None", Partition, Node}
+    /// (PluginSdk PluginPointCoverage by name), Node the owner's when Online. A covering online partition with no ready
+    /// owner is Unavailable, and so is any answer near an offline row a node has claimed: the row stays until the node
+    /// reports it loaded, and it is being simulated.
     /// </summary>
-    internal PluginResult LocatePlugin(PluginRequest request, PluginLocate.Found found)
+    internal PluginResult LocatePlugin(PluginLocate.Found found)
     {
         lock (_lock)
-            return LocateCallerReady(request)
-                ? LocateReply(found)
-                : PluginResult.Failure(PluginResultCode.Fenced);
-    }
-
-    private PluginResult LocateReply(PluginLocate.Found found)
-    {
-        if (
-            found.OfflineNear.Any(id =>
-                _state.Partitions.TryGetValue(id, out PartitionOwnership? claimed)
-                && (claimed.Node != null || claimed.Recovering)
+        {
+            if (
+                found.OfflineNear.Any(id =>
+                    _state.Partitions.TryGetValue(id, out PartitionOwnership? claimed)
+                    && (claimed.Node != null || claimed.Recovering)
+                )
             )
-        )
-            return PluginResult.Failure(PluginResultCode.Unavailable);
-        if (found.Coverage != PluginLocateWire.Coverage.Online)
-            return Placement(PluginLocateWire.Reply(found.Coverage, found.Partition, null));
-        var owner = ResolvePluginOwner(
-            new PluginTarget { Kind = PluginTargetKind.Partition, Partition = found.Partition }
-        );
-        return owner.Code == PluginResultCode.Success
-            ? Placement(PluginLocateWire.Reply(found.Coverage, found.Partition, owner.Owner.Node))
-            : PluginResult.Failure(PluginResultCode.Unavailable);
+                return PluginResult.Failure(PluginResultCode.Unavailable);
+            if (found.Coverage != PluginLocateWire.Coverage.Online)
+                return Placement(PluginLocateWire.Reply(found.Coverage, found.Partition, null));
+            var owner = ResolvePluginOwner(
+                new PluginTarget { Kind = PluginTargetKind.Partition, Partition = found.Partition }
+            );
+            return owner.Code == PluginResultCode.Success
+                ? Placement(
+                    PluginLocateWire.Reply(found.Coverage, found.Partition, owner.Owner.Node)
+                )
+                : PluginResult.Failure(PluginResultCode.Unavailable);
+        }
 
         static PluginResult Placement(byte[] payload) =>
             new() { Code = PluginResultCode.Success, Payload = payload };

@@ -130,8 +130,9 @@ internal sealed partial class DirectGateway
     )? _occupancy;
 
     /// <summary>partitionAt=v1's occupancy now, or null without a registry or before the first complete report pass.
-    /// Built again only when the pass, the offline table or the live partitions changed: with the same inputs a build
-    /// differs only in its age.</summary>
+    /// Built again only when the pass, the offline table or the live partitions changed: with the same inputs (the
+    /// Gateway's memory of positions moves only with them) a build differs only in its age,
+    /// which each call sets.</summary>
     private VoxelResetOccupancy? OccupancyNow()
     {
         if (_registry is not { } registry)
