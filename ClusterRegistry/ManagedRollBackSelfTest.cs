@@ -1,0 +1,248 @@
+using Admin = CometWorks.ClusterGateway.AdminContract.V1;
+
+namespace ClusterRegistry;
+
+internal static partial class SelfTest
+{
+    /// <summary>
+    /// SE-2097: a roll round rolled back and a roll round confirmed. Rolling back runs the round in reverse, spares first,
+    /// until every regular slot runs the deployment's revision again; the parked standby World Authority goes back at
+    /// once, and the candidate is refused afterwards. Confirm waits for the World Authority on the candidate and makes
+    /// the candidate the deployment's revision; a Host still on the old bundle may poll, a Gateway restarted from its old
+    /// bundle keeps the confirmed revision, and the next roll replaces the record. Red before SE-2097: there was no
+    /// way back and no confirm, so a recorded candidate blocked every later roll.
+    /// </summary>
+    private static void TestManagedRollBack()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("managed-roll-back: " + what);
+        }
+        const string current = "config",
+            candidate = "config-candidate";
+        ManagedSlot Wa(string node, int port) =>
+            new(node, "host-1", node, "127.0.0.1:" + port, NodeRole.WA);
+        ManagedDeployment deployment = new(
+            current,
+            Guid.NewGuid(),
+            [
+                new("r1", "host-1", "r1", "127.0.0.1:28560", NodeRole.Regular),
+                new("r2", "host-1", "r2", "127.0.0.1:28561", NodeRole.Regular),
+                new("s1", "host-1", "s1", "127.0.0.1:28562", NodeRole.Regular, Spare: true),
+                Wa("wa-1", 28563),
+                Wa("wa-2", 28564),
+            ]
+        );
+
+        // Plays the Hosts and nodes for every step of the round until it ends, every slot respawning on revision.
+        static Admin.RollStatus Drive(RollFleet fleet, string revision)
+        {
+            for (int i = 0; i < 60; i++)
+            {
+                Admin.RollStatus status = fleet.Registry.RollStatus();
+                if (status.State != Admin.RollState.Rolling)
+                    return status;
+                if (status.Step is { } step && fleet.Live(step.Node).Epoch == step.Epoch)
+                {
+                    if (step.Kind == "recycle")
+                        fleet.Drain(step.Node, step.Spare!);
+                    fleet.Respawn(step.Node, revision);
+                }
+                fleet.Tick(3);
+            }
+            throw new InvalidOperationException("managed-roll-back: the round did not end");
+        }
+
+        static bool Conflicts(Action action)
+        {
+            try
+            {
+                action();
+                return false;
+            }
+            catch (RegistryConflictException)
+            {
+                return true;
+            }
+        }
+
+        string root = Path.Combine(
+            Path.GetTempPath(),
+            "cluster-managed-roll-back-" + Guid.NewGuid()
+        );
+        using var fleet = new RollFleet(root, deployment);
+        try
+        {
+            foreach (string node in new[] { "r1", "r2", "s1" })
+                fleet.Register(node, current);
+            fleet.Registry.RegisterNode(
+                Join("wa-1", "127.0.0.1:28563", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                    ClusterConfigHash = current,
+                }
+            );
+            fleet.Revisions["wa-1"] = current;
+            fleet.Beat();
+            fleet.Own(1, "r1");
+            fleet.Own(2, "r2");
+            fleet.Registry.SetHandoverConfig(
+                new Dictionary<string, string?>
+                {
+                    [GatewayRegistry.RotationLifetimeKey] = "0",
+                    [GatewayRegistry.RollSettleKey] = "2",
+                    [GatewayRegistry.RollStepTimeoutKey] = "300",
+                }
+            );
+            fleet.Tick(2);
+            Check(fleet.Registry.Lifecycle().Phase == ClusterPhase.Serving, "the cluster serves");
+            Check(
+                Conflicts(() => fleet.Registry.ConfirmRoll("self-test")),
+                "nothing to confirm without a roll"
+            );
+            Check(
+                Conflicts(() => fleet.Registry.RollBack(new("why"), "self-test")),
+                "nothing to roll back without a roll"
+            );
+
+            // Forward, then back.
+            fleet.Registry.StartRoll(new(candidate), "self-test");
+            Admin.RollStatus status = Drive(fleet, candidate);
+            Check(status.State == Admin.RollState.Rolled, "the round rolls: " + status.State);
+            Check(
+                Conflicts(() => fleet.Registry.ConfirmRoll("self-test")),
+                "confirm waits for the World Authority on the candidate"
+            );
+            Check(
+                Conflicts(() => fleet.Registry.RollBack(new("why"), "self-test")),
+                "a rollback waits until the standby World Authority parks"
+            );
+            fleet.Registry.StandbyPoll(
+                Join("wa-2", "127.0.0.1:28564", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                    ClusterConfigHash = candidate,
+                }
+            );
+            status = fleet.Registry.RollBack(new("test the way back"), "self-test");
+            Check(status is { State: Admin.RollState.Rolling, Back: true }, "the rollback starts");
+            Check(
+                fleet.Registry.AdminNodePlan().Single(x => x.SlotKey == "wa-2").Revision is null,
+                "the parked standby goes back to the deployment's revision at once"
+            );
+            Check(
+                fleet.Registry.RollBack(new("again"), "self-test").Back,
+                "a second rollback call answers the running one"
+            );
+            status = Drive(fleet, current);
+            Check(
+                status.State == Admin.RollState.RolledBack
+                    && status.Current == current
+                    && status
+                        .Slots.Where(x => x.Role == Admin.NodeRole.Regular)
+                        .All(x => x.Assigned == current && x.Running == current),
+                "every regular slot is back on the deployment's revision: "
+                    + string.Join(
+                        ", ",
+                        status.Slots.Select(x => $"{x.Node} {x.Assigned}/{x.Running}")
+                    )
+            );
+            Check(
+                fleet.Registry.AdminNodePlan().All(x => x.Revision is null),
+                "no slot names a revision after the rollback"
+            );
+            Check(
+                fleet.Registry.Partitions().Count(x => x.Node != null) == 2,
+                "no partition is lost"
+            );
+            Check(
+                Conflicts(() =>
+                    fleet.Registry.StandbyPoll(
+                        Join("wa-2", "127.0.0.1:28564", Guid.NewGuid()) with
+                        {
+                            Role = NodeRole.WA,
+                            ClusterConfigHash = candidate,
+                        }
+                    )
+                ),
+                "the rolled back candidate is refused"
+            );
+
+            // Forward again: the rolled back record is replaced. The World Authority swaps onto the candidate.
+            status = fleet.Registry.StartRoll(new(candidate), "self-test");
+            Check(
+                status is { State: Admin.RollState.Rolling, Back: false, StepsDone: 0 },
+                "a new round starts"
+            );
+            Check(
+                Drive(fleet, candidate).State == Admin.RollState.Rolled,
+                "the second round rolls"
+            );
+            fleet.Revisions["wa-1"] = candidate;
+            fleet.Tick(1);
+            Check(
+                Conflicts(() => fleet.Registry.RollBack(new("why"), "self-test")),
+                "a rollback waits for the World Authority to swap back"
+            );
+            // SE-2104: the Gateway was swapped onto the candidate too.
+            fleet.Registry.AuthorizeGatewayRevision(candidate);
+            status = fleet.Registry.ConfirmRoll("self-test");
+            Check(
+                status is { State: Admin.RollState.Confirmed, Current: candidate, From: current },
+                $"the candidate is confirmed: {status.State} {status.Current} from {status.From}"
+            );
+            Check(
+                fleet.Registry.GatewayRevision == null,
+                "the swapped Gateway runs the deployment's own revision now"
+            );
+            Check(
+                fleet.Registry.AdminNodePlan().All(x => x.Revision == candidate),
+                "every slot is assigned the candidate by name"
+            );
+            Check(
+                fleet.Registry.ConfirmRoll("self-test").State == Admin.RollState.Confirmed,
+                "confirm again answers"
+            );
+            fleet.PollAs(current, "wa-2");
+            fleet.PollAs(candidate, "wa-2");
+            Check(
+                Conflicts(() => fleet.PollAs("config-other", "wa-2")),
+                "a Host on a third revision is refused"
+            );
+            fleet.Tick(5);
+            Check(
+                fleet
+                    .Registry.Nodes()
+                    .Where(x => x.State == NodeState.Active)
+                    .All(x => fleet.Revisions[x.Node] == candidate)
+                    && fleet.Registry.Nodes().Count(x => x.State == NodeState.Active) == 4,
+                "nothing is closed after the confirm"
+            );
+
+            // A Gateway restarted from its old bundle, whose deployment file names the old revision.
+            fleet.Restart();
+            status = fleet.Registry.RollStatus();
+            Check(
+                status is { State: Admin.RollState.Confirmed, Current: candidate },
+                $"a Gateway restart keeps the confirmed revision: {status.State} {status.Current}"
+            );
+            status = fleet.Registry.StartRoll(new("config-third"), "self-test");
+            Check(
+                status
+                    is {
+                        State: Admin.RollState.Rolling,
+                        Candidate: "config-third",
+                        Current: candidate
+                    },
+                "the next roll replaces the confirmed record"
+            );
+        }
+        finally
+        {
+            fleet.Dispose();
+            if (Directory.Exists(root))
+                Directory.Delete(root, true);
+        }
+    }
+}
