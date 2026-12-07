@@ -228,6 +228,29 @@ class ManagedPreparationTest(unittest.TestCase):
                             self.assertEqual(concealment_default, {k: concealment[k] for k in ("configType", "configuration")})
                             settings = performance["configuration"]["values"]
                             self.assertEqual(expected, (settings["havokThreadCountMode"], settings["havokThreadCount"]))
+                # SE-2155: a second World Authority slot is the warm standby; both start parked and the first to
+                # ask is promoted. A single World Authority starts as before, and a third one is refused.
+                self.assertNotIn("CLUSTER_WA_STANDBY", managed.read_json(Path(results[1]["manifest"]))["nodes"][0]["environment"])
+                standby_spec = json.loads(json.dumps(spec))
+                standby_spec["nodes"].append({"slotKey": "wa-2", "nodeId": "wa-2", "host": "host-2", "role": "WA",
+                    "catalogSlot": 3, "backend": "127.0.0.1:28419", "control": "127.0.0.1:29419"})
+                standby_path = base / "standby-spec.json"
+                managed.write_json(standby_path, standby_spec)
+                for host in ("host-1", "host-2"):
+                    result = managed.prepare(root, standby_path, managed.digest(standby_path), host, world,
+                                             base / (host + "-standby-config"))
+                    nodes = managed.read_json(Path(result["manifest"]))["nodes"]
+                    self.assertEqual({node["slotKey"]: node["role"] == "WorldAuthority" for node in nodes},
+                                     {node["slotKey"]: node["environment"].get("CLUSTER_WA_STANDBY") == "1" for node in nodes})
+                    if host == "host-1":
+                        gateway_slots = managed.read_json(Path(result["manifest"]).parent / "managed.json")["slots"]
+                        self.assertEqual(["wa-1", "wa-2"], [slot["slotKey"] for slot in gateway_slots if slot["role"] == "WA"])
+                standby_spec["nodes"].append({"slotKey": "wa-3", "nodeId": "wa-3", "host": "host-2", "role": "WA",
+                    "catalogSlot": 4, "backend": "127.0.0.1:28420", "control": "127.0.0.1:29420"})
+                standby_path.write_text(json.dumps(standby_spec))
+                with self.assertRaisesRegex(ValueError, "one World Authority, or two"):
+                    managed.prepare(root, standby_path, managed.digest(standby_path), "host-1", world,
+                                    base / "three-authorities")
                 modded_world = base / "modded-world"
                 shutil.copytree(world, modded_world)
                 (modded_world / "Sandbox.sbc").write_text(

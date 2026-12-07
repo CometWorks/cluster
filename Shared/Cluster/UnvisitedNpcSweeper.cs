@@ -28,8 +28,8 @@ namespace ClusterPlugin;
 /// fixed; without it there is no gap boost). MES tracks its grids through OnClose, so it drops them from its counts.
 ///
 /// #1379, one cleanup policy for the same sweep (<see cref="NpcCensusService.KindOf"/>): a grid with a player or pilot
-/// among its big owners, a grid of a faction in <c>npc.sweepKeepFactions</c> (OCT) and a faction trade station are never
-/// taken. Every other NPC grid goes by the rule above, whether MES spawned it or not (a piece split off an MES grid has no
+/// among its big owners, a grid of a non-default, mixed-membership or explicitly kept faction, a protected trade
+/// station, and the registered lobby are never taken. Every other NPC grid goes by the rule above, whether MES spawned it or not (a piece split off an MES grid has no
 /// MES storage key, but keeps its NPC owner). A top-level grid with no big owner at all - a container drop, debris, a
 /// cut-off piece - goes after <c>cleanup.unownedMinutes</c>, and for it only a player or camera within
 /// <c>cleanup.unownedVisitRadius</c> (200 m) is a visit: drops lie along the pilots' routes, so a fly-by at the sync
@@ -337,7 +337,7 @@ internal static class UnvisitedNpcSweeper
                     )
                 );
             }
-            if (emptied && persistence.ReleaseEmptied(partition) is { } failed)
+            if (emptied && persistence.ReleaseEmptied(partition, "the unvisited NPC sweep") is { } failed)
                 Console.WriteLine(
                     "[ClusterPlugin] npc sweep emptied partition "
                         + partition
@@ -401,6 +401,8 @@ internal static class UnvisitedNpcSweeper
             ?? new HashSet<MyCubeGrid> { root };
         foreach (MyCubeGrid grid in group)
         {
+            if (AdminSafeZones.LobbyCleanupBlocker(grid.EntityId) is { } lobby)
+                return lobby;
             if (grid.Closed || grid.MarkedForClose)
                 return "closing";
             if (
