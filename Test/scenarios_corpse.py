@@ -9,13 +9,13 @@ controlled it). The items are not in the corpse: vanilla moves them into a backp
 dies (MyInventorySpawnComponent.SpawnBackpack), and the registry does not touch backpacks.
 
 * ``P2-CHR-CORPSE-KEPT`` - no handover: the player carries 7 gold ingots, dies and respawns on the same node. The
-  corpse is there 15 s after the respawn, the gold is in the backpack at the body, and the registry orders neither
+  corpse is there 8 s after the respawn, the gold is in the backpack at the body, and the registry orders neither
   body despawned and elects the living one.
 * ``P2-HND-SUICIDE-IN-FLIGHT-CORPSE`` - SE-2199 D2 on one host: the gold, then the player's own suicide 1.2 s after
   the capture of its partition while the target's import is held about 5 s. The target applies the held suicide, the
   client respawns there, and the checks above hold on the target.
 
-No timers to shorten: the registry reports once a second, and 15 s covers a dozen of its passes.
+No timers to shorten: the registry reports once a second, and 8 s covers several of its passes.
 """
 
 from __future__ import annotations
@@ -28,9 +28,10 @@ from scenarios_core import CLIENT_ID, _client_partition, _handover_url, _join, _
 from scenarios_wa_ops import _owned_by, _poll, _require, _try
 
 NODES = ("node-1", "node-2")
-#: Registry passes the corpse must survive: it reports once a second, and a despawn order closed the D2 corpse
-#: within two seconds of the respawn.
-WATCH_SECONDS = 15
+#: Registry passes the corpse must survive: it reports once a second, and a despawn order closed the corpse within
+#: two seconds of the respawn. Vanilla itself closes a corpse 30 s after the death (LootingTime), so the watch ends
+#: well before that.
+WATCH_SECONDS = 8
 GOLD = 7
 
 
