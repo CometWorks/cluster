@@ -41,6 +41,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness. `node` is the id the node registered with (`CLUSTER_NODE_ID`), equal to PluginSdk `Context.Node`, and `epoch` is its `Context.Incarnation`. `slotKey` is a deployment label, the node plan slot that observes the node: it may differ from the node id, and is null without a node plan |
 | `GET /admin/v1/world-authority` | WA incarnation: node, epoch, authority generation, lease |
 | `GET /admin/v1/partitions` | read-only partition map (owner node/epoch/generation, lease, recovering, quarantined, retired, `lobby` for the partition in lobby mode) for the UI; partition mutations stay internal |
+| `GET /admin/v1/grids?owner=&partition=&limit=&cursor=` | the grid census: every partition member grid, online and in offline partitions, by big owner and partition, paged by id; see [Grid census](#grid-census) |
 | `GET /admin/v1/snapshots` | snapshot manifests, newest first: kind, cluster time, partition/global/voxel coverage, dirty set |
 | `GET /admin/v1/recovery-readiness` | newest reconstructible snapshot, partition/global/voxel coverage, rollback exposure, replica-host floor, missing artifacts, Registry store durability (registry.db checkpoint time, commits, WAL bytes) |
 | `GET /admin/v1/events?cursor=N&limit=M` | ordered event/audit tail: phase changes, node lifecycle transitions, alarms, admin audit records. Resume with the returned `nextCursor`; a gap between the cursor and the first event means bounded retention truncated the tail |
@@ -168,6 +169,48 @@ CLI spellings: `offline-partitions`, `offline-details NODE PARTITION`, `offline-
 (last takes `--key`); profile uses `trigger profile --node OWNER --partition P`.
 `--self-test offline-admin` checks HTTP auth/scopes, exact routing, read-only state,
 finite hours, CAS/replay, legacy nodes and audit using a private fake node.
+
+## Grid census
+
+Contract package 0.19.0 adds `GET /admin/v1/grids?owner=&partition=&limit=&cursor=` and
+`features.gridCensus == "v1"`; wire protocol stays 1. Query scope. DTOs are in `GridCensusContract.cs`.
+
+```text
+GridCensus    { ageSeconds, unknown, grids: GridCensusRow[], nextCursor? }
+GridCensusRow { id, name?, large, static, blocks, x, y, z, owners[], partition, node?, offline, offlineAt?,
+                massKg?, group?, functional?, powered?, station? }
+```
+
+- One row per grid that is a member of a partition, subgrids included; `owners` are the big owners. A player's grids are
+  `?owner=<identity id>`. Null fields are left out.
+- Online rows come from the census poll: every `census.gridsSeconds` (handover config, Gateway only, default 10, 0 =
+  off, a value outside 0..3600 the default) the Gateway asks each regular node, Active or Closed and still draining, for
+  `GET /cluster/partitions?grids=1`. Only this poll pays for the rows; the balancer's report pass does not ask for them.
+  An owned partition's rows come only from its owner's report, from that incarnation, and carry that `node` and
+  positions in whole metres. `ageSeconds` is the age of the oldest report the rows come from.
+- Offline rows come from the offline partitions' rows (`offline: true`), as they were at the freeze (`offlineAt`), with
+  the facts the freeze recorded (`massKg`, `group`, `functional`, `powered`, `station`; absent when not recorded and on
+  online rows).
+- `unknown` counts the partitions, by the registry's partition table, whose grids are not known: owned ones whose owner
+  has not answered within the staleness bound (`max(30 s, 3 x census.gridsSeconds)`: a hung node, a node woken since the
+  last round), did not list them, listed them while members are still loading (`grids: null`) or predates the census;
+  ones nobody owns that are not offline (released by a restarted node until one recovers them); and offline ones not
+  read from their Final yet. The partition table is read once per round, after the nodes answered. With `partition`, it
+  is 1 or 0 for that partition. The answer is incomplete while it is not 0.
+- A grid online and in an offline row (a load the table has not caught up with) is listed once, online; one that two
+  owned partitions list at once (a transfer between their owners' reports) is listed once, under the lower partition id.
+  `owner` (an identity id) and `partition` filter the merged rows, so a stale offline row never answers for a grid
+  online elsewhere.
+- Rows are ordered by id. `limit` (default 1000, at most 10000) caps a page; pass `nextCursor` as `cursor` for the next
+  one, which is absent on the last. Each page is cut from the latest round, so a grid that appears or goes between two
+  pages can be missed.
+- A query-scope token reads every grid's position and owners here.
+- 503 `census_unavailable` while the census is off, before its first round and when its last round is older than the
+  staleness bound; 400 `invalid_arguments` for a bad filter or `limit`.
+
+CLI: `grids [--owner IDENTITY] [--partition P] [--limit M] [--cursor C]`. `--self-test grid-census` binds the rows the
+node's formatter writes, checks the census build, polls a fake node through the route and prints what 4,000 grids
+cost in the poll's answers.
 
 ## Node control
 
@@ -304,7 +347,7 @@ CLUSTER_GATEWAY_URL=http://127.0.0.1:29416 \
 ```
 
 Reads: `health`, `capabilities`, `status`, `plan`, `recovery-readiness`, `nodes`,
-`world-authority`, `partitions`, `snapshots`, `config`, `clients`, `bans`,
+`world-authority`, `partitions`, `grids [--owner IDENTITY] [--partition P] [--limit M] [--cursor C]`, `snapshots`, `config`, `clients`, `bans`,
 `chat-history [--cursor N] [--limit M]`, `ship-storage-takes`, `events [--cursor N] [--limit M]`,
 `operations [--limit M]`, `operation ID`,
 `diag [--depth D] [--node N] [--partition P] [--player S] [--entity E] [--limit M] [--cursor C]`.

@@ -51,6 +51,7 @@ internal sealed partial class DirectGateway
         ["lobbySpawn"] = "v1",
         ["offlinePartitions"] = "v1",
         ["roll"] = "v1",
+        ["gridCensus"] = "v1",
         ["gatewaySwap"] = "v1",
         ["rollBack"] = "v1",
     };
@@ -243,6 +244,16 @@ internal sealed partial class DirectGateway
         )
         {
             WriteAdminEnvelope(context, _registry.AdminPartitions());
+            return;
+        }
+        if (
+            path.Equals(
+                Admin.AdminProtocol.RoutePrefix + "/grids",
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
+        {
+            AdminGrids(context);
             return;
         }
         if (

@@ -73,7 +73,10 @@ internal sealed record PartitionInfo(
     [property: JsonPropertyName("cost")] MemberCost[]? Cost = null,
     // SE-2483: for a partition over partition.oversizeMembers members or partition.bridgeLoadUs sim-us/s, the fewest
     // members whose removal lets it split. Null when it is under both, or from a node that predates the field.
-    [property: JsonPropertyName("bridge")] PartitionBridge? Bridge = null
+    [property: JsonPropertyName("bridge")] PartitionBridge? Bridge = null,
+    // The partition's grids as offline rows without the costly facts, for the grid census (GridCensus.cs): only in an
+    // answer to ?grids=1, null while the partition has pending members, or from a node that predates the field.
+    [property: JsonPropertyName("grids")] OfflineGrid[]? Grids = null
 );
 
 /// <summary>SE-2483: a member's measured simulation cost on its node: its own updates, its blocks' and PB scripts', and its physics

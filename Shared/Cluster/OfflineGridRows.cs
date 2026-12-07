@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using Sandbox.Definitions;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
@@ -75,6 +76,39 @@ internal static class OfflineGridRows
                     };
             })
             .ToArray();
+    }
+
+    /// <summary>
+    /// Game thread: the partition report's "grids" (PartitionManager.ReportJson) for the registry's grid census
+    /// (ClusterRegistry/GridCensus.cs): the live grids among the members as <see cref="GridRowJson"/> rows.
+    /// </summary>
+    public static string RowsJson(IEnumerable<long> members)
+    {
+        StringBuilder rows = null;
+        foreach (long member in members)
+        {
+            if (
+                !MyEntities.TryGetEntityById(member, out MyEntity entity)
+                || entity is not MyCubeGrid grid
+                || grid.Closed
+                || grid.MarkedForClose
+            )
+                continue;
+            VRageMath.Vector3D position = grid.PositionComp.GetPosition();
+            GridRowJson.Append(
+                rows ??= new StringBuilder(),
+                grid.EntityId,
+                grid.DisplayName,
+                grid.GridSizeEnum == MyCubeSize.Large,
+                grid.IsStatic,
+                grid.BlocksCount,
+                position.X,
+                position.Y,
+                position.Z,
+                grid.BigOwners
+            );
+        }
+        return rows?.ToString() ?? string.Empty;
     }
 
     private static bool Producing(MyTerminalBlock block) =>

@@ -48,3 +48,8 @@ the primary one with `[lobby-spawn]` in its Custom Data. See `Docs/Gateway/Lobby
 Package `0.18.0` adds `RollState.RolledBack` and `RollState.Confirmed`, `RollStatus.Back` and `RollStatus.From`, and
 capability `rollBack=v1`: `POST /admin/v1/roll/rollback` rolls a recorded round back, `POST /admin/v1/roll/confirm`
 makes the rolled candidate the deployment's revision (SE-2097).
+
+Package `0.19.0` adds `GridCensusContract.cs` and capability `gridCensus=v1`: `GET /admin/v1/grids?owner=&partition=&limit=&cursor=`
+answers `GridCensus`, every partition member grid online (from the Gateway's census poll of the nodes) and in offline
+partitions (as at their freeze), one `GridCensusRow` per grid, with the `unknown` partitions and a `nextCursor`. See
+`Docs/Gateway/AdminAPI.md` "Grid census".

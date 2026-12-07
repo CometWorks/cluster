@@ -2300,7 +2300,8 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/partitions", StringComparison.OrdinalIgnoreCase)
             )
             {
-                string report = Invoke(m_partitions.ReportJson);
+                bool grids = context.Request.QueryString["grids"] == "1";
+                string report = Invoke(() => m_partitions.ReportJson(grids));
                 Write(context, 200, "application/json", System.Text.Encoding.UTF8.GetBytes(report));
                 return;
             }
