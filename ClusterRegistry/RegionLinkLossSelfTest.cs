@@ -349,6 +349,57 @@ internal static partial class SelfTest
                     );
                 }
             );
+
+            Scenario(
+                (registry, advance, m1, r1, r2, beat) =>
+                {
+                    // SE-2503 (0.3.63 live world): a cut longer than the 90 s simulation stall, inside a 300 s window.
+                    // On the return r1's liveness heartbeat (no frame) came first and renewed its lease, the lease
+                    // sweep ran before its persistence heartbeat, and with the lease live the window held nothing:
+                    // the sweep read the cut as a 95 s game-thread stall and declared r1 Dead.
+                    registry.RegionLinkHosts = new Dictionary<string, double> { ["eu1"] = 300 };
+                    void Frame(NodeRegistration node, long frame) =>
+                        registry.Heartbeat(
+                            node.Node,
+                            node.Epoch,
+                            [
+                                .. registry
+                                    .Partitions()
+                                    .Where(x => x.Node == node.Node && x.Epoch == node.Epoch)
+                                    .Select(x => new PartitionVersion(x.Partition, x.Generation)),
+                            ],
+                            simulationFrame: frame
+                        );
+                    Frame(r1, 1);
+                    Frame(r2, 1);
+                    for (int i = 0; i < 19; i++)
+                    {
+                        advance(5);
+                        beat(m1);
+                        registry.ExpireLeases();
+                    }
+                    MultiHostCheck(
+                        Active(registry, "r1")
+                            && registry.LinkLossStatus().Single().State == "held",
+                        S,
+                        "stall-length cut: held inside the window"
+                    );
+                    registry.Heartbeat(r1.Node, r1.Epoch, [], liveness: true);
+                    registry.ExpireLeases();
+                    Frame(r2, 2);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r1") && Owner(registry, 7) == "r1",
+                        S,
+                        "stall-length cut: a liveness heartbeat first on the return does not make the cut a stall"
+                    );
+                    MultiHostCheck(
+                        Active(registry, "r2") && Owner(registry, 8) == "r2",
+                        S,
+                        "stall-length cut: a persistence heartbeat first keeps its node as before"
+                    );
+                }
+            );
         }
         finally
         {
