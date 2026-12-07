@@ -27,10 +27,14 @@ SETTLE_SECONDS = 240
 
 
 def _dead(bench, node: str) -> bool:
-    _try(lambda: bench.cluster.post("/registry/leases/expire"))
-    rows = _try(lambda: bench.cluster.get("/registry/nodes"), []) or []
-    rows = rows.get("data", rows) if isinstance(rows, dict) else rows
-    return any(row.get("Node") == node and row.get("State") in (2, "Dead", 3, "Empty") for row in rows)
+    _try(bench.cluster.post, "/registry/leases/expire")
+    rows = _try(bench.cluster.get, "/registry/nodes")
+    if not isinstance(rows, list):
+        return False
+    return any(
+        isinstance(row, dict) and row.get("Node") == node and row.get("State") in (2, "Dead", 3, "Empty")
+        for row in rows
+    )
 
 
 def _kill_for_good(bench, node: str) -> None:
