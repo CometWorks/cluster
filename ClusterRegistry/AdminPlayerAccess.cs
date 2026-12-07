@@ -154,12 +154,17 @@ internal sealed partial class DirectGateway
         if (_registry?.ResolveAccessLobby(session.ClientId) is not { } lobby)
             return false;
         long grid = lobby.Anchor.GridId;
+        bool? awaitCharacter = null;
         if (joining)
         {
             // Reclaim a saved character on its owner before co-location moves it to the station.
-            var route = _registry.ResolveAccessLobbyJoin(session.ClientId, lobby.Route, grid);
-            if (route == null)
+            var join = _registry.ResolveAccessLobbyJoin(
+                session.ClientId, lobby.Route, grid, probe => GuestHomePresent(session, probe)
+            );
+            if (join == null)
                 return false;
+            var route = join.Value.Route;
+            awaitCharacter = join.Value.AwaitCharacter;
             session.RegistryRoute = route;
             session.RegistryRouteValidated = false;
             session.BackendEndpoint = EndpointParser.Parse(
@@ -190,7 +195,8 @@ internal sealed partial class DirectGateway
                     point.X,
                     point.Y,
                     point.Z,
-                    _registry.HasAccessLobbyCharacterHome(session.ClientId),
+                    awaitCharacter ?? session.AccessLobby?.AwaitExistingCharacter
+                        ?? _registry.HasAccessLobbyCharacterHome(session.ClientId),
                     lobby.Anchor.MoveRevision
                 )
             );
@@ -198,6 +204,44 @@ internal sealed partial class DirectGateway
         if (joining)
             AdmitValidatedClient(session);
         return true;
+    }
+
+    // The admission loop holds the relay lock. Poll one asynchronous owner check per join,
+    // retrying an inconclusive answer on the normal grace-period cadence.
+    private bool? GuestHomePresent(ClientSession session, GuestHomeProbe probe)
+    {
+        if (session.GuestHomeCheck is { } check)
+        {
+            if (!check.Result.IsCompleted)
+                return null;
+            session.GuestHomeCheck = null;
+            if (check.Probe == probe)
+                return check.Result.GetAwaiter().GetResult();
+        }
+        session.GuestHomeCheck = (probe, ProbeGuestHome(probe));
+        return null;
+    }
+
+    private async Task<bool?> ProbeGuestHome(GuestHomeProbe probe)
+    {
+        try
+        {
+            var reply = await SendLobbyRequest(probe.Control, new
+            {
+                mode = "guest-home",
+                probe.Route.Node,
+                probe.Route.Epoch,
+                probe.Route.Partition,
+                probe.Route.Generation,
+                character = probe.Home.Entity,
+                identity = probe.Home.Identity,
+            });
+            return reply.Status switch { "living" => true, "absent" => false, _ => null };
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException)
+        {
+            return null;
+        }
     }
 
     private void SetAccessLobby(ClientSession session, PlayerAccessLobby? lobby)

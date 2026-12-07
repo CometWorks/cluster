@@ -1,0 +1,5 @@
+2026-11-06 10:01:55.559: [ClusterPlugin] handover_phase transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 phase=prepare_import
+2026-11-06 10:01:55.585: [ClusterPlugin] handover_phase transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 phase=import_begin
+2026-11-06 10:01:55.671: [ClusterPlugin] handover_phase transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 phase=import_activate_slice
+2026-11-06 10:01:55.692: [ClusterPlugin] handover_phase transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 phase=import_activate_final
+2026-11-06 10:01:55.767: [ClusterPlugin] handover_phase transferId=a01851f5-30ba-4022-80a2-f97c473779a6 partition=4 phase=discard

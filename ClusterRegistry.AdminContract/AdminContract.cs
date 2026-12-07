@@ -188,6 +188,33 @@ public sealed record WorldAuthoritySwapRequest(
     double? MaxFreezeSeconds = null
 );
 
+/// <summary>
+/// SE-2104: replace the Gateway process by another build with a short global freeze. <c>Revision</c> is the managed
+/// deployment revision of the bundle the next Gateway starts from (null: the same one); <c>Compatibility</c> its build's
+/// contract (<c>ClusterRegistry --compatibility</c>), checked against this Gateway and every live node before anything
+/// changes. The global commands are frozen for at most <c>MaxFreezeSeconds</c> (default 30, at most 40), counted from the
+/// freeze to the new Gateway's thaw.
+/// </summary>
+public sealed record GatewaySwapRequest(
+    string? Revision = null,
+    string? Compatibility = null,
+    double? MaxFreezeSeconds = null
+);
+
+/// <summary>
+/// SE-2104: this Gateway process (<c>Instance</c> changes with every process), whether a swap runs or the global commands
+/// are frozen, the deployment's revision and the one this Gateway was swapped onto (null: the deployment's own), and the
+/// phases of the last swap this process ended or resumed (<c>freezeMs</c> once thawed).
+/// </summary>
+public sealed record GatewaySwapStatus(
+    string Instance,
+    bool Running,
+    bool Frozen,
+    string? DeploymentRevision,
+    string? GatewayRevision,
+    IReadOnlyDictionary<string, string>? LastSwap
+);
+
 /// <summary>One desired node slot: the registry-owned policy the executor actualizes.</summary>
 public sealed record AdminSlotSpec(string SlotKey, string Host, NodeRole Role, NodeGoal Goal);
 
@@ -420,10 +447,12 @@ public sealed record PartitionSummary(
 
 /// <summary>partitionAt=v1: <c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>, the partition whose neighbourhood holds
 /// a world position. <c>Covered</c>: the position is within <c>Envelope</c> metres of one of the partition's member
-/// spheres (D + m online, D offline), so a grid created there is co-located with it or wakes it. Otherwise
-/// <c>Partition</c> is the nearest one, or null when none is known. <c>Distance</c> is metres from the position to the
-/// envelope's edge, negative inside. <c>Node</c> is the node that reported the partition, null when it is offline. See
-/// Docs/Gateway/AdminAPI.md "Partition at a position".</summary>
+/// spheres (D + m with a row in the report pass, D otherwise). Otherwise <c>Partition</c> is the nearest one, or null.
+/// <c>Distance</c> is metres from the position to the envelope's edge, negative inside. <c>Node</c> is the node that
+/// reported the partition (for one the pass does not list, its owner when that node reported), null otherwise.
+/// <c>Complete</c> false: a live partition has no known position (<c>Reason</c> names it), so an uncovered answer does not
+/// prove the space empty. <c>Partial</c>: why the newest pass was partial, while the answer comes from an older complete
+/// one; null when the newest pass was complete. See Docs/Gateway/AdminAPI.md "Partition at a position".</summary>
 public sealed record PartitionAtPosition(
     bool Covered,
     ulong? Partition,
@@ -431,7 +460,10 @@ public sealed record PartitionAtPosition(
     string? Node,
     double? Distance,
     double? Envelope,
-    double AgeSeconds
+    double AgeSeconds,
+    bool Complete,
+    string? Reason,
+    string? Partial
 );
 
 public enum AdminSnapshotKind
