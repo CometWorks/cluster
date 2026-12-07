@@ -15,6 +15,7 @@ Prints a pass/fail line per check and the commit counts.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -62,10 +63,18 @@ def settle(bench, a: int, b: int, want: bool) -> bool:
     return together(bench, a, b)
 
 
-def commits(bench) -> tuple[int, int]:
-    merges = len(_lines(bench, NODE, r"topology Merge committed"))
-    splits = len(_lines(bench, NODE, r"topology Split committed"))
-    return merges, splits
+def commits(bench, partition: int) -> tuple[int, int]:
+    """Distinct merge and split commits that name the partition (each node line shows up twice in the logs)."""
+    named = re.compile(rf"(inputs|outputs)=([0-9]+,)*{partition}\b")
+    seen = {
+        line[line.index("topology") :]
+        for line in _lines(bench, NODE, r"topology (Merge|Split) committed")
+    }
+    seen = {line for line in seen if named.search(line)}
+    return (
+        sum("topology Merge" in line for line in seen),
+        sum("topology Split" in line for line in seen),
+    )
 
 
 def place(bench, grid: int, relative: int, x: float) -> None:
@@ -144,7 +153,9 @@ def run(bench) -> None:
         json.dumps([m.get("id") for m in row.get("members") or []]),
     )
 
-    merges0, splits0 = commits(bench)
+    time.sleep(5)  # the setup's commits reach the log before the count starts
+    home = partition_of(bench, base[0])
+    merges0, splits0 = commits(bench, home)
     rounds = []
     for i in range(ROUNDS):
         place(bench, drone, base[-1], OUT_M)
@@ -158,7 +169,7 @@ def run(bench) -> None:
         print(
             f"  round {i + 1}: out -> {'together' if out_together else 'apart'}, in -> {'together' if in_together else 'apart'}"
         )
-    merges, splits = commits(bench)
+    merges, splits = commits(bench, home)
     merges, splits = merges - merges0, splits - splits0
     bench.record(
         "10-patrol",
