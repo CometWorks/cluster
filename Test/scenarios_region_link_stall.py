@@ -55,8 +55,26 @@ def _try(function, default=None):
         return default
 
 
+LEAK_AT_S = 11  # P2-REGION-LINK-LEAK: the cut is lifted this far into it ...
+LEAK_S = 2.5  # ... for this long, so a liveness heartbeat of each region node gets through (SE-2509)
+LEAKED = r"(node-\d+) epoch=\d+ reported again after (\d+\.\d) s of silence"
+
+
 def p2_region_link_stall(bench) -> None:
     """SE-2503, see the module docstring."""
+    _link_stall(bench, leak=False)
+
+
+def p2_region_link_leak(bench) -> None:
+    """SE-2509 (LINK-STALL on 0.3.65): as P2-REGION-LINK-STALL, with the cut lifted for LEAK_S at LEAK_AT_S. One
+    liveness heartbeat of each region node gets through and used up the Registry's once-per-90-s forgiveness of a
+    silence; on the return, about 89 s later, the liveness heartbeat carried no frame and was not forgiven, and the stall
+    branch declared the node Dead before its frame heartbeat came. Since SE-2509 the liveness heartbeat carries the
+    frame. A run where no heartbeat leaked proves nothing, so that is checked too."""
+    _link_stall(bench, leak=True)
+
+
+def _link_stall(bench, leak: bool) -> None:
     hold = int(os.environ.get("CLUSTER_MR_HOLD_SECONDS", "0"))
     ready = (
         multiregion.regions()
@@ -113,7 +131,14 @@ def p2_region_link_stall(bench) -> None:
         held = _try(
             lambda: wait_until(lambda: link() if link().get("state") == "held" else None, 60, "the window to open"), {}
         )
+        leaked0 = len(_lines(bench, "gateway", LEAKED))
+        if leak:
+            time.sleep(max(0.0, LEAK_AT_S - (time.time() - cut_at)))
+            netem.cut(config, False)
+            time.sleep(LEAK_S)
+            netem.cut(config, True)
         time.sleep(max(0.0, CUT_S - (time.time() - cut_at)))
+        leaked = [line for line in _lines(bench, "gateway", LEAKED)[leaked0:]]
     finally:
         netem.cut(config, False)
     returned = time.time()
@@ -136,6 +161,7 @@ def p2_region_link_stall(bench) -> None:
         "before": {n: [r.get("Epoch"), _state(r)] for n, r in before.items()},
         "after": {n: [r.get("Epoch"), _state(r)] for n, r in after.items()},
         "failed": failed[:8],
+        "leaked": leaked[:8],
     }
     bench.record("link-stall", result)
     detail = json.dumps(result)
@@ -149,6 +175,13 @@ def p2_region_link_stall(bench) -> None:
         all((w or {}).get("held") for n, w in waited.items() if _state(after.get(n)) == "Active"),
         detail,
     )
+    if leak:
+        through = {m.group(1) for m in (re.search(LEAKED, line) for line in leaked) if m}
+        bench.check(
+            f"a heartbeat of every surviving region node got through the lift at {LEAK_AT_S} s (got: {sorted(through)})",
+            set(survivors) <= through,
+            detail,
+        )
     bench.check("the link-loss window opened during the cut", held.get("state") == "held", detail)
     bench.check("the link came back inside the window", back.get("state") == "up", detail)
     bench.check(
@@ -178,10 +211,17 @@ def p2_region_link_stall(bench) -> None:
 
 p2_region_link_stall.regular_nodes = REGION_NODES + 1
 
+p2_region_link_leak.regular_nodes = REGION_NODES + 1
+
 SCENARIOS_REGION_LINK_STALL = {
     "P2-REGION-LINK-STALL": (
         p2_region_link_stall,
         "SE-2503: region nodes that simulated through a cut longer than the 90 s stall stay Active",
+        "2",
+    ),
+    "P2-REGION-LINK-LEAK": (
+        p2_region_link_leak,
+        "SE-2509: a heartbeat that leaks through the cut does not make the return a stall",
         "2",
     ),
 }
