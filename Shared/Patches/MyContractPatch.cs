@@ -138,8 +138,8 @@ public static class MyContractPatch
             __state = MyContractSeams.ClusterSettleBegin?.Invoke();
 
         [HarmonyFinalizer]
-        private static void Finalizer(object __state) =>
-            MyContractSeams.ClusterSettleEnd?.Invoke(__state);
+        private static void Finalizer(object __state, Exception __exception) =>
+            MyContractSeams.ClusterSettleEnd?.Invoke(__state, __exception);
 
         [HarmonyTranspiler]
         private static IEnumerable<CodeInstruction> Transpiler(
@@ -171,8 +171,8 @@ public static class MyContractPatch
             __state = MyContractSeams.ClusterSettleBegin?.Invoke();
 
         [HarmonyFinalizer]
-        private static void Finalizer(object __state) =>
-            MyContractSeams.ClusterSettleEnd?.Invoke(__state);
+        private static void Finalizer(object __state, Exception __exception) =>
+            MyContractSeams.ClusterSettleEnd?.Invoke(__state, __exception);
 
         [HarmonyTranspiler]
         private static IEnumerable<CodeInstruction> Transpiler(

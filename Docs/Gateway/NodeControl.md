@@ -41,7 +41,7 @@ multi-host start; a version 1 file, a one-host version 2 file or no file keep ev
   "polaris": {"serving": 4, "spares": 1, "ramFloorGb": 16, "diskFloorGb": 50,
               "address": "192.168.1.20", "ssh": "local", "runRoot": "/home/factory/cluster-runs/regression", "portSlots": 16},
   "ai":      {"serving": 2, "spares": 1, "ramFloorGb": 10, "diskFloorGb": 20,
-              "address": "192.168.1.80", "ssh": "factory@ai", "runRoot": "/home/factory/cluster-runs/regression",
+              "address": "192.168.1.81", "ssh": "factory@ai", "runRoot": "/home/factory/cluster-runs/regression",
               "serverEnv": "~/cluster-server/env.sh", "portSlots": 16,
               "executor": {"tokenFile": "secrets/executor-ai.token"}}}}
 ```
