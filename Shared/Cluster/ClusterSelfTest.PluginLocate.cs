@@ -8,7 +8,7 @@ namespace ClusterPlugin;
 internal static partial class ClusterSelfTest
 {
     /// <summary>
-    /// PluginSdk LocatePointAsync on the node: the request's position as the Gateway reads it, the Gateway's replies
+    /// PluginSdk LocatePointAsync on the node: the request's sphere as the Gateway reads it, the Gateway's replies
     /// (ClusterRegistry plugin-services self-test) as placements, and every other answer as no answer: a malformed or
     /// Unknown coverage is Unavailable, and Invalid, from a Gateway that predates "locate", is Unsupported.
     /// </summary>
@@ -20,9 +20,12 @@ internal static partial class ClusterSelfTest
                 throw new InvalidOperationException("plugin-locate-wire: " + message);
         }
         string payload = Encoding.UTF8.GetString(
-            PluginLocateWire.Payload(new Vector3D(1.5, -2_000_000, 3))
+            PluginLocateWire.Payload(new Vector3D(1.5, -2_000_000, 3), 25)
         );
-        Check(payload == "{\"X\":1.5,\"Y\":-2000000,\"Z\":3}", "request payload " + payload);
+        Check(
+            payload == "{\"X\":1.5,\"Y\":-2000000,\"Z\":3,\"Radius\":25}",
+            "request payload " + payload
+        );
 
         PluginPointPlacement Reply(string json) =>
             PluginLocateWire.Reply(

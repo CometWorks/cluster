@@ -224,8 +224,9 @@ internal static partial class SelfTest
 
             // The request's position, as the node sends it; anything else is Invalid.
             Assert(
-                PluginLocate.Position("{\"X\":1.5,\"Y\":-2000000,\"Z\":3}"u8.ToArray())
-                    == (1.5, -2_000_000, 3)
+                PluginLocate.Position(
+                    "{\"X\":1.5,\"Y\":-2000000,\"Z\":3,\"Radius\":25}"u8.ToArray()
+                ) == (1.5, -2_000_000, 3)
             );
             foreach (
                 string malformed in new[]

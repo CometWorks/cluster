@@ -8,19 +8,21 @@ namespace ClusterPlugin;
 /// <summary>PluginSdk LocatePointAsync's Gateway operation "locate" (PluginServices.LocatePointAsync), as plain data.</summary>
 internal static class PluginLocateWire
 {
-    /// <summary>The "locate" request's position, JSON {X, Y, Z}: Vector3D has fields, which System.Text.Json skips.</summary>
-    internal static byte[] Payload(Vector3D position) =>
+    /// <summary>The "locate" request's sphere, JSON {X, Y, Z, Radius}: Vector3D has fields, which System.Text.Json
+    /// skips.</summary>
+    internal static byte[] Payload(Vector3D position, double radius) =>
         JsonSerializer.SerializeToUtf8Bytes(
             new
             {
                 position.X,
                 position.Y,
                 position.Z,
+                Radius = radius,
             }
         );
 
     /// <summary>The "locate" reply as a placement: JSON {Coverage, Partition, Node}, Coverage by name. Other codes pass
-    /// through, except Invalid: the position is always valid, so it is a Gateway from before "locate".</summary>
+    /// through, except Invalid: the sphere is always valid, so it is a Gateway from before "locate".</summary>
     internal static PluginPointPlacement Reply(PluginResult result)
     {
         if (result.Code != PluginResultCode.Success)

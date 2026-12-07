@@ -499,9 +499,11 @@ internal sealed class PluginServices
         return code == PluginResultCode.Success ? nodes : null;
     }
 
-    /// <summary>The partition covering a point, from the gateway's "locate" (partitionAt=v1).</summary>
+    /// <summary>The partition covering a sphere, from the gateway's "locate" (partitionAt=v1), budgeted per plugin.</summary>
     public async Task<PluginPointPlacement> LocatePointAsync(
+        string plugin,
         Vector3D position,
+        double radius,
         CancellationToken cancellationToken
     ) =>
         PluginLocateWire.Reply(
@@ -509,8 +511,8 @@ internal sealed class PluginServices
                     new PluginRequest
                     {
                         Action = "locate",
-                        Plugin = "cluster-locate",
-                        Payload = PluginLocateWire.Payload(position),
+                        Plugin = plugin,
+                        Payload = PluginLocateWire.Payload(position, radius),
                     },
                     cancellationToken
                 )
