@@ -39,3 +39,9 @@ ContractsMainRetiredIdFixed.cfg WaContracts.tla pass                       ci
 ContractsAsyncRetiredIdFixed.cfg WaContracts.tla pass                      ci
 ContractsMainReplayRace.cfg    WaContracts.tla pass                        ci
 ContractsMainReplayNewIds.cfg  WaContracts.tla violates:PaidOnce          ci
+AsyncLiveRetiredId.cfg      WaLedger.tla violates:Completes   ci
+AsyncLiveRetiredIdFixed.cfg WaLedger.tla pass                 ci
+MainLiveRetiredId.cfg       WaLedger.tla violates:Completes   ci
+MainLiveRetiredIdFixed.cfg  WaLedger.tla pass                 ci
+MainLiveSameIdNoWait.cfg    WaLedger.tla violates:SettledIsCharged ci
+AsyncLiveSameIdNoWait.cfg   WaLedger.tla pass                 ci

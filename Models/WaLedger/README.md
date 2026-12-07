@@ -115,7 +115,8 @@ Where the documents and the code differ (the models follow the code):
 | `WorkerSend`, `WorkerAnswer`, `WorkerDone` | The outbox settles one entry leg by leg and closes it | §10 | `WaOutbox.Loop`, `StorePaymentJournal.Settle`, `SettleAsync`, `Answer`, `Close` |
 | `WorkerRotate` | Variant: several entries in flight | SE-2204 | not built |
 | `NodeRefresh` | A snapshot arrives; releases end | §2 | `MyBankingSystemPatch.ApplySnapshot`, `ReleasePending`, `StorePaymentHolds.Update` |
-| `NodeCrash`, `NodeRestart` | Process crash; restart with the open journal entries back in the outbox | §10 | `StorePaymentJournal.Reconcile` |
+| `NodeCrash`, `NodeRestart` | Process crash; restart with the open journal entries back in the outbox. Without `FailedIdRestarts` the restart is a new node id on an empty data root: the open entries are `lost` (SE-2499) | §10 | `StorePaymentJournal.Reconcile` |
+| `WaComplete`, `orphan` | PR 365: once the payment's node epoch is gone, the WA runs the missing legs (a trade: clawback if the reserve was refused, then the credit; a blocking saga: a refund of an admitted reserve with no credit) and refuses the rest (`block`). With `SameIdWaits` it waits while a newer epoch of the same id still has the payment open | MultiRegion §8 | PR 365 (stacked on 364): `StorePaymentPlan` on each leg, the WA's payment record |
 
 `WaContracts.tla`:
 
@@ -240,6 +241,12 @@ a little from run to run.
 | `AsyncLive.cfg` | Async, Change and Trade, 1 nc | L1, L2 hold | 1,865,155, 188,830 | 24 s |
 | `MainLiveWaCrash.cfg` (manual) | `MainLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 14,431,183, 1,589,754 | 189 s |
 | `AsyncLiveWaCrash.cfg` (manual) | `AsyncLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 22,230,377, 2,138,054 | 279 s |
+| `AsyncLiveRetiredId.cfg` | `AsyncLive.cfg` without `FailedIdRestarts` (node control) | violates L3 `Completes` (SE-2499) | 202,904, 33,398 | 3 s |
+| `AsyncLiveRetiredIdFixed.cfg` | the same with `WaFinishesPayments` (PR 365) | S1-S6, L3 hold | 2,547,639, 263,674 | 35 s |
+| `AsyncLiveSameIdNoWait.cfg` | `AsyncLive.cfg` with `WaFinishesPayments`, the same id restarts, no 5 min wait | S1-S6, L3 hold | 4,468,593, 448,326 | 63 s |
+| `MainLiveRetiredId.cfg` | Sync, Saga, 1 nc, 1 timeout, without `FailedIdRestarts` | violates L3 `Completes` (SE-2499) | 191,880, 33,904 | 3 s |
+| `MainLiveRetiredIdFixed.cfg` | the same with `WaFinishesPayments` (PR 365) | S1-S6, L3 hold | 2,106,521, 246,724 | 32 s |
+| `MainLiveSameIdNoWait.cfg` | Sync, Saga, `WaFinishesPayments`, the same id restarts, no 5 min wait | violates S5 `SettledIsCharged`: what the wait protects | 66,990, 16,752 | 2 s |
 | `AsyncPipelined.cfg` (manual) | Async, Change, 2 payments per node, `Start = 7`, pipelined, no crash | S1, S2, S3, S5, S6 hold | 42,164,699, 3,247,504 | 63 s |
 | `ContractsMain.cfg` | Sync, offer on both nodes, WA sweep, 1 nc, 1 wc, 1 timeout | C1, C2, C3 hold | 5,900,389, 1,920,374 | 33 s |
 | `ContractsMainWrongSettler.cfg` | same | C4 violated (F4) | 74,571, 30,182 | 3 s |
@@ -403,3 +410,30 @@ replays the ledger answers); and the ledger's bound. The model's ledger keeps ev
 PR 364 (08c41142) the command ledger evicts the admission and legs of a settlement still waiting
 for its end last, so that holds up to 4096 waiting settlements; past that the oldest waiting entry
 is dropped with an ERROR log and its replay would be refused.
+
+## SE-2499 for store payments: the WA finishes them (PR 365)
+
+A store payment's legs come from the node's store payment journal. Without `FailedIdRestarts` a
+failed id never reconciles that journal, so a trade whose reserve reached the WA is charged and
+never credited, and a blocking reserve is never refunded. L3 `Completes` (a payment one of whose
+legs reached the WA ends charged and credited, or neither) breaks in `AsyncLiveRetiredId.cfg` and
+`MainLiveRetiredId.cfg` (11 steps).
+
+With `WaFinishesPayments` (PR 365) the WA runs the missing legs itself once the origin epoch is
+gone and refuses every later leg: `AsyncLiveRetiredIdFixed.cfg` and `MainLiveRetiredIdFixed.cfg`
+pass L3 and S1 to S6.
+
+**The 5 min wait carries the blocking path.** `MainLiveSameIdNoWait.cfg` (`SameIdWaits` off, the same
+id restarts on its own data root) breaks S5 `SettledIsCharged` in 11 steps. The reserve is
+admitted, the goods move, the credit is sent, and the node dies. The same id restarts, and the WA
+completes before the restarted node's credit gets through: it refunds the reserve and refuses the
+credit. The node then closes the entry with the credit refused, so the buyer keeps the goods and
+paid nothing. PR 365 waits 5 min when a newer epoch of the same id is live, and the model takes
+that as long enough. A restarted node whose credit is still held after 5 min (a region link cut
+inside a 300 s window on top of a slow start, say) would hit this. The async trade passes the
+same race (`AsyncLiveSameIdNoWait.cfg`): the WA's completion credits, and the node's late credit
+gets the stored answer.
+
+Left out: a payment none of whose legs reached the WA (nothing moved there; the trade sits in the
+dead node's partition, which goes back to its last save), and a goods move that a partition save
+kept although the WA refunded the reserve.
