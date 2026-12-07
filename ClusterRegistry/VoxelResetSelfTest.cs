@@ -169,6 +169,11 @@ internal static partial class SelfTest
             "a node without member spheres falls back to the partition sphere"
         );
         Check(full.AgeSeconds == 5, "age is since the pass");
+        Check(
+            full.Occupants.Length == 3
+                && !System.Text.Json.JsonSerializer.Serialize(full).Contains("ccupant"),
+            "partitionAt=v1: one occupant per partition, never on the World Authority's wire"
+        );
 
         // SE-1706: unknown positions wait; an unlisted row of a reporting owner is memberless after a minute; a row
         // seen before is judged where it was last seen.
