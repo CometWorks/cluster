@@ -67,7 +67,41 @@ internal sealed record PartitionInfo(
     // #1354: the partition's NPC grids, for the cluster-wide NPC census (NpcCensus.cs). Null from a node
     // that predates the field.
     [property: JsonPropertyName("npc")] NpcGrid[]? Npc = null,
-    [property: JsonPropertyName("remoteUsers")] ulong[]? RemoteUsers = null
+    [property: JsonPropertyName("remoteUsers")] ulong[]? RemoteUsers = null,
+    // SE-2483: the partition's costliest members by measured cost (partition.costTop, default 10), costliest first.
+    // Null from a node that predates the field.
+    [property: JsonPropertyName("cost")] MemberCost[]? Cost = null,
+    // SE-2483: for a partition over partition.oversizeMembers members or partition.bridgeLoadUs sim-us/s, the fewest
+    // members whose removal lets it split. Null when it is under both, or from a node that predates the field.
+    [property: JsonPropertyName("bridge")] PartitionBridge? Bridge = null
+);
+
+/// <summary>SE-2483: a member's measured simulation cost on its node: its own updates, its blocks' and PB scripts', and its physics
+/// share, us per wall second, EMA ~10 s. Without the node's unattributed background, so the rows of a partition sum
+/// to less than its <see cref="PartitionInfo.SimLoadUs"/>.</summary>
+internal sealed record MemberCost(
+    [property: JsonPropertyName("id")] long Id,
+    [property: JsonPropertyName("us")] long Us
+);
+
+/// <summary>SE-2483: the bridge of an overloaded partition (Shared/Cluster/PartitionBridges.cs). <see cref="Reason"/> is
+/// "members" or "load"; <see cref="Members"/> the members to remove, empty when no cut of at most 8 grids (an attached
+/// group counting as one) was found; <see cref="Cores"/> the heaviest member of the two sides it separates;
+/// <see cref="Keep"/> and <see cref="Shed"/> what the split would leave on the heaviest core's side and elsewhere.
+/// <see cref="AgeS"/>: seconds since it was computed (at most partition.bridgeSeconds plus a report interval).</summary>
+internal sealed record PartitionBridge(
+    [property: JsonPropertyName("reason")] string Reason,
+    [property: JsonPropertyName("cutDistance")] double CutDistance,
+    [property: JsonPropertyName("members")] long[] Members,
+    [property: JsonPropertyName("cores")] long[] Cores,
+    [property: JsonPropertyName("keep")] BridgeSide Keep,
+    [property: JsonPropertyName("shed")] BridgeSide Shed,
+    [property: JsonPropertyName("ageS")] double AgeS
+);
+
+internal sealed record BridgeSide(
+    [property: JsonPropertyName("members")] int Members,
+    [property: JsonPropertyName("us")] long Us
 );
 
 internal sealed record PartitionSphere(

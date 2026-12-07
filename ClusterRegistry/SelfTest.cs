@@ -218,6 +218,8 @@ internal static partial class SelfTest
         ("managed-rotation", TestManagedRotation),
         ("managed-roll", TestManagedRoll),
         ("managed-standby", TestManagedStandby),
+        ("managed-roll-back", TestManagedRollBack),
+        ("managed-roll-gateway-only", TestManagedRollGatewayOnly),
         ("managed-removed-slots", TestManagedRemovedSlots),
         ("managed-configuration-drift", TestManagedConfigurationDrift),
         ("managed-restore", TestManagedRestore),
@@ -235,6 +237,7 @@ internal static partial class SelfTest
         ("global-route", TestGlobalRoute),
         ("wa-standby", TestStandby),
         ("gateway-swap", TestGatewaySwap),
+        ("thaw-disconnected-link", TestThawDisconnectedLink),
         ("client-placement", TestClientPlacement),
         ("plugin-persistence", TestPluginPersistence),
         ("admin-admission", TestAdminAdmission),
@@ -347,6 +350,7 @@ internal static partial class SelfTest
         ("voxel-reset", TestVoxelReset),
         ("voxel-compaction", TestVoxelCompaction),
         ("redeliver-policy", TestRedeliverPolicy),
+        ("standby-gives-up", TestStandbyGivesUp),
         ("save-sequence-after-rollback", TestSaveSequenceAfterRollback),
         ("save-sequence-collision", TestSaveSequenceCollision),
         ("global-save-stale", TestGlobalSaveStale),
@@ -441,6 +445,7 @@ internal static partial class SelfTest
         ("offline-partitions", TestOfflinePartitions),
         ("remote-use", TestRemoteUse),
         ("npc-census", TestNpcCensus),
+        ("partition-cost-bridge", TestPartitionCostBridge),
         ("offline-grids", TestOfflineGrids),
         ("drain-offline", TestDrainOffline),
         ("recovery-homed-elsewhere", TestRecoveryHomedElsewhere),
@@ -7487,6 +7492,26 @@ internal static partial class SelfTest
                     && page.DroppedThrough == 2
                     && page.Entries[0].Order == 3
             );
+
+            // SE-2414: after a Gateway restart the WA appends its entries again and reports what it no longer held.
+            long next = 3 + GatewayRegistry.GlobalJournalCapacity;
+            AssertArgument(() =>
+                registry.AppendGlobalJournal(
+                    replacement.Node,
+                    replacement.Epoch,
+                    replacement.AuthorityGeneration,
+                    [Entry(next)],
+                    -1
+                )
+            );
+            registry.AppendGlobalJournal(
+                replacement.Node,
+                replacement.Epoch,
+                replacement.AuthorityGeneration,
+                [Entry(next)],
+                next - 1
+            );
+            Assert(registry.GlobalJournal(0).DroppedThrough == next - 1);
         }
         finally
         {
@@ -9180,6 +9205,7 @@ internal static partial class SelfTest
         gatewayThread.Start();
         using var relay = new ScriptedRelay(path);
         relay.Read(RelayIpcType.Config);
+        WaitForTcpListener(controlPort);
         using var http = new HttpClient();
         double Drop()
         {
@@ -10806,19 +10832,86 @@ internal static partial class SelfTest
             ChannelsCount = 16,
         };
 
-    private static int FreeUdpPort()
+    private static int FreeUdpPort() =>
+        FreePort(port =>
+        {
+            using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
+        });
+
+    private static int FreeTcpPort() =>
+        FreePort(port =>
+        {
+            TcpListener listener = new(IPAddress.Loopback, port);
+            listener.Start();
+            listener.Stop();
+        });
+
+    private static readonly HashSet<int> HandedOutPorts = [];
+
+    /// <summary>
+    /// A free loopback port for a listener the section binds later. A port from bind(0) comes from the ephemeral
+    /// range: once the probe closes it, any other process's bind(0) or outgoing connection can take it before the
+    /// section's own bind, and with several self-tests on one host that happened (gateway-rs "Address already in
+    /// use" on the region relay's port). The ports here lie below the ephemeral range, where only an explicit bind
+    /// takes them, and the process never hands the same one out twice.
+    /// </summary>
+    private static int FreePort(Action<int> probe)
     {
-        using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
+        int ephemeralStart = 32768;
+        try
+        {
+            ephemeralStart = int.Parse(
+                File.ReadAllText("/proc/sys/net/ipv4/ip_local_port_range").Split('\t', ' ')[0]
+            );
+        }
+        catch (Exception error)
+            when (error is IOException or UnauthorizedAccessException or FormatException) { }
+        int low = Math.Max(1024, ephemeralStart - 12000);
+        for (int attempt = 0; attempt < 1000; attempt++)
+        {
+            int port = Random.Shared.Next(low, ephemeralStart);
+            lock (HandedOutPorts)
+            {
+                if (HandedOutPorts.Contains(port))
+                    continue;
+                try
+                {
+                    probe(port);
+                }
+                catch (SocketException)
+                {
+                    continue;
+                }
+                HandedOutPorts.Add(port);
+                return port;
+            }
+        }
+        throw new InvalidOperationException($"no free loopback port in {low}-{ephemeralStart - 1}");
     }
 
-    private static int FreeTcpPort()
+    /// <summary>
+    /// Waits until a section's Gateway accepts on its control port. The Gateway thread opens the control listener
+    /// after the relay socket, so a section that waited for its relay can still ask before it listens.
+    /// </summary>
+    private static void WaitForTcpListener(int port, double seconds = 20)
     {
-        TcpListener listener = new(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
+        Stopwatch waited = Stopwatch.StartNew();
+        while (waited.Elapsed < TimeSpan.FromSeconds(seconds))
+        {
+            try
+            {
+                using var probe = new TcpClient();
+                probe.Connect(IPAddress.Loopback, port);
+                return;
+            }
+            catch (SocketException)
+            {
+                Thread.Sleep(20);
+            }
+        }
+        throw new InvalidOperationException(
+            $"self-test: nothing listens on 127.0.0.1:{port} after {seconds} s"
+        );
     }
 
     private static void PumpUntil(Func<bool> condition, params NetManager[] managers)

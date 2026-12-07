@@ -6,8 +6,11 @@ recovery loads, and retention. Entities are bare ids, a save is the member set i
 zombies belong to the node lifecycle model (Models 2), the handover transaction to
 [Handover](../Handover/README.md), a Gateway restart to the cluster phases model (Models 5).
 
-The model found one defect, listed under [Findings](#findings): the cover is cut by the cluster
-time the nodes stamp, and that order can differ from the order the registry applied the records in.
+The model found three defects, listed under [Findings](#findings): the cover is cut by the cluster
+time the nodes stamp, and that order can differ from the order the registry applied the records in;
+a grid stored in the Hangar beside a player who dies before the next save comes back with the
+partition's recovery (SE-2458); a grid stored while its partition is frozen for a handover comes
+back with the handover (SE-2466).
 
 ## Sources
 
@@ -22,7 +25,11 @@ time the nodes stamp, and that order can differ from the order the registry appl
 - `Shared/Cluster/PartitionPersistence.cs`: `QueueCaptured`, `QueueHandoverTeeAsync`, `WriteLoop`,
   `ReconcileSaveState`, `ApplyTopology`, `LoadRecovery`, `RecoveryLoading`
 - `Shared/Cluster/SaveSequencePolicy.cs`: `AfterSave`, `Resync`
-- `Shared/Cluster/PartitionMembership.cs`: `NextChangeTime`; `Shared/Cluster/ClusterClock.cs`
+- `Shared/Cluster/PartitionMembership.cs`: `NextChangeTime`, `Emptied`; `Shared/Cluster/ClusterClock.cs`
+- `Shared/Cluster/PartitionManager.cs`: the classification of an emptied layout as destroyed
+  (`m_destroyed`); `Shared/Cluster/PartitionPersistence.cs`: `ReleaseDestroyed`, `ReleaseEmptied`,
+  `UpdateDrain`
+- The game: `MyCharacter.Die` sets `Save` to false and leaves the body in the world
 
 Where the documents and the code differ, the model follows the code (`main` at `4d84a7d`):
 
@@ -52,6 +59,7 @@ Where the documents and the code differ, the model follows the code (`main` at `
 | `reach[n]` | The host of `n` exists, and with it the save files `n` holds | Orchestration §9.3 | `HolderUsable` |
 | `clk[n]`, `topo[n]` | The node's cluster clock and the time of its last lineage operation | Partitioning §5 | `ClusterClock`, `m_topologyClusterTime` |
 | `world[p]` | History: the members partition `p` should have, by the lineage and the last recovery | | |
+| `gone` | History: the grids something other than the cluster destroyed (Hangar store, grinder, delete) | | |
 | `cnt` | Budgets used | | |
 
 A node owns a partition (`Owns`) when it is up, not fenced, holds a copy and the registry row names
@@ -61,7 +69,7 @@ it at the copy's generation.
 
 | Action | Meaning | Code |
 | --- | --- | --- |
-| `Capture` | Write a save file (periodic or handover tee) under the next sequence and send its registration, stamped with the node's clock. The save keeps its number whatever the registry answers (SE-2345). A fenced node does it too: the zombie's late flush | `QueueCaptured`, `QueueHandoverTeeAsync`, `WriteLoop`, `SaveSequencePolicy.AfterSave` |
+| `Capture` | Write a save file of a partition with members (periodic or handover tee) under the next sequence and send its registration, stamped with the node's clock. The save keeps its number whatever the registry answers (SE-2345). A fenced node does it too: the zombie's late flush | `QueueCaptured`, `QueueHandoverTeeAsync`, `WriteLoop`, `SaveSequencePolicy.AfterSave` |
 | `RegisterSave` (step `Register`) | Catalogue a registration if the sender owns the partition at exactly its generation, its id is not catalogued and its sequence is later than every catalogued one of the generation | `RegisterSave`, `RequireNewerSequence` |
 | `Replicate` (step `ReplicaPush`) | Record a second holder of a partition's newest save | `ReplicaWork`, `RegisterHolder` |
 | `Split` (step `SplitAny`) | One input, two outputs with member lists. Either the input is retired and both outputs are new ids, or the first output keeps the input's id | `ApplyTopology`, `ApplyLineage` |
@@ -69,6 +77,9 @@ it at the copy's generation.
 | `Transfer` (step `TransferAny`) | Members move from one partition to another, both one generation on | `ApplyLineage`, `IsTransfer` |
 | `HandoverCommit` (step `Handover`) | The handover reduced to what the catalog sees: the tee of the source's generation is catalogued, then the row moves to the target one generation on and the target runs the tee's content | `GatewayRegistry.Commit`, `TeeCatalogued` |
 | `Recover` | An unowned partition with a cover goes to a serving node, which loads the cover | `ClaimRecoveries`, `LoadRecovery` |
+| `Destroy` | A grid leaves the census without the cluster closing it: stored in the Hangar, ground down, deleted. If it was the last member, the node sends an empty `Final` | `PartitionMembership.Evaluate` (`Emptied`), `PartitionManager` (`m_destroyed`), `ReleaseDestroyed`, `ReleaseEmptied` |
+| `Die` | A body dies and leaves the census, but stays alive. If it was the last member, the node sends the empty `Final` only with `DeadBodyCounts` | `MyCharacter.Die`, the alive-member check in `PartitionManager` |
+| `DrainRelease` | A closing node releases a memberless partition unowned once its last save is catalogued; that save stands | `UpdateDrain`, `ReleaseEmptyRecoveries` |
 | `Retention` | Every save that is neither among the newest `KeepN` of its partition (one for a retired partition) nor in a cover is deleted | `PlanRetention`, `AcknowledgeDelete` |
 | `Tick` | A node's clock moves on | `ClusterClock.Now` |
 | `NodeCrash`, `NodeRestart` | The node process dies and loses its copies; its files stay | |
@@ -132,6 +143,7 @@ commit: the tee's request stays in `reqs` after `HandoverCommit`, refused. Loss 
 | S7 | `RetentionKeepsCovers` | §5.6: retention never deletes the newest save of a partition and never changes what a recovery of any partition restores |
 | S8 | `GenerationsGrow` | §8.2 invariant 4: a generation never goes back |
 | S9 | `SaveIdNamesOneContent` | §5.2, SE-2345: no two save files, catalogued or on their way, share partition, generation and sequence with different content |
+| S10 | `NoResurrection` | SE-2039: a grid that something other than the cluster destroyed never comes back. Checked only in runs without failures: a crash rolls back to the newest save by design |
 
 No liveness property: the catalog has no loop of its own that must finish, a recovery that is never
 claimed is the node lifecycle's.
@@ -145,6 +157,13 @@ claimed is the node lifecycle's.
   [SE-2332](https://tasks.cometworks.se/tasks/SE-2332). With it no time is read, so the clocks stand
   still.
 - `KeepN` is 1 in every configuration (3 in the code), so that retention deletes in a short run.
+- `Bodies`, `MaxDestroys`, `MaxDeaths`, `MaxDrains`: which entities are player bodies, and the
+  budgets of `Destroy`, `Die` and `DrainRelease`. All zero or empty outside the `Resurrect*` and
+  `FrozenStore` runs, which leave out splits, merges and failures.
+- `DeadBodyCounts`: `FALSE` is `main` before SE-2458 (an alive member keeps the partition from its
+  empty `Final`), `TRUE` the fix (only an alive member that is still saved does).
+- `FrozenStoreRefused`: `TRUE` leaves out a destroy while a handover has the partition frozen, the
+  case of SE-2466. `FALSE` is `main`.
 
 ## Runs
 
@@ -165,6 +184,16 @@ partitions 1 = {a, b} and 2 = {c}, at most 4 partition ids, node symmetry. "All"
 | `FixedTransfer.cfg` (manual) | `GenCuts`, bounds of `MainTransfer.cfg` | All hold | 3,593,274, 1,613,223 | 74 s |
 | `FixedHostLoss.cfg` (manual) | `GenCuts`, bounds of `MainHostLoss.cfg` | All hold | 3,717,702, 1,753,381 | 43 s |
 | `FixedZombie.cfg` (manual) | `GenCuts`, bounds of `MainZombie.cfg` | All hold | 6,973,480, 2,499,969 | 68 s |
+
+The SE-2458 runs, on sirius (Linux, 3 workers, 2 GB heap), 2026-12-07, against `main` at `f7adc58`.
+Partition 1 = {a, b} with `b` a body, 2 = {c}; `GenCuts`, 2 saves, 1 handover, 2 destroys, 2
+drains, no splits, merges or failures. "All" is S1 to S10.
+
+| Configuration | Variant | Expectation | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- |
+| `Resurrect.cfg` | `main`: a dead body keeps the partition from its empty `Final`. 1 death, no destroy while frozen | `NoResurrection` violated in 5 states: `Destroy`, `Die`, `DrainRelease`, `Recover` | about 950, 500 | 1 s |
+| `ResurrectFixed.cfg` | `DeadBodyCounts`, same bounds | All hold | 97,446, 26,533 | 3 s |
+| `FrozenStore.cfg` | `DeadBodyCounts`, no death, a destroy while frozen allowed | `NoResurrection` violated in 5 states: `Capture` (tee), `Destroy`, `Register`, `Handover` | about 450, 250 | 1 s |
 
 The CI set (the first six) takes about 2 minutes here. A run that ends at a violation stops
 its workers at slightly different points, so its counts vary from run to run. With 3 saves instead of 2, `Main.cfg` did
@@ -195,6 +224,21 @@ whatever the clocks do. `Docs/Gateway/StateDurability.md` rule 3 asks for exactl
 
 The defect is still in `main` at `4d84a7d`: `ResolveCover`, `EnterCoverHop` and `Newest` have not
 changed since the model was written.
+
+**[SE-2458](https://tasks.cometworks.se/tasks/SE-2458): a dead body keeps a stored grid's partition
+alive.** `Resurrect.cfg`: a grid is stored in the Hangar while the player's body is the only other
+member, and the player dies before the next save. A dead character is still an entity, but
+`MyCharacter.Die` sets `Save` false, so it is out of the census. `PartitionManager` saw a member
+alive outside the census and did not count the layout as destroyed, so no empty `Final` was sent
+and the newest save, the one that still holds the grid, stayed the cover. The drain released the
+memberless row and the next recovery loaded the grid back beside the Hangar copy. Seen on the live
+cluster on 2026-12-07. The fix counts an alive member only while it is still saved;
+`ResurrectFixed.cfg` checks it.
+
+**[SE-2466](https://tasks.cometworks.se/tasks/SE-2466): a store during a handover freeze.**
+`FrozenStore.cfg`: the handover tee is captured, the Hangar stores a grid of the frozen partition,
+and the target loads the tee, grid included. The Hangar does not read the cluster's frozen mark.
+Open; the SE-2458 runs leave this case out with `FrozenStoreRefused`.
 
 Seen while reading:
 
