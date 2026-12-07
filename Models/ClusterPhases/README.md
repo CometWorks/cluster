@@ -233,8 +233,7 @@ The runs that list a number of properties check these:
 - `MainKill.cfg`: S3, S4, S6, S7, S9, S10, the properties a kill leaves standing on `main`.
 - `Unmanaged.cfg`, `UnmanagedLarge.cfg`: S1 to S6, S8, S8b. `UnmanagedKill.cfg`: S3 and S6.
 - `MainLive.cfg`, `MainLiveLarge.cfg`, `MainLiveRestart.cfg`, `MainKillLive.cfg`, `FixedLive.cfg`: L1
-  to L4. `MainKillLive.cfg` also passes with `MaxStops` 1 (2,804,926 and 710,996 states, 253 s), too
-  slow for CI.
+  to L4.
 - `MainSwap.cfg`: S1 to S12 with S8b, without S4b. `MainSwapNoLoss.cfg`: the same with S13.
 - `MainSwapKill.cfg`: S3, S6, S7, S9, S10, S11, S12. `UnmanagedSwap.cfg`: S1 to S6, S8, S8b, S12.
 - `MainSwapLive.cfg`: L1 to L5.

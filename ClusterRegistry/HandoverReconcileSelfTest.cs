@@ -652,7 +652,8 @@ internal static partial class SelfTest
     /// <summary>
     /// After a failed write the Registry's memory is ahead of its disk, and a restart will reconcile from the disk:
     /// reconciliation must not act on the memory. The stale-source case above, which aborts and discards the target's
-    /// copy, is run with the store failed first: the pass sends the target nothing and leaves the record Begun.
+    /// copy, is run with the store failing while the target is probed: the pass sends the target nothing more and
+    /// leaves the record Begun.
     /// </summary>
     private static void TestHandoverReconcilePersistenceFailed()
     {
@@ -670,6 +671,7 @@ internal static partial class SelfTest
         int targetPort = FreeTcpPort(),
             deadPort = FreeTcpPort();
         var requests = new System.Collections.Concurrent.ConcurrentBag<string>();
+        GatewayRegistry? failing = null;
         using var fakeTarget = new HttpListener();
         fakeTarget.Prefixes.Add($"http://127.0.0.1:{targetPort}/cluster/");
         fakeTarget.Start();
@@ -688,6 +690,16 @@ internal static partial class SelfTest
                 }
                 string path = context.Request.Url!.AbsolutePath;
                 requests.Add(path);
+                // The write fails while the probe is in flight, after the pass has started.
+                if (failing is { PersistenceFailed: false })
+                {
+                    failing.CloseStoreForSelfTest();
+                    try
+                    {
+                        failing.Flush();
+                    }
+                    catch (Exception) { }
+                }
                 byte[] bytes = System.Text.Encoding.UTF8.GetBytes(
                     path.EndsWith("/cluster/status", StringComparison.Ordinal)
                         ? """{"captured":false,"imported":true,"stateVerified":true,"adopted":false,"clientless":true,"committedGeneration":0,"released":false,"thawed":false,"discarded":false}"""
@@ -755,19 +767,7 @@ internal static partial class SelfTest
             }
             registry.ExpireLeases();
             Check(!registry.HasLiveNode(source.Node, source.Epoch), "the source is dead");
-            // The store's SQLite connection closes under the Registry, and the next write fails.
-            (
-                (IDisposable)
-                    typeof(GatewayRegistry)
-                        .GetField("_store", BindingFlags.NonPublic | BindingFlags.Instance)!
-                        .GetValue(registry)!
-            ).Dispose();
-            try
-            {
-                registry.Flush();
-            }
-            catch (Exception) { }
-            Check(registry.PersistenceFailed, "the write failed");
+            failing = registry;
             (
                 (Task)
                     typeof(DirectGateway)
@@ -779,8 +779,10 @@ internal static partial class SelfTest
             )
                 .GetAwaiter()
                 .GetResult();
+            Check(registry.PersistenceFailed, "the write failed during the probe");
             Check(
-                requests.All(x => x.EndsWith("/cluster/status", StringComparison.Ordinal)),
+                !requests.IsEmpty
+                    && requests.All(x => x.EndsWith("/cluster/status", StringComparison.Ordinal)),
                 "the target was only probed: " + string.Join(",", requests)
             );
             Check(registry.Get("h")!.State == HandoverState.Begun, "the record stays Begun");

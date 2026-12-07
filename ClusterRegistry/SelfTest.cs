@@ -6168,17 +6168,7 @@ internal static partial class SelfTest
             var emitted = new List<string>();
             registry.EventSink = (type, _, _) => emitted.Add(type);
             DateTimeOffset lease = target.LeaseExpires;
-            // The store's SQLite connection closes under the Registry, as a failing disk would leave it.
-            (
-                (IDisposable)
-                    typeof(GatewayRegistry)
-                        .GetField(
-                            "_store",
-                            System.Reflection.BindingFlags.NonPublic
-                                | System.Reflection.BindingFlags.Instance
-                        )!
-                        .GetValue(registry)!
-            ).Dispose();
+            registry.CloseStoreForSelfTest();
             bool threw = false;
             try
             {
