@@ -75,6 +75,7 @@ one partition.
 | `LeaseLapse`, `Expire` | The Registry sees the lease of a stopped node lapse, then marks it Dead and releases its row at generation + 1 | `ExpireLeases` |
 | `Recover` | A live node claims the released row and loads the partition | `ClaimPartition`, Orchestration §9.1 |
 | `FencedPurge` | A node that is not the Registry's owner at its generation closes its copy | the fenced-orphan purge in `PartitionPersistence` |
+| `GwCommitFlushFail` | The flush at `registry.Commit` throws: the Registry's memory has the commit, its disk does not, and every later Registry write throws. With `FailClosed` the flow stops; without it the catch block discards on the target and `SourceCleanup` picks thaw or release from the Registry's memory | `GatewayRegistry.Commit` (PR 318), `EnsurePersistenceHealthy`, `SourceCleanup` (PR 308), the cleanup guards of PR 342 |
 | `GatewayCrash` | The Gateway restarts: grants and the running flow are gone, the Registry keeps its state. A Gateway swap is the same step: it checkpoints the Registry and does not wait for a running handover | Orchestration §9.5, `GatewaySwap.cs` (`RunGatewaySwap`) |
 
 One Gateway activity runs at a time (`gw` and `rc` exclude each other), as the `_rotation` semaphore
@@ -84,11 +85,16 @@ does for handovers and the automatic pass.
 
 - One partition. Handovers of different partitions share no state in this protocol, and `Begin`
   refuses a second handover of the same one.
-- Registry writes are durable when made. The code flushes them every 60 s (see Sources); a Gateway
-  killed inside that window is Models 5.
-  A flush that fails stops the handover protocol: since SE-2468 (PR 342) neither the failed
-  handover's cleanup nor reconciliation tells a node anything more, and the restart reconciles
-  from the disk. The model has no persistence failure.
+- Registry writes are durable when made. Since PR 318 that is true of `Commit`, which flushes
+  before the Gateway tells the target to commit and the source to release. Other writes go out
+  with the 60 s flush (see Sources); a Gateway killed inside that window is Models 5.
+- A flush can fail at `Commit` (`FlushFailure`). Then the Registry's memory is ahead of its disk,
+  every later Registry write throws, and a Gateway restart reads the disk. Since SE-2468 (PR 342)
+  neither the failed handover's cleanup nor reconciliation tells a node anything more. Without it,
+  the cleanup discards the target and `SourceCleanup` (PR 308) releases the source on the
+  memory's Committed while the disk still names the source as owner: `FixedFlushFailOpen.cfg`,
+  12 steps. Reconciliation is left out while the failure stands in both cases; before SE-2468 it
+  would still probe and send its decision before its own Registry call throws.
 - `Reconcile` is one atomic step. Since SE-2443 the code matches: one reconciliation pass at a
   time (`_reconcileGate`), where before the automatic loop and a direct call could probe and
   decide the same record twice.
@@ -120,6 +126,8 @@ does for handovers and the automatic pass.
 | Constant | `FALSE` | `TRUE` |
 | --- | --- | --- |
 | `LateImportFence` | `main` | The SE-2235 fix of PR 263: a presented grant claims the transfer, `FenceTarget`, grant validation refuses a fenced or settled record, a discard of an unknown transfer leaves a tombstone, reconciliation discards on "unknown transfer" too, the source is thawed only once the target was discarded or fenced |
+| `FlushFailure` | | The commit's flush (PR 318) may fail once. Off in the `*Live*` runs: a Gateway that fails closed waits for a restart, which carries no fairness |
+| `FailClosed` | `main` | The SE-2468 fix of PR 342: after a persistence failure the flow's cleanup and reconciliation tell the nodes nothing more |
 | `RecoverReleases` | `main` | The fix of F1 in PR 308: reconciliation's Recover releases a frozen source instead of thawing it when the handover is committed or the row is no longer the source's at its generation |
 | `MergedCalls` | `main` | SE-2221 on the multi-region stack: the prepare rides in the import call (one grant, the target prepares and imports in one step), and the source's release goes out together with the target's commit |
 | `CaptureFence` | `main` | Proposed fix of F2: a thaw of an unknown transfer leaves a tombstone on the source that refuses a later capture, and reconciliation sends that thaw when the source does not know the transfer |
@@ -137,6 +145,7 @@ does for handovers and the automatic pass.
 | S7 | `NoFalseAlarm` | The Registry's duplicate audit raises its alarm only when two copies simulate (SE-2407) |
 | S8 | `AuditSeesDuplicates` | The audit's exemption of a releasing source never hides two simulating copies |
 | S9 | `ExemptIsFrozen` | The source of a committed handover that still holds the moved copy holds it frozen: it neither simulates nor saves until its release, however long its game thread stalls (SE-2387) |
+| S10 | `OwnerNotReleased` | The owner row on the Registry's disk never names a copy its node has released (SE-2443 review, finding 2) |
 | L1 | `Settles` | A handover that began ends aborted, or committed and finalized |
 | L2 | `Unfreezes` | A frozen source copy is thawed or released, or its node stops |
 | L3 | `StagedResolves` | A prepared or imported target copy is committed or discarded, or its node stops |
