@@ -219,7 +219,14 @@ public static class GlobalStateChannel
         string subsystem,
         string payload,
         int timeoutMilliseconds = 5000
-    ) => SendCommand(subsystem, payload, Guid.NewGuid(), timeoutMilliseconds);
+    ) =>
+        // SE-2334: inside a contract's admitted transition the id comes from the settlement, so a replay matches it.
+        SendCommand(
+            subsystem,
+            payload,
+            ContractLedger.NextCommandOperation(subsystem),
+            timeoutMilliseconds
+        );
 
     public static string SendCommand(
         string subsystem,
@@ -1205,7 +1212,10 @@ public static class GlobalStateChannel
     /// <summary>SE-2104, from every heartbeat: the Gateway process that answered. Another one inside a freeze is a
     /// Gateway swap. Behind gateway-rs the node link stays up through it while the frames sent meanwhile were dropped,
     /// so the unanswered commands go again here as well as when a link comes back: at every heartbeat until the new
-    /// Gateway thaws, since its relay may not have been connected yet. A command that arrives twice is answered once.</summary>
+    /// Gateway thaws, since its relay may not have been connected yet, and once more at the first heartbeat that says
+    /// thawed (SE-2409: the new Gateway thaws within a second once it hears its links, so a send while frozen can
+    /// still beat its relay, and a node may see the new process only after the thaw). A command that arrives twice
+    /// is answered once.</summary>
     internal static void GatewayInstanceSeen(string instance)
     {
         string previous = Interlocked.Exchange(ref m_gatewayInstance, instance);
@@ -1213,9 +1223,8 @@ public static class GlobalStateChannel
             m_swappedGateway = true;
         if (!m_swappedGateway)
             return;
-        if (m_frozen)
-            ResendUnanswered("gateway_instance");
-        else
+        ResendUnanswered("gateway_instance");
+        if (!m_frozen)
             m_swappedGateway = false;
     }
 
