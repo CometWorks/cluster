@@ -365,6 +365,7 @@ public static class ClusterConfig
         // #1354 (UnvisitedNpcSweeper): an NPC grid (a top-level grid whose big owners are all NPC identities) that has
         // been online for unvisitedMinutes with no player or viewed camera within visitRadius ("auto" = the sync
         // distance) is removed; inside a gap band of the mod-mes spawn pattern after unvisitedMinutes / gapRemovalFactor.
+        // The bots of cleanup.botSteamIds are no visitors (SE-2481), here and for the unowned rule below.
         // The sweep runs every sweepSeconds; 0 = no removals (the census and its unvisited counts keep running).
         // unvisitedMinutes 0 = no NPC grid is removed (#1379; it used to mean "at once").
         ["npc.sweepSeconds"] = "60",
