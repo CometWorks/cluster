@@ -17,7 +17,9 @@ namespace ClusterPlugin;
 /// NPCs into partitions the balancer cannot split or take offline (#1321, Viktor 2026-10-21: "need to remove
 /// unvisited NPCs blocking partitioning"). Every <see cref="TrackMilliseconds"/> this node counts, per census grid it
 /// holds (<see cref="NpcCensusService.TopLevelKind"/>: every top-level grid but a player's), the seconds it has been
-/// ONLINE with no player or viewed camera within <c>npc.visitRadius</c> of it: a visit or a fresh spawn counts from zero. The count rides the partition
+/// ONLINE with no player or viewed camera within <c>npc.visitRadius</c> of it: a visit or a fresh spawn counts from zero. The bots of
+/// <c>cleanup.botSteamIds</c> are no visitors (SE-2481): the fleets park at the stations and fly the trade lanes all day,
+/// so every NPC grid near a parking spot or a lane had its count reset for good. The count rides the partition
 /// report and the offline offer into the registry's NPC census, so the node that gets the grid next - by a handover
 /// or by loading its offline partition - seeds the count from there instead of starting over. Offline time does not
 /// count: an offline pocket costs nothing.
@@ -104,7 +106,7 @@ internal static class UnvisitedNpcSweeper
             : Math.Min(now - m_lastTrack, 2 * TrackMilliseconds) / 1000.0;
         m_lastTrack = now;
         double radius = VisitRadius();
-        List<Vector3D> players = PlayerPositions();
+        List<Vector3D> players = BotShipCleaner.HumanPositions(BotShipCleaner.Bots());
         List<(MyCubeGrid Grid, NpcCensusService.GridKind Kind)> grids = Track(
             elapsed,
             radius,
@@ -120,7 +122,8 @@ internal static class UnvisitedNpcSweeper
     }
 
     /// <summary>Every player and viewed camera the cluster position registry knows, plus this node's own players
-    /// at their exact positions (the registry's are up to a report old).</summary>
+    /// at their exact positions (the registry's are up to a report old), bots included. The wreck cleanup's; the sweep
+    /// takes <see cref="BotShipCleaner.HumanPositions"/>.</summary>
     internal static List<Vector3D> PlayerPositions()
     {
         var positions = new List<Vector3D>();
@@ -337,7 +340,10 @@ internal static class UnvisitedNpcSweeper
                     )
                 );
             }
-            if (emptied && persistence.ReleaseEmptied(partition, "the unvisited NPC sweep") is { } failed)
+            if (
+                emptied
+                && persistence.ReleaseEmptied(partition, "the unvisited NPC sweep") is { } failed
+            )
                 Console.WriteLine(
                     "[ClusterPlugin] npc sweep emptied partition "
                         + partition

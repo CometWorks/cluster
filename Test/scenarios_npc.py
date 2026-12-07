@@ -25,7 +25,11 @@ One regular node + WA, no client. Probes far out, each alone in its partition (t
   OCT: the test world has no OCT faction). Never removed: KEEP (static, owned by FCTM's founder), PLAYER (owned by a
   player identity), LANE (static, ownerless: the trade lane computers). After 120 s unvisited: MES (SPRT's founder, MES's
   storage key), NOKEY (SPRT's founder, no key: a piece split off an MES grid). FOREIGN (the non-default GCMU faction) stays. After 60 s:
-  DROP (ownerless, dynamic). After 15 s: DEBRIS (ownerless, built by the player identity, inside the gap band). Never
+  DROP (ownerless, dynamic). SE-2481, the bots of cleanup.botSteamIds are no visitors: BOT_NPC (SPRT's founder, a bot
+  standing 100 m from it) goes after 120 s and BOT_DROP (ownerless, dynamic, a bot 50 m from it) after 60 s, while
+  HUMAN_NPC (SPRT's founder, a player of another Steam ID 100 m from it) stays; before SE-2481 the bots kept both
+  BOT_ probes. The people are the test plugin's /bot-ship-test-person (a Steam ID at a position, no client). After
+  15 s: DEBRIS (ownerless, built by the player identity, inside the gap band). Never
   removed by the sweep (SE-2152): GE_STATION (SPRT's founder) and GE_MODULE (ownerless, dynamic), the two grids of one
   registered vanilla global encounter in the gap band, as a Factorum station and its Prototech Module; once the kept
   grids are overdue, the encounter's vanilla removal timer is set to 1 min and vanilla removes both. Each
@@ -230,6 +234,10 @@ CLEANUP_PROBES = {
     "NOKEY": ("MES faction, no key (split-off piece)", 120, "npc=true&owner={SPRT}"),
     "FOREIGN": ("non-default NPC faction", None, "npc=true&owner={GCMU}"),
     "DROP": ("ownerless, dynamic (container drop)", 60, "builtBy=0"),
+    # SE-2481: someone stands beside these (CLEANUP_PEOPLE); only a human is a visit.
+    "BOT_NPC": ("MES faction, a bot 100 m from it", 120, "npc=true&owner={SPRT}&mesKey=true"),
+    "HUMAN_NPC": ("MES faction, a human 100 m from it", None, "npc=true&owner={SPRT}&mesKey=true"),
+    "BOT_DROP": ("ownerless, dynamic, a bot 50 m from it", 60, "builtBy=0"),
     "DEBRIS": ("ownerless, built by the player, in a gap band", 15, "builtBy={player}"),
     # SE-2152: the two grids of one global encounter, in the gap band: a Factorum station and its Prototech Module.
     "GE_STATION": ("global encounter, NPC-owned", None, "npc=true&owner={SPRT}&encounter=-1"),
@@ -237,7 +245,11 @@ CLEANUP_PROBES = {
     # with no NPC-built block loses the flag at load, which drops it from the NPC claim system and strips its encounter.
     "GE_MODULE": ("global encounter, ownerless, dynamic", None, "builtBy={SPRT}&encounter={encounter}"),
 }
+CLEANUP_BOTS = "76561190000000001-76561190000000099"
+# SE-2481: probe -> (Steam ID of the person beside it, metres from it along y).
+CLEANUP_PEOPLE = {"BOT_NPC": (76561190000000001, 100), "HUMAN_NPC": (76561198000002481, 100), "BOT_DROP": (76561190000000002, 50)}
 CLEANUP_KINDS = {"KEEP": "keep", "LANE": "unowned", "MES": "npc", "NOKEY": "npc", "FOREIGN": "keep", "DROP": "unowned", "DEBRIS": "unowned",
+                 "BOT_NPC": "npc", "HUMAN_NPC": "npc", "BOT_DROP": "unowned",
                  "GE_STATION": "npc", "GE_MODULE": "unowned"}
 ENCOUNTER_PROBES = ("GE_STATION", "GE_MODULE")
 LATE_SECONDS = 20  # one 5 s sweep + one 10 s unvisited step + slack
@@ -261,11 +273,15 @@ def p2_grid_cleanup(bench) -> None:
     # The rules are live before the first spawn, so each grid's unvisited count starts at its spawn.
     bench.record("config-sweep", bench.cluster.handover_config({
         "npc.sweepSeconds": "5", "npc.unvisitedMinutes": "2", "npc.gapRemovalFactor": "4", "npc.sweepKeepFactions": "OCT,FCTM",
-        "cleanup.unownedMinutes": "1"}))
+        "cleanup.unownedMinutes": "1", "cleanup.botSteamIds": CLEANUP_BOTS}))
     # The gateway's fan-out can reach the node tens of seconds later; a count that starts before the sweep runs makes
     # every gap removal late.
     wait_until(lambda: bench.cluster.node(NODE, "/config")["values"].get("npc.sweepSeconds") == "5" or None, 120,
                "the sweep config live on the node")
+    # The people stand there before the probes spawn, so a visit holds each count at 0 from the start.
+    for name, (steam, metres) in CLEANUP_PEOPLE.items():
+        bench.record(f"person-{name}", bench.cluster.node(
+            NODE, f"/bot-ship-test-person?key=se2481-{name}&steamId={steam}&x={xs[name]}&y={metres}&z=0", "POST"))
     probes = {}
     fill = dict(owners)
     for name in order:
@@ -276,6 +292,7 @@ def p2_grid_cleanup(bench) -> None:
     bench.record("probes", probes)
     grids = {name: int(probe["grid"]) for name, probe in probes.items()}
     expected_owner = {"KEEP": owners["FCTM"], "PLAYER": owners["player"], "MES": owners["SPRT"], "NOKEY": owners["SPRT"], "FOREIGN": owners["GCMU"],
+                      "BOT_NPC": owners["SPRT"], "HUMAN_NPC": owners["SPRT"],
                       "GE_STATION": owners["SPRT"]}
     shape = {name: probes[name].get("bigOwners") == ([expected_owner[name]] if name in expected_owner else []) for name in order}
     shape["MES key"] = probes["MES"].get("mesKey") is True and probes["NOKEY"].get("mesKey") is False
@@ -352,6 +369,8 @@ def p2_grid_cleanup(bench) -> None:
     bench.check("vanilla's removal timer removes both encounter grids, the sweep neither, and the encounter is over",
                 not (present() & set(ENCOUNTER_PROBES)) and not swept and count == 0,
                 json.dumps({"present": sorted(present() & set(ENCOUNTER_PROBES)), "swept": swept, "encounters": count}))
+    for name, (steam, _) in CLEANUP_PEOPLE.items():
+        bench.cluster.node(NODE, f"/bot-ship-test-person?key=se2481-{name}&steamId={steam}", "POST")
     bench.exercised(grids=grids, removed=removed, kinds=kinds, owners=owners, encounter=encounter)
 
 
