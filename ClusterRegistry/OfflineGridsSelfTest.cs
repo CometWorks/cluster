@@ -7,7 +7,9 @@ internal static partial class SelfTest
     /// <summary>
     /// SE-810: an offline partition's grids. The node's offer binds, the rows answer by owner and survive a registry reopen, stay
     /// out of the table the nodes poll, and a row without them is listed as missing until a node fills it in from the Final,
-    /// which only counts for the save the row is at.
+    /// which only counts for the save the row is at. SE-2021: the grids' block-limit usage, summed per builder, is in the table
+    /// the nodes poll, for the World Authority's PCU ledger; a row frozen before the offers carried it is missing until a node
+    /// reads the usage from the Final, which keeps the row's other facts.
     /// </summary>
     private static void TestOfflineGrids()
     {
@@ -21,8 +23,9 @@ internal static partial class SelfTest
         // The node's offline offer (OfflineGridRows.Rows: anonymous objects)
         const string offer =
             "{\"Partition\":7,\"X\":0,\"Y\":0,\"Z\":0,\"Radius\":10,\"Members\":[144115188075855873,5],\"Grids\":["
-            + "{\"id\":144115188075855873,\"n\":\"Base\",\"l\":true,\"s\":true,\"b\":12,\"x\":1.5,\"y\":2,\"z\":3,\"o\":[1000,2000],\"m\":2500.5,\"g\":5,\"f\":true,\"p\":false,\"t\":true},"
-            + "{\"id\":5,\"n\":\"Ship\",\"l\":false,\"s\":false,\"b\":3,\"x\":4,\"y\":5,\"z\":6,\"o\":[]}]}";
+            + "{\"id\":144115188075855873,\"n\":\"Base\",\"l\":true,\"s\":true,\"b\":12,\"x\":1.5,\"y\":2,\"z\":3,\"o\":[1000,2000],\"m\":2500.5,\"g\":5,\"f\":true,\"p\":false,\"t\":true,"
+            + "\"u\":[{\"i\":1000,\"p\":9000,\"b\":10,\"t\":{\"OmniArcTools\":2}},{\"i\":2000,\"p\":20,\"b\":2,\"t\":null}]},"
+            + "{\"id\":5,\"n\":\"Ship\",\"l\":false,\"s\":false,\"b\":3,\"x\":4,\"y\":5,\"z\":6,\"o\":[],\"u\":[{\"i\":1000,\"p\":300,\"b\":3,\"t\":{\"OmniArcTools\":1}}]}]}";
         OfflineRequest request = JsonSerializer.Deserialize<OfflineRequest>(offer, nodeJson)!;
         Check(
             request.Grids
@@ -44,6 +47,15 @@ internal static partial class SelfTest
                     { Id: 5, Large: false, Owners: [], MassKg: null, Powered: null },
                 ],
             "the offer's rows bind, the 64-bit entity id exactly"
+        );
+        Check(
+            request.Grids![0].Usage
+                is [
+                    { Builder: 1000, Pcu: 9000, Blocks: 10, Types: { Count: 1 } types },
+                    { Builder: 2000, Pcu: 20, Blocks: 2, Types: null },
+                ]
+                && types["OmniArcTools"] == 2,
+            "the offer's usage binds"
         );
 
         string directory = Path.Combine(
@@ -125,6 +137,22 @@ internal static partial class SelfTest
                     !JsonSerializer.Serialize(registry.OfflinePartitions(0)).Contains("Grids"),
                     "the table the nodes poll has no grids"
                 );
+                OfflineTable table = registry.OfflinePartitions(0);
+                Check(
+                    table.Partitions
+                        is [
+                            {
+                                Partition: 7,
+                                Usage: [
+                                    { Builder: 1000, Pcu: 9300, Blocks: 13, Types: { } sum },
+                                    { Builder: 2000, Pcu: 20, Blocks: 2, Types: null },
+                                ],
+                            },
+                            { Partition: 8, Usage: null },
+                        ]
+                        && sum["OmniArcTools"] == 3,
+                    "the table has each row's usage summed per builder, null while not known"
+                );
 
                 Check(
                     registry.OfflineGridsMissing(0, 5) is [{ Partition: 8 }],
@@ -134,7 +162,18 @@ internal static partial class SelfTest
                     registry.OfflineGridsMissing(8, 5) is [{ Partition: 8 }],
                     "the walk comes round"
                 );
-                OfflineGrid read = new(9, "Old", true, false, 1, 0, 0, 0, [2000]);
+                OfflineGrid read = new(
+                    9,
+                    "Old",
+                    true,
+                    false,
+                    1,
+                    0,
+                    0,
+                    0,
+                    [2000],
+                    Usage: [new OfflineUsage(2000, 50, 1)]
+                );
                 Check(
                     !registry.SetOfflineGrids(new OfflineGridsRequest(8, old, 2, [read])),
                     "another save of the row doesn't count"
@@ -152,6 +191,102 @@ internal static partial class SelfTest
                         && registry.OfflineGrids(2000) is { Unknown: 0, Grids.Length: 2 },
                     "nothing missing now"
                 );
+                long revision = registry.OfflinePartitions(0).Revision;
+                Check(
+                    registry.OfflinePartitions(revision) is { Unchanged: true },
+                    "an unchanged table"
+                );
+
+                // A row frozen before the offers carried the usage
+                long older = registry.ClaimPartition(9, one.Node, one.Epoch, 0).Generation;
+                registry.RegisterSave(
+                    new SaveId(9, older, 1),
+                    one.Node,
+                    one.Epoch,
+                    SaveKind.Final,
+                    1,
+                    "b",
+                    2,
+                    "one/9-1",
+                    "http://one/control"
+                );
+                registry.TakeOffline(
+                    request with
+                    {
+                        Partition = 9,
+                        Node = one.Node,
+                        Epoch = one.Epoch,
+                        Generation = older,
+                        Sequence = 1,
+                        Grids =
+                        [
+                            .. request.Grids.Select(grid => grid with { Usage = null }),
+                            new OfflineGrid(77, "Gone", false, false, 1, 0, 0, 0, [], Usage: null),
+                        ],
+                    }
+                );
+                revision = registry.OfflinePartitions(0).Revision;
+                Check(
+                    registry.OfflineGridsMissing(0, 5) is [{ Partition: 9 }]
+                        && registry.OfflinePartitions(0).Partitions[^1]
+                            is { Partition: 9, Usage: null },
+                    "a row whose grids lack usage is missing"
+                );
+                OfflineGrid[] final =
+                [
+                    new(
+                        144115188075855873,
+                        "Base",
+                        true,
+                        true,
+                        12,
+                        0,
+                        0,
+                        0,
+                        [1000],
+                        Usage: [new OfflineUsage(1000, 4000, 12)]
+                    ),
+                    new(5, "Ship", false, false, 3, 0, 0, 0, [], Usage: []),
+                ];
+                Check(
+                    !registry.SetOfflineGrids(
+                        new OfflineGridsRequest(9, older, 1, [final[0] with { Usage = null }])
+                    ),
+                    "a Final read without usage fills in nothing"
+                );
+                Check(
+                    registry.SetOfflineGrids(new OfflineGridsRequest(9, older, 1, final)),
+                    "the Final fills in the usage"
+                );
+                OfflineGridRow[] nine =
+                [
+                    .. registry.OfflineGrids(null).Grids.Where(row => row.Partition == 9),
+                ];
+                Check(
+                    nine
+                        is [
+                            {
+                                Grid:
+                                { Name: "Base", MassKg: 2500.5, Station: true, Owners.Length: 2 }
+                            },
+                            { Grid.Usage.Length: 0 },
+                            { Grid: { Id: 77, Usage.Length: 0 } },
+                        ],
+                    "only the usage is filled in, the live facts stay, and a grid the Final lacks counts nothing"
+                );
+                Check(
+                    registry.OfflinePartitions(revision)
+                        is {
+                            Unchanged: false,
+                            Partitions: [
+                                ..,
+                                { Partition: 9, Usage: [{ Builder: 1000, Pcu: 4000 }] },
+                            ]
+                        }
+                        && registry.OfflineGridsMissing(0, 5).Length == 0
+                        && !registry.SetOfflineGrids(new OfflineGridsRequest(9, older, 1, final)),
+                    "the table changes with the usage, nothing is missing, and the first answer stays"
+                );
             }
             using (
                 var registry = new GatewayRegistry(
@@ -162,8 +297,16 @@ internal static partial class SelfTest
                 )
             )
                 Check(
-                    registry.OfflineGrids(2000) is { Unknown: 0, Grids.Length: 2 },
-                    "the rows survive a registry reopen"
+                    registry.OfflineGrids(2000) is { Unknown: 0, Grids.Length: 3 }
+                        && registry.OfflinePartitions(0).Partitions.All(row => row.Usage != null)
+                        && Directory
+                            .GetFiles(directory, "*", SearchOption.AllDirectories)
+                            .Select(File.ReadAllText)
+                            .ToArray()
+                            is { } stored
+                        && stored.Any(text => text.Contains("\"u\""))
+                        && !stored.Any(text => text.Contains("\"Usage\"")),
+                    "the rows and their usage survive a registry reopen, the per-row sums aren't stored"
                 );
         }
         finally
