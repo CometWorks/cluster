@@ -16,12 +16,13 @@ use cluster_storage::wire::Condition;
 fn usage() -> ! {
     eprintln!("usage: cluster-storage serve --root DIR --listen HOST:PORT [--listen HOST:PORT]... [--allow NETWORK]...");
     eprintln!("           [--registry URL] [--trash-hours H] [--rescan-seconds S] [--min-free-gib G] [--max-blob-mib M] [--quota-gib G]");
-    eprintln!("       cluster-storage stats|ls PREFIX|get KEY|put KEY|rm KEY|upload KEY|download KEY|bench PREFIX  --endpoint HOST:PORT");
+    eprintln!("       cluster-storage stats|ls PREFIX|get KEY|put KEY|rm KEY|upload KEY|download KEY|bench PREFIX  --endpoint HOST:PORT [--as NODE:EPOCH]");
     eprintln!("  --root     the shared directory (the cluster's plugin-shared folder)");
     eprintln!("  --listen   loopback and the cluster address of the main host; never a public interface");
     eprintln!("  --allow    networks whose peers may connect (the cluster's internalNetworks); loopback always may");
     eprintln!("  --registry the Registry's control address (http://HOST:PORT); a node it no longer has as a member cannot write");
     eprintln!("  The token comes from CLUSTER_STORAGE_TOKEN, CLUSTER_JOIN_TOKEN_CURRENT or CLUSTER_JOIN_TOKEN.");
+    eprintln!("  --as       call as that node epoch: the service checks its writes against the Registry (for tests)");
     eprintln!("  put and upload read standard input; get and download write standard output.");
     std::process::exit(64);
 }
@@ -115,16 +116,21 @@ fn bench(client: &mut Client, prefix: &str) -> std::io::Result<()> {
             samples.push(started.elapsed().as_secs_f64() * 1000.0);
         }
         let worst = samples.iter().copied().fold(0.0, f64::max);
-        println!("{name:<28} median {:>8.1} ms   worst {worst:>8.1} ms   ({rounds} rounds)", median(samples));
+        let per_second = rounds as f64 * 1000.0 / samples.iter().sum::<f64>();
+        samples.sort_by(f64::total_cmp);
+        let p99 = samples[(samples.len() * 99 / 100).min(samples.len() - 1)];
+        println!("{name:<28} median {:>8.2} ms   p99 {p99:>8.2} ms   worst {worst:>8.2} ms   {per_second:>7.0}/s   ({rounds} rounds)", median(samples));
         Ok(())
     };
+    // CLUSTER_STORAGE_BENCH_ROUNDS: more rounds of the record calls, for a p99 worth the name.
+    let many: usize = std::env::var("CLUSTER_STORAGE_BENCH_ROUNDS").ok().and_then(|rounds| rounds.parse().ok()).unwrap_or(9);
     let record = format!("{prefix}/bench/record.xml");
     let small = vec![b'x'; 1400];
     let mut version = [0u8; 16];
     time("ping", 9, &mut |client, _| client.ping()?.map_err(refused))?;
-    time("put record 1.4 KB", 9, &mut |client, round| {
+    time("put record 1.4 KB", many, &mut |client, round| {
         let mut data = small.clone();
-        data[0] = round as u8;
+        data[..8].copy_from_slice(&(round as u64).to_le_bytes());
         version = client.put(&record, Condition::Any, &data)?.map_err(refused)?;
         Ok(())
     })?;
@@ -133,9 +139,9 @@ fn bench(client: &mut Client, prefix: &str) -> std::io::Result<()> {
         Err(answer) if answer.0 == cluster_storage::wire::Status::NotModified => Ok(()),
         other => Err(std::io::Error::other(format!("expected not modified: {other:?}"))),
     })?;
-    time("compare-and-set record", 9, &mut |client, round| {
+    time("compare-and-set record", many, &mut |client, round| {
         let mut data = small.clone();
-        data[1] = round as u8 + 100;
+        data[8..16].copy_from_slice(&(round as u64 + 1).to_le_bytes());
         version = client.put(&record, Condition::Version(version), &data)?.map_err(refused)?;
         Ok(())
     })?;
@@ -166,9 +172,11 @@ fn bench(client: &mut Client, prefix: &str) -> std::io::Result<()> {
 fn client_verb(verb: &str, mut args: impl Iterator<Item = String>) -> std::io::Result<()> {
     let mut endpoint = std::env::var("CLUSTER_STORAGE").ok();
     let mut subject = None;
+    let mut identity: Option<String> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--endpoint" => endpoint = args.next(),
+            "--as" => identity = args.next(),
             _ if subject.is_none() && !arg.starts_with("--") => subject = Some(arg),
             _ => usage(),
         }
@@ -176,6 +184,10 @@ fn client_verb(verb: &str, mut args: impl Iterator<Item = String>) -> std::io::R
     let Some(endpoint) = endpoint else { usage() };
     let mut client = Client::connect(endpoint.trim_start_matches("tcp://"), &token(), Duration::from_secs(120))?;
     let refused = |refused| std::io::Error::other(format!("refused: {refused:?}"));
+    if let Some(identity) = identity {
+        let (node, epoch) = identity.rsplit_once(':').and_then(|(node, epoch)| Some((node, epoch.parse::<u64>().ok()?))).unwrap_or_else(|| usage());
+        client.identify(node, epoch)?.map_err(refused)?;
+    }
     let need = || subject.clone().unwrap_or_else(|| usage());
     let mut input = Vec::new();
     match verb {

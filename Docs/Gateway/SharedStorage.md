@@ -126,7 +126,9 @@ no absolute paths, no `..`, no hidden top-level folders.
 
 `CLUSTER_STORAGE_ARGS` passes these through `cluster start`. `cluster-storage stats --endpoint
 HOST:PORT` prints the counters; `ls`, `get`, `put`, `rm`, `upload`, `download` and `bench` work on a
-running service, with the token in `CLUSTER_STORAGE_TOKEN`.
+running service, with the token in `CLUSTER_STORAGE_TOKEN`. `--as NODE:EPOCH` makes the call as that
+node epoch, which the service then checks against the Registry (for tests and for `bench`, whose
+record rounds `CLUSTER_STORAGE_BENCH_ROUNDS` sets).
 
 Memory: about 150 bytes plus the key per indexed entry, one frame (at most 1 MiB) per connection,
 blobs pass through in 256 KiB chunks. Measured with a release build: 6.4 MiB resident with 20,000
@@ -162,9 +164,11 @@ So a node says who it is, and the service asks the Registry before it takes a wr
   Delete, UploadCommit and Batch of an identified connection, with its token as the bearer token. It is
   one request on a kept-alive connection within the main host, 2 seconds at most.
 - 200: the write goes on. 409 (the epoch is Dead, or the node has a newer epoch): the write answers
-  `Fenced`, the connection is not asked about again, and `fencedWrites` in `stats` counts it. Anything
-  else, or no answer: `Unavailable`, nothing is written, and the next write asks again. Reads and
-  listings are never checked.
+  `Fenced`, the connection is not asked about again, and `fencedWrites` in `stats` counts it. Reads
+  and listings are never checked.
+- Anything else, or no answer within 2 seconds, is no verdict. Then the node's last verdict stands
+  for a while (next paragraph), and without one the write answers `Unavailable` and nothing is
+  written. A connection does not ask again within a second of an unanswered question.
 - `StorageClient` closes for good at the first `Fenced` answer, and when the node is fenced by the
   Registry itself (`FenceForRejection`, the heartbeat's 409): from then on every call, reads too,
   answers at once without touching the wire.
@@ -180,8 +184,22 @@ test rigs, and nodes of a build from before this. A service from before this ans
 old and new builds of nodes, service and Gateway run together during an online roll, without the fence
 until all three have it. A World Authority identifies itself like a node.
 
-While the Gateway process is down (a Gateway update, a crash) nodes' writes answer `Unavailable`
-until it answers again. Reads go on.
+### While the Gateway is away
+
+The Registry is the Gateway process, which a Gateway update replaces ([GatewaySwap.md](GatewaySwap.md))
+and which can crash. Plugins' writes must not stop for that. The service also asks the question at
+every ping of an identified connection (every 2 seconds), so it knows each connected node as a member
+as of 2 seconds ago at most. When the Registry gives no verdict, a write goes through if the node's last
+verdict was "member" and is younger than the lease time less one ping: 8 seconds with the default lease
+of 10 (the Registry sends its lease time with each answer, `X-Lease-Ttl-Seconds`). `gracedWrites` in
+`stats` counts them. Past that, writes answer `Unavailable` until the Registry is back; reads go on.
+
+Why this lets no dead node write: the Registry declares a node dead for silence no sooner than a lease
+time after it last heard from it, and a node cut off from the main host reaches neither the Registry
+nor the service, so its last verdict is older than the lease time when it is declared dead, and older
+still when its link returns. What remains is a node the Registry declares dead while its storage
+connection is alive (a hung node, a handover target the Gateway gave up on) when the Gateway process
+goes away within 2 seconds of that, before the next ping: its writes pass for up to 8 seconds.
 
 ## Tests
 
@@ -189,7 +207,8 @@ until it answers again. Reads go on.
   one player's hangar at once, batches, kill in the middle of an upload and resume, 20,000 entries
   listed from the index, quota and free space, token and key checks, memory bound, and a node epoch
   the Registry declared dead (a stand-in Registry): its writes refused, its next epoch and an
-  operator's tool not, no verdict and an older Registry.
+  operator's tool not, a member's writes while the Registry is away and after the grace, and an
+  older Registry.
 - `Test/StorageClient` (`dotnet run -c Release`): the C# client against the real service through a
   proxy that delays (138 ms round trip by default) and cuts the link; prints the latency of each
   plugin operation. Its last section runs a second service with `--registry` against a stand-in
@@ -203,5 +222,9 @@ until it answers again. Reads go on.
   call from the remote node, appends to one record from both hosts at once, starts calls on the game
   thread, cuts the link and kills the service. Run it with regions and a hold window:
   `CLUSTER_MR_REGIONS=1 CLUSTER_MR_HOLD_SECONDS=60 CLUSTER_MR_DELAY_MS=69 rig.py --bed netns --delay on P2-REGION-STORAGE`.
+- `P2-REGION-STORAGE-FENCE` (`Test/scenarios_region_storage_fence.py`, SE-2446, run as
+  `P2-REGION-AUTHORITY-FENCE`): a region node declared Dead keeps writing a record through the cut and
+  after the return, and a write is sent to the service as its dead epoch. Before the cut it runs
+  `bench` with and without the check and stops the Gateway process for 4 s while both hosts' nodes write.
 - `P2-REGION-HANGAR` (`Test/scenarios_region_hangar.py`): the Hangar plugin on the remote node with a
   client that joined through the region relay: save, list, load, remove, and a save during a link cut.
