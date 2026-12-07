@@ -682,6 +682,15 @@ internal sealed partial class GatewayRegistry
             }
         if (save.DeletedLocations is not { Count: > 0 } deleted)
             return;
+        // SE-2298: PlanRetention's live-cover walk sums these into one line.
+        if (_rehydrateTally is { } tally)
+        {
+            if (save.Locations.Count == 0)
+                tally.Unrecoverable++;
+            else
+                tally.PartlyDeleted++;
+            return;
+        }
         string at = deleted
             .Values.Max()
             .ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);

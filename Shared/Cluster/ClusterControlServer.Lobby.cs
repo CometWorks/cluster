@@ -8,9 +8,9 @@ using System.Xml;
 using Sandbox;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Definitions;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
-using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
@@ -38,7 +38,9 @@ internal sealed partial class ClusterControlServer
         // lobbyPartition=v1: candidate sites [x, y, z] in the Gateway's order, used when no explicit position is given.
         double[][] Sites = null,
         // lobbyPartition=v1: report ready only once the station is the only member of its partition.
-        bool Dedicated = false
+        bool Dedicated = false,
+        long Character = 0,
+        long Identity = 0
     );
 
     private sealed record LobbyResult(
@@ -78,7 +80,7 @@ internal sealed partial class ClusterControlServer
         try
         {
             request = JsonSerializer.Deserialize<LobbyRequest>(
-                context.Request.InputStream,
+                ClusterProtocol.HttpListenerBodyRead.ReadAll(context),
                 LobbyJson
             );
         }
@@ -97,10 +99,43 @@ internal sealed partial class ClusterControlServer
         );
     }
 
+    private static LobbyResult ProbeGuestHome(LobbyRequest request)
+    {
+        ulong partition = request.Partition;
+        if (request.Character == 0 || request.Identity == 0 || request.Generation <= 0 || partition == 0)
+            return new("invalid", "Specify the recorded character and its owned partition.");
+        if (m_persistence.OwnedGeneration(partition) != request.Generation
+            || m_persistence.ClaimPending(partition) || m_persistence.Offlining(partition)
+            || m_partitions.IsStartupFenced(partition) || m_partitions.HoldTopology)
+            return new("pending", "Character home ownership is changing.");
+        var layout = m_partitions.Peek(partition);
+        if (layout.HasPending || layout.Members.Any(ClusterRuntime.IsFrozen))
+            return new("pending", "Character home is loading or moving.");
+
+        // FindCharacter also checks cockpit pilots, which may be outside the scene entity set.
+        static bool Living(MyCharacter body) =>
+            body is { IsDead: false, Closed: false, MarkedForClose: false };
+        if (Living(PlayerStateService.FindCharacter(request.Character))
+            || MySession.Static.Players.TryGetIdentity(request.Identity) is { } identity
+                && (Living(identity.Character)
+                    || identity.SavedCharacters.Any(id => id != request.Character
+                        && Living(PlayerStateService.FindCharacter(id)))))
+            return new("living", null);
+        // A live instance reported elsewhere, or still converging after a move, is not absence.
+        if (CharacterRegistryService.LiveBodyOfIdentity(request.Identity) != null
+            || CharacterRegistryService.LiveInstanceOf(request.Character) is { OwningNode: { } other }
+                && other != request.Node)
+            return new("pending", "The character registry still reports a living body.");
+        return new("absent", null);
+    }
+
     private static LobbyResult ApplyLobbyAnchor(LobbyRequest request)
     {
-        if (request == null || request.Mode is not ("inspect" or "create" or "move" or "locate" or "probe"))
-            return new("invalid", "Specify inspect, locate, probe, create or move.");
+        if (
+            request == null
+            || request.Mode is not ("inspect" or "create" or "move" or "locate" or "probe" or "guest-home")
+        )
+            return new("invalid", "Unknown lobby request mode.");
         if (
             request.Epoch <= 0
             || request.Epoch != ClusterRuntime.RegistryNodeEpoch
@@ -110,6 +145,8 @@ internal sealed partial class ClusterControlServer
             || m_persistence.RegistryHeld
         )
             return new("conflict", "The selected node incarnation is no longer serving.");
+        if (request.Mode == "guest-home")
+            return ProbeGuestHome(request);
         if (request.Mode == "probe")
             return ProbeLobbySites(request);
         if (request.Mode == "locate")
@@ -218,7 +255,10 @@ internal sealed partial class ClusterControlServer
                 || m_partitions.HoldTopology
                 || m_partitions.Peek(partition).HasPending
             )
-                return new("conflict", "The station needs a stable, owned partition before moving.");
+                return new(
+                    "conflict",
+                    "The station needs a stable, owned partition before moving."
+                );
             return MoveLobbyStation(grid, request);
         }
         string status = "pending",
@@ -314,7 +354,10 @@ internal sealed partial class ClusterControlServer
             nearby.Clear();
             MyEntities.GetTopMostEntitiesInBox(ref there, nearby);
             if (nearby.Any(entity => entity != grid))
-                return new("invalid", "The station's bounds at the new site intersect an existing world entity.");
+                return new(
+                    "invalid",
+                    "The station's bounds at the new site intersect an existing world entity."
+                );
         }
 
         if (!grid.IsStatic)
