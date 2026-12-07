@@ -511,6 +511,10 @@ public static class ClusterConfig
         // its Final captured after the last one. "inline" restores creating every entity in the load frame.
         ["recovery.mode"] = "staged",
         ["recovery.activatePerFrame"] = "8",
+        // SE-2432, staged recovery only: "true" freezes each slice's entities as a handover import does and thaws them
+        // together after the last slice, so nothing simulates beside a missing neighbor (a ship on a pad in a later
+        // slice fell, a gear on rock unlocked). "false" restores simulating each slice from its own frame.
+        ["recovery.freeze"] = "true",
         // SE-1317: POST /cluster/grid-delete refuses a grid for this long after its handover commit or recovery load,
         // while its links re-form (T-0254's 60 s). Not the trash's 300 s recovery grace: an offline wake is a recovery
         // load and the woken partition goes offline again before that ends. A bench sets a few seconds.
