@@ -44,3 +44,7 @@ Package `0.17.0` adds capability `lobbySpawn=v1`: `LobbySpawn` and `LobbySpawnBl
 `LobbyStatus.Spawn`, and `spawn*` keys in the `PUT /admin/v1/lobby` operation result (`LobbySpawn.WriteTo` and
 `LobbySpawn.FromOperationResult`). Guests land at a working respawn block on the lobby station; an administrator marks
 the primary one with `[lobby-spawn]` in its Custom Data. See `Docs/Gateway/Lobby.md` "Guest landing".
+
+Package `0.18.0` adds `RollState.RolledBack` and `RollState.Confirmed`, `RollStatus.Back` and `RollStatus.From`, and
+capability `rollBack=v1`: `POST /admin/v1/roll/rollback` rolls a recorded round back, `POST /admin/v1/roll/confirm`
+makes the rolled candidate the deployment's revision (SE-2097).
