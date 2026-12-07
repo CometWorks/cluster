@@ -13,7 +13,8 @@ internal static class Program
         Usage: ClusterRegistry.Cli [--url URL] [--timeout SECONDS] COMMAND
         Reads:     health | capabilities | status | plan | recovery-readiness | nodes
                    | world-authority | partitions | snapshots | config | clients | bans | player-moderation
-                   | lobby | lobby-site | grids [--owner IDENTITY] [--partition P]
+                   | lobby | lobby-site
+                   | grids [--owner IDENTITY] [--partition P] [--limit M] [--cursor C]
                    | chat-history [--cursor N] [--limit M] | ship-storage-takes | artifacts | artifact ID
                    | events [--cursor N] [--limit M] | operations [--limit M] | operation ID
                    | diag [--depth D] [--node N] [--partition P] [--player S] [--entity E]
@@ -380,8 +381,16 @@ internal static class Program
                 "9",
                 "--owner",
                 "2000",
+                "--limit",
+                "50",
+                "--cursor",
+                "7",
             ])
-                is not { Command: "grids", Method: "GET", Query: "?partition=9&owner=2000" }
+                is not {
+                    Command: "grids",
+                    Method: "GET",
+                    Query: "?cursor=7&limit=50&partition=9&owner=2000"
+                }
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "clients"])
                 is not { Command: "clients", Method: "GET" }
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "bans"])
@@ -853,7 +862,14 @@ internal static class Program
                 throw new ArgumentException(Usage);
             bool stopVerb = command is "node-control-remove" or "node-control-recycle";
             if (
-                command is not ("events" or "diag" or "chat-history" or "node-control-history")
+                command
+                    is not (
+                        "events"
+                        or "diag"
+                        or "chat-history"
+                        or "node-control-history"
+                        or "grids"
+                    )
                     && cursor != null
                 || command
                     is not (
@@ -862,6 +878,7 @@ internal static class Program
                         or "diag"
                         or "chat-history"
                         or "node-control-history"
+                        or "grids"
                     )
                     && limit != null
                 || command != "node-control-history" && host != null

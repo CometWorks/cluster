@@ -633,6 +633,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         StartSessionMaintenance();
         if (_registry != null)
             _ = Task.Run(RunLobbyWorker);
+        if (_registry != null)
+            _ = Task.Run(RunGridCensus);
         _backThread = _options.ExternalRelay
             ? null
             : StartPollThread("Gateway-Backend-Poll", _back);

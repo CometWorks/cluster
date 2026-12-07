@@ -1,9 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Text;
-using System.Text.Json;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
@@ -66,8 +64,7 @@ internal static class OfflineGridRows
 
     /// <summary>
     /// Game thread: the partition report's "grids" (PartitionManager.ReportJson) for the registry's grid census
-    /// (ClusterRegistry/GridCensus.cs): the live grids among the members as the rows above without the costly facts.
-    /// Whole metres.
+    /// (ClusterRegistry/GridCensus.cs): the live grids among the members as <see cref="GridRowJson"/> rows.
     /// </summary>
     public static string RowsJson(IEnumerable<long> members)
     {
@@ -82,21 +79,18 @@ internal static class OfflineGridRows
             )
                 continue;
             VRageMath.Vector3D position = grid.PositionComp.GetPosition();
-            (rows ??= new StringBuilder())
-                .Append(rows.Length == 0 ? "" : ",")
-                .AppendFormat(
-                    CultureInfo.InvariantCulture,
-                    "{{\"id\":{0},\"n\":{1},\"l\":{2},\"s\":{3},\"b\":{4},\"x\":{5:F0},\"y\":{6:F0},\"z\":{7:F0},\"o\":[{8}]}}",
-                    grid.EntityId,
-                    JsonSerializer.Serialize(grid.DisplayName),
-                    grid.GridSizeEnum == MyCubeSize.Large ? "true" : "false",
-                    grid.IsStatic ? "true" : "false",
-                    grid.BlocksCount,
-                    position.X,
-                    position.Y,
-                    position.Z,
-                    string.Join(',', grid.BigOwners)
-                );
+            GridRowJson.Append(
+                rows ??= new StringBuilder(),
+                grid.EntityId,
+                grid.DisplayName,
+                grid.GridSizeEnum == MyCubeSize.Large,
+                grid.IsStatic,
+                grid.BlocksCount,
+                position.X,
+                position.Y,
+                position.Z,
+                grid.BigOwners
+            );
         }
         return rows?.ToString() ?? string.Empty;
     }

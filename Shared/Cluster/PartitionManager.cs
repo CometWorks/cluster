@@ -917,7 +917,8 @@ internal sealed class PartitionManager
     /// </summary>
     public Func<ulong, bool> IsStartupFenced { get; set; } = _ => false;
 
-    public string ReportJson()
+    /// <param name="grids">The grid census's poll (<c>?grids=1</c>): each partition's grids, null while members are pending.</param>
+    public string ReportJson(bool grids = false)
     {
         IReadOnlyCollection<Partition> evaluated = Evaluate();
         SampleSimLoad(evaluated);
@@ -934,7 +935,7 @@ internal sealed class PartitionManager
             evaluated.Select(partition =>
                 string.Format(
                     CultureInfo.InvariantCulture,
-                    "{{\"id\":{0},\"memberCount\":{1},\"anchored\":{2},\"fenced\":{12},\"fast\":{16},\"fastSpeed\":{17:R},\"sphere\":{{\"x\":{3:R},\"y\":{4:R},\"z\":{5:R},\"radius\":{6:R}}},\"maxMemberSpeed\":{7:R},\"pcu\":{10},\"estimatedSnapshotBytes\":{11},\"simLoadUs\":{14},\"clients\":[{8}],\"members\":[{9}],\"seated\":[{15}],\"memberSpheres\":[{13}],\"npc\":[{18}],\"remoteUsers\":[{19}],\"grids\":[{20}]}}",
+                    "{{\"id\":{0},\"memberCount\":{1},\"anchored\":{2},\"fenced\":{12},\"fast\":{16},\"fastSpeed\":{17:R},\"sphere\":{{\"x\":{3:R},\"y\":{4:R},\"z\":{5:R},\"radius\":{6:R}}},\"maxMemberSpeed\":{7:R},\"pcu\":{10},\"estimatedSnapshotBytes\":{11},\"simLoadUs\":{14},\"clients\":[{8}],\"members\":[{9}],\"seated\":[{15}],\"memberSpheres\":[{13}],\"npc\":[{18}],\"remoteUsers\":[{19}]{20}}}",
                     partition.Id,
                     partition.Members.Count,
                     partition.Anchored.ToString().ToLowerInvariant(),
@@ -964,10 +965,9 @@ internal sealed class PartitionManager
                     remoteUsers.TryGetValue(partition.Id, out var users)
                         ? string.Join(',', users)
                         : string.Empty,
-                    // The grid census: a startup-fenced copy's grids are another node's
-                    IsStartupFenced(partition.Id)
-                        ? string.Empty
-                        : OfflineGridRows.RowsJson(partition.Members)
+                    !grids ? string.Empty
+                    : partition.HasPending ? ",\"grids\":null"
+                    : ",\"grids\":[" + OfflineGridRows.RowsJson(partition.Members) + "]"
                 )
             )
         ); // #1354: the cluster-wide NPC census
