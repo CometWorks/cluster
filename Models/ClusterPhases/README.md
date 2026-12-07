@@ -119,7 +119,9 @@ ahead of the catalogue was destroyed.
   The code holds expiry for one lease period (`_expiryHoldUntil`, 10 s) and nodes heartbeat every
   second. A recovery claim of an unowned row is not held by this, in the code or in the model.
 - Claim and load are one step, and so are a drain Final and its release, and the Registry's Commit
-  and the target's commit. The steps in between are the Handover model's.
+  and the target's commit. The steps in between are the Handover model's. `HBegin` writes the record
+  and freezes the source in one step; in the code a kill can fall between Begin's write and the
+  freeze, which leaves a Begun record with a running source for reconciliation to abort.
 - `Reconcile` of a Committed record releases the source. `main` thaws it when the target is lost
   ([SE-2327](https://tasks.cometworks.se/tasks/SE-2327)); the model assumes that fix.
 - A restarted node of a managed deployment replaces its old incarnation at once
@@ -187,18 +189,18 @@ carry no fairness.
 
 2026-12-07, Apple M2 (macOS, 8 cores, 16 GB), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. Two
 nodes, one partition, `MaxVersion` 1 in every run. Bounds are `MaxKills`, `MaxNodeCrashes`,
-`MaxHangs`, `MaxStops`, `MaxStarts`, `MaxHandovers`, `MaxSwaps`. The 27 CI runs take about 225 s
+`MaxHangs`, `MaxStops`, `MaxStarts`, `MaxHandovers`, `MaxSwaps`. The 26 CI runs take about 225 s
 together on this host, of which `MainSwapLive.cfg` takes 110 s; the rows not marked CI are the
 manual runs. The state counts of a run that ends at a violation vary from run to run.
 
 | Configuration | Variant | Bounds | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
 | `Main.cfg` (CI) | managed | 0, 1, 0, 1, 1, 1, 0 | 11 properties | pass | 1,529,841, 484,167 | 11 s |
-| `MainKill.cfg` (CI) | managed | 1, 0, 0, 1, 1, 1, 0 | 5 properties | pass | 1,685,635, 481,324 | 7 s |
+| `MainKill.cfg` (CI) | managed | 1, 0, 0, 1, 1, 1, 0 | 6 properties | pass | 1,685,635, 481,324 | 7 s |
 | `MainKillTwoCopies.cfg` (CI) | managed | 1, 0, 0, 0, 0, 0, 0 | OneSimulating | violated, as expected | 406, 205 | 1 s |
 | `MainKillGeneration.cfg` (CI) | managed | 1, 0, 0, 0, 0, 0, 0 | GenerationUnique | violated, as expected | 385, 184 | 1 s |
 | `MainKillRollback.cfg` (CI) | managed | 1, 0, 0, 0, 0, 1, 0 | KillLosesNothing | violated, as expected | 239, 147 | 1 s |
-| `MainKillFrozen.cfg` (CI) | managed | 1, 0, 0, 0, 0, 1, 0 | Unfreezes | pass | 7,224, 2,824 | 1 s |
+| `MainKillLive.cfg` (CI) | managed | 1, 0, 0, 0, 0, 1, 0 | 4 properties | pass | 7,224, 2,824 | 1 s |
 | `MainLive.cfg` (CI) | managed | 0, 1, 0, 1, 0, 0, 0 | 4 properties | pass | 268,043, 79,110 | 14 s |
 | `Fixed.cfg` (CI) | managed, `FlushOwnership` | 1, 0, 0, 1, 1, 1, 0 | 9 properties | pass | 261,891, 90,831 | 2 s |
 | `FixedLive.cfg` (CI) | managed, `FlushOwnership` | 1, 0, 0, 1, 0, 1, 0 | 4 properties | pass | 317,710, 87,681 | 17 s |
@@ -209,7 +211,6 @@ manual runs. The state counts of a run that ends at a violation vary from run to
 | `UnmanagedReplay.cfg` (CI) | plain | 0, 0, 0, 1, 1, 0, 0 | ReplayStable | violated, as expected | 133, 84 | 1 s |
 | `UnmanagedRespawnBoot.cfg` (CI) | plain | 1, 0, 0, 0, 0, 0, 0 | StartReachesServing | violated, as expected | 2,121, 839 | 1 s |
 | `MainOpenHandover.cfg` (CI) | managed | 0, 1, 1, 1, 1, 1, 0 | CleanMeansNoHandover | violated, as expected | 93,163, 36,294 | 1 s |
-| `MainKillCleanRunning.cfg` (CI) | managed | 1, 0, 0, 1, 1, 1, 0 | CleanMeansStopped | pass | 1,685,635, 481,324 | 6 s |
 | `MainKillFinal.cfg` (CI) | managed | 1, 0, 0, 1, 1, 1, 0 | KillKeepsCatalogue | violated, as expected | 2,422, 1,175 | 1 s |
 | `FixedKill.cfg` (CI) | managed, `FlushOwnership` | 1, 0, 0, 0, 0, 1, 0 | 11 properties | pass | 1,535, 627 | 1 s |
 | `UnmanagedKill.cfg` (CI) | plain | 1, 0, 0, 1, 1, 1, 0 | MarkerOnlyWhenDown, WarmNeedsCleanMarker | pass | 6,515,833, 1,753,238 | 19 s |
@@ -229,9 +230,11 @@ The runs that list a number of properties check these:
 
 - `Main.cfg`, `MainLarge.cfg`, `FixedKill.cfg`: S1 to S10 with S8b, without S4b.
 - `Fixed.cfg`, `FixedLarge.cfg`: the same without S8 and S8b (see Findings).
-- `MainKill.cfg`: S3, S6, S7, S9, S10, the properties a kill leaves standing on `main`.
+- `MainKill.cfg`: S3, S4, S6, S7, S9, S10, the properties a kill leaves standing on `main`.
 - `Unmanaged.cfg`, `UnmanagedLarge.cfg`: S1 to S6, S8, S8b. `UnmanagedKill.cfg`: S3 and S6.
-- `MainLive.cfg`, `MainLiveLarge.cfg`, `MainLiveRestart.cfg`, `FixedLive.cfg`: L1 to L4.
+- `MainLive.cfg`, `MainLiveLarge.cfg`, `MainLiveRestart.cfg`, `MainKillLive.cfg`, `FixedLive.cfg`: L1
+  to L4. `MainKillLive.cfg` also passes with `MaxStops` 1 (2,804,926 and 710,996 states, 253 s), too
+  slow for CI.
 - `MainSwap.cfg`: S1 to S12 with S8b, without S4b. `MainSwapNoLoss.cfg`: the same with S13.
 - `MainSwapKill.cfg`: S3, S6, S7, S9, S10, S11, S12. `UnmanagedSwap.cfg`: S1 to S6, S8, S8b, S12.
 - `MainSwapLive.cfg`: L1 to L5.
@@ -253,9 +256,9 @@ per partition. The model gives these outcomes for a partition, by what was in th
 | Save rows only | None. The owner keeps its copy and its next save is accepted ("a writer can be ahead of the catalogue") | no run of its own |
 | A recovery claim | Two copies. The row is unowned again, a second node claims it at the same generation and loads the same save while the first still simulates, until the first node's next heartbeat reply drops its copy. `OneSimulating` and `GenerationUnique` fail in 9 steps | `MainKillTwoCopies.cfg`, `MainKillGeneration.cfg` |
 | The owner's claim | Rollback. The node's next heartbeat reply does not list the partition, so it drops its copy, which may be ahead of the catalogue; the partition is recovered from the newest save row that was flushed | `MainKillRollback.cfg` |
-| A handover Begin or Commit | Cannot be lost: both are flushed before they are answered, so before the source freezes and before either node acts on the commit. A kill between them leaves a Begun record that reconciliation settles | `MainKillFrozen.cfg` (passes, `Unfreezes`) |
+| A handover Begin or Commit | Cannot be lost: both are flushed before they are answered, so before the source freezes and before either node acts on the commit. A kill between them leaves a Begun record that reconciliation settles | `MainKillLive.cfg` (L3) |
 | A drained node's Final, release and Empty | Rollback. The node has exited; the Registry sees it Active, later Dead, and recovers the partition from an older save. The host's late-save report (T-0347, not modeled) can bring the Final back | `MainKillFinal.cfg` |
-| A registration, then a stop before the node's next heartbeat | Cannot be lost: a registration is flushed before it is answered, so the stop waits for the node | `MainKillCleanRunning.cfg` (passes, `CleanMeansStopped`) |
+| A registration, then a stop before the node's next heartbeat | Cannot be lost: a registration is flushed before it is answered, so the stop waits for the node | `MainKill.cfg` (S4) |
 
 A rollback is the accepted trade. Two copies at one generation, a source frozen for good and a clean
 marker over running or lost state are not covered by it.
@@ -266,7 +269,7 @@ marker over running or lost state are not covered by it.
   step: `_expiryHoldUntil` delays lease expiry only, and the late-save hold covers only rows that
   had an owner at load, so nothing holds the second claim.
 - **F2, [SE-2353](https://tasks.cometworks.se/tasks/SE-2353)**, fixed as modeled: `Begin` is now
-  flushed before the source freezes (`MainKillFrozen.cfg` passes). Before that, a handover Begin
+  flushed before the source freezes (`MainKillLive.cfg` passes). Before that, a handover Begin
   lost in the kill left the source frozen, because `ReconcileHandovers` walks the Registry's records
   only and the nodes have no timer. Same end state as
   [SE-2328](https://tasks.cometworks.se/tasks/SE-2328).
