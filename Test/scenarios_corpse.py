@@ -1,17 +1,19 @@
-"""SE-2341: a dead player's corpse, and what it carries, stays after the respawn.
+"""SE-2341: a dead player's corpse stays after the respawn, and its items wait in the backpack.
 
 The World Authority's character registry elects one body per identity and orders every other body of that identity
 despawned as a duplicate. It counted corpses too, so a corpse on the node the player respawned on was closed a second
-after the respawn, with everything the player carried. SE-2199 D2 found it: the player died while its partition's
-handover was frozen, the target applied the death, and the corpse was gone after the respawn. Where the corpse
-stayed on another node as that node's current body for the identity, the registry ordered the LIVING body despawned
-instead (refused only because the player controlled it).
+after the respawn. SE-2199 D2 found it: the player died while its partition's handover was frozen, the target applied
+the death, and the corpse was gone after the respawn. Where the corpse stayed on another node as that node's current
+body for the identity, the registry ordered the LIVING body despawned instead (refused only while the player
+controlled it). The items are not in the corpse: vanilla moves them into a backpack at the body when the character
+dies (MyInventorySpawnComponent.SpawnBackpack), and the registry does not touch backpacks.
 
 * ``P2-CHR-CORPSE-KEPT`` - no handover: the player carries 7 gold ingots, dies and respawns on the same node. The
-  corpse, still holding the gold, is there 15 s after the respawn, and the registry orders neither body despawned.
+  corpse is there 15 s after the respawn, the gold is in the backpack at the body, and the registry orders neither
+  body despawned and elects the living one.
 * ``P2-HND-SUICIDE-IN-FLIGHT-CORPSE`` - SE-2199 D2 on one host: the gold, then the player's own suicide 1.2 s after
   the capture of its partition while the target's import is held about 5 s. The target applies the held suicide, the
-  client respawns there, and the corpse with the gold stays as above.
+  client respawns there, and the checks above hold on the target.
 
 No timers to shorten: the registry reports once a second, and 15 s covers a dozen of its passes.
 """
@@ -86,13 +88,14 @@ def _medicals(bench) -> bool:
 
 
 def _corpse_kept(bench, corpse: int, leg: str) -> None:
-    """The corpse stays, with the gold, while the registry runs WATCH_SECONDS passes over both bodies."""
+    """The corpse stays while the registry runs WATCH_SECONDS passes over both bodies; the gold is in the backpack."""
     # The client learns of the death a moment after the node; respawning before that reads the old body back.
     _require(
         bench,
         f"{leg}: SETUP: the client is on the medical screen",
         _poll(lambda: _medicals(bench) or None, 30, 0.5) is not None,
     )
+    died_on, died_row = _corpse(bench, corpse)
     respawned = bench.wait_spawned(CLIENT_ID)
     body = _body(bench)
     bench.record(f"{leg}-respawned", respawned)
@@ -126,10 +129,17 @@ def _corpse_kept(bench, corpse: int, leg: str) -> None:
         missing_at is None and node is not None,
         f"gone after {missing_at} s" if missing_at is not None else json.dumps(row)[:300],
     )
-    bench.check(
-        f"{leg}: the corpse still carries the {GOLD} gold ingots",
-        node is not None and _gold(bench, node, corpse) == GOLD,
+    # Vanilla moves a dead character's items into a backpack at the body (MyInventorySpawnComponent.SpawnBackpack).
+    bags = (
+        _try(bench.cluster.node, died_on, "/bag-test-near?x={}&y={}&z={}&radius=10".format(*died_row["position"]))
+        if died_row
+        else {}
+    ) or {}
+    gold = sum(
+        i.get("amount") or 0 for b in bags.get("bags") or [] for i in b.get("items") or [] if i.get("subtype") == "Gold"
     )
+    bench.record(f"{leg}-backpack", {"node": died_on, "bags": bags})
+    bench.check(f"{leg}: the {GOLD} gold ingots are in the backpack at the body", gold == GOLD, json.dumps(bags)[:300])
     bench.check(
         f"{leg}: the registry orders neither the corpse nor the new body despawned",
         not orders,
