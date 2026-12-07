@@ -122,12 +122,14 @@ def p2_region_link_stall(bench) -> None:
     )
     time.sleep(3 * LEASE_TTL_S)
     after = region_rows()
+    waited = {n: _try(lambda n=n: cluster.node(n, "/persistence-heartbeat-hold")) for n in armed}
     failed = [line for line in _lines(bench, "gateway", FAILED)[failed0:]]
     survivors = sorted(n for n in before if n != victim)
     result = {
         "victim": victim,
         "killed": killed,
         "armed": armed,
+        "waited": waited,
         "cutS": round(returned - cut_at, 1),
         "held": held,
         "back": back,
@@ -140,6 +142,11 @@ def p2_region_link_stall(bench) -> None:
     bench.check(
         "the frame heartbeat hold was armed on every surviving region node",
         all(isinstance(a, dict) and a.get("until") for a in armed.values()),
+        detail,
+    )
+    bench.check(
+        "the hold kept back a frame heartbeat on every surviving region node that is still up",
+        all((w or {}).get("held") for n, w in waited.items() if _state(after.get(n)) == "Active"),
         detail,
     )
     bench.check("the link-loss window opened during the cut", held.get("state") == "held", detail)
