@@ -25,7 +25,7 @@ namespace ClusterRegistry;
 internal static class PartitionAt
 {
     /// <summary>The largest coordinate magnitude accepted, in metres: far beyond any world, far below a squared overflow.</summary>
-    internal const double MaxCoordinate = 1e12;
+    internal const double MaxCoordinate = ClusterProtocol.PluginLocateWire.MaxCoordinate;
 
     /// <summary>The partition at a position in a built occupancy. <paramref name="syncDistance"/> is the envelope of an
     /// occupant without a report row; <paramref name="partial"/> is why the newest pass was partial, passed through.</summary>
@@ -46,7 +46,7 @@ internal static class PartitionAt
             found?.Occupant.Node,
             found?.Distance,
             found?.Envelope,
-            occupancy.AgeSeconds,
+            Math.Round(occupancy.AgeSeconds, 1),
             occupancy.Complete,
             occupancy.Reason,
             partial
@@ -131,13 +131,13 @@ internal sealed partial class DirectGateway
     {
         if (_registry is not { } registry)
             return null;
-        OfflineTable offline = OfflineRowsNow();
-        VoxelResetOccupancy.LivePartition[] live = registry.LivePartitions();
         lock (_occupancyLock)
         {
-            // The pass is read under the lock, so a slower lookup never replaces a newer one's build with an older.
+            // Its inputs are read under the lock, so a slower lookup never replaces a newer build with an older.
             if (_lastPartitionReports is not { } pass)
                 return null;
+            OfflineTable offline = OfflineRowsNow();
+            VoxelResetOccupancy.LivePartition[] live = registry.LivePartitions();
             DateTime now = DateTime.UtcNow;
             if (
                 _occupancy is not { } built
@@ -157,7 +157,11 @@ internal sealed partial class DirectGateway
                         _voxelResetMemory
                     )
                 );
-            return built.Occupancy with { AgeSeconds = VoxelResetOccupancy.AgeAt(now, built.At) };
+            // Unrounded: the lookup's reach reads it; the admin query rounds it (Locate).
+            return built.Occupancy with
+            {
+                AgeSeconds = Math.Max(0, (now - built.At).TotalSeconds),
+            };
         }
     }
 

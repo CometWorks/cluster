@@ -27,10 +27,6 @@ internal sealed record VoxelResetOccupancy(
 {
     internal static readonly TimeSpan MemberlessAfter = TimeSpan.FromSeconds(60);
 
-    /// <summary>The age of a pass taken at <paramref name="at"/>, in seconds to a tenth.</summary>
-    internal static double AgeAt(DateTime now, DateTime at) =>
-        Math.Round(Math.Max(0, (now - at).TotalSeconds), 1);
-
     internal readonly record struct LivePartition(ulong Id, string? Node, bool Recovering);
 
     /// <summary>partitionAt=v1: one partition's spheres as Build counts them. Node: the node that reported it, or for a
@@ -188,7 +184,7 @@ internal sealed record VoxelResetOccupancy(
             memory.LastSpheres.Remove(gone);
         foreach (ulong gone in memory.UnlistedSince.Keys.Where(x => !alive.Contains(x)).ToArray())
             memory.UnlistedSince.Remove(gone);
-        double age = AgeAt(now, reports.At);
+        double age = Math.Round(Math.Max(0, (now - reports.At).TotalSeconds), 1);
         return missing.Count == 0
             ? new(true, null, age, spheres.ToArray(), remembered, memberless)
             {

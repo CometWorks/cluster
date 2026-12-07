@@ -212,7 +212,6 @@ internal static partial class SelfTest
 
             // The wire, as the node writes and reads it (PluginLocateWire, shared with the node). The request: what
             // the node sends reads back; anything else is Invalid, within the partitionAt=v1 query's bound.
-            Assert(PluginLocateWire.MaxCoordinate == PartitionAt.MaxCoordinate);
             byte[] request = PluginLocateWire.Request(1.5, -2_000_000, 3, 25);
             Assert(
                 System.Text.Encoding.UTF8.GetString(request)

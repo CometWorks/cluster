@@ -20,15 +20,16 @@ internal static class PluginLocate
 
     /// <summary>
     /// The partition at the sphere in an occupancy, or null when the lookup may not answer, since a wrong answer would
-    /// let the caller act where another node simulates. Covered by an online partition: one the pass lists, from a pass
-    /// of the last FreshSeconds, as the partition may have moved off and another on. Otherwise (Offline or None): only
-    /// when every live partition has a known position (Complete), and no online partition, moving at
-    /// <paramref name="maxSpeed"/> (a fast one at its own speed) since its pass, could have reached the sphere; offline
-    /// rows do not move, unless a node has claimed one. A partition the pass does not list (remembered, or an offline
-    /// row a node may have claimed) is near within the widest envelope its nodes simulate, D + m, not just D. The pass
-    /// is the last complete one, so while any node is silent
-    /// it ages for all, and the refused space grows around every online partition. A fast partition never covers, as in
-    /// partitionAt=v1.
+    /// let the caller act where another node simulates.
+    /// <para>Online: a partition the pass lists covers the sphere, and the pass is of the last FreshSeconds, as the
+    /// partition may have moved off and another on.</para>
+    /// <para>Offline or None: every live partition has a known position (Complete), and no online partition could
+    /// have reached the sphere since the pass, moving at <paramref name="maxSpeed"/> (a fast one at its own speed).
+    /// Offline rows do not move, unless a node has claimed one. A partition the pass does not list (remembered, or an
+    /// offline row a node may have claimed) is near within the widest envelope its nodes simulate, D + m, not just
+    /// D. A fast partition never covers, as in partitionAt=v1.</para>
+    /// <para>The pass is the last complete one, so while any node is silent it ages for all, and the refused space
+    /// grows around every online partition.</para>
     /// </summary>
     internal static Found? Answer(
         VoxelResetOccupancy occupancy,
@@ -55,14 +56,12 @@ internal static class PluginLocate
         ]);
         if (best is { Distance: < 0, Occupant.Offline: false })
             return occupancy.AgeSeconds <= FreshSeconds ? new(best.Occupant.Id, true, []) : null;
-        // The age is rounded to a tenth: count the half it may have lost.
-        double age = occupancy.AgeSeconds + 0.05;
         double widest = occupancy.Occupants.Max(o => o.Envelope) ?? syncDistance;
+        // Measured against D + m when the pass does not list it (Measure took D).
+        double Gap(PartitionAt.Measured m) =>
+            m.Occupant.Envelope == null ? m.Distance + m.Envelope - widest : m.Distance;
         var near = measured
-            .Where(m =>
-                (m.Occupant.Envelope == null ? m.Distance + m.Envelope - widest : m.Distance)
-                < age * Math.Max(maxSpeed, m.Occupant.FastSpeed)
-            )
+            .Where(m => Gap(m) < occupancy.AgeSeconds * Math.Max(maxSpeed, m.Occupant.FastSpeed))
             .Select(m => m.Occupant)
             .ToArray();
         return occupancy.Complete && near.All(o => o.Offline)

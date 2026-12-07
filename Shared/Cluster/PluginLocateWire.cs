@@ -11,7 +11,7 @@ namespace ClusterProtocol;
 /// </summary>
 internal static class PluginLocateWire
 {
-    /// <summary>The largest coordinate or radius, in metres, as the partitionAt=v1 query's (PartitionAt.MaxCoordinate):
+    /// <summary>The largest coordinate or radius, in metres, also the partitionAt=v1 query's (PartitionAt.MaxCoordinate):
     /// far beyond any world, far below a squared overflow.</summary>
     internal const double MaxCoordinate = 1e12;
 
