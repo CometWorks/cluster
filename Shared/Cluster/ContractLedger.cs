@@ -207,6 +207,7 @@ internal static partial class ContractLedger
         MyContractSeams.ClusterEntityContractUpdates = () =>
             !ClusterRuntime.IsClustered || !ClusterRuntime.IsWorldAuthority;
         GlobalStateChannel.RegisterCommandHandler(Subsystem, HandleCommand, durable: true);
+        GlobalCommandLedger.Pinned = PinnedResult;
         GlobalStateChannel.RegisterAuthorityHandler(Subsystem, HandleRequest);
         GlobalStateChannel.RegisterReplicaHandler(Subsystem, Apply);
         GlobalStateChannel.RegisterSnapshot(Subsystem, CurrentSnapshot, Apply);
@@ -1139,6 +1140,7 @@ internal static partial class ContractLedger
             AwaitingEnd.Clear();
             foreach (Admitted entry in restored?.AwaitingEnd ?? Array.Empty<Admitted>())
                 AwaitingEnd[entry.Operation] = entry;
+            RefreshPins();
         }
     }
 

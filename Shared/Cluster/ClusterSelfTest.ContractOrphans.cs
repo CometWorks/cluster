@@ -93,5 +93,21 @@ internal static partial class ClusterSelfTest
                 == null,
             "no live regular node: nobody yet"
         );
+        Guid settlement = Guid.NewGuid();
+        bool legs = true;
+        for (int leg = 0; leg < 300; leg++)
+            legs &= ContractLedger.PinMatches(
+                settlement,
+                ContractLedger.LegOperation(settlement, leg),
+                leg: true
+            );
+        Check(legs, "every leg of a pinned settlement is pinned");
+        Check(
+            ContractLedger.PinMatches(settlement, settlement, leg: false)
+                && !ContractLedger.PinMatches(settlement, settlement, leg: true)
+                && !ContractLedger.PinMatches(settlement, Guid.NewGuid(), leg: true)
+                && !ContractLedger.PinMatches(settlement, Guid.NewGuid(), leg: false),
+            "the settlement's own answer is pinned, other operations are not"
+        );
     }
 }

@@ -51,7 +51,6 @@ internal static partial class ContractLedger
     private const double OrphanCheckMilliseconds = 15_000;
     private static readonly TimeSpan OrphanGrace = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ReplayerPatience = TimeSpan.FromMinutes(2);
-    private static readonly TimeSpan AwaitingLifetime = TimeSpan.FromHours(24);
 
     // World Authority, by operation.
     private static readonly Dictionary<Guid, Admitted> AwaitingEnd = new();
@@ -79,8 +78,56 @@ internal static partial class ContractLedger
                 DateTime.UtcNow
             );
             if (AwaitingEnd.Count > AwaitingKept)
-                AwaitingEnd.Remove(AwaitingEnd.Values.MinBy(entry => entry.AdmittedUtc).Operation);
+            {
+                // Thousands of settlements nobody replays: something else is broken. The oldest goes, loudly.
+                Admitted dropped = AwaitingEnd.Values.MinBy(entry => entry.AdmittedUtc);
+                AwaitingEnd.Remove(dropped.Operation);
+                Console.WriteLine(
+                    "[ClusterPlugin] ERROR: contract_settle_awaiting_full dropped id="
+                        + dropped.ContractId
+                        + " operation="
+                        + dropped.Operation
+                        + " origin="
+                        + dropped.Origin
+                );
+            }
+            RefreshPins();
         }
+    }
+
+    // Settlement operations awaiting their end, as the command ledger's pin test sees them: the first four bytes,
+    // where LegOperation mixes in the leg's index, cleared.
+    private static volatile HashSet<Guid> m_pins = new();
+
+    // Under Sync, after AwaitingEnd changed.
+    private static void RefreshPins() =>
+        m_pins = AwaitingEnd.Keys.Select(operation => PinKey(operation, leg: false)).ToHashSet();
+
+    private static Guid PinKey(Guid operation, bool leg)
+    {
+        byte[] bytes = operation.ToByteArray();
+        bytes[0] = bytes[1] = bytes[2] = bytes[3] = 0;
+        if (leg)
+            bytes[15] ^= 0x5A; // LegOperation's mark, undone
+        return new Guid(bytes);
+    }
+
+    /// <summary>Whether <paramref name="id"/> is the settlement under <paramref name="settlement"/> or one of its legs, as the pin test sees it.</summary>
+    internal static bool PinMatches(Guid settlement, Guid id, bool leg) =>
+        PinKey(id, leg) == PinKey(settlement, leg: false);
+
+    /// <summary>
+    /// GlobalCommandLedger.Pinned: the World Authority's stored answer to an admitted settlement whose end no node
+    /// reported, or to one of its legs, is kept until the replay asked for it (SE-2499).
+    /// </summary>
+    private static bool PinnedResult(string subsystem, Guid operation)
+    {
+        HashSet<Guid> pins = m_pins;
+        return pins.Count > 0
+            && (
+                subsystem == Subsystem && pins.Contains(PinKey(operation, leg: false))
+                || pins.Contains(PinKey(operation, leg: true))
+            );
     }
 
     /// <summary>World Authority: a node reports the transition of an admitted settlement ended (or was refused).</summary>
@@ -88,7 +135,10 @@ internal static partial class ContractLedger
     {
         bool known;
         lock (Sync)
+        {
             known = AwaitingEnd.Remove(request.Operation);
+            RefreshPins();
+        }
         if (known)
             m_signature = null;
         return new Result(known);
@@ -188,24 +238,6 @@ internal static partial class ContractLedger
         DateTime utc = DateTime.UtcNow;
         lock (Sync)
         {
-            foreach (
-                Admitted stale in AwaitingEnd
-                    .Values.Where(entry => utc - entry.AdmittedUtc > AwaitingLifetime)
-                    .ToArray()
-            )
-            {
-                AwaitingEnd.Remove(stale.Operation);
-                Console.WriteLine(
-                    "[ClusterPlugin] contract_settle_orphan_expired id="
-                        + stale.ContractId
-                        + " operation="
-                        + stale.Operation
-                        + " origin="
-                        + stale.Origin
-                        + " replayer="
-                        + (stale.Replayer ?? "none")
-                );
-            }
             if (!AwaitingEnd.Values.Any(entry => utc - entry.AdmittedUtc >= OrphanGrace))
                 return;
         }

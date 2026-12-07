@@ -7,6 +7,10 @@ root (``restart_node(fresh=True)``), which is the same for the journal: the one 
 the old data root, so the restart can't replay it. The acceptor must still get the reward and the collateral, once.
 The World Authority hands the settlement to a live node (``contract_settle_orphaned``), which replays it
 (``contract_settle_adopted``).
+
+``P3-CON-SETTLE-REPLACED-EVICTED``: the same, but while the node is down the other node sends 4300 contract commands,
+more than the World Authority's command ledger keeps. The admission and its legs are pinned while the settlement waits
+for its end; without that the replay was refused ("not an active contract") and nothing was paid.
 """
 
 from __future__ import annotations
@@ -29,8 +33,11 @@ from scenarios_wa_ops import _poll, _require, _try
 PAY_SECONDS = 180
 
 
-def p3_con_settle_replaced(bench) -> None:
-    """SE-2499, see the module docstring."""
+#: More commands than the World Authority's command ledger keeps (4096 results).
+FLOOD = 4300
+
+
+def _settle_replaced(bench, flood: int) -> None:
     bench.start_cluster()
     bench.quiesce()
     bench.cluster.post("/automatic/pause")
@@ -75,6 +82,16 @@ def p3_con_settle_replaced(bench) -> None:
             ),
             0,
         )
+        if flood:
+            other = next(n for n in ("node-1", "node-2") if n != node)
+            flooded = _try(lambda: bench.cluster.node(other, f"/test-command-flood?count={flood}", "POST", timeout=900))
+            bench.record("flood", flooded)
+            _require(
+                bench,
+                f"{other} sent {flood} contract commands while {node} was down",
+                isinstance(flooded, dict) and flooded.get("sent") == flood,
+                str(flooded),
+            )
         bench.cluster.restart_node(node, fresh=True)
         bench.cluster.wait_node_log(node, "Game ready", RECOVERY_TIMEOUT)
 
@@ -109,13 +126,28 @@ def p3_con_settle_replaced(bench) -> None:
     orphaned = _lines(bench, "wa-1", r"contract_settle_orphaned id=" + str(contract))
     bench.record("orphaned", orphaned)
     bench.check("[INFO] the World Authority handed the settlement on: " + " | ".join(orphaned[-2:]), True)
-    bench.exercised(block=block, contract=contract)
+    bench.exercised(block=block, contract=contract, flood=flood)
+
+
+def p3_con_settle_replaced(bench) -> None:
+    """SE-2499, see the module docstring."""
+    _settle_replaced(bench, flood=0)
+
+
+def p3_con_settle_replaced_evicted(bench) -> None:
+    """SE-2499, see the module docstring: the command ledger evicts older results while the node is down."""
+    _settle_replaced(bench, flood=FLOOD)
 
 
 SCENARIOS_CONTRACT_REPLACED = {
     "P3-CON-SETTLE-REPLACED": (
         p3_con_settle_replaced,
         "SE-2499: a node replaced after the WA admitted its Finish (blocking) leaves the reward paid once",
+        "3",
+    ),
+    "P3-CON-SETTLE-REPLACED-EVICTED": (
+        p3_con_settle_replaced_evicted,
+        "SE-2499: the admission of a replaced node's Finish outlives 4300 newer commands and is paid once",
         "3",
     ),
 }
