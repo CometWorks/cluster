@@ -148,14 +148,14 @@ def _link_stall(bench, leak: bool) -> None:
     killed = multiregion.signal_node(bench, victim, signal.SIGKILL)
     netem.cut(config, True)
     cut_at = time.time()
+    leaked0 = len(_lines(bench, "gateway", LEAKED))
     try:
-        held = _try(
-            lambda: wait_until(lambda: link() if link().get("state") == "held" else None, 60, "the window to open"), {}
-        )
-        leaked0 = len(_lines(bench, "gateway", LEAKED))
         if leak:
             time.sleep(max(0.0, LEAK_AT_S - (time.time() - cut_at)))
             injected = {n: _leak(cluster, n, before[n].get("Epoch")) for n in before if n != victim}
+        held = _try(
+            lambda: wait_until(lambda: link() if link().get("state") == "held" else None, 60, "the window to open"), {}
+        )
         time.sleep(max(0.0, CUT_S - (time.time() - cut_at)))
         leaked = [line for line in _lines(bench, "gateway", LEAKED)[leaked0:]]
     finally:
