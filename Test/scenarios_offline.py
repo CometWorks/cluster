@@ -2528,6 +2528,7 @@ def offline_grid_groups(bench):
     gear-locked pair go offline; each grid's row has its physical group ``g`` and its mechanical group ``mg``. The piston's
     two grids share both, so My Grids lists them as one ship, as a node does. A docked pair shares ``g`` but each grid has
     its own ``mg``: before, My Grids listed every ``g`` as one row, so a ship docked to another was hidden in its row."""
+    bench.start_cluster()
     for node in _nodes(bench):
         if node != "wa-1":
             _put_config(bench, node, {"offline.enabled": "false"})
