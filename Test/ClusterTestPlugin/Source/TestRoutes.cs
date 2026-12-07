@@ -101,6 +101,7 @@ internal static class TestRoutes
         PinVanishRoutes.Register(); // SE-1552 a member gone when its handover commits (a pinned member)
         EmptyReleaseStallRoutes.Register(); // SE-897 a slow frame right after an admin delete empties a partition
         CommandResponseDropRoutes.Register(); // #1271 World Authority answers lost on the way back
+        SettleTransitionHoldRoutes.Register(); // SE-2209 a slow transition after an async settlement was queued
         EarlyMirrorPassHarness.Register(); // SE-732 a member message sent before the world request
         GlobalSaveHoldRoutes.Register(); // #1270 a global save held before its registration
         AccountingClockHoldRoutes.Register(); // SE-2231 no accounting clock commits for a while

@@ -232,9 +232,33 @@ A failed gate, or a step that has not settled after `roll.stepTimeoutSeconds`, s
 becomes Aborted with the reason, nothing is rolled back, and the nodes that moved keep running the candidate next to
 the others. `POST /admin/v1/roll/abort {reason}` stops it the same way; a recycle already draining finishes first.
 `POST /admin/v1/roll` with the same candidate resumes an aborted round. Another candidate is refused while one is
-recorded, and a new deployment (`prepare` and start) clears it. Confirming the candidate as the deployment revision or
-rolling it back is SE-2097. `GET /admin/v1/roll` shows the state, the step in flight, the last gates and the revision
-each regular slot is assigned to and runs.
+recorded, and a new deployment (`prepare` and start) clears it. `GET /admin/v1/roll` shows the state, the step in
+flight, the last gates and the revision each regular slot is assigned to and runs.
+
+**Rollback (SE-2097).** `POST /admin/v1/roll/rollback {reason}` runs the recorded round in reverse: the same steps and
+gates, toward the deployment's revision (spares first, then the oldest serving node on the candidate drains into a
+spare on the deployment's revision). The parked standby World Authority goes back to the deployment's revision at once.
+It is refused while the World Authority runs the candidate: swap it back onto the standby first, which the forward swap
+left on the old bundle. Right after that swap back it is refused as well until the old World Authority waits as the
+standby again: while that process exits, its Host reports the slot failed, which would fail the first step's `errors`
+gate. A step in flight settles first; a step that stopped the round unsettled is dropped. The round
+ends RolledBack: no slot names a revision any more and the candidate is admitted no more, so Quasar may drop it from
+the Hosts. Calling it again resumes a stopped rollback or answers the state; `roll` refuses a new candidate until it
+has ended.
+
+**Confirm (SE-2097).** `POST /admin/v1/roll/confirm` makes a Rolled candidate the deployment's revision. It needs the
+World Authority on the candidate (swapped onto the standby). Every slot is then assigned the candidate by name, so a
+Host that has not promoted it to its active bundle yet still spawns from it, and the parked standby on the old bundle
+restarts on it. The old revision is admitted no more, except in the executor polls of a Host that still runs the old
+bundle as its active one, until Quasar promotes the candidate there. The Gateway keeps running from its own bundle,
+which a roll never replaces; when it restarts from it, the deployment file there names the old revision and the
+confirmed one is kept. The record stays Confirmed (`from` names the old revision) until the next roll replaces it.
+A Gateway swapped onto the candidate as well ([GatewaySwap.md](GatewaySwap.md)) runs the deployment's own revision
+after the confirm, so `GatewayRevision` is cleared. When the change is the Gateway's alone (SE-2104's `gateway`
+component), no round runs: once the Gateway runs the candidate, confirm takes its `GatewayRevision` as the deployment's
+revision without one. The nodes keep running the old revision, which stays admitted (`gatewayOnly` in the record)
+until the next roll, and each slot spawns from the candidate from then on.
+Capability `rollBack=v1` declares both routes.
 
 | Key | Default | Meaning |
 |---|---|---|
