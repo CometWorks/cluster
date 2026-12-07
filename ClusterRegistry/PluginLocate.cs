@@ -21,8 +21,8 @@ internal static class PluginLocate
     /// FreshSeconds, as the partition may have moved off and another on. Otherwise (Offline or None): only when every
     /// live partition has a known position (Complete), and no online partition, moving at <paramref name="maxSpeed"/>
     /// since its pass (beyond FreshSeconds), could have reached the sphere; offline rows do not move. So an old pass,
-    /// as while a node is silent, refuses only near online partitions. Fast partitions are left out as partitionAt=v1
-    /// leaves them out.
+    /// as while a node is silent, refuses only near online partitions. A fast partition never covers, as in
+    /// partitionAt=v1, but counts here, from where it was reported.
     /// </summary>
     internal static Admin.PartitionAtPosition? Answer(
         VoxelResetOccupancy occupancy,
@@ -37,14 +37,14 @@ internal static class PluginLocate
         var found = PartitionAt.Locate(x, y, z, occupancy, syncDistance, null, radius);
         if (found is { Covered: true, Offline: false })
             return found.AgeSeconds <= FreshSeconds ? found : null;
-        var online = occupancy with { Occupants = [.. occupancy.Occupants.Where(o => !o.Offline)] };
         double reach = Math.Max(0, found.AgeSeconds - FreshSeconds) * maxSpeed;
         return
             found.Complete
-            && (
-                PartitionAt.Locate(x, y, z, online, syncDistance, null, radius).Distance
-                ?? double.PositiveInfinity
-            ) >= reach
+            && !occupancy.Occupants.Any(o =>
+                !o.Offline
+                && o.Spheres.Length > 0
+                && PartitionAt.Gap(o, x, y, z, radius, syncDistance) < reach
+            )
             ? found
             : null;
     }
@@ -83,8 +83,8 @@ internal sealed partial class DirectGateway
     );
 
     /// <summary>PluginSdk LocatePointAsync: the request, the budget and the geometry outside the registry lock, which
-    /// then only checks the caller's node and resolves the covering partition's owner. The geometry takes the lock only
-    /// for the offline snapshot when it changed.</summary>
+    /// then only checks the caller's node and resolves the covering partition's owner. The geometry takes the lock to
+    /// copy the live partition rows, and the offline rows when they changed.</summary>
     internal PluginResult LocatePoint(PluginRequest request)
     {
         if (_registry is null)
@@ -121,8 +121,8 @@ internal sealed partial class GatewayRegistry
     /// PluginSdk LocatePointAsync ("locate"), once DirectGateway checked the request and found the partition at its
     /// sphere outside the lock (PluginLocate.Answer): the caller's node is checked as in PluginOperation, then the
     /// answer is JSON {Coverage: "Online"|"Offline"|"None", Partition, Node} (PluginSdk PluginPointCoverage by name),
-    /// Node the owner's when Online. A covering online partition with no ready owner is Unavailable, since a None would
-    /// let the caller act where another node simulates.
+    /// Node the owner's when Online. A covering online partition with no ready owner, or an offline one with an owner,
+    /// is Unavailable, since another node may simulate it.
     /// </summary>
     internal PluginResult LocatePlugin(PluginRequest request, Admin.PartitionAtPosition found)
     {
@@ -139,8 +139,13 @@ internal sealed partial class GatewayRegistry
     {
         if (found is not { Covered: true, Partition: ulong covering })
             return Placement("None", 0, null);
+        // An offline row a node has claimed stays until the node reports it loaded: it is being simulated.
         if (found.Offline)
-            return Placement("Offline", covering, null);
+            return
+                _state.Partitions.TryGetValue(covering, out PartitionOwnership? claimed)
+                && (claimed.Node != null || claimed.Recovering)
+                ? PluginResult.Failure(PluginResultCode.Unavailable)
+                : Placement("Offline", covering, null);
         var owner = ResolvePluginOwner(
             new PluginTarget { Kind = PluginTargetKind.Partition, Partition = covering }
         );

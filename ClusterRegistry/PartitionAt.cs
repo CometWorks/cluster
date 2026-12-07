@@ -43,12 +43,13 @@ internal static class PartitionAt
     {
         Candidate? found = occupancy
             .Occupants.Where(o => o.Spheres.Length > 0 && !o.Fast)
-            .Select(o =>
-            {
-                double envelope = o.Envelope ?? syncDistance;
-                double gap = o.Spheres.Min(s => Distance(x, y, z, s[0], s[1], s[2]) - s[3]);
-                return new Candidate(o.Id, o.Offline, o.Node, gap - envelope - radius, envelope);
-            })
+            .Select(o => new Candidate(
+                o.Id,
+                o.Offline,
+                o.Node,
+                Gap(o, x, y, z, radius, syncDistance),
+                o.Envelope ?? syncDistance
+            ))
             // Covered on a node in the pass, then covered elsewhere, then the rest; nearest within each, the lower id on a tie.
             .MinBy(c => (c.Distance < 0 ? (c.Node != null ? 0 : 1) : 2, c.Distance, c.Id));
         return new(
@@ -64,6 +65,20 @@ internal static class PartitionAt
             partial
         );
     }
+
+    /// <summary>How far a sphere of <paramref name="radius"/> at a position is outside an occupant's envelope: below 0
+    /// when it touches it. The occupant has spheres.</summary>
+    internal static double Gap(
+        VoxelResetOccupancy.Occupant occupant,
+        double x,
+        double y,
+        double z,
+        double radius,
+        double syncDistance
+    ) =>
+        occupant.Spheres.Min(s => Distance(x, y, z, s[0], s[1], s[2]) - s[3])
+        - (occupant.Envelope ?? syncDistance)
+        - radius;
 
     private sealed record Candidate(
         ulong Id,
@@ -111,6 +126,22 @@ internal sealed partial class DirectGateway
                 _voxelResetMemory
             )
             : null;
+
+    private readonly object _offlineRowsLock = new();
+    private OfflineTable _offlineRows = new(0, false, []);
+
+    /// <summary>The offline table, copied again only when it changed: the NPC census and each plugin lookup
+    /// (PluginLocate) read it without sorting and copying every row under the registry lock.</summary>
+    private OfflineTable OfflineRowsNow()
+    {
+        lock (_offlineRowsLock)
+        {
+            OfflineTable offline = _registry!.OfflinePartitions(_offlineRows.Revision);
+            if (!offline.Unchanged)
+                _offlineRows = offline;
+            return _offlineRows;
+        }
+    }
 
     /// <summary><c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>: query scope, coordinates in metres.</summary>
     private void AdminPartitionAt(HttpListenerContext context)

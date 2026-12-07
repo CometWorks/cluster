@@ -253,6 +253,41 @@ internal static partial class SelfTest
             Assert(!Answers(50_000, age: 600)); // 43 may have moved onto 44.
             Assert(Answers(54_000, age: 60)); // Next to 44, which does not move.
             Assert(!Answers(50_000, live: [.. registry.LivePartitions(), new(99, null, false)])); // 99 may cover it.
+            // Fast: 45 never covers, but no answer may say nobody simulates it.
+            Assert(
+                PluginLocate.Answer(
+                    VoxelResetOccupancy.Build(
+                        now.UtcDateTime,
+                        (
+                            now.UtcDateTime,
+                            [
+                                (
+                                    "node-1",
+                                    new PartitionReport(
+                                        3000,
+                                        1000,
+                                        [Online(45, 0) with { Fast = true }],
+                                        0
+                                    )
+                                ),
+                            ]
+                        ),
+                        [],
+                        [],
+                        new VoxelResetOccupancy.Memory()
+                    ),
+                    0,
+                    0,
+                    0,
+                    0,
+                    3000,
+                    speed
+                )
+                    is null
+            );
+            // Claimed by node-1 while its row stays offline (until the node reports it loaded): being simulated.
+            registry.ClaimPartition(44, first.Node, first.Epoch, 0);
+            Assert(Placement(50_000) == "Unavailable");
 
             // The request's sphere, as the node sends it; anything else is Invalid.
             Assert(

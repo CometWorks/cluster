@@ -428,9 +428,11 @@ internal static partial class SelfTest
                 ];
             Assert(Placement("0.5") == "{\"Coverage\":\"Offline\",\"Partition\":17,\"Node\":null}");
             Assert(Placement("1e9") == "{\"Coverage\":\"None\",\"Partition\":0,\"Node\":null}");
-            for (int i = 4; i < PluginLocate.PerPluginPerSecond; i++)
-                Placement("1e9");
-            Assert(Placement("1e9") == "Capacity");
+            // Within a second's window (a second, if the test crosses into it), the budget runs out.
+            int lookups = 0;
+            while (lookups <= PluginLocate.PerPluginPerSecond && Placement("1e9") != "Capacity")
+                lookups++;
+            Assert(lookups <= PluginLocate.PerPluginPerSecond);
             var before = JsonSerializer.Serialize(registry.OfflineRow(17));
             Assert(Request("/offline/details?node=one&partition=17").Status == 200);
             Assert(
