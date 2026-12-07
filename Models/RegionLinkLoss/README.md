@@ -191,32 +191,37 @@ Three families of configurations:
   it shows that the grace window is reachable. The two runs with every switch off (the branch at d9593e9) are gone: that code
   no longer exists on the branch.
 
-Run on sirius (Linux), 8 workers, 8 GB heap, 2026-12-06.
+Run on sirius (Linux), 2 workers and 4 GB heap each, three at a time, 2026-12-07, on the model PR's tree (a1fd36d5 merged). The manual runs: see the SE-2441 ticket until they finish.
 
 | Configuration | Bounds (cuts, transfers, crashes, Gateway restarts) | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `Stack.cfg` (ci) | 2, 1, 1, 0 | S1, S2, S4 to S10 hold | 166,906,703 / 27,701,440 | 91 s |
-| `StackLive.cfg` (ci) | 1, 1, 0, 0 | L1 to L6 hold | 190,641 / 39,036 | 6 s |
-| `StackEndedHoldFlap.cfg` (ci) | 2, 0, 0, 0 | violates S3 `NoClientOnZombie` (F5) | 15,185 / 4,932 | 1 s |
-| `StackCrashWindowFlap.cfg` (ci) | 1, 0, 1, 0 | violates S3 `NoClientOnZombie` (F5) | 57,037 / 18,029 | 1 s |
-| `Fixed.cfg` (ci) | 2, 1, 1, 0 | S1 to S10 hold | 138,283,422 / 22,978,288 | 77 s |
-| `FixedRestart.cfg` (ci) | 2, 0, 0, 1 | S1 to S10 hold | 887,842 / 149,114 | 1 s |
-| `FixedLive.cfg` (ci) | 1, 1, 0, 0 | L1 to L6 hold | 190,641 / 39,036 | 6 s |
-| `MainLateImport.cfg` (ci) | 2, 1, 0, 0; `LateImportFence` off | violates S5 `NoCopyAfterThaw` | 485 / 271 | 1 s |
-| `IntegrationFlapZombie.cfg` (ci) | 2, 0, 0, 0; `OneHoldClock` and `HoldFollowsWindow` off | violates S3 `NoClientOnZombie` | 4,858 / 1,607 | 1 s |
-| `IntegrationZombieCommand.cfg` (ci) | 2, 0, 0, 0; `AuthorityFence` off | violates S4 `NoZombieWrite` | 2,801 / 1,109 | 1 s |
-| `IntegrationCapInWindow.cfg` (ci) | 2, 1, 0, 0; `CapFromWindow` off | violates S7 `NoDeadInsideWindow` | 22,197 / 7,718 | 1 s |
-| `IntegrationRestartRollback.cfg` (ci) | 2, 0, 0, 1; `WindowDurable` off | violates S8 `RollbackBound` | 54,408 / 15,576 | 1 s |
-| `IntegrationReaper.cfg` (ci) | 2, 0, 0, 0; `ReaperSkipsHeld` off | violates S6 `KeptInsideHold` | 871 / 395 | 1 s |
-| `IntegrationStuckClient.cfg` (ci) | 1, 0, 0, 0; `RegionReattach` off | violates L3 `SessionsSettle` | 8,911 / 2,052 | 1 s |
-| `IntegrationStaleThaw.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off | violates S10 `NoStaleCopy` | 13,844 / 6,205 | 1 s |
-| `IntegrationStaleThawCopies.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off, S1 only | violates S1 `OneLiveCopy` | 40,449 / 16,843 | 1 s |
-| `StackLarge.cfg` (manual) | 2, 1, 1, 1 | S1, S2, S4 to S10 hold | 549,142,689 / 87,138,982 | 290 s |
-| `FixedLarge.cfg` (manual) | 2, 1, 1, 1 | S1 to S10 hold | 441,921,907 / 70,512,317 | 237 s |
-| `FixedLiveCrash.cfg` (manual) | 1, 1, 1, 0 | L1 to L6 hold | 12,005,478 / 2,092,866 | 325 s |
-| `FixedLiveLarge.cfg` (manual) | 2, 1, 0, 0 | L1 to L6 hold | 6,027,403 / 1,045,100 | 153 s |
+| `Stack.cfg` (ci) | 2, 1, 1, 0 | S1, S2, S4a to S11 hold | 276,948,956 / 42,483,177 | 968 s |
+| `StackLive.cfg` (ci) | 1, 1, 0, 0 | L1 to L6 hold | 495,365 / 76,729 | 80 s |
+| `StackEndedHoldFlap.cfg` (ci) | 2, 0, 0, 0 | violates S3 `NoClientOnZombie` (F5) | 24,610 / 6,315 | 2 s |
+| `StackCrashWindowFlap.cfg` (ci) | 1, 0, 1, 0 | violates S3 `NoClientOnZombie` (F5) | 50,930 / 16,562 | 2 s |
+| `IntegrationSnapshotJoin.cfg` (ci) | 1, 0, 0, 0 | violates S11 `JoinSurvivesSnapshot` (SE-2478) | 1,484 / 548 | 2 s |
+| `IntegrationGwCrash.cfg` (ci) | 2, 0, 0, 1 | violates S8 `RollbackBound` (F6) | 1,393,414 / 313,201 | 8 s |
+| `IntegrationZombieVoxel.cfg` (ci) | 1, 0, 1, 0 | violates S4a `ZombieWriteInGrace` (F7) | 89,569 / 26,725 | 3 s |
+| `IntegrationZombieStorage.cfg` (ci) | 1, 0, 0, 0 | violates S4 `NoZombieWrite` (F8) | 2,374 / 819 | 1 s |
+| `IntegrationStorageGrace.cfg` (ci) | 2, 1, 1, 1 | violates S4 `NoZombieWrite`: the grace write is reachable | 22,941,647 / 5,848,876 | 97 s |
+| `Fixed.cfg` (ci) | 2, 1, 1, 0 | S1 to S3, S4a to S11 hold | 206,763,335 / 32,861,567 | 692 s |
+| `FixedRestart.cfg` (ci) | 2, 0, 0, 1 | S1 to S3, S4a to S11 hold | 21,440,664 / 2,497,697 | 71 s |
+| `FixedLive.cfg` (ci) | 1, 1, 0, 0 | L1 to L6 hold | 495,365 / 76,729 | 61 s |
+| `MainLateImport.cfg` (ci) | 2, 1, 0, 0; `LateImportFence` off | violates S5 `NoCopyAfterThaw` | 203 / 124 | 1 s |
+| `IntegrationFlapZombie.cfg` (ci) | 2, 0, 0, 0; `OneHoldClock` and `HoldFollowsWindow` off | violates S3 `NoClientOnZombie` | 8,362 / 2,564 | 2 s |
+| `IntegrationZombieCommand.cfg` (ci) | 2, 0, 0, 0; `AuthorityFence` off | violates S4a `ZombieWriteInGrace` | 3,667 / 1,372 | 1 s |
+| `IntegrationCapInWindow.cfg` (ci) | 2, 1, 0, 0; `CapFromWindow` off | violates S7 `NoDeadInsideWindow` | 17,564 / 6,221 | 2 s |
+| `IntegrationRestartRollback.cfg` (ci) | 2, 0, 0, 1; `WindowDurable` off | violates S8 `RollbackBound` | 760,602 / 170,871 | 5 s |
+| `IntegrationReaper.cfg` (ci) | 2, 0, 0, 0; `ReaperSkipsHeld` off | violates S6 `KeptInsideHold` | 1,175 / 488 | 1 s |
+| `IntegrationStuckClient.cfg` (ci) | 1, 0, 0, 0; `RegionReattach` off | violates L3 `SessionsSettle` | 46,951 / 6,888 | 4 s |
+| `IntegrationStaleThaw.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off | violates S10 `NoStaleCopy` | 12,421 / 5,626 | 1 s |
+| `IntegrationStaleThawCopies.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off, S1 only | violates S1 `OneLiveCopy` | 23,076 / 9,985 | 2 s |
+| `StackLarge.cfg` (manual) | 2, 1, 1, 1 | S1, S2, S4a to S11 hold | see SE-2441 |  |
+| `FixedLarge.cfg` (manual) | 2, 1, 1, 1 | S1 to S3, S4a to S11 hold | see SE-2441 |  |
+| `FixedLiveCrash.cfg` (manual) | 1, 1, 1, 0 | L1 to L6 hold | see SE-2441 |  |
+| `FixedLiveLarge.cfg` (manual) | 2, 1, 0, 0 | L1 to L6 hold | 11,179,558 / 1,724,676 | 566 s (sdx0, 8 workers) |
 
-The CI set takes about 189 s of TLC time on sirius, a little over 3 minutes with start-up.
+The CI set took 2006 s of TLC time on sirius in that setting; `Stack.cfg` and `Fixed.cfg` are most of it.
 
 ## Changes since d9593e9
 
