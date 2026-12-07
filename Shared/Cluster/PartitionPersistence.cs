@@ -6694,7 +6694,10 @@ internal sealed partial class PartitionPersistence
                 Claim = recovery,
                 Entities = entities,
                 Saved = saved,
-                Stage = ClusterControlServer.BeginRecoveryStage(entities.Values),
+                Stage = ClusterControlServer.BeginRecoveryStage(
+                    entities.Values,
+                    recovery.Partition
+                ),
                 PrepareMs = phase.ElapsedMilliseconds,
                 Times =
                     "read "
