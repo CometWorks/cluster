@@ -749,6 +749,7 @@ public static class ClusterRuntime
         IgcDeliveryService.Install();
         ClusterModChannelService.Install();
         PcuLedgerService.Install();
+        SafeZoneLedgerService.Install();
         RespawnCooldownService.Install();
         ShipStorageService.Install();
         AdminSafeZones.Install();
@@ -1825,6 +1826,7 @@ public static class ClusterRuntime
         IgcEndpointRegistryService.Update();
         IgcDeliveryService.Update();
         PcuLedgerService.Update();
+        SafeZoneLedgerService.Update();
         RespawnCooldownService.Update();
         ShipStorageService.Update();
         AdminSafeZones.Update();
