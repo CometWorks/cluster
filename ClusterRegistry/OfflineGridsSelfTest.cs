@@ -23,7 +23,7 @@ internal static partial class SelfTest
         // The node's offline offer (OfflineGridRows.Rows: anonymous objects)
         const string offer =
             "{\"Partition\":7,\"X\":0,\"Y\":0,\"Z\":0,\"Radius\":10,\"Members\":[144115188075855873,5],\"Grids\":["
-            + "{\"id\":144115188075855873,\"n\":\"Base\",\"l\":true,\"s\":true,\"b\":12,\"x\":1.5,\"y\":2,\"z\":3,\"o\":[1000,2000],\"m\":2500.5,\"g\":5,\"f\":true,\"p\":false,\"t\":true,"
+            + "{\"id\":144115188075855873,\"n\":\"Base\",\"l\":true,\"s\":true,\"b\":12,\"x\":1.5,\"y\":2,\"z\":3,\"o\":[1000,2000],\"m\":2500.5,\"g\":5,\"mg\":144115188075855873,\"f\":true,\"p\":false,\"t\":true,"
             + "\"u\":[{\"i\":1000,\"p\":9000,\"b\":10,\"t\":{\"OmniArcTools\":2}},{\"i\":2000,\"p\":20,\"b\":2,\"t\":null}]},"
             + "{\"id\":5,\"n\":\"Ship\",\"l\":false,\"s\":false,\"b\":3,\"x\":4,\"y\":5,\"z\":6,\"o\":[],\"u\":[{\"i\":1000,\"p\":300,\"b\":3,\"t\":{\"OmniArcTools\":1}}]}]}";
         OfflineRequest request = JsonSerializer.Deserialize<OfflineRequest>(offer, nodeJson)!;
@@ -40,11 +40,19 @@ internal static partial class SelfTest
                         Owners: [1000, 2000],
                         MassKg: 2500.5,
                         Group: 5,
+                        Mechanical: 144115188075855873,
                         Functional: true,
                         Powered: false,
                         Station: true
                     },
-                    { Id: 5, Large: false, Owners: [], MassKg: null, Powered: null },
+                    {
+                        Id: 5,
+                        Large: false,
+                        Owners: [],
+                        MassKg: null,
+                        Powered: null,
+                        Mechanical: null
+                    },
                 ],
             "the offer's rows bind, the 64-bit entity id exactly"
         );
@@ -125,8 +133,19 @@ internal static partial class SelfTest
 
                 OfflineGridsAnswer mine = registry.OfflineGrids(2000);
                 Check(
-                    mine is { Unknown: 1, Grids: [{ Partition: 7, Grid.Name: "Base" }] },
-                    "one owner's grid, and the row not known yet counted"
+                    mine
+                        is {
+                            Unknown: 1,
+                            Grids: [
+                                {
+                                    Partition: 7,
+                                    Grid:
+                                    { Name: "Base", Group: 5, Mechanical: 144115188075855873 },
+                                },
+                            ]
+                        }
+                        && JsonSerializer.Serialize(mine).Contains("\"mg\":144115188075855873"),
+                    "one owner's grid with its physical and mechanical group, and the row not known yet counted"
                 );
                 Check(
                     registry.OfflineGrids(null).Grids.Length == 2
@@ -305,8 +324,11 @@ internal static partial class SelfTest
                             .ToArray()
                             is { } stored
                         && stored.Any(text => text.Contains("\"u\""))
+                        && registry
+                            .OfflineGrids(1000)
+                            .Grids.Any(row => row.Grid.Mechanical == 144115188075855873)
                         && !stored.Any(text => text.Contains("\"Usage\"")),
-                    "the rows and their usage survive a registry reopen, the per-row sums aren't stored"
+                    "the rows, their usage and mechanical groups survive a registry reopen, the per-row sums aren't stored"
                 );
         }
         finally
