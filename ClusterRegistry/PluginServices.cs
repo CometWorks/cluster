@@ -14,12 +14,7 @@ internal sealed record PluginLifecycleOutcome(
 
 internal sealed partial class GatewayRegistry
 {
-    /// <param name="located">For "locate": the partition at the requested position, found before the lock
-    /// (DirectGateway.LocatePluginPoint); null when unknown.</param>
-    internal PluginResult PluginOperation(
-        PluginRequest request,
-        Admin.PartitionAtPosition? located = null
-    )
+    internal PluginResult PluginOperation(PluginRequest request)
     {
         lock (_lock)
         {
@@ -50,8 +45,6 @@ internal sealed partial class GatewayRegistry
                 return ValidatePluginDispatch(request);
             if (request.Action == "nodes")
                 return PluginNodes();
-            if (request.Action == "locate")
-                return LocatePluginPoint(located);
             var replay = _state.PluginStore.Replay(request);
             if (replay is not null)
                 return replay;
@@ -214,13 +207,27 @@ internal sealed partial class GatewayRegistry
     private const double LocateMaxAgeSeconds = 15;
 
     /// <summary>
-    /// PluginSdk LocatePointAsync: the partition found at the requested position. Answers JSON
+    /// PluginSdk LocatePointAsync ("locate"), once DirectGateway found the partition at the requested sphere outside the
+    /// lock: the caller is checked as in PluginOperation, then the answer is JSON
     /// {Coverage: "Online"|"Offline"|"None", Partition, Node} (PluginSdk PluginPointCoverage by name): covered per
     /// partitionAt=v1, Node the owner's when Online. Unavailable without a complete report pass from the last
     /// LocateMaxAgeSeconds, and for an online partition with no ready owner, since a wrong None would let the caller
     /// act where another node simulates.
     /// </summary>
-    private PluginResult LocatePluginPoint(Admin.PartitionAtPosition? located)
+    internal PluginResult LocatePlugin(PluginRequest request, Admin.PartitionAtPosition? located)
+    {
+        lock (_lock)
+        {
+            EnsurePersistenceHealthy();
+            if (request.Protocol != 1 || !PluginRecordStore.ValidName(request.Plugin))
+                return PluginResult.Failure(PluginResultCode.Invalid);
+            if (!PluginNodeReady(request.Node, request.Incarnation))
+                return PluginResult.Failure(PluginResultCode.Fenced);
+            return LocatedPlacement(located);
+        }
+    }
+
+    private PluginResult LocatedPlacement(Admin.PartitionAtPosition? located)
     {
         if (located is not { AgeSeconds: <= LocateMaxAgeSeconds } found)
             return PluginResult.Failure(PluginResultCode.Unavailable);
@@ -418,23 +425,26 @@ internal sealed partial class DirectGateway
         WriteJson(context, 200, result, redact: false);
     }
 
-    private readonly PluginLocate _pluginLocate = new();
+    private readonly PluginRateWindow _pluginLocates = new(
+        PluginLocate.PerPluginPerSecond,
+        PluginLocate.PerSecond
+    );
 
     /// <summary>PluginSdk LocatePointAsync: the budget, the sphere and the geometry outside the registry lock, which
-    /// then only checks the caller and resolves the covering partition's owner. The caller is checked last so a lookup
-    /// takes the lock once; a node that is not ready is rare here, since the node checks itself before asking.</summary>
+    /// then only checks the caller and resolves the covering partition's owner. The geometry takes the lock only for
+    /// the offline snapshot; the caller is checked last, rarely refused, since the node checks itself before asking.</summary>
     private PluginResult LocateOutsideLock(PluginRequest request)
     {
         if (_registry is null)
             return PluginResult.Failure(PluginResultCode.Unavailable);
         if (!PluginRecordStore.ValidName(request.Plugin))
             return PluginResult.Failure(PluginResultCode.Invalid);
-        if (!_pluginLocate.Accept(request.Plugin, DateTime.UtcNow))
+        if (!_pluginLocates.Accept(request.Plugin, DateTimeOffset.UtcNow))
             return PluginResult.Failure(PluginResultCode.Capacity);
         // The radius is read and checked; partitionAt=v1 places the centre.
         if (PluginLocate.Sphere(request.Payload) is not var (x, y, z, _))
             return PluginResult.Failure(PluginResultCode.Invalid);
-        return _registry.PluginOperation(request, PartitionAtNow(x, y, z));
+        return _registry.LocatePlugin(request, PartitionAtNow(x, y, z));
     }
 
     private void RoutePluginMessage(NodeLink source, byte[] payload)
@@ -583,36 +593,13 @@ internal sealed partial class DirectGateway
     }
 }
 
-/// <summary>PluginSdk LocatePointAsync's request ("locate"): its sphere, and a budget of lookups, per plugin across
-/// the cluster and in all.</summary>
-internal sealed class PluginLocate
+/// <summary>PluginSdk LocatePointAsync's request ("locate"): its sphere, and the budget of lookups (DirectGateway's
+/// PluginRateWindow), per plugin across the cluster and in all.</summary>
+internal static class PluginLocate
 {
     // Each lookup scans every partition sphere and offline row: milliseconds on a large cluster.
     internal const int PerPluginPerSecond = 20;
     internal const int PerSecond = 50;
-    private readonly Dictionary<string, int> _byPlugin = [];
-    private DateTime _window;
-    private int _lookups;
-
-    /// <summary>Counts a lookup for the plugin; false over its budget or the total for this second.</summary>
-    internal bool Accept(string plugin, DateTime now)
-    {
-        lock (_byPlugin)
-        {
-            if (now < _window || now - _window >= TimeSpan.FromSeconds(1))
-            {
-                _window = now;
-                _lookups = 0;
-                _byPlugin.Clear();
-            }
-            _byPlugin.TryGetValue(plugin, out int used);
-            if (_lookups >= PerSecond || used >= PerPluginPerSecond)
-                return false;
-            _lookups++;
-            _byPlugin[plugin] = used + 1;
-            return true;
-        }
-    }
 
     private sealed record Request(double? X, double? Y, double? Z, double? Radius);
 

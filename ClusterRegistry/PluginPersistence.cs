@@ -19,26 +19,9 @@ internal sealed partial class GatewayRegistry
     );
 
     private bool _pluginBaseline;
-    private DateTimeOffset _pluginWriteWindow;
-    private int _pluginWrites;
-    private readonly Dictionary<string, int> _pluginWritesByOwner = new(StringComparer.Ordinal);
+    private readonly PluginRateWindow _pluginWrites = new(perPlugin: 10, total: 20);
 
-    private bool AcceptPluginWrite(string plugin)
-    {
-        var now = _clock();
-        if (now < _pluginWriteWindow || now - _pluginWriteWindow >= TimeSpan.FromSeconds(1))
-        {
-            _pluginWriteWindow = now;
-            _pluginWrites = 0;
-            _pluginWritesByOwner.Clear();
-        }
-        _pluginWritesByOwner.TryGetValue(plugin, out int writes);
-        if (_pluginWrites >= 20 || writes >= 10)
-            return false;
-        _pluginWrites++;
-        _pluginWritesByOwner[plugin] = writes + 1;
-        return true;
-    }
+    private bool AcceptPluginWrite(string plugin) => _pluginWrites.Accept(plugin, _clock());
 
     private void EnsurePluginBaseline()
     {
@@ -83,5 +66,33 @@ internal sealed partial class GatewayRegistry
         _state.PluginStore.Replays[mutation.ReplayKey] = mutation.Replay;
         _state.PluginStore.ReplaySequence = mutation.Replay.Sequence;
         _state.StateSequence = mutation.StateSequence;
+    }
+}
+
+/// <summary>A budget of plugin calls in each second: per plugin and in all.</summary>
+internal sealed class PluginRateWindow(int perPlugin, int total)
+{
+    private readonly Dictionary<string, int> _byPlugin = new(StringComparer.Ordinal);
+    private DateTimeOffset _window;
+    private int _calls;
+
+    /// <summary>Counts a call for the plugin; false over its budget or the total for this second.</summary>
+    internal bool Accept(string plugin, DateTimeOffset now)
+    {
+        lock (_byPlugin)
+        {
+            if (now < _window || now - _window >= TimeSpan.FromSeconds(1))
+            {
+                _window = now;
+                _calls = 0;
+                _byPlugin.Clear();
+            }
+            _byPlugin.TryGetValue(plugin, out int calls);
+            if (_calls >= total || calls >= perPlugin)
+                return false;
+            _calls++;
+            _byPlugin[plugin] = calls + 1;
+            return true;
+        }
     }
 }

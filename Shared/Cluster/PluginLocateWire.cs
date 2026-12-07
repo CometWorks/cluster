@@ -41,13 +41,19 @@ internal static class PluginLocateWire
                 "None" => PluginPointCoverage.None,
                 _ => PluginPointCoverage.Unknown,
             };
-            if (coverage != PluginPointCoverage.Unknown)
+            ulong partition = root.GetProperty("Partition").GetUInt64();
+            string node = root.GetProperty("Node").GetString();
+            // Online must name the partition and its owner, or Target would route nowhere.
+            if (
+                coverage != PluginPointCoverage.Unknown
+                && (coverage != PluginPointCoverage.Online || partition != 0 && node != null)
+            )
                 return new PluginPointPlacement
                 {
                     Code = PluginResultCode.Success,
                     Coverage = coverage,
-                    Partition = root.GetProperty("Partition").GetUInt64(),
-                    Node = root.GetProperty("Node").GetString(),
+                    Partition = partition,
+                    Node = node,
                 };
         }
         catch

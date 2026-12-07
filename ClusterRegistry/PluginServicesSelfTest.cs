@@ -182,14 +182,14 @@ internal static partial class SelfTest
                     ],
                 },
             ];
-            PluginResult Locate(double x, double? passAge = 0) =>
-                registry.PluginOperation(
+            PluginResult Locate(double x, double? passAge = 0, long? incarnation = null) =>
+                registry.LocatePlugin(
                     new PluginRequest
                     {
                         Plugin = "example",
                         Action = "locate",
                         Node = first.Node,
-                        Incarnation = first.Epoch,
+                        Incarnation = incarnation ?? first.Epoch,
                     },
                     passAge is { } age
                         ? PartitionAt.Locate(
@@ -221,6 +221,7 @@ internal static partial class SelfTest
             Assert(Placement(100_000) == "Unavailable"); // Covered online, but no ready owner.
             foreach (double? age in new double?[] { null, 16 }) // No complete pass; a stale one.
                 Assert(Locate(1_000_000, age).Code == PluginResultCode.Unavailable);
+            Assert(Locate(1_000, incarnation: first.Epoch + 1).Code == PluginResultCode.Fenced);
 
             // The request's sphere, as the node sends it (a node from before the radius sends none); anything else is
             // Invalid.
@@ -245,8 +246,11 @@ internal static partial class SelfTest
                 Assert(PluginLocate.Sphere(System.Text.Encoding.UTF8.GetBytes(malformed)) is null);
 
             // The budget: PerPluginPerSecond lookups per plugin and PerSecond in all in each second, then Capacity.
-            var budget = new PluginLocate();
-            DateTime second = now.UtcDateTime;
+            var budget = new PluginRateWindow(
+                PluginLocate.PerPluginPerSecond,
+                PluginLocate.PerSecond
+            );
+            DateTimeOffset second = now;
             for (int i = 0; i < PluginLocate.PerPluginPerSecond; i++)
                 Assert(budget.Accept("example", second));
             Assert(!budget.Accept("example", second.AddMilliseconds(900)));
