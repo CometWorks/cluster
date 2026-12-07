@@ -7429,6 +7429,26 @@ internal static partial class SelfTest
                     && page.DroppedThrough == 2
                     && page.Entries[0].Order == 3
             );
+
+            // SE-2414: after a Gateway restart the WA appends its entries again and reports what it no longer held.
+            long next = 3 + GatewayRegistry.GlobalJournalCapacity;
+            AssertArgument(() =>
+                registry.AppendGlobalJournal(
+                    replacement.Node,
+                    replacement.Epoch,
+                    replacement.AuthorityGeneration,
+                    [Entry(next)],
+                    -1
+                )
+            );
+            registry.AppendGlobalJournal(
+                replacement.Node,
+                replacement.Epoch,
+                replacement.AuthorityGeneration,
+                [Entry(next)],
+                next - 1
+            );
+            Assert(registry.GlobalJournal(0).DroppedThrough == next - 1);
         }
         finally
         {

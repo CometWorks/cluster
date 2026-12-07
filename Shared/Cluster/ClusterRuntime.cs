@@ -1195,6 +1195,15 @@ public static class ClusterRuntime
                     )
                         GlobalStateChannel.GatewayInstanceSeen(instance.GetString());
                 }
+                // SE-2414: a new Gateway process holds none of the WA's journal; it gets the entries since the save again.
+                else if (
+                    heartbeat.RootElement.TryGetProperty(
+                        "GatewayInstance",
+                        out JsonElement waGateway
+                    )
+                    && waGateway.ValueKind == JsonValueKind.String
+                )
+                    GlobalCommandJournal.GatewaySeen(waGateway.GetString());
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AuthorityMilliseconds",

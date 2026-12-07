@@ -6,6 +6,7 @@ MainTradeTwoWinners.cfg  WaLedger.tla violates:OneWinner           ci
 MainGatewayRestartLost.cfg     WaLedger.tla violates:SettledIsCharged  ci
 MainGatewayRestartDiverges.cfg WaLedger.tla violates:LedgerBalanced    ci
 MainGatewayRestartFixed.cfg    WaLedger.tla pass                       ci
+MainGatewayRestartWindow.cfg   WaLedger.tla violates:SettledIsCharged  ci
 AsyncTwoWinners.cfg      WaLedger.tla violates:OneWinner           ci
 AsyncClawback.cfg        WaLedger.tla violates:NoDebt              ci
 Async.cfg                WaLedger.tla pass                         ci
