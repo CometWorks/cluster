@@ -527,6 +527,58 @@ internal static partial class SelfTest
                     );
                 }
             );
+
+            Scenario(
+                (registry, advance, m1, r1, r2, beat) =>
+                {
+                    // SE-2509 (LINK-STALL on 0.3.65): one liveness heartbeat of r1 got through 11 s into a 100 s cut.
+                    // It used up the once-per-90-s forgiveness, and on the return the liveness heartbeat, without a
+                    // frame, was not forgiven; the sweep declared r1 Dead before its persistence heartbeat came. Since
+                    // SE-2509 the liveness heartbeat carries the frame, so every heartbeat shows the game thread moved.
+                    registry.RegionLinkHosts = new Dictionary<string, double> { ["eu1"] = 300 };
+                    void Live(NodeRegistration node, long frame) =>
+                        registry.Heartbeat(
+                            node.Node,
+                            node.Epoch,
+                            [],
+                            simulationFrame: frame,
+                            liveness: true
+                        );
+                    Live(r1, 1);
+                    Live(r2, 1);
+                    void Cut(int seconds)
+                    {
+                        for (int i = 0; i < seconds; i++)
+                        {
+                            advance(1);
+                            beat(m1);
+                            registry.ExpireLeases();
+                        }
+                    }
+                    Cut(11);
+                    Live(r1, 2); // the one that leaks through
+                    registry.ExpireLeases();
+                    Cut(89);
+                    Live(r1, 3); // the return: liveness first, the persistence heartbeat 8 s later
+                    Live(r2, 3);
+                    for (int i = 0; i < 8; i++)
+                    {
+                        advance(1);
+                        beat(m1);
+                        Live(r1, 4 + i);
+                        Live(r2, 4 + i);
+                        registry.ExpireLeases();
+                    }
+                    MultiHostCheck(
+                        Active(registry, "r1")
+                            && Active(registry, "r2")
+                            && Owner(registry, 7) == "r1"
+                            && Owner(registry, 8) == "r2",
+                        S,
+                        "leaked heartbeat: liveness heartbeats with a frame keep both region nodes through the return"
+                    );
+                }
+            );
         }
         finally
         {

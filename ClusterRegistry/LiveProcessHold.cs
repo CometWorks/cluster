@@ -94,6 +94,10 @@ internal sealed partial class GatewayRegistry
     /// with the lease live this skipped, and the sweep's stall branch declared a node Dead that had simulated through a
     /// 90 s cut (0.3.63 live world, node-37). Caller holds _lock, on every heartbeat, before the frame comparison and
     /// before <see cref="NodeRegistration.Heard"/> and the lease are renewed.
+    ///
+    /// SE-2509: since the liveness heartbeat carries the frame as well, a node that simulated through a cut shows a moved
+    /// frame on whatever heartbeat gets through, and this forgiveness only matters for a process that froze whole. Its
+    /// once-per-<see cref="SimulationStallKill"/> limit is for that case alone.
     /// </summary>
     private void ForgiveFrozenSilence(NodeRegistration node, DateTimeOffset now)
     {
