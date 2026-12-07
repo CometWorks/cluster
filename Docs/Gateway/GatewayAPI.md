@@ -111,7 +111,9 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   (`?withdraw=1`, T-0399: a holder takes back a copy its scrub found unreadable), `/recovery`), `GET|POST /registry/global-journal`
   (#1318: the World Authority appends each banking, faction, identity, player-binding and time-of-day command before it
   answers it, fenced like a global save; a replacement reads `?after=<restored ledger order>` and replays them; memory
-  only, 16384 entries), `GET|POST /registry/snapshots`(+`/online`), `GET /registry/lineage`,
+  only, 16384 entries. SE-2414: both answers name this process (`instance`); an append with `?instance=` of another
+  process is refused with 412, and the World Authority then appends its entries since its last registered save again;
+  `?droppedThrough=` reports what it no longer held, and a replacement replays nothing after such a hole), `GET|POST /registry/snapshots`(+`/online`), `GET /registry/lineage`,
   `GET|POST /registry/retention`, `GET /registry/deletions`, `POST /registry/deletions/ack`,
   `POST /registry/checkpoint`, `POST /registry/rebuild`, `GET|POST /registry/quarantine`,
   `GET|POST /registry/replicas`, `POST /registry/recoveries/claim`
