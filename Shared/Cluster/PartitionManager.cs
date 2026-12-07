@@ -603,12 +603,17 @@ internal sealed class PartitionManager
             gameNow
         );
         // SE-2039: a layout the pass dropped as empty was destroyed unless the cluster closed a member itself, or a
-        // member is still alive outside the census (not saved, so not a member).
+        // member is still alive outside the census and still saved (a pilot in a cockpit of another layout).
+        // SE-2458: a dead character is alive but no longer saved (MyCharacter.Die sets Save false), so it does not
+        // count. A player who stored his ship in the Hangar and died in its partition before the next save left the
+        // row with the save that held the ship; the drain released it and the recovery put the ship back beside the
+        // Hangar copy.
         foreach (PartitionMembership.Layout emptied in m_membership.Emptied)
             if (
                 !emptied.Members.Any(member =>
                     m_movedOut.Contains(member)
                     || MyEntities.TryGetEntityById(member, out MyEntity alive)
+                        && alive.Save
                         && !alive.MarkedForClose
                         && !alive.Closed
                 )
