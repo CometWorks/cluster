@@ -82,7 +82,7 @@ internal sealed partial class DirectGateway
     /// <item>the request (Invalid);</item>
     /// <item>the caller's node (Fenced), then the budget (Capacity): GatewayRegistry.AdmitLocate;</item>
     /// <item>the geometry, outside the registry lock but for copying its rows (PluginLocate.Answer);</item>
-    /// <item>under the lock, claims and owners, and the reply (LocatePlugin).</item>
+    /// <item>under the lock, claims and owners, and the reply (LocateReply).</item>
     /// </list></summary>
     internal PluginResult LocatePoint(PluginRequest request)
     {
@@ -109,7 +109,7 @@ internal sealed partial class DirectGateway
                 LookaheadMaxSpeed
             )
                 is { } found
-            ? _registry.LocatePlugin(found)
+            ? _registry.LocateReply(found)
             : PluginResult.Failure(PluginResultCode.Unavailable);
     }
 }
@@ -141,7 +141,7 @@ internal sealed partial class GatewayRegistry
     /// owner is Unavailable, and so is any answer near an offline row a node has claimed: the row stays until the node
     /// reports it loaded, and it is being simulated.
     /// </summary>
-    internal PluginResult LocatePlugin(PluginLocate.Found found)
+    internal PluginResult LocateReply(PluginLocate.Found found)
     {
         lock (_lock)
         {

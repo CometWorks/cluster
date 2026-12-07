@@ -87,7 +87,7 @@ internal static partial class SelfTest
                 VoxelResetOccupancy.LivePartition[]? live = null
             ) => PluginLocate.Answer(Occupancy(age, live), x, 0, 0, 0, 3000, speed) is not null;
             PluginResult Locate(double x) =>
-                registry.LocatePlugin(PluginLocate.Answer(Occupancy(), x, 0, 0, 0, 3000, speed)!);
+                registry.LocateReply(PluginLocate.Answer(Occupancy(), x, 0, 0, 0, 3000, speed)!);
             string Placement(double x)
             {
                 var result = Locate(x);
