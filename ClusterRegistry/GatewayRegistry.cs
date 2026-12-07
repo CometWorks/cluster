@@ -1442,9 +1442,12 @@ internal sealed partial class GatewayRegistry : IDisposable
             }
             if (recoveryLoadsPending.HasValue)
                 current.RecoveryLoadsPending = recoveryLoadsPending.Value;
+            // SE-2503: any heartbeat, not only the one with a frame: after a link-loss return the liveness heartbeat
+            // often comes first.
+            ForgiveFrozenSilence(current, now);
+            current.Heard = now;
             if (simulationFrame >= 0)
             {
-                ForgiveFrozenSilence(current, now);
                 if (current.SimulationFrame != simulationFrame.Value)
                 {
                     current.SimulationFrame = simulationFrame.Value;
@@ -2314,7 +2317,11 @@ internal sealed partial class GatewayRegistry : IDisposable
                         || now >= _expiryHoldUntil
                             && (
                                 x.LeaseExpires <= now
+                                // SE-2503: a stall needs heartbeats without frames. A silent node is left to its
+                                // lease: the StallShield (SE-2298) renews it during a cut, and the stall branch
+                                // then declared a region node Dead before its link-loss window could open.
                                 || x.SimulationProgress != default
+                                    && now - x.Heard < _leaseTtl / 2
                                     && now - x.SimulationProgress
                                         >= (
                                             x.RecoveryLoadsPending > 0
@@ -9793,6 +9800,14 @@ internal sealed record NodeRegistration(
     public DateTimeOffset? ForceDrainAt { get; set; }
     public long SimulationFrame { get; set; } = -1;
     public DateTimeOffset SimulationProgress { get; set; }
+
+    /// <summary>
+    /// SE-2503: when the Registry last accepted a heartbeat of this epoch. The stall clock counts only while heartbeats
+    /// arrive: a node that is not heard is its lease's to end (and its link-loss window's). Volatile, like the leases;
+    /// default until the first heartbeat after a Gateway start.
+    /// </summary>
+    [JsonIgnore]
+    public DateTimeOffset Heard { get; set; }
     public SaveFailureReport? LastSaveFailure { get; set; }
     public DateTimeOffset? LastSaveFailureAt { get; set; }
     public long RecoveryCapacity { get; set; }
