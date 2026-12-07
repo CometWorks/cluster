@@ -45,6 +45,7 @@ Package `0.17.0` adds capability `lobbySpawn=v1`: `LobbySpawn` and `LobbySpawnBl
 `LobbySpawn.FromOperationResult`). Guests land at a working respawn block on the lobby station; an administrator marks
 the primary one with `[lobby-spawn]` in its Custom Data. See `Docs/Gateway/Lobby.md` "Guest landing".
 
-Package `0.18.0` adds `GridCensusContract.cs` and capability `gridCensus=v1`: `GET /admin/v1/grids?owner=&partition=`
-answers `GridCensus`, every grid online (from the last complete partition report pass) and in offline partitions (as at
-their freeze), one `GridCensusRow` per grid. See `Docs/Gateway/AdminAPI.md` "Grid census".
+Package `0.18.0` adds `GridCensusContract.cs` and capability `gridCensus=v1`: `GET /admin/v1/grids?owner=&partition=&limit=&cursor=`
+answers `GridCensus`, every partition member grid online (from the Gateway's census poll of the nodes) and in offline
+partitions (as at their freeze), one `GridCensusRow` per grid, with the `unknown` partitions and a `nextCursor`. See
+`Docs/Gateway/AdminAPI.md` "Grid census".
