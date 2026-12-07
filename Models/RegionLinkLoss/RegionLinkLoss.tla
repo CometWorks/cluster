@@ -53,10 +53,15 @@ CONSTANTS
                         \* than this many ticks (lease time less one ping). 0: no write without a verdict.
     StallKill,          \* SimulationStallKill in ticks: the sweep ends a node whose last
                         \* frame report is this old. 0: the stall clock is not modeled.
-    StallFromHeard      \* SE-2503 (PR 371): the stall clock counts only while heartbeats arrive. A
+    StallFromHeard,     \* SE-2503 (PR 371): the stall clock counts only while heartbeats arrive. A
                         \* heartbeat after half a TTL of silence forgives it, and the stall
                         \* branch skips a node not heard for half a TTL. FALSE: only the
                         \* frame heartbeat forgives, only a lapsed lease's silence.
+    Skew,               \* SE-2508: a second node of r's host is still heard this many ticks into
+                        \* a cut (one import busy, the other not). 0: no second node modeled.
+    SiblingWait         \* SE-2508 (PR 372): a lapsed lease whose host still had a node heard in
+                        \* the last half TTL waits one more TTL for the window decision. FALSE: it
+                        \* is the node's own failure at once.
 
 ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in Nat /\ Detect \in Nat \ {0}
        /\ Reap \in Nat \ {0} /\ SaveEvery \in Nat \ {0} /\ PersistEvery \in Nat \ {0}
@@ -68,6 +73,7 @@ ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in 
        /\ WindowCommitPoint \in BOOLEAN /\ VoxelFence \in BOOLEAN /\ StorageFence \in BOOLEAN
        /\ StorageGrace \in Nat /\ SnapshotByConnection \in BOOLEAN
        /\ StallKill \in Nat /\ (StallKill = 0 \/ StallKill > TTL) /\ StallFromHeard \in BOOLEAN
+       /\ Skew \in Nat /\ SiblingWait \in BOOLEAN
 
 VARIABLES
     link,       \* the link between the hosts is up
@@ -130,10 +136,16 @@ Row(n, e, g) == [node |-> n, ep |-> e, gen |-> g]
 (* Registry reads *)
 
 Lapsed == reg.lease >= TTL
+\* The lease counts on for a TTL after it lapsed when a second node is modeled (SiblingWait's bound).
+LeaseCap == IF Skew > 0 THEN 2 * TTL ELSE TTL
+\* LinkLossHeld: another node of the host was heard in the last half TTL, so r failed on its own.
+SibLive == Skew > 0 /\ 2 * reg.sib < TTL
+\* SE-2508: with SiblingWait such a lapse waits until a TTL after it before it is r's own failure.
+SibWaits == SiblingWait /\ SibLive /\ reg.lease < 2 * TTL
 \* LinkLossOpen: the window holds right now.
 Held == reg.win.st = "open" /\ reg.win.age < Hold
 \* A lapsed lease that nothing holds: the next read opens the window or expires the node.
-SweepDue == reg.rState = "Active" /\ Lapsed /\ ~Held
+SweepDue == reg.rState = "Active" /\ Lapsed /\ ~Held /\ ~SibWaits
 \* The stall branch of ExpireLeases: a live lease whose last frame report is StallKill old.
 \* LinkLossHeld holds nothing for a live lease, so only an open window keeps the node. With
 \* StallFromHeard it needs a heartbeat in the last half TTL: a silent node is the lease's to end.
@@ -234,7 +246,9 @@ Aged(h) == IF h.back >= Quiet THEN h
 Tick ==
     /\ ~Urgent
     /\ reg' = [reg EXCEPT
-            !.lease = Min(TTL, @ + 1),
+            !.lease = Min(LeaseCap, @ + 1),
+            !.sib = IF Skew = 0 \/ link THEN 0 ELSE Min(TTL, @ + 1),
+            !.late = IF @ > 0 THEN @ - 1 ELSE 0,
             !.stall = IF StallKill > 0 THEN Min(StallKill, @ + 1) ELSE 0,
             !.heard = IF StallKill > 0 THEN Min(TTL, @ + 1) ELSE 0,
             !.win.age = IF reg.win.st = "none" THEN @ ELSE Min(Hold, @ + 1),
@@ -276,7 +290,8 @@ Cut ==
     /\ budget' = [budget EXCEPT !.cuts = @ + 1]
     /\ link' = FALSE
     /\ cutAge' = 0
-    /\ UNCHANGED <<reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
+    /\ reg' = [reg EXCEPT !.late = Skew]
+    /\ UNCHANGED <<up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
                    rhold, gwLost, diskVars, outbox, hist, st, snap>>
 
 Heal ==
@@ -285,6 +300,14 @@ Heal ==
     /\ cutAge' = 0
     /\ UNCHANGED <<reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
                    rhold, gwLost, budget, diskVars, outbox, hist, st, snap>>
+
+\* SE-2508: the other node of r's host gets a heartbeat through after the cut started (on the
+\* live world, LINK-HOLD 0.3.64: node-3 was heard 11.5 s after node-2, the import target).
+Straggler ==
+    /\ ~link /\ reg.late > 0 /\ reg.sib > 0
+    /\ reg' = [reg EXCEPT !.sib = 0]
+    /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
+                   cutAge, rhold, gwLost, budget, diskVars, outbox, hist, st, snap>>
 
 -----------------------------------------------------------------------------
 (* Registry: leases and the link-loss window *)
@@ -297,9 +320,16 @@ Sweep ==
     /\ LET w == reg.win
            continued == w.st = "resumed" /\ w.since < Quiet
            w1 == IF w.st = "open" THEN w
-                 ELSE [st |-> "open", age |-> IF continued THEN w.age ELSE 0, since |-> 0,
-                       expired |-> FALSE]
-       IN  IF w1.age < Hold
+                 ELSE [st |-> "open",
+                       \* opened = the lapse (node.LeaseExpires), which SiblingWait may put back
+                       age |-> IF continued THEN w.age ELSE Min(Hold, reg.lease - TTL),
+                       since |-> 0, expired |-> FALSE]
+       IN  IF w.st # "open" /\ SibLive
+              \* another node of the host was heard: r's own failure, no window
+              THEN /\ reg' = Dead(reg)
+                   /\ hist' = [hist EXCEPT !.earlyDead = @ \/ (~link /\ up)]
+                   /\ UNCHANGED <<st, snap>>
+           ELSE IF w1.age < Hold
               THEN /\ reg' = [reg EXCEPT !.win = w1]
                    /\ UNCHANGED <<hist, st, snap>>
               ELSE /\ reg' = Dead([reg EXCEPT !.win = [w1 EXCEPT !.expired = TRUE]])
@@ -826,7 +856,7 @@ Init ==
     \E o \in Nodes :
         /\ link = TRUE
         /\ reg = [owner |-> Row(o, 1, 1), rEp |-> 1, rState |-> "Active", lease |-> 0,
-                  stall |-> 0, heard |-> 0, win |-> NoWin, rec |-> NoRec]
+                  stall |-> 0, heard |-> 0, sib |-> 0, late |-> 0, win |-> NoWin, rec |-> NoRec]
         /\ up = TRUE
         /\ ep = 1
         /\ live = [n \in Nodes |-> IF n = o THEN 1 ELSE 0]
@@ -851,7 +881,7 @@ Init ==
         /\ st = [down |-> FALSE, age |-> IF StorageGrace > 0 THEN 0 ELSE -1]
         /\ hist = [thawed |-> FALSE, dropped |-> FALSE, zombieWrote |-> {},
                    deadInWindow |-> FALSE, windowLost |-> FALSE,
-                   joinDropped |-> FALSE, stallDead |-> FALSE]
+                   joinDropped |-> FALSE, stallDead |-> FALSE, earlyDead |-> FALSE]
 
 Handover == \/ \E s, d \in Nodes : GwBegin(s, d)
             \/ GwCaptured \/ OnImport \/ GwCommit \/ GwTargetCommitted \/ GwReleased
@@ -861,7 +891,7 @@ RejoinAny == \E c \in Clients, via \in {"main", "region"} : Rejoin(c, via)
 
 Zombies == \E k \in Writes : ZombieWork(k) \/ ZombieWrite(k)
 Next == \/ StallSweep \/ FrameBeat
-        \/ Tick \/ Flush \/ StoragePing \/ StorageNoVerdict \/ StorageBack \/ Cut \/ Heal \/ Sweep \/ Beat \/ Fence409 \/ Zombies \/ Crash \/ Restart
+        \/ Tick \/ Flush \/ StoragePing \/ StorageNoVerdict \/ StorageBack \/ Cut \/ Straggler \/ Heal \/ Sweep \/ Beat \/ Fence409 \/ Zombies \/ Crash \/ Restart
         \/ (\E clean \in BOOLEAN : GwRestart(clean)) \/ GwStall \/ Save \/ Recover \/ RecoverR \/ PurgeM \/ Handover \/ CapHeld \/ Sessions \/ RejoinAny
 
 Spec == Init /\ [][Next]_vars
@@ -886,7 +916,8 @@ FairSpec == Spec /\ Fairness
 TypeOK ==
     /\ link \in BOOLEAN /\ up \in BOOLEAN /\ ep \in Nat /\ body \in BOOLEAN
     /\ reg.owner.node \in Nodes \cup {None} /\ reg.owner.gen \in Nat
-    /\ reg.rState \in {"Active", "Dead"} /\ reg.lease \in 0..TTL
+    /\ reg.rState \in {"Active", "Dead"} /\ reg.lease \in 0..LeaseCap
+    /\ reg.sib \in 0..TTL /\ reg.late \in 0..Skew
     /\ reg.stall \in 0..StallKill /\ reg.heard \in 0..TTL
     /\ reg.win.st \in {"none", "open", "resumed"} /\ reg.win.age \in 0..Hold
     /\ reg.win.since \in 0..Quiet
@@ -940,6 +971,9 @@ NoDeadInsideWindow == ~hist.deadInWindow
 \* S12 (SE-2503): a node that simulates is not declared Dead as stalled. Its silence behind a cut
 \* is the link's, not its game thread's.
 NoStallFromCut == ~hist.stallDead
+\* S13 (SE-2508): a region node that is up is not declared Dead during a cut before its host's
+\* window could decide: no other node of the host keeps being heard while the link is down.
+NoDeadBeforeWindow == ~hist.earlyDead
 
 \* S8: a takeover loses at most the save age, the lease that has to lapse and one window, and
 \* one more lease per Gateway restart (nothing expires for a TTL after a start).

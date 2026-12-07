@@ -23,6 +23,8 @@ IntegrationStaleThawCopies.cfg  RegionLinkLoss.tla violates:OneLiveCopy         
 IntegrationReturnStall.cfg      RegionLinkLoss.tla violates:NoStallFromCut        ci
 IntegrationStallShield.cfg      RegionLinkLoss.tla violates:NoStallFromCut        ci
 FixedReturnStall.cfg            RegionLinkLoss.tla pass                           ci
+IntegrationSiblingLapse.cfg     RegionLinkLoss.tla violates:NoDeadBeforeWindow    ci
+FixedSiblingLapse.cfg           RegionLinkLoss.tla pass                           ci
 StackLarge.cfg                  RegionLinkLoss.tla pass                           manual
 FixedLarge.cfg                  RegionLinkLoss.tla pass                           manual
 FixedLiveCrash.cfg              RegionLinkLoss.tla pass                           manual
