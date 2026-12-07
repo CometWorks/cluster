@@ -82,6 +82,10 @@ internal static partial class SelfTest
             const ulong relaySession = 1;
             const ulong ended = 76561199500012331;
             const ulong endedSession = 2;
+            const ulong lost = 76561199500012332;
+            const ulong lostSession = 3;
+            const ulong late = 76561199500012478;
+            const ulong lateSession = 4;
             ScriptedTcpRelay region = new(ipcPort, RegionRelayId, "us", RegionToken);
             region.Read(RelayIpcType.Config);
             region.Send(
@@ -124,6 +128,21 @@ internal static partial class SelfTest
                 "a second player joined through the region relay"
             );
 
+            // SE-2478: a third player the relay itself will have lost by the time it comes back.
+            region.Send(
+                RelayIpcType.JoinRequest,
+                0x23302,
+                new
+                {
+                    clientId = lost,
+                    session = lostSession,
+                    service = "DirectTransport",
+                    name = "lost",
+                    remote = "127.0.0.1:3",
+                }
+            );
+            region.Read(RelayIpcType.JoinAnswer, m => m.Correlation == 0x23302);
+
             // A cut longer than the dead-session grace (2 s here, 45 s live) and inside the hold (6 s).
             region.Dispose();
             // The Gateway ends the second player during the cut (a failed handover, say); the disconnect can't reach
@@ -138,6 +157,27 @@ internal static partial class SelfTest
             // The relay is back and still serves the client: the session is kept, nothing is ended on the relay.
             region = new ScriptedTcpRelay(ipcPort, RegionRelayId, "us", RegionToken);
             region.Read(RelayIpcType.Config);
+            // SE-2478: a player joins through the relay as it comes back, and the join reaches the Gateway before the
+            // snapshot gateway-rs took on reconnecting, which does not list it.
+            region.Send(
+                RelayIpcType.JoinRequest,
+                0x24780,
+                new
+                {
+                    clientId = late,
+                    session = lateSession,
+                    service = "DirectTransport",
+                    name = "late",
+                    remote = "127.0.0.1:4",
+                }
+            );
+            Check(
+                region
+                    .Read(RelayIpcType.JoinAnswer, m => m.Correlation == 0x24780)
+                    .Json.GetProperty("decision")
+                    .GetString() == "accept",
+                "a player joined through the relay as it came back, before its snapshot"
+            );
             region.Send(
                 RelayIpcType.SessionsSnapshot,
                 0,
@@ -167,6 +207,14 @@ internal static partial class SelfTest
             Check(
                 gateway.SessionForSelfTest(client) is { DisconnectReason: null },
                 "after the return the session is kept, past the grace again"
+            );
+            Check(
+                gateway.SessionForSelfTest(lost) == null,
+                "the held player the relay lost during the cut (not in its snapshot) is removed"
+            );
+            Check(
+                gateway.SessionForSelfTest(late) is { DisconnectReason: null },
+                "SE-2478: the player who joined before the snapshot arrived is not removed by it"
             );
 
             // A cut past the hold: the hold's end removes the session.
