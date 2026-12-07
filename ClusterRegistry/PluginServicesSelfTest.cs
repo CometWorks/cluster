@@ -134,7 +134,8 @@ internal static partial class SelfTest
 
     /// <summary>PluginSdk LocatePointAsync ("locate"): a covering online partition names its ready owner, an offline one
     /// no node, and uncovered space is None. An online partition with no ready owner, or no recent complete report
-    /// pass, is Unavailable, never None; a payload that is not a finite {X, Y, Z} is Invalid.</summary>
+    /// pass, is Unavailable, never None; a payload that is not a finite {X, Y, Z} is Invalid, and lookups over a
+    /// plugin's budget are Capacity.</summary>
     private static void TestPluginLocate()
     {
         string directory = Path.Combine(Path.GetTempPath(), "plugin-locate-" + Guid.NewGuid());
@@ -181,32 +182,30 @@ internal static partial class SelfTest
                     ],
                 },
             ];
-            PluginResult Locate(string payload, double? passAge = 0) =>
+            PluginResult Locate(double x, double? passAge = 0) =>
                 registry.PluginOperation(
                     new PluginRequest
                     {
-                        Plugin = "cluster-locate",
+                        Plugin = "example",
                         Action = "locate",
                         Node = first.Node,
                         Incarnation = first.Epoch,
-                        Payload = System.Text.Encoding.UTF8.GetBytes(payload),
                     },
-                    (x, y, z) =>
-                        passAge is { } age
-                            ? PartitionAt.Locate(
-                                x,
-                                y,
-                                z,
-                                now.UtcDateTime.AddSeconds(age),
-                                pass,
-                                offline,
-                                3000
-                            )
-                            : null
+                    passAge is { } age
+                        ? PartitionAt.Locate(
+                            x,
+                            0,
+                            0,
+                            now.UtcDateTime.AddSeconds(age),
+                            pass,
+                            offline,
+                            3000
+                        )
+                        : null
                 );
             string Placement(double x)
             {
-                var result = Locate($"{{\"X\":{x},\"Y\":0,\"Z\":0}}");
+                var result = Locate(x);
                 return result.Code == PluginResultCode.Success
                     ? System.Text.Encoding.UTF8.GetString(result.Payload)
                     : result.Code.ToString();
@@ -221,10 +220,13 @@ internal static partial class SelfTest
             Assert(Placement(1_000_000) == "{\"Coverage\":\"None\",\"Partition\":0,\"Node\":null}");
             Assert(Placement(100_000) == "Unavailable"); // Covered online, but no ready owner.
             foreach (double? age in new double?[] { null, 16 }) // No complete pass; a stale one.
-                Assert(
-                    Locate("{\"X\":1000000,\"Y\":0,\"Z\":0}", age).Code
-                        == PluginResultCode.Unavailable
-                );
+                Assert(Locate(1_000_000, age).Code == PluginResultCode.Unavailable);
+
+            // The request's position, as the node sends it; anything else is Invalid.
+            Assert(
+                PluginLocate.Position("{\"X\":1.5,\"Y\":-2000000,\"Z\":3}"u8.ToArray())
+                    == (1.5, -2_000_000, 3)
+            );
             foreach (
                 string malformed in new[]
                 {
@@ -236,7 +238,18 @@ internal static partial class SelfTest
                     "{\"X\":1e999,\"Y\":0,\"Z\":0}",
                 }
             )
-                Assert(Locate(malformed).Code == PluginResultCode.Invalid);
+                Assert(
+                    PluginLocate.Position(System.Text.Encoding.UTF8.GetBytes(malformed)) is null
+                );
+
+            // The budget: PerPluginPerSecond lookups per plugin in each second, then Capacity.
+            var budget = new PluginLocate();
+            DateTime second = now.UtcDateTime;
+            for (int i = 0; i < PluginLocate.PerPluginPerSecond; i++)
+                Assert(budget.Accept("example", second));
+            Assert(!budget.Accept("example", second.AddMilliseconds(900)));
+            Assert(budget.Accept("other", second.AddMilliseconds(900)));
+            Assert(budget.Accept("example", second.AddSeconds(1)));
         }
         finally
         {

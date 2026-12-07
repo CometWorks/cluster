@@ -14,11 +14,11 @@ internal sealed record PluginLifecycleOutcome(
 
 internal sealed partial class GatewayRegistry
 {
-    /// <param name="partitionAt">The partition at a position for "locate" (DirectGateway.PartitionAtNow), null when
-    /// unknown. Called under _lock; it takes the gateway's _offlineWakeAsked lock, which never waits for _lock.</param>
+    /// <param name="located">For "locate": the partition at the requested position, found before the lock
+    /// (DirectGateway.LocatePluginPoint); null when unknown.</param>
     internal PluginResult PluginOperation(
         PluginRequest request,
-        Func<double, double, double, Admin.PartitionAtPosition?>? partitionAt = null
+        Admin.PartitionAtPosition? located = null
     )
     {
         lock (_lock)
@@ -51,7 +51,7 @@ internal sealed partial class GatewayRegistry
             if (request.Action == "nodes")
                 return PluginNodes();
             if (request.Action == "locate")
-                return LocatePluginPoint(request.Payload, partitionAt);
+                return LocatePluginPoint(located);
             var replay = _state.PluginStore.Replay(request);
             if (replay is not null)
                 return replay;
@@ -210,40 +210,19 @@ internal sealed partial class GatewayRegistry
         };
     }
 
-    private sealed record PluginPoint(double? X, double? Y, double? Z);
-
     // As IsFastPartition: a pass older than a few report intervals may have missed a partition moving in.
     private const double LocateMaxAgeSeconds = 15;
 
     /// <summary>
-    /// PluginSdk LocatePointAsync: the partition covering the position in the payload, JSON {X, Y, Z}. Answers JSON
+    /// PluginSdk LocatePointAsync: the partition found at the requested position. Answers JSON
     /// {Coverage: "Online"|"Offline"|"None", Partition, Node} (PluginSdk PluginPointCoverage by name): covered per
     /// partitionAt=v1, Node the owner's when Online. Unavailable without a complete report pass from the last
     /// LocateMaxAgeSeconds, and for an online partition with no ready owner, since a wrong None would let the caller
     /// act where another node simulates.
     /// </summary>
-    private PluginResult LocatePluginPoint(
-        byte[]? payload,
-        Func<double, double, double, Admin.PartitionAtPosition?>? partitionAt
-    )
+    private PluginResult LocatePluginPoint(Admin.PartitionAtPosition? located)
     {
-        PluginPoint? point;
-        try
-        {
-            point = JsonSerializer.Deserialize<PluginPoint>(payload ?? []);
-        }
-        catch (JsonException)
-        {
-            point = null;
-        }
-        if (
-            point is not { X: double x, Y: double y, Z: double z }
-            || !double.IsFinite(x)
-            || !double.IsFinite(y)
-            || !double.IsFinite(z)
-        )
-            return PluginResult.Failure(PluginResultCode.Invalid);
-        if (partitionAt?.Invoke(x, y, z) is not { AgeSeconds: <= LocateMaxAgeSeconds } found)
+        if (located is not { AgeSeconds: <= LocateMaxAgeSeconds } found)
             return PluginResult.Failure(PluginResultCode.Unavailable);
         if (found is not { Covered: true, Partition: ulong covering })
             return Placement("None", 0, null);
@@ -432,9 +411,26 @@ internal sealed partial class DirectGateway
             }
         }
         var result =
-            _registry?.PluginOperation(request!, PartitionAtNow)
-            ?? PluginResult.Failure(PluginResultCode.Unavailable);
+            request?.Action == "locate"
+                ? LocatePluginPoint(request)
+                : _registry?.PluginOperation(request!)
+                    ?? PluginResult.Failure(PluginResultCode.Unavailable);
         WriteJson(context, 200, result, redact: false);
+    }
+
+    private readonly PluginLocate _pluginLocate = new();
+
+    /// <summary>PluginSdk LocatePointAsync: the budget, the position and the geometry outside the registry lock, which
+    /// then only checks the caller and resolves the covering partition's owner.</summary>
+    private PluginResult LocatePluginPoint(PluginRequest request)
+    {
+        if (_registry is null)
+            return PluginResult.Failure(PluginResultCode.Unavailable);
+        if (!_pluginLocate.Accept(request.Plugin, DateTime.UtcNow))
+            return PluginResult.Failure(PluginResultCode.Capacity);
+        if (PluginLocate.Position(request.Payload) is not var (x, y, z))
+            return PluginResult.Failure(PluginResultCode.Invalid);
+        return _registry.PluginOperation(request, PartitionAtNow(x, y, z));
     }
 
     private void RoutePluginMessage(NodeLink source, byte[] payload)
@@ -580,5 +576,55 @@ internal sealed partial class DirectGateway
             );
             return true;
         }
+    }
+}
+
+/// <summary>PluginSdk LocatePointAsync's request ("locate"): its position, and a budget of lookups per plugin.</summary>
+internal sealed class PluginLocate
+{
+    // Each lookup scans every partition sphere and offline row: milliseconds on a large cluster.
+    internal const int PerPluginPerSecond = 20;
+    private readonly Dictionary<string, int> _byPlugin = [];
+    private DateTime _window;
+
+    /// <summary>Counts a lookup for the plugin; false over its budget for this second.</summary>
+    internal bool Accept(string? plugin, DateTime now)
+    {
+        lock (_byPlugin)
+        {
+            if (now < _window || now - _window >= TimeSpan.FromSeconds(1))
+            {
+                _window = now;
+                _byPlugin.Clear();
+            }
+            _byPlugin.TryGetValue(plugin ?? "", out int used);
+            if (used >= PerPluginPerSecond)
+                return false;
+            _byPlugin[plugin ?? ""] = used + 1;
+            return true;
+        }
+    }
+
+    private sealed record Point(double? X, double? Y, double? Z);
+
+    /// <summary>The position in the payload, JSON {X, Y, Z}; null when malformed or not finite.</summary>
+    internal static (double X, double Y, double Z)? Position(byte[]? payload)
+    {
+        Point? point;
+        try
+        {
+            point = JsonSerializer.Deserialize<Point>(payload ?? []);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        return
+            point is { X: double x, Y: double y, Z: double z }
+            && double.IsFinite(x)
+            && double.IsFinite(y)
+            && double.IsFinite(z)
+            ? (x, y, z)
+            : null;
     }
 }
