@@ -22,8 +22,12 @@ One regular node + WA, no client. Probes far out, each alone in its partition (t
 
 * ``P2-GRID-CLEANUP`` - one grid of each class, each alone in its partition, sweep every 5 s, npc.unvisitedMinutes=2,
   cleanup.unownedMinutes=1, gapRemovalFactor=4, npc.sweepKeepFactions="OCT,FCTM" (FCTM stands in for the Octahedron's
-  OCT: the test world has no OCT faction). Never removed: KEEP (static, owned by FCTM's founder), PLAYER (owned by a
-  player identity), LANE (static, ownerless: the trade lane computers). After 120 s unvisited: MES (SPRT's founder, MES's
+  OCT: the test world has no OCT faction), cleanup.unownedStatic on with unownedStaticKeepBlocks=LargeBlockBatteryBlock
+  (a battery stands in for the trade lane computer). Never removed: KEEP (static, owned by FCTM's founder), PLAYER
+  (owned by a player identity), LANE (static, ownerless, armor and an ownerless battery: a trade lane computer), WALL
+  (static, ownerless armor the player identity built: a player's armor-only wall, SE-2480). After 60 s: SCRAP (static,
+  ownerless armor built by nobody) and SCRAP_NPC (the same, built by SPRT's founder): before SE-2480
+  (cleanup.unownedStatic off for the lane computers) both stayed for good. After 120 s unvisited: MES (SPRT's founder, MES's
   storage key), NOKEY (SPRT's founder, no key: a piece split off an MES grid). FOREIGN (the non-default GCMU faction) stays. After 60 s:
   DROP (ownerless, dynamic). SE-2481, the bots of cleanup.botSteamIds are no visitors: BOT_NPC (SPRT's founder, a bot
   standing 100 m from it) goes after 120 s and BOT_DROP (ownerless, dynamic, a bot 50 m from it) after 60 s, while
@@ -229,7 +233,12 @@ CLEANUP_SPACING = 40_000.0
 CLEANUP_PROBES = {
     "KEEP": ("keep faction (OCT stand-in), static", None, "static=true&npc=true&owner={FCTM}"),
     "PLAYER": ("player-owned", None, "npc=true&owner={player}"),
-    "LANE": ("ownerless, static (trade lane computer)", None, "static=true&builtBy=0"),
+    "LANE": ("ownerless, static, a block of unownedStaticKeepBlocks (trade lane computer)", None,
+             "static=true&builtBy=0&batteries=1&charge=0"),
+    # SE-2480: ownerless static scrap goes, a player's armor-only wall stays.
+    "SCRAP": ("ownerless, static, built by nobody (scrap)", 60, "static=true&builtBy=0"),
+    "SCRAP_NPC": ("ownerless, static, built by an NPC (scrap of an NPC grid)", 60, "static=true&builtBy={SPRT}"),
+    "WALL": ("ownerless, static, built by the player (armor-only wall)", None, "static=true&builtBy={player}"),
     "MES": ("MES-spawned (storage key)", 120, "npc=true&owner={SPRT}&mesKey=true"),
     "NOKEY": ("MES faction, no key (split-off piece)", 120, "npc=true&owner={SPRT}"),
     "FOREIGN": ("non-default NPC faction", None, "npc=true&owner={GCMU}"),
@@ -249,7 +258,8 @@ CLEANUP_BOTS = "76561190000000001-76561190000000099"
 # SE-2481: probe -> (Steam ID of the person beside it, metres from it along y).
 CLEANUP_PEOPLE = {"BOT_NPC": (76561190000000001, 100), "HUMAN_NPC": (76561198000002481, 100), "BOT_DROP": (76561190000000002, 50)}
 CLEANUP_KINDS = {"KEEP": "keep", "LANE": "unowned", "MES": "npc", "NOKEY": "npc", "FOREIGN": "keep", "DROP": "unowned", "DEBRIS": "unowned",
-                 "BOT_NPC": "npc", "HUMAN_NPC": "npc", "BOT_DROP": "unowned",
+                 "BOT_NPC": "npc", "HUMAN_NPC": "npc", "BOT_DROP": "unowned", "SCRAP": "unowned", "SCRAP_NPC": "unowned",
+                 "WALL": "unowned",
                  "GE_STATION": "npc", "GE_MODULE": "unowned"}
 ENCOUNTER_PROBES = ("GE_STATION", "GE_MODULE")
 LATE_SECONDS = 20  # one 5 s sweep + one 10 s unvisited step + slack
@@ -273,7 +283,8 @@ def p2_grid_cleanup(bench) -> None:
     # The rules are live before the first spawn, so each grid's unvisited count starts at its spawn.
     bench.record("config-sweep", bench.cluster.handover_config({
         "npc.sweepSeconds": "5", "npc.unvisitedMinutes": "2", "npc.gapRemovalFactor": "4", "npc.sweepKeepFactions": "OCT,FCTM",
-        "cleanup.unownedMinutes": "1", "cleanup.botSteamIds": CLEANUP_BOTS}))
+        "cleanup.unownedMinutes": "1", "cleanup.botSteamIds": CLEANUP_BOTS, "cleanup.unownedStatic": "true",
+        "cleanup.unownedStaticKeepBlocks": "LargeBlockBatteryBlock"}))
     # The gateway's fan-out can reach the node tens of seconds later; a count that starts before the sweep runs makes
     # every gap removal late.
     wait_until(lambda: bench.cluster.node(NODE, "/config")["values"].get("npc.sweepSeconds") == "5" or None, 120,
@@ -296,7 +307,8 @@ def p2_grid_cleanup(bench) -> None:
                       "GE_STATION": owners["SPRT"]}
     shape = {name: probes[name].get("bigOwners") == ([expected_owner[name]] if name in expected_owner else []) for name in order}
     shape["MES key"] = probes["MES"].get("mesKey") is True and probes["NOKEY"].get("mesKey") is False
-    shape["static"] = probes["KEEP"].get("isStatic") is True and probes["LANE"].get("isStatic") is True and probes["DROP"].get("isStatic") is False
+    shape["static"] = all(probes[n].get("isStatic") is True for n in ("KEEP", "LANE", "SCRAP", "SCRAP_NPC", "WALL")) \
+        and probes["DROP"].get("isStatic") is False
     _require(bench, "setup: each probe has the big owners, MES key and static flag of its class", all(shape.values()), json.dumps(shape))
     encounter = probes["GE_STATION"]["encounter"]
     _require(bench, "setup: both encounter probes are registered grids of one vanilla global encounter",
@@ -345,7 +357,7 @@ def p2_grid_cleanup(bench) -> None:
 
     def kept_counts() -> dict:
         rows = _grid_rows(bench)
-        return {name: rows.get(grids[name], {}).get("u") or 0 for name in ("KEEP", "FOREIGN", "LANE", *ENCOUNTER_PROBES)}
+        return {name: rows.get(grids[name], {}).get("u") or 0 for name in ("KEEP", "FOREIGN", "LANE", "WALL", *ENCOUNTER_PROBES)}
     try:
         kept = wait_until(lambda: (lambda k: k if min(k.values()) >= overdue else None)(kept_counts()), 60, "the kept grids overdue in the census")
     except ClusterError:

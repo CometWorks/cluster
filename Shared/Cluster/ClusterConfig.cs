@@ -378,7 +378,9 @@ public static class ClusterConfig
         // spawned or not (a piece split off an MES grid loses MES's storage key), goes by the npc.* rule above. A grid with
         // no big owner (container drops, debris, cut-off pieces) goes after unownedMinutes with no player or viewed camera
         // within unownedVisitRadius metres - a fly-by at the sync distance is not a visit - divided by gapRemovalFactor in a
-        // gap band; 0 = never. A static one only with unownedStatic (the world's trade lane computers are static and ownerless).
+        // gap band; 0 = never. A static one only with unownedStatic, and never one a player built a block of (armor-only
+        // walls and pads have no owner) or one holding a block of unownedStaticKeepBlocks, a comma list of block subtype
+        // ids (the world's trade lane computers are static and ownerless; SE-2480).
         // A grid of a live global encounter is never taken by this sweep or the wreck cleanup: vanilla's removal timer ends it.
         ["npc.sweepKeepFactions"] = "OCT",
         // At most sweepMaxRemovals top-level grids go per pass and node, the most overdue first; 0 = no limit.
@@ -387,6 +389,7 @@ public static class ClusterConfig
         ["cleanup.unownedMinutes"] = "5",
         ["cleanup.unownedVisitRadius"] = "200",
         ["cleanup.unownedStatic"] = "false",
+        ["cleanup.unownedStaticKeepBlocks"] = "",
         // #1390 (WreckageCleaner), whatever the owner: a dynamic physical group of at most wreckMaxBlocks blocks, of which at
         // most wreckMaxOtherBlocks are not cheap (a cheap block has only components of wreckCheapComponents, a comma list of
         // component subtype ids), is wreckage. Never removed: a group with a grid that has a player among its big owners and
@@ -717,11 +720,12 @@ public static class ClusterConfig
     };
 
     // #1379: comma lists of faction tags (letters, digits, '-' and '_'); order is kept, blanks dropped, empty allowed.
-    // #1390: and of component subtype ids, which have the same shape.
+    // #1390: and of component subtype ids, which have the same shape. SE-2480: and of block subtype ids.
     private static readonly HashSet<string> FactionTags = new HashSet<string>
     {
         "npc.sweepKeepFactions",
         "cleanup.wreckCheapComponents",
+        "cleanup.unownedStaticKeepBlocks",
     };
 
     internal static string Normalize(string key, string value)
