@@ -52,6 +52,7 @@ internal sealed partial class DirectGateway
         ["offlinePartitions"] = "v1",
         ["roll"] = "v1",
         ["gatewaySwap"] = "v1",
+        ["rollBack"] = "v1",
     };
 
     /// <summary>
