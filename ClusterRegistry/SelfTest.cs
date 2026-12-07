@@ -360,6 +360,7 @@ internal static partial class SelfTest
         ("character-home-writer-fence", TestCharacterHomeWriterFence),
         ("character-reap-permits", TestCharacterReapPermits),
         ("allocation-crash-durability", TestAllocationCrashDurability),
+        ("commit-flush", TestCommitFlush),
         ("network-id-cold-start-reclaim", TestNetworkIdColdStartReclaim),
         ("character-home-lineage", TestCharacterHomeFollowsLineage),
         ("restart-reconciliation", TestRestartReconciliationDecision),
@@ -6076,10 +6077,77 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>
+    /// A node registration and a handover commit are durable before they are answered: the directory copied right after
+    /// each (no Dispose, as after a crash) reopens without a reissued epoch and with the committed row.
+    /// </summary>
+    private static void TestCommitFlush()
+    {
+        string directory = Directory.CreateTempSubdirectory("gw-selftest-commit-flush-").FullName;
+        var copies = new List<string>();
+        string Copy()
+        {
+            string target = Directory.CreateTempSubdirectory("gw-selftest-crash-").FullName;
+            foreach (string file in Directory.GetFiles(directory))
+                File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
+            copies.Add(target);
+            return target;
+        }
+        try
+        {
+            using var registry = new GatewayRegistry(directory, Admission);
+            NodeRegistration source = Register(registry, "source", "source", Guid.NewGuid());
+            NodeRegistration target = Register(registry, "target", "target", Guid.NewGuid());
+            Register(registry, "restarting", "restarting", Guid.NewGuid());
+            NodeRegistration second = Register(
+                registry,
+                "restarting",
+                "restarting",
+                Guid.NewGuid()
+            );
+            using (var crashed = new GatewayRegistry(Copy(), Admission))
+                Assert(
+                    Register(crashed, "restarting", "restarting", Guid.NewGuid()).Epoch
+                        == second.Epoch + 1
+                );
+
+            PartitionOwnership owner = registry.ClaimPartition(1, source.Node, source.Epoch, 0);
+            registry.Begin(
+                "h",
+                1,
+                source.Node,
+                source.Epoch,
+                owner.Generation,
+                target.Node,
+                target.Epoch
+            );
+            registry.Activate("h");
+            long committed = registry.Commit("h").CommittedGeneration!.Value;
+            using (var crashed = new GatewayRegistry(Copy(), Admission))
+                Assert(
+                    crashed.OwnedAt(1, target.Node, target.Epoch, committed)
+                        && crashed.Get("h") is { State: HandoverState.Committed }
+                );
+        }
+        finally
+        {
+            foreach (string copy in copies)
+                Directory.Delete(copy, true);
+            Directory.Delete(directory, true);
+        }
+    }
+
     internal static void AwaitSigterm(string directory, bool locked)
     {
         var registry = new GatewayRegistry(directory, Admission);
-        Register(registry, "registered-before-sigterm", "one", Guid.NewGuid());
+        // The registration is durable at once; the claim is what waits for a flush.
+        NodeRegistration node = Register(
+            registry,
+            "registered-before-sigterm",
+            "one",
+            Guid.NewGuid()
+        );
+        registry.ClaimPartition(1, node.Node, node.Epoch, 0);
         if (locked)
         {
             ManualResetEventSlim taken = new();
@@ -6147,10 +6215,7 @@ internal static partial class SelfTest
                 }
                 using var restarted = new GatewayRegistry(directory, Admission);
                 // Held by another thread nothing can be committed, and the exit doesn't wait for it.
-                Assert(
-                    restarted.Nodes().Any(node => node.Node == "registered-before-sigterm")
-                        != locked
-                );
+                Assert(restarted.OwnedAt(1, "registered-before-sigterm", 1, 1) != locked);
             }
             finally
             {
