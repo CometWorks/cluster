@@ -35,3 +35,7 @@ ContractsAsyncLive.cfg         WaContracts.tla pass                        ci
 ContractsAsyncSettleEarly.cfg  WaContracts.tla violates:AdmittedIsPaid     ci
 ContractsMainRetiredId.cfg     WaContracts.tla violates:AdmittedIsPaid     ci
 ContractsAsyncRetiredId.cfg    WaContracts.tla violates:AdmittedIsPaid     ci
+ContractsMainRetiredIdFixed.cfg WaContracts.tla pass                       ci
+ContractsAsyncRetiredIdFixed.cfg WaContracts.tla pass                      ci
+ContractsMainReplayRace.cfg    WaContracts.tla pass                        ci
+ContractsMainReplayNewIds.cfg  WaContracts.tla violates:PaidOnce          ci

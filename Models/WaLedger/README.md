@@ -132,6 +132,7 @@ Where the documents and the code differ (the models follow the code):
 | `SettleAsyncQueue`, `SettleAsyncJournal`, `WorkerSend`, `WorkerAnswer`, `WorkerDone` | Finish or Fail on the outbox with gated legs. The gate is journaled and the ask queued first; vanilla's transition journals the legs in a later step. With `SettleAfterJournal` the settlement goes out only after the legs are on disk | MultiRegion §8 | `ContractLedger.TrySettleAsync`, `SettleGateEnd` (queues the settlement and the held work, 13f93601), `RestoreSettleGate`, `SettleGate.Guard`, `SettleEnd` |
 | `NodeRefresh` | The published ledger arrives | §6.3 | `ContractLedger.Apply` |
 | `NodeCrash`, `NodeRestart` | Crash; restart with a journaled settlement back in the outbox | §10 | `StorePaymentJournal.Reconcile`; Async: `ContractLedger.RestoreSettleGate`; Sync: `RestoreSettlement`, then `RetryUnanswered` with `Reinstall`. Without `FailedIdRestarts` the restart is a new node id on an empty data root (SE-2499) |
+| `ReplayBy`, `wa.aw`, `retired` | SE-2499: the WA keeps each admitted settlement with its origin epoch; once that epoch is dead, a live node replays it under the same operation | MultiRegion §8 | se-2499-orphan-settlements (b103da65): the WA's settlement record, its 15 s `/registry/nodes` sweep and replayer choice in the ledger snapshot; the replayer's `RestoreSettlement`, `RetryUnanswered`, `Reinstall` |
 
 ## Simplifications and assumptions
 
@@ -244,7 +245,10 @@ a little from run to run.
 | `ContractsMainWrongSettler.cfg` | same | C4 violated (F4) | 74,571, 30,182 | 3 s |
 | `ContractsMainLostReward.cfg` | Sync, starts accepted, 1 nc, `SettleJournal = FALSE` (before SE-2334) | L1 violated (F3) | 1,819, 824 | 2 s |
 | `ContractsMainSettleJournal.cfg` | `ContractsMainLostReward.cfg` with the journal (SE-2334) | L1, L2 hold | 2,887, 1,404 | 2 s |
-| `ContractsMainRetiredId.cfg` | the same without `FailedIdRestarts` (node control) | violates `AdmittedIsPaid` (SE-2499) | 2,163, 1,012 | 1 s |
+| `ContractsMainRetiredId.cfg` | the same without `FailedIdRestarts` (node control) | violates `AdmittedIsPaid` (SE-2499) | 2,419, 1,165 | 1 s |
+| `ContractsMainRetiredIdFixed.cfg` | the same with `OrphanReplay` | L1, L2, C3 hold | 2,903, 1,325 | 1 s |
+| `ContractsMainReplayRace.cfg` | `ContractsMainSettleJournal.cfg` with `OrphanReplay`: the same id restarts and replays while the WA replays too | L1, L2, C3 hold | 3,747, 1,717 | 1 s |
+| `ContractsMainReplayNewIds.cfg` | the same without `LegIds` | violates `PaidOnce`: a replay needs the derived leg id | 1,340, 761 | 1 s |
 | `ContractsMainSettleJournalNewIds.cfg` | same, the replayed reward leg under a new id (`LegIds = FALSE`) | C3 violated | 2,745, 1,383 | 2 s |
 | `ContractsMainLateAccept.cfg` | Sync, offer, 1 timeout | L3 violated (not filed) | 19,607, 8,222 | 2 s |
 | `ContractsMainFixed.cfg` | `ContractsMain.cfg` with `SettleByOwner` | C1 to C4 hold | 4,635,093, 1,484,904 | 25 s |
@@ -256,7 +260,8 @@ a little from run to run.
 | `ContractsAsyncFixed.cfg` | `ContractsAsync.cfg` with `SettleByOwner` | C2, C3, C4 hold | 630,043, 211,212 | 6 s |
 | `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc, `SettleByOwner`, `SettleAfterJournal` | L1, L2 hold | 238,339, 82,100 | 14 s |
 | `ContractsAsyncSettleEarly.cfg` | the same without `SettleAfterJournal` (the 0.3.62 tree) | violates `AdmittedIsPaid` (SE-2209 review) | 520,537, 168,194 | 18 s |
-| `ContractsAsyncRetiredId.cfg` | `ContractsAsyncLive.cfg` without `FailedIdRestarts` (node control) | violates `AdmittedIsPaid` (SE-2499) | 81,351, 26,470 | 4 s |
+| `ContractsAsyncRetiredId.cfg` | `ContractsAsyncLive.cfg` without `FailedIdRestarts` (node control) | violates `AdmittedIsPaid` (SE-2499) | 193,067, 65,579 | 11 s |
+| `ContractsAsyncRetiredIdFixed.cfg` | the same with `OrphanReplay` | L1, L2, C3 hold | 198,865, 66,743 | 11 s |
 
 `AsyncPipelined.cfg` with store trades and a node crash added did not finish in 10 minutes (over
 45 million distinct states), so the pipelined check covers balance changes without crashes only.
@@ -380,5 +385,19 @@ root, and hostd's sweep deletes the stopped folder later. Nothing reconciles the
 settlement the WA admitted before the crash is never paid. With `FailedIdRestarts` FALSE,
 `NodeRestart` stands for the new id: no journal and an empty outbox.
 `ContractsMainRetiredId.cfg` (crash between the admitted settlement and its leg, 9 steps) and
-`ContractsAsyncRetiredId.cfg` (14 steps) break `AdmittedIsPaid`. The fix, and which actor takes
-over the dead id's journal, is not modeled yet.
+`ContractsAsyncRetiredId.cfg` (14 steps) break `AdmittedIsPaid`.
+
+The fix (`OrphanReplay`, branch se-2499-orphan-settlements at b103da65) gives the WA the job. It
+records every settlement it admits (`wa.aw`) in the contract record, so a WA crash before the save
+loses the record together with the admission. When the Registry says the origin epoch is dead
+(`retired`), a live node replays the settlement (`ReplayBy`): the command ledger answers the stored
+admission and the reward leg goes under its derived id. `ContractsMainRetiredIdFixed.cfg` and
+`ContractsAsyncRetiredIdFixed.cfg` pass L1 with C3. `ContractsMainReplayRace.cfg` lets the same id
+restart and reconcile while the WA replays as well, and any number of replays; C3 holds because
+the leg id is derived. Without that (`ContractsMainReplayNewIds.cfg`) a replay pays twice.
+
+Left out: the 30 s age, the 2 min rotation and the timing of the sweep (any live node may replay
+at any time, which covers them); the node's "Ended" report (an entry the WA keeps only allows
+replays the ledger answers); and a ledger that evicted the admission, where the replay is refused
+and nothing is paid. The model's ledger keeps everything, which stands for the code's assumption
+that an admission and its legs are evicted together.
