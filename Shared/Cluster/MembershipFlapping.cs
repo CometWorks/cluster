@@ -65,6 +65,10 @@ internal static class MembershipFlapping
             SplitKeepsId(production),
             // #1300: an oversized layout splits at the first shorter cut that fits, never below the floor.
             OversizeSplit(production),
+            // SE-2389: a piece the oversize split cut off does not merge back; docking still joins it.
+            OversizePatrol(production, false, false),
+            OversizePatrol(production, true, true),
+            OversizeDock(production),
             // T-0339 (design C): the motion scenarios again with transfers on (a registry that applies them). A transfer
             // counts as the split and the merge it replaces, so every bound above must hold unchanged.
             Transferred(FlyBy(production, true)),
@@ -212,7 +216,8 @@ internal static class MembershipFlapping
         double step = 0.5,
         long? lone = null,
         bool transfer = false,
-        bool band = false
+        bool band = false,
+        int oversize = 0
     )
     {
         ulong next = 1;
@@ -224,6 +229,9 @@ internal static class MembershipFlapping
         {
             TransferEnabled = transfer,
             TransferBand = band,
+            // #1300: the node's floor D + partition.margin at margin 1000.
+            OversizeMembers = oversize,
+            OversizeSplitFloor = Distance + 1000,
         };
         int merges = 0,
             splits = 0,
@@ -1016,6 +1024,96 @@ internal static class MembershipFlapping
             ok,
             "an oversized layout splits at the first shorter cut that fits, down to the floor, and then holds",
             string.Join("; ", trace)
+        );
+    }
+
+    /// <summary>
+    /// SE-2389: a compact base of 12 over a cap of 10 (no gap to cut, like the 190-member AS2-BunkHouse) and a drone
+    /// patrolling 2.5-5.1 km off its edge at 50 m/s. The node's floor D + margin = 4000 m leaves a 1 km band, and the drone
+    /// crossed it both ways on every round: merged under 3000 m, cut off again at 4000 m (live 2026-12-05: 81 commits in
+    /// 26 min). Now it is cut off once and stays off: no merge, at most one split. Control: with the cap off it stays in the
+    /// base (inside the 12 km split distance), no commit at all.
+    /// </summary>
+    private static Outcome OversizePatrol(double split, bool transfer, bool band)
+    {
+        Body[] Bodies() =>
+            Enumerable
+                .Range(0, 12)
+                .Select(i => new Body { Id = i + 1, At = Fixed(i * 100) })
+                .Append(
+                    new Body
+                    {
+                        Id = 100,
+                        At = Route(
+                            50,
+                            (3600, 0),
+                            (6200, 0),
+                            (3600, 0),
+                            (6200, 0),
+                            (3600, 0),
+                            (6200, 0),
+                            (3600, 0),
+                            (6200, 0),
+                            (3600, 0),
+                            (6200, 0),
+                            (3600, 0)
+                        ),
+                    }
+                )
+                .ToArray();
+        var run = Drive(Bodies(), split, 520, transfer: transfer, band: band, oversize: 10);
+        var off = Drive(Bodies(), split, 520, transfer: transfer, band: band);
+        bool ok =
+            run.Merges == 0
+            && run.Splits <= 1
+            && !SameLayout(run.Membership, 1, 100)
+            && off.Merges + off.Splits == 0
+            && SameLayout(off.Membership, 1, 100);
+        return new Outcome(
+            $"oversize patrol (split {split:F0} m{(transfer ? ", transfer" : "")}{(band ? ", band" : "")})",
+            run.Merges,
+            run.Splits,
+            ok,
+            "the drone cut off once and never merged back; with the cap off it stays in the base, no commit",
+            "cap 10: " + run.Trace + "; cap off: " + off.Trace
+        );
+    }
+
+    /// <summary>
+    /// SE-2389: the refusal is for plain merges only. The drone of <see cref="OversizePatrol"/>, cut off, comes back and
+    /// docks with the base (one atomic group from t = 200 s, still 2.5 km off its edge): it joins the base over the cap.
+    /// </summary>
+    private static Outcome OversizeDock(double split)
+    {
+        Body[] bodies = Enumerable
+            .Range(0, 12)
+            .Select(i => new Body
+            {
+                Id = i + 1,
+                Group = i == 11 ? (t => t >= 200 ? 77 : 0) : (_ => 0),
+                At = Fixed(i * 100),
+            })
+            .Append(
+                new Body
+                {
+                    Id = 100,
+                    Group = t => t >= 200 ? 77 : 0,
+                    At = Route(50, (3600, 0), (6200, 0), (3600, 0)),
+                }
+            )
+            .ToArray();
+        var run = Drive(bodies, split, 230, oversize: 10);
+        bool merged = SameLayout(run.Membership, 1, 100);
+        return new Outcome(
+            $"oversize dock (split {split:F0} m)",
+            run.Merges,
+            run.Splits,
+            merged
+                && run.Merges == 1
+                && run.Splits == 1
+                && run.Commits.Single(x => !x.Change.Split).T >= 200,
+            "cut off once, then the docked drone and the base in one layout (one merge, at the dock)",
+            run.Trace
         );
     }
 
