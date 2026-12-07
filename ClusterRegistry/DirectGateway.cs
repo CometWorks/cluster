@@ -15565,6 +15565,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         /// <summary>gateway-rs's session number for this client (Docs/Gateway/RelayIpc.md); 0 in process.</summary>
         public ulong RelaySession;
 
+        /// <summary>SE-2478: the region relay's IPC connection the join arrived on (<see cref="RelayContext.Connection"/>).</summary>
+        public long RelayConnection;
+
         /// <summary>SE-2194: the relay that terminates this client (null: the main relay or the in-process one).</summary>
         public RelayContext? Relay;
 
