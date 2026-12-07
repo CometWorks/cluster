@@ -235,6 +235,37 @@ p2_region_link_stall.regular_nodes = REGION_NODES + 1
 
 p2_region_link_leak.regular_nodes = REGION_NODES + 1
 
+SLOW_LOAD_S = 110  # P2-SLOW-LOAD: past the 90 s stall kill, from the first heartbeat with a frame
+
+
+def p2_slow_load(bench) -> None:
+    """SE-2511: a node whose world load outlasts the stall kill is not declared Dead while it loads.
+
+    The 0.3.66 live world loaded for over 90 s. Its liveness heartbeat now sent the frame, which sits at 0 through the
+    load, so the Registry's stall clock ran and every new node was declared Dead about 97 s in, again and again. Here
+    the test plugin holds every node's load ``SLOW_LOAD_S`` after ``MySession.LoadDataComponents``.
+    """
+    cluster = bench.cluster
+    cluster.config.node_env["CLUSTER_TEST_SLOW_LOAD_S"] = str(SLOW_LOAD_S)
+    started = _try(lambda: bench.start_cluster() or True, False)
+    rows = _try(lambda: cluster.get("/registry/nodes"), []) or []
+    regular = {r["Node"]: [r.get("Epoch"), _state(r)] for r in rows if r.get("Role", 0) in (0, "Regular")}
+    held = {node.node_id: len(_lines(bench, node.node_id, r"slow load: done")) for node in cluster.config.nodes}
+    result = {"started": started, "regular": regular, "held": held}
+    bench.record("slow-load", result)
+    detail = json.dumps(result)
+    bench.check(f"every node held its load {SLOW_LOAD_S} s", held and all(held.values()), detail)
+    bench.check("the cluster started and its nodes serve", started, detail)
+    bench.check(
+        "every regular node is Active on epoch 1, none declared Dead and replaced",
+        regular and all(v == [1, "Active"] for v in regular.values()),
+        detail,
+    )
+    bench.exercised(nodes=len(regular))
+
+
+p2_slow_load.regular_nodes = 2
+
 SCENARIOS_REGION_LINK_STALL = {
     "P2-REGION-LINK-STALL": (
         p2_region_link_stall,
@@ -244,6 +275,11 @@ SCENARIOS_REGION_LINK_STALL = {
     "P2-REGION-LINK-LEAK": (
         p2_region_link_leak,
         "SE-2509: a heartbeat that leaks through the cut does not make the return a stall",
+        "2",
+    ),
+    "P2-SLOW-LOAD": (
+        p2_slow_load,
+        "SE-2511: a world load longer than the 90 s stall kill does not get the node declared Dead",
         "2",
     ),
 }
