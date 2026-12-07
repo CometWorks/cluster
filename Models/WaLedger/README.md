@@ -399,6 +399,7 @@ the leg id is derived. Without that (`ContractsMainReplayNewIds.cfg`) a replay p
 
 Left out: the 30 s age, the 2 min rotation and the timing of the sweep (any live node may replay
 at any time, which covers them); the node's "Ended" report (an entry the WA keeps only allows
-replays the ledger answers); and a ledger that evicted the admission, where the replay is refused
-and nothing is paid. The model's ledger keeps everything, which stands for the code's assumption
-that an admission and its legs are evicted together.
+replays the ledger answers); and the ledger's bound. The model's ledger keeps everything. Since
+PR 364 (08c41142) the command ledger evicts the admission and legs of a settlement still waiting
+for its end last, so that holds up to 4096 waiting settlements; past that the oldest waiting entry
+is dropped with an ERROR log and its replay would be refused.
