@@ -28,6 +28,17 @@ internal static partial class ContractLedger
         /// <summary>Null until the WA answered; then whether it admitted the settlement.</summary>
         public volatile object Admitted;
 
+        /// <summary>
+        /// Set when the transition's legs are journaled (the finalizer ran), or at once for a gate from the journal. The
+        /// settlement is not sent before: an admission that arrived first, followed by a crash, left a settled contract
+        /// with no leg to pay it (SE-2334's loss, on this path).
+        /// </summary>
+        public readonly global::System.Threading.ManualResetEventSlim Journaled = new(false);
+
+        /// <summary>How long the outbox worker waits for <see cref="Journaled"/>. A transition is one game-thread call, so
+        /// this is only the bound for one that never reaches the finalizer.</summary>
+        internal static TimeSpan JournalWait = TimeSpan.FromSeconds(10);
+
         public int Skipped;
 
         /// <summary>Wraps one outbox item the transition queued: it runs only if the settlement was admitted.</summary>
@@ -88,6 +99,7 @@ internal static partial class ContractLedger
             Subsystem,
             () =>
             {
+                gate.Journaled.Wait(SettleGate.JournalWait);
                 Result result = WaOutbox.Answer(
                     Subsystem,
                     () =>
@@ -132,6 +144,7 @@ internal static partial class ContractLedger
         t_settleGate = previous as SettleGate;
         if (gate == null || ReferenceEquals(gate, previous))
             return;
+        gate.Journaled.Set();
         WaOutbox.Enqueue(
             "store-payment",
             () =>
@@ -154,6 +167,7 @@ internal static partial class ContractLedger
     {
         if (gate.Admitted is bool known)
             return known;
+        gate.Journaled.Wait(SettleGate.JournalWait);
         Request request = JsonSerializer.Deserialize<Request>(gate.Payload);
         Result result = WaOutbox.Answer(
             Subsystem,
@@ -179,9 +193,8 @@ internal static partial class ContractLedger
     internal static void RestoreSettleGate(Guid operation, string payload)
     {
         Request request = JsonSerializer.Deserialize<Request>(payload);
-        SettleGates.TryAdd(
-            operation,
-            new SettleGate(request.ContractId, request.Kind, operation, payload)
-        );
+        var gate = new SettleGate(request.ContractId, request.Kind, operation, payload);
+        gate.Journaled.Set();
+        SettleGates.TryAdd(operation, gate);
     }
 }
