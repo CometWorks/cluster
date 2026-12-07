@@ -4,7 +4,7 @@ MainKill.cfg ClusterPhases pass ci
 MainKillTwoCopies.cfg ClusterPhases violates:OneSimulating ci
 MainKillGeneration.cfg ClusterPhases violates:GenerationUnique ci
 MainKillRollback.cfg ClusterPhases violates:KillLosesNothing ci
-MainKillFrozen.cfg ClusterPhases violates:Unfreezes ci
+MainKillFrozen.cfg ClusterPhases pass ci
 MainLive.cfg ClusterPhases pass ci
 Fixed.cfg ClusterPhases pass ci
 FixedLive.cfg ClusterPhases pass ci
@@ -15,7 +15,7 @@ UnmanagedAdmitsBoot.cfg ClusterPhases violates:AdmitOnlyServing ci
 UnmanagedReplay.cfg ClusterPhases violates:ReplayStable ci
 UnmanagedRespawnBoot.cfg ClusterPhases violates:StartReachesServing ci
 MainOpenHandover.cfg ClusterPhases violates:CleanMeansNoHandover ci
-MainKillCleanRunning.cfg ClusterPhases violates:CleanMeansStopped ci
+MainKillCleanRunning.cfg ClusterPhases pass ci
 MainKillFinal.cfg ClusterPhases violates:KillKeepsCatalogue ci
 FixedKill.cfg ClusterPhases pass ci
 UnmanagedKill.cfg ClusterPhases pass ci
