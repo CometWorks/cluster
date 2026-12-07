@@ -115,14 +115,16 @@ def check_backup(bench, grid: int, what: str) -> None:
 
 def run(bench) -> None:
     bench.start_cluster(nodes=[NODE, "wa-1"])
-    # SE-2388's saturated-node shed off, as on live since 2026-12-07 (SE-2504): the cleanup must not need it
-    bench.cluster.post("/balance/cost-model?SaturatedNodeLoad=0")
+    # SE-2388's saturated-node shed off, as on live since 2026-12-07: the cleanup must not need it. Once SE-2504's
+    # revert is in, the cost model has no such field and there is nothing to turn off.
+    if "SaturatedNodeLoad" in bench.cluster.get("/balance/cost-model"):
+        bench.cluster.post("/balance/cost-model?SaturatedNodeLoad=0")
     model = bench.cluster.get("/balance/cost-model")
     bench.record("cost-model", model)
-    saturated = model.get("SaturatedNodeLoad", model.get("saturatedNodeLoad"))
+    saturated = model.get("SaturatedNodeLoad", "none (reverted)")
     bench.check(
-        "the balancer's saturated-node shed is off (SaturatedNodeLoad 0)",
-        saturated == 0,
+        "the balancer's saturated-node shed is off (SaturatedNodeLoad 0 or reverted)",
+        saturated in (0, "none (reverted)"),
         json.dumps({"SaturatedNodeLoad": saturated}),
     )
     bench.record(
