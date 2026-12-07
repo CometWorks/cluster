@@ -10,6 +10,10 @@ region nodes report again. Before SE-2503 a node whose liveness heartbeat (no fr
 the window held nothing for a live lease, and the next lease sweep read the cut as a game-thread stall and declared
 the node Dead (node-37). Its partitions went back to older saves.
 
+Which heartbeat comes first after a cut is a race (one node of three lost it on the live world, none did in the
+first rig run). The test plugin's ``/persistence-heartbeat-hold`` holds the frame heartbeat of every surviving region
+node from right before the cut until ``HOLD_AFTER_S`` after it, so the liveness heartbeat is first on every one.
+
 Checks: the window opens during the cut and the link comes back inside it; within three lease TTLs of the return the
 killed node is Dead and every other node of the region host is Active with the same epoch, with no "failed holding"
 line for it.
@@ -34,6 +38,7 @@ CUT_S = int(os.environ.get("SE2503_CUT_S", "100"))
 STALL_KILL_S = 90  # GatewayRegistry.SimulationStallKill
 LEASE_TTL_S = 10
 REGION_NODES = 4
+HOLD_AFTER_S = 8  # the frame heartbeat waits this long after the return: several lease sweeps
 FAILED = r"Node control: (node-\d+) @\S+ failed holding"
 STATES = ("Active", "Closed", "Dead", "Empty")  # NodeState, serialized as a number or a name
 
@@ -95,6 +100,12 @@ def p2_region_link_stall(bench) -> None:
     time.sleep(5)
     victim = sorted(before)[0]
     failed0 = len(_lines(bench, "gateway", FAILED))
+    hold_ms = (CUT_S + HOLD_AFTER_S) * 1000
+    armed = {
+        n: _try(lambda n=n: cluster.node(n, f"/persistence-heartbeat-hold?ms={hold_ms}", "POST"))
+        for n in before
+        if n != victim
+    }
     killed = multiregion.signal_node(bench, victim, signal.SIGKILL)
     netem.cut(config, True)
     cut_at = time.time()
@@ -116,6 +127,7 @@ def p2_region_link_stall(bench) -> None:
     result = {
         "victim": victim,
         "killed": killed,
+        "armed": armed,
         "cutS": round(returned - cut_at, 1),
         "held": held,
         "back": back,
@@ -125,6 +137,11 @@ def p2_region_link_stall(bench) -> None:
     }
     bench.record("link-stall", result)
     detail = json.dumps(result)
+    bench.check(
+        "the frame heartbeat hold was armed on every surviving region node",
+        all(isinstance(a, dict) and a.get("until") for a in armed.values()),
+        detail,
+    )
     bench.check("the link-loss window opened during the cut", held.get("state") == "held", detail)
     bench.check("the link came back inside the window", back.get("state") == "up", detail)
     bench.check(

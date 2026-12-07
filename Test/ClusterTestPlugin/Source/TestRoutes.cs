@@ -103,6 +103,7 @@ internal static class TestRoutes
         EarlyMirrorPassHarness.Register(); // SE-732 a member message sent before the world request
         GlobalSaveHoldRoutes.Register(); // #1270 a global save held before its registration
         AccountingClockHoldRoutes.Register(); // SE-2231 no accounting clock commits for a while
+        PersistenceHeartbeatHoldRoutes.Register(); // SE-2503 the frame heartbeat held, the liveness one goes on
         NpcCensusRoutes.Register(); // #1354 the NPC census slot as mod-mes calls it, and a stand-in gap band
         GridCostRoutes.Register(); // SE-2483 the per-grid cost and bridge slots as the Octahedron plugin reads them
         MeteorRoutes.Register(); // #1381 a meteor probe and its carried lifetime
