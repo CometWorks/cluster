@@ -1096,7 +1096,11 @@ public static class ClusterRuntime
                             // heartbeat that gets through. Only the persistence heartbeat carried it, and that one
                             // can sit in a request timeout through a link-loss return or miss the one heartbeat
                             // that leaks through a cut; the stall branch then took a live region node for stalled.
-                            SimulationFrame = MySession.Static?.GameplayFrameCounter ?? -1,
+                            // Only once the session is Ready: during the world load the counter sits at 0, and a
+                            // load over the 90 s stall kill got every node of the live world declared Dead.
+                            SimulationFrame = MySession.Static is { Ready: true } session
+                                ? session.GameplayFrameCounter
+                                : -1,
                             LocalSendMilliseconds = clockSend,
                             Serving = IsServing,
                             AccessLobby = AdminSafeZones.AccessLobby,
