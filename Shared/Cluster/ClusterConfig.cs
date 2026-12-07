@@ -215,6 +215,23 @@ public static class ClusterConfig
         ["partition.bridgeLoadUs"] = "300000",
         // SE-2483: how old a partition's bridge may get before it is computed again, seconds (tests: 1).
         ["partition.bridgeSeconds"] = "30",
+        // SE-2484 (BridgeCleanup), under load: a partition over partition.oversizeMembers or partition.bridgeLoadUs, or
+        // every partition of a node whose sim speed (a ~30 s mean) is under nodeSimSpeed (0 = never),
+        // gets a kind-aware bridge: Remove members (NPC, ownerless and removeFactions grids), Move members (a player's)
+        // and members never cut. Once it has been overloaded for triggerSeconds, the node removes the physical groups of
+        // its cut's Remove members every removeSeconds (0 = never), at most removeMaxGroups a pass (0 = no limit), the
+        // longest unvisited first, each with a Grid Backups copy (needsBackup: none, no removal), and publishes the Move
+        // members in the CometWorks.Cluster.BridgeMoves.v1 slot. Never a grid with a player or viewed camera within
+        // playerRadius, seated, controlled, mid-handover or kept. cleanup = false: neither (the bridges stay in the report).
+        ["bridge.cleanup"] = "true",
+        ["bridge.triggerSeconds"] = "300",
+        ["bridge.nodeSimSpeed"] = "0.9",
+        ["bridge.removeSeconds"] = "60",
+        ["bridge.removeMaxGroups"] = "5",
+        ["bridge.playerRadius"] = "200",
+        // OAB (the abandoned ships' faction) and the wreck faction: non-default NPC factions the NPC sweep keeps.
+        ["bridge.removeFactions"] = "OAB,WRECKS",
+        ["bridge.needsBackup"] = "true",
         // T-0319: judge a non-atomic merge on the cores (PartitionMembership.CoresHold): two layouts whose
         // only contact is a piece band-attached to its own core (a traveller between groups) are not
         // merged, so the split rule never has to undo it seconds later. Touching and attached grids merge
@@ -735,6 +752,8 @@ public static class ClusterConfig
         "cleanup.unownedVisitRadius",
         "cleanup.wreckAggressiveSimSpeed",
         "cleanup.wreckTouchMeters",
+        "bridge.nodeSimSpeed",
+        "bridge.playerRadius",
     };
 
     // #1379: comma lists of faction tags (letters, digits, '-' and '_'); order is kept, blanks dropped, empty allowed.
@@ -744,6 +763,7 @@ public static class ClusterConfig
         "npc.sweepKeepFactions",
         "cleanup.wreckCheapComponents",
         "cleanup.unownedStaticKeepBlocks",
+        "bridge.removeFactions",
     };
 
     internal static string Normalize(string key, string value)
