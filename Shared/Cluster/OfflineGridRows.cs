@@ -16,7 +16,8 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-810: the grids of a partition going offline, for the registry's offline row (ClusterRegistry/OfflineGrids.cs), so plugins
 /// can tell a player's grids in offline partitions without loading any. The row's fields: id, n(ame), l(arge), s(tatic),
-/// b(locks), x, y, z, o(wners: the big owners), u(sage: what the blocks count against their builders' block limits, SE-2021).
+/// b(locks), x, y, z, o(wners: the big owners), g (physical group) and mg (mechanical group, SE-2492): their smallest entity
+/// ids, u(sage: what the blocks count against their builders' block limits, SE-2021).
 /// </summary>
 internal static class OfflineGridRows
 {
@@ -52,6 +53,10 @@ internal static class OfflineGridRows
                         m = grid.GetBlocks().Sum(block => (double)block.GetMass()),
                         g = MyCubeGridGroups
                             .Static?.Physical.GetGroup(grid)
+                            ?.Nodes.Min(node => node.NodeData.EntityId)
+                            ?? grid.EntityId,
+                        mg = MyCubeGridGroups
+                            .Static?.Mechanical.GetGroup(grid)
                             ?.Nodes.Min(node => node.NodeData.EntityId)
                             ?? grid.EntityId,
                         f = terminals.Any(block => block.IsFunctional),

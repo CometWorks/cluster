@@ -2522,6 +2522,71 @@ def offline_pcu(bench):
     print(f"[SE-2021] {json.dumps(numbers)}", flush=True)
     bench.exercised(grid=grid, partition=partition, gridPcu=pcu, base=base)
 
+
+def offline_grid_groups(bench):
+    """SE-2492: an offline row says which grids are one ship. A piston rig (base and head), a connector-docked pair and a
+    gear-locked pair go offline; each grid's row has its physical group ``g`` and its mechanical group ``mg``. The piston's
+    two grids share both, so My Grids lists them as one ship, as a node does. A docked pair shares ``g`` but each grid has
+    its own ``mg``: before, My Grids listed every ``g`` as one row, so a ship docked to another was hidden in its row."""
+    bench.start_cluster()
+    for node in _nodes(bench):
+        if node != "wa-1":
+            _put_config(bench, node, {"offline.enabled": "false"})
+
+    def spawn(kind, x):
+        spawned = bench.cluster.node("node-1", f"/rich-test-spawn?kind={kind}&x={x}&y=0&z=0", "POST")
+        return [row["grid"] for row in spawned["grids"]]
+
+    piston = spawn("pistonrig", 600000)
+    bench.cluster.node("node-1", f"/rich-test-act?grid={piston[0]}&action=top", "POST")
+    head = _poll(lambda: (bench.cluster.node("node-1", f"/rich-test-state?grid={piston[0]}").get("pistons") or [{}])[0].get("topGrid"), 60)
+    _require(bench, "the piston has its head grid", bool(head), str(piston))
+    piston.append(head)
+    # A connector connects, and a gear locks, only once its partner is in range: asked again until it holds
+    def act_until(grid, action, field, value):
+        return _poll(lambda: bench.cluster.node("node-1", f"/rich-test-act?grid={grid}&action={action}", "POST").get(field) == value, 60)
+
+    docked = spawn("connectorpair", 630000)
+    _require(bench, "the pair's connectors are connected", act_until(docked[0], "connect", "status", "Connected"), str(docked))
+    locked = spawn("gearpair", 660000)
+    _require(bench, "the pair's gear is locked", act_until(locked[0], "gear-lock", "lockMode", "Locked"), str(locked))
+    sets = {"piston": piston, "connector-docked": docked, "gear-locked": locked}
+
+    def one_partition(grids):
+        owners = [_owner_of(bench, grid) for grid in grids]
+        return owners[0][1] if all(owners) and len({o[1] for o in owners}) == 1 else None
+
+    partitions = {label: _poll(lambda grids=grids: one_partition(grids), 120) for label, grids in sets.items()}
+    _require(bench, "each set is one partition", all(partitions.values()), json.dumps(partitions))
+
+    for node in _nodes(bench):
+        _put_config(bench, node, {"offline.wakeMeters": "0", "offline.leadSeconds": "0", "offline.quietMeters": "0"})
+    _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0",
+                                  "offline.settleFrames": "0"})
+    wanted = {grid for grids in sets.values() for grid in grids}
+
+    def listed():
+        rows = {row["grid"]["id"]: row["grid"] for row in bench.cluster.get("/registry/partitions/offline/grids")["grids"]}
+        return rows if wanted <= rows.keys() else None
+
+    rows = _poll(listed, 180)
+    _require(bench, "every grid is in an offline row", bool(rows), json.dumps(partitions))
+    _put_config(bench, "node-1", {"offline.enabled": "false"})
+    facts = {label: [{"id": grid, "g": rows[grid].get("g"), "mg": rows[grid].get("mg")} for grid in grids]
+             for label, grids in sets.items()}
+    piston_rows = [rows[grid] for grid in piston]
+    bench.check("the piston's base and head are one ship: the same physical and mechanical group",
+                len({r.get("g") for r in piston_rows}) == 1 and {r.get("mg") for r in piston_rows} == {min(piston)},
+                json.dumps(facts["piston"]))
+    for label in ("connector-docked", "gear-locked"):
+        pair = [rows[grid] for grid in sets[label]]
+        bench.check(f"the {label} pair is one physical group, two ships: each grid its own mechanical group",
+                    len({r.get("g") for r in pair}) == 1 and [r.get("mg") for r in pair] == sets[label],
+                    json.dumps(facts[label]))
+    bench.record("offline-grid-groups", facts)
+    print(f"[SE-2492] {json.dumps(facts)}", flush=True)
+    bench.exercised(**{label: partition for label, partition in partitions.items()})
+
 SCENARIOS_OFFLINE.update({
     "P2-OFF-CALL-TERMINAL": (p2_off_call_terminal, "offline radio terminal, caller-node wake, pin and sweep lifecycle", "3"),
     "P2-OFF-CALL-RC": (p2_off_call_rc, "offline dynamic drone radio control, raw client driving and presence", "3"),
@@ -2555,4 +2620,5 @@ SCENARIOS_OFFLINE.update({
     "OFF-CFG-REFINERY": (offline_cfg_refinery, "SE-2376: an offline refinery makes progress under a deployment's handover config (CLUSTER_OFFLINE_CFG)", "3"),
     "OFF-GAS-IDLE": (offline_gas_idle, "native gas generator standby shares the actual grid power budget", "2"),
     "OFF-PCU": (offline_pcu, "SE-2021: an offline partition's grids count against their builders' PCU limit on every node", "3"),
+    "OFF-GRID-GROUPS": (offline_grid_groups, "SE-2492: an offline row's grids carry their mechanical group: docked ships apart, a piston's head with its base", "3"),
 })

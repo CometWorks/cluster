@@ -238,8 +238,9 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>SE-2104, before a Gateway swap exits: the next Gateway may start this generation from the bundle of
-    /// <paramref name="revision"/>. The deployment's own revision needs no authorization.</summary>
-    public void AuthorizeGatewayRevision(string revision)
+    /// <paramref name="revision"/>. The deployment's own revision needs no authorization. Returns the revision
+    /// authorized before, for <see cref="RestoreGatewayRevision"/>.</summary>
+    public string? AuthorizeGatewayRevision(string revision)
     {
         lock (_lock)
         {
@@ -248,8 +249,22 @@ internal sealed partial class GatewayRegistry
                 ?? throw new RegistryConflictException(
                     "A Gateway swap needs a managed deployment."
                 );
+            string? previous = _state.GatewayRevision;
             if (revision != deployment.Revision)
                 _state.GatewayRevision = revision;
+            Persist();
+            Flush();
+            return previous;
+        }
+    }
+
+    /// <summary>SE-2418: takes back an authorization of a Gateway swap that failed before its exit, so no Gateway
+    /// starts this generation from a bundle no swap moved it to.</summary>
+    public void RestoreGatewayRevision(string? previous)
+    {
+        lock (_lock)
+        {
+            _state.GatewayRevision = previous;
             Persist();
             Flush();
         }
