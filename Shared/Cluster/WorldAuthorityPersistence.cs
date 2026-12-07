@@ -34,6 +34,7 @@ internal sealed class WorldAuthorityPersistence
     private volatile bool m_shutdownRequested;
     private volatile bool m_exitRequested;
     private volatile bool m_saveSoon;
+    private volatile bool m_saveSpaced;
 
     //: The World Authority holds the voxel journal replication target, so it must OUTLIVE the
     //: regular nodes that replicate into it. It used to exit the moment its own global Final
@@ -153,11 +154,17 @@ internal sealed class WorldAuthorityPersistence
                     Math.Max(1, ClusterConfig.GetInt("wa.globalSaveSeconds"))
                 )
             && !m_saveSoon
+            && !(
+                m_saveSpaced
+                && DateTime.UtcNow
+                    >= m_lastCapture.AddSeconds(ClusterConfig.GetInt("wa.saveWaitSpacingSeconds"))
+            )
         )
             return;
         // Cleared before the capture: a request made while it runs is for a change it may not hold (#1270).
         bool soon = m_saveSoon;
         m_saveSoon = false;
+        m_saveSpaced = false;
         if (QueueCapture("Periodic"))
             m_lastCapture = DateTime.UtcNow;
         else if (soon)
@@ -171,6 +178,9 @@ internal sealed class WorldAuthorityPersistence
     /// would not stay a loss, like a stored ship whose grid is already gone (SE1-0233).
     /// </summary>
     public void SaveSoon() => m_saveSoon = true;
+
+    /// <summary>As <see cref="SaveSoon"/>, but no sooner than wa.saveWaitSpacingSeconds after the last save: for plugin waits.</summary>
+    public void SaveSpaced() => m_saveSpaced = true;
 
     /// <summary>
     /// This World Authority writes and registers global saves, so a command's answer can wait for the save that holds

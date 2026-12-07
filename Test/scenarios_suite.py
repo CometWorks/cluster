@@ -900,7 +900,7 @@ def suite_sdk_09(bench) -> None:
         before = before or newest()
     held = cluster.node("wa-1", "/global-save-register-hold")
     report["held"] = held
-    bench.check("the WA holds the answers", held["channel"]["heldResponses"] >= 2, json.dumps(held)[:400])
+    bench.check("the WA holds the answers", held["channel"]["saveWaits"] >= 2, json.dumps(held)[:400])
     bench.check("no newer save is recoverable", newest() == before, str(newest()))
 
     # Killed then: the command is not in a save, as no answer said it was.
@@ -916,7 +916,7 @@ def suite_sdk_09(bench) -> None:
     # An answer, then a kill: it stays.
     saved("node-1", waiting)
     held = cluster.node("wa-1", "/global-save-register-hold")
-    bench.check("the answer came from the replacement's save", held["channel"]["heldResponses"] == 0, json.dumps(held)[:400])
+    bench.check("the answer came from the replacement's save", held["channel"]["saveWaits"] == 0, json.dumps(held)[:400])
     cluster.restart_node("wa-1")
     ready()
     replayed = run(command)
@@ -962,15 +962,21 @@ def suite_sdk_13(bench) -> None:
     global save holds it.
 
     With the WA's saves held before registration, the command is answered at once and the wait lasts the hold. An
-    operation id the WA's ledger keeps nothing for is NotFound. The WA self-test plugin-command-saved checks the provider
-    itself: the wait is pending until a save, NotFound for an unknown id, and the wait faults when the WA stops serving
-    (FailDurableWaits, called directly). A WA stopped mid-wait is not driven here."""
+    operation id the WA's ledger keeps nothing for is NotFound. Killed while its save is held, the WA never said
+    Success, and its replacement answers NotFound: the command runs again. After a Success, killed again: the
+    replacement answers Success and replays the outcome. The WA self-test plugin-command-saved checks the waits
+    themselves: one registration per order, the cap, the bound, and Unavailable when the WA stops serving."""
     bench.start_cluster(nodes=["node-1", "wa-1"])
     cluster = bench.cluster
-    _plugin_services_ready(bench, ["node-1", "wa-1"])
-    cluster.node("wa-1", "/plugin-global?register=1", timeout=60)
-    wait_until(lambda: cluster.get("/registry/global-saves") or None, 180, "the first global save")
-    report: dict = {}
+    report: dict = {"config": cluster.handover_config({"wa.saveWaitSpacingSeconds": "2"})}
+
+    def ready() -> None:
+        cluster.wait_ready(nodes=["wa-1"])
+        _plugin_services_ready(bench, ["node-1", "wa-1"])
+        cluster.node("wa-1", "/plugin-global?register=1", timeout=60)
+
+    def run(op: str, text: str) -> dict:
+        return cluster.node("node-1", f"/plugin-global?run={text}&op={op}", timeout=60)["result"] or {}
 
     def saved(op: str) -> dict:
         """UntilGlobalCommandSavedAsync from node-1, off its control listener: {result: {code}, ms}."""
@@ -980,31 +986,63 @@ def suite_sdk_13(bench) -> None:
         report.setdefault("waits", []).append(outcome)
         return outcome
 
+    def code(outcome: dict) -> str | None:
+        return (outcome.get("result") or {}).get("code")
+
+    ready()
+    wait_until(lambda: cluster.get("/registry/global-saves") or None, 180, "the first global save")
     hold_ms = 5000
     cluster.node("wa-1", f"/global-save-register-hold?ms={hold_ms}", "POST")
     held = time.monotonic()
     op = str(uuid.uuid4())
-    answer = cluster.node("node-1", f"/plugin-global?run=alpha&op={op}", timeout=60)["result"] or {}
+    answer = run(op, "alpha")
     report["answer"] = {"result": answer, "seconds": round(time.monotonic() - held, 2)}
     bench.check("with saves held, the command is answered at once",
                 answer.get("code") == "Success" and report["answer"]["seconds"] < hold_ms / 1000 / 2, json.dumps(report["answer"]))
     wait = saved(op)
     waited = time.monotonic() - held
     bench.check("the wait ends with Success once the held save is registered",
-                (wait.get("result") or {}).get("code") == "Success" and waited >= hold_ms / 1000 * 0.9,
-                f"{waited:.2f}s: {json.dumps(wait)}")
+                code(wait) == "Success" and waited >= hold_ms / 1000 * 0.9, f"{waited:.2f}s: {json.dumps(wait)}")
     unknown = saved(str(uuid.uuid4()))
-    bench.check("an operation id the WA never ran is NotFound", (unknown.get("result") or {}).get("code") == "NotFound",
-                json.dumps(unknown))
+    bench.check("an operation id the WA never ran is NotFound", code(unknown) == "NotFound", json.dumps(unknown))
+
+    # Killed while the save is held: no Success before, NotFound after, and the command runs again.
+    cluster.node("wa-1", "/global-save-register-hold?ms=600000", "POST")
+    lost = str(uuid.uuid4())
+    first = run(lost, "beta")
+    bench.check("the command is answered while saves are held", first.get("code") == "Success", json.dumps(first))
+    before = saved(lost)
+    bench.check("no Success while the save is held", code(before) != "Success", json.dumps(before))
+    cluster.restart_node("wa-1")
+    ready()
+    gone = saved(lost)
+    bench.check("after the kill the replacement answers NotFound", code(gone) == "NotFound", json.dumps(gone))
+    again = run(lost, "beta")
+    bench.check("the command runs again on the replacement", again.get("code") == "Success"
+                and cluster.node("wa-1", "/plugin-global")["runs"] == 1, json.dumps(again))
+
+    # Saved, then killed: Success from the replacement, and the outcome replays without running.
+    kept = saved(lost)
+    bench.check("the second run is saved", code(kept) == "Success", json.dumps(kept))
+    cluster.restart_node("wa-1")
+    ready()
+    after = saved(lost)
+    bench.check("after a kill past the Success the replacement answers Success", code(after) == "Success", json.dumps(after))
+    replayed = run(lost, "beta")
+    bench.check("the saved outcome replays without running",
+                replayed.get("payload") == again.get("payload") and cluster.node("wa-1", "/plugin-global")["runs"] == 0,
+                json.dumps(replayed))
+
     try:
         result = cluster.node("wa-1", "/self-test?section=plugin-command-saved")
     except Exception as error:  # noqa: BLE001
         result = {"ok": False, "error": str(error)[:400]}
     report["selfTest"] = result
-    bench.check("WA self-test plugin-command-saved: pending until a save, NotFound, faulted when the WA stops serving",
+    bench.check("WA self-test plugin-command-saved: one registration per order, cap, bound, Unavailable on stop",
                 result.get("ok") is True and "plugin-command-saved" in (result.get("ran") or []), json.dumps(result)[:400])
     bench.record("global-command-saved", report)
-    bench.exercised(holdMs=hold_ms, waSelfTestSections=["plugin-command-saved"])
+    bench.exercised(holdMs=hold_ms, route="held -> answered, saved later; held, killed -> NotFound, runs again; "
+                                          "saved, killed -> Success, replays", waSelfTestSections=["plugin-command-saved"])
 
 
 SCENARIOS_SUITE = {
@@ -1019,7 +1057,7 @@ SCENARIOS_SUITE = {
     "SUITE-SDK-10": (suite_sdk_10, "PluginSdk offline blocker: a plugin keeps a partition online with no player near, across a move and a restart (SE-903)", "1"),
     "SUITE-SDK-11": (suite_sdk_11, "PluginSdk offline blocker: a cluster stop keeps its partition out of the offline table, so the start loads it (SE-904)", "1"),
     "SUITE-SDK-09": (suite_sdk_09, "plugin global command cluster.global-save: answered only when a recoverable global save holds what came before (SE-865)", "1"),
-    "SUITE-SDK-13": (suite_sdk_13, "plugin global command: answered at once, its save awaited with UntilGlobalCommandSavedAsync", "1"),
+    "SUITE-SDK-13": (suite_sdk_13, "plugin global command: answered at once, its save awaited with UntilGlobalCommandSavedAsync, through WA kills", "1"),
     "SUITE-SDK-12": (suite_sdk_12, "plugin bus: a burst of messages near the payload limit is answered Success, every one (SE-1853)", "1"),
     "SUITE-SDK-08": (suite_sdk_08, "plugin bus: no Fenced answer from a healthy node, at any point of its update, in a burst, in a long frame (SE-852)", "1"),
 }

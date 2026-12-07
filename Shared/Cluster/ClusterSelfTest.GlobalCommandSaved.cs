@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using PluginSdk.Clustering;
 
@@ -7,12 +8,12 @@ namespace ClusterPlugin;
 internal static partial class ClusterSelfTest
 {
     /// <summary>
-    /// The World Authority side of PluginSdk's UntilGlobalCommandSavedAsync: a global command is answered at once, and
-    /// the wait for its save lasts until a recoverable global save holds the ledger entry. An id the ledger keeps nothing
-    /// for is NotFound. <see cref="GlobalStateChannel.FailDurableWaits"/>, which a World Authority that stops serving
-    /// calls, faults the wait (the caller sees Unavailable); that faults every plugin wait on this WA, and their callers
-    /// retry. The save ending the wait is SUITE-SDK-13: this listener serves the save to the node that makes it
-    /// recoverable, so the section cannot wait for it.
+    /// The World Authority side of PluginSdk's UntilGlobalCommandSavedAsync, on a <see cref="GlobalSaveWaits"/> of its own
+    /// (cap 2, bound 1 s) with ledger orders no save reaches, so it writes no ledger entry and touches no live wait. Waits
+    /// for one order share a registration and end with a save that covers it; past the cap, past the bound and on a World
+    /// Authority that stops serving they fault, and one whose caller gives up is cancelled. An id the ledger keeps nothing
+    /// for is NotFound. The save ending a real wait is SUITE-SDK-13: this listener serves the save to the node that makes
+    /// it recoverable, so the section cannot wait for one.
     /// </summary>
     private static void PluginCommandSaved()
     {
@@ -21,37 +22,53 @@ internal static partial class ClusterSelfTest
             if (!condition)
                 throw new InvalidOperationException("plugin-command-saved: " + message);
         }
+        Task Ended(Task wait)
+        {
+            Check(
+                ((IAsyncResult)wait).AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(5)),
+                "a wait ends"
+            );
+            return wait;
+        }
         if (
             !ClusterRuntime.IsWorldAuthority
             || !ClusterRuntime.GlobalSavesPersist
             || PluginServices.Instance == null
         )
             return;
+        var waits = new GlobalSaveWaits(() => 2, () => TimeSpan.FromSeconds(1));
+        const long First = long.MaxValue - 4;
+        Task a = waits.UntilDurable(First),
+            b = waits.UntilDurable(First);
+        Check(!a.IsCompleted && !b.IsCompleted, "a wait lasts until a save holds its order");
+        Check(Ended(waits.UntilDurable(First + 1)).IsFaulted, "past the cap: faulted");
+        Check(!waits.Release(First), "the save ends the one registration of both waits");
+        Check(
+            Ended(a).IsCompletedSuccessfully && Ended(b).IsCompletedSuccessfully,
+            "the save ends both"
+        );
+        Check(Ended(waits.UntilDurable(First + 1)).IsFaulted, "past the bound: faulted");
+        Check(!waits.HoldsThrough(long.MaxValue), "a wait that timed out is no longer registered");
+        using (var caller = new CancellationTokenSource())
+        {
+            Task given = waits.UntilDurable(First + 2, caller.Token);
+            caller.Cancel();
+            Check(Ended(given).IsCanceled, "a wait whose caller gave up: cancelled");
+        }
+        Check(!waits.HoldsThrough(long.MaxValue), "a cancelled wait is no longer registered");
+        Task stopped = waits.UntilDurable(First + 3);
+        waits.Fail();
+        Check(Ended(stopped).IsFaulted, "a WA that stops serving: faulted");
         IPluginDurableGlobalCommandLedger ledger = PluginServices.Instance;
-        const string Plugin = "cluster.self-test",
-            Command = "saved";
-        Guid operation = Guid.NewGuid();
-        var answer = ledger.Execute(
-            Plugin,
-            Command,
-            operation,
-            new byte[] { 1 },
-            payload => payload
+        Task<PluginResultCode> unknown = ledger.UntilSavedAsync(
+            "cluster.self-test",
+            "saved",
+            Guid.NewGuid(),
+            CancellationToken.None
         );
         Check(
-            answer.Code == PluginResultCode.Success,
-            "the command is answered at once: " + answer.Code
-        );
-        Task<PluginResultCode> saved = ledger.UntilSavedAsync(Plugin, Command, operation);
-        Check(!saved.IsCompleted, "the wait lasts until a global save holds the outcome");
-        Task<PluginResultCode> unknown = ledger.UntilSavedAsync(Plugin, Command, Guid.NewGuid());
-        Check(
-            unknown.IsCompleted && unknown.Result == PluginResultCode.NotFound,
+            Ended(unknown).IsCompletedSuccessfully && unknown.Result == PluginResultCode.NotFound,
             "an id the ledger keeps nothing for is NotFound"
         );
-        GlobalStateChannel.FailDurableWaits();
-        // The fault reaches the async wait through a pool-thread continuation.
-        Task.WhenAny(saved, Task.Delay(5000)).Wait();
-        Check(saved.IsFaulted, "the wait faults when the World Authority stops serving");
     }
 }
