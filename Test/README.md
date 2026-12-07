@@ -54,6 +54,19 @@ checks that a GPS table doesn't count an entity GPS's coordinate drift as a chan
 In a real cluster, `P2-GPS-BIND` sends 30 GPS tables to the node holding a drop and checks that its
 container's OnClose handlers don't grow.
 
+The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
+`dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on
+the SE-2456 Moon partition (`moon-153666.csv`, 224 members from a live report: the cut is the two parked drones
+CCP LRD 5 and CCP LRD 11 at 4000 m) and on synthetic layouts, checks the per-member cost smoothing and rows, and
+prints their timings. Given a file of partition reports (a `post-commit partitions` JSON, or an object of them by
+node) it prints the bridge of every partition over 150 members or 300k sim-us/s instead.
+`dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/SimCostCharge/SimCostChargeChecks.csproj` runs
+`MyEntitySimCostPatch`'s wrapper on real `MyEntity` objects: a block's and a subpart's update time goes to the
+grid, and it prints what the parent walk costs per update. `--self-test partition-cost-bridge` of the registry
+binds the report fields as the node writes them. In a real cluster, `python Test/partition_cost_scenario.py`
+(P2-PARTITION-COST) spawns five stations, two of them with busy PBs, and checks the `cost` rows, the
+`members` and `load` bridges and the two AppDomain slots.
+
 The suite deploys a cluster from an unpacked **release package** (the `ClusterForLinux-<version>`
 that `Build/release.sh` produces), joins headless clients to it, and asserts against structured
 state: the Gateway's `diag` snapshot, the Ownership Registry, node control routes, process logs and

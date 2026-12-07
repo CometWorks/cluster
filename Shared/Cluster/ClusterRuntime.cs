@@ -739,6 +739,8 @@ public static class ClusterRuntime
         );
         // SE-2039: tells a destroyed member from one the cluster moved out
         Sandbox.Game.Entities.MyEntities.OnEntityDelete += partitions.NoteDeleted;
+        if (IsClustered)
+            partitions.InstallSlots(); // SE-2483: per-grid cost and bridge members for the Octahedron plugin
         m_persistence = new PartitionPersistence(partitions);
         m_partitions = partitions;
         ConcealableContentService.Persistence = m_persistence;

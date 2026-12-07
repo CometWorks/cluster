@@ -65,7 +65,11 @@ internal static class MyEntitySimCostPatch
     private static void Charge(MyEntity entity, long started)
     {
         // Interlocked inside AddSimCostTicks: the parallel handlers run on worker threads.
-        entity.AddSimCostTicks(Stopwatch.GetTimestamp() - started);
+        // SE-2483: to the top of the entity's hierarchy, the partition member. A functional block registers for
+        // updates itself, so a grid's programmable blocks, AI blocks, turrets and thrusters were charged to block
+        // entities nobody reads, and the grid's own ticks held only its grid-level update. The parent walk is two
+        // or three field reads.
+        entity.GetTopMostParent().AddSimCostTicks(Stopwatch.GetTimestamp() - started);
     }
 
     public static void UpdateBeforeSimulation(MyEntity entity)

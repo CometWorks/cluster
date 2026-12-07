@@ -101,6 +101,7 @@ internal static class TestRoutes
         EarlyMirrorPassHarness.Register(); // SE-732 a member message sent before the world request
         GlobalSaveHoldRoutes.Register(); // #1270 a global save held before its registration
         NpcCensusRoutes.Register(); // #1354 the NPC census slot as mod-mes calls it, and a stand-in gap band
+        GridCostRoutes.Register(); // SE-2483 the per-grid cost and bridge slots as the Octahedron plugin reads them
         MeteorRoutes.Register(); // #1381 a meteor probe and its carried lifetime
         BagTestRoutes.Register(); // SE-1313 inventory bags for the parallel staged build
         HandDrillTestRoutes.Register(); // SE-1940 a character holding a hand drill across a handover
