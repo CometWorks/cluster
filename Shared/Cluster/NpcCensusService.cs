@@ -69,6 +69,9 @@ public static class NpcCensusService
 
         /// <summary>Every row's unvisited seconds, unowned ones included.</summary>
         public Dictionary<long, double> Unvisited;
+
+        /// <summary>SE-2487: an installation grid's seconds with nobody near it ("c").</summary>
+        public Dictionary<long, double> Close;
         public int Online,
             Offline;
 
@@ -173,6 +176,12 @@ public static class NpcCensusService
             : -1;
 
     /// <summary>The unvisited seconds the census holds for a grid, to seed a node that has just got it.</summary>
+    internal static double? SnapshotClose(long entityId) =>
+        Volatile.Read(ref m_snapshot) is { } snapshot
+        && snapshot.Close.TryGetValue(entityId, out double seconds)
+            ? seconds
+            : null;
+
     internal static double? SnapshotUnvisited(long entityId) =>
         Volatile.Read(ref m_snapshot) is { } snapshot
         && snapshot.Unvisited.TryGetValue(entityId, out double seconds)
@@ -268,6 +277,7 @@ public static class NpcCensusService
             Z = new double[length],
             InOffline = new bool[length],
             Unvisited = new Dictionary<long, double>(grids.GetArrayLength()),
+            Close = new Dictionary<long, double>(),
             Online = root.GetProperty("online").GetInt32(),
             Offline = root.GetProperty("offline").GetInt32(),
             AgeAtAnswer = root.GetProperty("ageSeconds").GetDouble(),
@@ -289,6 +299,11 @@ public static class NpcCensusService
         {
             snapshot.Unvisited[grid.GetProperty("id").GetInt64()] = grid.GetProperty("u")
                 .GetDouble();
+            if (
+                grid.TryGetProperty("c", out JsonElement close)
+                && close.ValueKind == JsonValueKind.Number
+            )
+                snapshot.Close[grid.GetProperty("id").GetInt64()] = close.GetDouble();
             if (
                 grid.TryGetProperty("d", out JsonElement drop)
                 && drop.ValueKind == JsonValueKind.True
@@ -451,6 +466,9 @@ public static class NpcCensusService
                     UnvisitedNpcSweeper.UnvisitedSeconds(grid.EntityId),
                     Name(kind)
                 );
+            if (UnvisitedNpcSweeper.CloseSeconds(grid.EntityId) is double close)
+                rows.Append(",\"c\":")
+                    .Append(Math.Round(close).ToString(CultureInfo.InvariantCulture));
             if (IsDrop(grid, kind, out long expires))
                 rows.Append(",\"d\":true")
                     .Append(
@@ -505,6 +523,9 @@ public static class NpcCensusService
                     z = Math.Round(position.Z),
                     u = Math.Round(UnvisitedNpcSweeper.UnvisitedSeconds(grid.EntityId)),
                     k = Name(kind),
+                    c = UnvisitedNpcSweeper.CloseSeconds(grid.EntityId) is double close
+                        ? Math.Round(close)
+                        : (double?)null,
                     d = drop,
                     e = expires,
                 }

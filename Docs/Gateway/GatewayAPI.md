@@ -86,6 +86,8 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   `npc`, `unowned` = no big owner: drops, debris; absent from an older node), and `o: true` when it comes from an
   offline partition. `grids` holds the `unowned` rows too, so the cleanup rule's count survives a handover and an
   offline cycle; `online`, `offline` and `Count` count only the NPC rows.
+  SE-2487: a static NPC grid's row also has `c`, the seconds online with no player within `npc.installationVisitRadius`
+  of its installation, so the installation rule's count survives a handover and an offline cycle too.
   SE-1316: `backupAt`, the unix second the newest registry backup finished (its artifact released by
   `DELETE /admin/v1/artifacts/{id}?backup=stored`, as Quasar does once it has stored and verified the backup), absent
   until the first one since the Gateway started. A release without `backup=stored`, from a failed or interrupted
