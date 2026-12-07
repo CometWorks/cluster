@@ -745,6 +745,8 @@ public static class ClusterRuntime
         );
         // SE-2039: tells a destroyed member from one the cluster moved out
         Sandbox.Game.Entities.MyEntities.OnEntityDelete += partitions.NoteDeleted;
+        if (IsClustered)
+            partitions.InstallSlots(); // SE-2483: per-grid cost and bridge members for the Octahedron plugin
         m_persistence = new PartitionPersistence(partitions);
         m_partitions = partitions;
         ConcealableContentService.Persistence = m_persistence;
@@ -935,17 +937,7 @@ public static class ClusterRuntime
             WaitAsStandby(gateway, node, endpoint);
         // Orchestration §4.2: retry-with-backoff is for UNREACHABILITY only, bounded by nodeReadyTimeout;
         // a definitive rejection is terminal on the first answer.
-        TimeSpan readyTimeout = TimeSpan.FromSeconds(
-            double.TryParse(
-                Environment.GetEnvironmentVariable("CLUSTER_NODE_READY_TIMEOUT"),
-                NumberStyles.Float,
-                CultureInfo.InvariantCulture,
-                out double readySeconds
-            )
-            && readySeconds > 0
-                ? readySeconds
-                : 300
-        );
+        TimeSpan readyTimeout = NodeReadyTimeout();
         DateTime registrationDeadline = DateTime.UtcNow + readyTimeout;
         SetNodeState("Registering");
         while (true)
@@ -1200,6 +1192,15 @@ public static class ClusterRuntime
                     )
                         GlobalStateChannel.GatewayInstanceSeen(instance.GetString());
                 }
+                // SE-2414: a new Gateway process holds none of the WA's journal; it gets the entries since the save again.
+                else if (
+                    heartbeat.RootElement.TryGetProperty(
+                        "GatewayInstance",
+                        out JsonElement waGateway
+                    )
+                    && waGateway.ValueKind == JsonValueKind.String
+                )
+                    GlobalCommandJournal.GatewaySeen(waGateway.GetString());
                 // SE-2197: the Registry's link-loss window for this node; its node links hold clients that long.
                 DirectTransportNodeLinkPatch.LinkLossHoldSeconds =
                     heartbeat.RootElement.TryGetProperty(
@@ -1382,56 +1383,81 @@ public static class ClusterRuntime
         SetNodeState("Standby");
         NodeProcessIdentity.Standby();
         var parked = Stopwatch.StartNew();
-        int failures = 0;
-        while (true)
-        {
-            try
+        TimeSpan giveUp = NodeReadyTimeout();
+        StandbyWait.Outcome outcome = StandbyWait.Run(
+            () =>
             {
-                using JsonDocument answer = RegisterNode(
-                    m_registryClient,
-                    gateway,
-                    node,
-                    endpoint,
-                    "/registry/world-authority/standby"
-                );
-                failures = 0;
-                // SE-2155: the cluster stops. A standby holds nothing, so it ends cleanly (an older Gateway refuses it).
-                if (
-                    answer.RootElement.TryGetProperty("Stop", out JsonElement stop)
-                    && stop.GetBoolean()
-                )
+                try
                 {
-                    SetNodeState("Stopped", "the cluster stops");
-                    NodeProcessIdentity.Exiting(0);
-                    Environment.Exit(0);
-                }
-                if (answer.RootElement.GetProperty("Promote").GetBoolean())
-                {
-                    Console.WriteLine(
-                        "[ClusterPlugin] wa_standby promoted=true parkedSeconds="
-                            + parked.Elapsed.TotalSeconds.ToString(
-                                "F1",
-                                CultureInfo.InvariantCulture
-                            )
+                    using JsonDocument answer = RegisterNode(
+                        m_registryClient,
+                        gateway,
+                        node,
+                        endpoint,
+                        "/registry/world-authority/standby"
                     );
-                    return;
+                    return (
+                        answer.RootElement.TryGetProperty("Stop", out JsonElement stop)
+                            && stop.GetBoolean(),
+                        answer.RootElement.GetProperty("Promote").GetBoolean()
+                    );
                 }
-            }
-            catch (Exception exception)
-            {
-                if (IsDefinitiveRejection(exception))
+                catch (Exception exception) when (IsDefinitiveRejection(exception))
+                {
                     FailNode("registry refused this standby World Authority: " + exception.Message);
-                if (exception is InvalidOperationException)
+                    throw;
+                }
+                catch (InvalidOperationException exception)
+                {
                     FailNode("cluster admission failed: " + exception.Message);
-                if (failures++ % 40 == 0)
+                    throw;
+                }
+            },
+            giveUp,
+            TimeSpan.FromMilliseconds(250),
+            (exception, failures) =>
+            {
+                if (failures % 40 == 0)
                     Console.WriteLine(
                         "[ClusterPlugin] wa_standby poll failed retry=true error="
                             + SecretRedactor.Redact(exception.Message)
                     );
             }
-            Thread.Sleep(250);
+        );
+        if (outcome == StandbyWait.Outcome.Promoted)
+        {
+            Console.WriteLine(
+                "[ClusterPlugin] wa_standby promoted=true parkedSeconds="
+                    + parked.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)
+            );
+            return;
         }
+        // SE-2155: the cluster stops. SE-2422: or no Gateway answered within the registration deadline. A standby
+        // holds nothing, so it ends cleanly either way (an older Gateway refuses it).
+        string why =
+            outcome == StandbyWait.Outcome.Stop
+                ? "the cluster stops"
+                : $"no Gateway answered for {giveUp.TotalSeconds:F0} s";
+        Console.WriteLine("[ClusterPlugin] wa_standby ended reason=\"" + why + "\"");
+        SetNodeState("Stopped", why);
+        NodeProcessIdentity.Exiting(0);
+        Environment.Exit(0);
     }
+
+    /// <summary>Orchestration §4.2: how long a node keeps asking an unreachable Gateway (CLUSTER_NODE_READY_TIMEOUT,
+    /// seconds, 300 by default).</summary>
+    private static TimeSpan NodeReadyTimeout() =>
+        TimeSpan.FromSeconds(
+            double.TryParse(
+                Environment.GetEnvironmentVariable("CLUSTER_NODE_READY_TIMEOUT"),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out double readySeconds
+            )
+            && readySeconds > 0
+                ? readySeconds
+                : 300
+        );
 
     internal static JsonDocument RegisterNode(
         HttpClient client,
