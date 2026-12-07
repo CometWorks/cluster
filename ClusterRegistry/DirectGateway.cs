@@ -11868,7 +11868,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             sourceGenerationCurrent
         );
         // After a failed write the Registry's memory is ahead of its disk: settle nothing on it (StateDurability.md).
-        // Checked here, after the probes, because a write can fail while they are in flight.
+        // Checked here, after the probes, because a write can fail while they are in flight. One that fails later in
+        // this record is harmless: what follows is a discard or thaw, or comes after a Commit, which refuses then.
         if (action == ReconciliationAction.Wait || registry.PersistenceFailed)
             return;
         if (TargetDiedMidHandover(handover, action, targetNodeLive))

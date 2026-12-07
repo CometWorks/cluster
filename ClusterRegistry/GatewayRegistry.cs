@@ -1174,9 +1174,13 @@ internal sealed partial class GatewayRegistry : IDisposable
                         Touch(save);
                     }
             }
-            if (_state.Phase == ClusterPhase.Bootstrapping && _state.ManagedDeployment is null)
-            {
+            bool serving =
+                _state.Phase == ClusterPhase.Bootstrapping && _state.ManagedDeployment is null;
+            if (serving)
                 _state.Phase = ClusterPhase.Serving;
+            // Durable before the epoch is answered: a crash that lost it would hand the same (node, epoch) out twice.
+            PersistCommitPoint();
+            if (serving)
                 Emit(
                     "cluster.phase",
                     data: new Dictionary<string, string>
@@ -1184,7 +1188,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                         ["phase"] = nameof(ClusterPhase.Serving),
                     }
                 );
-            }
             Emit(
                 "node.registered",
                 node,
@@ -1194,8 +1197,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                     ["role"] = registration.Role.ToString(),
                 }
             );
-            // Durable before the epoch is answered: a crash that lost it would hand the same (node, epoch) out twice.
-            PersistCommitPoint();
             return registration;
         }
     }
@@ -5044,7 +5045,6 @@ internal sealed partial class GatewayRegistry : IDisposable
     {
         lock (_lock)
         {
-            EnsurePersistenceHealthy();
             if (string.IsNullOrWhiteSpace(id) || sourceNode == targetNode)
                 throw new ArgumentException(
                     "Handover requires an id and different source and target nodes"
@@ -5303,7 +5303,6 @@ internal sealed partial class GatewayRegistry : IDisposable
     {
         lock (_lock)
         {
-            EnsurePersistenceHealthy();
             HandoverRecord handover = GetRequiredHandover(id);
             if (handover.State == HandoverState.Committed)
                 return handover;
@@ -5347,7 +5346,10 @@ internal sealed partial class GatewayRegistry : IDisposable
             catch
             {
                 // Not durable, so not committed: the Gateway rolls the handover back on this throw, and what it asks
-                // the Registry next must still say Active with the source owning the row.
+                // the Registry next must still say Active with the source owning the row. Should the write have
+                // reached the disk before it threw (a failed fsync after the WAL frame, a failed Down checkpoint), a
+                // restart finds Committed with the source thawed, and reconciliation keeps one copy: a rollback, not
+                // two copies.
                 _state.Partitions[handover.Partition] = previousOwner;
                 _state.Nodes[handover.TargetNode].LeaseExpires = previousLease;
                 if (previousBlock is not null)
@@ -9074,6 +9076,10 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// the old full-state serialise + deflate + fsync held the registry lock for ~3 s on w32.
     /// </summary>
     internal object LockForSelfTest => _lock;
+
+    /// <summary>Closes the store under the Registry, as a failing disk would leave it: the next write fails.</summary>
+    internal void CloseStoreForSelfTest() => _store.Dispose();
+
     internal long StoreCommits
     {
         get
