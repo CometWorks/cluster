@@ -10,7 +10,7 @@ progress or an import grace running; refusals are counted, not retried. Grids in
 on no node and are not seen.
 
     CLUSTER_ADMIN_TOKEN=... python3 Tools/leftover-ship-sweep.py \\
-        --controls 192.168.1.80:28216-28222 --active 1-86 [--delete]
+        --controls 192.168.1.20:28216-28222 --active 1-86 [--delete]
 
 Without --delete it only lists what it would remove. The admin token comes from the environment and is
 never printed. Prints one JSON summary line; exit code 0 unless a node could not be read.
