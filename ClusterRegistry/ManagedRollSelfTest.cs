@@ -345,6 +345,33 @@ internal static partial class SelfTest
 
         public NodeRegistration Live(string node) => Registry.Nodes().Single(x => x.Node == node);
 
+        /// <summary>SE-2097: one executor poll from a Host whose active bundle is <paramref name="revision"/>, with an
+        /// observation of <paramref name="slot"/>; the Gateway checks the revision of polls that report.</summary>
+        public void PollAs(string revision, string slot)
+        {
+            _request = _request with
+            {
+                Sequence = _request.Sequence + 1,
+                DeploymentRevision = revision,
+                Reports =
+                [
+                    new(slot, "attempt-" + slot, Admin.NodeObservation.Spawning, null, 0, null),
+                ],
+            };
+            try
+            {
+                Registry.PollExecutor(_request);
+            }
+            finally
+            {
+                _request = _request with
+                {
+                    DeploymentRevision = _deployment.Revision,
+                    Reports = [],
+                };
+            }
+        }
+
         private string Endpoint(string node) =>
             _deployment.Slots.Single(slot => slot.Node == node).Endpoint;
 
