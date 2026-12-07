@@ -85,7 +85,9 @@ does for handovers and the automatic pass.
 - One partition. Handovers of different partitions share no state in this protocol, and `Begin`
   refuses a second handover of the same one.
 - Registry writes are durable when made. The code flushes `Begin` and `Commit` before it answers and
-  the rest every 60 s (see Sources); a Gateway killed inside that window is Models 5.
+  the rest every 60 s (see Sources); a Gateway killed inside that window is Models 5. A write that
+  fails is not modeled: the Registry fails closed, a failed `Commit` is undone in memory and
+  reconciliation stops until a restart.
 - A node whose lease lapses has stopped. A node that runs on without a lease (a zombie) is Models 2.
   `FencedPurge` is the only place where a running node learns that it lost the partition.
 - A request reaches only the incarnation it was sent to. `ValidateGrant` on `main` would accept a

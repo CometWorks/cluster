@@ -6169,6 +6169,7 @@ internal static partial class SelfTest
                 target.Epoch
             );
             registry.Activate("h");
+            // A handover block on the partition, which Commit clears and its undo must put back.
             registry.RecordValidationAbort(1, "signature", "an earlier abort");
             var emitted = new List<string>();
             registry.EventSink = (type, _, _) => emitted.Add(type);

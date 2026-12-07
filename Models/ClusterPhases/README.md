@@ -139,7 +139,8 @@ ahead of the catalogue was destroyed.
   registration refused for its sequence number (SE-2345) are inside `NodeRegister`, `Claim` and
   `Save`.
 - Not modeled: clients beyond admission, executors, hot spares, managed rolls, restore
-  authorization, provenance stamp, persistence faults.
+  authorization, provenance stamp, persistence faults (a failed write fails the Registry closed, a
+  failed handover Commit is undone in memory, and reconciliation stops until a restart).
 
 ## Switches
 
@@ -233,7 +234,8 @@ The runs that list a number of properties check these:
 - `MainKill.cfg`: S3, S4, S6, S7, S9, S10, the properties a kill leaves standing on `main`.
 - `Unmanaged.cfg`, `UnmanagedLarge.cfg`: S1 to S6, S8, S8b. `UnmanagedKill.cfg`: S3 and S6.
 - `MainLive.cfg`, `MainLiveLarge.cfg`, `MainLiveRestart.cfg`, `MainKillLive.cfg`, `FixedLive.cfg`: L1
-  to L4.
+  to L4. `MainKillLive.cfg` allows no stop and no start, so L1 and L2 hold there without a step; it
+  is the run for L3 and L4 under a Gateway kill.
 - `MainSwap.cfg`: S1 to S12 with S8b, without S4b. `MainSwapNoLoss.cfg`: the same with S13.
 - `MainSwapKill.cfg`: S3, S6, S7, S9, S10, S11, S12. `UnmanagedSwap.cfg`: S1 to S6, S8, S8b, S12.
 - `MainSwapLive.cfg`: L1 to L5.

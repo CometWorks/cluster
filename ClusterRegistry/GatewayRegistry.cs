@@ -1186,13 +1186,13 @@ internal sealed partial class GatewayRegistry : IDisposable
                         Touch(save);
                     }
             }
-            bool serving =
+            bool startsServing =
                 _state.Phase == ClusterPhase.Bootstrapping && _state.ManagedDeployment is null;
-            if (serving)
+            if (startsServing)
                 _state.Phase = ClusterPhase.Serving;
             // Durable before the epoch is answered: a crash that lost it would hand the same (node, epoch) out twice.
             PersistCommitPoint();
-            if (serving)
+            if (startsServing)
                 Emit(
                     "cluster.phase",
                     data: new Dictionary<string, string>
