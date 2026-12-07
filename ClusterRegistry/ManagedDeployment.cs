@@ -139,6 +139,15 @@ internal sealed partial class GatewayRegistry
         var previous = _state.ManagedDeployment;
         if (previous is not null && previous.StartGeneration == deployment.StartGeneration)
         {
+            // SE-2097: a confirmed roll changed the revision of this generation; the Gateway's own bundle, which a
+            // roll never replaces, still names the one before.
+            if (
+                _state.ManagedRoll is { State: Admin.RollState.Confirmed } confirmed
+                && confirmed.Candidate == previous.Revision
+                && confirmed.From == deployment.Revision
+                && previous.Slots.SequenceEqual(deployment.Slots)
+            )
+                return;
             // SE-2104: a Gateway swapped onto a candidate bundle reads that bundle's manifest. The swap authorized its
             // revision; the nodes keep the deployment's.
             bool swapped =
@@ -331,6 +340,11 @@ internal sealed partial class GatewayRegistry
             slot is null
             || slot.Host != request.Host
             || request.DeploymentRevision != deployment.Revision
+                // SE-2097: after a confirm, until Quasar promotes the candidate on this Host
+                && !(
+                    _state.ManagedRoll is { State: Admin.RollState.Confirmed } confirmed
+                    && request.DeploymentRevision == confirmed.From
+                )
             || report.Node is not null && report.Node != slot.Node
         )
             throw new RegistryConflictException(
