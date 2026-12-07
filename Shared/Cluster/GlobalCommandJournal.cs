@@ -26,6 +26,13 @@ namespace ClusterPlugin;
 /// A replacement restores the newest recoverable global save, then <see cref="LoadForReplay"/> reads the entries after
 /// that save's ledger order, and <see cref="ReplayRestored"/> runs them on its game thread before it serves any command.
 /// CLUSTER_GLOBAL_JOURNAL=0 turns both off (the answers are sent at once again, as before #1318).
+///
+/// SE-2414: the registry's journal does not outlive its Gateway process, and a Gateway restarted without a swap left
+/// the WA appending to an empty one: a replacement then replayed the commands after the restart on balances that
+/// missed the ones before. Each append names the Gateway process this WA appended to before; another process refuses
+/// it (412), and this WA appends again every entry since its newest registered global save, oldest first, ahead of its
+/// new ones. A heartbeat that shows the new process does the same without waiting for a command. A replacement that
+/// finds a journal with a hole after its save (dropped entries) replays none of it rather than a tail.
 /// </summary>
 internal static class GlobalCommandJournal
 {
@@ -42,6 +49,15 @@ internal static class GlobalCommandJournal
 
     /// <summary>Every journaled command up to this ledger order is in the restored save, in the registry or replayed.</summary>
     private static long m_coveredThrough;
+
+    /// <summary>The highest order dropped from <see cref="Entries"/>; a new Gateway cannot get it from here.</summary>
+    private static long m_prunedThrough;
+
+    /// <summary>The Gateway process this WA's entries went to (SE-2414); null until the first append or journal read.</summary>
+    private static string m_gatewayInstance;
+
+    /// <summary>Reported with the next append: the newest entry since the durable save that this WA could not append again.</summary>
+    private static long m_droppedThrough;
     private static List<JournalEntry> m_replay;
     private static bool m_sawReady;
     private static long m_appended,
@@ -50,7 +66,9 @@ internal static class GlobalCommandJournal
         m_failedOpen,
         m_replayed,
         m_replayDiverged,
-        m_replayFailed;
+        m_replayFailed,
+        m_replaySkipped,
+        m_rejournaled;
 
     /// <summary>The Gateway has no journal (a build before #1318): answer at once, as before.</summary>
     private static volatile bool m_unsupported;
@@ -117,6 +135,9 @@ internal static class GlobalCommandJournal
                 replayed = m_replayed,
                 replayDiverged = m_replayDiverged,
                 replayFailed = m_replayFailed,
+                replaySkipped = m_replaySkipped,
+                rejournaled = m_rejournaled,
+                gatewayInstance = m_gatewayInstance,
                 replayPending = m_replay != null,
             };
     }
@@ -154,14 +175,25 @@ internal static class GlobalCommandJournal
                     .Where(entry => entry.Order > ledgerOrder)
                     .OrderBy(entry => entry.Order)
                     .ToList();
+                lock (Sync)
+                    m_gatewayInstance ??= read.Instance;
+                // SE-2414: a tail after a hole would run on balances that miss the dropped commands, so a debit
+                // recorded as refused could apply and one recorded as accepted be refused. Coming back at the save
+                // loses the commands since it, as a dead Gateway does, but keeps the ledger and the state together.
                 if (read.DroppedThrough > ledgerOrder)
+                {
+                    Interlocked.Add(ref m_replaySkipped, entries.Count);
                     Console.WriteLine(
                         "[ClusterPlugin] WARNING: global_journal dropped_through="
                             + read.DroppedThrough
                             + " after="
                             + ledgerOrder
-                            + ": the registry's journal no longer holds every command since the restored save; the oldest ones are not replayed"
+                            + ": the registry's journal no longer holds every command since the restored save; none of its "
+                            + entries.Count
+                            + " entries are replayed"
                     );
+                    return;
+                }
                 Console.WriteLine(
                     "[ClusterPlugin] global_journal restore after="
                         + ledgerOrder
@@ -267,6 +299,19 @@ internal static class GlobalCommandJournal
                 entry.Order,
                 recorded
             );
+            // Held like an appended entry: a Gateway restarted before the next save gets it again (SE-2414).
+            lock (Sync)
+                Entries[entry.Order] = new Entry(
+                    entry.Order,
+                    entry.Subsystem,
+                    entry.OperationId,
+                    entry.Origin,
+                    entry.Payload,
+                    entry.Result
+                )
+                {
+                    State = EntryState.Appended,
+                };
             through = Math.Max(through, entry.Order);
             Interlocked.Increment(ref m_replayed);
             if (!replayed.Success)
@@ -307,6 +352,57 @@ internal static class GlobalCommandJournal
         ClusterRuntime.RequestGlobalSave();
     }
 
+    /// <summary>World Authority heartbeat: the Gateway process that answered it (SE-2414).</summary>
+    public static void GatewaySeen(string instance)
+    {
+        if (string.IsNullOrEmpty(instance))
+            return;
+        long durable = GlobalCommandLedger.DurableOrder;
+        lock (Sync)
+            if (m_gatewayInstance != null && m_gatewayInstance != instance)
+                Rejournal(instance, durable, "heartbeat");
+    }
+
+    /// <summary>
+    /// Under <see cref="Sync"/>: <paramref name="instance"/> holds none of this WA's entries. Every one since the newest
+    /// registered save goes to it again, ahead of the queued ones (the batches are in order). The ones dropped here
+    /// already are reported, and a global save asked for, which makes them unnecessary.
+    /// </summary>
+    private static void Rejournal(string instance, long durable, string reason)
+    {
+        int again = 0;
+        foreach (Entry entry in Entries.Values)
+            if (entry.Order > durable && entry.State == EntryState.Appended)
+            {
+                entry.State = EntryState.Queued;
+                again++;
+            }
+        if (m_prunedThrough > durable)
+        {
+            m_droppedThrough = Math.Max(m_droppedThrough, m_prunedThrough);
+            ClusterRuntime.RequestGlobalSave();
+        }
+        string previous = m_gatewayInstance;
+        m_gatewayInstance = instance;
+        m_rejournaled += again;
+        if (again > 0)
+            m_writer ??= StartWriter();
+        Monitor.PulseAll(Sync);
+        Console.WriteLine(
+            "[ClusterPlugin] global_journal new_gateway="
+                + instance
+                + " previous="
+                + previous
+                + " reason="
+                + reason
+                + " rejournal="
+                + again
+                + " after="
+                + durable
+                + (m_prunedThrough > durable ? " dropped_through=" + m_prunedThrough : string.Empty)
+        );
+    }
+
     private static string Shorten(string value) =>
         value.Length <= 200 ? value : value.Substring(0, 200) + "...";
 
@@ -330,6 +426,8 @@ internal static class GlobalCommandJournal
         while (true)
         {
             Entry[] batch;
+            string instance;
+            long dropped;
             lock (Sync)
             {
                 while (!Entries.Values.Any(entry => entry.State == EntryState.Queued))
@@ -338,6 +436,8 @@ internal static class GlobalCommandJournal
                     .Values.Where(entry => entry.State == EntryState.Queued)
                     .Take(BatchEntries)
                     .ToArray();
+                instance = m_gatewayInstance;
+                dropped = m_droppedThrough;
             }
             try
             {
@@ -348,7 +448,14 @@ internal static class GlobalCommandJournal
                     + "&epoch="
                     + ClusterRuntime.RegistryNodeEpoch.ToString(CultureInfo.InvariantCulture)
                     + "&generation="
-                    + ClusterRuntime.AuthorityGeneration.ToString(CultureInfo.InvariantCulture);
+                    + ClusterRuntime.AuthorityGeneration.ToString(CultureInfo.InvariantCulture)
+                    + "&instance="
+                    + Uri.EscapeDataString(instance ?? string.Empty)
+                    + (
+                        dropped > 0
+                            ? "&droppedThrough=" + dropped.ToString(CultureInfo.InvariantCulture)
+                            : string.Empty
+                    );
                 string body = JsonSerializer.Serialize(
                     new
                     {
@@ -387,6 +494,14 @@ internal static class GlobalCommandJournal
                     );
                     continue;
                 }
+                if (response.StatusCode == HttpStatusCode.PreconditionFailed)
+                {
+                    string current = ReadInstance(response);
+                    long durable = GlobalCommandLedger.DurableOrder;
+                    lock (Sync)
+                        Rejournal(current, durable, "append");
+                    continue;
+                }
                 if (response.StatusCode == HttpStatusCode.NotFound)
                 {
                     m_unsupported = true;
@@ -405,8 +520,13 @@ internal static class GlobalCommandJournal
                     continue;
                 }
                 response.EnsureSuccessStatusCode();
+                string appendedTo = ReadInstance(response);
                 lock (Sync)
                 {
+                    // A Gateway before SE-2414 names no process: the check stays off.
+                    m_gatewayInstance ??= appendedTo;
+                    if (m_droppedThrough == dropped)
+                        m_droppedThrough = 0;
                     foreach (Entry entry in batch)
                         entry.State = EntryState.Appended;
                     // Keep the recent ones for replays of their operation ids; the older ones are covered by the watermark.
@@ -416,6 +536,7 @@ internal static class GlobalCommandJournal
                     )
                     {
                         m_coveredThrough = Math.Max(m_coveredThrough, oldest.Key);
+                        m_prunedThrough = Math.Max(m_prunedThrough, oldest.Key);
                         Entries.Remove(oldest.Key);
                     }
                 }
@@ -440,6 +561,25 @@ internal static class GlobalCommandJournal
                 }
                 Thread.Sleep(250);
             }
+        }
+    }
+
+    private static string ReadInstance(HttpResponseMessage response)
+    {
+        try
+        {
+            using JsonDocument answer = JsonDocument.Parse(
+                response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+            );
+            return
+                answer.RootElement.TryGetProperty("instance", out JsonElement instance)
+                && instance.ValueKind == JsonValueKind.String
+                ? instance.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
@@ -491,5 +631,5 @@ internal static class GlobalCommandJournal
         string Result
     );
 
-    private sealed record JournalPage(JournalEntry[] Entries, long DroppedThrough);
+    private sealed record JournalPage(JournalEntry[] Entries, long DroppedThrough, string Instance);
 }
