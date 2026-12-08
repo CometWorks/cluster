@@ -166,6 +166,163 @@ Check(
     $"{PartitionBridges.MaxCut + 1} parallel bridges: over the cap, none reported"
 );
 
+// SE-2484: kind-aware cuts. Clumps A and B joined by a chain of a player's drone, an NPC grid and another NPC grid. The
+// search takes the cut nearest the heaviest core, the drone, unless it knows the kinds.
+const PartitionBridges.CutKind R = PartitionBridges.CutKind.Remove,
+    M = PartitionBridges.CutKind.Move,
+    F = PartitionBridges.CutKind.Fixed;
+List<Member> series = chain.Where(x => x.Id < 300).ToList();
+series.Add(new Member(501, 5000, 0, 0, 1000, 0)); // touches every member of clump A
+series.Add(new Member(500, 10500, 0, 0, 2000, 0));
+series.Add(new Member(502, 16000, 0, 0, 1000, 0)); // and of clump B
+PartitionBridges.CutKind KindIn(Dictionary<long, PartitionBridges.CutKind> map, long id) =>
+    map.TryGetValue(id, out PartitionBridges.CutKind k) ? k : R;
+double Cost(long id) => chainCost.GetValueOrDefault(id, 1);
+PartitionBridges.Result plain = PartitionBridges.Find(series, Cost, 4000, true);
+Dictionary<long, PartitionBridges.CutKind> kinds = new() { [501] = M };
+PartitionBridges.Result removable = PartitionBridges.Find(
+    series,
+    Cost,
+    4000,
+    true,
+    id => KindIn(kinds, id)
+);
+Check(
+    plain.Members.SequenceEqual(new long[] { 501 })
+        && removable.Members.Length == 1
+        && removable.Members[0] != 501
+        && removable.Move.Length == 0,
+    $"kinds: without kinds the drone is the cut ({Ids(plain.Members)}), with them an NPC grid ({Ids(removable.Members)}, move {Ids(removable.Move)})"
+);
+kinds = new()
+{
+    [500] = F,
+    [501] = M,
+    [502] = F,
+};
+PartitionBridges.Result moved = PartitionBridges.Find(
+    series,
+    Cost,
+    4000,
+    true,
+    id => KindIn(kinds, id)
+);
+Check(
+    moved.Members.SequenceEqual(new long[] { 501 }) && moved.Move.SequenceEqual(new long[] { 501 }),
+    $"kinds: the NPC grids kept, the drone is the cut, as a move ({Ids(moved.Members)}, move {Ids(moved.Move)})"
+);
+kinds = new()
+{
+    [500] = F,
+    [501] = F,
+    [502] = F,
+};
+PartitionBridges.Result kept = PartitionBridges.Find(
+    series,
+    Cost,
+    4000,
+    true,
+    id => KindIn(kinds, id)
+);
+Check(
+    kept.Members.Length == 0 && kept.Move.Length == 0,
+    $"kinds: a chain of kept grids is never cut ({Ids(kept.Members)})"
+);
+
+// Parallel: the drone and three big scraps each touch both clumps. Every cut takes all four: Remove only is not
+// possible, so the drone goes as a move with the scraps; with a kept scrap there is no cut at all.
+List<Member> parallel = chain.Where(x => x.Id < 300).ToList();
+parallel.Add(new Member(600, 11000, 0, 0, 7000, 0));
+for (int i = 0; i < 3; i++)
+    parallel.Add(new Member(610 + i, 11000, 2000 * (i + 1), 0, 7000, 0));
+kinds = new() { [600] = M };
+PartitionBridges.Result mixed = PartitionBridges.Find(
+    parallel,
+    Cost,
+    4000,
+    true,
+    id => KindIn(kinds, id)
+);
+Check(
+    mixed.Members.SequenceEqual(new long[] { 600, 610, 611, 612 })
+        && mixed.Move.SequenceEqual(new long[] { 600 }),
+    $"kinds: four parallel links, the drone and three scraps: all go, the drone as a move ({Ids(mixed.Members)}, move {Ids(mixed.Move)})"
+);
+kinds = new() { [600] = M, [611] = F };
+PartitionBridges.Result blocked = PartitionBridges.Find(
+    parallel,
+    Cost,
+    4000,
+    true,
+    id => KindIn(kinds, id)
+);
+Check(
+    blocked.Members.Length == 0,
+    $"kinds: one of the parallel links kept: no cut ({Ids(blocked.Members)})"
+);
+
+// A heaviest grid next to every other one (a scrap that just appeared between two clumps, its first cost sample high):
+// it is no core, but the cut between the next heaviest.
+List<Member> hub = chain.Where(x => x.Id < 300).ToList();
+hub.Add(new Member(700, 11000, 0, 0, 9000, 0));
+PartitionBridges.Result hubCut = PartitionBridges.Find(
+    hub,
+    id => id == 700 ? 1e6 : chainCost[id],
+    4000,
+    true,
+    _ => R
+);
+Check(
+    hubCut.Members.SequenceEqual(new long[] { 700 }),
+    $"kinds: the heaviest grid touches every other one: it is the cut between the next heaviest ({Ids(hubCut.Members)})"
+);
+
+// The Moon partition with its owners' kinds: Kosher's and Mattman's grids Move, the Abandoned Settlements' NPC grids
+// and the ownerless ones Remove, the rest kept. The two drones were the cut (SE-2483); with kinds, a cut of removable
+// grids comes first if there is one of at most MaxCut.
+Dictionary<long, PartitionBridges.CutKind> moonKinds = new();
+foreach (
+    string line in File.ReadLines(Path.Combine(AppContext.BaseDirectory, "moon-153666-kinds.csv"))
+)
+    if (!line.StartsWith('#'))
+    {
+        string[] f = line.Split(',');
+        moonKinds[long.Parse(f[0], CultureInfo.InvariantCulture)] = f[1] switch
+        {
+            "player" => M,
+            "npc" or "unowned" => R,
+            _ => F,
+        };
+    }
+watch.Restart();
+PartitionBridges.Result moonKind = PartitionBridges.Find(
+    moon,
+    id => blocks[id],
+    4000,
+    true,
+    id => moonKinds.GetValueOrDefault(id, F)
+);
+double moonKindMs = watch.Elapsed.TotalMilliseconds;
+Check(
+    moonKind.Members.Length is > 0 and <= PartitionBridges.MaxCut
+        && moonKind.Members.All(id => moonKinds.GetValueOrDefault(id, F) != F)
+        && moonKind.Move.All(id => moonKinds[id] == M),
+    $"moon with kinds at 4000 m: cut {Ids(moonKind.Members)}, move {Ids(moonKind.Move)}, remove {moonKind.Members.Length - moonKind.Move.Length}, keep {moonKind.Keep.Members} shed {moonKind.Shed.Members}, {moonKindMs:F1} ms"
+);
+foreach (int distance in new[] { 5000, 6000 })
+{
+    PartitionBridges.Result wider = PartitionBridges.Find(
+        moon,
+        id => blocks[id],
+        distance,
+        true,
+        id => moonKinds.GetValueOrDefault(id, F)
+    );
+    Console.WriteLine(
+        $"INFO moon with kinds at {distance} m: cut {Ids(wider.Members)}, move {Ids(wider.Move)}, keep {wider.Keep.Members} shed {wider.Shed.Members}"
+    );
+}
+
 // 4. Cost: a 1000-member partition (a lane of parked grids), the worst case the oversize rule has seen (578).
 Random random = new(2483);
 List<Member> big = new();
