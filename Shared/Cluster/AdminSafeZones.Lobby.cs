@@ -309,6 +309,25 @@ internal static partial class AdminSafeZones
         }
     }
 
+    /// <summary>
+    /// The guest landing when this node serves the lobby station, for !lobby; null on any other node or when the
+    /// station has no working respawn block or free space near it. Game thread.
+    /// </summary>
+    internal static Vector3D? LocalLobbyLanding()
+    {
+        Lobby lobby;
+        lock (Gate)
+            lobby =
+                s_newest?.Generation == ClusterRuntime.AuthorityGeneration ? s_newest.Lobby : null;
+        return lobby != null
+            && TryZone(lobby, out var zone)
+            && s_spawnGrid is { IsStatic: true } grid
+            && grid.EntityId == lobby.Grid
+            && LobbySpawnPose(grid.EntityId) is { } spawn
+            ? LandingNear(spawn.Translation, zone)
+            : null;
+    }
+
     internal static bool InsideAccessLobby(MySafeZone zone, Vector3D current, Vector3D arrival) =>
         zone?.Contains(current) ?? Vector3D.DistanceSquared(current, arrival) < 4;
 

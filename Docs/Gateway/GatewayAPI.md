@@ -122,7 +122,7 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
 - **Clients & world state**: `GET /registry/topology`, `GET /registry/client-routes`,
   `GET|POST /registry/character-homes`, `GET|POST /registry/pull-demands`,
   `POST /registry/pod-placement`, `POST /registry/respawns/switch`,
-  `GET|POST /registry/teleport-intents`, `GET|POST /registry/voxel-bases`,
+  `GET|POST /registry/teleport-intents`, `GET /registry/lobby-landing`, `GET|POST /registry/voxel-bases`,
   `GET|POST /registry/voxel-journals`, `GET|POST /registry/voxel-replicas`,
   `GET /registry/world-authority`
 - **Steam ownership** (SE-1158): `POST /registry/steam/skins` takes `{userId, data}`, the inventory blob a client sends its
