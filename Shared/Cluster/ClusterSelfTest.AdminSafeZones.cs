@@ -73,6 +73,96 @@ internal static partial class ClusterSelfTest
             );
     }
 
+    private static void LobbyRespawnDeparture()
+    {
+        var lobby = new AdminSafeZones.Lobby(101, 202, [], MoveRevision: 3);
+        var departure = new AdminSafeZones.Request(
+            "Travel",
+            lobby.Grid,
+            Player: 90011,
+            Trip: new(1, 100, true)
+        );
+        var unchanged = new AdminSafeZones.Set(1, 5, [], lobby);
+        if (AdminSafeZones.LobbyExitConfirmed(unchanged, 3, departure))
+            throw new InvalidOperationException(
+                "Respawn departure was confirmed before the trip was recorded"
+            );
+
+        if (!AdminSafeZones.ChangeLobbyAccess(ref lobby, departure))
+            throw new InvalidOperationException(
+                "The World Authority did not record the respawn departure"
+            );
+        var recorded = new AdminSafeZones.Set(1, 6, [], lobby);
+        string acknowledged = null;
+        var outbox = new List<AdminSafeZones.Queued> { new(departure, Guid.NewGuid()) };
+        if (
+            !AdminSafeZones.FlushOutbox(
+                outbox,
+                (_, _) => throw new TimeoutException(),
+                _ => { },
+                (_, result) => acknowledged = result
+            )
+            || acknowledged != null
+            || outbox.Count != 1
+        )
+            throw new InvalidOperationException("The departure was acknowledged after a timeout");
+        if (
+            AdminSafeZones.FlushOutbox(
+                outbox,
+                (_, _) => JsonSerializer.Serialize(recorded),
+                _ => { },
+                (_, result) => acknowledged = result
+            )
+            || acknowledged == null
+            || outbox.Count != 0
+            || !AdminSafeZones.LobbyExitConfirmed(
+                AdminSafeZones.ReadSet(acknowledged),
+                3,
+                departure
+            )
+            || AdminSafeZones.LobbyExitConfirmed(recorded, 4, departure)
+            || AdminSafeZones.LobbyExitConfirmed(recorded with { Generation = 2 }, 3, departure)
+            || AdminSafeZones.LobbyExitConfirmed(recorded, 3, departure with { Player = 90012 })
+        )
+            throw new InvalidOperationException("Incorrect respawn departure acknowledgement");
+    }
+
+    private static void TeleporterPadLinks()
+    {
+        var empty = AdminSafeZones.ReadSet("""{"Generation":1,"Version":5,"Zones":[]}""");
+        var links = empty.PadLinks ?? new Dictionary<long, long>();
+        var first = new AdminSafeZones.Request("LinkPads", 11, OtherPad: 22);
+        if (!AdminSafeZones.ChangePadLinks(links, first) || AdminSafeZones.ChangePadLinks(links, first))
+            throw new InvalidOperationException("Creating or retrying the link did not preserve the pair");
+
+        var restored = AdminSafeZones.ReadSet(JsonSerializer.Serialize(empty with { PadLinks = links })).PadLinks;
+        if (restored.Count != 2 || restored[11] != 22 || restored[22] != 11)
+            throw new InvalidOperationException("The saved link was not restored in both directions");
+
+        void CheckRefused(AdminSafeZones.Request request)
+        {
+            try
+            {
+                AdminSafeZones.ChangePadLinks(restored, request);
+            }
+            catch (InvalidOperationException)
+            {
+                return;
+            }
+            throw new InvalidOperationException("Conflicting link edit was accepted");
+        }
+
+        CheckRefused(first with { Id = 33 });
+        var unlink = first with { Op = "UnlinkPads", Id = 22, OtherPad = 11 };
+        if (!AdminSafeZones.ChangePadLinks(restored, unlink) || restored.Count != 0)
+            throw new InvalidOperationException("Unlinking the destination left a route behind");
+
+        AdminSafeZones.ChangePadLinks(restored, first with { OtherPad = 33 });
+        CheckRefused(unlink);
+        if (restored.Count != 2 || restored[11] != 33 || restored[33] != 11)
+            throw new InvalidOperationException("The stale unlink changed the newer pair");
+    }
+
     /// <summary>
     /// #1273 (race F31): node A's Set(Z) is applied at the World Authority but its answer is lost, node B's Remove(Z)
     /// follows, then A's outbox retries. The World Authority side is the real command ledger in front of the real set
