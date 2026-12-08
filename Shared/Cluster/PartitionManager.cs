@@ -1254,24 +1254,37 @@ internal sealed class PartitionManager
     /// <summary><c>Func&lt;long[]&gt;</c>: <see cref="BridgeMembers"/>.</summary>
     public const string BridgesSlot = "CometWorks.Cluster.Bridges.v1";
 
+    /// <summary><c>Func&lt;long[]&gt;</c>: <see cref="BridgeCleanup.Moves"/> (SE-2484).</summary>
+    public const string BridgeMovesSlot = "CometWorks.Cluster.BridgeMoves.v1";
+
     /// <summary>An overloaded partition's bridge: why it was looked for ("members" over partition.oversizeMembers,
-    /// "load" over partition.bridgeLoadUs), the cut distance, what PartitionBridges found, and when (local s).</summary>
-    private sealed record Bridge(
+    /// "load" over partition.bridgeLoadUs, "node" for every partition of more than two members while the node's sim
+    /// speed is under bridge.nodeSimSpeed), the cut distance, what PartitionBridges found, when (local s), and since when the
+    /// partition has been overloaded (local s, SE-2484).</summary>
+    internal sealed record Bridge(
         string Reason,
         double CutDistance,
         PartitionBridges.Result Result,
-        double At
+        double At,
+        double Since
     );
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, Bridge> m_bridges =
         new System.Collections.Concurrent.ConcurrentDictionary<ulong, Bridge>();
     private int m_bridgeRunning;
 
+    // SE-2484: since when each partition has been overloaded, local s. Game thread.
+    private readonly Dictionary<ulong, double> m_overloadedSince = new Dictionary<ulong, double>();
+
     internal void InstallSlots()
     {
         AppDomain.CurrentDomain.SetData(GridCostSlot, (Func<long, double>)MemberCostUs);
         AppDomain.CurrentDomain.SetData(BridgesSlot, (Func<long[]>)BridgeMembers);
+        AppDomain.CurrentDomain.SetData(BridgeMovesSlot, (Func<long[]>)BridgeCleanup.Moves);
     }
+
+    /// <summary>SE-2484: the current bridges by partition, as of the last report. Any thread.</summary>
+    internal IEnumerable<KeyValuePair<ulong, Bridge>> Bridges() => m_bridges;
 
     /// <summary>SE-2483: the bridge members of this node's overloaded partitions, as of the last report. Any thread.</summary>
     public long[] BridgeMembers() =>
@@ -1284,7 +1297,7 @@ internal sealed class PartitionManager
         PartitionBridges.Result found = bridge.Result;
         return string.Format(
             CultureInfo.InvariantCulture,
-            "{{\"reason\":\"{0}\",\"cutDistance\":{1:R},\"members\":[{2}],\"cores\":[{3}],\"keep\":{{\"members\":{4},\"us\":{5}}},\"shed\":{{\"members\":{6},\"us\":{7}}},\"ageS\":{8:R}}}",
+            "{{\"reason\":\"{0}\",\"cutDistance\":{1:R},\"members\":[{2}],\"cores\":[{3}],\"keep\":{{\"members\":{4},\"us\":{5}}},\"shed\":{{\"members\":{6},\"us\":{7}}},\"ageS\":{8:R},\"move\":[{9}],\"overloadedS\":{10:R}}}",
             bridge.Reason,
             bridge.CutDistance,
             string.Join(',', found.Members),
@@ -1293,7 +1306,9 @@ internal sealed class PartitionManager
             (long)Math.Round(found.Keep.CostUs),
             found.Shed.Members,
             (long)Math.Round(found.Shed.CostUs),
-            Math.Round(ClusterRuntime.LocalMilliseconds / 1000.0 - bridge.At, 1)
+            Math.Round(ClusterRuntime.LocalMilliseconds / 1000.0 - bridge.At, 1),
+            string.Join(',', found.Move),
+            Math.Round(ClusterRuntime.LocalMilliseconds / 1000.0 - bridge.Since, 1)
         );
     }
 
@@ -1316,6 +1331,21 @@ internal sealed class PartitionManager
             else if (loadUs > 0 && SimLoadUs(partition.Id) > loadUs)
                 overloaded[partition.Id] = "load";
         }
+        // SE-2484: on a slow node every partition that a cut could split (a cut leaves a core on either side), by the
+        // node's sim speed rather than its own size or load. Its costliest partition alone is not enough: a compact
+        // base with no bridge often is, and the node would stay slow with every other partition left whole.
+        double? slowSince = BridgeCleanup.NodeSlowSince;
+        if (slowSince != null)
+            foreach (Partition partition in evaluated)
+                if (partition.Members.Count > 2 && !overloaded.ContainsKey(partition.Id))
+                    overloaded[partition.Id] = "node";
+        foreach (ulong id in overloaded.Keys)
+            if (!m_overloadedSince.ContainsKey(id))
+                m_overloadedSince[id] = overloaded[id] == "node" ? slowSince.Value : now;
+        foreach (
+            ulong gone in m_overloadedSince.Keys.Where(id => !overloaded.ContainsKey(id)).ToArray()
+        )
+            m_overloadedSince.Remove(gone);
         foreach (ulong gone in m_bridges.Keys.Where(id => !overloaded.ContainsKey(id)).ToArray())
             m_bridges.TryRemove(gone, out _);
         Partition[] due = evaluated
@@ -1334,6 +1364,7 @@ internal sealed class PartitionManager
         double split = SplitDistance(sync);
         double floor = m_membership.OversizeSplitFloor;
         Dictionary<long, double> costs = Volatile.Read(ref m_memberCostUs);
+        BridgeCleanup.Classifier classify = BridgeCleanup.Classify();
         var work = due.Select(partition =>
             {
                 Dictionary<long, MyEntity> entities = new Dictionary<long, MyEntity>();
@@ -1348,6 +1379,8 @@ internal sealed class PartitionManager
                 return (
                     partition.Id,
                     Reason: reason,
+                    Since: m_overloadedSince[partition.Id],
+                    Kinds: entities.ToDictionary(x => x.Key, x => classify(x.Value)),
                     // The distance the split pass would cut it at: the oversize floor for a partition over the
                     // member cap (PartitionMembership.SplitGroups), the split distance otherwise.
                     Cut: reason == "members" && floor > sync && floor < split ? floor : split,
@@ -1382,17 +1415,21 @@ internal sealed class PartitionManager
                         item.Members,
                         id => costs.TryGetValue(id, out double us) ? us : 0,
                         item.Cut,
-                        item.Reason == "members"
+                        item.Reason == "members",
+                        id =>
+                            item.Kinds.TryGetValue(id, out PartitionBridges.CutKind kind)
+                                ? kind
+                                : PartitionBridges.CutKind.Fixed
                     );
                     double ms = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
                     m_bridges.TryGetValue(item.Id, out Bridge before);
-                    m_bridges[item.Id] = new Bridge(item.Reason, item.Cut, found, now);
+                    m_bridges[item.Id] = new Bridge(item.Reason, item.Cut, found, now, item.Since);
                     // One line when a partition's bridge set changes, with what it cost to find.
                     if (before == null || !before.Result.Members.SequenceEqual(found.Members))
                         VRage.Utils.MyLog.Default?.WriteLineAndConsole(
                             string.Format(
                                 CultureInfo.InvariantCulture,
-                                "[ClusterPlugin] partition_bridge partition={0} reason={1} cutM={2:F0} members={3} bridge={4} keep={5} shed={6} computeMs={7:F1}",
+                                "[ClusterPlugin] partition_bridge partition={0} reason={1} cutM={2:F0} members={3} bridge={4} keep={5} shed={6} computeMs={7:F1} move={8}",
                                 item.Id,
                                 item.Reason,
                                 item.Cut,
@@ -1400,7 +1437,8 @@ internal sealed class PartitionManager
                                 found.Members.Length == 0 ? "-" : string.Join(',', found.Members),
                                 found.Keep.Members,
                                 found.Shed.Members,
-                                ms
+                                ms,
+                                found.Move.Length == 0 ? "-" : string.Join(',', found.Move)
                             )
                         );
                 }
