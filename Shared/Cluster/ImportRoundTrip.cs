@@ -1612,8 +1612,19 @@ internal static class ImportRoundTrip
     private static void NormalizeNumber(XObject value)
     {
         string text = value is XAttribute attribute ? attribute.Value : ((XElement)value).Value;
-        if (!text.Contains('.') && !text.Contains('E') && !text.Contains('e'))
+        string normalized = NormalizeNumberText(text);
+        if (text == normalized)
             return;
+        if (value is XAttribute targetAttribute)
+            targetAttribute.Value = normalized;
+        else
+            ((XElement)value).Value = normalized;
+    }
+
+    private static string NormalizeNumberText(string text)
+    {
+        if (!text.Contains('.') && !text.Contains('E') && !text.Contains('e'))
+            return text;
         if (
             !double.TryParse(
                 text,
@@ -1622,12 +1633,8 @@ internal static class ImportRoundTrip
                 out double number
             )
         )
-            return;
-        string normalized = Math.Round(number, 5).ToString("0.#####", CultureInfo.InvariantCulture);
-        if (value is XAttribute targetAttribute)
-            targetAttribute.Value = normalized;
-        else
-            ((XElement)value).Value = normalized;
+            return text;
+        return Math.Round(number, 5).ToString("0.#####", CultureInfo.InvariantCulture);
     }
 
     // The comparison walks text, so every number had to agree character for character, and one class
@@ -2057,12 +2064,26 @@ internal static class ImportRoundTrip
     {
         if (
             left.Name == "Amount"
-            && IsOreStack(left.Parent)
-            && IsOreStack(right.Parent)
-            && StackAmount(left.Parent) is decimal a
-            && StackAmount(right.Parent) is decimal b
+            && (
+                left.Parent?.Name == "MyObjectBuilder_InventoryItem"
+                || right.Parent?.Name == "MyObjectBuilder_InventoryItem"
+            )
         )
-            return a == b || (a >= 0 && b >= 0 && Math.Abs(a - b) < InventoryAmountCutoff);
+        {
+            if (
+                IsOreStack(left.Parent)
+                && IsOreStack(right.Parent)
+                && StackAmount(left.Parent) is decimal a
+                && StackAmount(right.Parent) is decimal b
+            )
+                return a == b || (a >= 0 && b >= 0 && Math.Abs(a - b) < InventoryAmountCutoff);
+            return ValuesEqual(
+                NormalizeNumberText(left.Value),
+                NormalizeNumberText(right.Value),
+                EpsilonFor(path),
+                RelativeFor(path)
+            );
+        }
         return ValuesEqual(left.Value, right.Value, EpsilonFor(path), RelativeFor(path));
     }
 

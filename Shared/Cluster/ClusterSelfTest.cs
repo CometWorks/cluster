@@ -4150,6 +4150,7 @@ internal static partial class ClusterSelfTest
             (iron, Item("Iron", "25.01"), false),
             (Item("Iron", "10000000"), Item("Iron", "10000000.02"), false),
             (Item("Iron", "25", "Ingot"), Item("Iron", "25.009", "Ingot"), false),
+            (Item("Iron", "1", "Ingot"), Item("Iron", "1.000024", "Ingot"), true),
             (Item("Iron", "0.009") + Item("Iron", "0.015"), Item("Iron", "0.015"), true),
             (
                 Item("Iron", "0.009") + Item("Iron", "0.015"),
