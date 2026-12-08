@@ -69,14 +69,20 @@ routes, under the same error handling.
 SE-2483. Each partition row of `GET /cluster/partitions` (and of the `post-commit partitions` log line) carries:
 
 - `cost`: the partition's costliest members, costliest first, at most `partition.costTop` (10), each `{"id": entity, "us": n}`. `us` is the member's measured simulation cost on this node in microseconds per wall-clock second, smoothed over about 10 s like `simLoadUs`: the time of its own update calls, its blocks', subparts' and game logic components' such as a programmable block's script (charged to the grid since SE-2483), and its share of the physics step if its body is active. Members under 1 us/s are left out. The rows add up to less than `simLoadUs`, which also spreads the node's unattributed background over the members by count.
-- `bridge`: `null`, unless the partition has more than `partition.oversizeMembers` members (`"reason": "members"`) or more than `partition.bridgeLoadUs` sim-us/s (`"reason": "load"`). Then it holds the fewest members whose removal lets the partition split:
+- `bridge`: `null`, unless the partition has more than `partition.oversizeMembers` members (`"reason": "members"`), more than `partition.bridgeLoadUs` sim-us/s (`"reason": "load"`), or has more than two members while the node's sim speed (a ~30 s mean) is under `bridge.nodeSimSpeed` (`"reason": "node"`, SE-2484). Then it holds the fewest members whose removal lets the partition split:
   - `cutDistance`: the gap, in metres, at which the split pass would cut it: the oversize floor D + `partition.margin` (4000 m at the defaults) for `members`, the split distance (12000 m) for `load`.
   - `members`: the members to remove, sorted. Attached grids count as one, and all of them are listed. Empty when no set of at most 8 does it, or when the partition is not connected at that distance and splits by itself.
+  - `move` (SE-2484): the members of `members` that belong to a player, sorted. They are moved, never removed. Empty when the cut needs none.
   - `cores`: the heaviest member of each of the two cores the cut separates. The first is the partition's heaviest, and its side is `keep`.
   - `keep` and `shed`: `{"members": n, "us": n}` of the heaviest side after the removal and of everything else outside the cut.
   - `ageS`: seconds since it was computed. It is computed again once `partition.bridgeSeconds` (30) old, off the game thread.
+  - `overloadedS` (SE-2484): seconds since the partition became overloaded (for `node`, since the node became slow).
 
-  The cut is a minimum vertex cut between the heaviest member and each of the 8 heaviest members out of its reach at `cutDistance`. Of those, the cut with the largest lighter side per removed member wins, by member count for `members` and by cost for `load`. A partition logs `partition_bridge partition=<id> reason=<r> cutM=<m> members=<n> bridge=<ids or -> keep=<n> shed=<n> computeMs=<ms>` when its bridge set changes. `Test/PartitionBridges` checks the cut offline on the SE-2456 Moon partition, where it finds the two parked drones that held two bases together at 4000 m.
+  The cut is a minimum vertex cut between the heaviest member and each of the 8 heaviest members out of its reach at `cutDistance`. Of those, the cut with the largest lighter side per removed member wins, by member count for `members` and by cost for `load` and `node`. A partition logs `partition_bridge partition=<id> reason=<r> cutM=<m> members=<n> bridge=<ids or -> keep=<n> shed=<n> computeMs=<ms> move=<ids or ->` when its bridge set changes.
+
+  Since SE-2484 the cut knows what may happen to each member (`BridgeCleanup.KindOf`). A grid of an NPC, a grid with no owner, and a grid of a `bridge.removeFactions` faction may be removed. That list holds OAB, the abandoned ships' faction, which the NPC sweep keeps because it is not a default faction. A player's grid may be moved. Nothing else is ever cut: a kept grid (a trade station, a kept faction's, an ownerless static one a player built or with a block of `cleanup.unownedStaticKeepBlocks`), a seated or controlled grid, a grid with a player or viewed camera within `bridge.playerRadius` (200 m, bots don't count), a grid mid-handover or in its import grace, a lobby grid, a global encounter's grid, a character. Attached grids take the strictest kind among them. The search takes a cut of removable grids whenever one of at most 8 exists. Only when none does, it allows players' grids: the fewest grids first, and of those the cut with the fewest players' grids.
+
+  Under load the node acts on the cut (`Shared/Cluster/BridgeCleanup.cs`, `bridge.cleanup`, default on). Once a partition it owns has been overloaded for `bridge.triggerSeconds` (300), every `bridge.removeSeconds` (60) it removes the physical groups of the cut's removable members, at most `bridge.removeMaxGroups` (5) a pass, the longest unvisited first. Each group is checked again first. Grid Backups gets a copy through its `BackupGridsManuallyWithBuilders` entry point; without one nothing goes (`bridge.needsBackup`). Then the `CometWorks.Cluster.BeforeBridgeRemove.v1` delegate gets the group's grid ids, and the grids close. Each removal logs `bridge cleanup removed grid <id> '<name>' (<n> grid(s), <n> blocks) at <x,y,z> of partition <id> (<reason>, overloaded <s>s): kind <kind>, unvisited <s>s, backup <yes|no>, hook <yes|no>`. A group that stays logs `bridge cleanup kept bridge grid(s): <reason> <count>, ...` when the reasons change. `Test/bridge_cleanup_scenario.py` (P2-BRIDGE-CLEANUP) checks it on a real node with seconds for the timers. `Test/PartitionBridges` checks the cut offline on the SE-2456 Moon partition, where it finds the two parked drones that held two bases together at 4000 m.
 
 The registry parses both as `PartitionInfo.Cost` and `PartitionInfo.Bridge` (`ClusterRegistry/PartitionReport.cs`). Plugins on the node read them in-process through AppDomain data slots, without referencing the cluster assembly:
 
@@ -84,8 +90,15 @@ The registry parses both as `PartitionInfo.Cost` and `PartitionInfo.Bridge` (`Cl
 | --- | --- | --- |
 | `CometWorks.Cluster.GridCost.v1` | `Func<long, double>` | an entity's `us` as above, -1 when it is not a partition member on this node or not sampled yet |
 | `CometWorks.Cluster.Bridges.v1` | `Func<long[]>` | the `bridge.members` of every partition on this node that has a bridge |
+| `CometWorks.Cluster.BridgeMoves.v1` | `Func<long[]>` | SE-2484: the top-level grids of the `bridge.move` members of the partitions this node owns and acts on (overloaded for `bridge.triggerSeconds`, `bridge.cleanup` on), sorted; refreshed every `bridge.removeSeconds`. The Octahedron plugin moves them into their owners' Hangars (SE-2486). |
 
-Both answer from the last report and can be called from any thread.
+They answer from the last report or removal pass and can be called from any thread.
+
+Another plugin can set one slot for the cluster to call:
+
+| Slot | Delegate | Called |
+| --- | --- | --- |
+| `CometWorks.Cluster.BeforeBridgeRemove.v1` | `Action<long[]>` | SE-2484: on the game thread with the ids of every grid of a group, right before the cluster closes them as bridge grids, after the Grid Backups copy. The grids are still there. The Octahedron plugin pays the player who abandoned an OAB grid from it. An exception is logged and the removal goes on. |
 
 ## Saves
 
