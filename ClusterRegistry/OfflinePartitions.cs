@@ -67,6 +67,11 @@ internal sealed class OfflinePartition
     /// ledger. Only in the table the nodes poll, never stored: null in the registry state, and in the table while not known.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OfflineUsage[]? Usage { get; set; }
+
+    /// <summary>SE-2477: the grids' safe zones that were on (<see cref="OfflineSafeZone.All"/>), for the World Authority's safe
+    /// zone ledger. Like <see cref="Usage"/>, only in the table the nodes poll.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OfflineSafeZone[]? SafeZones { get; set; }
 }
 
 internal sealed record OfflineRequest(
@@ -717,6 +722,7 @@ internal sealed partial class GatewayRegistry
             Npc = row.Npc,
             Encounters = row.Encounters,
             Usage = OfflineUsage.Total(row.Grids),
+            SafeZones = OfflineSafeZone.All(row.Grids),
         };
 }
 
