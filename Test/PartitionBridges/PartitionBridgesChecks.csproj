@@ -15,5 +15,6 @@
     <Compile Include="../../Shared/Cluster/MemberCosts.cs" Link="MemberCosts.cs" />
     <Compile Include="../../Shared/Cluster/PartitionMembership.cs" Link="PartitionMembership.cs" />
     <None Include="moon-153666.csv" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="moon-153666-kinds.csv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
