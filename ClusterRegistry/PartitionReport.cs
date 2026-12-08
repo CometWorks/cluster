@@ -88,10 +88,13 @@ internal sealed record MemberCost(
 );
 
 /// <summary>SE-2483: the bridge of an overloaded partition (Shared/Cluster/PartitionBridges.cs). <see cref="Reason"/> is
-/// "members" or "load"; <see cref="Members"/> the members to remove, empty when no cut of at most 8 grids (an attached
-/// group counting as one) was found; <see cref="Cores"/> the heaviest member of the two sides it separates;
+/// "members", "load" or (SE-2484) "node"; <see cref="Members"/> the members to remove, empty when no cut of at most 8 grids
+/// (an attached group counting as one) was found; <see cref="Move"/> (SE-2484) those of them that are a player's (moved,
+/// never removed), empty when the cut needs none; <see cref="Cores"/> the heaviest member of the two sides it separates;
 /// <see cref="Keep"/> and <see cref="Shed"/> what the split would leave on the heaviest core's side and elsewhere.
-/// <see cref="AgeS"/>: seconds since it was computed (at most partition.bridgeSeconds plus a report interval).</summary>
+/// <see cref="AgeS"/>: seconds since it was computed (at most partition.bridgeSeconds plus a report interval);
+/// <see cref="OverloadedS"/> (SE-2484): seconds the partition has been overloaded. Move and OverloadedS are null from
+/// a node that predates them.</summary>
 internal sealed record PartitionBridge(
     [property: JsonPropertyName("reason")] string Reason,
     [property: JsonPropertyName("cutDistance")] double CutDistance,
@@ -99,7 +102,9 @@ internal sealed record PartitionBridge(
     [property: JsonPropertyName("cores")] long[] Cores,
     [property: JsonPropertyName("keep")] BridgeSide Keep,
     [property: JsonPropertyName("shed")] BridgeSide Shed,
-    [property: JsonPropertyName("ageS")] double AgeS
+    [property: JsonPropertyName("ageS")] double AgeS,
+    [property: JsonPropertyName("move")] long[]? Move = null,
+    [property: JsonPropertyName("overloadedS")] double? OverloadedS = null
 );
 
 internal sealed record BridgeSide(
