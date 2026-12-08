@@ -30,6 +30,7 @@ namespace ClusterPlugin;
 ///     RespawnRegistryService.RouteExactRespawn);
 ///   * SE-2021: the rows' block-limit usage per builder, which the PCU ledger adds to every node's
 ///     verdicts (PcuLedgerService), since the game took it off the limits when the grids closed.
+///   * SE-2477: the rows' safe zones that were on, which the safe zone ledger lists (SafeZoneLedgerService).
 ///
 /// On every node it is the client for "please load this offline partition" (spawn, view).
 /// </summary>
@@ -46,6 +47,8 @@ public static class OfflinePartitionService
     private static ClusterRespawnPoint[] m_respawns = Array.Empty<ClusterRespawnPoint>();
     private static BuilderUsage[] m_usage = Array.Empty<BuilderUsage>();
     private static int m_usageUnknown;
+    private static SafeZoneLedgerService.Zone[] m_safeZones =
+        Array.Empty<SafeZoneLedgerService.Zone>();
 
     /// <summary>Antennas of rows that just ended, published until the loading node's own report has had
     /// time to replace them (local milliseconds deadline).</summary>
@@ -93,6 +96,13 @@ public static class OfflinePartitionService
     {
         lock (Sync)
             return (m_usage, m_usageUnknown);
+    }
+
+    /// <summary>SE-2477: the safe zones that were on at the freeze, of every offline row that knows them.</summary>
+    internal static SafeZoneLedgerService.Zone[] SafeZones()
+    {
+        lock (Sync)
+            return m_safeZones;
     }
 
     public static void Install()
@@ -240,6 +250,7 @@ public static class OfflinePartitionService
             var respawns = new List<ClusterRespawnPoint>();
             var usage = new List<BuilderUsage>();
             int usageUnknown = 0;
+            var safeZones = new List<SafeZoneLedgerService.Zone>();
             foreach (JsonElement row in root.GetProperty("Partitions").EnumerateArray())
             {
                 ulong partition = row.GetProperty("Partition").GetUInt64();
@@ -298,6 +309,26 @@ public static class OfflinePartitionService
                         "[ClusterPlugin] offline partition "
                             + partition
                             + " block usage unreadable: "
+                            + SecretRedactor.Redact(exception.Message)
+                    );
+                }
+                try
+                {
+                    if (
+                        row.TryGetProperty("SafeZones", out JsonElement zonesJson)
+                        && zonesJson.ValueKind == JsonValueKind.Array
+                    )
+                        safeZones.AddRange(
+                            zonesJson.Deserialize<SafeZoneLedgerService.Zone[]>()
+                                ?? Array.Empty<SafeZoneLedgerService.Zone>()
+                        );
+                }
+                catch (Exception exception)
+                {
+                    Console.WriteLine(
+                        "[ClusterPlugin] offline partition "
+                            + partition
+                            + " safe zones unreadable: "
                             + SecretRedactor.Redact(exception.Message)
                     );
                 }
@@ -401,6 +432,7 @@ public static class OfflinePartitionService
                     .ToArray();
                 m_usage = usage.ToArray();
                 m_usageUnknown = usageUnknown;
+                m_safeZones = safeZones.ToArray();
                 m_revision = revision;
             }
             AntennaGraphService.RequestPublish();
