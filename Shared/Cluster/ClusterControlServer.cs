@@ -1205,7 +1205,7 @@ internal sealed partial class ClusterControlServer
                     throw new InvalidOperationException(
                         "shutdown-notice is sent at the World Authority"
                     );
-                bool accepted = ChatAuthorityPatch.SendFromControl(Sync.MyId, noticeText);
+                bool accepted = ChatAuthorityPatch.SendAnnouncement(noticeText);
                 Write(
                     context,
                     200,
