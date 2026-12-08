@@ -690,6 +690,7 @@ public static class ClusterRuntime
         StorePaymentJournal.Install();
         MyContractPatch.Install();
         MyFactionCollectionPatch.Install();
+        EconomyStations.Install();
         ReplicationServerPatch.ClusterAuthorityGeneration = () => AuthorityGeneration;
         WorldAuthorityCheckpointPatch.Install();
         AuthorizeRegistryClient(m_registryClient);
@@ -1794,6 +1795,7 @@ public static class ClusterRuntime
         ContractLedger.Update();
         StationContractOffers.Update();
         MyFactionCollectionPatch.Update();
+        EconomyStations.Update();
         PositionRegistryService.Update();
         OfflinePartitionService.Update(); // T-0193: the World Authority's offline table poll and player wake pass
         NpcCensusService.Update(); // #1354: the cluster-wide NPC census, polled every 5 s
