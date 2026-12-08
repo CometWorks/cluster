@@ -2587,6 +2587,67 @@ def offline_grid_groups(bench):
     print(f"[SE-2492] {json.dumps(facts)}", flush=True)
     bench.exercised(**{label: partition for label, partition in partitions.items()})
 
+
+def offline_safe_zones(bench):
+    """SE-2477: every node lists a player's safe zone that is on, wherever it is: on another node, offline, woken elsewhere.
+
+    A plugin caps the zones per player or faction over the whole cluster (Octahedron), so a node must count the zones the
+    other nodes hold and those the offline partitions held at their freeze. Each node reports its zones to the World
+    Authority, the offline row carries the grids' zones, and the World Authority merges both. Every zone counts once:
+    by its block id, also while the loading node already reports a woken zone and the row has not dropped yet.
+    """
+    api, grid, _block, partition, _ = _call_fixture(bench, zone=True, take_offline=False)
+    owner = _client_identity(bench)
+    views = {}
+
+    def ledger(node):
+        views[node] = bench.cluster.node(node, "/safe-zone-ledger")
+        return views[node]
+
+    def zones(node, where):
+        """The fixture's zones the node lists: its own (local), or the merge's under each origin"""
+        view = ledger(node)
+        if where == "local":
+            return [z for z in view["local"] if z["o"] == owner]
+        return [z for row in view["status"]["nodes"] if row["origin"] == where for z in row["zones"] if z["o"] == owner]
+
+    def remote(node):
+        return [z for z in ledger(node)["remote"] if z["owner"] == owner]
+
+    seen = _poll(lambda: len(zones("node-1", "local")) == 1 and len(remote("node-2")) == 1 or None, 30)
+    _require(bench, "node-1 has the zone, node-2 lists it through node-1's report", bool(seen), json.dumps(views))
+    block = zones("node-1", "local")[0]["i"]
+    bench.check("node-2 has it under node-1", [z["i"] for z in zones("node-2", "node-1")] == [block], json.dumps(views))
+
+    for node in _nodes(bench):
+        _put_config(bench, node, {"offline.wakeMeters": "0", "offline.leadSeconds": "0", "offline.quietMeters": "0"})
+    _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0",
+                                  "offline.settleFrames": "0"})
+    row = _poll(lambda: _offline_row(bench, partition), 120)
+    _require(bench, "the fixture's partition went offline", bool(row), str(partition))
+    _put_config(bench, "node-1", {"offline.enabled": "false"})
+    bench.check("the offline row carries the zone", [z["i"] for z in row.get("SafeZones") or []] == [block],
+                json.dumps(row.get("SafeZones")))
+    asleep = {node: _poll(lambda node=node: [z["block"] for z in remote(node)] == [block] and not zones(node, "local") or None,
+                          30) for node in ("node-1", "node-2")}
+    bench.check("both nodes list the sleeping zone once, from the offline row", all(asleep.values()), json.dumps(views))
+    bench.check("under the offline origin", [z["i"] for z in zones("node-2", "offline:partitions")] == [block],
+                json.dumps(views.get("node-2")))
+
+    bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node=node-2&reason=remote")
+    woken = _poll(lambda: _offline_row(bench, partition) is None and _owner_of(bench, grid), 120)
+    _require(bench, "the partition woke", bool(woken), str(partition))
+    back = _poll(lambda: len(zones("node-2", "local")) == 1 and [z["block"] for z in remote("node-1")] == [block]
+                 and not zones("node-1", "offline:partitions") or None, 60)
+    bench.check("after the wake node-2 has the zone, node-1 lists it once, the offline origin is empty", bool(back),
+                json.dumps(views))
+    numbers = {"owner": owner, "block": block, "row": row.get("SafeZones"), "node": woken,
+               "views": {node: view["status"] for node, view in views.items()}}
+    bench.record("offline-safe-zones", numbers)
+    print(f"[SE-2477] {json.dumps(numbers)}", flush=True)
+    bench.exercised(grid=grid, partition=partition, block=block)
+
+
 SCENARIOS_OFFLINE.update({
     "P2-OFF-CALL-TERMINAL": (p2_off_call_terminal, "offline radio terminal, caller-node wake, pin and sweep lifecycle", "3"),
     "P2-OFF-CALL-RC": (p2_off_call_rc, "offline dynamic drone radio control, raw client driving and presence", "3"),
@@ -2621,4 +2682,5 @@ SCENARIOS_OFFLINE.update({
     "OFF-GAS-IDLE": (offline_gas_idle, "native gas generator standby shares the actual grid power budget", "2"),
     "OFF-PCU": (offline_pcu, "SE-2021: an offline partition's grids count against their builders' PCU limit on every node", "3"),
     "OFF-GRID-GROUPS": (offline_grid_groups, "SE-2492: an offline row's grids carry their mechanical group: docked ships apart, a piston's head with its base", "3"),
+    "OFF-SZ": (offline_safe_zones, "SE-2477: every node lists a player's safe zones that are on, on other nodes and offline", "3"),
 })
