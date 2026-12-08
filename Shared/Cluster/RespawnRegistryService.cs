@@ -168,6 +168,13 @@ public static class RespawnRegistryService
         }
     }
 
+    // Requests vanilla answers on this node, without arbitrating a medical room. The medical screen's planet entries
+    // send the planet's entity id with no ship, and NewIdentity only once the identity has done its first spawn. A
+    // planet is not a medical room, so arbitration would never find it and the request would sit pending until its
+    // deadline; vanilla instead picks the planet's respawn ship and lands it there.
+    internal static bool SpawnsLocally(MyPlayerCollection.RespawnMsg msg, Func<long, bool> isPlanet) =>
+        msg.NewIdentity || msg.RespawnEntityId <= 0 || isPlanet(msg.RespawnEntityId);
+
     public static bool RouteExactRespawn(MyPlayerCollection.RespawnMsg msg)
     {
         if (!ClusterRuntime.IsClustered || ClusterRuntime.IsWorldAuthority)
@@ -180,7 +187,7 @@ public static class RespawnRegistryService
         ulong userId = MyEventContext.Current.Sender.Value;
         if (RejectLobbyRespawn(userId, msg.PlayerSerialId, msg.RespawnEntityId))
             return false;
-        if (msg.NewIdentity || msg.RespawnEntityId <= 0)
+        if (SpawnsLocally(msg, id => MyEntities.GetEntityById(id) is MyPlanet))
             return true;
         bool remote = false;
         Guid operationId = Guid.NewGuid();
