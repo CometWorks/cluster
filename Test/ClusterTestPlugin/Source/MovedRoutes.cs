@@ -1339,6 +1339,34 @@ internal static class MovedRoutes
                 return;
             }
         );
+        // SE-2477: the safe zone ledger as this node sees it: its own zones live, the others' and the offline ones merged
+        TestRoutes.Add(
+            "GET",
+            "/safe-zone-ledger",
+            (context, path) =>
+            {
+                string result = Invoke(() =>
+                    JsonSerializer.Serialize(
+                        new
+                        {
+                            local = SafeZoneLedgerService.Local(),
+                            remote = SafeZoneLedgerService
+                                .Remote()
+                                .Select(zone => new
+                                {
+                                    block = zone.Block,
+                                    owner = zone.Owner,
+                                    builder = zone.Builder,
+                                })
+                                .ToArray(),
+                            status = SafeZoneLedgerService.Status(),
+                        }
+                    )
+                );
+                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
+                return;
+            }
+        );
         TestRoutes.Add(
             "GET",
             "/pcu-test-status",
