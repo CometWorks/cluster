@@ -1757,6 +1757,7 @@ public static class ClusterRuntime
         if (IsClustered)
             ClientDiagnostics.Update();
         GridListCommand.Update();
+        LobbyCommand.Update();
         AdminMenuService.Update();
         JumpObstacleService.Update();
         WatchGameThreadExit();

@@ -7493,6 +7493,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && context.Request.HttpMethod == "GET"
+                && path.Equals("/registry/lobby-landing", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                // !lobby on a node that does not serve the lobby station: where its owner lands guests.
+                if (_registry.AccessLobbyLanding() is { } lobbyLanding)
+                    WriteJson(context, 200, new { x = lobbyLanding.X, y = lobbyLanding.Y, z = lobbyLanding.Z });
+                else
+                    WriteJson(context, 404, new { error = "The lobby is not ready." });
+                return;
+            }
+            if (
+                _registry != null
                 && context.Request.HttpMethod == "POST"
                 && path.Equals("/registry/teleport-intents", StringComparison.OrdinalIgnoreCase)
             )
