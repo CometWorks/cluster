@@ -109,6 +109,8 @@ internal static partial class ClusterSelfTest
         ("prepare-scope", PrepareScopeRules),
         ("admin-safezone-retry", AdminSafeZoneRetry),
         ("lobby-entry", LobbyEntry),
+        ("lobby-respawn-departure", LobbyRespawnDeparture),
+        ("teleporter-pad-links", TeleporterPadLinks),
         ("ship-storage-takes", ShipStorageTakes),
         ("ship-storage-retry", ShipStorageRetry),
         ("mod-channel-v1", ModChannelV1Rules),

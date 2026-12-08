@@ -1,0 +1,496 @@
+"""SE-2484: under load, the node removes the abandoned, ownerless and NPC grids that hold a partition together.
+
+    python Test/bridge_cleanup_scenario.py [GRID_BACKUPS_REPO]   (Test/'s virtualenv, host.env done)
+
+WA + node-1, no client. Five probe grids far out, in a row: A and A2 150 m apart, a bridge grid 2.6 km on, then B and
+B2. Gaps under the merge distance (3000 m) chain them into one partition, while A and B are 5.2 km apart. A and B spin,
+so their physics share makes them the measured cores; the rest are static. Once they are one partition,
+partition.oversizeMembers=3 puts it over the member cap, and the bridge grid is the cut at the 4000 m floor. The cap is
+off while grids join (SE-2389: no plain merge over the cap). Short timers:
+partition.bridgeSeconds=1, bridge.triggerSeconds=2, bridge.removeSeconds=1. The balancer's saturated-node shed
+(SaturatedNodeLoad, SE-2388) is off: the cleanup acts on the node's own report, never through a balancer move.
+
+Without GRID_BACKUPS_REPO no Grid Backups is loaded and bridge.needsBackup is off. With it (a CometWorks/grid-backups
+checkout, built and loaded as in grid_backups_scenario.py, its own scans off) bridge.needsBackup is on, and every
+removed grid must have a Manual backup of its own.
+The bridge grid's owner changes between the steps:
+
+1. a player's: the cut is a move ("move" in the report, the BridgeMoves slot lists it), never removed;
+2. SPRT's, kept by npc.sweepKeepFactions and not in bridge.removeFactions: never cut, no bridge members;
+3. SPRT in bridge.removeFactions (as OAB is), bridge.cleanup off: the cut is a removal, but nothing goes (the
+   behavior without the feature); without Grid Backups, also bridge.cleanup on with bridge.needsBackup: nothing goes,
+   "no Grid Backups copy";
+4. bridge.cleanup on, a person 100 m from the bridge grid: not cut while they are there;
+5. the person gone: the bridge grid goes, the BeforeBridgeRemove hook sees it before it closes, and the partition
+   splits into A, A2 and B, B2;
+6. an ownerless static grid where the bridge was: it chains them again, and goes too;
+7. the node trigger alone: no member or load threshold, the node's sim speed held at 0.5 (save-test override): the
+   partition gets a "node" bridge and another such grid goes.
+Prints a pass/fail line per check and the timings.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from datetime import datetime, timezone
+
+import bench as bench_module
+from cluster import ClusterError
+from scenarios_core import _lines, _partitions
+from scenarios_wa_ops import _poll
+
+GRID_BACKUPS = len(sys.argv) > 1
+if GRID_BACKUPS:
+    import grid_backups_scenario as backups_module  # reads the repo from sys.argv[1]
+
+    # Only the bridge cleanup's own backups: no scans of their own
+    backups_module.CONFIG.update(
+        {
+            "ScanIntervalSeconds": 3600,
+            "BackupNobodyGrids": False,
+            "BackupNpcGrids": False,
+            "ClusterSettleSeconds": 0,
+        }
+    )
+
+NODE = "node-1"
+X = 620_000.0
+LAYOUT = (("A", 0), ("A2", 150), ("bridge", 2600), ("B", 5200), ("B2", 5350))
+QUIET = (
+    8  # s a grid that must stay is watched: four removal passes, past the trigger time
+)
+
+
+def spawn(bench, x: float, owner: int | None, core: bool = False) -> int:
+    query = f"x={X + x}&y=0&z=0&blocks=8" + (
+        "&static=false&spin=0.5" if core else "&static=true"
+    )
+    if owner is not None:
+        query += f"&npc=true&owner={owner}"
+    return int(bench.cluster.node(NODE, "/trash-test-spawn?" + query, "POST")["grid"])
+
+
+def rows(bench) -> list[dict]:
+    return _partitions(bench, NODE)
+
+
+def row_with(bench, *grids: int) -> dict | None:
+    for row in rows(bench):
+        if set(grids) <= {m["id"] for m in row["members"]}:
+            return row
+    return None
+
+
+def present(bench, grid: int) -> bool:
+    return any(grid == m["id"] for row in rows(bench) for m in row["members"])
+
+
+def slots(bench, grid: int) -> dict:
+    return bench.cluster.node(NODE, f"/test-grid-cost?entities={grid}")
+
+
+def backup_of(bench, grid: int) -> list[str]:
+    """Grid Backups' copies of the grid, by its folder <name>_<id> in the store (anywhere under the cluster root)"""
+    return [
+        str(p)
+        for p in bench.cluster.config.root.rglob(f"*_{grid}")
+        if p.is_dir() and any(p.glob("*.sbc"))
+    ]
+
+
+def check_backup(bench, grid: int, what: str) -> None:
+    if not GRID_BACKUPS:
+        return
+    found = _poll(lambda: backup_of(bench, grid) or None, 30, 1) or []
+    saved = _lines(bench, NODE, rf"Grid backup saved.*_{grid}/")
+    bench.record(f"backup-{grid}", {"folders": found, "lines": saved})
+    bench.check(
+        f"{what}: Grid Backups has a copy of it",
+        bool(found),
+        json.dumps([found, saved]),
+    )
+
+
+def run(bench) -> None:
+    bench.start_cluster(nodes=[NODE, "wa-1"])
+    # SE-2388's saturated-node shed off, as on live since 2026-12-07: the cleanup must not need it. Once SE-2504's
+    # revert is in, the cost model has no such field and there is nothing to turn off.
+    if "SaturatedNodeLoad" in bench.cluster.get("/balance/cost-model"):
+        bench.cluster.post("/balance/cost-model?SaturatedNodeLoad=0")
+    model = bench.cluster.get("/balance/cost-model")
+    bench.record("cost-model", model)
+    saturated = model.get("SaturatedNodeLoad", "none (reverted)")
+    bench.check(
+        "the balancer's saturated-node shed is off (SaturatedNodeLoad 0 or reverted)",
+        saturated in (0, "none (reverted)"),
+        json.dumps({"SaturatedNodeLoad": saturated}),
+    )
+    bench.record(
+        "config-setup",
+        bench.cluster.handover_config(
+            {
+                "npc.sweepSeconds": "0",
+                "offline.enabled": "false",
+                "partition.oversizeMembers": "0",
+                "partition.bridgeSeconds": "1",
+                "bridge.cleanup": "false",
+                "bridge.triggerSeconds": "2",
+                "bridge.removeSeconds": "1",
+                "bridge.needsBackup": "true" if GRID_BACKUPS else "false",
+                "bridge.removeFactions": "NONE",
+                "npc.sweepKeepFactions": "SPRT",
+            }
+        ),
+    )
+    bench.cluster.node(NODE, "/test-bridge-hook", "POST")
+    player = bench.cluster.node(
+        NODE,
+        "/bot-ship-test-identity?name=se2484-player&steamId=76561199500024840",
+        "POST",
+    )
+    sprt = bench.cluster.node(NODE, "/faction-test-status?tag=SPRT")["founderId"]
+    bench.record("owners", {"player": player, "sprt": sprt})
+    grids = {
+        name: spawn(
+            bench,
+            x,
+            player["identityId"] if name == "bridge" else None,
+            core=name in ("A", "B"),
+        )
+        for name, x in LAYOUT
+    }
+    bench.record("grids", grids)
+    bridge = grids["bridge"]
+
+    def owner(identity: int) -> None:
+        bench.cluster.node(
+            NODE, f"/bot-ship-test-owner?grid={bridge}&owner={identity}", "POST"
+        )
+
+    row = _poll(lambda: row_with(bench, *grids.values()), 90, 2)
+    bench.check("the five grids are one partition", row is not None, json.dumps(grids))
+    if row is None:
+        raise ClusterError("the grids never formed one partition")
+    cap = {"partition.oversizeMembers": "3"}
+    bench.record("config-cap", bench.cluster.handover_config(cap))
+
+    ids = {grid: name for name, grid in grids.items()}
+    costs = _poll(
+        lambda: (lambda c: c if {"A", "B"} <= set(c) else None)(
+            {
+                ids.get(x["id"]): x["us"]
+                for x in (row_with(bench, *grids.values()) or {}).get("cost") or []
+            }
+        ),
+        60,
+        2,
+    )
+    bench.record("costs", costs)
+    bench.check(
+        "A and B (spinning) are the costliest members",
+        costs is not None,
+        json.dumps(costs),
+    )
+
+    def bridge_row(predicate):
+        def probe():
+            found = (row_with(bench, *grids.values()) or {}).get("bridge")
+            return found if found and predicate(found) else None
+
+        return probe
+
+    # 1. A player's bridge: a move, never removed.
+    bench.record("config-1", bench.cluster.handover_config({"bridge.cleanup": "true"}))
+    found = (
+        _poll(
+            bridge_row(
+                lambda b: b.get("move") == [bridge] and b.get("overloadedS", 0) >= 3
+            ),
+            30,
+            1,
+        )
+        or {}
+    )
+    bench.record("bridge-player", found)
+    bench.check(
+        "player: the bridge grid is the cut, as a move",
+        found.get("members") == [bridge]
+        and found.get("move") == [bridge]
+        and found.get("reason") == "members",
+        json.dumps(found),
+    )
+    moved = _poll(lambda: slots(bench, bridge).get("moves") == [bridge] or None, 10, 1)
+    bench.check(
+        "player: the BridgeMoves slot lists it",
+        moved is True,
+        json.dumps(slots(bench, bridge)),
+    )
+    time.sleep(QUIET)
+    bench.check("player: the bridge grid is not removed", present(bench, bridge))
+
+    # 2. SPRT, kept: never cut.
+    owner(sprt)
+    found = _poll(bridge_row(lambda b: b.get("members") == []), 30, 1) or {}
+    bench.record("bridge-kept", found)
+    bench.check(
+        "kept faction: no cut (the bridge grid is never cut)",
+        found.get("members") == [],
+        json.dumps(found),
+    )
+    bench.check(
+        "kept faction: the BridgeMoves slot is empty",
+        _poll(lambda: slots(bench, bridge).get("moves") == [] or None, 10, 1) is True,
+    )
+    time.sleep(QUIET)
+    bench.check("kept faction: the bridge grid is not removed", present(bench, bridge))
+
+    # 3. SPRT removable (as OAB), cleanup off: the cut, no removal.
+    bench.record(
+        "config-3",
+        bench.cluster.handover_config(
+            {"bridge.removeFactions": "SPRT", "bridge.cleanup": "false"}
+        ),
+    )
+    found = (
+        _poll(
+            bridge_row(lambda b: b.get("members") == [bridge] and b.get("move") == []),
+            30,
+            1,
+        )
+        or {}
+    )
+    bench.record("bridge-off", found)
+    bench.check(
+        "removable faction: the bridge grid is the cut, a removal",
+        found.get("members") == [bridge],
+        json.dumps(found),
+    )
+    started = time.monotonic()
+    time.sleep(QUIET)
+    whole = row_with(bench, *grids.values())
+    bench.record(
+        "off",
+        {
+            "seconds": round(time.monotonic() - started, 1),
+            "members": len((whole or {}).get("members") or []),
+        },
+    )
+    bench.check(
+        f"cleanup off (no feature): after {QUIET} s the bridge grid is there and the partition whole",
+        present(bench, bridge) and whole is not None and len(whole["members"]) == 5,
+    )
+    if not GRID_BACKUPS:
+        # 3b. Cleanup on, a copy required, no Grid Backups loaded: kept.
+        bench.record(
+            "config-3b",
+            bench.cluster.handover_config(
+                {"bridge.cleanup": "true", "bridge.needsBackup": "true"}
+            ),
+        )
+        time.sleep(QUIET)
+        kept = _lines(
+            bench, NODE, r"bridge cleanup kept bridge grid\(s\): .*no Grid Backups copy"
+        )
+        bench.check(
+            f"no Grid Backups, bridge.needsBackup on: after {QUIET} s the bridge grid is there, kept for want of a copy",
+            present(bench, bridge) and bool(kept),
+            json.dumps(kept),
+        )
+        bench.record(
+            "config-3c",
+            bench.cluster.handover_config(
+                {"bridge.cleanup": "false", "bridge.needsBackup": "false"}
+            ),
+        )
+
+    # 4. Cleanup on, a person 100 m off the bridge grid: not cut.
+    near = f"/bot-ship-test-person?key=se2484&steamId=76561199500024841&x={X + 2600}&y=100&z=0"
+    bench.cluster.node(NODE, near, "POST")
+    bench.record("config-4", bench.cluster.handover_config({"bridge.cleanup": "true"}))
+    found = _poll(bridge_row(lambda b: b.get("members") == []), 30, 1) or {}
+    bench.check(
+        "person within 200 m: no cut", found.get("members") == [], json.dumps(found)
+    )
+    time.sleep(QUIET)
+    bench.check(
+        "person within 200 m: the bridge grid is not removed", present(bench, bridge)
+    )
+
+    # 5. The person gone: it goes, the hook sees it first, the partition splits.
+    bench.cluster.node(
+        NODE, "/bot-ship-test-person?key=se2484&steamId=76561199500024841", "POST"
+    )
+    started = time.monotonic()
+    gone = _poll(lambda: not present(bench, bridge) or None, 60, 1)
+    removed_after = round(time.monotonic() - started, 1)
+    split = _poll(
+        lambda: (lambda a, b: (a, b) if a and b and a["id"] != b["id"] else None)(
+            row_with(bench, grids["A"], grids["A2"]),
+            row_with(bench, grids["B"], grids["B2"]),
+        ),
+        60,
+        1,
+    )
+    split_after = round(time.monotonic() - started, 1)
+    calls = bench.cluster.node(NODE, "/test-bridge-hook")["calls"]
+    lines = _lines(bench, NODE, r"bridge cleanup removed grid")
+    bench.record(
+        "removal",
+        {
+            "seconds": removed_after,
+            "splitSeconds": split_after,
+            "calls": calls,
+            "lines": lines,
+        },
+    )
+    print(
+        f"[removal] removed after {removed_after} s, split after {split_after} s, calls {json.dumps(calls)}",
+        flush=True,
+    )
+    bench.check(f"removable: the bridge grid goes ({removed_after} s)", gone is True)
+    check_backup(bench, bridge, "removable")
+    bench.check(
+        "the BeforeBridgeRemove hook got its id while it was still there",
+        any(c["ids"] == [bridge] and c["present"] == [True] for c in calls),
+        json.dumps(calls),
+    )
+    bench.check(
+        "one log line, kind keep (a kept faction's grid in bridge.removeFactions), reason members",
+        len(lines) == 1
+        and f"grid {bridge} " in lines[0]
+        and "kind keep" in lines[0]
+        and "(members," in lines[0]
+        and ("backup yes" in lines[0] if GRID_BACKUPS else True),
+        json.dumps(lines),
+    )
+    bench.check(
+        f"the partition splits into A, A2 and B, B2 ({split_after} s)",
+        split is not None
+        and len(split[0]["members"]) == 2
+        and len(split[1]["members"]) == 2,
+        json.dumps([[m["id"] for m in r["members"]] for r in split or []]),
+    )
+
+    # 6. An ownerless static grid in its place chains them again, and goes too.
+    bench.cluster.handover_config({"partition.oversizeMembers": "0"})
+    scrap = spawn(bench, 2600, None)
+    joined = _poll(lambda: row_with(bench, grids["A"], grids["B"], scrap), 60, 1)
+    bench.cluster.handover_config(cap)
+    bench.check(
+        "an ownerless grid in its place joins the partition again", joined is not None
+    )
+    started = time.monotonic()
+    gone = _poll(lambda: not present(bench, scrap) or None, 60, 1)
+    took = round(time.monotonic() - started, 1)
+    lines = _lines(bench, NODE, rf"bridge cleanup removed grid {scrap} ")
+    bench.record("scrap", {"grid": scrap, "seconds": took, "lines": lines})
+    bench.check(
+        f"ownerless: it goes ({took} s), kind unowned",
+        gone is True and len(lines) == 1 and "kind unowned" in lines[0],
+        json.dumps(lines),
+    )
+    check_backup(bench, scrap, "ownerless")
+    bench.check(
+        "A, A2, B and B2 are all still there",
+        all(present(bench, grids[n]) for n in ("A", "A2", "B", "B2")),
+    )
+
+    # 7. The node trigger: no member or load trigger, the cut at 4000 m (the split distance here), and the node's sim
+    # speed held at 0.5. Every partition of more than two members gets a "node" bridge, and the scrap in this one goes.
+    bench.record(
+        "config-7",
+        bench.cluster.handover_config(
+            {
+                "partition.oversizeMembers": "0",
+                "partition.bridgeLoadUs": "0",
+                "partition.splitDistance": "4000",
+            }
+        ),
+    )
+    scrap = spawn(bench, 2600, None)
+    joined = _poll(lambda: row_with(bench, grids["A"], grids["B"], scrap), 60, 1)
+    time.sleep(QUIET)
+    loads = [
+        {"id": r["id"], "members": len(r["members"]), "simLoadUs": r.get("simLoadUs")}
+        for r in rows(bench)
+    ]
+    bench.record("loads-7", loads)
+    print(f"[node] partitions before the slowdown: {json.dumps(loads)}", flush=True)
+    bench.check(
+        "node trigger: the scrap joins them again and stays while the node is fast",
+        joined is not None
+        and present(bench, scrap)
+        and (row_with(bench, scrap) or {}).get("bridge") is None,
+        json.dumps((row_with(bench, scrap) or {}).get("bridge")),
+    )
+    bench.cluster.node(NODE, "/save-test?simRatio=0.5", "POST")
+    started = time.monotonic()
+    seen = {}
+
+    def node_bridge_or_gone():
+        bridge = (row_with(bench, grids["A"], grids["B"], scrap) or {}).get("bridge")
+        if bridge and bridge.get("reason") == "node":
+            seen.update(bridge)
+        return not present(bench, scrap) or None
+
+    gone = _poll(node_bridge_or_gone, 60, 0.5)
+    found = seen
+    node_took = round(time.monotonic() - started, 1)
+    bench.cluster.node(NODE, "/save-test?simRatio=actual", "POST")
+    lines = _lines(bench, NODE, rf"bridge cleanup removed grid {scrap} ")
+    bench.record("node", {"bridge": found, "seconds": node_took, "lines": lines})
+    bench.check(
+        f"node sim speed 0.5: the scrap goes by the node trigger ({node_took} s)",
+        gone is True and len(lines) == 1 and "(node," in lines[0],
+        json.dumps([found, lines]),
+    )
+    bench.exercised(
+        grids=grids,
+        removedSeconds=removed_after,
+        splitSeconds=split_after,
+        scrapSeconds=took,
+        nodeSeconds=node_took,
+    )
+
+
+def main() -> int:
+    if GRID_BACKUPS:
+        backups_module.ROOT.mkdir(parents=True, exist_ok=True)
+        backups_module.build()
+        os.environ["CLUSTER_EXTRA_PLUGINS"] = str(
+            backups_module.PLUGINS / "GridBackups"
+        )
+        os.environ["QUASAR_DATA_DIR"] = str(backups_module.QUASAR_DATA)
+    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-bridge-cleanup")
+    results = bench_module.HOST.results / label
+    results.mkdir(parents=True, exist_ok=True)
+    outcome = bench_module.run_scenario(
+        run,
+        "P2-BRIDGE-CLEANUP",
+        "SE-2484: under load, remove the abandoned, ownerless and NPC grids that hold a partition together",
+        "2",
+        results,
+    )
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
+    for item in outcome.checks:
+        print(
+            ("ok     " if item.passed else "FAILED ")
+            + item.label
+            + (f" - {item.detail}" if item.detail else "")
+        )
+    print("PASS" if outcome.passed else "FAIL")
+    return 0 if outcome.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
