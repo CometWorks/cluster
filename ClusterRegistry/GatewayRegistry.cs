@@ -5917,6 +5917,19 @@ internal sealed partial class GatewayRegistry : IDisposable
                 throw new ArgumentException("Split lineage requires every output's member list");
             if (kind == LineageKind.Merge && members is { Count: > 0 })
                 throw new ArgumentException("Merge lineage does not carry member lists");
+            // SE-2332: the cover walk orders a record against the saves of an id it keeps by the generation it gives
+            // that id (ApplyLineage moves it one on), so a record that keeps an id at its input generation could not
+            // be told apart from a save of that generation.
+            if (
+                outputs.Any(output =>
+                    inputs.Any(input =>
+                        input.Partition == output.Partition && output.Generation <= input.Generation
+                    )
+                )
+            )
+                throw new ArgumentException(
+                    "A lineage output that keeps an input's id must be at a later generation than that input"
+                );
             foreach (PartitionVersion input in inputs)
                 DropOfflineRow(input.Partition, "topology-input");
             var record = new LineageRecord(
@@ -7843,10 +7856,17 @@ internal sealed partial class GatewayRegistry : IDisposable
             : [];
 
     /// <summary>
-    /// The saves that make up <paramref name="partition"/>'s state before <paramref name="until"/>: its newest usable
-    /// save, or else the lineage that produced it, walked back to saves through every split and merge hop.
+    /// The saves that make up <paramref name="partition"/>'s state below generation <paramref name="until"/>: its
+    /// newest usable save, or else the lineage that produced it, walked back to saves through every split and merge hop.
     /// </summary>
     /// <remarks>
+    /// SE-2332: the walk is cut by generations, never by ClusterTime. A save and a lineage record are stamped by
+    /// nodes, each from its own estimate of the Gateway clock, and two stamps can tie or come out in the opposite
+    /// order to the one the registry applied them in. Every lineage record names its inputs and outputs with their
+    /// generations, and every save names its generation, so the generations decide: an input (P, g) of an operation
+    /// is read from saves of P with generation &lt;= g, an operation is after a save of X when its output generation of
+    /// X is above the save's.
+    ///
     /// SE-2119: the walk keeps its own stack on the heap. It recursed once per hop, and a live registry grew merge
     /// chains thousands of hops deep: a Recovery start, which walks every unowned partition, overran the main
     /// thread's 8 MB stack at 7-8k frames and the Gateway died with "Stack overflow." before it could serve.
@@ -7978,8 +7998,8 @@ internal sealed partial class GatewayRegistry : IDisposable
             ? NewestForRecovery(partition, until)
             : Newest(partition, until);
         LineageRecord? split = LineageProducing(partition)
-            .Where(x => x.Kind == LineageKind.Split && x.ClusterTime < until)
-            .OrderByDescending(x => x.ClusterTime)
+            .Where(x => x.Kind == LineageKind.Split && OutputGeneration(x, partition) < until)
+            .OrderByDescending(x => OutputGeneration(x, partition))
             .FirstOrDefault();
         // T-0339: a split may keep its input's id for one output. A save of that id from before the split holds
         // the members that left as well, so it is not the partition's state: it is the PARENT's, and is read
@@ -7988,14 +8008,14 @@ internal sealed partial class GatewayRegistry : IDisposable
         if (
             anchor != null
             && split != null
-            && anchor.SaveId.Generation < SplitOutputGeneration(split, partition)
+            && anchor.SaveId.Generation < OutputGeneration(split, partition)
         )
             anchor = null;
         long after = 0;
         if (anchor != null)
         {
             result.Add(new SaveCover(anchor, filter?.Order().ToArray()));
-            after = anchor.ClusterTime;
+            after = anchor.SaveId.Generation;
         }
         else if (split != null)
         {
@@ -8011,18 +8031,20 @@ internal sealed partial class GatewayRegistry : IDisposable
                     ? split.Inputs.Take(1)
                     : split.Inputs;
             foreach (PartitionVersion parent in parents)
-                steps.Add((parent.Partition, split.ClusterTime, child));
-            after = split.ClusterTime;
+                steps.Add((parent.Partition, parent.Generation + 1, child));
+            after = OutputGeneration(split, partition);
         }
         foreach (
             LineageRecord merge in LineageProducing(partition)
                 .Where(x =>
-                    x.Kind == LineageKind.Merge && x.ClusterTime > after && x.ClusterTime < until
+                    x.Kind == LineageKind.Merge
+                    && OutputGeneration(x, partition) > after
+                    && OutputGeneration(x, partition) < until
                 )
-                .OrderBy(x => x.ClusterTime)
+                .OrderBy(x => OutputGeneration(x, partition))
         )
         foreach (PartitionVersion input in merge.Inputs.Where(x => x.Partition != partition))
-            steps.Add((input.Partition, merge.ClusterTime, filter));
+            steps.Add((input.Partition, input.Generation + 1, filter));
         visiting.Add((partition, until));
         return new CoverHop(partition, until, key, steps, result);
     }
@@ -8059,8 +8081,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         && outputIds[0] == inputs[0].Partition
         && outputIds[1] == inputs[1].Partition;
 
-    /// <summary>The generation <paramref name="partition"/> has as an output of <paramref name="split"/>.</summary>
-    private static long SplitOutputGeneration(LineageRecord split, ulong partition) =>
+    /// <summary>The generation <paramref name="partition"/> has as an output of <paramref name="split"/> (a split, a
+    /// transfer or a merge).</summary>
+    private static long OutputGeneration(LineageRecord split, ulong partition) =>
         split.Outputs.First(x => x.Partition == partition).Generation;
 
     /// <summary>
@@ -8072,7 +8095,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         LineageProducing(older.SaveId.Partition)
             .Any(x =>
                 x.Kind == LineageKind.Split
-                && SplitOutputGeneration(x, older.SaveId.Partition) is long generation
+                && OutputGeneration(x, older.SaveId.Partition) is long generation
                 && generation > older.SaveId.Generation
                 && generation <= newer.SaveId.Generation
             );
@@ -8088,10 +8111,11 @@ internal sealed partial class GatewayRegistry : IDisposable
             && LocationUsable(save.HolderEndpoints, holder)
         );
 
+    /// <summary>The newest usable save of <paramref name="partition"/> below generation <paramref name="until"/>.</summary>
     private SaveRegistration? Newest(ulong partition, long until) =>
         SavesOf(partition)
             .Where(x =>
-                x.ClusterTime < until
+                x.SaveId.Generation < until
                 && !x.PendingDelete
                 && x.Locations.Any(location =>
                     x.LocationHolders.TryGetValue(location, out string? holder)
@@ -8105,7 +8129,9 @@ internal sealed partial class GatewayRegistry : IDisposable
     private SaveRegistration? NewestForRecovery(ulong partition, long until) =>
         SavesOf(partition)
             .Where(save =>
-                save.ClusterTime < until && !save.PendingDelete && SaveHolders(save).Length != 0
+                save.SaveId.Generation < until
+                && !save.PendingDelete
+                && SaveHolders(save).Length != 0
             )
             .OrderByDescending(save => save.SaveId)
             .FirstOrDefault();

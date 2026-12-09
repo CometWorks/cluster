@@ -477,6 +477,7 @@ internal static partial class SelfTest
         ("save-response-isolation", TestSaveResponseIsolation),
         ("lineage-cover-walk", TestLineageCoverWalk),
         ("lineage-same-pass", TestLineageSamePass),
+        ("cover-ignores-stamps", TestCoverIgnoresStamps),
         ("deep-lineage-chain", TestDeepLineageChain),
         ("split-keeps-input-id", TestSplitKeepsInputId),
         ("partition-id-claimed-elsewhere", TestPartitionIdClaimedElsewhere),
@@ -4303,7 +4304,7 @@ internal static partial class SelfTest
                 "retire-two",
                 LineageKind.Merge,
                 [new(2, registry.GetPartitionOwner(2).Generation), new(1, one.Generation)],
-                [new(1, one.Generation)],
+                [new(1, one.Generation + 1)],
                 null,
                 10
             );
@@ -5723,7 +5724,7 @@ internal static partial class SelfTest
                 "home-retirement",
                 LineageKind.Merge,
                 [new(2, current.Generation), new(3, another.Generation)],
-                [new(3, another.Generation)],
+                [new(3, another.Generation + 1)],
                 null,
                 10
             );
@@ -5972,7 +5973,7 @@ internal static partial class SelfTest
                     "reap-candidate-merge",
                     LineageKind.Merge,
                     [new(1, moved.Generation), new(3, output.Generation)],
-                    [new(3, output.Generation)],
+                    [new(3, output.Generation + 1)],
                     null,
                     10
                 );
@@ -6318,7 +6319,7 @@ internal static partial class SelfTest
                 "board",
                 LineageKind.Merge,
                 [new(1, one.Generation), new(2, two.Generation)],
-                [new(2, two.Generation)],
+                [new(2, two.Generation + 1)],
                 null,
                 10
             );
@@ -14978,7 +14979,7 @@ internal static partial class SelfTest
                     "merge",
                     LineageKind.Merge,
                     [new(20, 1), new(21, 1)],
-                    [new(20, 1)],
+                    [new(20, 2)],
                     null,
                     30
                 );
