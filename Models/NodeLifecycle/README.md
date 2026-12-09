@@ -463,11 +463,14 @@ as it was read; now the model does not either.
 
 ### Found while reading, outside the model
 
-[SE-2411](https://tasks.cometworks.se/tasks/SE-2411), low priority: since PR 302 the content of a
-startup partition whose claim was refused stays in the node's world through the voxel catch-up
-wait (up to 1200 s), because the probe that confirms it stale waits for the same flag as Serving.
-The same PR fixes [SE-1520](https://tasks.cometworks.se/tasks/SE-1520). Read in the code at
-`4d84a7d`; not replayed on a rig.
+[SE-2411](https://tasks.cometworks.se/tasks/SE-2411), fixed: since PR 302 the content of a
+startup partition whose claim was refused stayed in the node's world through the voxel catch-up
+wait (up to 1200 s), because the probe that confirms it stale waited for the same flag as Serving.
+The probe now starts once the startup claims are done (`m_startupClaimed`), as it did before PR 302.
+Rig scenario `P3-FENCED-PROBE-EARLY` holds Serving back for 400 s (`CLUSTER_TEST_SERVING_DELAY_MS`)
+and checks that the probe finds a seed id collision before Serving; its red,
+`CLUSTER_FENCED_PROBE_AFTER_SERVING=1`, is main's order. The same PR fixes
+[SE-1520](https://tasks.cometworks.se/tasks/SE-1520).
 
 ### Handed to other models
 
