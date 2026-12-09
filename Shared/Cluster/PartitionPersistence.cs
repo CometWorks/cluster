@@ -468,6 +468,12 @@ internal sealed partial class PartitionPersistence
         WriteLastStateSnapshot();
         // T-0354: before the first sweep of this update, so it sees the layouts the registry has answered for unlocked.
         CompleteRegistryApplies();
+        // SE-2344: the hold sets after half the lease without an answer, however long the HTTP calls take to time out.
+        if (m_leaseFence.HoldDue(Environment.TickCount64))
+            NoteRegistryReachable(
+                false,
+                new TimeoutException("no heartbeat answered for half the lease (SE-2344)")
+            );
         // Until registration completes, no entity can be legitimate cluster content (recovery claims
         // start 5 s after m_registryReady, imports need registration): everything that appears is the
         // node's own world file streaming in, and one sweep at first Update proved too early - the

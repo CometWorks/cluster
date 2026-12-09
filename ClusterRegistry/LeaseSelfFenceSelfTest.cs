@@ -48,6 +48,18 @@ internal static partial class SelfTest
         stall.Frame(31_600 + LeaseSelfFence.FrameGapMilliseconds - 1);
         Assert(stall.Held(61_599) == null); // a gap below the threshold asks for nothing
 
+        // SE-2344: the registry hold is due at half the lease.
+        var hold = new LeaseSelfFence();
+        Assert(!hold.HoldDue(1_000_000));
+        hold.Answered(10_000, 10_000);
+        Assert(!hold.HoldDue(14_999) && hold.HoldDue(15_000));
+        Assert(HoldLateTrace(halfLease: true) == null);
+        string? late = HoldLateTrace(halfLease: false);
+        Assert(late != null);
+        Console.WriteLine(
+            "lease-self-fence: the hold by the heartbeat's HTTP timeout alone (main): " + late
+        );
+
         Assert(TwoCopiesTrace(nameLease: true) == null);
         string? control = TwoCopiesTrace(nameLease: false);
         Assert(control != null);
@@ -84,6 +96,45 @@ internal static partial class SelfTest
             Assert(registry.LeaseGuarantee(remote.Node) == ttl); // 10 s left: the TTL is longer
             now = new DateTimeOffset(2026, 12, 9, 5, 0, 0, TimeSpan.Zero);
             Assert(registry.LeaseGuarantee(remote.Node) == ttl);
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    /// <summary>
+    /// SE-2344, the model's HoldLate trace: a node on a link that drops packets, against GatewayRegistry's own default
+    /// lease of 10 s. Its last answered heartbeat was sent at 0; the next one goes out 1 s later and times out after
+    /// the client's 10 s, which is when main set the hold. Returns null when the hold is set before the Registry
+    /// releases the partition, otherwise when each happened.
+    /// </summary>
+    private static string? HoldLateTrace(bool halfLease)
+    {
+        string directory = Directory.CreateTempSubdirectory("gw-selffence-").FullName;
+        try
+        {
+            DateTimeOffset start = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(1);
+            DateTimeOffset now = start;
+            TimeSpan ttl = TimeSpan.FromSeconds(10);
+            using var registry = new GatewayRegistry(directory, Admission, () => now, ttl);
+            NodeRegistration one = Register(registry, "one", "host", Guid.NewGuid());
+            PartitionOwnership owner = registry.ClaimPartition(1, one.Node, one.Epoch, 0);
+            var fence = new LeaseSelfFence();
+            registry.Heartbeat(one.Node, one.Epoch, [new(1, owner.Generation)]);
+            fence.Answered(0, (long)registry.LeaseGuarantee(one.Node).TotalMilliseconds);
+            const long TimedOut = 1_000 + 10_000; // RegistryLoop's next send, plus ClusterHttp.Client(10 s)
+            for (long node = 0; node <= 20_000; node += 100)
+            {
+                now = start + TimeSpan.FromMilliseconds(node);
+                bool held = halfLease ? fence.HoldDue(node) : node >= TimedOut;
+                registry.ExpireLeases();
+                if (registry.GetPartitionOwner(1).Node != one.Node)
+                    return held
+                        ? null
+                        : $"released at +{node} ms, hold not set (it sets at +{TimedOut} ms)";
+            }
+            return "the Registry never released partition 1";
         }
         finally
         {

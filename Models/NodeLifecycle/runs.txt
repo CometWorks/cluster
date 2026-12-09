@@ -2,7 +2,6 @@
 Main.cfg                NodeLifecycle.tla pass                         ci
 Fixed.cfg               NodeLifecycle.tla pass                         ci
 Hold.cfg                NodeLifecycle.tla pass                         ci
-HoldLate.cfg            NodeLifecycle.tla violates:HoldBeforeRelease   ci
 MainSelfClaim.cfg       NodeLifecycle.tla violates:NoClaimOverCopy     ci
 MainSuspectGrant.cfg    NodeLifecycle.tla violates:GrantToLive         ci
 SelfFenceSelfClaim.cfg  NodeLifecycle.tla violates:OneSimulating       ci
