@@ -1,8 +1,8 @@
 """SE-2413: the node's offline sweep leaves the dedicated lobby partition alone.
 
 ``P2-OFFLINE-LOBBY-IDLE``: WA + node-1, no client. A static probe becomes the lobby station (``PUT /admin/v1/lobby``
-with its grid id, so the cluster places it alone in a dedicated partition), and a second probe stays an ordinary
-partition. Offline is then switched on with no grace and ``offline.retrySeconds`` at 5 s.
+with its grid id and no position, so the cluster moves it to a clear site alone in a dedicated partition), and a
+second probe stays an ordinary partition. Offline is then switched on with no grace and ``offline.retrySeconds`` at 5 s.
 
 Before SE-2413 the Gateway refused the lobby partition's offer (lobby mode, PR 289), but only after the node had read a
 fresh accounting clock, frozen the station and registered a Final with an unpaid profile; it thawed on the 409 and tried
@@ -61,25 +61,28 @@ def p2_offline_lobby_idle(bench) -> None:
     bench.record("config-setup", bench.cluster.handover_config({"offline.enabled": "false"}))
     lobby_grid, other_grid = _spawn(bench, FAR), _spawn(bench, FAR + 100_000)
     wait_until(lambda: {lobby_grid, other_grid} <= _members(bench).keys(), 120, "both probes in node-1 partitions")
-    answer = _admin(
-        bench,
-        "/lobby",
-        "PUT",
-        {"expectedRevision": 0, "gridId": lobby_grid, "position": {"x": FAR + 50_000, "y": 0, "z": 0}},
-    )
-    bench.record("lobby-set", answer)
+    # No position: an explicit site must clear every partition by 101 km, the cluster finds one itself.
+    started = _admin(bench, "/lobby", "PUT", {"expectedRevision": 0, "gridId": lobby_grid})
+    bench.record("lobby-set", started)
 
-    def bound():
-        lobby = _admin(bench, "/lobby")
-        anchor = lobby.get("anchor") or {}
-        return lobby if anchor.get("gridId") == lobby_grid and anchor.get("dedicated") else None
+    def finished():
+        operation = _admin(bench, "/operations/" + started["operationId"])
+        return operation if operation.get("state") != "Running" else None
 
     try:
-        lobby = wait_until(bound, 180, "the probe bound as the dedicated lobby station")
+        operation = wait_until(finished, 330, "the lobby-set operation finished")
     except ClusterError:
-        lobby = None
-    bench.record("lobby", lobby or _admin(bench, "/lobby"))
-    _require(bench, "setup: the probe is the dedicated lobby station", lobby)
+        operation = _admin(bench, "/operations/" + started["operationId"])
+    bench.record("lobby-operation", operation)
+    lobby = _admin(bench, "/lobby")
+    bench.record("lobby", lobby)
+    anchor = lobby.get("anchor") or {}
+    _require(
+        bench,
+        "setup: the probe is the dedicated lobby station",
+        anchor.get("gridId") == lobby_grid and anchor.get("dedicated"),
+        json.dumps({"operation": operation, "lobby": lobby}),
+    )
     lobby_partition = int(lobby["anchor"]["partition"])
     other_partition = _members(bench).get(other_grid)
     _require(
