@@ -6,10 +6,10 @@ reconciliation pass that settles what the flow left behind, and the transfer rec
 the target keep. It is the clientless fenced handover; client switching is left out.
 
 The model reproduced [SE-2235](https://tasks.cometworks.se/tasks/SE-2235) and found two more
-defects, listed under [Findings](#findings). It describes `main` at `4d84a7d` (2026-12-06) with the
-SE-2235 fix, which has no switch any more;
+defects, listed under [Findings](#findings). The SE-2235 fix is in the code and has no switch any
+more (2026-12-09). It describes `main` at `4d84a7d` (2026-12-06);
 [What changed since the model was written](#what-changed-since-the-model-was-written) lists what
-the updates looked at.
+that update looked at.
 
 ## Sources
 
@@ -23,13 +23,9 @@ the updates looked at.
 - `Shared/Cluster/ClusterControlServer.cs`: `Capture`, `PrepareImport`, `Import`, `Commit`, `Discard`,
   `ThawSource`, `ReleaseBegin`, `Status`
 - `Shared/Cluster/VoxelJournalService.Fence.cs`: `CaptureFence`, `ExpectFence`, `WaitForFence`
-- `GatewayRegistry.FenceTarget` and the target's discard tombstone (`ClusterControlServer.Tombstone`):
-  the SE-2235 fix, ported to `main` from [cluster PR 263](https://github.com/CometWorks/cluster/pull/263)
-  without its held-source cap
-- `DirectGateway.SourceCleanup` and the release in `ReconcileHandover`'s Recover branch: the fix of
-  SE-2327 and SE-2362, ported to `main` from [cluster PR 308](https://github.com/CometWorks/cluster/pull/308)
-- Changes that are not on `main`, each behind a switch: the merged calls of SE-2221 on the
-  multi-region stack (`se-2189-multi-region-integration`)
+- Fixes and changes that are not on `main`, each behind a switch:
+  the merged
+  calls of SE-2221 on the multi-region stack (`se-2189-multi-region-integration`)
 
 Where the documents and the code differ, the model follows the code (`main` at `4d84a7d`):
 
@@ -70,7 +66,7 @@ one partition.
 | `GwImported`, `GwCommit` | `Activate`, then `Commit`: the row moves to the target at generation + 1 | `GatewayRegistry.Activate`, `Commit` |
 | `GwTargetCommitted`, `GwReleased` | Target commit answered, source release answered, record finalized | `PostCommittedWithRetry`, `FinalizeReconciliation` |
 | `GwGiveUpCommitted` | A failure after the commit cleans up nothing | the `catch` of `FencedClientlessHandover` with `committed` |
-| `GwFail`, `GwDiscardAcked`, `GwDiscardFailed`, `GwThawAcked`, `GwThawFailed` | Abort path before the commit: discard on the target, then the source's cleanup, `Abort` when both were answered. The source is thawed while the row is still its own at the handover's generation, and released once the Registry moved past its copy (`SourceCleanup`, SE-2362); a release of a transfer the source does not know is answered 404, which the cleanup takes as done. When the discard failed, the Registry fences the target if it has not presented its grant; otherwise the source stays frozen ("source-held") for reconciliation | the `catch` of `FencedClientlessHandover`, `GatewayRegistry.Abort`, `GatewayRegistry.FenceTarget`, `DirectGateway.SourceCleanup`, `PostCleanup` |
+| `GwFail`, `GwDiscardAcked`, `GwDiscardFailed`, `GwThawAcked`, `GwThawFailed` | Abort path before the commit: discard on the target, then the source's cleanup, `Abort` when both were answered. The source is thawed while the row is still its own at the handover's generation and nothing was committed, and released otherwise (`SourceCleanup`, SE-2362); a release of a transfer the source does not know is answered 404, which the cleanup takes as done. When the discard failed, the Registry fences the target if it has not presented its grant; otherwise the source stays frozen ("source-held") for reconciliation | the `catch` of `FencedClientlessHandover`, `GatewayRegistry.Abort`, `GatewayRegistry.FenceTarget` |
 | `OnCapture` ... `OnRelease` | A node handles a request in flight. The capture also refuses, with nothing frozen, while a recovery load or a Registry request of the partition is pending; the import answers only after the voxel fence wait (up to `voxel.fenceSeconds`, 5 s), which fails open | `ClusterControlServer` handlers, `GatewayRegistry.ValidateGrant`, `VoxelJournalService.WaitForFence` |
 | `Reconcile`, `RcLossy` | Probe both nodes and decide Wait, Abort, Complete or Recover | `ReconcileHandover`, `DecideReconciliation` |
 | `RcSend`, `RcAck`, `RcDone` | Make the decided calls in order, then `Abort`, `FinalizeReconciliation` or `AbandonReconciliation` | `ReconcileHandover` |
@@ -79,6 +75,7 @@ one partition.
 | `LeaseLapse`, `Expire` | The Registry sees the lease of a stopped node lapse, then marks it Dead and releases its row at generation + 1 | `ExpireLeases` |
 | `Recover` | A live node claims the released row and loads the partition | `ClaimPartition`, Orchestration §9.1 |
 | `FencedPurge` | A node that is not the Registry's owner at its generation closes its copy | the fenced-orphan purge in `PartitionPersistence` |
+| `GwCommitFlushFail` | The flush at `registry.Commit` throws: the Registry's memory has the commit, its disk does not, and every later Registry write throws. With `FailClosed` the flow stops; without it the catch block discards on the target and `SourceCleanup` picks thaw or release from the Registry's memory | `GatewayRegistry.Commit` (PR 318), `EnsurePersistenceHealthy`, `SourceCleanup` (PR 308), the cleanup guards of PR 342 |
 | `GatewayCrash` | The Gateway restarts: grants and the running flow are gone, the Registry keeps its state. A Gateway swap is the same step: it checkpoints the Registry and does not wait for a running handover | Orchestration §9.5, `GatewaySwap.cs` (`RunGatewaySwap`) |
 
 One Gateway activity runs at a time (`gw` and `rc` exclude each other), as the `_rotation` semaphore
@@ -88,8 +85,19 @@ does for handovers and the automatic pass.
 
 - One partition. Handovers of different partitions share no state in this protocol, and `Begin`
   refuses a second handover of the same one.
-- Registry writes are durable when made. The code flushes them every 60 s (see Sources); a Gateway
-  killed inside that window is Models 5.
+- Registry writes are durable when made. Since PR 318 that is true of `Commit`, which flushes
+  before the Gateway tells the target to commit and the source to release. Other writes go out
+  with the 60 s flush (see Sources); a Gateway killed inside that window is Models 5.
+- A flush can fail at `Commit` (`FlushFailure`). Then the Registry's memory is ahead of its disk,
+  every later Registry write throws, and a Gateway restart reads the disk. Since SE-2468 (PR 342)
+  neither the failed handover's cleanup nor reconciliation tells a node anything more. Without it,
+  the cleanup discards the target and `SourceCleanup` (PR 308) releases the source on the
+  memory's Committed while the disk still names the source as owner: `FixedFlushFailOpen.cfg`,
+  12 steps. Reconciliation is left out while the failure stands in both cases; before SE-2468 it
+  would still probe and send its decision before its own Registry call throws.
+- `Reconcile` is one atomic step. Since SE-2443 the code matches: one reconciliation pass at a
+  time (`_reconcileGate`), where before the automatic loop and a direct call could probe and
+  decide the same record twice.
 - A node whose lease lapses has stopped. A node that runs on without a lease (a zombie) is Models 2.
   `FencedPurge` is the only place where a running node learns that it lost the partition.
 - A request reaches only the incarnation it was sent to. `ValidateGrant` on `main` would accept a
@@ -103,15 +111,22 @@ does for handovers and the automatic pass.
   that too, which covers a request that is still on the network.
 - An answer is the newest one of its kind. A new call forgets the previous answer, so a caller never
   acts on an answer from before its own call.
+- The duplicate audit (`InvariantAudit`, with PR 327's `SourceStillReleasing`) is a predicate on
+  the state, `DuplicateAlarm`: two nodes report the partition (`Reports`: alive with a copy, frozen
+  or not) and neither is the source, at its epoch, of a committed record that is not reconciled.
+  Its 30 s grace and the 300 s cap of the exemption are timing, which this model has no clock for.
+  A save comes only from a simulating copy (`PartitionPersistence` skips a partition with frozen
+  members), so "does not save" is S9's "does not simulate".
 - Not modeled: clients and the route switch, presync and delta capture, `HandoverBlocked` (it only
-  schedules), the sweep of finished transfer records (and with it the tombstones), the held-source
-  cap of PR 263 on the multi-region stack (a target that stays up and unreachable forever), a Closed
-  (draining) source.
+  schedules), the sweep of finished transfer records, the held-source cap of PR 263 (a target that
+  stays up and unreachable forever), a Closed (draining) source.
 
 ## Switches
 
 | Constant | `FALSE` | `TRUE` |
 | --- | --- | --- |
+| `FlushFailure` | | The commit's flush (PR 318) may fail once. Off in the `*Live*` runs: a Gateway that fails closed waits for a restart, which carries no fairness |
+| `FailClosed` | `main` | The SE-2468 fix of PR 342: after a persistence failure the flow's cleanup and reconciliation tell the nodes nothing more |
 | `MergedCalls` | `main` | SE-2221 on the multi-region stack: the prepare rides in the import call (one grant, the target prepares and imports in one step), and the source's release goes out together with the target's commit |
 | `CaptureFence` | `main` | Proposed fix of F2: a thaw of an unknown transfer leaves a tombstone on the source that refuses a later capture, and reconciliation sends that thaw when the source does not know the transfer |
 
@@ -125,6 +140,10 @@ does for handovers and the automatic pass.
 | S4 | `RegistryKnowsLive` | A node that simulates the partition is the Registry's owner at that generation, so a stale generation is never live |
 | S5 | `NoCopyAfterThaw` | No target holds an imported copy of a transfer whose source thawed (SE-2235) |
 | S6 | `GenerationGrows` | The partition's generation never decreases |
+| S7 | `NoFalseAlarm` | The Registry's duplicate audit raises its alarm only when two copies simulate (SE-2407) |
+| S8 | `AuditSeesDuplicates` | The audit's exemption of a releasing source never hides two simulating copies |
+| S9 | `ExemptIsFrozen` | The source of a committed handover that still holds the moved copy holds it frozen: it neither simulates nor saves until its release, however long its game thread stalls (SE-2387) |
+| S10 | `OwnerNotReleased` | The owner row on the Registry's disk never names a copy its node has released (SE-2443 review, finding 2) |
 | L1 | `Settles` | A handover that began ends aborted, or committed and finalized |
 | L2 | `Unfreezes` | A frozen source copy is thawed or released, or its node stops |
 | L3 | `StagedResolves` | A prepared or imported target copy is committed or discarded, or its node stops |
@@ -138,30 +157,55 @@ each kind of failure is bounded by its constant.
 2026-12-06, sirius (Linux), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. Constants are nodes,
 `MaxTransfers`, `MaxNodeCrashes`, `MaxGatewayCrashes`, `MaxSpuriousFails`. The rows not marked CI are
 the manual runs. The SE-2235 and SE-2362 fixes have no switch since 2026-12-09; the rows of their
-`Main...` configurations are gone and the other rows are from before that change. "All fixes" has
+`Main...` configurations are gone, and so is `Main.cfg`: with these fixes in the code and `FailClosed` off
+it was `FixedFlushFailOpen.cfg` with fewer checks. The other rows are from before that change. "All fixes" has
 `CaptureFence` on, and
 `MergedCalls` is off unless named; the `Main...` runs that expect a violation have only the named
 fix off.
 
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| `Fixed.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 3,342,585, 731,373 | 4 s |
+| `Fixed.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes | S1 to S9 | pass | 3,342,585, 731,373 | 4 s |
 | `FixedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes | L1 to L3 | pass | 831,532, 161,926 | 20 s |
-| `Main.cfg` (CI) | 2, 1, 2, 1, 1 | all off (`main`) | S2, S6 | pass | 4,666,267, 968,041 | 5 s |
 | `MainLateCapture.cfg` (CI) | 2, 1, 1, 1, 1 | `CaptureFence` off | L2 | violated | 319,477, 80,832 | 4 s |
-| `FixedMerged.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes, `MergedCalls` | S1 to S6 | pass | 1,883,665, 431,513 | 2 s |
+| `FixedMerged.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes, `MergedCalls` | S1 to S9 | pass | 1,883,665, 431,513 | 2 s |
 | `FixedMergedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes, `MergedCalls` | L1 to L3 | pass | 461,844, 97,338 | 11 s |
-| `FixedThreeNodes.cfg` | 3, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 8,880,340, 1,704,807 | 11 s |
-| `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | all fixes | S1 to S6 | pass | 126,556,248, 16,285,603 | 151 s |
+| `FixedThreeNodes.cfg` | 3, 1, 2, 1, 1 | all fixes | S1 to S9 | pass | 8,880,340, 1,704,807 | 11 s |
+| `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | all fixes | S1 to S9 | pass | 126,556,248, 16,285,603 | 151 s |
 | `FixedLiveLarge.cfg` | 2, 1, 2, 1, 2 | all fixes | L1 to L3 | pass | 10,927,248, 2,323,014 | 255 s |
 | `FixedLiveTwoTransfers.cfg` | 2, 2, 1, 0, 0 | all fixes | L1 to L3 | pass | 19,102,206, 2,656,104 | 1,529 s on msi |
 
 The safety runs use node symmetry. The state counts of the runs that end in a violation vary a
 little between runs, and so does the order of independent steps in their traces.
 
-With `CaptureFence` off the model violates only L2. On `main` S2 and S6 hold within these bounds.
+With `CaptureFence` off the model violates only L2.
 
 ## What changed since the model was written
+
+2026-12-09: the SE-2235 fix of PR 263 is in the code (merged with the multi-region stack), and the
+`LateImportFence` switch is gone with `MainLateImport.cfg`, `MainStalePromotion.cfg` and
+`MainMergedLateImport.cfg`: the code is the switch's `TRUE` side.
+
+2026-12-09: the release of PR 308 is in the code too, and the `RecoverReleases` switch is gone with
+`MainRecoverThaw.cfg` and the two SE-2441 runs that needed it off (`MainRecoverThawExempt.cfg`,
+`MainRecoverThawHidden.cfg`). The model now has `SourceCleanup` in every abort step of the flow
+(`GwFail`, `GwDiscardAcked`, `GwDiscardFailed`), not only after an answered discard, and the flow
+waits for the answer to the call it sent (`gw.call`): before, `GwThawAcked` waited for a thaw's
+answer after a release went out. A release of a transfer the source does not know is answered as
+done, as `PostCleanup` takes the 404. The trace validator knows the `source-released-stale` line.
+
+SE-2441 (2026-12-06) added the duplicate audit, S7 to S9 and their two runs. What they show:
+
+- With every fix on, the audit is right in both directions: no alarm for a source that still
+  holds its frozen copy after the commit (the hung release of SE-2387), and no simulating
+  duplicate hidden by the exemption.
+- On `main` without PR 308, the recovery that thaws a committed source (F1) leaves that source
+  simulating while the audit still exempts it (`MainRecoverThawExempt.cfg`, `MainRecoverThawHidden.cfg`).
+  So PR 327's exemption is sound only together with PR 308.
+- The exemption matches node and epoch, not the generation: a source that released, then
+  recovered the partition at a newer generation after the target crashed, stays exempt until the
+  old record is reconciled. TLC reaches that state (it is why S9 names the moved generation), and
+  S8 shows that it hides no second simulating copy. Not a defect.
 
 The model was written against `main` at `12466a7` and checked again against `4d84a7d` on 2026-12-06.
 The handover transaction did not change: `Begin`, `IssueGrant`, `ValidateGrant`, `Activate`, `Commit`,
@@ -186,27 +230,11 @@ in which a late import call prepared and imported in one step. `main` sends two 
 stack sends one (SE-2221). With `MergedCalls` and `LateImportFence` off, the late import of SE-2235
 takes 8 steps instead of 10 (`MainMergedLateImport.cfg`): no prepare has to reach the target first. `RecoverReleases` now follows PR 308.
 
-### 2026-12-09: the SE-2235 fence is on `main`
-
-The fix of PR 263 (on the multi-region stack) was ported to `main` without its held-source cap, and
-the `LateImportFence` switch is gone with `MainLateImport.cfg`, `MainStalePromotion.cfg` and
-`MainMergedLateImport.cfg`: the code is the switch's `TRUE` side. Before the change those three
-configurations still found their violations on `main` (TLC on sdx1).
-
-### 2026-12-09: SE-2327 and SE-2362 are fixed on `main`
-
-The release of PR 308 was ported to `main`, and the `RecoverReleases` switch is gone with
-`MainRecoverThaw.cfg`. The model now has what the code does in the flow's cleanup too, which the
-switch left out: `GwFail`, `GwDiscardAcked` and `GwDiscardFailed` send the source a release instead
-of a thaw once the row is no longer its own (`SourceCleanup`), the flow remembers which call it sent
-(`gw.call`), and a release of a transfer the source does not know is answered as done. The trace
-validator knows the Gateway's new `source-released-stale` line.
-
 ## Findings
 
 ### SE-2235 reproduced: a late import lands after the source thawed (S5, S3)
 
-Fixed on `main`; the configurations below were removed with the fix.
+Fixed; the configurations below were removed with the switch.
 
 `MainLateImport.cfg`, 10 steps: begin, capture, prepare, the import request is sent, the Gateway
 times out (`GwFail`), its discard gets no answer (`GwDiscardFailed`), `main` thaws the source anyway,
@@ -237,7 +265,7 @@ two live copies until the source's fenced-orphan purge closes one. Partitioning 
 
 Code: `ReconcileHandover`, the last branch (`source.Status is { Released: false, Thawed: false }`
 leads to `thaw` for a committed record too). Reproduced by the self-test `stale-source-release` and
-fixed on `main` by the port of PR 308 (2026-12-09); `MainRecoverThaw.cfg` was removed with the fix.
+fixed by PR 308, which is in the code now; `MainRecoverThaw.cfg` was removed with the switch.
 
 Since SE-2407 the Registry's duplicate audit skips the source of a committed handover that is not
 reconciled yet, for up to 300 s, because such a source is expected to hold a frozen copy. If the pass

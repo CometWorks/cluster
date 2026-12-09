@@ -29,9 +29,8 @@ from pathlib import Path
 MODELS = Path(__file__).resolve().parent.parent
 HANDOVER = MODELS / "Handover"
 
-# Tried in this order. main first. The SE-2235 fence and the SE-2362 release are on main and in the
-# model without a switch, so a recording of a build from before them that shows the late import or the
-# stale thaw is UNSAFE or REJECTED.
+# The SE-2235 fence and the SE-2362 release have no switch any more, so a recording of a build from
+# before them that shows the late import or the stale thaw is UNSAFE or REJECTED.
 VARIANTS = [
     ("main", dict(CaptureFence="FALSE")),
 ]

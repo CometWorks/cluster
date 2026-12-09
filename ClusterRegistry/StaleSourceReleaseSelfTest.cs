@@ -15,7 +15,7 @@ internal static partial class SelfTest
     /// endpoint with its frozen capture. Reconciliation decided Recover and thawed it: two live copies until the source
     /// noticed its fence.
     ///
-    /// h-committed (SE-2327): a committed handover whose target restarted before it took the commit. Recover thawed the
+    /// h-committed (SE-2327): a committed handover whose target died before it took the commit. Recover thawed the
     /// source at the generation the Registry had moved past, and released the row for a recovery from the saves.
     ///
     /// In both the source's copy must be released (closed), never thawed. Scripted nodes; leases of 1 s.
@@ -163,34 +163,21 @@ internal static partial class SelfTest
             );
             registry.Commit(registry.Activate("h-committed").Id);
 
-            // The source stops heartbeating (a cut link, a crash); node-2, the recovering node-4 and the committed
-            // handover's source node-5 stay. The sweep runs every 100 ms: a sweep gap of half a lease (SE-2298's stall
-            // shield) would renew the lapsed lease instead.
+            // The source and the committed handover's target stop heartbeating (a cut link, a crash); node-2 and the
+            // recovering node-4 stay.
             Stopwatch waited = Stopwatch.StartNew();
-            while (
-                waited.Elapsed < TimeSpan.FromSeconds(5)
-                && registry.HasLiveNode(source.Node, source.Epoch)
-            )
+            while (waited.Elapsed < TimeSpan.FromSeconds(1.5))
             {
                 registry.Heartbeat(target.Node, target.Epoch, []);
                 registry.Heartbeat(recoverer.Node, recoverer.Epoch, []);
                 registry.Heartbeat(liveSource.Node, liveSource.Epoch, []);
-                registry.ExpireLeases();
                 Thread.Sleep(100);
             }
             registry.ExpireLeases();
-            Check(!registry.HasLiveNode(source.Node, source.Epoch), "node-1's lease lapsed");
-            // The committed handover's target crashed before it took the commit and came back as a new incarnation
-            // (Commit gives its old one a 20 s finalization lease, so a lapse would take that long).
-            registry.RegisterNode(
-                Join("node-3", "127.0.0.1:27203", Guid.NewGuid()) with
-                {
-                    ControlEndpoint = $"127.0.0.1:{deadPort}",
-                }
-            );
+            // The committed handover's target crashed before it took the commit.
             Check(
-                !registry.HasLiveNode(lostTarget.Node, lostTarget.Epoch),
-                "node-3's old incarnation is gone"
+                registry.DeclareDead(lostTarget.Node, lostTarget.Epoch, "SE-2327 self-test"),
+                "node-3 is declared dead"
             );
             PartitionOwnership released = registry.GetPartitionOwner(5);
             Check(

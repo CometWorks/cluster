@@ -374,7 +374,7 @@ internal sealed partial class DirectGateway
                 return false;
         // A recovery pause ("unowned or recovering") flickers with every offline wake and is not counted;
         // counting it would hold "settled", and the rotator with it, for as long as players roam.
-        if (_balancePauseReason is "node rotation in flight" or "scale-in drain in flight")
+        if (_balancePauseReason is RotationPause or "scale-in drain in flight")
             return false;
         DateTime quietSince =
             _lastBalanceMove > _balanceResumedAt ? _lastBalanceMove : _balanceResumedAt;
