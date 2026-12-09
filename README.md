@@ -49,6 +49,7 @@ building, Magnetar registration, CLI controls, release packaging and debugging.
 - [Client diagnostics](Docs/Gateway/ClientDiagnostics.md)
 - [Offline compensation and call-ups](Docs/OfflinePartitions.md) — implementation draft and acceptance gaps
 - [Managed deployment preparation and executor leases](Docs/Gateway/ManagedDeployment.md)
+- [Multi-region clusters](Docs/MultiRegion.md) — region hosts, VPN, ports, hosts file, Steam, link loss
 - [Release packages and bench archives](Docs/Gateway/DeploymentArchive.md)
 - [Safe zones of safe zone blocks](Docs/SafeZones.md)
 - [Versioning](Docs/Versioning.md)

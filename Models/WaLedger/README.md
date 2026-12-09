@@ -115,7 +115,8 @@ Where the documents and the code differ (the models follow the code):
 | `WorkerSend`, `WorkerAnswer`, `WorkerDone` | The outbox settles one entry leg by leg and closes it | §10 | `WaOutbox.Loop`, `StorePaymentJournal.Settle`, `SettleAsync`, `SettleUnanswered`, `Answer`, `Close` |
 | `WorkerRotate` | Variant: several entries in flight | SE-2204 | not built |
 | `NodeRefresh` | A snapshot arrives; releases end | §2 | `MyBankingSystemPatch.ApplySnapshot`, `ReleasePending`, `StorePaymentHolds.Update` |
-| `NodeCrash`, `NodeRestart` | Process crash; restart with the open journal entries back in the outbox | §10 | `StorePaymentJournal.Reconcile` |
+| `NodeCrash`, `NodeRestart` | Process crash; restart with the open journal entries back in the outbox. Without `FailedIdRestarts` the restart is a new node id on an empty data root: the open entries are `lost` (SE-2499) | §10 | `StorePaymentJournal.Reconcile` |
+| `WaComplete`, `orphan`, `NodeReport`, `recd`, `recOpen` | PR 365: once the payment's node epoch is gone, the WA runs the missing legs (a trade: clawback if the reserve was refused, then the credit; a blocking saga: a refund of an admitted reserve with no credit) and refuses the rest (`block`). With `SameIdReconcile` a live newer epoch of the same id must have sent its store-payment-reconcile report without the payment first. With `ReportRecharges` (`wr`, `Recharge`) the WA keeps the blocking payments it refunded and charges the payer again when a report lists one | MultiRegion §8 | PR 365 (stacked on 364): `StorePaymentPlan` on each leg, the WA's payment record, `StorePaymentOrphans` |
 
 `WaContracts.tla`:
 
@@ -129,9 +130,10 @@ Where the documents and the code differ (the models follow the code):
 | `AcceptSync`, `AcceptAnswer`, `AcceptTimeout` | Blocking acceptance, `Withdraw` after no answer | §6.3 | `ContractLedger.Accept`, `Send` |
 | `AcceptAsync`, `WorkerAccepted` | Optimistic acceptance, taken back on a refusal | MultiRegion §8 | `ContractLedger.AcceptAsync`, `AcceptRefused` |
 | `SettleSync`, `SettleAnswer`, `SettlePaid` | Blocking Finish or Fail: journaled and asked, the transition runs after a yes, its entry closes after the reward leg | §6.3 | `ContractLedger.TrySettle`, `StorePaymentJournal.OpenSettlement`, `RetryUnanswered`, `SettleEnd` (finalizer of Finish/Fail) |
-| `SettleAsync`, `WorkerSend`, `WorkerAnswer`, `WorkerDone` | Finish or Fail on the outbox with gated legs | MultiRegion §8 | `ContractLedger.TrySettleAsync`, `SettleGate.Guard`, `SettleAdmitted`, `SettleEnd` |
+| `SettleAsyncQueue`, `SettleAsyncJournal`, `WorkerSend`, `WorkerAnswer`, `WorkerDone` | Finish or Fail on the outbox with gated legs. The gate is journaled and the ask queued first; vanilla's transition journals the legs in a later step. With `SettleAfterJournal` the settlement goes out only after the legs are on disk | MultiRegion §8 | `ContractLedger.TrySettleAsync`, `SettleGateEnd` (queues the settlement and the held work, 13f93601), `RestoreSettleGate`, `SettleGate.Guard`, `SettleEnd` |
 | `NodeRefresh` | The published ledger arrives | §6.3 | `ContractLedger.Apply` |
-| `NodeCrash`, `NodeRestart` | Crash; restart with a journaled settlement back in the outbox | §10 | `StorePaymentJournal.Reconcile`; Async: `ContractLedger.RestoreSettleGate`; Sync: `RestoreSettlement`, then `RetryUnanswered` with `Reinstall` |
+| `NodeCrash`, `NodeRestart` | Crash; restart with a journaled settlement back in the outbox | §10 | `StorePaymentJournal.Reconcile`; Async: `ContractLedger.RestoreSettleGate`; Sync: `RestoreSettlement`, then `RetryUnanswered` with `Reinstall`. Without `FailedIdRestarts` the restart is a new node id on an empty data root (SE-2499) |
+| `ReplayBy`, `wa.aw`, `retired` | SE-2499: the WA keeps each admitted settlement with its origin epoch; once that epoch is dead, a live node replays it under the same operation | MultiRegion §8 | se-2499-orphan-settlements (b103da65): the WA's settlement record, its 15 s `/registry/nodes` sweep and replayer choice in the ledger snapshot; the replayer's `RestoreSettlement`, `RetryUnanswered`, `Reinstall` |
 
 ## Simplifications and assumptions
 
@@ -243,17 +245,32 @@ a little from run to run.
 | `AsyncLive.cfg` | Async, Change and Trade, 1 nc | L1, L2 hold | 1,865,155, 188,830 | 24 s |
 | `MainLiveWaCrash.cfg` (manual) | `MainLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 20,822,285, 2,273,404 | 1259 s (sdx2, 2 workers, 2026-12-09, with SE-2333) |
 | `AsyncLiveWaCrash.cfg` (manual) | `AsyncLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 22,230,377, 2,138,054 | 279 s |
+| `AsyncLiveRetiredId.cfg` | `AsyncLive.cfg` without `FailedIdRestarts` (node control) | violates L3 `Completes` (SE-2499) | 202,904, 33,398 | 3 s |
+| `AsyncLiveRetiredIdFixed.cfg` | the same with `WaFinishesPayments` (PR 365) | S1-S6, L3 hold | 2,547,639, 263,674 | 35 s |
+| `AsyncLiveSameIdNoWait.cfg` | `AsyncLive.cfg` with `WaFinishesPayments`, the same id restarts, without `SameIdReconcile` | S1-S6, L3 hold | 4,468,593, 448,326 | 63 s |
+| `MainLiveRetiredId.cfg` | Sync, Saga, 1 nc, 1 timeout, without `FailedIdRestarts` | violates L3 `Completes` (SE-2499) | 191,880, 33,904 | 3 s |
+| `MainLiveRetiredIdFixed.cfg` | the same with `WaFinishesPayments` (PR 365) | S1-S6, L3 hold | 2,106,521, 246,724 | 32 s |
+| `MainLiveSameIdNoWait.cfg` | Sync, Saga, `WaFinishesPayments`, the same id restarts, without `SameIdReconcile` | violates S5 `SettledIsCharged`: what the report protects | 66,990, 16,752 | 2 s |
+| `MainLiveSameIdReconcileNoRecharge.cfg` | the same with `SameIdReconcile` (PR 365 before 95f7f345) | violates S5 `SettledIsCharged` in 11 steps: the WA finishes while the id is down, then the same id restarts on its own data root | 185,283, 44,370 | 10 s |
+| `MainLiveSameIdReconcile.cfg` | the same with `ReportRecharges` (PR 365 at 95f7f345) | S1-S6, L3 hold | 12,224,745, 1,393,992 | 310 s |
 | `AsyncPipelined.cfg` (manual) | Async, Change, 2 payments per node, `Start = 7`, pipelined, no crash | S1, S2, S3, S5, S6 hold | 42,164,699, 3,247,504 | 63 s |
 | `ContractsMain.cfg` | Sync, offer on both nodes, WA sweep, 1 nc, 1 wc, 1 timeout | C1 to C4 hold | 4,635,093, 1,484,904 | 37 s (sdx2, 2 workers, 2026-12-09) |
 | `ContractsMainLostReward.cfg` | Sync, starts accepted, 1 nc, `SettleJournal = FALSE` (before SE-2334) | L1 violated (F3) | 1,819, 824 | 2 s |
 | `ContractsMainSettleJournal.cfg` | `ContractsMainLostReward.cfg` with the journal (SE-2334) | L1, L2 hold | 2,887, 1,404 | 2 s |
+| `ContractsMainRetiredId.cfg` | the same without `FailedIdRestarts` (node control) | violates `AdmittedIsPaid` (SE-2499) | 2,419, 1,165 | 1 s |
+| `ContractsMainRetiredIdFixed.cfg` | the same with `OrphanReplay` | L1, L2, C3 hold | 2,903, 1,325 | 1 s |
+| `ContractsMainReplayRace.cfg` | `ContractsMainSettleJournal.cfg` with `OrphanReplay`: the same id restarts and replays while the WA replays too | L1, L2, C3 hold | 3,747, 1,717 | 1 s |
+| `ContractsMainReplayNewIds.cfg` | the same without `LegIds` | violates `PaidOnce`: a replay needs the derived leg id | 1,340, 761 | 1 s |
 | `ContractsMainSettleJournalNewIds.cfg` | same, the replayed reward leg under a new id (`LegIds = FALSE`) | C3 violated | 2,745, 1,383 | 2 s |
 | `ContractsMainLateAccept.cfg` | Sync, offer, 1 timeout | L3 violated (not filed) | 19,607, 8,222 | 2 s |
 | `ContractsMainLive.cfg` | Sync, offer, WA sweep, 1 wc | L1, L2, L3 hold | 12,123, 5,340 | 3 s |
 | `ContractsMainAcceptedLive.cfg` | Sync, starts accepted, WA sweep, 1 nc, 1 wc | L1, L2 hold | 19,589, 7,880 | 5 s (sdx2) |
 | `ContractsAsync.cfg` | Async, offer, WA sweep, 1 nc, 1 wc | C2, C3, C4 hold | 630,043, 211,212 | 9 s (sdx2) |
 | `ContractsAsyncTwoAcceptors.cfg` | Async, offer | C1 violated (by design, SE-2201) | 25, 21 | 1 s |
-| `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc | L1, L2 hold | 147,531, 53,664 | 13 s |
+| `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc, `SettleAfterJournal` | L1, L2 hold | 238,339, 82,100 | 14 s |
+| `ContractsAsyncSettleEarly.cfg` | the same without `SettleAfterJournal` (0.3.62, before PR 255) | violates `AdmittedIsPaid` (SE-2209 review) | 520,537, 168,194 | 18 s |
+| `ContractsAsyncRetiredId.cfg` | `ContractsAsyncLive.cfg` without `FailedIdRestarts` (node control) | violates `AdmittedIsPaid` (SE-2499) | 193,067, 65,579 | 11 s |
+| `ContractsAsyncRetiredIdFixed.cfg` | the same with `OrphanReplay` (the async gate entries take this path once main is merged into PR 255) | L1, L2, C3 hold | 198,865, 66,743 | 11 s |
 
 `AsyncPipelined.cfg` with store trades and a node crash added did not finish in 10 minutes (over
 45 million distinct states), so the pipelined check covers balance changes without crashes only.
@@ -264,6 +281,9 @@ whether a replayed transition sends its reward leg under the same operation id (
 on both branches); `ContractsMainSettleJournalNewIds.cfg` shows that a journal without it pays
 twice. `Rejournal` in `WaLedger.tla` is the fix of F5 (SE-2414, `TRUE` is the code; `FALSE` keeps the two
 configurations that show the defect). `Pipelined` in `WaLedger.tla` is SE-2204, which is not built.
+`WaFinishesPayments`, `SameIdReconcile` and `ReportRecharges` in `WaLedger.tla` are PR 365 (`TRUE`
+is the PR; `ReportRecharges` is its commit 95f7f345, and `MainLiveSameIdReconcileNoRecharge.cfg`
+keeps `FALSE` to show what it closes).
 
 ## Findings
 
@@ -361,3 +381,93 @@ yes at once; the loser's acceptance is taken back a round trip later (`Contracts
 order, with two payments per node. S1, S2, S3, S5 and S6 hold: no property needs one payment
 settled before the next of the same account. The contract legs are ordered by the settlement's
 answer (`SettleGate.Guard`), not by the queue, so a pipelined outbox must keep that guard.
+
+## SE-2209: the async settlement and its legs (2026-12-07)
+
+`TrySettleAsync` journals the settlement's gate. The game thread then runs vanilla's transition,
+which journals the reward leg. In 0.3.62, before PR 255, the settlement is queued on the outbox in
+`TrySettleAsync`, so the outbox could send it and have it admitted before the leg was on disk. A
+node crash in that gap leaves the WA's contract settled, a restored gate with no leg, and nobody
+to pay the reward: `ContractsAsyncSettleEarly.cfg` breaks `AdmittedIsPaid` (SE-2334's loss on the
+async path).
+
+The fix (13f93601, PR 255, in the 0.3.63 tree) queues nothing in `TrySettleAsync`. The gate holds what the
+transition queues on the WA outbox. `SettleGateEnd`, the Finish/Fail finalizer, runs after the
+legs are journaled (also on an exception) and queues the settlement first, with the held work
+behind it. Nothing waits on the worker, and a transition that never ends sends nothing. The
+other async configurations have the fix on (`SettleAfterJournal`): the send waits for
+`SettleAsyncJournal`. A gate restored from the journal with no leg is registered
+(`RestoreSettleGate`), but nothing asks the WA about it.
+
+## SE-2499: a failed node id never comes back
+
+Every contract configuration assumes that a crashed node restarts on its own data root, so
+`NodeRestart` finds the journaled settlement and its leg (`jr`) and queues them again. Under node
+control the Registry answers `node_id_retired` to the failed id, a new id starts on an empty data
+root, and hostd's sweep deletes the stopped folder later. Nothing reconciles the old journal, so a
+settlement the WA admitted before the crash is never paid. With `FailedIdRestarts` FALSE,
+`NodeRestart` stands for the new id: no journal and an empty outbox.
+`ContractsMainRetiredId.cfg` (crash between the admitted settlement and its leg, 9 steps) and
+`ContractsAsyncRetiredId.cfg` (14 steps) break `AdmittedIsPaid`.
+
+The fix (`OrphanReplay`, branch se-2499-orphan-settlements at b103da65) gives the WA the job. It
+records every settlement it admits (`wa.aw`) in the contract record, so a WA crash before the save
+loses the record together with the admission. When the Registry says the origin epoch is dead
+(`retired`), a live node replays the settlement (`ReplayBy`): the command ledger answers the stored
+admission and the reward leg goes under its derived id. `ContractsMainRetiredIdFixed.cfg` and
+`ContractsAsyncRetiredIdFixed.cfg` pass L1 with C3. The async gate entries of PR 255 use this path
+only after main is merged into that branch; until then the async case is `ContractsAsyncRetiredId.cfg`. `ContractsMainReplayRace.cfg` lets the same id
+restart and reconcile while the WA replays as well, and any number of replays; C3 holds because
+the leg id is derived. Without that (`ContractsMainReplayNewIds.cfg`) a replay pays twice.
+
+Left out: the 30 s age, the 2 min rotation and the timing of the sweep (any live node may replay
+at any time, which covers them); the node's "Ended" report (an entry the WA keeps only allows
+replays the ledger answers); and the ledger's bound. The model's ledger keeps everything. Since
+PR 364 (08c41142) the command ledger evicts the admission and legs of a settlement still waiting
+for its end last, so that holds up to 4096 waiting settlements; past that the oldest waiting entry
+is dropped with an ERROR log and its replay would be refused.
+
+## SE-2499 for store payments: the WA finishes them (PR 365)
+
+A store payment's legs come from the node's store payment journal. Without `FailedIdRestarts` a
+failed id never reconciles that journal, so a trade whose reserve reached the WA is charged and
+never credited, and a blocking reserve is never refunded. L3 `Completes` (a payment one of whose
+legs reached the WA ends charged and credited, or neither) breaks in `AsyncLiveRetiredId.cfg` and
+`MainLiveRetiredId.cfg` (11 steps).
+
+With `WaFinishesPayments` (PR 365) the WA runs the missing legs itself once the origin epoch is
+gone and refuses every later leg: `AsyncLiveRetiredIdFixed.cfg` and `MainLiveRetiredIdFixed.cfg`
+pass L3 and S1 to S6.
+
+**Who finishes a payment of a restarted id.** `MainLiveSameIdNoWait.cfg` (`SameIdReconcile` off: the
+WA finishes as soon as the payment's epoch is gone, while the same id already runs again on its own
+data root) breaks S5 `SettledIsCharged` in 11 steps. The reserve is admitted, the goods move, the
+credit is sent, and the node dies. The same id restarts, and the WA completes before the restarted
+node's credit gets through: it refunds the reserve and refuses the credit. The node then closes the
+entry with the credit refused, so the buyer keeps the goods and paid nothing. The first version of
+PR 365 waited a fixed 5 min here. Since then (`SameIdReconcile`, `NodeReport`, `recd`, `recOpen`) a
+node reports its epoch and its open payments after it reads its journal at start
+(store-payment-reconcile), and the WA finishes a payment of a live newer epoch only once that epoch
+reported and did not list it. That closes the race while the newer epoch runs, but not the one
+before it starts: `MainLiveSameIdReconcileNoRecharge.cfg` breaks S5 in 11 steps. The node dies with
+the credit sent and the entry open; while no epoch of the id is live the WA finishes the payment
+(refund, credit refused); then the same id restarts on its own data root, reports the entry, and
+its credit gets the stored refusal. Under node control a failed id never restarts on its data
+root (`FailedIdRestarts` off), so this needs a same-id restart after the WA finished: an
+unmanaged cluster, or a host restart that brings the old id back.
+
+PR 365 at 95f7f345 closes it (`ReportRecharges`, `wr`, `Recharge`): the WA keeps the blocking
+payments it refunded, and when a reconcile report lists one it charges the payer again and drops
+the stored refusal, so the node's credit goes through as before. The node sends its report before
+it sends or answers any leg again (`WorkerSend` and `WorkerAnswer` wait for `recd`), and the WA
+answers it once applied. `MainLiveSameIdReconcile.cfg` passes S1 to S6 and L3 with it. The model
+keeps `wr` in memory and does not crash the WA in these configurations; the code keeps the refunded
+payments in `StorePaymentOrphans`. The charge again takes what the payer has and books
+the rest as store debt (`Effect` "collect"), as a clawback does. The async trade passes even
+without the recharge (`AsyncLiveSameIdNoWait.cfg`): the WA's completion credits, and the node's
+late credit gets the stored answer. Left out of the report: the rule for a payment that was not checked before
+the restart (it is the newer epoch's only when the report came after its legs).
+
+Left out: a payment none of whose legs reached the WA (nothing moved there; the trade sits in the
+dead node's partition, which goes back to its last save), and a goods move that a partition save
+kept although the WA refunded the reserve.
