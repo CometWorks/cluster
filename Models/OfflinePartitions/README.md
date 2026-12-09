@@ -194,24 +194,26 @@ failures, demand, the choice to go offline, saves and the passing of time are no
 
 ## Runs
 
-All runs have 2 nodes, 1 offline transition, 1 load request and at most 1 failed load. On sdx1
-(Linux, 2 workers, 6 GB heap, on a host shared with other runs), 2026-12-09, against `main` at
-`75757008` with the SE-2338 fix:
+All runs have 2 nodes, 1 offline transition, 1 load request and at most 1 failed load. On sdx3
+(Linux, 2 workers, 6 GB heap), 2026-12-09, against `main` at `75757008` with the SE-2338 and
+SE-2339 fixes:
 
 | Configuration | Bounds and switches | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `Main.cfg` | `main`; 2 ticks, 1 save, 1 node crash, 1 lost answer | S1 to S7 and S9 hold | 38,446,953, 9,176,805 | 183 s |
-| `Fixed.cfg` | the fixes; same bounds | S1 to S9 hold | 28,405,684, 6,759,358 | 292 s |
-| `FixedLive.cfg` | the fixes; 1 tick, no save, 1 node crash, 1 lost answer; no symmetry | L1 to L4 hold | 2,174,178, 583,308 | 843 s |
-| `FixedWaRestart.cfg` | the fixes; 1 tick, 1 World Authority restart, no crash, nothing lost | S1 to S9 hold | 1,834,782, 433,864 | 23 s |
-| `MainLateClockReply.cfg` | `main`; 1 tick | S8 violated (SE-2211) | 259, 149 | 2 s |
-| `BranchFreshWindow.cfg` | `LateReplyIgnored`, `FreshWindow`; 2 ticks | S3 violated (F3) | 21,741, 8,919 | 3 s |
-| `FixedGatewayRestart.cfg` (manual) | the fixes; `Fixed.cfg` plus 1 Gateway restart | S1 to S9 hold | 70,811,332, 15,313,375 | 534 s |
+| `Main.cfg` | `main`; 2 ticks, 1 save, 1 node crash, 1 lost answer | S1 to S7 and S9 hold | 35,408,651, 8,518,623 | 154 s |
+| `Fixed.cfg` | the fixes; same bounds | S1 to S9 hold | 30,310,188, 7,198,412 | 156 s |
+| `FixedLive.cfg` | the fixes; 1 tick, no save, 1 node crash, 1 lost answer; no symmetry | L1 to L4 hold | 2,174,178, 583,308 | 460 s |
+| `FixedWaRestart.cfg` | the fixes; 1 tick, 1 World Authority restart, no crash, nothing lost | S1 to S9 hold | 1,834,782, 433,864 | 14 s |
+| `MainLateClockReply.cfg` | `main`; 1 tick | S8 violated (SE-2211) | 283, 160 | 2 s |
+| `BranchFreshWindow.cfg` | `LateReplyIgnored`, `FreshWindow`; 2 ticks | S3 violated (F3) | 17,391, 7,310 | 2 s |
+| `FixedGatewayRestart.cfg` (manual) | the fixes; `Fixed.cfg` plus 1 Gateway restart | S1 to S9 hold | 75,435,466, 16,286,520 | 426 s |
 
 A run that ends at a violation stops at a different count each time. The CI set took about 2.5
-minutes on sirius with 8 workers (2026-12-06); the times above are from a loaded host. The bounds
-of the removed `MainRefusedRetry.cfg` (1 lost answer) pass with the fix, S1 and S2 checked: 102,616
-generated, 30,804 distinct. Not run: a second offline cycle (two transitions, three ticks) and a
+minutes on sirius with 8 workers (2026-12-06). With the SE-2338 fix alone (sdx1, the same day) the
+bounds of the removed `MainRefusedRetry.cfg` (1 lost answer) pass, S1 and S2 checked: 102,616
+generated, 30,804 distinct. With the SE-2339 fix the bounds of the removed `MainSaveBeforeReport.cfg`
+and `MainSkippedTick.cfg` (1 tick, 1 save, 1 node crash) pass, S5 and S4 checked: 722,444
+generated, 202,545 distinct each. Not run: a second offline cycle (two transitions, three ticks) and a
 World Authority restart together with crashes or lost answers. A first try at the second, at 2
 ticks with one lost answer, passed 230 million distinct states without ending and was stopped.
 Liveness on `main` was not run either.
