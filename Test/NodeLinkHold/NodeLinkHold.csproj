@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SE-2197: NodeLinkState's link-loss hold, without a game. dotnet run -c Release -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Shared/Cluster/Transport/NodeLinkCodec.cs" />
+    <Compile Include="../../Shared/Cluster/Transport/NodeLinkHoldChecks.cs" />
+    <PackageReference Include="LiteNetLib" Version="1.3.1" />
+  </ItemGroup>
+</Project>
