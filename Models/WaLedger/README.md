@@ -241,7 +241,7 @@ a little from run to run.
 | `AsyncGatewayRestartFixed.cfg` | Async, Change and Trade, 1 nc, 1 wc, 1 Gateway restart, `Rejournal`, no WA crash in the window | S1, S2, S3, S5, S6 hold | 12,168,168, 1,076,829 | 62 s |
 | `MainLive.cfg` | Sync, Change and Saga, 1 nc, 1 timeout | L1, L2 hold | 1,684,223, 195,538 | 130 s (sdx2, 2 workers, 2026-12-09, with SE-2333) |
 | `AsyncLive.cfg` | Async, Change and Trade, 1 nc | L1, L2 hold | 1,865,155, 188,830 | 24 s |
-| `MainLiveWaCrash.cfg` (manual) | `MainLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 14,431,183, 1,589,754 | 189 s |
+| `MainLiveWaCrash.cfg` (manual) | `MainLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 20,822,285, 2,273,404 | 1259 s (sdx2, 2 workers, 2026-12-09, with SE-2333) |
 | `AsyncLiveWaCrash.cfg` (manual) | `AsyncLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 22,230,377, 2,138,054 | 279 s |
 | `AsyncPipelined.cfg` (manual) | Async, Change, 2 payments per node, `Start = 7`, pipelined, no crash | S1, S2, S3, S5, S6 hold | 42,164,699, 3,247,504 | 63 s |
 | `ContractsMain.cfg` | Sync, offer on both nodes, WA sweep, 1 nc, 1 wc, 1 timeout | C1, C2, C3 hold | 5,900,389, 1,920,374 | 33 s |
