@@ -19,6 +19,14 @@ window, not by the cap; the next pass aborts and the source thaws; the partition
 it. Right after the restart /admin/v1/regions says ``held`` with about 10 to 20 s left (before the fix: ``up``), the
 region's partitions are recovered on the main host at about cut+40 to 45 s, and no automatic handover goes into a
 region node in the first lease TTL after the restart.
+
+``P2-REGION-LINK-WINDOW-FLAP`` (SE-2417, hold 30, lease TTL 20 s): the second route of the model's trace. Both region
+nodes are SIGSTOPped until the Registry opens the link-loss window (every node of the host silent for a lease), then
+resumed: the window closes ("nothing lost") without the relay ever having held. 3 s later the link is cut for 70 s.
+The lease lapses inside the 30 s quiet, so the window continues from its first opening and runs out about 25 s into
+the cut. The relay must let its players go before that: it logs the seconds left of the window the cut continues and
+force-reconnects client 2 no later than the window's end. Before the fix it started a fresh 30 s hold 10 s into the
+cut and kept client 2 playing on a Dead node-2 for about 15 s.
 """
 
 from __future__ import annotations
@@ -524,6 +532,127 @@ def p2_region_link_restart(bench) -> None:
 
 p2_region_link_restart.regular_nodes = 3
 
+def p2_region_link_window_flap(bench) -> None:
+    """SE-2417, see the module docstring."""
+    lease = 20
+    if not _ready(bench, WINDOW_S, lease):
+        return
+    config = load()
+    bench.start_cluster()
+    bench.quiesce(timeout=120)
+    bench.start_client(2, remote_port=24159, gateway=multiregion.region_listen())
+    bench.check("client 2 spawned", bool(bench.wait_spawned(2)))
+    bench.cluster.post("/automatic/pause")
+    where = wait_until(lambda: _place(bench, bench._server_character(2)), 120, "client 2's character owner")
+    if where[0] != "node-2":
+        bench.cluster.post(_handover_url(bench, where[1], source=where[0], target="node-2", client=2), timeout=300)
+        wait_until(
+            lambda: (_place(bench, bench._server_character(2)) or ("",))[0] == "node-2" or None,
+            300,
+            "client 2's character on node-2",
+        )
+    bench.quiesce(timeout=120)
+    bench.assert_move_probe(2, "client 2 before the freeze")
+
+    watch = LogWatch(
+        bench,
+        {
+            "opened": ("gateway", r"no heartbeat from any node of region host"),
+            "back": ("gateway", r"link-loss: region host \S+ is back after"),
+            "windowFlap": ("gateway", r"the link flapped: the window continues"),
+            "silent": ("gateway", SILENT),
+            "dead": ("gateway", DECLARED_DEAD_2),
+            "relayWindowHold": ("relay", r"holding \d+ client\(s\) for the (\d+) s left of the link-loss window"),
+            "relayFreshHold": ("relay", r"holding \d+ client\(s\) for \d+ s on the last routing state"),
+            "relayForced": ("relay", r"the hold ended without ClusterGateway"),
+            "gatewayWindowHold": ("gateway", r"left of the link-loss window the cut continues \(SE-2417\)"),
+        },
+    ).start()
+    started = time.time()
+    frozen: list[str] = []
+    cut_at = None
+    left_at = None
+    in_game_at_cut = None
+    try:
+        for node in REGION_NODES:
+            frozen.append(multiregion.signal_node(bench, node, signal.SIGSTOP))
+        wait_until(lambda: "opened" in watch.seen or None, 60, "the link-loss window opens for the frozen region")
+        time.sleep(2)
+    finally:
+        for node in REGION_NODES:
+            multiregion.signal_node(bench, node, signal.SIGCONT)
+    try:
+        wait_until(lambda: "back" in watch.seen or None, 30, "the region host back inside its window")
+        time.sleep(3)  # the Gateway tells the relay about the window each second of the quiet
+        in_game_at_cut = in_game(bench, 2)
+        netem.cut(config, True)
+        cut_at = time.time()
+        deadline = cut_at + 70
+        while time.time() < deadline:
+            if left_at is None and not in_game(bench, 2):
+                left_at = round(time.time() - started, 1)
+            time.sleep(1)
+    finally:
+        netem.cut(config, False)
+        watch.stop()
+    time.sleep(15)
+    bench.log_mirror and bench.log_mirror.sync()
+    report = watch.report(started)
+    forced, silent, dead = watch.at("relayForced", started), watch.at("silent", started), watch.at("dead", started)
+    dead = min((t for t in (dead, silent) if t is not None), default=None)
+    cut_s = round(cut_at - started, 2) if cut_at else None
+    window_left = None
+    if "relayWindowHold" in watch.seen:
+        window_left = int(re.search(r"for the (\d+) s left", watch.seen["relayWindowHold"][1]).group(1))
+    bench.record(
+        "link-window-flap",
+        {
+            "watch": report,
+            "frozen": frozen,
+            "cutS": cut_s,
+            "client2InGameAtCut": in_game_at_cut,
+            "client2LeftAtS": left_at,
+            "windowLeftS": window_left,
+        },
+    )
+    detail = json.dumps(report)[:1500]
+    bench.check("the window opened while the link was up (both region nodes frozen)", "opened" in watch.seen, detail)
+    bench.check("the region host came back inside its window", "back" in watch.seen, detail)
+    bench.check("the cut continued the window (the link flapped)", "windowFlap" in watch.seen, detail)
+    bench.check("node-2 was declared Dead by the continued window", dead is not None, detail)
+    bench.check(
+        "the relay's hold followed the window the cut continued (SE-2417 line), not a fresh hold",
+        window_left is not None and "relayFreshHold" not in watch.seen,
+        detail,
+    )
+    bench.check(
+        "the Gateway's hold of the relay's sessions followed the window", "gatewayWindowHold" in watch.seen, detail
+    )
+    bench.check(
+        f"the relay's force-reconnect ({forced} s) came no later than node-2's Dead declaration ({dead} s)",
+        forced is not None and dead is not None and forced <= dead,
+        detail,
+    )
+    if in_game_at_cut:
+        bench.check(
+            f"client 2 left the game ({left_at} s) no later than 2 s after node-2's Dead declaration ({dead} s)",
+            left_at is not None and dead is not None and left_at <= dead + 2,
+            detail,
+        )
+    bench.exercised(
+        holdSeconds=WINDOW_S,
+        leaseTtlSeconds=lease,
+        cutAtS=cut_s,
+        forcedAtS=forced,
+        deadAtS=dead,
+        client2LeftAtS=left_at,
+        client2InGameAtCut=in_game_at_cut,
+    )
+
+
+p2_region_link_window_flap.regular_nodes = 3
+
+
 SCENARIOS_REGION_LINK_MODEL = {
     "P2-REGION-LINK-FLAP": (
         p2_region_link_flap,
@@ -536,4 +665,9 @@ SCENARIOS_REGION_LINK_MODEL = {
         "2",
     ),
     "P2-REGION-LINK-RESTART": (p2_region_link_restart, "SE-2367: the link-loss window survives a Gateway restart", "2"),
+    "P2-REGION-LINK-WINDOW-FLAP": (
+        p2_region_link_window_flap,
+        "SE-2417: a cut that continues a window the relay never held through ends the relay's hold by its end",
+        "2",
+    ),
 }
