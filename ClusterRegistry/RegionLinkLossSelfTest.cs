@@ -608,7 +608,17 @@ internal static partial class SelfTest
                                 .Select(x => new PartitionVersion(x.Partition, x.Generation)),
                         ]
                     );
-                body(registry, seconds => now += TimeSpan.FromSeconds(seconds), m1, r1, r2, Beat);
+                // SE-2343: a lapsed lease is final, so the clock steps and the main node, which no cut reaches, beats
+                // between the steps; the region nodes stay silent until the scenario beats them.
+                void Advance(double seconds)
+                {
+                    for (double left = seconds; left > 0; left -= 4)
+                    {
+                        now += TimeSpan.FromSeconds(Math.Min(4, left));
+                        Beat(m1);
+                    }
+                }
+                body(registry, Advance, m1, r1, r2, Beat);
             }
             finally
             {
