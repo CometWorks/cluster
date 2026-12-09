@@ -20,6 +20,21 @@ pub struct Options {
     pub workers: u16,
 }
 
+/// SE-2194: a lost IPC on a region relay is held for `Config.holdSeconds` before the clients go.
+const HOLD_POLL: Duration = Duration::from_millis(250);
+/// SE-2364: a loss this soon after a return from a hold continues that hold, as the Registry continues its link-loss
+/// window (GatewayRegistry.LinkLossQuiet). A fresh hold would keep clients on nodes the window has declared Dead.
+const LINK_LOSS_QUIET: Duration = Duration::from_secs(30);
+
+/// SE-2364: where a hold that starts at `now` counts from: the earlier hold's start when the link came back from it
+/// (`back`) less than `LINK_LOSS_QUIET` ago, otherwise `now`.
+fn hold_start(now: std::time::Instant, back: Option<(std::time::Instant, std::time::Instant)>) -> std::time::Instant {
+    match back {
+        Some((since, at)) if now.duration_since(at) < LINK_LOSS_QUIET => since,
+        _ => now,
+    }
+}
+
 pub fn default_workers() -> u16 {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     cores.saturating_sub(2).clamp(1, 8) as u16
@@ -27,10 +42,60 @@ pub fn default_workers() -> u16 {
 
 pub fn run(shared: Arc<Shared>, inbound: Receiver<Inbound>, options: Options) {
     let mut started: Option<Config> = None;
-    for message in inbound {
+    // SE-2194: while the IPC is lost and held, when the hold ends; and whether Steam was taken off the list.
+    let mut hold_until: Option<std::time::Instant> = None;
+    // SE-2364: the start of the hold the IPC last came back from, and when it came back.
+    let mut hold_since: Option<std::time::Instant> = None;
+    let mut back: Option<(std::time::Instant, std::time::Instant)> = None;
+    let mut unlisted = false;
+    loop {
+        let message = match inbound.recv_timeout(HOLD_POLL) {
+            Ok(message) => message,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                if hold_until.is_some_and(|until| std::time::Instant::now() >= until) {
+                    hold_until = None;
+                    eprintln!("WARNING: relay IPC: the hold ended without ClusterGateway; every client is force-reconnected");
+                    shared.to_all_workers(|| WorkerCmd::IpcLost);
+                    if let Some(steam) = shared.steam.get() {
+                        steam.send(WorkerCmd::SteamAdvertise(false));
+                        unlisted = true;
+                    }
+                }
+                continue;
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
+        };
         match message {
-            Inbound::Ready { build } => eprintln!("relay IPC: ClusterGateway connected (build {build})"),
-            Inbound::Lost { .. } => shared.to_all_workers(|| WorkerCmd::IpcLost),
+            Inbound::Ready { build } => {
+                eprintln!("relay IPC: ClusterGateway connected (build {build})");
+                if hold_until.take().is_some() {
+                    back = hold_since.map(|since| (since, std::time::Instant::now()));
+                    eprintln!("relay IPC: back within the hold; {} client(s) kept", shared.sessions().len());
+                }
+                let sessions: Vec<_> = shared.sessions().into_iter().map(|(client_id, session)| json!({ "clientId": client_id, "session": session })).collect();
+                shared.ipc.send_json(types::SESSIONS_SNAPSHOT, 0, &json!({ "sessions": sessions }));
+            }
+            Inbound::Lost { .. } => {
+                let hold = started.as_ref().map_or(0.0, |config| config.hold_seconds);
+                if hold > 0.0 {
+                    let now = std::time::Instant::now();
+                    let since = hold_start(now, back.take());
+                    let until = since + Duration::from_secs_f64(hold);
+                    if since == now {
+                        eprintln!("relay IPC: holding {} client(s) for {hold:.0} s on the last routing state", shared.sessions().len());
+                    } else {
+                        let left = until.saturating_duration_since(now).as_secs_f64();
+                        eprintln!(
+                            "relay IPC: holding {} client(s) for the {left:.0} s left of the hold (the link flapped: the hold continues, SE-2364)",
+                            shared.sessions().len()
+                        );
+                    }
+                    hold_since = Some(since);
+                    hold_until = Some(until);
+                } else {
+                    shared.to_all_workers(|| WorkerCmd::IpcLost);
+                }
+            }
             Inbound::Config(config) => match &started {
                 None => match start(&shared, &config, &options) {
                     Ok(()) => started = Some(*config),
@@ -44,6 +109,9 @@ pub fn run(shared: Arc<Shared>, inbound: Receiver<Inbound>, options: Options) {
                         eprintln!("WARNING: Config changes the listeners; gateway-rs keeps its sockets until it is restarted");
                     }
                     shared.to_node(NodeCmd::Config { join_token: config.join_token.clone(), channels: config.node_link_channels });
+                    let mut running = running.clone();
+                    running.hold_seconds = config.hold_seconds;
+                    started = Some(running);
                 }
             },
             Inbound::Paused(paused) => {
@@ -118,6 +186,10 @@ pub fn run(shared: Arc<Shared>, inbound: Receiver<Inbound>, options: Options) {
             },
             Inbound::SteamPublish(publish) => {
                 if let Some(steam) = shared.steam.get() {
+                    if unlisted {
+                        steam.send(WorkerCmd::SteamAdvertise(true));
+                        unlisted = false;
+                    }
                     steam.send(WorkerCmd::SteamPublish(publish));
                 }
             }
@@ -203,6 +275,7 @@ fn front_config(config: &Config) -> lnl::Config {
 fn node_config(config: &Config) -> lnl::Config {
     lnl::Config {
         disconnect_timeout_ms: if config.timeouts.node_disconnect_ms > 0 { config.timeouts.node_disconnect_ms as u32 } else { 30_000 },
+        mtu_override: config.node_link_mtu,
         ..front_config(config)
     }
 }
@@ -271,4 +344,30 @@ fn start(shared: &Arc<Shared>, config: &Config, options: &Options) -> std::io::R
         None => eprintln!("gateway-rs: Direct frontend disabled"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SE-2220: the Registry's `nodeLinkMtu` caps the node links' MTU; absent, the links keep LiteNetLib's default.
+    #[test]
+    fn node_link_mtu_reaches_the_node_links() {
+        let capped: Config = serde_json::from_str(r#"{"nodeLinkMtu": 528, "nodeLinkChannels": 16}"#).unwrap();
+        assert_eq!(node_config(&capped).mtu_override, 528);
+        assert_eq!(front_config(&capped).mtu_override, 0, "clients do not cross the region link");
+        let plain: Config = serde_json::from_str(r#"{"nodeLinkChannels": 16}"#).unwrap();
+        assert_eq!(node_config(&plain).mtu_override, 0);
+    }
+
+    /// SE-2364: a loss within the quiet after a return continues the earlier hold; later, a fresh hold starts.
+    #[test]
+    fn a_flapping_link_continues_the_hold() {
+        let first = std::time::Instant::now();
+        let back = first + Duration::from_secs(170);
+        assert_eq!(hold_start(back + Duration::from_secs(15), Some((first, back))), first);
+        let late = back + LINK_LOSS_QUIET + Duration::from_secs(1);
+        assert_eq!(hold_start(late, Some((first, back))), late);
+        assert_eq!(hold_start(back, None), back);
+    }
 }

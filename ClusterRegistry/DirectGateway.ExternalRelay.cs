@@ -14,6 +14,12 @@ internal interface IJoinRequest
     /// <summary>The Direct Transport handshake bytes, or null when the relay already decoded them.</summary>
     NetDataReader? Data { get; }
     object RemoteEndPoint { get; }
+
+    /// <summary>SE-2196: the ingress region of the relay the join came through; null for the in-process relay.</summary>
+    string? Region => null;
+
+    /// <summary>SE-2197: the relay the join came through; null for the in-process relay.</summary>
+    RelayContext? Relay => null;
     void Reject();
 
     /// <summary>Accepts the connection and returns the client half of the session, or null when there is no
@@ -86,6 +92,9 @@ internal sealed class ExternalClientChannel(
     public override int ReliableBacklogPackets => 0;
     public ulong Session => session;
 
+    /// <summary>SE-2194: the relay context of a region relay's client (its Steam server id); null for the main relay.</summary>
+    public RelayContext? Context { get; init; }
+
     public override void Send(GatewayPacket packet)
     {
         if (!Connected)
@@ -149,6 +158,9 @@ internal sealed class ExternalClientChannel(
 
     /// <summary>gateway-rs reported the client gone.</summary>
     public void MarkDisconnected() => _connected = false;
+
+    /// <summary>The Gateway ended this client (a disconnect, a boot or gateway-rs's report); the relay may not know yet.</summary>
+    public bool Ended => !_connected;
 }
 
 internal sealed partial class DirectGateway
@@ -184,8 +196,13 @@ internal sealed partial class DirectGateway
     private long _nextSteamPublish;
     private Timer? _steamPublishTimer;
 
-    /// <summary>A Steam frontend is configured: in process (<see cref="_steam"/>) or in gateway-rs.</summary>
-    private bool SteamEnabled => _options.SteamListen != null;
+    /// <summary>A Steam frontend is configured: in process (<see cref="_steam"/>), in gateway-rs, or (SE-2194) in a region relay.</summary>
+    private bool SteamEnabled =>
+        _options.SteamListen != null
+        || _options.RegionRelays?.Any(relay => relay.Steam != null) == true;
+
+    /// <summary>SE-2194: which relay runs a user's Steam auth session, for its EndAuth.</summary>
+    private readonly ConcurrentDictionary<ulong, RelayIpcServer> _steamAuthRelay = new();
 
     /// <summary>The relay session whose hold was last logged, per client (see <see cref="HoldJoin"/>).</summary>
     private readonly ConcurrentDictionary<ulong, ulong> _externalHoldLogged = new();
@@ -199,16 +216,20 @@ internal sealed partial class DirectGateway
 
     private sealed class ExternalJoinRequest(
         DirectGateway gateway,
+        RelayContext relay,
         RelayIpcMessage message,
         ulong session,
         string service,
-        string remote
+        string remote,
+        long connection
     ) : IJoinRequest
     {
         private int _answered;
         public ulong Session => session;
         public NetDataReader? Data => null;
         public object RemoteEndPoint => remote;
+        public string? Region => relay.Region;
+        public RelayContext? Relay => relay;
 
         public void Reject() => Answer(new { decision = "reject" });
 
@@ -223,14 +244,20 @@ internal sealed partial class DirectGateway
             // pinned to one core, "no relay message 20").
             // Hooked before anything can attach it, so the first Link assignment already reaches gateway-rs.
             created.RelaySession = session;
+            created.RelayConnection = connection;
+            created.Relay = relay;
+            created.IngressRegion = relay.Region;
             created.RoutingChanged = changed => gateway.PushRouting(changed);
             var channel = new ExternalClientChannel(
-                gateway._relay!,
+                relay.Server,
                 created.ClientId,
                 session,
                 service == "Steam" ? "steam" : "dt",
                 remote
-            );
+            )
+            {
+                Context = relay.IsMain ? null : relay,
+            };
             created.Client = channel;
             Answer(new { decision = "accept" });
             return channel;
@@ -245,7 +272,7 @@ internal sealed partial class DirectGateway
         private void Answer(object body)
         {
             if (Interlocked.Exchange(ref _answered, 1) == 0)
-                gateway._relay!.Answer(message, RelayIpcType.JoinAnswer, body);
+                relay.Server.Answer(message, RelayIpcType.JoinAnswer, body);
         }
     }
 
@@ -255,10 +282,12 @@ internal sealed partial class DirectGateway
             _options.RelaySocket
             ?? throw new InvalidOperationException("--relay external needs a relay socket path");
         _relay = new RelayIpcServer(path);
+        RelayContext main = _mainRelay = new RelayContext("", _options.Region, _relay, null);
         _relay.PeerReady += OnRelayReady;
         _relay.PeerLost += OnRelayLost;
-        _relay.Message += OnRelayMessage;
+        _relay.Message += message => OnRelayMessage(main, message);
         _relay.Start();
+        StartRegionRelays();
         if (SteamEnabled)
             _steamPublishTimer = new Timer(
                 _ =>
@@ -316,6 +345,8 @@ internal sealed partial class DirectGateway
                 joinToken = _options.JoinToken ?? string.Empty,
                 acceptAll = _options.DirectFrontend,
                 nodeLinkChannels = NodeLinkChannels,
+                // SE-2220: the main relay's node links to region nodes cross the region link.
+                nodeLinkMtu = MainRelayLinkMtu(_options.RegionRelays),
             }
         );
         PushPaused(force: true);
@@ -327,6 +358,8 @@ internal sealed partial class DirectGateway
     /// <summary>gateway-rs is gone and its sessions with it: every client of this gateway disconnected.</summary>
     private void OnRelayLost(string reason)
     {
+        if (!_running)
+            return; // Stop() ends every session and disposes the node links itself
         foreach (NodeLink link in _nodes.Values)
             if (link.ExternalConnected)
             {
@@ -335,39 +368,61 @@ internal sealed partial class DirectGateway
             }
         foreach (ClientSession session in _clients.Values)
         {
+            if (session.Relay is { IsMain: false })
+                continue; // a region relay's clients do not depend on the main relay (SE-2194)
             (session.Client as ExternalClientChannel)?.MarkDisconnected();
             Console.WriteLine($"Client {session.ClientId} disconnected: relay lost ({reason})");
             RemoveSession(session);
         }
     }
 
-    private void OnRelayMessage(RelayIpcMessage message)
+    private void OnRelayMessage(RelayContext relay, RelayIpcMessage message)
     {
         switch (message.Type)
         {
             case RelayIpcType.JoinRequest:
+            {
                 // Admission reads the registry and may take its lock; never on the IPC receive thread.
+                long connection = Interlocked.Read(ref relay.Connection);
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
                     lock (_relayAdmissionLock)
-                        OnRelayJoin(message);
+                        OnRelayJoin(relay, message, connection);
                 });
                 return;
+            }
             case RelayIpcType.ClientMessage:
-                OnRelayClientMessage(message.Json);
+                OnRelayClientMessage(relay, message.Json);
                 return;
             case RelayIpcType.ClientEvent:
-                OnRelayClientEvent(message.Json);
+                OnRelayClientEvent(relay, message.Json);
                 return;
             case RelayIpcType.LinkState:
-                OnRelayLinkState(message.Json);
+                if (relay.IsMain)
+                    OnRelayLinkState(message.Json);
+                else
+                    OnRegionLinkState(relay, message.Json);
                 return;
             case RelayIpcType.NodeControl:
-                OnRelayNodeControl(message.Json);
+                OnRelayNodeControl(relay, message.Json);
                 return;
             case RelayIpcType.NodeGlobal:
             case RelayIpcType.NodePlugin:
-                OnRelayTunnel(message);
+                // Global and Plugin frames ride the main relay's node links only (SE-2194).
+                if (relay.IsMain)
+                    OnRelayTunnel(message);
+                return;
+            case RelayIpcType.SessionsSnapshot:
+                // The main relay's sessions die with it (OnRelayLost); only a region relay's are held.
+                if (!relay.IsMain)
+                {
+                    long connection = Interlocked.Read(ref relay.Connection);
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        lock (_relayAdmissionLock)
+                            OnSessionsSnapshot(relay, message.Json, connection);
+                    });
+                }
                 return;
             case RelayIpcType.SteamEvent:
                 // Verdicts run admission, which reads the registry: never on the IPC receive thread.
@@ -380,7 +435,7 @@ internal sealed partial class DirectGateway
         }
     }
 
-    private void OnRelayJoin(RelayIpcMessage message)
+    private void OnRelayJoin(RelayContext relay, RelayIpcMessage message, long connection)
     {
         try
         {
@@ -396,7 +451,15 @@ internal sealed partial class DirectGateway
                 && n.ValueKind == JsonValueKind.String
                     ? n.GetString()
                     : null;
-            var request = new ExternalJoinRequest(this, message, session, service, remote);
+            var request = new ExternalJoinRequest(
+                this,
+                relay,
+                message,
+                session,
+                service,
+                remote,
+                connection
+            );
             if (service == "Steam")
             {
                 OnRelaySteamJoin(request, clientId);
@@ -557,9 +620,11 @@ internal sealed partial class DirectGateway
             _steam!.BeginAuth(userId, ticket);
             return;
         }
+        RelayIpcServer relay = RelayServerOfClient(userId)!;
+        _steamAuthRelay[userId] = relay; // EndAuth may come after the session is gone (SE-2194)
         try
         {
-            _relay.Send(
+            relay.Send(
                 RelayIpcType.SteamAuth,
                 0,
                 new
@@ -584,7 +649,11 @@ internal sealed partial class DirectGateway
             return;
         try
         {
-            _relay.Send(RelayIpcType.SteamAuth, 0, new { op = "end", clientId = userId });
+            (_steamAuthRelay.TryRemove(userId, out RelayIpcServer? relay) ? relay : _relay).Send(
+                RelayIpcType.SteamAuth,
+                0,
+                new { op = "end", clientId = userId }
+            );
         }
         catch (IOException) { }
     }
@@ -598,16 +667,17 @@ internal sealed partial class DirectGateway
         }
         try
         {
-            _relay.Send(
-                RelayIpcType.SteamAuth,
-                0,
-                new
-                {
-                    op = "group",
-                    clientId = userId,
-                    groupId,
-                }
-            );
+            RelayServerOfClient(userId)!
+                .Send(
+                    RelayIpcType.SteamAuth,
+                    0,
+                    new
+                    {
+                        op = "group",
+                        clientId = userId,
+                        groupId,
+                    }
+                );
         }
         catch (IOException) { }
     }
@@ -647,6 +717,8 @@ internal sealed partial class DirectGateway
             _steam?.PublishDirty();
         else
             _steamPublishDirty = true;
+        foreach (RelayContext relay in _regionRelays)
+            relay.SteamPublishDirty = true;
     }
 
     /// <summary>
@@ -656,7 +728,7 @@ internal sealed partial class DirectGateway
     private void PushSteamPublish(bool force)
     {
         RelayIpcServer? relay = _relay;
-        if (relay == null || !SteamEnabled || !relay.Connected)
+        if (relay == null || _options.SteamListen == null || !relay.Connected)
             return;
         long now = Environment.TickCount64;
         if (!force && !_steamPublishDirty && now < Interlocked.Read(ref _nextSteamPublish))
@@ -668,27 +740,34 @@ internal sealed partial class DirectGateway
             relay.Send(
                 RelayIpcType.SteamPublish,
                 0,
-                new
-                {
-                    serverName = _admission.Settings.ServerName,
-                    mapName = _admission.Settings.WorldName,
-                    maxPlayers = _admission.Settings.MemberLimit,
-                    passwordProtected = _admission.Settings.PasswordProtected,
-                    tags = _admission.GameTags(GameVersion.Current, _options.DirectFrontend),
-                    modCount = _admission.Settings.ModCount,
-                    modsTotalSize = _admission.ModsTotalSize,
-                    rules = _admission
-                        .ServerDataRules()
-                        .Select(rule => new { key = rule.Key, value = rule.Value })
-                        .ToArray(),
-                    players = ClusterPlayers()
-                        .Select(player => new { userId = player.UserId, name = player.Name })
-                        .ToArray(),
-                }
+                SteamPublishBody(_admission.Settings.ServerName)
             );
         }
         catch (IOException) { }
     }
+
+    /// <summary>
+    /// The browser row. SE-2194 §5.1: every Gateway shows the cluster-wide players and cap (decided on
+    /// SE-2191); only the name differs per Gateway.
+    /// </summary>
+    private object SteamPublishBody(string serverName) =>
+        new
+        {
+            serverName,
+            mapName = _admission.Settings.WorldName,
+            maxPlayers = _admission.Settings.MemberLimit,
+            passwordProtected = _admission.Settings.PasswordProtected,
+            tags = _admission.GameTags(GameVersion.Current, _options.DirectFrontend),
+            modCount = _admission.Settings.ModCount,
+            modsTotalSize = _admission.ModsTotalSize,
+            rules = _admission
+                .ServerDataRules()
+                .Select(rule => new { key = rule.Key, value = rule.Value })
+                .ToArray(),
+            players = ClusterPlayers()
+                .Select(player => new { userId = player.UserId, name = player.Name })
+                .ToArray(),
+        };
 
     /// <summary>gateway-rs's Status for /transport/status: null with the in-process relay, an
     /// error string when gateway-rs did not answer.</summary>
@@ -729,7 +808,7 @@ internal sealed partial class DirectGateway
         RelayIpcServer? relay = _relay;
         if (
             relay == null
-            || !SteamEnabled
+            || _options.SteamListen == null
             || !relay.Connected
             || Volatile.Read(ref _steamServerId) != 0
         )
@@ -765,26 +844,36 @@ internal sealed partial class DirectGateway
 
     private void NoteSteamServerId(JsonElement status)
     {
-        if (
-            status.ValueKind == JsonValueKind.Object
-            && status.TryGetProperty("steam", out JsonElement steam)
-            && steam.ValueKind == JsonValueKind.Object
-            && steam.TryGetProperty("serverId", out JsonElement id)
-            && id.ValueKind == JsonValueKind.Number
-            && id.TryGetUInt64(out ulong serverId)
-            && serverId != 0
-        )
+        if (SteamServerIdOf(status) is ulong serverId)
             Volatile.Write(ref _steamServerId, serverId);
     }
+
+    /// <summary>The GameServer id in a gateway-rs Status, null until it has logged on.</summary>
+    private static ulong? SteamServerIdOf(JsonElement status) =>
+        status.ValueKind == JsonValueKind.Object
+        && status.TryGetProperty("steam", out JsonElement steam)
+        && steam.ValueKind == JsonValueKind.Object
+        && steam.TryGetProperty("serverId", out JsonElement id)
+        && id.ValueKind == JsonValueKind.Number
+        && id.TryGetUInt64(out ulong serverId)
+        && serverId != 0
+            ? serverId
+            : null;
 
     /// <summary>The server id a forced reconnect names: the Steam GameServer to a Steam client once known (gateway-rs
     /// reports its own, the in-process frontend has it), the Direct Transport server otherwise.</summary>
     private ulong ReconnectServerId(ClientChannel peer) =>
         ReconnectServerId(
             peer.Frontend,
-            peer is ExternalClientChannel
-                ? Volatile.Read(ref _steamServerId)
-                : _steam?.ServerId ?? 0
+            peer switch
+            {
+                // SE-2194: a region relay's client knows that relay's GameServer.
+                ExternalClientChannel { Context: { } region } => Volatile.Read(
+                    ref region.SteamServerId
+                ),
+                ExternalClientChannel => Volatile.Read(ref _steamServerId),
+                _ => _steam?.ServerId ?? 0,
+            }
         );
 
     /// <summary>
@@ -1065,7 +1154,7 @@ internal sealed partial class DirectGateway
         return backlog;
     }
 
-    private bool TryRelaySession(JsonElement body, out ClientSession session)
+    private bool TryRelaySession(RelayContext relay, JsonElement body, out ClientSession session)
     {
         session = null!;
         ulong clientId = body.GetProperty("clientId").GetUInt64();
@@ -1073,15 +1162,16 @@ internal sealed partial class DirectGateway
         if (
             !_clients.TryGetValue(clientId, out ClientSession? found)
             || found.RelaySession != relaySession
+            || !ReferenceEquals(found.Relay ?? _mainRelay, relay)
         )
             return false;
         session = found;
         return true;
     }
 
-    private void OnRelayClientMessage(JsonElement body)
+    private void OnRelayClientMessage(RelayContext relay, JsonElement body)
     {
-        if (!TryRelaySession(body, out ClientSession session))
+        if (!TryRelaySession(relay, body, out ClientSession session))
             return;
         byte messageId = body.GetProperty("messageId").GetByte();
         byte[] packet = Convert.FromBase64String(body.GetProperty("packet").GetString() ?? "");
@@ -1114,9 +1204,9 @@ internal sealed partial class DirectGateway
         });
     }
 
-    private void OnRelayClientEvent(JsonElement body)
+    private void OnRelayClientEvent(RelayContext relay, JsonElement body)
     {
-        if (!TryRelaySession(body, out ClientSession session))
+        if (!TryRelaySession(relay, body, out ClientSession session))
             return;
         string kind = body.GetProperty("event").GetString() ?? "";
         string detail = body.TryGetProperty("detail", out JsonElement d) ? d.ToString() : "";
@@ -1256,9 +1346,9 @@ internal sealed partial class DirectGateway
             );
     }
 
-    private void OnRelayNodeControl(JsonElement body)
+    private void OnRelayNodeControl(RelayContext relay, JsonElement body)
     {
-        if (!TryRelaySession(body, out ClientSession target))
+        if (!TryRelaySession(relay, body, out ClientSession target))
             return;
         IPEndPoint endpoint = EndpointParser.Parse(
             body.GetProperty("endpoint").GetString()!,
@@ -1275,6 +1365,8 @@ internal sealed partial class DirectGateway
         if (!_nodes.TryGetValue(endpoint, out NodeLink? link))
             return;
         link.LastActivity = DateTimeOffset.UtcNow;
+        if (StaleTargetAck(link, target.ClientId, kind))
+            return;
         lock (target.RelayLock)
         {
             if (!ReferenceEquals(target.Link, link))
@@ -1328,7 +1420,7 @@ internal sealed partial class DirectGateway
         bool discardServer = false
     )
     {
-        RelayIpcServer? relay = _relay;
+        RelayIpcServer? relay = RelayServerOf(session);
         if (relay == null || session.RelaySession == 0)
             return;
         lock (session.RoutingPushLock)
@@ -1366,7 +1458,9 @@ internal sealed partial class DirectGateway
                     attached = link != null && ReferenceEquals(session.AttachedLink, link),
                     routable,
                     switching = session.SwitchingBackend,
-                    attachPending = Volatile.Read(ref session.AttachRetryStarted) != 0,
+                    // SE-2199: gateway-rs holds the backlog's age for a pending attach; a link-loss hold is one too.
+                    attachPending = Volatile.Read(ref session.AttachRetryStarted) != 0
+                        || session.LinkLossHeld,
                     bufferServer = session.BufferServerPackets,
                     suppressJoin = session.SuppressJoinMessages,
                     validationLink = session.ValidationLink?.Endpoint.ToString(),
@@ -1403,17 +1497,26 @@ internal sealed partial class DirectGateway
                 return;
             _lastPushedPaused = paused;
         }
-        try
-        {
-            relay.Send(RelayIpcType.Paused, 0, new { paused });
-        }
-        catch (IOException) { }
+        foreach (RelayContext context in AllRelays())
+            try
+            {
+                if (context.Server.Connected || context.IsMain)
+                    context.Server.Send(RelayIpcType.Paused, 0, new { paused });
+            }
+            catch (IOException) { }
     }
 
     /// <summary>A control frame toward a node through gateway-rs (the external half of SendNodeLink).</summary>
     private static void SendExternalNodeLink(NodeLink link, NodeLinkPacket packet)
     {
-        RelayIpcServer? relay = link.Relay;
+        // A client's frames go through the relay that terminates it (SE-2194); Global and Plugin
+        // frames through the main relay.
+        RelayIpcServer? relay = packet.Kind
+            is NodeLinkMessage.Attach
+                or NodeLinkMessage.Detach
+                or NodeLinkMessage.Credit
+            ? link.RelayFor?.Invoke(packet.ClientId) ?? link.Relay
+            : link.Relay;
         if (relay == null)
             return;
         try
@@ -1493,6 +1596,14 @@ internal sealed partial class DirectGateway
         }
         catch (IOException) { }
     }
+
+    /// <summary>SE-2220: the smallest cap any region's path MTU asks for, 0 when none does.</summary>
+    internal static int MainRelayLinkMtu(RegionRelayOptions[]? relays) =>
+        (relays ?? [])
+            .Select(relay => ClusterPlugin.LinkMtu.Cap(relay.LinkMtu))
+            .Where(cap => cap > 0)
+            .DefaultIfEmpty(0)
+            .Min();
 }
 
 /// <summary>A single thread that runs posted actions one at a time, in the order they were posted.</summary>

@@ -25,15 +25,13 @@ CONSTANTS
     MaxStalls,          \* long passes that hold the Registry's lock (SE-2298)
     MaxGen,             \* state constraint: the partition's generation stays at or below this
     SelfFence,          \* TRUE: proposed fix, see README finding F1. FALSE: main.
-    StaleCopyFence,     \* TRUE: proposed fix, see README finding F2. FALSE: main.
-    StallShield         \* TRUE: SE-2298, a late sweep renews the leases first. FALSE: main.
+    StaleCopyFence      \* TRUE: proposed fix, see README finding F2. FALSE: main.
 
 ASSUME /\ TTL \in Nat /\ TTL >= 2 /\ HoldAfter \in Nat /\ HoldAfter >= 1
        /\ MaxCrashes \in Nat /\ MaxFaults \in Nat /\ MaxStallKills \in Nat /\ MaxCuts \in Nat
        /\ MaxGatewayCrashes \in Nat /\ MaxSpawnFails \in Nat /\ MaxCloses \in Nat
        /\ MaxStalls \in Nat
        /\ MaxGen \in Nat /\ SelfFence \in BOOLEAN /\ StaleCopyFence \in BOOLEAN
-       /\ StallShield \in BOOLEAN
 
 VARIABLES
     rnode,      \* Registry: node -> its row: epoch, state and the age of its lease
@@ -445,13 +443,13 @@ RegistryStall ==
     /\ UNCHANGED <<rnode, rpart, gwUp, backoff, proc, epoch, live, claim, hold, quiet, mode, link>>
     /\ UNCHANGED <<crashes, faults, stallKills, cuts, gwCrashes, spawnFails, closes>>
 
-\* The pass lets go of the lock. With StallShield the late sweep (ExpireLeases, StallShield.cs)
-\* first gives every lease one TTL, as GatewayStart does, once the pass held the lock for half a TTL
-\* or more. On main the sweep may run before the heartbeats that waited behind the pass.
+\* The pass lets go of the lock. Once the pass held it for half a TTL or more, the late sweep
+\* (ExpireLeases, StallShield.cs, SE-2298) first gives every lease one TTL, as GatewayStart does, so
+\* it cannot declare Dead a node whose heartbeat waited behind the pass.
 RegistryStallEnd ==
     /\ gwUp /\ stall > 0
     /\ stall' = 0
-    /\ IF StallShield /\ stall - 1 >= TTL \div 2
+    /\ IF stall - 1 >= TTL \div 2
           THEN /\ rnode' = [n \in Nodes |-> IF Leased(n) THEN [rnode[n] EXCEPT !.age = 0]
                                             ELSE rnode[n]]
                /\ rpart' = [rpart EXCEPT !.age = 0]
