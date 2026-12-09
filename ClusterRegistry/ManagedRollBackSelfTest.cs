@@ -10,7 +10,8 @@ internal static partial class SelfTest
     /// once, and the candidate is refused afterwards. Confirm waits for the World Authority on the candidate and makes
     /// the candidate the deployment's revision; a Host still on the old bundle may poll, a Gateway restarted from its old
     /// bundle keeps the confirmed revision, and the next roll replaces the record. Red before SE-2097: there was no
-    /// way back and no confirm, so a recorded candidate blocked every later roll.
+    /// way back and no confirm, so a recorded candidate blocked every later roll. SE-2502: during the rollback a swap
+    /// onto the standby still on the candidate is refused; red before SE-2502, nothing checked the standby's revision.
     /// </summary>
     private static void TestManagedRollBack()
     {
@@ -123,10 +124,22 @@ internal static partial class SelfTest
                 {
                     Role = NodeRole.WA,
                     ClusterConfigHash = candidate,
+                    DeploymentRevision = candidate,
                 }
+            );
+            Check(
+                fleet.Registry.StandbyRevisionRefusal(fleet.Registry.Standby()!) == null,
+                "a standby on its slot's revision may take a swap"
             );
             status = fleet.Registry.RollBack(new("test the way back"), "self-test");
             Check(status is { State: Admin.RollState.Rolling, Back: true }, "the rollback starts");
+            // SE-2502: the parked standby still runs the candidate until its Host restarts it; a swap now would put
+            // the World Authority on the revision the rollback leaves.
+            Check(
+                fleet.Registry.StandbyRevisionRefusal(fleet.Registry.Standby()!) is { } restarting
+                    && restarting.Contains(candidate),
+                "a swap onto the standby still on the candidate is refused"
+            );
             Check(
                 fleet.Registry.AdminNodePlan().Single(x => x.SlotKey == "wa-2").Revision is null,
                 "the parked standby goes back to the deployment's revision at once"
