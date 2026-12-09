@@ -71,6 +71,19 @@ internal sealed partial class GatewayRegistry
         );
     }
 
+    /// <summary>
+    /// SE-2343: the next sweep would shield the leases first (the same test as <see cref="ShieldLeasesAfterStall"/>),
+    /// or no sweep has run yet. A lapse is then not final: a heartbeat that waited behind a long pass renews it.
+    /// </summary>
+    private bool SweepWillShield(DateTimeOffset now)
+    {
+        if (_lastSweepTimestamp == 0)
+            return true;
+        TimeSpan threshold = _leaseTtl / 2;
+        return Stopwatch.GetElapsedTime(_lastSweepTimestamp) >= threshold
+            && now - _lastSweepAt >= threshold;
+    }
+
     /// <summary>The self-test's stand-in for a long pass under the lock.</summary>
     internal void HoldLockForSelfTest(TimeSpan duration)
     {
