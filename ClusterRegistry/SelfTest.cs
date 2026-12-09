@@ -448,6 +448,9 @@ internal static partial class SelfTest
         ("save-archive", TestSaveArchive),
         ("snapshot-expiry", TestSnapshotExpiry),
         ("lease-stall-shield", TestLeaseStallShield),
+        ("lease-self-fence", TestLeaseSelfFence),
+        ("lease-lapse-final", TestLeaseLapseIsFinal),
+        ("claim-over-copy", TestClaimOverCopy),
         ("archive-retention", TestArchiveRetention),
         ("archive-retention-guards", TestArchiveRetentionGuards),
         ("archive-retention-first-sight", TestArchiveRetentionFirstSight),
@@ -475,6 +478,7 @@ internal static partial class SelfTest
         ("save-response-isolation", TestSaveResponseIsolation),
         ("lineage-cover-walk", TestLineageCoverWalk),
         ("lineage-same-pass", TestLineageSamePass),
+        ("cover-ignores-stamps", TestCoverIgnoresStamps),
         ("deep-lineage-chain", TestDeepLineageChain),
         ("split-keeps-input-id", TestSplitKeepsInputId),
         ("partition-id-claimed-elsewhere", TestPartitionIdClaimedElsewhere),
@@ -4287,8 +4291,11 @@ internal static partial class SelfTest
             Assert(registry.RecoveryPending()); // unowned and claimable: pending
             registry.ClaimRecoveries(node.Node, node.Epoch, [2]);
             Assert(registry.RecoveryPending()); // recovery claimed, import in flight: pending
-            now += TimeSpan.FromSeconds(11);
-            registry.Heartbeat(node.Node, node.Epoch, []);
+            Elapse(
+                ref now,
+                TimeSpan.FromSeconds(11),
+                () => registry.Heartbeat(node.Node, node.Epoch, [])
+            );
             Assert(registry.ExpireLeases() >= 1);
             // The stale-flag mechanism: expiry returned the row to unowned but left Recovering set.
             Assert(registry.GetPartitionOwner(2) is { Node: null, Recovering: true });
@@ -4298,7 +4305,7 @@ internal static partial class SelfTest
                 "retire-two",
                 LineageKind.Merge,
                 [new(2, registry.GetPartitionOwner(2).Generation), new(1, one.Generation)],
-                [new(1, one.Generation)],
+                [new(1, one.Generation + 1)],
                 null,
                 10
             );
@@ -4311,8 +4318,11 @@ internal static partial class SelfTest
             // rotation (the fresh spare's empty load is transient), outside it does not, and a
             // Closed node always does.
             Assert(registry.RotationCause(TimeSpan.FromSeconds(90)) == $"{node.Node} settling"); // activated 11 s ago
-            now += TimeSpan.FromSeconds(100);
-            registry.Heartbeat(node.Node, node.Epoch, [new(1, one.Generation)]);
+            Elapse(
+                ref now,
+                TimeSpan.FromSeconds(100),
+                () => registry.Heartbeat(node.Node, node.Epoch, [new(1, one.Generation)])
+            );
             Assert(registry.RotationCause(TimeSpan.FromSeconds(90)) == null); // settled
             registry.CloseNode(node.Node, node.Epoch, TimeSpan.FromSeconds(5));
             Assert(registry.RotationCause(TimeSpan.FromSeconds(90)) == $"{node.Node} closed"); // Closed node
@@ -4384,8 +4394,11 @@ internal static partial class SelfTest
 
             // "one" dies: it stops heartbeating and its lease lapses, so it can no longer serve the
             // only copy of 5's save. Everything about the catalogue is unchanged.
-            now += TimeSpan.FromSeconds(11);
-            registry.Heartbeat(two.Node, two.Epoch, []);
+            Elapse(
+                ref now,
+                TimeSpan.FromSeconds(11),
+                () => registry.Heartbeat(two.Node, two.Epoch, [])
+            );
             registry.ExpireLeases();
             // The auto-pick is where the silence lives: an EXPLICITLY requested partition is handed
             // out whatever its cover looks like (warm recovery of a node's own world), so only the
@@ -4395,14 +4408,20 @@ internal static partial class SelfTest
             Assert(offered.Length == 1 && offered[0].Ownership.Partition == 6);
 
             // Inside the grace the sweep says nothing: a recovery may simply not have reached it yet.
-            now += TimeSpan.FromMinutes(4);
-            registry.Heartbeat(two.Node, two.Epoch, []);
+            Elapse(
+                ref now,
+                TimeSpan.FromMinutes(4),
+                () => registry.Heartbeat(two.Node, two.Epoch, [])
+            );
             registry.ExpireLeases();
             Assert(!log.ToString().Contains("partition 5 is stranded"));
 
             // Past it, exactly once, naming the partition and the node that last held the save...
-            now += TimeSpan.FromMinutes(2);
-            registry.Heartbeat(two.Node, two.Epoch, []);
+            Elapse(
+                ref now,
+                TimeSpan.FromMinutes(2),
+                () => registry.Heartbeat(two.Node, two.Epoch, [])
+            );
             registry.ExpireLeases();
             string said = log.ToString();
             Assert(said.Contains("partition 5 is stranded") && said.Contains("last held by one"));
@@ -5706,7 +5725,7 @@ internal static partial class SelfTest
                 "home-retirement",
                 LineageKind.Merge,
                 [new(2, current.Generation), new(3, another.Generation)],
-                [new(3, another.Generation)],
+                [new(3, another.Generation + 1)],
                 null,
                 10
             );
@@ -5955,7 +5974,7 @@ internal static partial class SelfTest
                     "reap-candidate-merge",
                     LineageKind.Merge,
                     [new(1, moved.Generation), new(3, output.Generation)],
-                    [new(3, output.Generation)],
+                    [new(3, output.Generation + 1)],
                     null,
                     10
                 );
@@ -6301,7 +6320,7 @@ internal static partial class SelfTest
                 "board",
                 LineageKind.Merge,
                 [new(1, one.Generation), new(2, two.Generation)],
-                [new(2, two.Generation)],
+                [new(2, two.Generation + 1)],
                 null,
                 10
             );
@@ -12676,6 +12695,20 @@ internal static partial class SelfTest
     ) => registry.RegisterNode(Join(node, endpoint, instance));
 
     /// <summary>
+    /// Moves a test clock forward in steps shorter than the self-test TTL, calling <paramref name="beats"/> after each,
+    /// so the nodes it heartbeats stay alive across a long jump: since SE-2343 a lapsed lease is refused even before
+    /// the sweep runs.
+    /// </summary>
+    private static void Elapse(ref DateTimeOffset now, TimeSpan by, Action beats)
+    {
+        for (TimeSpan left = by; left > TimeSpan.Zero; left -= TimeSpan.FromSeconds(5))
+        {
+            now += left < TimeSpan.FromSeconds(5) ? left : TimeSpan.FromSeconds(5);
+            beats();
+        }
+    }
+
+    /// <summary>
     /// Orchestration §3.3 / Partitioning §6.10 containment: consecutive same-signature validation aborts
     /// block a partition's scheduling with exponential backoff; a new signature restarts the count; and
     /// the three - only three - clear conditions each work: committed handover, membership change
@@ -14947,7 +14980,7 @@ internal static partial class SelfTest
                     "merge",
                     LineageKind.Merge,
                     [new(20, 1), new(21, 1)],
-                    [new(20, 1)],
+                    [new(20, 2)],
                     null,
                     30
                 );

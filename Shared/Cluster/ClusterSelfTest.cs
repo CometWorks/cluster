@@ -128,6 +128,7 @@ internal static partial class ClusterSelfTest
         ("teleporter-pad-links", TeleporterPadLinks),
         ("ship-storage-takes", ShipStorageTakes),
         ("ship-storage-retry", ShipStorageRetry),
+        ("ship-storage-frozen", ShipStorageFrozen), // SE-2466
         ("mod-channel-v1", ModChannelV1Rules),
         ("npc-census", NpcCensusRules),
         ("wreck-cleanup", WreckCleanupRules),
