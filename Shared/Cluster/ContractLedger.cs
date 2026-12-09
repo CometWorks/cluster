@@ -444,7 +444,8 @@ internal static partial class ContractLedger
             contract.Id,
             BlockHere: MyEntities.GetEntityById(contract.StartBlock) is MyCubeBlock,
             PunishOwner: punishOwner,
-            FirstOwner: contract.Owners.Count > 0 ? contract.Owners[0] : 0
+            FirstOwner: contract.Owners.Count > 0 ? contract.Owners[0] : 0,
+            Owners: contract.Owners.ToArray()
         );
         // The World Authority settles its own transitions (the timeout sweep) in place.
         if (ClusterRuntime.IsWorldAuthority)
@@ -997,6 +998,11 @@ internal static partial class ContractLedger
         Acceptance acceptance;
         lock (Sync)
             Accepted.TryGetValue(id, out acceptance);
+        // SE-2335: the transition that pays runs on the asking node, on its copy. A copy that names none of the
+        // contract's owners here is one whose acceptance lost (two nodes held the same offer) or one this World Authority
+        // lost in a crash before its save; settling it would finish or fail another player's contract.
+        if (!ranHere && !NamesOwner(request, contract, acceptance))
+            return new Result(false, "another owner's copy");
         if (request.Kind == "Fail" && contract.IsPlayerMade && !request.BlockHere)
             RefundAway(contract, acceptance, request);
         long player = acceptance?.Player ?? request.FirstOwner;
@@ -1024,6 +1030,20 @@ internal static partial class ContractLedger
                 + " admitted=True"
         );
         return new Result(true);
+    }
+
+    /// <summary>
+    /// SE-2335: whether the settling node's copy names the WA's acceptor or one of the owners the WA holds (a share
+    /// reaches it as an Update). A request journaled before the copy's owners were sent carries only the first.
+    /// </summary>
+    private static bool NamesOwner(Request request, MyContract contract, Acceptance acceptance)
+    {
+        long[] copy =
+            request.Owners
+            ?? (request.FirstOwner != 0 ? new[] { request.FirstOwner } : Array.Empty<long>());
+        if (copy.Length == 0 || acceptance == null && contract.Owners.Count == 0)
+            return true;
+        return copy.Any(owner => owner == acceptance?.Player || contract.Owners.Contains(owner));
     }
 
     /// <summary>Vanilla Fail's refund of a player-made contract, paid here when the start block is not where Fail runs.</summary>
@@ -1404,8 +1424,25 @@ internal static partial class ContractLedger
             {
                 // Settled here, and this snapshot was published before that: the next one drops it.
                 if (local.State == MyContractStateEnum.Active)
+                {
                     Refresh(local, builder);
-                continue;
+                    continue;
+                }
+                // SE-2335: settled here asynchronously and refused for another owner's copy, while the World
+                // Authority still holds it active: the WA's copy comes back. Admitted or settled elsewhere is in
+                // SettledIds, and one still in flight or unanswered waits for its answer.
+                lock (Sync)
+                    if (
+                        SettledIds.Contains(builder.Id)
+                        || SettlesInFlight.ContainsKey(builder.Id)
+                        || UnansweredSettlements.ContainsKey(builder.Id)
+                    )
+                        continue;
+                system.RemoveActiveContract(builder.Id);
+                Console.WriteLine(
+                    "[ClusterPlugin] contract restored after a refused settlement: contract="
+                        + builder.Id
+                );
             }
             // The offer, where the block was before. Kept until the contract settles: a withdrawn acceptance
             // drops the active copy unsettled, and the offer has to come back (SE-1925).
