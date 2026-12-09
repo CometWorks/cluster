@@ -115,7 +115,7 @@ All of this has to hold, otherwise `global` stays in the dirty list:
 
 - This process consumed that clean marker in a warm start. A Recovery start doesn't qualify, and neither does a
   respawned Gateway on the same start generation, because its flush interval can have lost the row of an authority that
-  ran.
+  ran. A plain Gateway restarted before any node registered repeats the warm start (SE-2354) but doesn't qualify either.
 - The World Authority generation still is that save's. An authority gets a new generation when it registers and another
   when it dies, so one that ran without saving is caught here.
 - That save still has a location, isn't pending delete, and is the newest global save in the catalogue.

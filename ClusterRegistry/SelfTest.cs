@@ -366,6 +366,7 @@ internal static partial class SelfTest
         ("allocation-crash-durability", TestAllocationCrashDurability),
         ("commit-flush", TestCommitFlush),
         ("ownership-flush", TestOwnershipFlush),
+        ("plain-gateway-restart", TestPlainGatewayRestart),
         ("network-id-cold-start-reclaim", TestNetworkIdColdStartReclaim),
         ("character-home-lineage", TestCharacterHomeFollowsLineage),
         ("restart-reconciliation", TestRestartReconciliationDecision),
@@ -6255,6 +6256,33 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>
+    /// SE-2354: a Gateway without a managed deployment starts Bootstrapping, and its nodes do not register again after
+    /// it restarts. It serves again at the first heartbeat of an Active node, not only at a registration.
+    /// </summary>
+    private static void TestPlainGatewayRestart()
+    {
+        string directory = Directory.CreateTempSubdirectory("gw-selftest-plain-restart-").FullName;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        try
+        {
+            NodeRegistration node;
+            using (var registry = new GatewayRegistry(directory, Admission, () => now))
+            {
+                node = Register(registry, "a", "a", Guid.NewGuid());
+                Assert(registry.Lifecycle().Phase == ClusterPhase.Serving);
+            }
+            using var restarted = new GatewayRegistry(directory, Admission, () => now);
+            Assert(restarted.Lifecycle().Phase == ClusterPhase.Bootstrapping);
+            restarted.Heartbeat(node.Node, node.Epoch, []);
+            Assert(restarted.Lifecycle().Phase == ClusterPhase.Serving);
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
     internal static void AwaitSigterm(string directory, bool locked)
     {
         var registry = new GatewayRegistry(directory, Admission);
@@ -7957,7 +7985,12 @@ internal static partial class SelfTest
                 Assert(registry.Lifecycle().Startup == StartupKind.Warm); // consumed, then "crashed": no stop
             using (var registry = new GatewayRegistry(plain, Admission, () => now))
             {
-                Assert(registry.Lifecycle().Startup == StartupKind.Recovery);
+                // SE-2354: no node registered since that start, so this one repeats it. Like a managed respawn it
+                // does not vouch for the global save.
+                Assert(
+                    registry.Lifecycle()
+                        is { Startup: StartupKind.Warm, LastShutdown.GlobalRef.Sequence: 1 }
+                );
                 Assert(Stop(registry).Dirty.Contains("global"));
             }
         }

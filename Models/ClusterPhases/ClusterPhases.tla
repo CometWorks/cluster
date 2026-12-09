@@ -133,7 +133,7 @@ NodeRegister(n) ==
     /\ reg.phase \notin {"Draining", "Down"}
     /\ LET e == reg.node[n].ep + 1 IN
         /\ Commit([reg EXCEPT !.node[n] = [st |-> "Active", ep |-> e],
-                              !.phase = IF ~Managed /\ @ = "Boot" THEN "Serving" ELSE @])
+                               !.phase = IF ~Managed /\ @ = "Boot" THEN "Serving" ELSE @])
         /\ nep' = [nep EXCEPT ![n] = e]
     /\ hb' = hb \cup {n}
     /\ UNCHANGED <<gwUp, flow, up, hung, live, ver, frozen, goal, sw, hostGen, hostRecover, cnt, hist>>
@@ -147,7 +147,9 @@ ManagedServing ==
 
 \* GatewayRegistry.Heartbeat and the node's RegistryLoop. A row with another epoch, or a Dead one,
 \* fences the node: it discards what it holds and exits. Otherwise the reply lists the node's rows,
-\* and the node closes every partition it holds that is not in the list.
+\* and the node closes every partition it holds that is not in the list. A plain Gateway that is
+\* Bootstrapping turns Serving at the heartbeat of an Active node (SE-2354: after a respawn its nodes
+\* keep running and do not register again).
 Heartbeat(n) ==
     /\ gwUp /\ Answers(n) /\ nep[n] > 0
     /\ IF reg.node[n].ep # nep[n] \/ reg.node[n].st = "Dead"
@@ -155,7 +157,7 @@ Heartbeat(n) ==
             /\ up' = [up EXCEPT ![n] = FALSE]
             /\ nep' = [nep EXCEPT ![n] = 0]
             /\ DropAll(n)
-            /\ UNCHANGED hb
+            /\ UNCHANGED <<reg, disk, hb>>
        ELSE LET gone == {p \in Parts :
                             /\ live[n][p] > 0
                             /\ ~(reg.owner[p].n = n /\ reg.owner[p].ep = nep[n])
@@ -166,7 +168,10 @@ Heartbeat(n) ==
                 /\ Drop(n, gone)
                 /\ hb' = hb \cup {n}
                 /\ UNCHANGED <<up, nep>>
-    /\ UNCHANGED <<reg, disk, gwUp, flow, hung, goal, sw, hostGen, hostRecover, cnt,
+                /\ IF ~Managed /\ reg.phase = "Boot" /\ reg.node[n].st = "Active"
+                   THEN Persist([reg EXCEPT !.phase = "Serving"])
+                   ELSE UNCHANGED <<reg, disk>>
+    /\ UNCHANGED <<gwUp, flow, hung, goal, sw, hostGen, hostRecover, cnt,
                    topVer, granted, rowLost, warmOK, cleanDown>>
 
 \* GatewayRegistry.ClaimPartition or ClaimRecoveries, a commit point (SE-2352), and the node's
@@ -205,7 +210,7 @@ DrainFinal(n, p) ==
     /\ gwUp /\ Registered(n) /\ reg.node[n].st = "Closed"
     /\ Simulating(n, p) /\ Owns(n, p)
     /\ Commit([reg EXCEPT !.save[p] = [ver |-> ver[n][p], final |-> TRUE],
-                          !.owner[p] = Unowned(@.g + 1)])
+                       !.owner[p] = Unowned(@.g + 1)])
     /\ Drop(n, {p})
     /\ UNCHANGED <<gwUp, flow, hb, up, nep, hung, goal, sw, hostGen, hostRecover, cnt, hist>>
 
@@ -292,7 +297,7 @@ HBegin(p, t) ==
         /\ live[o.n][p] = o.g /\ <<o.n, p>> \notin frozen
         /\ Registered(t) /\ reg.node[t].st = "Active"
         /\ Commit([reg EXCEPT !.hand[p] = [st |-> "Begun", src |-> o.n, tgt |-> t,
-                                           se |-> o.ep, te |-> nep[t], g |-> o.g]])
+                                        se |-> o.ep, te |-> nep[t], g |-> o.g]])
         /\ frozen' = frozen \cup {<<o.n, p>>}
     /\ flow' = flow \cup {p}
     /\ cnt' = [cnt EXCEPT !.handovers = @ + 1]
@@ -494,9 +499,15 @@ CanStart(d) ==
     \/ hostRecover
     \/ d.phase = "Down" /\ IsWarm(d.marker)
 
+\* A plain Gateway restarted after a warm start before any node registered (a registration turns it
+\* Serving and is a commit point): it keeps the warm decision (SE-2354).
+PlainReplay(d) == ~Managed /\ d.phase = "Boot" /\ d.startup = "Warm"
+
 \* What the Registry holds in memory after a start on d, and what it has written by then.
 Boot(d) ==
-    IF ~Managed \/ (Respawn(d) /\ ~RespawnKeepsState)
+    IF PlainReplay(d)
+    THEN [mem |-> d, dsk |-> d]
+    ELSE IF ~Managed \/ (Respawn(d) /\ ~RespawnKeepsState)
     THEN LET r == Consumed(d, IF IsWarm(d.marker) THEN "Warm" ELSE "Recovery") IN
          [mem |-> r, dsk |-> IF d.marker # "none" THEN r ELSE d]
     ELSE IF Respawn(d)
@@ -510,7 +521,7 @@ Boot(d) ==
 GatewayStart ==
     /\ ~gwUp /\ CanStart(disk)
     /\ LET b == Boot(disk)
-           decided == ~Managed \/ ~Respawn(disk) \/ ~RespawnKeepsState IN
+           decided == ~PlainReplay(disk) /\ (~Managed \/ ~Respawn(disk) \/ ~RespawnKeepsState) IN
         /\ reg' = b.mem /\ disk' = b.dsk
         /\ warmOK' = IF decided THEN disk.marker = "clean" /\ disk.phase = "Down" ELSE warmOK
         /\ cleanDown' = IF Managed /\ ~Respawn(disk) THEN FALSE ELSE cleanDown

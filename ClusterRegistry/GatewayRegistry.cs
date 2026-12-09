@@ -760,12 +760,22 @@ internal sealed partial class GatewayRegistry : IDisposable
         else
         {
             bool consumedCleanShutdown = _state.CleanShutdown != null;
-            _state.Startup = IsWarmShutdown(_state.CleanShutdown)
-                ? StartupKind.Warm
-                : StartupKind.Recovery;
-            _state.LastShutdown = _state.CleanShutdown;
-            if (_state.Startup == StartupKind.Warm)
-                _startedFromGlobal = _state.LastShutdown?.GlobalRef;
+            // SE-2354: still Bootstrapping after a warm start means no node has registered since (a registration ends
+            // Bootstrapping and is a commit point). A restart then repeats that start instead of turning it into a
+            // Recovery start. Like a managed respawn it does not vouch for the global save (_startedFromGlobal).
+            bool replay =
+                !consumedCleanShutdown
+                && _state.Phase == ClusterPhase.Bootstrapping
+                && _state.Startup == StartupKind.Warm;
+            if (!replay)
+            {
+                _state.Startup = IsWarmShutdown(_state.CleanShutdown)
+                    ? StartupKind.Warm
+                    : StartupKind.Recovery;
+                _state.LastShutdown = _state.CleanShutdown;
+                if (_state.Startup == StartupKind.Warm)
+                    _startedFromGlobal = _state.LastShutdown?.GlobalRef;
+            }
             _state.CleanShutdown = null;
             _state.ShutdownStarted = null;
             _state.ShutdownNodes.Clear();
@@ -1185,17 +1195,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                         Touch(save);
                     }
             }
-            if (_state.Phase == ClusterPhase.Bootstrapping && _state.ManagedDeployment is null)
-            {
-                _state.Phase = ClusterPhase.Serving;
-                Emit(
-                    "cluster.phase",
-                    data: new Dictionary<string, string>
-                    {
-                        ["phase"] = nameof(ClusterPhase.Serving),
-                    }
-                );
-            }
+            LeavePlainBootstrapping();
             Emit(
                 "node.registered",
                 node,
@@ -1210,6 +1210,23 @@ internal sealed partial class GatewayRegistry : IDisposable
             Flush();
             return registration;
         }
+    }
+
+    /// <summary>
+    /// A Gateway without a managed deployment serves from the first registration of a node, and after a restart from
+    /// the first heartbeat of an Active one: its nodes kept running and do not register again (SE-2354). Caller holds
+    /// _lock and persists. True when the phase changed.
+    /// </summary>
+    private bool LeavePlainBootstrapping()
+    {
+        if (_state.Phase != ClusterPhase.Bootstrapping || _state.ManagedDeployment is not null)
+            return false;
+        _state.Phase = ClusterPhase.Serving;
+        Emit(
+            "cluster.phase",
+            data: new Dictionary<string, string> { ["phase"] = nameof(ClusterPhase.Serving) }
+        );
+        return true;
     }
 
     /// <summary>
@@ -1411,7 +1428,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             // how an idle cluster wrote a 32 GB WAL); only material state changes persist, and the
             // volatile fields (leases, simulation progress, executor freshness) are re-established
             // by NormalizeState and the 1 Hz heartbeats after a restart.
-            bool dirty = false;
+            bool dirty = current.State == NodeState.Active && LeavePlainBootstrapping();
             if (quarantined != null && !quarantined.SequenceEqual(current.Quarantined))
             {
                 current.Quarantined = quarantined;
