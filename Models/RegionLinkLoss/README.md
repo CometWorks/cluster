@@ -82,8 +82,7 @@ reduced to what a cut touches; their own models check them in full.
 | `LinkTimeout` | The relay IPC and the node links across the cut time out: relay hold, Gateway hold, crossing clients held. A loss within `Quiet` of a return continues the earlier hold (`OneHoldClock`) | §4.5, §11 | `control.rs` (`Inbound::Lost`, `hold_start`), `OnRegionRelayLost`, `LinkLossHold.Start`, `HoldForLinkLoss` |
 | `RelayHoldEnd` | The relay's hold ends: its clients are force-reconnected | §4.5 | `control.rs` (`WorkerCmd::IpcLost`) |
 | `GwHoldEnd` | The Gateway's hold of the relay's sessions ends | §4.5 | `DirectGateway.EndRegionHold` |
-| `Reaper` | A session not connected for 45 s is removed; not one of a held relay (`ReaperSkipsHeld`) | | `DirectGateway.ReapDeadClientSession`, `DeadClientGrace` |
-| `Reconnect` | The IPC is back: the relay's snapshot is reconciled, kept clients are attached again (`RegionReattach`) | §4.5 | `DirectGateway.OnSessionsSnapshot`, `OnRegionRelayReady`, `OnRegionLinkState` |
+| `Reconnect` | The IPC is back: the relay's snapshot is reconciled, kept clients are attached again (SE-2330) | §4.5 | `DirectGateway.OnSessionsSnapshot`, `OnRegionRelayReady`, `OnRegionLinkState` |
 | `MainBack` | A main-relay client of r is attached again, or reconnected when r is Dead | §11 | `HoldForLinkLoss`, `OnLinkConnected` |
 | `Rejoin` | A disconnected client joins again and is routed to the owner | | |
 
@@ -154,9 +153,9 @@ window.
 
 ## Runs
 
-Ticks: `TTL = 2`, `Detect = 1`, `Hold = 4`, `Quiet = 3`, `Reap = 2`, `SaveEvery = 2`. The order of
-the real values is kept (10 s detection < 15 s lease < 30 s quiet < 45 s reaper < 180 s hold),
-except that `Reap` and `Quiet` are below `Hold` by less than in production.
+Ticks: `TTL = 2`, `Detect = 1`, `Hold = 4`, `Quiet = 3`, `SaveEvery = 2`. The order of the real
+values is kept (10 s detection < 15 s lease < 30 s quiet < 180 s hold), except that `Quiet` is
+below `Hold` by less than in production.
 
 Three families of configurations:
 
@@ -185,8 +184,6 @@ Run on sirius (Linux), 8 workers, 8 GB heap, 2026-12-06.
 | `IntegrationZombieCommand.cfg` (ci) | 2, 0, 0, 0; `AuthorityFence` off | violates S4 `NoZombieWrite` | 2,801 / 1,109 | 1 s |
 | `IntegrationCapInWindow.cfg` (ci) | 2, 1, 0, 0; `CapFromWindow` off | violates S7 `NoDeadInsideWindow` | 22,197 / 7,718 | 1 s |
 | `IntegrationRestartRollback.cfg` (ci) | 2, 0, 0, 1; `WindowDurable` off | violates S8 `RollbackBound` | 54,408 / 15,576 | 1 s |
-| `IntegrationReaper.cfg` (ci) | 2, 0, 0, 0; `ReaperSkipsHeld` off | violates S6 `KeptInsideHold` | 871 / 395 | 1 s |
-| `IntegrationStuckClient.cfg` (ci) | 1, 0, 0, 0; `RegionReattach` off | violates L3 `SessionsSettle` | 8,911 / 2,052 | 1 s |
 | `IntegrationStaleThaw.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off | violates S10 `NoStaleCopy` | 13,844 / 6,205 | 1 s |
 | `IntegrationStaleThawCopies.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off, S1 only | violates S1 `OneLiveCopy` | 40,449 / 16,843 | 1 s |
 | `StackLarge.cfg` (manual) | 2, 1, 1, 1 | S1, S2, S4 to S10 hold | 549,142,689 / 87,138,982 | 290 s |
@@ -202,7 +199,7 @@ What moved in the modeled code between d9593e9 and cedcd24, and what the model d
 
 | Change | In the model |
 | --- | --- |
-| SE-2330, PR 288: the reaper skips a held relay's sessions; a kept client is attached again; a session the Gateway ended during the hold is not kept; `WatchKeptSession` | `ReaperSkipsHeld`, `RegionReattach` (now the code). The backstop is not modeled |
+| SE-2330, PR 288: the reaper skips a held relay's sessions; a kept client is attached again; a session the Gateway ended during the hold is not kept; `WatchKeptSession` | No switch since the fix's PR: the model has the fixed code. The reaper (`DeadClientGrace`, 45 s) no longer touches a held relay's sessions, so it is not modeled. The backstop is not modeled |
 | SE-2364, PR 306: `LinkLossHold.Start`, `hold_start`, `BackAtTicks`/`HeldSinceTicks`, node-side `HoldSince`/`HoldReturns` | `OneHoldClock` rewritten: `rhold.back` and `gwLost.back` count from the side's own return, and a loss within `Quiet` continues the hold from its own start. The first version copied the Registry's window age, which the code does not do |
 | SE-2365, PR 306: `LinkLossHolds` in `CapHeldSource` | `CapFromWindow`, unchanged |
 | SE-2366, PR 307: node state check on global frames, `WaOutbox.Fence` | `AuthorityFence`, unchanged |
@@ -216,8 +213,9 @@ What moved in the modeled code between d9593e9 and cedcd24, and what the model d
 ## Findings
 
 Each was checked against the code by reading it, not on a rig. The traces are attached to the
-tickets. F1 to F4 and the two reproduced defects are fixed in the modeled code; their
-configurations stay as regression runs with the fix switched off.
+tickets. A fix's pull request removes its switch and the configuration that expected the
+violation, so the model describes the code with the fix; the others stay as regression runs with
+the fix switched off until their pull request does the same.
 
 - **F5, [SE-2417](https://tasks.cometworks.se/tasks/SE-2417): a flap can still leave players on Dead region nodes when the
   Registry's window is older than the relay's hold.** Open in the code at cedcd24. SE-2364's fix
@@ -272,10 +270,12 @@ configurations stay as regression runs with the fix switched off.
   know the transfer, the source thaws, then the body arrives and is imported. A cut during a
   handover into the region gives the same end with the discard unanswered. `LateImportFence`
   (PR 263, on the integration branch) closes both.
-- **Reproduced, SE-2330:** `IntegrationReaper.cfg` (the reaper removes the sessions of a held relay
-  inside the hold, and the relay ends them at the return) and `IntegrationStuckClient.cfg` (a
-  region-relay client of a main-host node is kept but never attached again). PR 288's fixes are
-  the switches `ReaperSkipsHeld` and `RegionReattach`.
+- **Reproduced, [SE-2330](https://tasks.cometworks.se/tasks/SE-2330), fixed by PR 288:** the reaper removed the sessions of a held
+  relay inside the hold, and the relay ended them at the return (S6 `KeptInsideHold`, 10 steps);
+  a region-relay client of a main-host node was kept but never attached again (L3
+  `SessionsSettle`). PR 288 removed the switches `ReaperSkipsHeld` and `RegionReattach`, their
+  configurations `IntegrationReaper.cfg` and `IntegrationStuckClient.cfg`, and the `Reaper`
+  action with its `Reap` constant.
 - **Reproduced, [SE-2362](https://tasks.cometworks.se/tasks/SE-2362):** `IntegrationStaleThaw.cfg`, 9 steps. A handover is committed
   in the Registry, the target crashes and restarts before its own commit, and the reconciliation
   thaws the main-host source at the old generation. `IntegrationStaleThawCopies.cfg` goes on to
