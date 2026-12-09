@@ -21,7 +21,7 @@ internal sealed partial class GatewayRegistry
         new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>§11: balancing resumes after this much quiet since the last return. A cut inside it continues the window.</summary>
-    internal static readonly TimeSpan LinkLossQuiet = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan LinkLossQuiet = ClusterPlugin.LinkLossHold.Quiet;
 
     /// <summary>SE-2367: persisted with the Registry state, so a Gateway restart during a cut keeps the window.</summary>
     private sealed class LinkLossWindow
@@ -168,6 +168,18 @@ internal sealed partial class GatewayRegistry
                 + "; balancing paused, no handover into or out of the host"
         );
         return LinkLossHeld(node, now);
+    }
+
+    /// <summary>
+    /// SE-2365: whether the link-loss window of this node epoch's region host holds its lease right now (opening the
+    /// window when it is due). The Gateway's held-source cap does not declare such a node Dead: the window's end does.
+    /// </summary>
+    public bool LinkLossHolds(string node, long epoch)
+    {
+        lock (_lock)
+            return _state.Nodes.TryGetValue(node, out NodeRegistration? row)
+                && row.Epoch == epoch
+                && LinkLossHeld(row, _clock());
     }
 
     /// <summary>
