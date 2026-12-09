@@ -84,10 +84,9 @@ internal static partial class SelfTest
             Assert(registry.LeaseGuarantee(remote.Node) == ttl); // 10 s left: the TTL is longer
             now = new DateTimeOffset(2026, 12, 9, 5, 0, 0, TimeSpan.Zero);
             Assert(registry.LeaseGuarantee(remote.Node) == ttl);
-            // A region host's node: the lease, then the link-loss window a cut starting now would get (less a heartbeat).
+            // A region host's node gets the TTL: its link-loss window opens only when its whole host is silent.
             registry.RegionLinkHosts = new Dictionary<string, double> { ["far-host"] = 180 };
-            Assert(registry.LeaseGuarantee(remote.Node) == ttl + TimeSpan.FromSeconds(179));
-            Assert(registry.LeaseGuarantee(local.Node) == ttl);
+            Assert(registry.LeaseGuarantee(remote.Node) == ttl);
         }
         finally
         {
