@@ -228,7 +228,7 @@ public static class ClusterPresenceAnnouncer
     {
         try
         {
-            ChatAuthorityPatch.SendFromControl(Sync.MyId, line);
+            ChatAuthorityPatch.SendAnnouncement(line);
         }
         catch (Exception exception)
         {
