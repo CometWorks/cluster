@@ -15,6 +15,8 @@ namespace Shared.Patches;
 [HarmonyPatch]
 internal static class PartitionPhysicsPlacementPatch
 {
+    private static bool reorderScopeInstalled;
+
     private static IEnumerable<MethodBase> TargetMethods()
     {
         yield return AccessTools.Method(typeof(MyClusterTree), nameof(MyClusterTree.AddObject));
@@ -23,10 +25,26 @@ internal static class PartitionPhysicsPlacementPatch
             typeof(MyClusterTree),
             nameof(MyClusterTree.EnsureClusterSpace)
         );
-        yield return AccessTools.Method(
+    }
+
+    internal static void InstallReorderScope()
+    {
+        if (reorderScopeInstalled)
+            return;
+        // Performance validates and patches the stock reorder IL during plugin startup.
+        // Install this scope on the first enabled game tick, after those startup checks.
+        var method = AccessTools.Method(
             typeof(MyClusterTree),
             nameof(MyClusterTree.ReorderClusters)
         );
+        var transpiler = new HarmonyMethod(
+            AccessTools.Method(typeof(PartitionPhysicsPlacementPatch), nameof(Transpiler))
+        )
+        {
+            priority = Priority.Last,
+        };
+        new Harmony("CometWorks.Cluster.PartitionPhysics").Patch(method, transpiler: transpiler);
+        reorderScopeInstalled = true;
     }
 
     private static IEnumerable<CodeInstruction> Transpiler(

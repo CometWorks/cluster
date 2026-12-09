@@ -204,3 +204,4 @@ separate worlds, and Havok can create more than one world within a partition.
 Placement uses the grids' bounds, even when the partition has an irregular shape. Groups that
 need shared voxel collision or constraints outside the group use native placement. Queries such as
 raycasts can still reach every local world. Clients continue to build their own physics worlds.
+Keep Performance's separate `FixFastClusterMoves` option off on nodes using partition placement.

@@ -7,6 +7,7 @@ using Sandbox.Engine.Physics;
 using Sandbox.Engine.Utils;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
+using Shared.Patches;
 using VRage;
 using VRage.ModAPI;
 using VRage.Utils;
@@ -160,6 +161,8 @@ internal static class PartitionPhysics
         if (enabled == shouldEnable && revision == manager.PhysicsPlacementRevision)
             return;
 
+        if (shouldEnable)
+            PartitionPhysicsPlacementPatch.InstallReorderScope();
         enabled = true;
         var groups = new Dictionary<ulong, MyCubeGrid[]>();
         var members = new Dictionary<long, ulong>();

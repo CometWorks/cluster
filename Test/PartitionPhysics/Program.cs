@@ -51,6 +51,15 @@ static class PartitionPhysicsChecks
                     )
                 )
                 .Patch();
+        AccessTools
+            .Method(
+                assembly.GetType(
+                    "Shared.Patches.PartitionPhysicsPlacementPatch",
+                    throwOnError: true
+                ),
+                "InstallReorderScope"
+            )
+            .Invoke(null, null);
 
         // The fixture has no scene or voxels. Its native cluster tree still runs the
         // production placement patches and churns the activation handlers on a reorder.
