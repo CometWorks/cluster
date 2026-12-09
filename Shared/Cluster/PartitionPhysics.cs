@@ -7,6 +7,7 @@ using Sandbox.Engine.Physics;
 using Sandbox.Engine.Utils;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.World;
 using Shared.Patches;
 using VRage;
 using VRage.ModAPI;
@@ -38,6 +39,13 @@ internal static class PartitionPhysics
     private static long revision = -1;
     private static Dictionary<long, ulong> fastMembers = new();
     private static Dictionary<long, ulong> normalMembers = new();
+
+    // Without physics.partitionOrdinaryWorlds a slowed ship keeps its own world only while it
+    // settles: the lanes keep teleporting it after it reads slow, and an untagged lone grid gets
+    // a new world on every teleport. After this many frames the world goes back to the game.
+    private const long SettleFrames = 600;
+    private static readonly ConcurrentDictionary<MyClusterTree.MyCluster, long> SettlingSince =
+        new();
 
     internal static bool HasOverlappingWorlds =>
         enabled && anyWorlds && ReferenceEquals(physicsTree, MyPhysics.Clusters);
@@ -111,6 +119,8 @@ internal static class PartitionPhysics
         {
             Worlds[world] = currentScope.Realm;
             anyWorlds = true;
+            if (!currentScope.Realm.Fast)
+                SettlingSince[world] = MySession.Static.GameplayFrameCounter;
         }
     }
 
@@ -120,7 +130,10 @@ internal static class PartitionPhysics
     internal static void Removed(MyClusterTree tree, MyClusterTree.MyCluster world)
     {
         if (ReferenceEquals(tree, physicsTree) && Worlds.TryRemove(world, out _))
+        {
             anyWorlds = !Worlds.IsEmpty;
+            SettlingSince.TryRemove(world, out _);
+        }
     }
 
     internal static void Added(MyClusterTree tree, MyClusterTree.MyCluster world, ulong id)
@@ -150,6 +163,7 @@ internal static class PartitionPhysics
             enabled = false;
             Worlds.Clear();
             anyWorlds = false;
+            SettlingSince.Clear();
             Bodies.Clear();
             fastMembers = new();
             normalMembers = new();
@@ -192,6 +206,18 @@ internal static class PartitionPhysics
         var groups = new Dictionary<ulong, MyCubeGrid[]>();
         var members = new Dictionary<long, ulong>();
         var ordinary = new Dictionary<long, ulong>();
+        // Without ordinary worlds, only partitions that already have a body in a tagged world
+        // (a ship that was fast) get ordinary placement.
+        var tagged = new HashSet<long>();
+        if (shouldEnable && !ordinaryWorlds && anyWorlds)
+            using (tree.m_clustersLock.AcquireSharedUsing())
+                foreach (var world in Worlds.Keys)
+                foreach (ulong id in world.Objects)
+                    if (
+                        tree.m_objectsData.TryGetValue(id, out var body)
+                        && body.ActivationHandler is MyPhysicsBody { Entity: { } entity }
+                    )
+                        tagged.Add(entity.GetTopMostParent().EntityId);
         if (shouldEnable)
         {
             foreach (var partition in manager.PhysicsPartitions)
@@ -206,7 +232,7 @@ internal static class PartitionPhysics
                     foreach (var grid in grids)
                         members.Add(grid.EntityId, partition.Id);
                 }
-                else if (ordinaryWorlds)
+                else if (ordinaryWorlds || partition.Members.Any(tagged.Contains))
                 {
                     foreach (long id in partition.Members)
                         ordinary[id] = partition.Id;
@@ -239,6 +265,12 @@ internal static class PartitionPhysics
                     ordinaryChanged |= membershipChanged;
                     if (!shouldEnable || !terrainClear || membershipChanged)
                         Rejoin(tree, world, bodies, terrainClear);
+                    else if (
+                        !ordinaryWorlds
+                        && SettlingSince.TryGetValue(world, out long since)
+                        && MySession.Static.GameplayFrameCounter - since > SettleFrames
+                    )
+                        Retag(world, default);
                     continue;
                 }
 
@@ -256,7 +288,7 @@ internal static class PartitionPhysics
             foreach (var (partition, grids) in groups)
                 Isolate(tree, partition, grids);
 
-            if (ordinaryChanged && shouldEnable)
+            if (ordinaryChanged && shouldEnable && ordinaryWorlds)
             {
                 KeepOrdinaryWorlds(tree);
                 JoinOverlappingOrdinaryWorlds(tree);
@@ -518,7 +550,9 @@ internal static class PartitionPhysics
             ordinary = 0;
         var realm = new Realm(ordinary, false);
         bool canKeepSource =
-            ordinary != 0 && PartitionPhysicsTerrain.CanUseSeparateWorld(source.AABB);
+            ordinary != 0
+            && PartitionPhysicsTerrain.CanUseSeparateWorld(source.AABB)
+            && !SharesPartitionWithOverlap(tree, source, ordinary);
         var nearby = new List<MyClusterTree.MyCluster>();
         tree.m_clusterTree.OverlapAllBoundingBox(ref bounds, nearby);
         nearby.RemoveAll(world =>
@@ -548,6 +582,23 @@ internal static class PartitionPhysics
             RestoreNativePlacement(tree, source, bounds, bodies[0].Id);
         else
             Retag(source, default);
+    }
+
+    // Grids of one partition in two overlapping worlds never touch: no docking, no contact.
+    private static bool SharesPartitionWithOverlap(
+        MyClusterTree tree,
+        MyClusterTree.MyCluster source,
+        ulong partition
+    )
+    {
+        var bounds = source.AABB;
+        var overlapping = new List<MyClusterTree.MyCluster>();
+        tree.m_clusterTree.OverlapAllBoundingBox(ref bounds, overlapping);
+        return overlapping.Any(world =>
+            !ReferenceEquals(world, source)
+            && !IsFastWorld(world)
+            && world.Objects.Any(id => OrdinaryPartition(tree.m_objectsData[id]) == partition)
+        );
     }
 
     private static void RestoreNativePlacement(
@@ -594,6 +645,10 @@ internal static class PartitionPhysics
         else
             Worlds[world] = realm;
         anyWorlds = !Worlds.IsEmpty;
+        if (realm.Partition != 0 && !realm.Fast)
+            SettlingSince[world] = MySession.Static.GameplayFrameCounter;
+        else
+            SettlingSince.TryRemove(world, out _);
         foreach (ulong id in world.Objects)
         {
             if (realm.Partition == 0)
