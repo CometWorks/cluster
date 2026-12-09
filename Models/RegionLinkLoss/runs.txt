@@ -7,7 +7,6 @@ Fixed.cfg                       RegionLinkLoss.tla pass                        c
 FixedRestart.cfg                RegionLinkLoss.tla pass                        ci
 FixedLive.cfg                   RegionLinkLoss.tla pass                        ci
 MainLateImport.cfg              RegionLinkLoss.tla violates:NoCopyAfterThaw    ci
-IntegrationZombieCommand.cfg    RegionLinkLoss.tla violates:NoZombieWrite      ci
 IntegrationStaleThaw.cfg        RegionLinkLoss.tla violates:NoStaleCopy        ci
 IntegrationStaleThawCopies.cfg  RegionLinkLoss.tla violates:OneLiveCopy        ci
 StackLarge.cfg                  RegionLinkLoss.tla pass                        manual

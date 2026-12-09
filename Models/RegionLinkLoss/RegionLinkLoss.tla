@@ -30,7 +30,6 @@ CONSTANTS
     MaxCrashes,     \* crashes of the region node
     MaxGwRestarts,  \* Gateway restarts
     LateImportFence,  \* SE-2235 (PR 263): a late import body is refused. FALSE: main.
-    AuthorityFence,   \* SE-2366 (PR 307): a Dead node's World Authority commands are refused.
     StaleSourceRelease, \* SE-2362 (PR 308): a frozen source the Registry moved past is released.
     HoldFollowsWindow   \* Proposed (finding F5), FALSE in the code: a loss within Quiet of the
                         \* window's return counts the holds from the Registry's window.
@@ -39,7 +38,6 @@ ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in 
        /\ SaveEvery \in Nat \ {0}
        /\ MaxCuts \in Nat /\ MaxTransfers \in Nat /\ MaxCrashes \in Nat /\ MaxGwRestarts \in Nat
        /\ LateImportFence \in BOOLEAN
-       /\ AuthorityFence \in BOOLEAN
        /\ StaleSourceRelease \in BOOLEAN /\ HoldFollowsWindow \in BOOLEAN
 
 VARIABLES
@@ -243,15 +241,6 @@ Fence409 ==
     /\ cl' = DropAt(R)
     /\ UNCHANGED <<link, reg, ep, gw, body, held, unsaved, lost, gwHas, cutAge, rhold, gwLost,
                    budget, hist>>
-
-\* Between the return of the link and its 409 a Dead epoch sends a World Authority command
-\* through its relay. The Gateway and the Authority check the Authority's generation only.
-ZombieCommand ==
-    /\ link /\ Zombie /\ ~AuthorityFence
-    /\ ~hist.zombieWrote
-    /\ hist' = [hist EXCEPT !.zombieWrote = TRUE]
-    /\ UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl,
-                   gwHas, cutAge, rhold, gwLost, budget>>
 
 Crash ==
     /\ up
@@ -638,8 +627,7 @@ Init ==
         /\ rhold = NoHold
         /\ gwLost = NoLost
         /\ budget = [cuts |-> 0, transfers |-> 0, crashes |-> 0, restarts |-> 0]
-        /\ hist = [thawed |-> FALSE, dropped |-> FALSE, zombieWrote |-> FALSE,
-                   deadInWindow |-> FALSE, windowLost |-> FALSE]
+        /\ hist = [thawed |-> FALSE, dropped |-> FALSE, deadInWindow |-> FALSE, windowLost |-> FALSE]
 
 Handover == \/ \E s, d \in Nodes : GwBegin(s, d)
             \/ GwCaptured \/ OnImport \/ GwCommit \/ GwTargetCommitted \/ GwReleased
@@ -647,7 +635,7 @@ Handover == \/ \E s, d \in Nodes : GwBegin(s, d)
 Sessions == LinkTimeout \/ RelayHoldEnd \/ GwHoldEnd \/ Reconnect \/ MainBack
 RejoinAny == \E c \in Clients, via \in {"main", "region"} : Rejoin(c, via)
 
-Next == \/ Tick \/ Cut \/ Heal \/ Sweep \/ Beat \/ Fence409 \/ ZombieCommand \/ Crash \/ Restart
+Next == \/ Tick \/ Cut \/ Heal \/ Sweep \/ Beat \/ Fence409 \/ Crash \/ Restart
         \/ GwRestart \/ Save \/ Recover \/ RecoverR \/ PurgeM \/ Handover \/ CapHeld \/ Sessions \/ RejoinAny
 
 Spec == Init /\ [][Next]_vars
@@ -696,8 +684,8 @@ OwnerNotDead == reg.owner.node = R => (reg.owner.ep = reg.rEp /\ reg.rState = "A
 NoClientOnZombie ==
     \A c \in Clients : ~(cl[c].st = "play" /\ cl[c].at = R /\ Zombie /\ live[R] > 0 /\ ~link)
 
-\* S4: nothing a Dead epoch sends after the takeover is accepted.
-NoZombieWrite == ~hist.zombieWrote
+\* S4 (NoZombieWrite) was retired with SE-2366: the Gateway refuses every global frame of a
+\* node that is not Active or Closed, so a Dead epoch has no step that writes.
 
 \* S5: a copy imported by the target never exists after its source thawed (SE-2235), except on
 \* a Dead epoch, which can no longer commit it.
