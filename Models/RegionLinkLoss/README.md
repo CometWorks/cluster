@@ -240,7 +240,13 @@ SE-2503).
 
 The CI set took 2006 s of TLC time on sirius in that setting; `Stack.cfg` and `Fixed.cfg` are most of it.
 
-RUNS2417
+The CI set after PR 395 removed the fixed switches, on b47ec80d (PR 412 at 33122dc5 merged), sdx2,
+2 workers, 3 GB heap, 2026-12-09: every run passes, 1,164 s of TLC time. The `Fixed*` runs give the
+counts above or, where they differ, `FixedRestart.cfg` 23,144,230 / 2,712,866, `FixedReturnStall.cfg`
+623,620 / 85,732. The runs that had `HoldFollowsWindow` off still find their defect with it on:
+`IntegrationSnapshotJoin.cfg` 1,554 / 576, `IntegrationGwCrash.cfg` 1,712,235 / 372,095,
+`IntegrationZombieVoxel.cfg` 108,736 / 31,898, `IntegrationZombieStorage.cfg` 2,429 / 849,
+`IntegrationStorageGrace.cfg` 26,219,515 / 6,598,943.
 
 ## Changes since d9593e9
 
