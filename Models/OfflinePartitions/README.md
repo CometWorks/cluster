@@ -69,6 +69,7 @@ changed in the code it covers:
 | SE-2263, SE-2388, SE-2155, SE-2330, SE-2407 | Handover, balancing, the standby World Authority, node control requests and the audit: outside this model |
 | SE-2338 (F1, 2026-12-09): the offer route checks the offering node's ownership first and refuses a node that is not the owner at the offer's generation with `OfflineOwnerLostException`; the node closes its frozen copy on that refusal | `RegHandleOffer` marks such a refusal `lost`, `OfferReturns` closes on it. The `RefusalCloses` switch and `MainRefusedRetry.cfg` are gone; `Main.cfg` checks S1 and S2 |
 | SE-2339 (F2, 2026-12-09): a save the owner registers while an offline row stands drops the row ("saved by") | `NodeSave` ends the row (its Recovering mark stays until `RegHeartbeat`). The `SaveEndsOffline` switch, `MainSaveBeforeReport.cfg` and `MainSkippedTick.cfg` are gone; `Main.cfg` checks S4 and S5 |
+| SE-2412 (F4, 2026-12-09): the voxel hold skips only generic claims; a held node asks with `DirectedOnly` | Nothing: `Claim` had no hold. Comment and finding F4 updated |
 
 Up to `4d84a7d`, `Offline.cs` on the node, `TakeOffline`, `RegisterSave` and the accounting clock did
 not change, so F1, F2 and SE-2211 stood as they were. The rows dated 2026-12-09 are the fixes of the findings.
@@ -153,9 +154,9 @@ not change, so F1, F2 and SE-2211 stood as they were. The rows dated 2026-12-09 
   periodic save and reports zero members until it completes (SE-2311), so nothing in this model
   sees it half done. The Gateway holding handovers of a partition whose row still stands (SE-2311)
   belongs to the handover model.
-- A node whose voxel replica is behind asks for no recovery claim for up to 120 s (SE-2326). The
-  model lets `Claim` happen at any later time, which covers it; see finding F4 for what the hold
-  costs a directed load.
+- A node whose voxel replica is behind asks for no generic recovery claim for up to 120 s
+  (SE-2326). The model lets `Claim` happen at any later time, which covers it. Since SE-2412 such a
+  node still asks for its directed offline loads (finding F4).
 - The Final's registration is one step. A registration whose answer is lost, or that passes the
   120 s the transition waits for it, leaves the Final catalogued and the partition thawed: the same
   state as a refused offer. A save id is never used for other content (SE-2345), as `nextSave` here.
@@ -286,6 +287,10 @@ holds for a generic recovery. An offline row is handed only to the node its requ
 asks for `Serving`), and an approach names the player's own node. So the partition a player flies
 toward, joins into or calls up can stay offline for up to two minutes while every other node is
 free to load it. In the model this is `Claim` taking long; L3 and L4 do not bound it.
+
+Fixed (SE-2412): the held node still posts its claim request, with `DirectedOnly`, and
+`ClaimRecoveries` answers with its directed offline loads alone; generic recoveries still wait for
+a node that has caught up. The model's `Claim` is unchanged: it never had the hold.
 
 ### F5. The idle lobby partition is frozen and saved every 5 minutes for nothing ([SE-2413](https://tasks.cometworks.se/tasks/SE-2413), code reading)
 

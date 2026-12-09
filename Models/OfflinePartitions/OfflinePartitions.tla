@@ -352,7 +352,8 @@ ReqExpires ==
 
 \* The recovery claim. An offline row is handed out only to the node its fresh request names;
 \* an unowned partition without a row goes to any node that asks (generic recovery). A node whose
-\* voxel replica is behind asks for no claim for up to 120 s (SE-2326): the step is only later.
+\* voxel replica is behind asks for no generic claim for up to 120 s (SE-2326): the step is only
+\* later. It still takes its directed loads (SE-2412).
 Claim(n) ==
     /\ alive[n] /\ regUp[n]
     /\ wake[n].phase = "None" /\ copy[n].st = "none"
