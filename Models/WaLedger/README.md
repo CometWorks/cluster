@@ -47,7 +47,7 @@ Where the documents and the code differ (the models follow the code):
 | Unanswered call | §10: P2 operations "fail fast" while the WA is down | A store reserve without an answer is asked again in the background and refunded if it applied (SE-1226). Since SE-2333 a plain balance change or transfer is too, after its caller got the exception (finding F1) |
 | Account leases | MultiRegion §8, table: the WA leases an account to one node | Not built. §8 "As built" says so: replica approval and clawback instead |
 | WA durability | §10: acknowledged mutations may roll back to the last global save | Banking answers wait for a journal append at the Gateway (#1318) and a replacement replays the journal; contract answers wait for a global save (#1270). The journal is in the Gateway's memory: a fail-open answer (1.5 s without the acknowledgment) can be lost, and so can everything journaled since the save if the WA dies before it appended it again to a Gateway restarted without a swap (F5, SE-2414) |
-| Contracts | §6.3: the lifecycle runs on the WA, which is "the only one that pays out" | The WA arbitrates acceptance and the terminal transition; vanilla's transition and its payments run on the node that asked (findings F3, F4) |
+| Contracts | §6.3: the lifecycle runs on the WA, which is "the only one that pays out" | The WA arbitrates acceptance and the terminal transition; vanilla's transition and its payments run on the node that asked (finding F3). Since SE-2335 the WA admits it only from a copy that names one of the owners it holds (finding F4) |
 | Node outbox | §10: P1 mutations queue in a bounded per-node outbox while the WA is down | `main` has no outbox for banking. `WaOutbox` (integration) is unbounded, in memory, with store payments in their own journal and the rest journaled only at a stop (SE-2236) |
 
 ## Command flows as built
@@ -121,7 +121,7 @@ Where the documents and the code differ (the models follow the code):
 
 | Action | Meaning | Document | Code |
 | --- | --- | --- | --- |
-| `WaContract` | Accept, Withdraw or Settle at the WA, once per operation | §6.3 | `ContractLedger.HandleCommand`, `AcceptHere`, `WithdrawHere`, `Settle` |
+| `WaContract` | Accept, Withdraw or Settle at the WA, once per operation. Settle only from a copy that names the acceptor (SE-2335) | §6.3 | `ContractLedger.HandleCommand`, `AcceptHere`, `WithdrawHere`, `Settle`, `NamesOwner` |
 | `WaSave` | A global save; held contract answers go out. A WA swap's Final and a Gateway swap's save are this step | §9 | `GlobalStateChannel.HeldResponses` (#1270) |
 | `WaPay` | The reward credit | §6.3 | banking `Change` (see `WaLedger.tla`) |
 | `WaSweep` | The WA fails a timed-out contract itself | §6.3 | `TrySettle` on the WA (`ranHere`) |
@@ -244,20 +244,16 @@ a little from run to run.
 | `MainLiveWaCrash.cfg` (manual) | `MainLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 20,822,285, 2,273,404 | 1259 s (sdx2, 2 workers, 2026-12-09, with SE-2333) |
 | `AsyncLiveWaCrash.cfg` (manual) | `AsyncLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 22,230,377, 2,138,054 | 279 s |
 | `AsyncPipelined.cfg` (manual) | Async, Change, 2 payments per node, `Start = 7`, pipelined, no crash | S1, S2, S3, S5, S6 hold | 42,164,699, 3,247,504 | 63 s |
-| `ContractsMain.cfg` | Sync, offer on both nodes, WA sweep, 1 nc, 1 wc, 1 timeout | C1, C2, C3 hold | 5,900,389, 1,920,374 | 33 s |
-| `ContractsMainWrongSettler.cfg` | same | C4 violated (F4) | 74,571, 30,182 | 3 s |
+| `ContractsMain.cfg` | Sync, offer on both nodes, WA sweep, 1 nc, 1 wc, 1 timeout | C1 to C4 hold | 4,635,093, 1,484,904 | 37 s (sdx2, 2 workers, 2026-12-09) |
 | `ContractsMainLostReward.cfg` | Sync, starts accepted, 1 nc, `SettleJournal = FALSE` (before SE-2334) | L1 violated (F3) | 1,819, 824 | 2 s |
 | `ContractsMainSettleJournal.cfg` | `ContractsMainLostReward.cfg` with the journal (SE-2334) | L1, L2 hold | 2,887, 1,404 | 2 s |
 | `ContractsMainSettleJournalNewIds.cfg` | same, the replayed reward leg under a new id (`LegIds = FALSE`) | C3 violated | 2,745, 1,383 | 2 s |
 | `ContractsMainLateAccept.cfg` | Sync, offer, 1 timeout | L3 violated (not filed) | 19,607, 8,222 | 2 s |
-| `ContractsMainFixed.cfg` | `ContractsMain.cfg` with `SettleByOwner` | C1 to C4 hold | 4,635,093, 1,484,904 | 25 s |
 | `ContractsMainLive.cfg` | Sync, offer, WA sweep, 1 wc | L1, L2, L3 hold | 12,123, 5,340 | 3 s |
-| `ContractsMainFixedLive.cfg` | Sync, starts accepted, WA sweep, 1 nc, 1 wc, `SettleByOwner` | L1, L2 hold | 19,589, 7,880 | 4 s |
-| `ContractsAsync.cfg` | Async, offer, WA sweep, 1 nc, 1 wc | C2, C3 hold | 683,323, 235,372 | 6 s |
+| `ContractsMainAcceptedLive.cfg` | Sync, starts accepted, WA sweep, 1 nc, 1 wc | L1, L2 hold | 19,589, 7,880 | 5 s (sdx2) |
+| `ContractsAsync.cfg` | Async, offer, WA sweep, 1 nc, 1 wc | C2, C3, C4 hold | 630,043, 211,212 | 9 s (sdx2) |
 | `ContractsAsyncTwoAcceptors.cfg` | Async, offer | C1 violated (by design, SE-2201) | 25, 21 | 1 s |
-| `ContractsAsyncWrongSettler.cfg` | Async, offer | C4 violated (F4) | 2,024, 935 | 2 s |
-| `ContractsAsyncFixed.cfg` | `ContractsAsync.cfg` with `SettleByOwner` | C2, C3, C4 hold | 630,043, 211,212 | 6 s |
-| `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc, `SettleByOwner` | L1, L2 hold | 147,531, 53,664 | 13 s |
+| `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc | L1, L2 hold | 147,531, 53,664 | 13 s |
 
 `AsyncPipelined.cfg` with store trades and a node crash added did not finish in 10 minutes (over
 45 million distinct states), so the pipelined check covers balance changes without crashes only.
@@ -266,14 +262,13 @@ Switches: `SettleJournal` in `WaContracts.tla` is the fix of F3, on `main` since
 the code; `ContractsMainLostReward.cfg` keeps `FALSE` as the record of the defect). `LegIds` says
 whether a replayed transition sends its reward leg under the same operation id (`TRUE` is the code
 on both branches); `ContractsMainSettleJournalNewIds.cfg` shows that a journal without it pays
-twice. `SettleByOwner` in `WaContracts.tla` is the proposed fix of F4 (`FALSE` is the code).
-`Rejournal` in `WaLedger.tla` is the fix of F5 (SE-2414, `TRUE` is the code; `FALSE` keeps the two
+twice. `Rejournal` in `WaLedger.tla` is the fix of F5 (SE-2414, `TRUE` is the code; `FALSE` keeps the two
 configurations that show the defect). `Pipelined` in `WaLedger.tla` is SE-2204, which is not built.
 
 ## Findings
 
-F3 and F4 were read again on `main` at `4d84a7d`: the files they are in did not change, so both
-still stood. F1 is fixed by SE-2333.
+F3 was read again on `main` at `4d84a7d`: its files did not change, so it still stood. F1 is fixed
+by SE-2333, F4 by SE-2335.
 
 **[SE-2223](https://tasks.cometworks.se/tasks/SE-2223), two winners for concurrent cross-node
 debits.** Allowed by the asynchronous protocol as built, not an implementation fault.
@@ -338,12 +333,19 @@ commands get ids derived from the settlement (`LegIds`), so a crash in the middl
 does not pay a leg twice. `ContractsMainSettleJournal.cfg` passes L1 and L2;
 `ContractsMainSettleJournalNewIds.cfg` violates C3 without the derived ids.
 
-**F4, the WA admits a settlement from a copy that names another owner.**
-`ContractsAsyncWrongSettler.cfg` and `ContractsMainWrongSettler.cfg`, C4. A node whose optimistic
-acceptance lost can finish or fail the winner's contract and be paid for it; on `main` the same
-through a replica that still shows an acceptance the WA lost in a crash. Real by reading `Settle`,
-rare: it needs the same offer on two nodes or a stale copy. Proposed fix `SettleByOwner`.
-Ticket [SE-2335](https://tasks.cometworks.se/tasks/SE-2335).
+**F4, the WA admits a settlement from a copy that names another owner.** Fixed by
+[SE-2335](https://tasks.cometworks.se/tasks/SE-2335). `Settle` admitted a Finish or Fail whenever
+it held the contract as Active, without comparing the asking node's copy with its own acceptance. A
+node whose optimistic acceptance lost (integration branch) could finish or fail the winner's
+contract and be paid for it; on `main` the same through a replica that still shows an acceptance
+the WA lost in a crash. `ContractsAsyncWrongSettler.cfg` and `ContractsMainWrongSettler.cfg`
+violated C4. Since SE-2335 the request carries the copy's owners, and `Settle` refuses it ("another
+owner's copy") unless one of them is the WA's acceptor or an owner of its own copy (a share reaches
+the WA as an Update). A request without owners (journaled before the change) is compared by its
+first owner. The model's single-owner check `wa.acc = claim[m.n]` is that rule; the `SettleByOwner`
+switch and the two configurations are gone, and `ContractsMain.cfg` and `ContractsAsync.cfg` check
+C4. Settle is the same function on the integration branch, so its Async mode gets the fix when it
+takes `main`. Confirmed on a rig by `P3-CON-OWNER` (`Test/scenarios_contracts.py`).
 
 **Not filed: an Accept handled after its Withdraw.** `ContractsMainLateAccept.cfg`, L3. After two
 unanswered attempts the node refuses the activation and sends a `Withdraw`. If the WA handles the

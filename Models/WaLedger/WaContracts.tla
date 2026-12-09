@@ -20,13 +20,12 @@ CONSTANTS
     MaxWaCrashes,   \* World Authority crashes (each followed by its replacement) in one behavior
     MaxTimeouts,    \* blocking Accept calls that give up before the answer
     SettleJournal,  \* TRUE: main since SE-2334 (README finding F3). FALSE: main before it.
-    SettleByOwner,  \* TRUE: proposed fix, see README finding F4. FALSE: the integration branch.
     LegIds          \* TRUE: a replayed transition sends its reward leg under the same operation id
                     \* (SE-2334, and the integration branch's journaled legs). FALSE: a new one.
 
 ASSUME /\ Mode \in {"Sync", "Async"} /\ WithAccept \in BOOLEAN /\ WaSweeps \in BOOLEAN
        /\ MaxNodeCrashes \in Nat /\ MaxWaCrashes \in Nat /\ MaxTimeouts \in Nat
-       /\ SettleJournal \in BOOLEAN /\ SettleByOwner \in BOOLEAN /\ LegIds \in BOOLEAN
+       /\ SettleJournal \in BOOLEAN /\ LegIds \in BOOLEAN
 
 VARIABLES
     wa,             \* the WA's contract system and the command ledger's contract results (memory)
@@ -73,8 +72,8 @@ WaContract(m) ==
     /\ wa.led[k] = "none"
     /\ LET ok == CASE m.t = "acc" -> wa.c = "offer"                      \* AcceptHere
                    [] m.t = "wd" -> wa.c = "active" /\ wa.acc = m.n      \* WithdrawHere
-                   [] m.t = "set" -> /\ wa.c = "active"                  \* Settle
-                                     /\ SettleByOwner => wa.acc = claim[m.n]
+                   \* Settle; SE-2335: only from a copy that names the acceptor (NamesOwner)
+                   [] m.t = "set" -> wa.c = "active" /\ wa.acc = claim[m.n]
            c2 == CASE ~ok -> wa.c
                    [] m.t = "acc" -> "active"
                    [] m.t = "wd" -> "offer"

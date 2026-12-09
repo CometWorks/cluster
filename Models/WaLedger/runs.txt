@@ -19,16 +19,12 @@ AsyncLive.cfg            WaLedger.tla pass                         ci
 AsyncLiveWaCrash.cfg     WaLedger.tla pass                         manual
 MainLiveWaCrash.cfg      WaLedger.tla pass                         manual
 ContractsMain.cfg              WaContracts.tla pass                        ci
-ContractsMainWrongSettler.cfg  WaContracts.tla violates:SettledByAcceptor  ci
 ContractsMainLostReward.cfg    WaContracts.tla violates:AdmittedIsPaid     ci
 ContractsMainSettleJournal.cfg WaContracts.tla pass                        ci
 ContractsMainSettleJournalNewIds.cfg WaContracts.tla violates:PaidOnce  ci
 ContractsMainLateAccept.cfg    WaContracts.tla violates:NoOrphan           ci
-ContractsMainFixed.cfg         WaContracts.tla pass                        ci
 ContractsMainLive.cfg          WaContracts.tla pass                        ci
-ContractsMainFixedLive.cfg     WaContracts.tla pass                        ci
+ContractsMainAcceptedLive.cfg  WaContracts.tla pass                        ci
 ContractsAsync.cfg             WaContracts.tla pass                        ci
 ContractsAsyncTwoAcceptors.cfg WaContracts.tla violates:OneAcceptor        ci
-ContractsAsyncWrongSettler.cfg WaContracts.tla violates:SettledByAcceptor  ci
-ContractsAsyncFixed.cfg        WaContracts.tla pass                        ci
 ContractsAsyncLive.cfg         WaContracts.tla pass                        ci
