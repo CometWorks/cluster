@@ -13,7 +13,8 @@ settlement. That is enough to say "every offline tick is paid exactly once".
 
 The model found two defects on `main` and reproduces
 [SE-2211](https://tasks.cometworks.se/tasks/SE-2211); see [Findings](#findings). The first, F1, is
-fixed ([SE-2338](https://tasks.cometworks.se/tasks/SE-2338)).
+fixed ([SE-2338](https://tasks.cometworks.se/tasks/SE-2338)), and so is the second, F2
+([SE-2339](https://tasks.cometworks.se/tasks/SE-2339)).
 
 ## Sources
 
@@ -50,7 +51,7 @@ against `12466a7`, see [Code changes followed](#code-changes-followed)):
 | OfflineCallUp §3.6: two call-ups race in the Gateway, "the first request sets the target" | `RequestOfflineLoad` keeps the first target only while its request is fresh (60 s) and the node can still take loads. An approach or join request never displaces a fresh call-up reservation, but re-aims any other request |
 | AccountingClock.md: "Wrong world/epoch, backwards work, future generation and missing history refuse settlement before any group mutates" | The refusal is an exception out of `AccountingClock.Receive`. In a freeze it leaves the partition online (`BeginOffline`'s catch). In a wake it fails the recovery: the claim is released with `failed=true` and backs off (`FailRecovery`). In the heartbeat it fails that beat. SE-2211 names only the freeze |
 | OfflinePartitions.md: the wake frame "is the one taken at the start" of the wake | So the frames between that sample and the commit on the game thread are forfeited. The model has the same gap and does not count it as a skipped tick |
-| Partitioning §3.6: the offline row is the Registry's record of the state | `row.Save` is written once, in `TakeOffline`. `RegisterSave` neither reads nor updates the row |
+| Partitioning §3.6: the offline row is the Registry's record of the state | `row.Save` is written once, in `TakeOffline`. Since SE-2339 any other save the owner registers while the row stands ends it (`RegisterSave`) |
 | OfflinePartitions.md lists the admission refusals (a player near, a route, remote use) | The Gateway also refuses the dedicated lobby partition (`Docs/Gateway/Lobby.md`). The node does not know which partition that is: it freezes it, registers a Final and thaws on the 409 every `offline.retrySeconds` (300 s) while nobody is near |
 
 ## Code changes followed
@@ -67,6 +68,7 @@ changed in the code it covers:
 | SE-2104 ([PR 324](https://github.com/CometWorks/cluster/pull/324)): Gateway swap | Lost answers; the Registry is checkpointed first |
 | SE-2263, SE-2388, SE-2155, SE-2330, SE-2407 | Handover, balancing, the standby World Authority, node control requests and the audit: outside this model |
 | SE-2338 (F1, 2026-12-09): the offer route checks the offering node's ownership first and refuses a node that is not the owner at the offer's generation with `OfflineOwnerLostException`; the node closes its frozen copy on that refusal | `RegHandleOffer` marks such a refusal `lost`, `OfferReturns` closes on it. The `RefusalCloses` switch and `MainRefusedRetry.cfg` are gone; `Main.cfg` checks S1 and S2 |
+| SE-2339 (F2, 2026-12-09): a save the owner registers while an offline row stands drops the row ("saved by") | `NodeSave` ends the row (its Recovering mark stays until `RegHeartbeat`). The `SaveEndsOffline` switch, `MainSaveBeforeReport.cfg` and `MainSkippedTick.cfg` are gone; `Main.cfg` checks S4 and S5 |
 
 Up to `4d84a7d`, `Offline.cs` on the node, `TakeOffline`, `RegisterSave` and the accounting clock did
 not change, so F1, F2 and SE-2211 stood as they were. The rows dated 2026-12-09 are the fixes of the findings.
@@ -115,7 +117,7 @@ not change, so F1, F2 and SE-2211 stood as they were. The rows dated 2026-12-09 
 | `Claim` | The recovery claim: a directed one for an offline row, any node for an unowned partition without a row | `RegistryLoop` (not while `VoxelBehindHoldsClaims`), `ClaimRecoveries`, `DirectedOfflineLoads` |
 | `WakeBegin` | Read the save; with a profile, wait for a ready clock and ask for the wake frame | `LoadRecovery`, `OfflineLoadReady`, `BeginWake` |
 | `WakeCommit` | Settle the profile from its freeze frame to the wake frame and create the entities. For a staged load this is the last slice, which also thaws what the earlier slices Added frozen (SE-2432) | `LoadRecovery`, `OfflineCompensation.Apply`, `ActivateRecoverySlice` (`ThawRecovery`, `LandingGearRelock`), `AdoptRecovered`, `CompleteRecovery` |
-| `NodeSave` | A save of the live copy is registered, without a profile, under an id of its own | `AdoptRecovered` (the Final right after a load), the periodic capture (none while `RecoveryLoading`), `RegisterSave`, `SaveSequencePolicy` |
+| `NodeSave` | A save of the live copy is registered, without a profile, under an id of its own; it ends a claimed offline row (SE-2339) | `AdoptRecovered` (the Final right after a load), the periodic capture (none while `RecoveryLoading`), `RegisterSave`, `SaveSequencePolicy` |
 | `RegHeartbeat` | The owner reports the loaded partition with members: the row ends. A claim still loading is reported at zero members | `RegistryLoop` (`Ownerships`), `Heartbeat`, `DropOfflineRow("loaded on ...")` |
 | `RegSettle` | A row claimed 5 minutes ago and never reported is dropped | `SettleOfflineRows` |
 | `NodePurge` | The heartbeat answer does not list the partition: close the copy, forget the claim | `RegistryLoop`, the `m_lostOwnership` queue in `Update` |
@@ -168,7 +170,6 @@ not change, so F1, F2 and SE-2211 stood as they were. The rows dated 2026-12-09 
 | --- | --- | --- |
 | `LateReplyIgnored` | `main`: a sample below the committed frame throws | [PR 255](https://github.com/CometWorks/cluster/pull/255) (SE-2211): a late sample of this or an older generation is ignored |
 | `FreshWindow` | `main`: the game thread waits for the sample, then freezes | PR 255 (SE-2202): the sample is fetched ahead and the copy keeps running until the freeze |
-| `SaveEndsOffline` | `main` | Proposed fix of F2: a save registered by the claimant ends the offline row |
 
 ## Properties
 
@@ -199,13 +200,11 @@ All runs have 2 nodes, 1 offline transition, 1 load request and at most 1 failed
 
 | Configuration | Bounds and switches | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `Main.cfg` | `main`; 2 ticks, 1 save, 1 node crash, 1 lost answer | S1, S2, S3, S6, S7, S9 hold | 38,446,953, 9,176,805 | 183 s |
+| `Main.cfg` | `main`; 2 ticks, 1 save, 1 node crash, 1 lost answer | S1 to S7 and S9 hold | 38,446,953, 9,176,805 | 183 s |
 | `Fixed.cfg` | the fixes; same bounds | S1 to S9 hold | 28,405,684, 6,759,358 | 292 s |
 | `FixedLive.cfg` | the fixes; 1 tick, no save, 1 node crash, 1 lost answer; no symmetry | L1 to L4 hold | 2,174,178, 583,308 | 843 s |
 | `FixedWaRestart.cfg` | the fixes; 1 tick, 1 World Authority restart, no crash, nothing lost | S1 to S9 hold | 1,834,782, 433,864 | 23 s |
 | `MainLateClockReply.cfg` | `main`; 1 tick | S8 violated (SE-2211) | 259, 149 | 2 s |
-| `MainSaveBeforeReport.cfg` | `main`; 1 save, 1 node crash | S5 violated (F2) | 72,789, 24,385 | 4 s |
-| `MainSkippedTick.cfg` | `main`; 1 tick, 1 save, 1 node crash | S4 violated (F2) | 321,378, 95,207 | 7 s |
 | `BranchFreshWindow.cfg` | `LateReplyIgnored`, `FreshWindow`; 2 ticks | S3 violated (F3) | 21,741, 8,919 | 3 s |
 | `FixedGatewayRestart.cfg` (manual) | the fixes; `Fixed.cfg` plus 1 Gateway restart | S1 to S9 hold | 70,811,332, 15,313,375 | 534 s |
 
@@ -254,8 +253,12 @@ finds no profile: the time since the crash is not compensated (S4). Nothing is c
 The code allows it: nothing orders the save registration and the heartbeat, and `row.Save` is
 written only in `TakeOffline`. The window is about a second after a load. Checked by reading.
 
-Proposed fix, `SaveEndsOffline`: a save registered by the owner at its claim's generation ends the
-offline row. S4 and S5 then hold.
+Fixed (SE-2339): `RegisterSave` drops the row when its owner registers any other save of the
+partition ("saved by"). Ownership is checked first, so that is the claimant at its claim's
+generation, and the first such save is the paid Final `AdoptRecovered` queued. A claimant that dies
+after it leaves an ordinary unowned partition that generic recovery loads at once. The row's
+Recovering mark is not touched; the heartbeat still ends it. S4 and S5 hold on `main` now; the
+configurations that showed the violations are gone, and their bounds pass with the fix.
 
 ### F3. With the sample fetched ahead, the freeze frame is older than the freeze (PR 255, not on `main`)
 
@@ -313,8 +316,9 @@ The model shows two more effects of the same exception on `main`, both covered b
 
 On `main` as it is: no double credit (S3), also across node crashes at every stage of the freeze
 and the wake and across a lost offer answer; no backward interval (S6); the node's clock is always
-a durable one (S7, S9), also across a World Authority restart, and since SE-2338 one simulating copy
-(S1) that its node owns (S2). With the remaining fixes switched on, all nine safety properties and
+a durable one (S7, S9), also across a World Authority restart; since SE-2338 one simulating copy
+(S1) that its node owns (S2), and since SE-2339 no skipped tick (S4) and an offline state that is
+its row's Final (S5). With the remaining fixes switched on, all nine safety properties and
 the four liveness properties hold.
 
 An offline row is loaded on at most one node: the claim is atomic in the Registry, and two
