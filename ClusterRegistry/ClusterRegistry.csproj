@@ -42,6 +42,8 @@
     <Compile Include="../Shared/Cluster/SaveSequencePolicy.cs" Link="Protocol/SaveSequencePolicy.cs" />
     <!-- SE-2338: how the owner reads a refused offline offer, run against the real TakeOffline in the registry self-test. -->
     <Compile Include="../Shared/Cluster/OfflineRefusal.cs" Link="Protocol/OfflineRefusal.cs" />
+    <!-- SE-2340: when a node holds its simulation for want of an answered heartbeat, run in the registry self-test. -->
+    <Compile Include="../Shared/Cluster/LeaseSelfFence.cs" Link="Protocol/LeaseSelfFence.cs" />
     <!-- T-0340: the per-host save store's paths and no-replace install, shared with both plugins. -->
     <Compile Include="../Shared/Cluster/HostSaveStore.cs" Link="Protocol/HostSaveStore.cs" />
     <!-- T-0340 step 5: the save-file worker and streaming, so the listener-latency test runs in the registry self-test. -->

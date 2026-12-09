@@ -7,7 +7,7 @@
 (* This is Models/Handover/Handover.tla with the assumption "a node whose   *)
 (* lease lapsed has stopped" taken out: a node can be cut off from the     *)
 (* Gateway and run on (variables cut and stopped, actions Cut, Heal, Beat   *)
-(* and Fence409), and SelfFence switches on the fix of NodeLifecycle F1.   *)
+(* and Fence409), stopped by the self-fence of NodeLifecycle (SE-2340).   *)
 (* ../Handover/README.md maps the rest; README.md in this folder lists the *)
 (* changes.                                                                *)
 (***************************************************************************)
@@ -23,14 +23,13 @@ CONSTANTS
     RecoverReleases,    \* TRUE: proposed fix, see README finding F1. FALSE: main.
     CaptureFence,       \* TRUE: proposed fix, see README finding F2. FALSE: main.
     MaxCuts,            \* cuts of a node's link to the Gateway in one behavior
-    SelfFence,          \* TRUE: a node stops simulating before its lease lapses (NodeLifecycle F1)
     LapseIsFinal        \* TRUE: a lapsed lease is Dead at once, no renewal (NodeLifecycle F3)
 
 ASSUME /\ MaxTransfers \in Nat /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat
        /\ MaxSpuriousFails \in Nat
        /\ LateImportFence \in BOOLEAN /\ RecoverReleases \in BOOLEAN
        /\ CaptureFence \in BOOLEAN
-       /\ MaxCuts \in Nat /\ SelfFence \in BOOLEAN /\ LapseIsFinal \in BOOLEAN
+       /\ MaxCuts \in Nat /\ LapseIsFinal \in BOOLEAN
 
 VARIABLES
     reg,            \* the Registry's durable state: ownership row, node rows, handover records
@@ -50,7 +49,7 @@ VARIABLES
     thawedEver,     \* history: transfers whose source thawed
     committedEver,  \* history: transfers the Registry committed
     cut,            \* node -> its link to the Gateway is cut: no request, no heartbeat, no answer
-    stopped,        \* node -> it stopped simulating by its own clock (SelfFence only)
+    stopped,        \* node -> it stopped simulating by its own clock (SE-2340)
     cuts            \* cuts used
 
 vars == <<reg, grants, gw, rc, alive, epoch, live, srcT, tgtT, msgs, resps,
@@ -102,7 +101,7 @@ Reply(m, ok) ==
 (* Nodes *)
 
 Frozen(n) == \E t \in T : srcT[n][t] = "captured"
-\* With SelfFence a node that is cut off stops by its own clock before its lease lapses
+\* A node that is cut off stops by its own clock before its lease lapses
 \* (NodeLifecycle, RegistryKnowsLive) and runs on only after an answered heartbeat (Beat).
 Simulating(n) == alive[n] /\ live[n] > 0 /\ ~Frozen(n) /\ ~stopped[n]
 
@@ -589,7 +588,7 @@ LeaseLapse(n) ==
     /\ ~alive[n] \/ cut[n]
     /\ reg.node[n].epoch = epoch[n] /\ reg.node[n].state = "Active" /\ reg.node[n].lease
     /\ SetReg(IF LapseIsFinal THEN Expired(reg, n) ELSE [reg EXCEPT !.node[n].lease = FALSE])
-    /\ stopped' = [stopped EXCEPT ![n] = SelfFence /\ alive[n]]
+    /\ stopped' = [stopped EXCEPT ![n] = alive[n]]
     /\ UNCHANGED <<alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes, cut, cuts>>
     /\ EnvUnchanged
 

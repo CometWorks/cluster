@@ -7996,7 +7996,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
                         GlobalFreeze: _globalFrozen,
                         WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
-                        GatewayInstance: GatewayInstanceId
+                        GatewayInstance: GatewayInstanceId,
+                        LeaseMilliseconds: (long)
+                            _registry.LeaseGuarantee(node.Node).TotalMilliseconds
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -14676,7 +14678,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool GlobalFreeze = false,
         bool WaSwap = false,
         // SE-2104: this Gateway process. A node that sees another one while frozen sends its unanswered commands again.
-        string? GatewayInstance = null
+        string? GatewayInstance = null,
+        // SE-2340: the lease the node holds from this answer on (GatewayRegistry.LeaseGuarantee); it holds its
+        // simulation shortly before that runs out without another answer. A node never sees it from an older Gateway.
+        long? LeaseMilliseconds = null
     );
 
     // SE-1076: ServerDataWanted asks the node for MyCachedServerItem.GetServerData() in its next heartbeat's ServerData

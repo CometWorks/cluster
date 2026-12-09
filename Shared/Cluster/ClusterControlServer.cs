@@ -362,6 +362,9 @@ internal sealed partial class ClusterControlServer
                                 // SE-2345: owned partitions whose local saves the catalogue does not have.
                                 catalogueLag = m_persistence?.CatalogueLagging()
                                     ?? Array.Empty<object>(),
+                                // SE-2340: whether the session still advances (P1-SELF-FENCE reads it off-thread).
+                                frame = MySession.Static?.GameplayFrameCounter ?? -1,
+                                simulationHeld = m_persistence?.SimulationHeldNow == true,
                             }
                         )
                     )
