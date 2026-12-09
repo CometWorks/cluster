@@ -21,21 +21,18 @@ internal sealed partial class GatewayRegistry
         new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>§11: balancing resumes after this much quiet since the last return. A cut inside it continues the window.</summary>
-    internal static readonly TimeSpan LinkLossQuiet = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan LinkLossQuiet = ClusterPlugin.LinkLossHold.Quiet;
 
+    /// <summary>SE-2367: persisted with the Registry state, so a Gateway restart during a cut keeps the window.</summary>
     private sealed class LinkLossWindow
     {
-        public DateTimeOffset Opened;
-        public DateTimeOffset? Resumed;
-        public bool Expired;
+        public DateTimeOffset Opened { get; set; }
+        public DateTimeOffset? Resumed { get; set; }
+        public bool Expired { get; set; }
     }
 
-    private readonly Dictionary<string, LinkLossWindow> _linkLoss = new(
-        StringComparer.OrdinalIgnoreCase
-    );
-
-    /// <summary>SE-2235: node epochs whose lease lapsed because their region host's link-loss window ran out.</summary>
-    private readonly HashSet<(string Node, long Epoch)> _linkLossDead = [];
+    /// <summary>SE-2235: a node epoch whose lease lapsed because its region host's link-loss window ran out.</summary>
+    private sealed record LinkLossDeadNode(string Node, long Epoch);
 
     /// <summary>
     /// SE-2235: whether this node epoch lost its lease to a link-loss window that ran out, not to a failure of its own.
@@ -44,7 +41,7 @@ internal sealed partial class GatewayRegistry
     public bool DiedOfLinkLoss(string node, long epoch)
     {
         lock (_lock)
-            return _linkLossDead.Contains((node, epoch));
+            return _state.LinkLossDead.Contains(new LinkLossDeadNode(node, epoch));
     }
 
     /// <summary><c>CLUSTER_REGION_LINK_HOSTS</c> = "host[=seconds],...": region hosts without a relay of their own.</summary>
@@ -95,7 +92,7 @@ internal sealed partial class GatewayRegistry
     private bool LinkLossOpen(string? host, DateTimeOffset now) =>
         host != null
         && RegionLinkHosts.TryGetValue(host, out double hold)
-        && _linkLoss.TryGetValue(host, out LinkLossWindow? window)
+        && _state.LinkLoss.TryGetValue(host, out LinkLossWindow? window)
         && window.Resumed == null
         && now < window.Opened + TimeSpan.FromSeconds(hold);
 
@@ -115,19 +112,29 @@ internal sealed partial class GatewayRegistry
         )
             return false;
         TimeSpan length = TimeSpan.FromSeconds(hold);
-        if (_linkLoss.TryGetValue(host, out LinkLossWindow? window) && window.Resumed == null)
+        if (_state.LinkLoss.TryGetValue(host, out LinkLossWindow? window) && window.Resumed == null)
         {
             if (now < window.Opened + length)
                 return true;
             if (!window.Expired)
             {
                 window.Expired = true;
+                Persist();
                 Console.WriteLine(
                     $"link-loss: region host {host} stayed silent for the whole {hold:0.#} s window (opened {window.Opened:O}); "
                         + "its nodes' leases lapse now, they are declared Dead and the main host recovers their partitions from saves"
                 );
             }
-            _linkLossDead.Add((node.Node, node.Epoch));
+            DiedOfLinkLossForLateSaveHold(node);
+            if (_state.LinkLossDead.Add(new LinkLossDeadNode(node.Node, node.Epoch)))
+            {
+                // Only epochs still registered matter (a handover in flight); older ones are dropped here.
+                _state.LinkLossDead.RemoveWhere(x =>
+                    !_state.Nodes.TryGetValue(x.Node, out NodeRegistration? row)
+                    || row.Epoch != x.Epoch
+                );
+                Persist();
+            }
             return false;
         }
         if (node.LeaseExpires > now)
@@ -152,7 +159,8 @@ internal sealed partial class GatewayRegistry
             window is { Resumed: { } resumed } && now - resumed < LinkLossQuiet
                 ? window.Opened
                 : node.LeaseExpires;
-        _linkLoss[host] = new LinkLossWindow { Opened = opened };
+        _state.LinkLoss[host] = new LinkLossWindow { Opened = opened };
+        Persist();
         Console.WriteLine(
             $"link-loss: no heartbeat from any node of region host {host} for a lease TTL; holding their leases and "
                 + $"partitions for {hold:0.#} s from {opened:O}"
@@ -160,6 +168,18 @@ internal sealed partial class GatewayRegistry
                 + "; balancing paused, no handover into or out of the host"
         );
         return LinkLossHeld(node, now);
+    }
+
+    /// <summary>
+    /// SE-2365: whether the link-loss window of this node epoch's region host holds its lease right now (opening the
+    /// window when it is due). The Gateway's held-source cap does not declare such a node Dead: the window's end does.
+    /// </summary>
+    public bool LinkLossHolds(string node, long epoch)
+    {
+        lock (_lock)
+            return _state.Nodes.TryGetValue(node, out NodeRegistration? row)
+                && row.Epoch == epoch
+                && LinkLossHeld(row, _clock());
     }
 
     /// <summary>
@@ -181,7 +201,7 @@ internal sealed partial class GatewayRegistry
         && holder.LeaseExpires > now
         && (
             now < owner.LeaseExpires + _leaseTtl
-            || _linkLoss.TryGetValue(holder.Host!, out LinkLossWindow? window)
+            || _state.LinkLoss.TryGetValue(holder.Host!, out LinkLossWindow? window)
                 && window is { Resumed: { } back, Expired: false }
                 && owner.LeaseExpires <= back
                 && now < back + _leaseTtl
@@ -192,11 +212,12 @@ internal sealed partial class GatewayRegistry
     {
         if (
             node.Host is not { } host
-            || !_linkLoss.TryGetValue(host, out LinkLossWindow? window)
+            || !_state.LinkLoss.TryGetValue(host, out LinkLossWindow? window)
             || window.Resumed != null
         )
             return;
         window.Resumed = now;
+        Persist();
         Console.WriteLine(
             $"link-loss: region host {host} is back after {(now - window.Opened).TotalSeconds:0.#} s "
                 + (
@@ -214,10 +235,10 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             DateTimeOffset now = _clock();
-            foreach ((string host, LinkLossWindow window) in _linkLoss)
+            foreach ((string host, LinkLossWindow window) in _state.LinkLoss)
                 if (LinkLossOpen(host, now))
                     return "link-loss " + host;
-            foreach ((string host, LinkLossWindow window) in _linkLoss)
+            foreach ((string host, LinkLossWindow window) in _state.LinkLoss)
                 if (window.Resumed is { } resumed && now - resumed < LinkLossQuiet)
                     return "link-loss " + host + " (quiet after its return)";
             return null;
@@ -261,7 +282,7 @@ internal sealed partial class GatewayRegistry
             if (!RegionLinkHosts.TryGetValue(host, out double hold))
                 return null;
             return
-                _linkLoss.TryGetValue(host, out LinkLossWindow? window)
+                _state.LinkLoss.TryGetValue(host, out LinkLossWindow? window)
                 && window.Resumed == null
                 && !LinkLossOpen(host, _clock())
                 ? null
@@ -291,7 +312,7 @@ internal sealed partial class GatewayRegistry
             var rows = new List<RegionLinkState>();
             foreach ((string host, double hold) in RegionLinkHosts)
             {
-                _linkLoss.TryGetValue(host, out LinkLossWindow? window);
+                _state.LinkLoss.TryGetValue(host, out LinkLossWindow? window);
                 string state =
                     window == null || window.Resumed != null ? "up"
                     : LinkLossOpen(host, now) ? "held"

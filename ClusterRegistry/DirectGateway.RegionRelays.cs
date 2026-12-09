@@ -37,6 +37,11 @@ internal sealed class RelayContext(
     /// <summary>Region relays only: UTC ticks the IPC was lost at; 0 while connected. Its sessions are held
     /// until <see cref="RegionRelayOptions.HoldSeconds"/> after it (§4.5).</summary>
     public long LostAtTicks;
+
+    /// <summary>SE-2364: UTC ticks the IPC last came back within its hold, and that hold's start. A loss soon after
+    /// the return continues that hold (<see cref="ClusterPlugin.LinkLossHold"/>).</summary>
+    public long BackAtTicks;
+    public long HeldSinceTicks;
     public bool SteamPublishDirty = true;
     public long NextSteamPublish;
 
@@ -137,7 +142,11 @@ internal sealed partial class DirectGateway
     private void OnRegionRelayReady(RelayContext relay)
     {
         RegionRelayOptions options = relay.Options!;
-        bool wasHeld = Interlocked.Exchange(ref relay.LostAtTicks, 0) != 0;
+        long heldSince = Interlocked.Exchange(ref relay.LostAtTicks, 0);
+        bool wasHeld = heldSince != 0;
+        if (wasHeld)
+            relay.HeldSinceTicks = heldSince;
+        Interlocked.Exchange(ref relay.BackAtTicks, wasHeld ? DateTimeOffset.UtcNow.UtcTicks : 0);
         Volatile.Write(ref relay.SteamServerId, 0UL);
         Interlocked.Exchange(ref relay.NextSteamIdentityPoll, 0);
         Console.WriteLine(
@@ -201,12 +210,27 @@ internal sealed partial class DirectGateway
     /// </summary>
     private void OnRegionRelayLost(RelayContext relay, string reason)
     {
+        if (!_running)
+            return;
         foreach (ManualResetEventSlim up in relay.Links.Values)
             up.Reset();
         int held = _clients.Values.Count(session => ReferenceEquals(session.Relay, relay));
-        Interlocked.Exchange(ref relay.LostAtTicks, DateTimeOffset.UtcNow.UtcTicks);
+        long now = DateTimeOffset.UtcNow.UtcTicks;
+        // SE-2364: a loss soon after a return from a hold continues that hold (one clock with the Registry's window).
+        long since = ClusterPlugin.LinkLossHold.Start(
+            now,
+            Interlocked.Read(ref relay.BackAtTicks),
+            relay.HeldSinceTicks
+        );
+        Interlocked.Exchange(ref relay.LostAtTicks, since);
         Console.WriteLine(
-            $"WARNING: region relay {relay.Id} ({relay.Region}) lost ({reason}); holding {held} session(s) for {relay.Options!.HoldSeconds:F0} s"
+            $"WARNING: region relay {relay.Id} ({relay.Region}) lost ({reason}); holding {held} session(s) for "
+                + (
+                    since == now
+                        ? $"{relay.Options!.HoldSeconds:F0} s"
+                        : $"the {Math.Max(0, relay.Options!.HoldSeconds - TimeSpan.FromTicks(now - since).TotalSeconds):F0} s "
+                            + "left of its hold (the link flapped: the hold continues, SE-2364)"
+                )
         );
         if (relay.Options.HoldSeconds <= 0)
             EndRegionHold(relay, "relay lost");
@@ -263,10 +287,15 @@ internal sealed partial class DirectGateway
                 _clients.TryGetValue(clientId, out ClientSession? session)
                 && ReferenceEquals(session.Relay, relay)
                 && session.RelaySession == relaySession
+                // SE-2330: a session the Gateway ended during the hold (its disconnect could not reach the relay) is
+                // not kept: the relay drops it below and the session is removed.
+                && session.DisconnectReason == null
+                && session.Client is not ExternalClientChannel { Ended: true }
             )
             {
                 kept++;
                 PushRouting(session);
+                WatchKeptSession(relay, session);
                 continue;
             }
             ended++;
@@ -288,7 +317,11 @@ internal sealed partial class DirectGateway
         foreach (ClientSession session in _clients.Values)
             if (
                 ReferenceEquals(session.Relay, relay)
-                && listed.GetValueOrDefault(session.ClientId) != session.RelaySession
+                && (
+                    listed.GetValueOrDefault(session.ClientId) != session.RelaySession
+                    || session.DisconnectReason != null
+                    || session.Client is ExternalClientChannel { Ended: true }
+                )
             )
             {
                 removed++;
@@ -302,6 +335,41 @@ internal sealed partial class DirectGateway
             Console.WriteLine(
                 $"Region relay {relay.Id} reconciled: {kept} session(s) kept, {ended} ended on the relay, {removed} removed"
             );
+    }
+
+    /// <summary>How long a session the region relay kept through its hold may stay unattached to its node.</summary>
+    internal static TimeSpan KeptAttachLimit = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// SE-2330 backstop: a session the relay kept through its hold is attached to its node again within
+    /// <see cref="KeptAttachLimit"/>, or it is reconnected (the client is told and rejoins) instead of being left in
+    /// the world with nothing arriving.
+    /// </summary>
+    private void WatchKeptSession(RelayContext relay, ClientSession session)
+    {
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(KeptAttachLimit);
+            if (
+                !_clients.TryGetValue(session.ClientId, out ClientSession? current)
+                || !ReferenceEquals(current, session)
+                || session.DisconnectReason != null
+                || session.SwitchingBackend
+                || !relay.Server.Connected
+                // Only a player who was in the world: a join still waiting (a paused Gateway, an admission) attaches
+                // on its own schedule.
+                || !session.WorldReady
+                || RelayPaused
+            )
+                return;
+            NodeLink? link = session.Link;
+            if (link != null && ReferenceEquals(session.AttachedLink, link))
+                return;
+            Console.WriteLine(
+                $"Client {session.ClientId} not attached to {link?.Endpoint.ToString() ?? "a node"} {KeptAttachLimit.TotalSeconds:0} s after region relay {relay.Id} came back; reconnecting it (SE-2330)"
+            );
+            ForceReconnect(session, "not attached after the region relay came back");
+        });
     }
 
     private void OnRegionLinkState(RelayContext relay, JsonElement body)
@@ -328,6 +396,17 @@ internal sealed partial class DirectGateway
                     foreach (ClientSession session in connectedLink.Clients.Values)
                         if (ReferenceEquals(session.Relay, relay))
                         {
+                            // SE-2330: the link was down (or unknown: its loss may have fallen into a cut of the
+                            // relay's own link, which reports nothing). A node across hosts holds the client until an
+                            // Attach comes on the relay's new link, and an attachment from before would make
+                            // SendAttach skip it: cross-region players stayed frozen after a 60 s cut.
+                            lock (session.RelayLock)
+                            {
+                                if (ReferenceEquals(session.AttachedLink, connectedLink))
+                                    session.AttachedLink = null;
+                                if (ReferenceEquals(session.AttachingLink, connectedLink))
+                                    session.AttachingLink = null;
+                            }
                             SendAttach(connectedLink, session);
                             if (!session.SwitchingBackend)
                                 FlushClientBacklog(session);
@@ -449,7 +528,8 @@ internal sealed partial class DirectGateway
                         RelayIpcType.Status,
                         new { purpose = "steam-identity" },
                         // SE-2199: a region relay is a region link away (SE-2192's base + k × rtt).
-                        TimeSpan.FromSeconds(2) + 2 * LinkRoundTrip()
+                        TimeSpan.FromSeconds(2)
+                            + 2 * LinkRoundTrip()
                     )
                 ).Json;
                 if (SteamServerIdOf(status) is ulong serverId)

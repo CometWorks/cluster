@@ -784,6 +784,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             _back.Stop();
         }
         catch { }
+        // The relays go first: a relay dropped while the node links' events are disposed reached OnRelayLost on a
+        // disposed event (ObjectDisposedException on the accept loop thread, self-test teardown).
+        try
+        {
+            _relay?.Dispose();
+            _regionSweep?.Dispose();
+            _playerRegionTimer?.Dispose();
+            _playerRegions?.Save();
+            foreach (RelayContext region in _regionRelays)
+                region.Server.Dispose();
+        }
+        catch { }
         foreach (NodeLink link in _nodes.Values)
             link.Connected.Dispose();
         _clients.Clear();
@@ -796,16 +808,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         try
         {
             _steamPublishTimer?.Dispose();
-        }
-        catch { }
-        try
-        {
-            _relay?.Dispose();
-            _regionSweep?.Dispose();
-            _playerRegionTimer?.Dispose();
-            _playerRegions?.Save();
-            foreach (RelayContext region in _regionRelays)
-                region.Server.Dispose();
         }
         catch { }
     }
@@ -12924,7 +12926,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             HeldSourceCapOverride
             ?? (HeldSourceFloor > registry.LeaseTtl ? HeldSourceFloor : registry.LeaseTtl);
         TimeSpan held = now - since;
-        if (held >= cap)
+        // SE-2365: inside the link-loss window of the target's host the window decides. Its end declares the target
+        // Dead and the next pass aborts and thaws; a return inside it lets the handover finish.
+        bool window =
+            held >= cap && registry.LinkLossHolds(handover.TargetNode, handover.TargetEpoch);
+        if (held >= cap && !window)
         {
             if (
                 registry.DeclareDead(
@@ -12949,7 +12955,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             Console.WriteLine(
                 $"Partition {handover.Partition} stays frozen on {handover.SourceNode}: the target {handover.TargetNode} epoch "
                     + $"{handover.TargetEpoch} claimed handover {handover.Id} and cannot be reached; held {held.TotalSeconds:F0} s of "
-                    + $"{cap.TotalSeconds:F0} s, then the target is declared dead and the source thaws"
+                    + (
+                        window
+                            ? $"{cap.TotalSeconds:F0} s, waiting for the link-loss window of the target's host (SE-2365)"
+                            : $"{cap.TotalSeconds:F0} s, then the target is declared dead and the source thaws"
+                    )
             );
         }
     }
@@ -15020,10 +15030,29 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// </summary>
     private void RemoveDeadSession(ClientSession session, string why)
     {
-        if (RemoveSession(session))
-            Console.WriteLine(
-                $"Removed the session of client {session.ClientId}: its client connection is gone ({why})"
-            );
+        if (!RemoveSession(session))
+            return;
+        Console.WriteLine(
+            $"Removed the session of client {session.ClientId}: its client connection is gone ({why})"
+        );
+        // SE-2330: the relay drops the client too. One whose disconnect was lost in a region link cut was kept by the
+        // relay through its hold, connected to nothing (rehearsal: a client mid-handover at the cut sat in the world
+        // receiving nothing until the next reconcile). The relay ignores a session it no longer has.
+        if (session.Relay is { } relay && relay.Server.Connected)
+            try
+            {
+                relay.Server.Send(
+                    RelayIpcType.Disconnect,
+                    0,
+                    new
+                    {
+                        clientId = session.ClientId,
+                        session = session.RelaySession,
+                        reason = "gateway: session ended",
+                    }
+                );
+            }
+            catch (IOException) { }
     }
 
     /// <summary>How long a session may outlive its client connection before maintenance removes it. Longer than
@@ -15070,6 +15099,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     internal bool? LinkLossHeldForSelfTest(ulong clientId) =>
         _clients.TryGetValue(clientId, out ClientSession? session) ? session.LinkLossHeld : null;
 
+    /// <summary>SE-2330 self-test: the state a disconnect leaves when its IPC send is lost in a cut.</summary>
+    internal void EndSessionForSelfTest(ulong clientId, string reason)
+    {
+        if (!_clients.TryGetValue(clientId, out ClientSession? session))
+            return;
+        session.DisconnectReason = reason;
+        (session.Client as ExternalClientChannel)?.MarkDisconnected();
+    }
+
     internal (bool WorldReady, string? DisconnectReason)? SessionForSelfTest(ulong clientId) =>
         _clients.TryGetValue(clientId, out ClientSession? session)
             ? (session.WorldReady, session.DisconnectReason)
@@ -15078,6 +15116,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private bool ReapDeadClientSession(ClientSession session, long now)
     {
         if (session.Client?.Connected == true)
+        {
+            session.ClientGoneSince = 0;
+            return false;
+        }
+        // SE-2330: a region relay's clients read as not connected while the relay's link is down, but the relay keeps
+        // them for its hold (regionLink.holdSeconds, 180 s). They stay until the hold ends (EndRegionHold removes them)
+        // or the relay is back (its sessions snapshot ends the ones it lost). The 45 s grace used to end every one of
+        // them 45 s into a cut.
+        if (session.Relay is { } relay && Interlocked.Read(ref relay.LostAtTicks) != 0)
         {
             session.ClientGoneSince = 0;
             return false;

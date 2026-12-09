@@ -1199,7 +1199,18 @@ internal sealed partial class ClusterControlServer
                     context,
                     200,
                     "application/json",
-                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { delivered, identity, member, known, ready }))
+                    Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize(
+                            new
+                            {
+                                delivered,
+                                identity,
+                                member,
+                                known,
+                                ready,
+                            }
+                        )
+                    )
                 );
                 return;
             }
