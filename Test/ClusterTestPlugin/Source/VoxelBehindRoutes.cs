@@ -13,7 +13,7 @@ internal static class VoxelBehindRoutes
             "/test-voxel-behind",
             context =>
             {
-                bool on = TestRoutes.Long(context, "on") != 0;
+                bool on = context.Request.QueryString["on"] == "1";
                 ClusterPlugin.PartitionPersistence.TestVoxelBehind = on;
                 Plugin.Log($"voxel-behind seam on={on} (SE-2412)");
                 TestRoutes.Json(context, 200, new { behind = on });
