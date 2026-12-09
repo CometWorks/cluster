@@ -30,8 +30,6 @@ CONSTANTS
     MaxCrashes,     \* crashes of the region node
     MaxGwRestarts,  \* Gateway restarts
     LateImportFence,  \* SE-2235 (PR 263): a late import body is refused. FALSE: main.
-    OneHoldClock,     \* SE-2364 (PR 306): a loss within Quiet of a return continues the hold.
-    CapFromWindow,    \* SE-2365 (PR 306): the held-source cap waits for the link-loss window.
     AuthorityFence,   \* SE-2366 (PR 307): a Dead node's World Authority commands are refused.
     WindowDurable,    \* SE-2367 (PR 309): the window is in the Registry's persisted state.
     StaleSourceRelease, \* SE-2362 (PR 308): a frozen source the Registry moved past is released.
@@ -41,7 +39,7 @@ CONSTANTS
 ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in Nat /\ Detect \in Nat \ {0}
        /\ SaveEvery \in Nat \ {0}
        /\ MaxCuts \in Nat /\ MaxTransfers \in Nat /\ MaxCrashes \in Nat /\ MaxGwRestarts \in Nat
-       /\ LateImportFence \in BOOLEAN /\ OneHoldClock \in BOOLEAN /\ CapFromWindow \in BOOLEAN
+       /\ LateImportFence \in BOOLEAN
        /\ AuthorityFence \in BOOLEAN /\ WindowDurable \in BOOLEAN
        /\ StaleSourceRelease \in BOOLEAN /\ HoldFollowsWindow \in BOOLEAN
 
@@ -145,9 +143,9 @@ GwEndDue == gwLost.on /\ gwLost.age >= Hold /\ \E c \in Clients : cl[c].via = "r
 ReconnectDue == link /\ (rhold.st # "none" \/ gwLost.on)
 MainBackDue == \E c \in Clients : /\ cl[c].via = "main" /\ cl[c].st = "held" /\ cl[c].at = R
                                   /\ (reg.rState = "Dead" \/ (link /\ up /\ reg.rEp = ep))
-\* With CapFromWindow the cap waits while the target's host is inside its window.
+\* The cap waits while the target's host is inside its window (SE-2365, LinkLossHolds).
 CapDue == /\ held.on /\ held.age >= Cap /\ gw = "Idle" /\ reg.rec.state = "Begun"
-          /\ CapFromWindow => ~Held
+          /\ ~Held
           /\ reg.rec.dst = R /\ reg.rec.claimed /\ ~reg.rec.fenced
           /\ ~Reach(R, reg.rec.dstEp) /\ NodeLive(R, reg.rec.dstEp)
 
@@ -587,9 +585,9 @@ Reconnect ==
     /\ hist' = [hist EXCEPT !.dropped = @ \/
                     (/\ rhold.st = "hold" /\ gwLost.age < Hold /\ ~hist.windowLost
                      /\ \E c \in Clients : cl[c].via = "region" /\ cl[c].st # "gone" /\ ~gwHas[c])]
-    /\ rhold' = IF OneHoldClock /\ Quiet > 0 /\ rhold.st = "hold"
+    /\ rhold' = IF Quiet > 0 /\ rhold.st = "hold"
                    THEN [st |-> "none", age |-> rhold.age, back |-> 0] ELSE NoHold
-    /\ gwLost' = IF OneHoldClock /\ Quiet > 0 /\ gwLost.on /\ gwLost.age < Hold
+    /\ gwLost' = IF Quiet > 0 /\ gwLost.on /\ gwLost.age < Hold
                     THEN [on |-> FALSE, age |-> gwLost.age, back |-> 0] ELSE NoLost
     /\ SessUnchanged
 
