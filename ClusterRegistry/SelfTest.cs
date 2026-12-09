@@ -12627,6 +12627,16 @@ internal static partial class SelfTest
                     Assert(OwnerCloses(refusal));
                 }
                 Assert(!registry.IsOffline(7) && registry.GetPartitionOwner(7).Node == two.Node);
+                // The offer route asks the same first, before its own refusals (the lobby, a routed client), which the
+                // owner answers with a thaw. A retry of a committed offer passes, and so does the owner's offer.
+                try
+                {
+                    registry.RequireOfferOwner(Offer(7, seven.Generation, 2));
+                    Assert(false);
+                }
+                catch (OfflineOwnerLostException) { }
+                registry.RequireOfferOwner(Offer(8, eight.Generation, 1));
+                registry.RequireOfferOwner(Offer(7, loadedGeneration, 1, "two", two.Epoch));
             }
             // The table is durable: a restarted registry still knows 8 is offline and still refuses it
             // to the auto-pick.
