@@ -585,6 +585,7 @@ internal static partial class SelfTest
             Console.SetOut(console);
         }
         TestRegionLinkLossReplica();
+        TestRegionLinkLossLeak();
         TestRegionLinkLossRestart();
         TestRegionLinkLossCrash();
         Console.WriteLine($"self-test section {S}: OK");
@@ -806,6 +807,147 @@ internal static partial class SelfTest
         {
             Directory.Delete(directory, true);
         }
+    }
+
+    /// <summary>
+    /// SE-2510 (model finding F9), with the live timings and eu1's region relay disconnected through the cut: lease TTL 60 s, LinkLossQuiet 30 s, a 300 s window. A heartbeat
+    /// of a region node that leaks through the cut does not resume the window while the region relay is disconnected,
+    /// so the window keeps its first opening and leaks do not stretch the time the main host can lose. That holds for a
+    /// leak on the lapsed lease before the sweep too. The control: a real return (the relay reconnects), 40 s of link,
+    /// then a cut, opens a fresh window.
+    /// </summary>
+    private static void TestRegionLinkLossLeak()
+    {
+        const string S = "region-link-loss-leak";
+        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        TextWriter console = Console.Out;
+        var log = new StringWriter();
+        try
+        {
+            Console.SetOut(log);
+            DateTimeOffset now = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(400);
+            using var registry = new GatewayRegistry(
+                directory,
+                Admission,
+                () => now,
+                TimeSpan.FromSeconds(60)
+            );
+            registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(
+                null,
+                name => name == "CLUSTER_REGION_LINK_HOSTS" ? "eu1=300" : null
+            );
+            NodeRegistration On(string node, string host) =>
+                registry.RegisterNode(
+                    Join(node, node + "-ep", Guid.NewGuid()) with
+                    {
+                        Host = host,
+                    }
+                );
+            NodeRegistration m1 = On("m1", "main"),
+                r1 = On("r1", "eu1"),
+                r2 = On("r2", "eu1");
+            registry.ClaimPartition(7, r1.Node, r1.Epoch, 0);
+            registry.ClaimPartition(8, r2.Node, r2.Epoch, 0);
+            void Beat(NodeRegistration node) =>
+                registry.Heartbeat(
+                    node.Node,
+                    node.Epoch,
+                    [
+                        .. registry
+                            .Partitions()
+                            .Where(x => x.Node == node.Node && x.Epoch == node.Epoch)
+                            .Select(x => new PartitionVersion(x.Partition, x.Generation)),
+                    ]
+                );
+            void Run(int seconds, params NodeRegistration[] heard)
+            {
+                for (int i = 0; i < seconds; i++)
+                {
+                    now += TimeSpan.FromSeconds(1);
+                    Beat(m1);
+                    foreach (NodeRegistration node in heard)
+                        Beat(node);
+                    registry.ExpireLeases();
+                }
+            }
+            double Left() => registry.LinkLossStatus().Single().HoldSecondsLeft ?? -1;
+            // The Gateway's view of eu1's region relay: disconnected since, or null while connected.
+            DateTimeOffset? relayDown = null;
+            registry.RegionRelayDownSince = host => host == "eu1" ? relayDown : null;
+
+            Run(5, r1, r2);
+            relayDown = now + TimeSpan.FromSeconds(10); // the relay's IPC times out 10 s into the cut
+            Run(70); // the cut: the leases lapse at 65 s and the window opens
+            MultiHostCheck(
+                registry.LinkLossStatus().Single().State == "held",
+                S,
+                "the cut opens the window"
+            );
+            double before = Left();
+            Beat(r1); // one heartbeat leaks through the cut
+            registry.ExpireLeases();
+            Run(70); // r1's lease lapses again a TTL after the leak
+            MultiHostCheck(
+                registry.LinkLossStatus().Single().State == "held"
+                    && log.ToString().Contains("the window holds on")
+                    && !log.ToString().Contains("is back after"),
+                S,
+                "a leaked heartbeat does not resume the window: " + log
+            );
+            MultiHostCheck(
+                Left() <= before - 70,
+                S,
+                $"the window keeps its first opening: {Left()} s left, {before} s before the leak"
+            );
+            // Two more leaks a TTL apart: the second lands on r1's lapsed lease, before the sweep.
+            Beat(r1);
+            registry.ExpireLeases();
+            Run(59);
+            now += TimeSpan.FromSeconds(1);
+            Beat(r1);
+            registry.ExpireLeases();
+            Run(70);
+            MultiHostCheck(
+                registry.LinkLossStatus().Single().State == "held"
+                    && !log.ToString().Contains("is back after")
+                    && Left() <= before - 200,
+                S,
+                $"more leaks do not stretch the window: {Left()} s left, {before} s before the first leak: "
+                    + log
+            );
+            MultiHostCheck(
+                registry.Nodes().All(x => x.State != NodeState.Dead)
+                    && registry.Partitions().Single(x => x.Partition == 8).Node == "r2",
+                S,
+                "the leaks leave every node alive and r2, never heard, keeps its partition: " + log
+            );
+            relayDown = null; // the real return: the relay reconnects
+            Run(5, r1, r2);
+            MultiHostCheck(
+                registry.LinkLossStatus().Single().State == "up"
+                    && log.ToString().Contains("is back after"),
+                S,
+                "with the relay back, the heartbeats resume the window"
+            );
+            Run(40, r1, r2); // the link stays up past the quiet
+            int mark = log.ToString().Length;
+            relayDown = now + TimeSpan.FromSeconds(10);
+            Run(70); // a new cut
+            MultiHostCheck(
+                registry.LinkLossStatus().Single().State == "held"
+                    && !log.ToString()[mark..].Contains("the window continues")
+                    && Left() > 280,
+                S,
+                "a cut after the quiet opens a fresh window: " + log.ToString()[mark..]
+            );
+            MultiHostCheck(!log.ToString().Contains("declared Dead"), S, "no node declared Dead");
+        }
+        finally
+        {
+            Console.SetOut(console);
+            Directory.Delete(directory, true);
+        }
+        Console.WriteLine($"self-test section {S}: OK");
     }
 
     /// <summary>

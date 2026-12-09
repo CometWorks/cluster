@@ -27,6 +27,7 @@ IntegrationSiblingLapse.cfg     RegionLinkLoss.tla violates:NoDeadBeforeWindow  
 FixedSiblingLapse.cfg           RegionLinkLoss.tla pass                           ci
 IntegrationLeak.cfg             RegionLinkLoss.tla violates:NoDeathFromCut        ci
 FixedLeak.cfg                   RegionLinkLoss.tla pass                           ci
+IntegrationLeakWindow.cfg       RegionLinkLoss.tla violates:LeakFreeRollback      ci
 StackLarge.cfg                  RegionLinkLoss.tla pass                           manual
 FixedLarge.cfg                  RegionLinkLoss.tla pass                           manual
 FixedLiveCrash.cfg              RegionLinkLoss.tla pass                           manual

@@ -67,7 +67,11 @@ CONSTANTS
                         \* 0.3.65): only the persistence heartbeat carries it.
     FrameLag,           \* after a return the frame heartbeat may come this many ticks after the
                         \* liveness one (its loop sat in a request timeout). 0: at once.
-    MaxLeaks            \* heartbeats of r (liveness or frame) that get through during a cut
+    MaxLeaks,           \* heartbeats of r (liveness or frame) that get through during a cut
+    RelayReturn         \* SE-2510: a heartbeat resumes the window only while the Gateway has the
+                        \* region relay connected: during a cut it leaked, the link is not back. FALSE:
+                        \* every heartbeat resumes it, and the lapse after a leak, past Quiet, opens a
+                        \* new window.
 
 ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in Nat /\ Detect \in Nat \ {0}
        /\ Reap \in Nat \ {0} /\ SaveEvery \in Nat \ {0} /\ PersistEvery \in Nat \ {0}
@@ -80,7 +84,7 @@ ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in 
        /\ StorageGrace \in Nat /\ SnapshotByConnection \in BOOLEAN
        /\ StallKill \in Nat /\ (StallKill = 0 \/ StallKill > TTL) /\ StallFromHeard \in BOOLEAN
        /\ Skew \in Nat /\ SiblingWait \in BOOLEAN /\ FrameOnLiveness \in BOOLEAN
-       /\ FrameLag \in Nat /\ MaxLeaks \in Nat
+       /\ FrameLag \in Nat /\ MaxLeaks \in Nat /\ RelayReturn \in BOOLEAN
 
 VARIABLES
     link,       \* the link between the hosts is up
@@ -355,6 +359,11 @@ Sweep ==
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
                    cutAge, rhold, gwLost, budget, outbox, st, snap>>
 
+\* What a heartbeat of r does to the window: it resumes an open one. SE-2510: not while the Gateway
+\* has lost the region relay (LinkLossHeard, relay.DownSinceTicks): the heartbeat leaked.
+Heard(w) == IF w.st = "open" /\ ~(RelayReturn /\ gwLost.on)
+               THEN [w EXCEPT !.st = "resumed", !.since = 0] ELSE w
+
 \* An accepted heartbeat renews the lease, lapsed or not, and closes an open window
 \* (LinkLossHeard). The node closes a copy the Registry no longer has as its own. This is the
 \* liveness heartbeat (RegistrationHeartbeat): before SE-2509 it carries no frame. With StallFromHeard
@@ -364,8 +373,7 @@ BeatBody ==
     /\ reg' = [reg EXCEPT !.lease = 0,
                           !.stall = IF FrameOnLiveness \/ (StallFromHeard /\ Forgiven) THEN 0 ELSE @,
                           !.heard = 0, !.fgv = Fgv,
-                          !.win = IF @.st = "open"
-                                     THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
+                          !.win = Heard(@)]
     /\ LET purge == live[R] > 0 /\ ~frozen[R] /\ ~OwnedAt(R, ep, live[R])
        IN  /\ live' = IF purge THEN [live EXCEPT ![R] = 0] ELSE live
            /\ cl' = IF purge THEN DropAt(R) ELSE cl
@@ -380,8 +388,7 @@ Beat == BeatDue /\ BeatBody /\ UNCHANGED budget
 \* and closes the window too.
 FrameBody ==
     /\ reg' = [reg EXCEPT !.lease = 0, !.stall = 0, !.heard = 0, !.fgv = Fgv,
-                          !.win = IF @.st = "open"
-                                     THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
+                          !.win = Heard(@)]
     /\ WindowWritten
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
                    cutAge, rhold, gwLost, outbox, hist, st, snap>>
@@ -483,8 +490,7 @@ Restart ==
     /\ ~up /\ link
     /\ reg' = [Dead(reg) EXCEPT !.rEp = reg.rEp + 1, !.rState = "Active", !.lease = 0, !.stall = 0,
                                 !.heard = 0, !.fgv = StallKill,
-                                !.win = IF @.st = "open"
-                                           THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
+                                !.win = Heard(@)]
     /\ ep' = reg.rEp + 1
     /\ up' = TRUE
     /\ WindowWritten
@@ -521,7 +527,8 @@ GwRestart(clean) ==
     /\ held' = [held EXCEPT !.age = 0]
     /\ cl' = [c \in Clients |-> IF cl[c].st = "gone" THEN cl[c] ELSE Gone(c)]
     /\ gwHas' = [c \in Clients |-> FALSE]
-    /\ gwLost' = NoLost
+    \* SE-2510: the new process has not seen the relay yet; across a cut it counts it as lost
+    /\ gwLost' = IF RelayReturn /\ ~link THEN [NoLost EXCEPT !.on = TRUE] ELSE NoLost
     \* The storage service asks the Registry over HTTP: it gets no verdict until StorageBack.
     /\ st' = IF StorageGrace > 0 THEN [st EXCEPT !.down = TRUE] ELSE st
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, body, unsaved, lost, cutAge, rhold, outbox,
@@ -1019,6 +1026,13 @@ NoDeathFromCut == ~hist.stallDead /\ ~hist.earlyDead /\ ~hist.deadInWindow
 RollbackBound == lost <= SaveEvery + TTL + Hold + budget.restarts * TTL
                          + budget.leaks * (TTL + Hold)
                          + (IF SiblingWait /\ Skew > 0 THEN Skew + TTL ELSE 0)
+
+\* S15 (SE-2510): the rollback does not grow with the number of leaked heartbeats. A leak does not
+\* resume the window while the relay is lost, so the window keeps its first opening. Only the last
+\* leak before the window runs out can keep r running, up to one more TTL.
+LeakFreeRollback == lost <= SaveEvery + TTL + Hold + budget.restarts * TTL
+                            + (IF MaxLeaks > 0 THEN TTL ELSE 0)
+                            + (IF SiblingWait /\ Skew > 0 THEN Skew + TTL ELSE 0)
 
 \* S9: the commit point is the Registry's alone: a target is live only at a committed generation.
 CommitNeedsRegistry == live[R] > 0 /\ ~Zombie => reg.owner.gen >= live[R]
