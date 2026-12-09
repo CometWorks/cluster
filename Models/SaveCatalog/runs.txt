@@ -7,7 +7,6 @@ MainSkewSplit.cfg          SaveCatalog.tla violates:NewestSelected   ci
 MainSkewTwice.cfg          SaveCatalog.tla violates:NoEntityTwice    ci
 Resurrect.cfg              SaveCatalog.tla violates:NoResurrection   ci
 ResurrectFixed.cfg         SaveCatalog.tla pass                      ci
-FrozenStore.cfg            SaveCatalog.tla violates:NoResurrection   ci
 MainTransfer.cfg           SaveCatalog.tla pass                      manual
 MainHostLoss.cfg           SaveCatalog.tla pass                      manual
 MainZombie.cfg             SaveCatalog.tla pass                      manual

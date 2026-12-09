@@ -183,6 +183,30 @@ internal static class ShipStorageService
         builder?.UserData?.Dictionary?.Clear();
     }
 
+    /// <summary>
+    /// StoreRequest.Dispatch prefix: a grid group a handover or a drain froze is on its way into another node's
+    /// copy or a save, so vanilla must not store it and close it here (SE-2466). The caller hears a storage issue.
+    /// </summary>
+    internal static bool Storing(MyGridsStorageSessionComponent.StoreRequest request)
+    {
+        MyCubeGrid grid = request.GridToStore;
+        if (
+            grid == null
+            || !MyCubeGridGroups
+                .Static.GetGroups(VRage.Game.ModAPI.GridLinkTypeEnum.Logical)
+                .GetGroupNodes(grid)
+                .Any(member => ClusterRuntime.IsFrozen(member.EntityId))
+        )
+            return true;
+        Console.WriteLine(
+            "[ClusterPlugin] ship storage store refused for grid "
+                + grid.EntityId
+                + ": frozen for a handover"
+        );
+        request.Notify(MyGridStorageRequestResult.UnspecifiedStorageIssue);
+        return false;
+    }
+
     /// <summary>StoreRequest.Dispatch postfix: upload what vanilla stored, or undo the store.</summary>
     internal static void Stored(
         MyGridsStorageSessionComponent storage,
