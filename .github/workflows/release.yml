@@ -415,9 +415,10 @@ jobs:
           test -f "dist/ClusterForLinux-${VERSION}.tar.gz"
           ls -l dist
 
-      - name: Test client diagnostics contract and Manager publication bridge
+      - name: Test client diagnostics contract, voxel region codec and Manager publication bridge
         run: |
           dotnet run --project Test/ClientDiagnostics/ClientDiagnostics.csproj -c Release
+          dotnet run --project Test/VoxelRegions/VoxelRegions.csproj -c Release
           (cd Cli && python3 -m unittest test_client_diagnostics)
 
       - name: Upload package
