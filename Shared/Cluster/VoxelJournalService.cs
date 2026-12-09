@@ -120,6 +120,10 @@ internal sealed partial class VoxelJournalService
     private readonly string m_node;
     private long m_cutoutRelays;
     private long m_outboxDrops;
+
+    // SE-2445: entries of a Dead epoch, refused (World Authority) or dropped on a refusal or a fence (regular node).
+    private long m_epochFenced;
+    private readonly VoxelEpochFence m_epochFence;
     private long m_truncatedEntries;
     private long m_unknownStorageSkips;
 
@@ -213,6 +217,23 @@ internal sealed partial class VoxelJournalService
     /// </summary>
     private const int MaxFetchPerPass = 512;
 
+    /// <summary>SE-2326: journal fetches of this node, on the wire and inflated, and the time the byte rate held them.</summary>
+    private long m_fetchResponses,
+        m_fetchWireBytes,
+        m_fetchRawBytes,
+        m_fetchPacedMs;
+    private readonly VoxelJournalWire.Pacer m_fetchPacer = new();
+
+    /// <summary>
+    /// SE-2326: this node's region host link-loss window from the Registry's heartbeat, 0 on the main host. Only a
+    /// region host's node caps its journal fetches (voxel.regionFetchBytesPerSecond).
+    /// </summary>
+    public static double RegionHostHoldSeconds;
+
+    /// <summary>SE-2326: how many nodes of this region host are behind, from the heartbeat (at least 1). They split
+    /// voxel.regionFetchBytesPerSecond.</summary>
+    public static int RegionFetchShare = 1;
+
     /// <summary>SE-2326: entries the World Authority holds past this node's applied watermarks, from the last tails read.</summary>
     private long m_lagEntries;
 
@@ -296,6 +317,11 @@ internal sealed partial class VoxelJournalService
             "voxel"
         );
         ClusterRuntime.AuthorizeRegistryClient(m_http);
+        m_epochFence = new VoxelEpochFence(() =>
+        {
+            using JsonDocument nodes = ClusterRuntime.Get(m_http, m_gateway + "/registry/nodes");
+            return VoxelEpochFence.Parse(nodes.RootElement);
+        });
         if (ClusterRuntime.IsWorldAuthority)
         {
             Directory.CreateDirectory(m_root);
@@ -699,6 +725,27 @@ internal sealed partial class VoxelJournalService
     }
 
     /// <summary>
+    /// SE-2445: the Registry fenced this node's epoch. The voxel outbox is dropped like the World Authority commands
+    /// (SE-2366): sent, its edits would reach the world after the takeover rolled the grids back.
+    /// </summary>
+    public void FenceOutbox(string reason)
+    {
+        if (m_outbox == null || m_outbox.Fenced)
+            return;
+        int dropped = m_outbox.Fence();
+        Interlocked.Add(ref m_epochFenced, dropped);
+        Console.WriteLine(
+            "[ClusterPlugin] voxel_outbox fenced: dropped "
+                + dropped
+                + " entr"
+                + (dropped == 1 ? "y" : "ies")
+                + " ("
+                + SecretRedactor.Redact(reason)
+                + ")"
+        );
+    }
+
+    /// <summary>
     /// Persists an entry to the durable outbox. This runs <em>after</em> the storage has already been written - the
     /// vanilla seam is a range-changed notification - so a lost entry is not a refused edit, it is a local edit
     /// the replicas will never see, and the owning node diverges permanently and silently. The disk write is what
@@ -708,7 +755,10 @@ internal sealed partial class VoxelJournalService
     {
         try
         {
-            m_outbox.Add(VoxelJournalCodec.Write(entry));
+            m_outbox.Add(
+                VoxelJournalCodec.Write(entry),
+                Interlocked.Read(ref ClusterRuntime.RegistryNodeEpoch)
+            );
             m_lastQueued[entry.StorageName] = entry.OperationId;
         }
         catch (Exception exception)
@@ -945,6 +995,12 @@ internal sealed partial class VoxelJournalService
             new
             {
                 cutoutRelays = Interlocked.Read(ref m_cutoutRelays),
+                // SE-2326: what this node's journal fetches cost: responses, bytes on the wire and inflated, and the
+                // milliseconds voxel.fetchBytesPerSecond held them back.
+                fetchResponses = Interlocked.Read(ref m_fetchResponses),
+                fetchWireBytes = Interlocked.Read(ref m_fetchWireBytes),
+                fetchRawBytes = Interlocked.Read(ref m_fetchRawBytes),
+                fetchPacedMs = Interlocked.Read(ref m_fetchPacedMs),
                 // SE-2326: how far this replica is behind the World Authority, and whether that holds it back.
                 lagEntries = Interlocked.Read(ref m_lagEntries),
                 behind = Behind,
@@ -961,6 +1017,7 @@ internal sealed partial class VoxelJournalService
                 outboundQueued = m_outbox?.Count ?? 0,
                 outboundRetrying = m_headRetrying ? 1 : 0,
                 outboxDrops = Interlocked.Read(ref m_outboxDrops),
+                epochFenced = Interlocked.Read(ref m_epochFenced),
                 truncatedEntries = Interlocked.Read(ref m_truncatedEntries),
                 unknownStorageSkips = Interlocked.Read(ref m_unknownStorageSkips),
                 storageReplays = Interlocked.Read(ref m_storageReplays),
@@ -983,13 +1040,19 @@ internal sealed partial class VoxelJournalService
             return m_dirty.Values.Sum(ranges => ranges.Count);
     }
 
-    public VoxelJournalCodec.Entry Accept(byte[] bytes)
+    public VoxelJournalCodec.Entry Accept(byte[] bytes, string node = null, long epoch = 0)
     {
         if (!ClusterRuntime.IsWorldAuthority)
             throw new InvalidOperationException("This node is not the World Authority");
         VoxelJournalCodec.Entry entry = VoxelJournalCodec.Read(bytes);
         if (!ClusterRuntime.AcceptAuthorityMessage(entry.AuthorityGeneration))
             throw new InvalidOperationException("Voxel journal authority generation is fenced");
+        // SE-2445: an entry of an epoch the Registry has as Dead belongs to a timeline the takeover rolled back.
+        if (m_epochFence.Refuses(node, epoch))
+        {
+            Interlocked.Increment(ref m_epochFenced);
+            throw new VoxelEpochFencedException(node, epoch);
+        }
         // Chaos-test knob: hold the append in flight BEFORE the durable write so a lane can kill the
         // WA mid-mutation deterministically. Zero in production traffic.
         int testDelay = Volatile.Read(ref m_testDelayMilliseconds);
@@ -2470,8 +2533,10 @@ internal sealed partial class VoxelJournalService
                 // acknowledged, and nothing behind it is attempted - so this node's own edits can never reorder
                 // against the replicas. Entries left from a previous session sort first and drain the same way;
                 // the WA deduplicates by operation id, so a crash between append and acknowledge is harmless.
-                foreach ((long id, byte[] envelope) in m_outbox.Pending())
+                foreach ((long id, long epoch, byte[] envelope) in m_outbox.Pending())
                 {
+                    if (m_outbox.Fenced)
+                        break;
                     VoxelJournalCodec.Entry outbound = VoxelJournalCodec.Read(envelope);
                     try
                     {
@@ -2483,10 +2548,53 @@ internal sealed partial class VoxelJournalService
                                 }
                             )
                         );
+                        // SE-2445: who wrote the entry, so the World Authority can refuse a Dead epoch's. An older
+                        // World Authority ignores the query.
                         using HttpResponseMessage response = m_http
-                            .PostAsync(endpoint + "/cluster/voxel-journal/append", content)
+                            .PostAsync(
+                                endpoint
+                                    + "/cluster/voxel-journal/append"
+                                    + (
+                                        epoch > 0
+                                            ? "?node="
+                                                + Uri.EscapeDataString(m_node)
+                                                + "&epoch="
+                                                + epoch.ToString(CultureInfo.InvariantCulture)
+                                            : ""
+                                    ),
+                                content
+                            )
                             .GetAwaiter()
                             .GetResult();
+                        if (response.StatusCode == HttpStatusCode.Conflict)
+                        {
+                            string refusal = response
+                                .Content.ReadAsStringAsync()
+                                .GetAwaiter()
+                                .GetResult();
+                            if (refusal.StartsWith("voxel-epoch-fenced", StringComparison.Ordinal))
+                            {
+                                // Never accepted, now or later: dropped, so it does not hold up the entries behind it.
+                                Interlocked.Increment(ref m_epochFenced);
+                                Console.WriteLine(
+                                    "[ClusterPlugin] voxel_outbox dropped operation="
+                                        + outbound.OperationId
+                                        + " storage="
+                                        + outbound.StorageName
+                                        + ": "
+                                        + refusal.Trim()
+                                );
+                                m_outbox.Acknowledge(id);
+                                m_liveSelfEdits.TryRemove(outbound.OperationId, out _);
+                                ((ICollection<KeyValuePair<string, Guid>>)m_lastQueued).Remove(
+                                    new KeyValuePair<string, Guid>(
+                                        outbound.StorageName,
+                                        outbound.OperationId
+                                    )
+                                );
+                                continue;
+                            }
+                        }
                         response.EnsureSuccessStatusCode();
                         NoteAcknowledged(
                             outbound,
@@ -2552,6 +2660,7 @@ internal sealed partial class VoxelJournalService
                                     + cursor.ToString(CultureInfo.InvariantCulture)
                                     + "&max="
                                     + max.ToString(CultureInfo.InvariantCulture)
+                                    + "&z=1"
                             )
                             .GetAwaiter()
                             .GetResult();
@@ -2561,9 +2670,28 @@ internal sealed partial class VoxelJournalService
                             break;
                         }
                         response.EnsureSuccessStatusCode();
-                        List<VoxelJournalCodec.Entry> entries = ReadFetched(
-                            response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+                        byte[] wire = response
+                            .Content.ReadAsByteArrayAsync()
+                            .GetAwaiter()
+                            .GetResult();
+                        byte[] raw = VoxelJournalWire.Inflate(wire);
+                        Interlocked.Increment(ref m_fetchResponses);
+                        Interlocked.Add(ref m_fetchWireBytes, wire.Length);
+                        Interlocked.Add(ref m_fetchRawBytes, raw.Length);
+                        List<VoxelJournalCodec.Entry> entries = ReadFetched(raw);
+                        // SE-2326: a catch-up across a region link stays under the node's journal byte rate.
+                        int wait = m_fetchPacer.Spend(
+                            wire.Length,
+                            RegionHostHoldSeconds <= 0
+                                ? 0
+                                : ClusterConfig.GetInt("voxel.regionFetchBytesPerSecond")
+                                    / Math.Max(1, Volatile.Read(ref RegionFetchShare))
                         );
+                        if (wait > 0)
+                        {
+                            Interlocked.Add(ref m_fetchPacedMs, wait);
+                            Thread.Sleep(wait);
+                        }
                         foreach (VoxelJournalCodec.Entry entry in entries)
                         {
                             if (entry.AuthorityGeneration != generation)
@@ -2805,8 +2933,8 @@ internal sealed partial class VoxelJournalService
                 max.TotalSeconds
             )
         );
-        // SE-2326: the stall timeout restarts on every fetched or applied entry. A long replay is not a reason to serve
-        // on stale terrain; a World Authority that answers nothing is.
+        // SE-2326: the stall timeout restarts on every fetched or applied entry. A capped replay across a region link
+        // takes minutes and is not a reason to serve on stale terrain; a World Authority that answers nothing is.
         while (!CaughtUp && now < stallAt && now < hardAt)
         {
             Thread.Sleep(250);
@@ -2829,12 +2957,13 @@ internal sealed partial class VoxelJournalService
         Console.WriteLine(
             string.Format(
                 CultureInfo.InvariantCulture,
-                "[ClusterPlugin] voxel_replica catch_up_done=true caught_up={0} queued={1} behind={2} applied_since_start={3} after_s={4:F1} ended={5}",
+                "[ClusterPlugin] voxel_replica catch_up_done=true caught_up={0} queued={1} behind={2} applied_since_start={3} after_s={4:F1} fetch_wire_bytes={5} ended={6}",
                 CaughtUp,
                 m_inbound.Count,
                 behind.Length == 0 ? "-" : behind,
                 Interlocked.Read(ref m_appliedSinceStart),
                 (DateTime.UtcNow - m_startedUtc).TotalSeconds,
+                Interlocked.Read(ref m_fetchWireBytes),
                 CaughtUp ? "caught_up"
                     : now >= hardAt ? "max"
                     : "stalled"

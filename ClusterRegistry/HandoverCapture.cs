@@ -80,6 +80,15 @@ internal sealed record HandoverCapture(
         return new HandoverCapture(states, network, sector);
     }
 
+    /// <summary>
+    /// SE-2192 §9: the sector stayed on the source node (capture with keep=true), and <see cref="Sector"/> is empty;
+    /// the target fetches it from there.
+    /// </summary>
+    public KeptSector? Kept { get; init; }
+
+    /// <summary>The sector's length, kept on the source or carried here.</summary>
+    public int SectorLength => Kept?.Length ?? Sector.Length;
+
     /// <summary>Total client-state bytes, for telemetry that used to report the single client's size.</summary>
     public int ClientStateBytes =>
         ClientStates.Values.Sum(state => Encoding.UTF8.GetByteCount(state));
@@ -107,3 +116,6 @@ internal sealed record HandoverCapture(
         return value;
     }
 }
+
+/// <summary>SE-2192 §9: a sector the source node kept: its length, the entity body length it declares, its SHA-256.</summary>
+internal sealed record KeptSector(int Length, long BodyBytes, string Sha256);

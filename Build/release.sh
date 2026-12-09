@@ -159,7 +159,7 @@ SDKPIN
 chmod +x "$STAGING/cli/cluster" "$STAGING/cli/cluster-status" "$STAGING/cli/gateway-admin"
 # Documentation: how to run a cluster, the REST APIs of the Gateway and the node plugins, the
 # CLI tools shipped here, and the environment variables everything reads.
-for doc in ClientDiagnostics.md ClusterCLI.md AdminAPI.md Lobby.md GatewayAPI.md NodeAPI.md EnvVars.md ManagedDeployment.md PluginServices.md NodeScaling.md NodeControl.md; do
+for doc in ClientDiagnostics.md ClusterCLI.md AdminAPI.md Lobby.md GatewayAPI.md NodeAPI.md EnvVars.md ManagedDeployment.md PluginServices.md SharedStorage.md NodeScaling.md NodeControl.md; do
     cp -a "$REPO/Docs/Gateway/$doc" "$STAGING/docs/"
 done
 cp -a "$REPO/Docs/Magnetar.md" "$REPO/Docs/ClusterManager.md" "$STAGING/docs/"
@@ -207,7 +207,7 @@ staged_game="$(find "$STAGING" -type f \( -name 'VRage*.dll' -o -name 'Sandbox*.
     -o -name 'EOSSDK.dll' -o -name 'HavokWrapper.dll' -o -name 'ProtoBuf.Net*.dll' -o -name 'Havok.dll' \
     -o -name 'libHavok.so' -o -name 'libVRageNative.so' -o -name 'libRecastDetour.so' \) -print -quit)"
 [[ -z "$staged_game" ]] || { echo "game binary staged: $staged_game" >&2; exit 1; }
-for required in gateway-rs/gateway-rs gateway-rs/libsteam_api.so gateway-rs/LICENSES/THIRD-PARTY.txt registry/ClusterRegistry registry/ClusterRegistry.dll registry/Steamworks.NET.dll registry/libsteam_api.so registry/libsteam_api64.so \
+for required in gateway-rs/gateway-rs gateway-rs/cluster-storage gateway-rs/libsteam_api.so gateway-rs/LICENSES/THIRD-PARTY.txt registry/ClusterRegistry registry/ClusterRegistry.dll registry/Steamworks.NET.dll registry/libsteam_api.so registry/libsteam_api64.so \
         registry/libEOSSDK-Linux-Shipping.so registry/EOSSDK-Shipping.dll \
         registry/LICENSES/Steamworks.NET-LICENSE.txt registry/LICENSES/Steam-NOTICE.txt registry/LICENSES/EOS-NOTICE.txt \
         tools/MagnetarWorld/MagnetarWorld.dll cli/ClusterRegistry.Cli/ClusterRegistry.Cli.dll \

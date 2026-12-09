@@ -882,7 +882,8 @@ internal sealed partial class DirectGateway
                 x.Value.Serving,
                 x.Value.Spares,
                 x.Value.RamFloorMb,
-                x.Value.DiskFloorMb
+                x.Value.DiskFloorMb,
+                x.Value.Region
             )
         );
         AdminNodeControlMutation(
