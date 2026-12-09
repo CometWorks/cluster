@@ -128,6 +128,7 @@ internal static partial class ClusterSelfTest
         ("teleporter-pad-links", TeleporterPadLinks),
         ("ship-storage-takes", ShipStorageTakes),
         ("ship-storage-retry", ShipStorageRetry),
+        ("ship-storage-frozen", ShipStorageFrozen), // SE-2466
         ("mod-channel-v1", ModChannelV1Rules),
         ("npc-census", NpcCensusRules),
         ("wreck-cleanup", WreckCleanupRules),
@@ -147,6 +148,7 @@ internal static partial class ClusterSelfTest
         ("wa-outbox-fence", WaOutboxFence), // SE-2366
         ("storage-fence", StorageFence), // SE-2446
         ("voxel-outbox-fence", VoxelOutboxFence), // SE-2445
+        ("banking-unanswered", BankingUnanswered), // SE-2333
         ("admin-player-markers", AdminPlayerMarkerRules),
         ("admin-menu", AdminMenuRules),
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036

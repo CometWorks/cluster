@@ -87,10 +87,14 @@ internal static partial class SelfTest
                         S,
                         "return: balancing stays paused for the quiet"
                     );
-                    advance(31);
-                    beat(m1);
-                    beat(r1);
-                    beat(r2);
+                    // Every node heartbeats through the quiet: a region node silent past the TTL is a new cut.
+                    for (int step = 0; step < 7; step++)
+                    {
+                        advance(4.5);
+                        beat(m1);
+                        beat(r1);
+                        beat(r2);
+                    }
                     MultiHostCheck(
                         registry.LinkLossPause() == null,
                         S,
@@ -668,7 +672,18 @@ internal static partial class SelfTest
                                 .Select(x => new PartitionVersion(x.Partition, x.Generation)),
                         ]
                     );
-                body(registry, seconds => now += TimeSpan.FromSeconds(seconds), m1, r1, r2, Beat);
+                // m1, on the main host, is alive throughout: it heartbeats inside every step of the clock longer than
+                // half the TTL, since a lapsed lease is refused before the sweep (SE-2343). The body beats it after.
+                void Advance(double seconds)
+                {
+                    for (double left = seconds; left > 0; left -= 5)
+                    {
+                        if (left < seconds)
+                            Beat(m1);
+                        now += TimeSpan.FromSeconds(Math.Min(5, left));
+                    }
+                }
+                body(registry, Advance, m1, r1, r2, Beat);
             }
             finally
             {
@@ -959,8 +974,12 @@ internal static partial class SelfTest
             );
             registry.ClaimPartition(7, r1.Node, r1.Epoch, 0);
             registry.Flush();
-            now += TimeSpan.FromSeconds(15); // both region hosts lapsed at 10 s: their windows hold to 40 s
-            registry.Heartbeat(m1.Node, m1.Epoch, []);
+            // both region hosts lapsed at 10 s: their windows hold to 40 s
+            Elapse(
+                ref now,
+                TimeSpan.FromSeconds(15),
+                () => registry.Heartbeat(m1.Node, m1.Epoch, [])
+            );
             registry.ExpireLeases();
             using (GatewayRegistry crashed = Crashed())
                 MultiHostCheck(
@@ -978,9 +997,16 @@ internal static partial class SelfTest
                     S,
                     "crash: a return is on disk at once: " + Window(crashed, "eu2")
                 );
-            now += TimeSpan.FromSeconds(21); // 41 s: eu1's window ran out
-            registry.Heartbeat(m1.Node, m1.Epoch, []);
-            registry.Heartbeat(r2.Node, r2.Epoch, []);
+            // 41 s: eu1's window ran out
+            Elapse(
+                ref now,
+                TimeSpan.FromSeconds(21),
+                () =>
+                {
+                    registry.Heartbeat(m1.Node, m1.Epoch, []);
+                    registry.Heartbeat(r2.Node, r2.Epoch, []);
+                }
+            );
             registry.ExpireLeases();
             using (GatewayRegistry crashed = Crashed())
                 MultiHostCheck(

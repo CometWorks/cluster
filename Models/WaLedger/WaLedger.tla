@@ -246,13 +246,18 @@ SyncChangeAnswer(op) ==
                    pend, held, rel, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 \* SendCommandCore: no answer in 5 s throws at the caller. The command may still reach the WA.
+\* SE-2333: before the exception the node journals the command ("unanswered") and the outbox asks
+\* again under its id, undoing it if it applied, as SagaTimeout does for a store reserve.
 SyncChangeTimeout(op) ==
-    /\ alive[NodeOf(op)] /\ st[op] = "wait" /\ kind[op] = "Change"
+    LET n == NodeOf(op) IN
+    /\ alive[n] /\ st[op] = "wait" /\ kind[op] = "Change"
     /\ timeouts < MaxTimeouts
     /\ timeouts' = timeouts + 1
+    /\ jr' = [jr EXCEPT ![op] = "reserve"]
+    /\ Enqueue(n, op, "abandonU")
     /\ reported' = [reported EXCEPT ![op] = "unknown"]
     /\ st' = [st EXCEPT ![op] = "done"]
-    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, jr, q,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind,
                    rep, snapBal,
                    applied, pend, held, rel, nodeCrashes, waCrashes, failOpens>>
 

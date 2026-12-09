@@ -7885,7 +7885,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 // !lobby on a node that does not serve the lobby station: where its owner lands guests.
                 if (_registry.AccessLobbyLanding() is { } lobbyLanding)
-                    WriteJson(context, 200, new { x = lobbyLanding.X, y = lobbyLanding.Y, z = lobbyLanding.Z });
+                    WriteJson(
+                        context,
+                        200,
+                        new
+                        {
+                            x = lobbyLanding.X,
+                            y = lobbyLanding.Y,
+                            z = lobbyLanding.Z,
+                        }
+                    );
                 else
                     WriteJson(context, 404, new { error = "The lobby is not ready." });
                 return;
@@ -8384,7 +8393,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             _registry.Nodes(),
                             _voxelBehind,
                             node.Host
-                        )
+                        ),
+                        LeaseMilliseconds: (long)
+                            _registry.LeaseGuarantee(node.Node).TotalMilliseconds
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -16077,7 +16088,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // (SE-2326), and the World Authority keeps their online players that long (SE-2310).
         double RegionHostHoldSeconds = 0,
         // SE-2326: the region host's nodes catching up their voxel journal (at least 1); they split its fetch budget.
-        int RegionFetchShare = 1
+        int RegionFetchShare = 1,
+        // SE-2340: the lease the node holds from this answer on (GatewayRegistry.LeaseGuarantee); it holds its
+        // simulation shortly before that runs out without another answer. A node never sees it from an older Gateway.
+        long? LeaseMilliseconds = null
     );
 
     /// <summary>SE-2326: the last voxel replica state each node reported (VoxelBehind in its heartbeat).</summary>
