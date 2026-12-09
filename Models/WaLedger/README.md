@@ -254,9 +254,9 @@ a little from run to run.
 | `MainLiveSameIdReconcileNoRecharge.cfg` | the same with `SameIdReconcile` (PR 365 before 95f7f345) | violates S5 `SettledIsCharged` in 11 steps: the WA finishes while the id is down, then the same id restarts on its own data root | 185,283, 44,370 | 10 s |
 | `MainLiveSameIdReconcile.cfg` | the same with `ReportRecharges` (PR 365 at 95f7f345) | S1-S6, L3 hold | 12,224,745, 1,393,992 | 310 s |
 | `AsyncPipelined.cfg` (manual) | Async, Change, 2 payments per node, `Start = 7`, pipelined, no crash | S1, S2, S3, S5, S6 hold | 42,164,699, 3,247,504 | 63 s |
-| `ContractsMain.cfg` | Sync, offer on both nodes, WA sweep, 1 nc, 1 wc, 1 timeout | C1 to C4 hold | 4,635,093, 1,484,904 | 37 s (sdx2, 2 workers, 2026-12-09) |
+| `ContractsMain.cfg` | Sync, offer on both nodes, WA sweep, 1 nc, 1 wc, 1 timeout | C1 to C4 hold | 4,905,131, 1,581,950 | 23 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
 | `ContractsMainLostReward.cfg` | Sync, starts accepted, 1 nc, `SettleJournal = FALSE` (before SE-2334) | L1 violated (F3) | 1,819, 824 | 2 s |
-| `ContractsMainSettleJournal.cfg` | `ContractsMainLostReward.cfg` with the journal (SE-2334) | L1, L2 hold | 2,887, 1,404 | 2 s |
+| `ContractsMainSettleJournal.cfg` | `ContractsMainLostReward.cfg` with the journal (SE-2334) | L1, L2 hold | 3,143, 1,557 | 1 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
 | `ContractsMainRetiredId.cfg` | the same without `FailedIdRestarts` (node control) | violates `AdmittedIsPaid` (SE-2499) | 2,419, 1,165 | 1 s |
 | `ContractsMainRetiredIdFixed.cfg` | the same with `OrphanReplay` | L1, L2, C3 hold | 2,903, 1,325 | 1 s |
 | `ContractsMainReplayRace.cfg` | `ContractsMainSettleJournal.cfg` with `OrphanReplay`: the same id restarts and replays while the WA replays too | L1, L2, C3 hold | 3,747, 1,717 | 1 s |
@@ -264,10 +264,10 @@ a little from run to run.
 | `ContractsMainSettleJournalNewIds.cfg` | same, the replayed reward leg under a new id (`LegIds = FALSE`) | C3 violated | 2,745, 1,383 | 2 s |
 | `ContractsMainLateAccept.cfg` | Sync, offer, 1 timeout | L3 violated (not filed) | 19,607, 8,222 | 2 s |
 | `ContractsMainLive.cfg` | Sync, offer, WA sweep, 1 wc | L1, L2, L3 hold | 12,123, 5,340 | 3 s |
-| `ContractsMainAcceptedLive.cfg` | Sync, starts accepted, WA sweep, 1 nc, 1 wc | L1, L2 hold | 19,589, 7,880 | 5 s (sdx2) |
-| `ContractsAsync.cfg` | Async, offer, WA sweep, 1 nc, 1 wc | C2, C3, C4 hold | 630,043, 211,212 | 9 s (sdx2) |
+| `ContractsMainAcceptedLive.cfg` | Sync, starts accepted, WA sweep, 1 nc, 1 wc | L1, L2 hold | 21,555, 8,801 | 2 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
+| `ContractsAsync.cfg` | Async, offer, WA sweep, 1 nc, 1 wc | C2, C3, C4 hold | 1,036,932, 332,412 | 5 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
 | `ContractsAsyncTwoAcceptors.cfg` | Async, offer | C1 violated (by design, SE-2201) | 25, 21 | 1 s |
-| `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc, `SettleAfterJournal` | L1, L2 hold | 238,339, 82,100 | 14 s |
+| `ContractsAsyncLive.cfg` | Async, offer, WA sweep, 1 nc, `SettleAfterJournal` | L1, L2 hold | 262,719, 91,215 | 15 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
 | `ContractsAsyncSettleEarly.cfg` | the same without `SettleAfterJournal` (0.3.62, before PR 255) | violates `AdmittedIsPaid` (SE-2209 review) | 520,537, 168,194 | 18 s |
 | `ContractsAsyncRetiredId.cfg` | `ContractsAsyncLive.cfg` without `FailedIdRestarts` (node control) | violates `AdmittedIsPaid` (SE-2499) | 193,067, 65,579 | 11 s |
 | `ContractsAsyncRetiredIdFixed.cfg` | the same with `OrphanReplay` (the async gate entries take this path once main is merged into PR 255) | L1, L2, C3 hold | 198,865, 66,743 | 11 s |
