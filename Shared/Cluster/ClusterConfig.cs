@@ -241,6 +241,12 @@ public static class ClusterConfig
         // one topology transfer instead of a split (new id) and a merge (id retired) in the same pass. Takes effect only
         // on a registry that applies transfers (heartbeat TopologyTransfer). "false" restores the split and the merge.
         ["partition.transfer"] = "true",
+        // SE-2533: a fast partition (Trade Lanes, warp) gets a Havok world of its own, so the grids it leaves keep
+        // theirs instead of being re-added and woken by the game's reorders.
+        ["physics.partitionWorlds"] = "false",
+        // With physics.partitionWorlds, also split ordinary partitions that share a Havok world. Off: same-partition
+        // grids could end up in overlapping worlds that never merge, and member churn re-adds whole worlds.
+        ["physics.partitionOrdinaryWorlds"] = "false",
         // T-0339 (design C2): widen that transfer to a band. A piece may also go to a partition whose nearest member is
         // D <= gap < min(split distance, D + piece speed x transferBandSeconds, its gap to the rest of its source - D/3)
         // (speed = the largest member speed of the piece, physics, no direction). Needs partition.transfer (and a registry
