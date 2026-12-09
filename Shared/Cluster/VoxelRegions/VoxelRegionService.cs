@@ -17,7 +17,7 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// SE-2534: planets for clients that keep their own. A player inside a planet's storage box got the whole saved
-/// storage (39 MiB for EarthLike on Octahedron) on the ordered reliable channel, and block placements queued
+/// storage (45.5 MiB for EarthLike on Octahedron) on the ordered reliable channel, and block placements queued
 /// behind it for seconds. A client running OctahedronMod says Hello before its session is ready; this node then
 /// marks its replication client (<see cref="Marker"/>) so <see cref="VoxelReplicableSerializePatch"/> sends its
 /// planets without content, and the client keeps the planet it generated from the seed. Instead this service

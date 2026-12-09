@@ -1,6 +1,6 @@
 """SE-2534: a client running OctahedronMod's VoxelRegions keeps its generated planet and gets only the edited regions.
 
-A node sent a player inside a planet's storage box the whole saved storage on the ordered reliable channel (39 MiB for
+A node sent a player inside a planet's storage box the whole saved storage on the ordered reliable channel (45.5 MiB for
 EarthLike on Octahedron), and block placements queued behind it. P2-VOX-REGIONS, WA + two nodes, the Earth planet world.
 node-1 cuts a 32 m pit at the surface, then:
 
