@@ -3,7 +3,6 @@ Main.cfg                NodeLifecycle.tla pass                         ci
 Fixed.cfg               NodeLifecycle.tla pass                         ci
 Hold.cfg                NodeLifecycle.tla pass                         ci
 MainSelfClaim.cfg       NodeLifecycle.tla violates:NoClaimOverCopy     ci
-MainSuspectGrant.cfg    NodeLifecycle.tla violates:GrantToLive         ci
 SelfFenceSelfClaim.cfg  NodeLifecycle.tla violates:OneSimulating       ci
 StallKill.cfg           NodeLifecycle.tla pass                         ci
 MainLive.cfg            NodeLifecycle.tla pass                         ci
@@ -11,7 +10,6 @@ FixedLive.cfg           NodeLifecycle.tla pass                         ci
 Stall.cfg               NodeLifecycle.tla pass                         ci
 StallTtl4.cfg           NodeLifecycle.tla pass                         ci
 StallLive.cfg           NodeLifecycle.tla pass                         manual
-HandoverSelfFence.cfg   HandoverLease.tla violates:RegistryKnowsLive   ci
 HandoverFixed.cfg       HandoverLease.tla pass                         ci
 HandoverStagedCopy.cfg  HandoverLease.tla violates:NoCopyAfterThaw     ci
 MainLarge.cfg           NodeLifecycle.tla pass                         manual

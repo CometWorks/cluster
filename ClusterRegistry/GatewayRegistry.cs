@@ -7066,7 +7066,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 throw new RegistryConflictException(
                     $"Slot '{slotKey}' observes '{slot.ObservedNode ?? "nothing"}', not '{node}'"
                 );
-            NodeRegistration current = RequireNode(node, epoch);
+            // An operator kills a node whose lease lapsed too (SE-2343): that is often why it is killed.
+            NodeRegistration current = RequireIncarnation(node, epoch);
             slot.IncumbentNode = node;
             slot.IncumbentEpoch = epoch;
             slot.IncumbentAction = NodeIncumbentAction.Kill;
@@ -8553,6 +8554,17 @@ internal sealed partial class GatewayRegistry : IDisposable
 
     private NodeRegistration RequireNode(string node, long epoch)
     {
+        NodeRegistration current = RequireIncarnation(node, epoch);
+        if (LeaseLapsed(current, _clock()))
+            throw new RegistryConflictException(
+                $"Node '{node}' epoch {epoch} is dead: its lease lapsed at {current.LeaseExpires:O}"
+            );
+        return current;
+    }
+
+    /// <summary>The request names the current incarnation, whatever its lease.</summary>
+    private NodeRegistration RequireIncarnation(string node, long epoch)
+    {
         EnsurePersistenceHealthy();
         if (
             !_state.Nodes.TryGetValue(node, out NodeRegistration? current)
@@ -8561,6 +8573,22 @@ internal sealed partial class GatewayRegistry : IDisposable
             throw new RegistryConflictException($"Node '{node}' epoch {epoch} is fenced");
         return current;
     }
+
+    /// <summary>
+    /// SE-2343: the node's lease lapsed and the next sweep (ExpireLeases) will declare it Dead. Every request reads it
+    /// as Dead already: between a lapse and the sweep (up to a second) a node used to be given a recovery claim or a
+    /// handover as a live one, and its heartbeat renewed a lease that reconciliation had already taken as gone
+    /// (NodeLifecycle finding F3, "LapseIsFinal"). The sweep's own rules decide, so nothing lapses here that the sweep
+    /// would keep: a lease held by a network window or the live-process hold, any lease during the start-up hold of a
+    /// restarted Gateway, and every lease when the sweep is late enough to shield them first (SE-2298). The
+    /// simulation stall kill stays the sweep's alone. Caller holds _lock.
+    /// </summary>
+    private bool LeaseLapsed(NodeRegistration node, DateTimeOffset now) =>
+        node.State is NodeState.Active or NodeState.Closed
+        && node.LeaseExpires <= now
+        && now >= _expiryHoldUntil
+        && !SweepWillShield(now)
+        && !LeaseHeld(node, now);
 
     /// <summary>Active OR Closed: a node the registry is draining still replicates saves and reports
     /// voxel watermarks - refusing those with "is Closed" left every drain final unreplicated in a
