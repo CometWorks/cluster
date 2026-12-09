@@ -67,7 +67,7 @@ internal sealed partial class VoxelJournalService
     /// <summary>Outbox entries left from a previous session count as queued too.</summary>
     private void LoadQueuedOperations()
     {
-        foreach ((long _, byte[] envelope) in m_outbox.Pending())
+        foreach ((long _, long _, byte[] envelope) in m_outbox.Pending())
         {
             try
             {

@@ -236,6 +236,13 @@ fixes of the Handover model switched on, so what they find comes from the lease.
 `main` since `12466a7` (the import waits for the voxel fence, a capture is refused while a recovery
 load runs, the duplicate audit's releasing grace) belong to that model.
 
+SE-2441 (2026-12-06) brought one change of `Handover.tla` over: reconciliation's Recover releases a
+frozen source when the record is committed or the row is no longer the source's at the handover's
+generation (`SourceCleanup`, PR 308). It had released only for a committed record, so a cut source
+whose row moved on was thawed here and released in `Handover.tla` and the code. The four
+`Handover*.cfg` runs end as before. The duplicate audit's properties (S7 to S9 there) stay in
+`Handover.tla`.
+
 ## Code changes followed
 
 The model was written against `main` at `12466a7` and brought to `4d84a7d` on 2026-12-06. None of

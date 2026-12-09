@@ -403,6 +403,7 @@ class StartTest(Fixture):
     def start(self, instance):
         calls = []
         with patch.object(cluster, "RELAY", "internal"), patch.object(instance, "require_plugin_sdk"), \
+                patch.object(instance, "_start_storage"), \
                 patch.object(instance, "require_clean_run_root"), patch.object(instance, "_gateway_env", return_value={}), \
                 patch.object(instance, "_spawn", lambda name, argv, env, cwd=None: calls.append(("spawn", name))), \
                 patch.object(instance, "_warm_up", lambda warm: calls.append(("warm", warm.node_id))), \
@@ -457,7 +458,7 @@ class StartTest(Fixture):
     def test_an_explicit_node_selection_keeps_the_positional_start(self):
         instance = self.make(regular=2, spares=0)
         calls = []
-        with patch.object(cluster, "RELAY", "internal"), patch.object(instance, "require_plugin_sdk"), \
+        with patch.object(cluster, "RELAY", "internal"), patch.object(instance, "_start_storage"), patch.object(instance, "require_plugin_sdk"), \
                 patch.object(instance, "require_clean_run_root"), patch.object(instance, "_gateway_env", return_value={}), \
                 patch.object(instance, "_spawn", lambda *a, **k: None), \
                 patch.object(instance, "start_node", lambda node_id, allow_update=False: calls.append(node_id)):
