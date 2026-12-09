@@ -4193,6 +4193,14 @@ internal sealed partial class GatewayRegistry : IDisposable
                 save.HolderEndpoints[node] = control;
             PutSave(key, save);
             UpdateCollapsed();
+            // SE-2339: the owner of a claimed offline row saved the partition: its state is not the row's Final any
+            // more (a wake's AdoptRecovered Final holds the settled profile). Without this the row outlived a claimant
+            // that died before its first report, and the next load found a paid save and no profile.
+            if (
+                _state.OfflinePartitions.TryGetValue(id.Partition, out OfflinePartition? row)
+                && row.Save != id
+            )
+                DropOfflineRow(id.Partition, "saved by " + node);
             Persist();
             return Snapshot(save); // KI-15: never hand out the live registration
         }
