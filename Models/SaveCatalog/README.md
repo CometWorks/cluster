@@ -6,9 +6,9 @@ recovery loads, and retention. Entities are bare ids, a save is the member set i
 zombies belong to the node lifecycle model (Models 2), the handover transaction to
 [Handover](../Handover/README.md), a Gateway restart to the cluster phases model (Models 5).
 
-The model found three defects, listed under [Findings](#findings): the cover is cut by the cluster
-time the nodes stamp, and that order can differ from the order the registry applied the records in;
-a grid stored in the Hangar beside a player who dies before the next save comes back with the
+The model found three defects, listed under [Findings](#findings): the cover was cut by the cluster
+time the nodes stamp, and that order can differ from the order the registry applied the records in
+(SE-2332, fixed: it is cut by generations now); a grid stored in the Hangar beside a player who dies before the next save comes back with the
 partition's recovery (SE-2458); a grid stored while its partition is frozen for a handover comes
 back with the handover (SE-2466).
 
@@ -19,7 +19,7 @@ back with the handover (SE-2466).
 - `Docs/Gateway/StateDurability.md`
 - `ClusterRegistry/GatewayRegistry.cs`: `RegisterSave`, `SaveContentConflictException`,
   `RequireNewerSequence`, `ApplyLineage`,
-  `IsTransfer`, `ResolveCover`, `EnterCoverHop`, `Newest`, `SplitOutputGeneration`,
+  `IsTransfer`, `ResolveCover`, `EnterCoverHop`, `Newest`, `NewestForRecovery`, `OutputGeneration`,
   `ClaimRecoveries`, `PlanRetention`, `AcknowledgeDelete`, `ReleaseOwnership`, `RegisterHolder`
 - `ClusterRegistry/DirectGateway.cs`: `TeeCatalogued`
 - `Shared/Cluster/PartitionPersistence.cs`: `QueueCaptured`, `QueueHandoverTeeAsync`, `WriteLoop`,
@@ -39,7 +39,7 @@ Where the documents and the code differ, the model follows the code (`main` at `
 | §5.2: sequences strictly increase | The same, but a gap is accepted (SE-819: the registry may have lost rows in an unclean stop). A repeat of a catalogued row adds its location. The same id with other content is refused by name (`SaveContentConflictException`, SE-2345), and the node then continues past the catalogue's newest sequence (`Resync`) |
 | §5.3 fact 2: a split retires the parent id and creates new child ids | T-0339: a split may keep the parent's id for one output, one generation on. A save of that id from before the split is then the parent's state and is read through the split |
 | §5.3 fact 3: member churn between partitions is not in the lineage, dedup at load resolves it | T-0339 design C: a transfer is a lineage record (a split with two inputs and the same two ids as outputs), so churn is cut by member lists like a split |
-| §5.3: `cover(X, until)` takes saves "with (gen, seq) older than `until`" and operations by `opTime` | `Newest` and `EnterCoverHop` compare `ClusterTime` values everywhere except the kept-id rule, which compares generations. See [Findings](#findings) |
+| §5.3: `cover(X, until)` takes saves "with (gen, seq) older than `until`" and operations by `opTime` | `Newest` and `EnterCoverHop` compare generations only, never `ClusterTime` (SE-2332): `until` is a generation, an input `(P, g)` of an operation is read from saves of `P` up to `g`, and an operation stands at the generation it gives `X`. See [Findings](#findings) |
 | §5.4 step 3: keep the copy from the highest `(gen, seq)` | `LoadRecovery` reads the cover files in that order across partitions and takes an entity once. Generations of different partitions are not comparable, so which copy wins is arbitrary when two files of a cover hold the same entity |
 | §5.6 rule 3: uncollapsed lineage operations pin their inputs' newest saves | `PlanRetention` retains the cover of every partition directly, and one save of every retired partition (`keepRetired`) |
 | §5.6 rule 4: an entry whose only locations are unreachable is not deleted | Retention does not run while no holder at all is usable. Otherwise an unretained row is marked `PendingDelete` whatever its holders, and stays until the holder acknowledges |
@@ -92,7 +92,8 @@ it at the copy's generation.
 the bound, dropped when it is from before a split that kept the id; without one, the inputs of the
 split that produced the partition, cut to its member list; then the other inputs of every merge
 after that point. `SavePos`, `LinPos` and `InputBound` say what "before" and "after" compare: the
-stamped cluster time on `main`, generations with `GenCuts`.
+save's generation, the output generation of the record, and the input's generation. The stamped cluster
+times stay in the records (`RegisterSave` compares them), but no cut reads them.
 
 The failure actions of the ticket map as follows. Owner crash between capture and registration:
 `Capture`, `NodeCrash`, `NodeDeclaredDead`, then `RegisterSave` is refused. A zombie's late flush:
@@ -152,10 +153,9 @@ claimed is the node lifecycle's.
 
 - `ClockSkew`, `ClockTies`: with both `FALSE` all nodes share one clock and every stamp moves it on,
   so stamps follow the order of events. `ClockSkew` gives every node its own clock, `ClockTies` lets
-  two stamps be equal.
-- `GenCuts`: `FALSE` is `main`, `TRUE` is the fix suggested in
-  [SE-2332](https://tasks.cometworks.se/tasks/SE-2332). With it no time is read, so the clocks stand
-  still.
+  two stamps be equal. Since SE-2332 no cut reads a stamp, so the configurations with skew or ties
+  check that the cover does not depend on them. With `ClockTies` and `MaxTime = 1` every stamp is
+  the same (`Ties*.cfg`).
 - `KeepN` is 1 in every configuration (3 in the code), so that retention deletes in a short run.
 - `Bodies`, `MaxDestroys`, `MaxDeaths`, `MaxDrains`: which entities are player bodies, and the
   budgets of `Destroy`, `Die` and `DrainRelease`. All zero or empty outside the `Resurrect*` and
