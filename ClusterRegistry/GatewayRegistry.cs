@@ -2468,7 +2468,15 @@ internal sealed partial class GatewayRegistry : IDisposable
         }
     }
 
-    public RecoveryClaim[] ClaimRecoveries(string node, long epoch, ulong[] partitions)
+    /// <param name="directedOnly">SE-2412: only this node's directed offline loads. A node whose voxel replica is
+    /// behind asks so: a generic recovery waits for a node that has caught up, but a directed load is the player's,
+    /// and no other node may take it.</param>
+    public RecoveryClaim[] ClaimRecoveries(
+        string node,
+        long epoch,
+        ulong[] partitions,
+        bool directedOnly = false
+    )
     {
         lock (_lock)
         {
@@ -2551,7 +2559,9 @@ internal sealed partial class GatewayRegistry : IDisposable
                     && !HeldForLateSave(partition, _clock())
                 )
                     reservedHere.Add(partition);
-            if (directed.Length != 0 || reservedHere.Count != 0)
+            if (directedOnly)
+                requested = directed;
+            else if (directed.Length != 0 || reservedHere.Count != 0)
                 requested = directed.Concat(reservedHere).Distinct().ToArray();
             else if (partitions.Length != 0)
                 requested = partitions

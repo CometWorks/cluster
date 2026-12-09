@@ -3654,6 +3654,9 @@ internal sealed partial class PartitionPersistence
                     // T-0399: no copy handed out - the worker is idle, so it re-reads one held global copy (PartitionPersistence.Scrub.cs).
                     if (!copied && !m_closed && !m_exitRequested)
                         ScrubGlobals(client);
+                    // SE-2412: a replica that is behind still takes its directed offline loads. Only this node may: the
+                    // Registry hands an offline row to the node its load request names, which is where the player is.
+                    bool directedOnly = false;
                     if (
                         DateTime.UtcNow >= m_recoveryAfter
                         && (
@@ -3662,15 +3665,16 @@ internal sealed partial class PartitionPersistence
                             || DateTime.UtcNow >= m_genericRecoveryAfter
                         )
                         && BelowRecoveryCapacity()
-                        && !VoxelBehindHoldsClaims()
                         && !m_closed
                     )
                     {
                         try
                         {
-                            ulong[] requested = m_warmRecovery
-                                ? m_recoveryCandidates.Keys.ToArray()
-                                : Array.Empty<ulong>();
+                            directedOnly = VoxelBehindHoldsClaims();
+                            ulong[] requested =
+                                m_warmRecovery && !directedOnly
+                                    ? m_recoveryCandidates.Keys.ToArray()
+                                    : Array.Empty<ulong>();
                             using JsonDocument claims = PostJson(
                                 client,
                                 "/registry/recoveries/claim",
@@ -3679,6 +3683,7 @@ internal sealed partial class PartitionPersistence
                                     Node = m_node,
                                     Epoch = m_nodeEpoch,
                                     Partitions = requested,
+                                    DirectedOnly = directedOnly,
                                 }
                             );
                             // T-0295: every granted claim rides the heartbeat from the moment of the grant. It used
@@ -3765,6 +3770,11 @@ internal sealed partial class PartitionPersistence
                                             + " from "
                                             + parsed.Files.Length
                                             + " save(s)"
+                                            + (
+                                                directedOnly
+                                                    ? " (directed offline load while the voxel replica is behind, SE-2412)"
+                                                    : ""
+                                            )
                                     );
                                 }
                             }
@@ -3908,15 +3918,21 @@ internal sealed partial class PartitionPersistence
 
     private DateTime m_voxelBehindSince = DateTime.MaxValue;
 
+    /// <summary>Bench seam (SE-2412): the test plugin's /test-voxel-behind holds the claims as a replica behind the World
+    /// Authority would. Production never sets it.</summary>
+    internal static volatile bool TestVoxelBehind;
+
     /// <summary>
-    /// SE-2326: a node whose voxel replica is behind the World Authority claims no recovery until it has caught up. A
-    /// recovery onto stale terrain places the grids against un-edited voxels (T-0053), and a player's edit there
+    /// SE-2326: a node whose voxel replica is behind the World Authority claims no generic recovery until it has caught
+    /// up. A recovery onto stale terrain places the grids against un-edited voxels (T-0053), and a player's edit there
     /// journals a range read from the stale storage. Another node claims instead. Bounded by
-    /// voxel.behindClaimHoldSeconds: a replica that stays behind that long claims anyway.
+    /// voxel.behindClaimHoldSeconds: a replica that stays behind that long claims anyway. SE-2412: its directed offline
+    /// loads are not held. No other node can take them, so the hold only kept the base a player approaches, joins or
+    /// calls up offline for up to two minutes; its grids were at rest when it went offline and nobody was near.
     /// </summary>
     private bool VoxelBehindHoldsClaims()
     {
-        if (VoxelJournalService.Instance?.Behind != true)
+        if (!TestVoxelBehind && VoxelJournalService.Instance?.Behind != true)
         {
             m_voxelBehindSince = DateTime.MaxValue;
             return false;
@@ -4060,11 +4076,7 @@ internal sealed partial class PartitionPersistence
     /// catalogued (<see cref="ReleaseEmptyRecoveries"/>), and the registry reaps the row. Game thread, right after the
     /// close (the closing grid is out of the census already). Null when queued, else why not.
     /// </summary>
-    internal string ReleaseEmptied(
-        ulong partition,
-        string cause,
-        string ticket = "#1334"
-    )
+    internal string ReleaseEmptied(ulong partition, string cause, string ticket = "#1334")
     {
         string blocker = EmptyReleaseBlocker(partition);
         if (blocker != null)

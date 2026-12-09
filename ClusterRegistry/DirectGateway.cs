@@ -8294,7 +8294,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 WriteJson(
                     context,
                     200,
-                    _registry.ClaimRecoveries(request.Node, request.Epoch, request.Partitions)
+                    _registry.ClaimRecoveries(
+                        request.Node,
+                        request.Epoch,
+                        request.Partitions,
+                        request.DirectedOnly
+                    )
                 );
                 return;
             }
@@ -14586,7 +14591,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     // never sends it; a registry without it never asks.
     // T-0339 (design C): TopologyTransfer tells the node this registry applies a transfer (GatewayRegistry.IsTransfer); a
     // registry without the field is one that refuses it, and the node then makes the split and the merge instead.
-    private sealed record RecoveryRequest(string Node, long Epoch, ulong[] Partitions);
+    // SE-2412: DirectedOnly asks for the node's directed offline loads alone (its voxel replica is behind).
+    private sealed record RecoveryRequest(
+        string Node,
+        long Epoch,
+        ulong[] Partitions,
+        bool DirectedOnly = false
+    );
 
     private sealed record NodeSlotRequest(
         string SlotKey,

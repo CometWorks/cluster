@@ -442,6 +442,7 @@ internal static partial class SelfTest
         ("topology-transfer", TestTopologyTransfer),
         ("offline-partitions", TestOfflinePartitions),
         ("offline-save-ends-row", TestOfflineSaveEndsRow),
+        ("offline-directed-while-behind", TestOfflineDirectedWhileBehind),
         ("remote-use", TestRemoteUse),
         ("npc-census", TestNpcCensus),
         ("partition-cost-bridge", TestPartitionCostBridge),
