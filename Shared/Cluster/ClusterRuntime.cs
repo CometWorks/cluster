@@ -721,6 +721,7 @@ public static class ClusterRuntime
         MyMultiplayerServerBaseSeams.ClusterAdjustUpdateTime = vanilla =>
             MyTimeSpan.FromMilliseconds(ClusterMilliseconds(vanilla.Milliseconds));
         MySessionSeams.ClusterAdjustElapsedGameTime = SessionClockPatch.Postfix;
+        MySessionSeams.ClusterHoldSimulation = () => m_persistence?.SimulationHeld() == true;
         // The control server binds BEFORE registration (Orchestration §4.2): it must stay responsive
         // through any registration failure, so a Failed node is diagnosable from one /cluster/node-state
         // probe instead of from a wedged half-dead process. Routes needing the partition services answer

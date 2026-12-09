@@ -604,6 +604,25 @@ internal sealed class NetworkWindows(
     public bool Remote(string? host) =>
         host != null && !string.Equals(host, GatewayHost, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>SE-2340: how much of the window that holds now, with its grace, is left (zero outside one).</summary>
+    public TimeSpan Remaining(DateTimeOffset now)
+    {
+        TimeSpan day = TimeSpan.FromDays(1),
+            local = TimeZoneInfo.ConvertTime(now, _zone).TimeOfDay,
+            remaining = TimeSpan.Zero;
+        foreach ((TimeSpan start, TimeSpan end) in Windows)
+        {
+            TimeSpan length =
+                (end - start + day).Ticks % day.Ticks == 0
+                    ? day
+                    : TimeSpan.FromTicks((end - start + day).Ticks % day.Ticks);
+            TimeSpan into = TimeSpan.FromTicks((local - start + day).Ticks % day.Ticks);
+            if (into < length + Grace && length + Grace - into > remaining)
+                remaining = length + Grace - into;
+        }
+        return remaining;
+    }
+
     public bool Holds(NodeRegistration node, DateTimeOffset now) =>
         Remote(node.Host) && Active(now);
 }
@@ -632,6 +651,32 @@ internal sealed partial class GatewayRegistry
                     + $"lease expired {node.LeaseExpires:O}); no recovery until the window and its grace end"
             );
         return true;
+    }
+
+    /// <summary>
+    /// SE-2340: the lease a node holds from now on without another heartbeat, as the ownership heartbeat's answer
+    /// names it: the TTL, or the rest of a network window that holds this remote node's lease (LeaseHold), whichever
+    /// is longer. The node holds its simulation shortly before it runs out (LeaseSelfFence). The live-process hold is
+    /// left out: it depends on what the host reports later, so the node cannot count on it.
+    /// </summary>
+    public TimeSpan LeaseGuarantee(string node)
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = _clock();
+            TimeSpan lease = _leaseTtl;
+            if (
+                LeaseHold is { } hold
+                && _state.Nodes.TryGetValue(node, out NodeRegistration? current)
+                && hold.Remote(current.Host)
+            )
+            {
+                TimeSpan held = hold.Remaining(now);
+                if (held > lease)
+                    lease = held;
+            }
+            return lease;
+        }
     }
 
     /// <summary>An executor lease of a remote host is held inside a window as well (its host agent keeps its session).</summary>

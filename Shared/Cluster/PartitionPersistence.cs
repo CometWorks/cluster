@@ -4060,11 +4060,7 @@ internal sealed partial class PartitionPersistence
     /// catalogued (<see cref="ReleaseEmptyRecoveries"/>), and the registry reaps the row. Game thread, right after the
     /// close (the closing grid is out of the census already). Null when queued, else why not.
     /// </summary>
-    internal string ReleaseEmptied(
-        ulong partition,
-        string cause,
-        string ticket = "#1334"
-    )
+    internal string ReleaseEmptied(ulong partition, string cause, string ticket = "#1334")
     {
         string blocker = EmptyReleaseBlocker(partition);
         if (blocker != null)
@@ -4508,6 +4504,7 @@ internal sealed partial class PartitionPersistence
                     .ToArray();
                 Dictionary<ulong, int> memberCounts = m_partitionMembers;
                 double clockSend = ClusterRuntime.LocalMilliseconds;
+                long beatSent = Environment.TickCount64; // SE-2340: the lease this answers runs from no earlier
                 // Game-thread hitches since the last heartbeat, with the handover phase that held the
                 // thread - the gateway files them on the transfer beside its own stamps (§3).
                 HitchRecorder.Hitch[] hitches = HitchRecorder.Snapshot(m_lastHitchUtc);
@@ -4717,6 +4714,13 @@ internal sealed partial class PartitionPersistence
                     );
                 JsonElement state = heartbeat.RootElement.GetProperty("State");
                 Interlocked.Exchange(ref m_heartbeatAnsweredMilliseconds, Environment.TickCount64);
+                m_leaseFence.Answered(
+                    beatSent,
+                    heartbeat.RootElement.TryGetProperty("LeaseMilliseconds", out JsonElement lease)
+                    && lease.ValueKind == JsonValueKind.Number
+                        ? lease.GetInt64()
+                        : 0
+                );
                 NoteRegistryReachable(true, null);
                 bool closed =
                     state.ValueKind == JsonValueKind.String
@@ -5059,6 +5063,46 @@ internal sealed partial class PartitionPersistence
 
     /// <summary>Environment.TickCount64 of the last answered heartbeat.</summary>
     private long m_heartbeatAnsweredMilliseconds;
+
+    /// <summary>SE-2340: the answered ownership heartbeats and the leases they named.</summary>
+    private readonly LeaseSelfFence m_leaseFence = new LeaseSelfFence();
+
+    private volatile bool m_simulationHeld; // written by the game thread
+
+    /// <summary>SE-2340: the game thread skipped its last session update (for /node-state).</summary>
+    internal bool SimulationHeldNow => m_simulationHeld;
+
+    private static readonly bool SelfFenceEnabled =
+        Environment.GetEnvironmentVariable("CLUSTER_SELF_FENCE") != "0";
+
+    /// <summary>
+    /// SE-2340: whether the game thread must skip this frame's session update, asked once per frame before it
+    /// (MySessionPatch). A regular node holds its simulation once its ownership heartbeat has gone unanswered for
+    /// nearly the lease the Registry last named, after a long game-thread stall until a heartbeat sent after it is
+    /// answered (LeaseSelfFence), and from a 409 until it exits: after that the Registry may have given its
+    /// partitions to another node, which loads their newest save. A skipped session update is what the dedicated
+    /// server's own pause when empty does; the plugins and the heartbeat threads run on. The World Authority owns no
+    /// partitions and never holds. Rollback: CLUSTER_SELF_FENCE=0.
+    /// </summary>
+    internal bool SimulationHeld()
+    {
+        if (!SelfFenceEnabled || ClusterRuntime.IsWorldAuthority)
+            return false;
+        long now = Environment.TickCount64;
+        m_leaseFence.Frame(now);
+        string reason = m_fenced ? "the Registry fenced this node" : m_leaseFence.Held(now);
+        bool held = reason != null;
+        if (held != m_simulationHeld)
+        {
+            m_simulationHeld = held;
+            MyLog.Default?.WriteLineAndConsole(
+                held
+                    ? "[ClusterPlugin] simulation held (SE-2340): " + reason
+                    : "[ClusterPlugin] simulation runs again: the Registry answered (SE-2340)"
+            );
+        }
+        return held;
+    }
 
     private static readonly bool RegistryHoldEnabled =
         Environment.GetEnvironmentVariable("CLUSTER_REGISTRY_HOLD") != "0";

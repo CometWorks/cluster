@@ -410,6 +410,7 @@ internal static partial class SelfTest
         ("save-archive", TestSaveArchive),
         ("snapshot-expiry", TestSnapshotExpiry),
         ("lease-stall-shield", TestLeaseStallShield),
+        ("lease-self-fence", TestLeaseSelfFence),
         ("archive-retention", TestArchiveRetention),
         ("archive-retention-guards", TestArchiveRetentionGuards),
         ("archive-retention-first-sight", TestArchiveRetentionFirstSight),
