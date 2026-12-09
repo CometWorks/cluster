@@ -11133,11 +11133,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 }
                 if (switchedSessions.Count != 0 && stranded.Count == 0)
                     LogTransfer(transferId, partition, "source-restored");
+                // SE-2235: the source thaws only once the target can no longer import this transfer: it answered the
+                // discard (an unknown transfer leaves a tombstone there), or the Registry fenced its grant before the target
+                // presented it. Otherwise a body still in flight, across a cut region link for one, could be imported after
+                // the thaw (SE-2199: 34 s later). Then the source stays frozen and reconciliation settles the handover.
+                bool targetFenced = !prepared;
                 if (prepared)
                 {
                     try
                     {
                         bool found = await PostCleanup(ClusterUrl(target, "discard") + fence);
+                        targetFenced = true;
                         LogTransfer(
                             transferId,
                             partition,
@@ -11148,6 +11154,22 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     {
                         cleanupFailures.Add(e);
                     }
+                }
+                if (!targetFenced)
+                {
+                    try
+                    {
+                        targetFenced = registry.FenceTarget(transferId);
+                    }
+                    catch (Exception e)
+                    {
+                        cleanupFailures.Add(e);
+                    }
+                    LogTransfer(
+                        transferId,
+                        partition,
+                        targetFenced ? "target-fenced" : "source-held"
+                    );
                 }
                 // T-0369: the switch DETACHED each of these clients from the source, which is a disconnect there
                 // (vanilla ClientLeft: the player is removed, the body stays), and the restore above attached them
@@ -11197,7 +11219,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         );
                 }
                 bool sourceHadNoCapture = false;
-                if (captured)
+                if (captured && targetFenced)
                 {
                     try
                     {
@@ -11652,11 +11674,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             if (!committed)
             {
                 List<Exception> cleanupFailures = [];
+                // SE-2235: the source thaws only once the target can no longer import this transfer: it answered the
+                // discard (an unknown transfer leaves a tombstone there), or the Registry fenced its grant before the target
+                // presented it. Otherwise a body still in flight, across a cut region link for one, could be imported after
+                // the thaw (SE-2199: 34 s later). Then the source stays frozen and reconciliation settles the handover.
+                bool targetFenced = !prepared;
                 if (prepared)
                 {
                     try
                     {
                         bool found = await PostCleanup(ClusterUrl(target, "discard") + fence);
+                        targetFenced = true;
                         LogTransfer(
                             transferId,
                             partition,
@@ -11668,8 +11696,24 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         cleanupFailures.Add(e);
                     }
                 }
+                if (!targetFenced)
+                {
+                    try
+                    {
+                        targetFenced = registry.FenceTarget(transferId);
+                    }
+                    catch (Exception e)
+                    {
+                        cleanupFailures.Add(e);
+                    }
+                    LogTransfer(
+                        transferId,
+                        partition,
+                        targetFenced ? "target-fenced" : "source-held"
+                    );
+                }
                 bool sourceHadNoCapture = false;
-                if (captured)
+                if (captured && targetFenced)
                 {
                     try
                     {
@@ -11920,9 +11964,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 $"target {handover.TargetNode} died during the uncommitted handover {handover.Id}"
             );
 
+        // SE-2235: a reachable target that does not know the transfer is sent the discard too. It leaves a tombstone there,
+        // so an import body still in flight is refused when it arrives after the source thawed.
         if (action == ReconciliationAction.Abort)
         {
-            if (target.Status is { Discarded: false })
+            if (target.Reachable && target.Status is null or { Discarded: false })
                 await PostCleanup(ClusterUrl(targetControl!, "discard") + fence);
             if (source.Status is { Released: false, Thawed: false })
                 await PostCleanup(ClusterUrl(sourceControl!, "thaw") + fence);
@@ -11954,7 +12000,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
         else
         {
-            if (target.Status is { Discarded: false, CommittedGeneration: 0 })
+            if (
+                target.Reachable
+                && target.Status is null or { Discarded: false, CommittedGeneration: 0 }
+            )
                 await PostCleanup(ClusterUrl(targetControl!, "discard") + fence);
             if (source.Status is { Released: false, Thawed: false })
                 await PostCleanup(ClusterUrl(sourceControl!, "thaw") + fence);
