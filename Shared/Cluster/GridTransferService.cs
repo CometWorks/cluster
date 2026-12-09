@@ -57,6 +57,23 @@ public static class GridTransferService
     {
         if (!ClusterRuntime.IsClustered || ReplicationServerPatch.HasClient(targetSteamId))
             return false;
+        // SE-2193: three round trips to the registry and a peer; nothing waits for them, so they leave the game thread.
+        System.Threading.Tasks.Task.Run(() =>
+            SendOffer(gridEntityId, gridName, oldOwner, newOwner, blocksCount, pcu, targetSteamId)
+        );
+        return true;
+    }
+
+    private static void SendOffer(
+        long gridEntityId,
+        string gridName,
+        long oldOwner,
+        long newOwner,
+        int blocksCount,
+        int pcu,
+        ulong targetSteamId
+    )
+    {
         try
         {
             // T-0350: two registry lookups (30 s each) on the game thread; fail as a failed lookup does.
@@ -89,7 +106,6 @@ public static class GridTransferService
                 $"[ClusterPlugin] transfer offer grid={gridEntityId} old={oldOwner} new={newOwner}"
                     + $" client={targetSteamId} node={node} delivered={response.IsSuccessStatusCode}"
             );
-            return true;
         }
         catch (Exception exception)
         {
@@ -100,7 +116,6 @@ public static class GridTransferService
                     + " error="
                     + SecretRedactor.Redact(exception.Message)
             );
-            return true;
         }
     }
 
@@ -142,14 +157,29 @@ public static class GridTransferService
     {
         if (!ClusterRuntime.IsClustered)
             return false;
+        // The transfer transaction lives on the node that ran SendTransferRequestMessage - the node
+        // hosting the OLD owner's client, which vanilla requires to also hold the grid.
+        ulong oldOwnerSteamId = MySession.Static.Players.TryGetSteamId(oldOwner);
+        ulong newOwnerSteamId = MyEventContext.Current.Sender.Value;
+        // SE-2193: as ForwardOffer, off the game thread.
+        System.Threading.Tasks.Task.Run(() =>
+            SendAccept(gridEntityId, oldOwner, newOwner, oldOwnerSteamId, newOwnerSteamId)
+        );
+        return true;
+    }
+
+    private static void SendAccept(
+        long gridEntityId,
+        long oldOwner,
+        long newOwner,
+        ulong oldOwnerSteamId,
+        ulong newOwnerSteamId
+    )
+    {
         try
         {
-            // The transfer transaction lives on the node that ran SendTransferRequestMessage - the node
-            // hosting the OLD owner's client, which vanilla requires to also hold the grid.
-            ulong oldOwnerSteamId = MySession.Static.Players.TryGetSteamId(oldOwner);
             if (oldOwnerSteamId == 0)
                 throw new InvalidOperationException("Old owner has no cluster binding");
-            ulong newOwnerSteamId = MyEventContext.Current.Sender.Value;
             // T-0350: as ForwardOffer.
             if (ClusterRuntime.RegistryUnreachable)
                 throw new InvalidOperationException("Registry unreachable: owner not resolved");
@@ -172,7 +202,6 @@ public static class GridTransferService
                 $"[ClusterPlugin] transfer accept grid={gridEntityId} old={oldOwner} new={newOwner}"
                     + $" node={node} forwarded={response.IsSuccessStatusCode}"
             );
-            return true;
         }
         catch (Exception exception)
         {
@@ -182,7 +211,6 @@ public static class GridTransferService
                     + " error="
                     + SecretRedactor.Redact(exception.Message)
             );
-            return true;
         }
     }
 

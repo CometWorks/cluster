@@ -1391,7 +1391,12 @@ internal static class OfflineTestRoutes
                     if (!patched)
                     {
                         new Harmony("ClusterTestPlugin.offline-recovery").Patch(
-                            AccessTools.Method(typeof(OfflineCompensation), "Apply"),
+                            // The wake's overload (SE-1096 added it): the only one PartitionPersistence calls.
+                            AccessTools
+                                .GetDeclaredMethods(typeof(OfflineCompensation))
+                                .Single(method =>
+                                    method.Name == "Apply" && method.GetParameters().Length == 3
+                                ),
                             postfix: new HarmonyMethod(
                                 typeof(OfflineTestRoutes),
                                 nameof(AfterApply)

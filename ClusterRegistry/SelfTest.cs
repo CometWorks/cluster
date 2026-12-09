@@ -235,6 +235,8 @@ internal static partial class SelfTest
         ("admin-lifecycle", TestAdminLifecycle),
         ("plugin-services", TestPluginServices),
         ("global-route", TestGlobalRoute),
+        ("authority-fence", TestAuthorityFence),
+        ("voxel-epoch-fence", TestVoxelEpochFence),
         ("wa-standby", TestStandby),
         ("gateway-swap", TestGatewaySwap),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
@@ -253,6 +255,24 @@ internal static partial class SelfTest
         ("packet-queue", TestPacketQueue),
         ("multiplexing", TestMultiplexing),
         ("multiplexing-external", TestMultiplexingExternal),
+        ("multi-region-external", TestMultiRegionExternal),
+        ("region-link-loss", TestRegionLinkLoss),
+        ("region-link-loss-gateway", TestRegionLinkLossGateway),
+        ("region-relay-rejoin", TestRegionRelayRejoin),
+        ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
+        ("region-relay-steam", TestRegionRelaySteam),
+        ("region-relay-same-players", TestRegionRelaySamePlayers),
+        ("region-want", TestRegionWant),
+        ("region-tier", TestRegionTier),
+        ("region-overload", TestRegionOverload),
+        ("region-keep-players", TestRegionKeepPlayers),
+        ("player-regions", TestPlayerRegions),
+        ("region-scenario", TestRegionScenario),
+        ("region-reserve", TestRegionReserveMath),
+        ("region-reserve-scenario", TestRegionReserveScenario),
+        ("region-public-binds", TestRegionPublicBinds),
+        ("held-partition-notice", TestHeldPartitionNotice),
+        ("region-replay", TestRegionReplay),
         ("steam-external", TestSteamExternal),
         ("steam-reopen-without-login", TestSteamReopenWithoutLogin),
         ("steam-node-dead", TestSteamNodeDead),
@@ -350,6 +370,7 @@ internal static partial class SelfTest
         ("voxel-reset", TestVoxelReset),
         ("voxel-compaction", TestVoxelCompaction),
         ("redeliver-policy", TestRedeliverPolicy),
+        ("link-mtu", TestLinkMtu),
         ("standby-gives-up", TestStandbyGivesUp),
         ("save-sequence-after-rollback", TestSaveSequenceAfterRollback),
         ("save-sequence-collision", TestSaveSequenceCollision),
@@ -372,6 +393,22 @@ internal static partial class SelfTest
         ("handover-adopt-ready-transport-failure", TestHandoverAdoptReadyTransportFailure),
         ("handover-balance-readiness-budget", TestHandoverBalanceReadinessBudget),
         ("handover-abort-readopts-on-source", TestHandoverAbortReadoptsOnSource),
+        ("handover-late-import", TestHandoverLateImportFenced),
+        ("handover-adopt-on-ready", TestHandoverAdoptOnReady),
+        ("handover-cut-keeps-client", TestHandoverCutKeepsClient),
+        ("handover-persistence-fail-closed", TestHandoverPersistenceFailClosed),
+        ("handover-crew-adopts", TestHandoverCrewAdopts),
+        ("handover-crew-switch-parallel", TestHandoverCrewSwitchParallel),
+        ("capture-gzip", TestCaptureGzip),
+        ("handover-import-failure-readopts", TestHandoverImportFailureReadopts),
+        ("handover-silent-target-keeps-client", TestHandoverSilentTargetKeepsClient),
+        ("handover-silent-source-tee", TestHandoverSilentSourceTee),
+        ("first-attach-detaches-stale-binding", TestFirstAttachDetachesStaleBinding),
+        ("held-line-lagging-attach", TestHeldLineLaggingAttach),
+        ("held-line-joined-elsewhere", TestHeldLineJoinedElsewhere),
+        ("control-body-stall", TestControlBodyStall),
+        ("held-line-tee-wait", TestHeldLineTeeWait),
+        ("handover-stale-detach-ack", TestHandoverStaleDetachAck),
         ("handover-switch-failure", TestHandoverSwitchFailure),
         ("handover-pass-skips-closed-node-item", TestHandoverPassSkipsClosedNodeItem),
         ("closed-node-placeholder-drains", TestClosedNodePlaceholderDrains),
@@ -382,6 +419,7 @@ internal static partial class SelfTest
         ("handover-reconcile-stale-source", TestHandoverReconcileStaleSource),
         ("handover-reconcile-reregistered", TestHandoverReconcileReregistered),
         ("handover-reconcile-held-lease", TestHandoverReconcileHeldLease),
+        ("stale-source-release", TestStaleSourceRelease),
         ("live-process-hold", TestLiveProcessHold),
         ("live-process-hold-recovery", TestLiveProcessHoldRecovery),
         ("live-process-hold-host-store", TestLiveProcessHoldHostStore),
@@ -426,6 +464,7 @@ internal static partial class SelfTest
         ("invariant-audit-releasing", TestInvariantAuditReleasingSource),
         ("route-over-report", TestRouteOverReport),
         ("drain-sources", TestDrainSources),
+        ("drain-marks", TestDrainMarks),
         ("session-away-from-body", TestSessionsAwayFromBody),
         ("finish-switching", TestFinishSwitching),
         ("node-plan", TestNodePlan),
@@ -4270,15 +4309,15 @@ internal static partial class SelfTest
             Assert(registry.GetPartitionOwner(2) is { Node: null, Recovering: true });
             Assert(!registry.RecoveryPending());
 
-            // RotationInFlight: a regular's Activated stamp inside the settling window reads as a
+            // RotationCause: a regular's Activated stamp inside the settling window reads as a
             // rotation (the fresh spare's empty load is transient), outside it does not, and a
             // Closed node always does.
-            Assert(registry.RotationInFlight(TimeSpan.FromSeconds(90))); // activated 11 s ago
+            Assert(registry.RotationCause(TimeSpan.FromSeconds(90)) == $"{node.Node} settling"); // activated 11 s ago
             now += TimeSpan.FromSeconds(100);
             registry.Heartbeat(node.Node, node.Epoch, [new(1, one.Generation)]);
-            Assert(!registry.RotationInFlight(TimeSpan.FromSeconds(90))); // settled
+            Assert(registry.RotationCause(TimeSpan.FromSeconds(90)) == null); // settled
             registry.CloseNode(node.Node, node.Epoch, TimeSpan.FromSeconds(5));
-            Assert(registry.RotationInFlight(TimeSpan.FromSeconds(90))); // Closed node
+            Assert(registry.RotationCause(TimeSpan.FromSeconds(90)) == $"{node.Node} closed"); // Closed node
         }
         finally
         {
@@ -4389,6 +4428,15 @@ internal static partial class SelfTest
             // heartbeat the ownership that clears Recovering.
             RecoveryClaim[] again = registry.ClaimRecoveries(two.Node, two.Epoch, []);
             Assert(again.Length == 1 && again[0].Ownership.Partition == 6);
+            // SE-2199: the claim rides the heartbeat from its grant, before its save is loaded. Until the node stops
+            // naming it as loading it stays Recovering, so a join is held instead of routed to a node with no body.
+            registry.Heartbeat(
+                two.Node,
+                two.Epoch,
+                [new(6, registry.GetPartitionOwner(6).Generation)],
+                recoveryClaimsLoading: [6]
+            );
+            Assert(registry.GetPartitionOwner(6).Recovering);
             registry.Heartbeat(
                 two.Node,
                 two.Epoch,
@@ -9051,11 +9099,18 @@ internal static partial class SelfTest
                 _socket.Send(frame);
         }
 
-        public RelayIpcMessage Read(ushort wanted, Func<RelayIpcMessage, bool>? match = null)
+        public RelayIpcMessage Read(ushort wanted, Func<RelayIpcMessage, bool>? match = null) =>
+            Read(wanted, match, 10);
+
+        public RelayIpcMessage Read(
+            ushort wanted,
+            Func<RelayIpcMessage, bool>? match,
+            double seconds
+        )
         {
             byte[] buffer = new byte[RelayIpcServer.MaximumMessage];
             Stopwatch waited = Stopwatch.StartNew();
-            while (waited.Elapsed < TimeSpan.FromSeconds(10))
+            while (waited.Elapsed < TimeSpan.FromSeconds(seconds))
             {
                 int read = _socket.Receive(buffer);
                 var message = new RelayIpcMessage(
@@ -10761,7 +10816,8 @@ internal static partial class SelfTest
             if (packet.Kind == NodeLinkMessage.Attach)
                 Assert(attached.Add(node));
             else if (packet.Kind == NodeLinkMessage.Detach)
-                Assert(attached.Remove(node));
+                // SE-2199: a session's first Attach on a link follows a Detach there, of nothing this model holds.
+                attached.Remove(node);
             Assert(attached.Count <= 1);
         }
         Assert(attached.SetEquals([expectedNode]));
@@ -17327,8 +17383,6 @@ internal static partial class SelfTest
         Assert(CostModel.Deployed().ColocationEngageFraction == 0.875);
     }
 
-    /// <summary>T-0235: a node an operator /handover drained within the window is draining; one
-    /// whose last drain move is older is not (the rotator re-arms it with every move).</summary>
     /// <summary>
     /// T-0296 r3: the end of a switch must end the switch on every exit. The player binding re-attach inside it times
     /// out when the World Authority is replaced or away while the switch completes; that exception left
@@ -17420,17 +17474,6 @@ internal static partial class SelfTest
 
     private static void TestDrainSources()
     {
-        DateTime now = new(2026, 9, 24, 12, 42, 17, DateTimeKind.Utc);
-        TimeSpan window = TimeSpan.FromSeconds(90);
-        var sources = new Dictionary<string, DateTime>
-        {
-            ["node-3"] = now.AddSeconds(-3), // the drain's last move 3 s ago
-            ["node-1"] = now.AddSeconds(-91), // an older drain, finished
-            ["node-5"] = now.AddSeconds(-89.9),
-        };
-        string[] draining = DirectGateway.RecentDrainSources(sources, now, window);
-        Assert(draining.SequenceEqual(["node-3", "node-5"]));
-        Assert(DirectGateway.RecentDrainSources([], now, window).Length == 0);
         // T-0296 r3: the drain catch-up of a closed node must not pick a retiring node, which is lightest BECAUSE it drains.
         (string, long)[] serving = [("node-2", 90_000), ("node-4", 12_000), ("node-6", 60_000)];
         if (
