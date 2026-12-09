@@ -18,9 +18,9 @@ reduced to what a cut touches; their own models check them in full.
 - The code of `se-2189-multi-region-integration` at cedcd24 (the 0.3.59 candidate, 2026-12-06),
   which has `main` at 4d84a7d merged, with the link-loss fixes on top: PR 288 (SE-2330), PR 306
   (SE-2364, SE-2365), PR 309 (SE-2367), PR 307 (SE-2366) and the SE-2417 PR, each of which removed
-  its switch from this model. The multi-region code is not on `main`. The model was first
-  written from d9593e9 of the same branch; "Changes since d9593e9" below lists what moved.
-  `LateImportFence = FALSE` is `main` for the one part both have (the handover's failure path).
+  its switch from this model, and PR 391 (SE-2235) and PR 392 (SE-2362) from `main`, which removed
+  `LateImportFence` and `StaleSourceRelease`. The multi-region code is not on `main`. The model was
+  first written from d9593e9 of the same branch; "Changes since d9593e9" below lists what moved.
 - Models this one is reduced from, each on its own branch until merged:
   - `Models/Handover` (SE-2315): the handover steps, `GwFail`, the reconciliation table.
   - `Models/NodeLifecycle/HandoverLease.tla` (SE-2316, branch `se-2316-models-2`): a node that is
@@ -78,7 +78,7 @@ reduced to what a cut touches; their own models check them in full.
 | `PurgeM` | The fenced-orphan purge on m | | |
 | `GwBegin` ... `GwReleased`, `GwGiveUp`, `GwFail` | The handover and its failure path | §9 | `DirectGateway.RunHandover`, `FencedHandover` |
 | `OnImport` | The body reaches the target, possibly late; the grant is validated | §9 | `GatewayRegistry.ValidateGrant` |
-| `Reconcile` | One reconciliation pass; waits while an unreachable side has a live or held lease. A source the Registry moved past is released, not thawed (`StaleSourceRelease`) | §9, §11 | `DirectGateway.DecideReconciliation`, `SourceCleanup` |
+| `Reconcile` | One reconciliation pass; waits while an unreachable side has a live or held lease. A source the Registry moved past is released, not thawed (SE-2362) | §9, §11 | `DirectGateway.DecideReconciliation`, `SourceCleanup` |
 | `CapHeld` | The held-source cap declares the target Dead, unless the window holds it (SE-2365) | §9 | `DirectGateway.CapHeldSource`, `GatewayRegistry.LinkLossHolds`, `DeclareDead` |
 | `LinkTimeout` | The relay IPC and the node links across the cut time out: relay hold, Gateway hold, crossing clients held. A loss within `Quiet` of a return continues the earlier hold (SE-2364) | §4.5, §11 | `control.rs` (`Inbound::Lost`, `hold_start`), `OnRegionRelayLost`, `LinkLossHold.Start`, `HoldForLinkLoss` |
 | `RelayHoldEnd` | The relay's hold ends: its clients are force-reconnected | §4.5 | `control.rs` (`WorkerCmd::IpcLost`) |
@@ -158,13 +158,12 @@ Ticks: `TTL = 2`, `Detect = 1`, `Hold = 4`, `Quiet = 3`, `SaveEvery = 2`. The or
 values is kept (10 s detection < 15 s lease < 30 s quiet < 180 s hold), except that `Quiet` is
 below `Hold` by less than in production.
 
-Two families of configurations:
-
-- `Fixed*`: the modeled code, every switch on. Everything holds. (The `Stack*` family, the code at
-  cedcd24 without the SE-2417 fix, went with that fix's PR: with it they were the same as these.)
-- `Integration*`: the code before a fix whose PR is still open, to show that the model still
-  catches the defect. Each has one switch off and expects that defect's violation.
-  `MainLateImport.cfg` is `main`'s failure path.
+One family of configurations, `Fixed*`: the modeled code. Everything holds. The model has no
+switches left: each fix's PR removed its own, with the configurations that had it off (the `Stack*`
+family with SE-2417's, `MainLateImport.cfg` with PR 391's, `IntegrationStaleThaw.cfg` and
+`IntegrationStaleThawCopies.cfg` with PR 392's). With the fixes on, those three passed before they
+were removed (sdx3, 2 workers, 2026-12-09): `MainLateImport.cfg` 6,027,403 / 1,045,100 states, the
+two others the same state space as `Fixed.cfg`.
 
 Run on sirius (Linux), 8 workers, 8 GB heap, 2026-12-06.
 
@@ -173,9 +172,6 @@ Run on sirius (Linux), 8 workers, 8 GB heap, 2026-12-06.
 | `Fixed.cfg` (ci) | 2, 1, 1, 0 | S1 to S10 hold | 138,283,422 / 22,978,288 | 77 s |
 | `FixedRestart.cfg` (ci) | 2, 0, 0, 1 | S1 to S10 hold | 887,842 / 149,114 | 1 s |
 | `FixedLive.cfg` (ci) | 1, 1, 0, 0 | L1 to L6 hold | 190,641 / 39,036 | 6 s |
-| `MainLateImport.cfg` (ci) | 2, 1, 0, 0; `LateImportFence` off | violates S5 `NoCopyAfterThaw` | 485 / 271 | 1 s |
-| `IntegrationStaleThaw.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off | violates S10 `NoStaleCopy` | 13,844 / 6,205 | 1 s |
-| `IntegrationStaleThawCopies.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off, S1 only | violates S1 `OneLiveCopy` | 40,449 / 16,843 | 1 s |
 | `FixedLarge.cfg` (manual) | 2, 1, 1, 1 | S1 to S10 hold | 441,921,907 / 70,512,317 | 237 s |
 | `FixedLiveCrash.cfg` (manual) | 1, 1, 1, 0 | L1 to L6 hold | 12,005,478 / 2,092,866 | 325 s |
 | `FixedLiveLarge.cfg` (manual) | 2, 1, 0, 0 | L1 to L6 hold | 6,027,403 / 1,045,100 | 153 s |
@@ -193,7 +189,8 @@ What moved in the modeled code between d9593e9 and cedcd24, and what the model d
 | SE-2365, PR 306: `LinkLossHolds` in `CapHeldSource` | No switch since the fix's PR (it was `CapFromWindow`) |
 | SE-2366, PR 307: node state check on global frames, `WaOutbox.Fence` | No switch since the fix's PR (it was `AuthorityFence`): the `ZombieCommand` action and S4 are gone |
 | SE-2367, PR 309: `RegistryState.LinkLoss`, `LinkLossDead`, `DiedOfLinkLossForLateSaveHold` | No switch since the fix's PR (it was `WindowDurable`): the window survives `GwRestart`, the leases start fresh. `RollbackBound` gained one TTL per restart |
-| SE-2362, PR 308: `SourceCleanup`, release instead of thaw | New switch `StaleSourceRelease` in `GwFail` and `Reconcile`, new invariant S10 |
+| SE-2235, PR 263 (on `main` as PR 391): a late import body is refused, an unanswered discard fences an unclaimed target or holds the source of a claimed one | No switch since PR 391 (it was `LateImportFence`) |
+| SE-2362, PR 308 (on `main` as PR 392): `SourceCleanup`, release instead of thaw | New invariant S10. No switch since PR 392 (it was `StaleSourceRelease` in `GwFail` and `Reconcile`) |
 | SE-2417 (after cedcd24): `LinkLossContinuation`, `PushLinkLossContinuation`, relay IPC type 6 (`LinkLossWindow`), `hold_end` in `control.rs`, the window clause in `OnRegionRelayLost` | `HoldFollowsWindow` was the proposed fix and is now the code: no switch. A loss within `Quiet` of the window's return counts the relay's and the Gateway's hold from the window (`WindowHoldAge`) |
 | Not a code change, the first version left it out: a restarted region node claims its own partitions again | New action `RecoverR`. With it the model reaches a window that a node restart opened, not a cut (F5, second route), and SE-2362's two live copies |
 | Not a code change: the balancer plans from node reports | `GwBegin` waits for a heartbeat that is due (`~BeatDue`), so no handover starts on a restarted Gateway before the region node was heard |
@@ -266,8 +263,8 @@ the fix switched off until their pull request does the same.
 - **Reproduced, SE-2235:** `MainLateImport.cfg`, 5 steps. The shortest trace needs a delayed body
   and no cut: the handover fails after the capture, the discard reaches a target that does not
   know the transfer, the source thaws, then the body arrives and is imported. A cut during a
-  handover into the region gives the same end with the discard unanswered. `LateImportFence`
-  (PR 263, on the integration branch) closes both.
+  handover into the region gives the same end with the discard unanswered. Fixed by PR 263 and
+  on `main` by PR 391, which removed the switch `LateImportFence` and `MainLateImport.cfg`.
 - **Reproduced, [SE-2330](https://tasks.cometworks.se/tasks/SE-2330), fixed by PR 288:** the reaper removed the sessions of a held
   relay inside the hold, and the relay ended them at the return (S6 `KeptInsideHold`, 10 steps);
   a region-relay client of a main-host node was kept but never attached again (L3
@@ -278,8 +275,8 @@ the fix switched off until their pull request does the same.
   in the Registry, the target crashes and restarts before its own commit, and the reconciliation
   thaws the main-host source at the old generation. `IntegrationStaleThawCopies.cfg` goes on to
   the two live copies the ticket describes: the restarted target claims the partition while the
-  thawed source still simulates it. PR 308 releases the source instead, switch
-  `StaleSourceRelease`.
+  thawed source still simulates it. PR 308, and on `main` PR 392, release the source instead;
+  PR 392 removed the switch `StaleSourceRelease` and both configurations.
 - **Not modeled: the edges of the quiet period.** Each side decides "within 30 s of the return"
   from its own events: the relay from its IPC loss (cut + 10 s) and IPC return, the Registry from
   the lease lapse (last heartbeat + TTL) and the first heartbeat after the return. With a 15 s

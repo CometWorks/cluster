@@ -29,15 +29,11 @@ CONSTANTS
     MaxCuts,        \* link cuts in one behavior
     MaxTransfers,   \* handovers the Gateway may begin
     MaxCrashes,     \* crashes of the region node
-    MaxGwRestarts,  \* Gateway restarts
-    LateImportFence,  \* SE-2235 (PR 263): a late import body is refused. FALSE: main.
-    StaleSourceRelease  \* SE-2362 (PR 308): a frozen source the Registry moved past is released.
+    MaxGwRestarts   \* Gateway restarts
 
 ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in Nat /\ Detect \in Nat \ {0}
        /\ SaveEvery \in Nat \ {0}
        /\ MaxCuts \in Nat /\ MaxTransfers \in Nat /\ MaxCrashes \in Nat /\ MaxGwRestarts \in Nat
-       /\ LateImportFence \in BOOLEAN
-       /\ StaleSourceRelease \in BOOLEAN
 
 VARIABLES
     link,       \* the link between the hosts is up
@@ -352,17 +348,17 @@ GwCaptured ==
         /\ HoUnchanged
 
 \* The body reaches the target, at any later time. The target has its grant validated by the
-\* Registry; with the fix that claims the transfer, and a fenced or settled transfer is refused.
+\* Registry, which claims the transfer; a fenced or settled transfer is refused (SE-2235).
 OnImport ==
     LET r == reg.rec
         d == r.dst
         valid == /\ NodeActive(d, r.dstEp) /\ staged[d] = "none"
-                 /\ LateImportFence => (~r.fenced /\ r.state = "Begun")
+                 /\ ~r.fenced /\ r.state = "Begun"
     IN  /\ body /\ d # None /\ Reach(d, r.dstEp)
         /\ body' = FALSE
         /\ IF valid
               THEN /\ staged' = [staged EXCEPT ![d] = "imported"]
-                   /\ reg' = IF LateImportFence THEN [reg EXCEPT !.rec.claimed = TRUE] ELSE reg
+                   /\ reg' = [reg EXCEPT !.rec.claimed = TRUE]
               ELSE UNCHANGED <<staged, reg>>
         /\ UNCHANGED <<live, frozen, gw, held, cl, budget, hist>>
         /\ HoUnchanged
@@ -411,25 +407,24 @@ GwGiveUp ==
 Thawed(s) == [frozen EXCEPT ![s] = FALSE]
 
 \* A timeout or an error before the commit. The discard goes to the target, then the thaw to
-\* the source. main thaws whether or not the discard arrived. With the fix an unanswered discard
-\* fences a target that has not claimed its import, and leaves the source frozen (source-held)
-\* for one that has.
+\* the source. An unanswered discard fences a target that has not claimed its import, and leaves
+\* the source frozen (source-held) for one that has (SE-2235). A source the Registry moved past is
+\* released, not thawed (SE-2362).
 GwFail ==
     LET r == reg.rec
         s == r.src
         d == r.dst
         sr == Reach(s, r.srcEp)
         dr == Reach(d, r.dstEp)
-        hold == LateImportFence /\ ~dr /\ r.claimed
+        hold == ~dr /\ r.claimed
         \* SourceCleanup: "release" once the row is no longer the source's at this generation.
-        stale == StaleSourceRelease /\ ~OwnedAt(s, r.srcEp, r.gen)
+        stale == ~OwnedAt(s, r.srcEp, r.gen)
     IN  /\ gw \in {"Capture", "Import"}
         /\ gw' = "Idle"
         /\ IF gw = "Capture"
               THEN /\ reg' = [reg EXCEPT !.rec.state = "Aborted"]
                    /\ UNCHANGED <<frozen, staged, held, hist, live, cl>>
-              ELSE /\ staged' = IF dr /\ (staged[d] = "imported" \/ LateImportFence)
-                                   THEN [staged EXCEPT ![d] = "discarded"] ELSE staged
+              ELSE /\ staged' = IF dr THEN [staged EXCEPT ![d] = "discarded"] ELSE staged
                    /\ frozen' = IF sr /\ ~hold THEN Thawed(s) ELSE frozen
                    /\ live' = IF sr /\ ~hold /\ stale THEN [live EXCEPT ![s] = 0] ELSE live
                    /\ cl' = IF sr /\ ~hold /\ stale THEN DropAt(s) ELSE cl
@@ -437,7 +432,7 @@ GwFail ==
                    /\ held' = IF hold THEN [on |-> TRUE, age |-> 0] ELSE held
                    /\ reg' = [reg EXCEPT
                         !.rec.state = IF dr /\ sr THEN "Aborted" ELSE @,
-                        !.rec.fenced = IF LateImportFence /\ ~dr /\ ~r.claimed THEN TRUE ELSE @]
+                        !.rec.fenced = IF ~dr /\ ~r.claimed THEN TRUE ELSE @]
         /\ UNCHANGED <<body, budget>>
         /\ HoUnchanged
 
@@ -463,12 +458,12 @@ Reconcile ==
                   ELSE IF srcViable THEN "abort"
                   ELSE IF tgtReady THEN "complete"
                   ELSE "recover"
-        discard == dr /\ (staged[d] = "imported" \/ (LateImportFence /\ staged[d] = "none"))
+        discard == dr /\ staged[d] \in {"imported", "none"}
         expected == IF r.state = "Committed" THEN Row(d, r.dstEp, r.gen + 1)
                     ELSE Row(s, r.srcEp, r.gen)
         \* SE-2362: the frozen copy thaws only while the row is still its own and nothing was
         \* committed; otherwise it is released (closed).
-        rel == /\ StaleSourceRelease /\ sr /\ frozen[s]
+        rel == /\ sr /\ frozen[s]
                /\ (r.state = "Committed" \/ ~genCurrent)
     IN  /\ ReconcileDue
         /\ held' = [on |-> FALSE, age |-> 0]
