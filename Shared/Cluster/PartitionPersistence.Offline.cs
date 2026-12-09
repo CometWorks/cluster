@@ -483,6 +483,8 @@ internal sealed partial class PartitionPersistence
             return "offlining";
         if (!owned.Contains(id))
             return "unowned";
+        if (id == ClusterRuntime.LobbyPartition)
+            return "lobby"; // SE-2413: the Gateway refuses it (lobby mode)
         if (m_apply.IsPending(id))
             return "registry"; // T-0354: its topology apply is unanswered
         if (partition.Members.Count == 0)

@@ -7985,6 +7985,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         ),
                         ServerDataWanted: _admission.ServerData == null,
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
+                        LobbyPartition: _registry.LobbyPartition(),
                         GlobalFreeze: _globalFrozen,
                         WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
                         GatewayInstance: GatewayInstanceId
@@ -14578,6 +14579,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         AccountingClockSample? AccountingClock = null,
         bool ServerDataWanted = false,
         CometWorks.ClusterGateway.AdminContract.V1.LobbyAnchor? Lobby = null,
+        // SE-2413: the dedicated lobby partition (lobby mode), or 0. Its offline offer is refused, so the node's offline
+        // sweep leaves it alone instead of freezing it and saving a Final every offline.retrySeconds.
+        ulong LobbyPartition = 0,
         // SE-2096: a World Authority swap freezes the global commands: a node holds its pending ones. WaSwap tells
         // the World Authority a swap closed it, so it exits once its Final is registered.
         bool GlobalFreeze = false,

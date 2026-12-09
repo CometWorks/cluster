@@ -466,6 +466,12 @@ public static class ClusterRuntime
         m_isWorldAuthority && Volatile.Read(ref m_authorityFenced) == 0;
     public static bool IsAuthorityFenced => Volatile.Read(ref m_authorityFenced) != 0;
     public static long AuthorityGeneration { get; private set; }
+
+    private static long m_lobbyPartition;
+
+    /// <summary>SE-2413: the dedicated lobby partition as the last heartbeat answer named it, or 0. The Gateway refuses
+    /// its offline offer, so the offline sweep does not freeze and save it for nothing.</summary>
+    public static ulong LobbyPartition => (ulong)Interlocked.Read(ref m_lobbyPartition);
     public static bool HasAuthorityClock => m_clock.IsInitialized;
 
     /// <summary>The authority clock's last step, once - see ClusterClock.TakeStep.</summary>
@@ -1150,6 +1156,16 @@ public static class ClusterRuntime
                             + SecretRedactor.Redact(exception.Message)
                     );
                 }
+                Interlocked.Exchange(
+                    ref m_lobbyPartition,
+                    heartbeat.RootElement.TryGetProperty(
+                        "LobbyPartition",
+                        out JsonElement lobbyPartition
+                    )
+                    && lobbyPartition.ValueKind == JsonValueKind.Number
+                        ? (long)lobbyPartition.GetUInt64()
+                        : 0
+                );
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AccountingClock",
