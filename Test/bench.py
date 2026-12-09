@@ -39,6 +39,9 @@ from cluster import Cluster, ClusterError, Config, wait_until  # noqa: E402  (th
 from se_remote import RemoteAPI  # noqa: E402
 import testplugin  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "multiregion"))
+import remote as multiregion  # noqa: E402  (SE-2190 two-host mode, CLUSTER_MR=1)
+
 HOST = hostenv.HOST
 #: The test utility plugin's role folders, once built (None: disabled or not yet built).
 TEST_PLUGIN: dict | None = None
@@ -124,10 +127,20 @@ class Bench:
         # which the registry refuses once node control is active (node_id_retired / node_not_planned).
         # Off, the registry never activates it (no hosts file, no runtime target) and accepts nodes
         # outside a plan exactly as before.
+        # SE-2190: the two-host rig runs every scenario across two hosts. A multi-host start needs node
+        # control, so a scenario that starts nodes by name or reuses a node id fails there; the rig's
+        # summary reports that apart from what the delay breaks.
+        hosts_file = None
+        if multiregion.enabled():
+            hosts_file = multiregion.hosts_file(self.run_root, regular_nodes, spare_nodes)
+            node_control = True
         self.cluster = Cluster(Config(root=self.run_root, regular_nodes=regular_nodes, spare_nodes=spare_nodes,
                                       world_template=world_template, split_step=split_step,
                                       steam_listen=None, administrators=list(administrators or []),
-                                      node_control=node_control, kick_timeout_seconds=kick_timeout_seconds))
+                                      node_control=node_control, kick_timeout_seconds=kick_timeout_seconds,
+                                      **({"hosts_file": hosts_file} if hosts_file else {})))
+        self.log_mirror = None
+        self.regular_nodes = regular_nodes
         self.apis: dict[int, RemoteAPI] = {}
         self.clients: dict[object, Client] = {}
         self._positive_control: set[str] = set()
@@ -176,25 +189,39 @@ class Bench:
         should not pay for three."""
         self.cluster.kill()
         self.cluster.prepare(wipe=True)   # a bench run root is always reset
+        hostenv.repoint_cached_assets()   # the reset just removed the paths Magnetar's cache recorded
+        if multiregion.enabled():
+            # A selection that names every process is a full start, which a multi-host start can do.
+            if nodes is not None and set(nodes) == {node.node_id for node in self.cluster.config.nodes}:
+                nodes = None
+            multiregion.prepare(self.run_root, HOST.package, HOST.test_root)
+            if self.log_mirror is None:
+                self.log_mirror = multiregion.LogMirror(self.run_root).start()
         self.cluster.start(nodes)
         # Serving, not just "Game ready": lanes spawn fixtures right after this returns (SE-1804).
         self.cluster.wait_ready(nodes=nodes, serving=True)
+        if multiregion.enabled() and nodes is None:
+            multiregion.start_remote_nodes(self.cluster, self.regular_nodes)
+            self.cluster.config.nodes = multiregion.node_specs(self.cluster, self.run_root)
+            multiregion.install_node_token(self.cluster)
+            self.record("multiregion-nodes.json", [vars(spec) for spec in self.cluster.config.nodes])
 
     def remote_port(self, port: int) -> int:
         """The scenarios name ports as 24158 + n; the bench runs them at the host's base + n."""
         return HOST.remote_port_base + (port - LEGACY_REMOTE_PORT) if port >= LEGACY_REMOTE_PORT else port
 
     def launch_client(self, client_id: int, remote_port: int = LEGACY_REMOTE_PORT, label: str | None = None,
-                      render: bool | None = None, name: str | None = None) -> Client:
+                      render: bool | None = None, name: str | None = None, gateway: str | None = None) -> Client:
         """Start a client process without waiting for anything. ``label`` keeps two processes that
         assert the SAME identity out of each other's data directory and log - the duplicate-join
-        leg, and any rejoin after a kick. ``render=False`` runs it without a back-buffer."""
+        leg, and any rejoin after a kick. ``render=False`` runs it without a back-buffer. ``gateway`` is the
+        relay to join through (``ip:port``, default the main relay, or CLUSTER_MR_CLIENT_REGION's)."""
         key = label or client_id
         previous = self.clients.pop(key, None)
         if previous is not None:
             previous.stop()
-        client = Client(self.run_root, client_id, self.remote_port(remote_port), self.cluster.config.gateway_listen,
-                        name=name, label=label, render=render)
+        client = Client(self.run_root, client_id, self.remote_port(remote_port),
+                        gateway or multiregion.client_gateway() or self.cluster.config.gateway_listen, name=name, label=label, render=render)
         client.start()
         self.clients[key] = client
         return client
@@ -206,8 +233,9 @@ class Bench:
             client.stop()
 
     def start_client(self, client_id: int, remote_port: int = LEGACY_REMOTE_PORT, timeout: float = 420,
-                     label: str | None = None, render: bool | None = None, name: str | None = None) -> RemoteAPI:
-        self.launch_client(client_id, remote_port, label=label, render=render, name=name)
+                     label: str | None = None, render: bool | None = None, name: str | None = None,
+                     gateway: str | None = None) -> RemoteAPI:
+        self.launch_client(client_id, remote_port, label=label, render=render, name=name, gateway=gateway)
         return self.attach_api(client_id, timeout, label=label)
 
     def attach_api(self, client_id: int, timeout: float = 420, label: str | None = None) -> RemoteAPI:
@@ -240,16 +268,19 @@ class Bench:
         last = {}
         attempt = 0
         while time.time() < deadline:
-            character = self.living_character(client_id)
-            if character:
-                return character
             try:
                 screens = api.list_screens()
             except Exception:
                 time.sleep(1)
                 continue
             medicals = [screen for screen in screens if screen.get("type") == "MyGuiScreenMedicals"]
+            # The medical screen first: a client with no local character (on the screen after a bodyless move, or
+            # before its first spawn) answers GET /v1/character with 503, which se_remote waits out for 63 s
+            # (3+6+...+18 s), so asking for the character first held every respawn here for a minute.
             if not medicals:
+                character = self.living_character(client_id)
+                if character:
+                    return character
                 time.sleep(1)
                 continue
             index = medicals[0]["index"]
@@ -356,6 +387,10 @@ class Bench:
             client.stop()
         self.clients.clear()
         self.cluster.kill()
+        if self.log_mirror is not None:
+            self.log_mirror.stop()
+            self.log_mirror = None
+            self.result.artifacts += multiregion.collect(self.run_root, self.dir)
         # Logs are evidence: copy them before the run root is reused. The game logs of every
         # client and the Magnetar log of every node live one level down.
         logs = sorted(self.run_root.glob("*.log")) + sorted(self.run_root.glob("client-*/home/.config/SpaceEngineers/SpaceEngineers_*.log")) \
@@ -464,6 +499,7 @@ class Bench:
         entity_id = self._server_character(client_id)
         if entity_id is None:
             report["reason"] = "the server reports no character for this client"
+            report["diag"] = self._probe_diag
             return report
         if character.get("state") == "dead":
             report["reason"] = "character is dead"
@@ -568,7 +604,14 @@ class Bench:
         return report
 
     def _server_character(self, client_id: int) -> int | None:
-        for section in self.sections(self.diag("partitions")).values():
+        snapshot = self.diag("partitions")
+        # What /diag said per node, kept for a probe that finds no character: a stale section (sectionError) hides
+        # the client's node, which is not the same as the client having no character (SE-2199).
+        self._probe_diag = [{key: node.get(key) for key in ("nodeId", "state", "stale", "sectionError",
+                                                             "lastHeartbeatAgeMs")}
+                            | {"clients": [client["clientId"] for client in (node.get("section") or {}).get("clients", [])]}
+                            for node in snapshot["nodes"]]
+        for section in self.sections(snapshot).values():
             for client in section["clients"]:
                 if client["clientId"] == client_id:
                     return client["characterEntityId"] or client["controlledEntityId"] or None

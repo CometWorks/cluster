@@ -62,6 +62,12 @@ public static class ClusterRuntime
     private static readonly HttpClient m_registryClient = ClusterHttp.Client(
         TimeSpan.FromSeconds(10)
     );
+
+    /// <summary>
+    /// SE-2221: the registry client the heartbeats keep warm. A call that waits on the registry inside a handover uses it, so
+    /// a node across the region link pays one round trip, not a TCP handshake as well.
+    /// </summary>
+    internal static HttpClient RegistryClient => m_registryClient;
     internal static readonly Guid ProcessInstance = Guid.NewGuid();
     internal static long RegistryNodeEpoch;
 
@@ -688,6 +694,7 @@ public static class ClusterRuntime
         MyBankingSystemPatch.Install();
         MyStoreBlockPatch.Install();
         StorePaymentJournal.Install();
+        WaOutbox.Install(); // SE-2236: commands a stop journaled go out again
         MyContractPatch.Install();
         MyFactionCollectionPatch.Install();
         EconomyStations.Install();
@@ -729,7 +736,10 @@ public static class ClusterRuntime
         m_control.Start(port);
         ConfigureNetworkIds();
         if (IsClustered)
+        {
             PluginServices.Start();
+            StartSharedStore();
+        }
         if (
             !string.IsNullOrWhiteSpace(
                 Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
@@ -753,6 +763,7 @@ public static class ClusterRuntime
         PcuLedgerService.Install();
         SafeZoneLedgerService.Install();
         RespawnCooldownService.Install();
+        ResumedClientRespawn.Install();
         ShipStorageService.Install();
         AdminSafeZones.Install();
         PromotionService.Install();
@@ -872,6 +883,53 @@ public static class ClusterRuntime
         }
     }
 
+    /// <summary>
+    /// SE-2282: where the launcher announces a storage service (CLUSTER_STORAGE), plugins' SharedStore
+    /// calls go to it through <see cref="StorageClient"/>, from every host. Without the variable the
+    /// SDK keeps its file backend on CLUSTER_SHARED_ROOT.
+    /// </summary>
+    private static void StartSharedStore()
+    {
+        string endpoint = Environment.GetEnvironmentVariable(
+            PluginSdk.Storage.PluginStorage.StorageServiceVariable
+        );
+        if (string.IsNullOrWhiteSpace(endpoint))
+            return;
+        string token = Environment.GetEnvironmentVariable("CLUSTER_STORAGE_TOKEN");
+        StorageClient client = StorageClient.Parse(
+            endpoint,
+            string.IsNullOrWhiteSpace(token) ? RegistryToken : token,
+            Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? "node",
+            line => LogNodeLine("[ClusterPlugin] " + line)
+        );
+        if (client == null || !PluginSdk.Storage.PluginStorage.RegisterStoreProvider(client))
+        {
+            client?.Dispose();
+            LogNodeLine(
+                "[ClusterPlugin] ERROR: shared store not started (CLUSTER_STORAGE=\""
+                    + endpoint
+                    + "\"); plugins' storage calls answer Unavailable"
+            );
+            return;
+        }
+        s_sharedStore = client;
+        if (RegistryNodeEpoch != 0)
+            IdentifySharedStore(RegistryNodeEpoch);
+        LogNodeLine("[ClusterPlugin] shared store: storage service at " + endpoint);
+    }
+
+    private static StorageClient s_sharedStore;
+
+    /// <summary>SE-2446: the storage service checks the writes of this node epoch against the Registry.</summary>
+    internal static void IdentifySharedStore(long epoch) =>
+        s_sharedStore?.IdentifyAs(
+            Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? "node",
+            epoch
+        );
+
+    /// <summary>SE-2446: a fenced node stores nothing more; its plugins' calls answer Unavailable.</summary>
+    internal static void FenceSharedStore(string reason) => s_sharedStore?.Fence(reason);
+
     /// <summary>The join token this node presents to the registry.</summary>
     internal static string RegistryToken =>
         Environment.GetEnvironmentVariable("CLUSTER_JOIN_TOKEN_CURRENT")
@@ -948,6 +1006,7 @@ public static class ClusterRuntime
                     endpoint
                 );
                 RegistryNodeEpoch = registration.RootElement.GetProperty("Epoch").GetInt64();
+                IdentifySharedStore(RegistryNodeEpoch);
                 HostStore = HostStoreFrom(
                     registration.RootElement,
                     Environment.GetEnvironmentVariable("CLUSTER_DATA_ROOT")
@@ -1028,7 +1087,8 @@ public static class ClusterRuntime
                                 false
                             )
                         ),
-                    () => RegistryUnreachable
+                    () => RegistryUnreachable,
+                    backgroundPrefetch: true // SE-2193
                 );
                 ReplicationNetworkIdGeneratorPatch.Factory = () => generator;
                 NetworkIds = generator;
@@ -1086,6 +1146,15 @@ public static class ClusterRuntime
                             Epoch = epoch,
                             Ownerships = Array.Empty<object>(),
                             Liveness = true,
+                            // SE-2509: the frame too, so the Registry's stall clock reads the game thread from any
+                            // heartbeat that gets through. Only the persistence heartbeat carried it, and that one
+                            // can sit in a request timeout through a link-loss return or miss the one heartbeat
+                            // that leaks through a cut; the stall branch then took a live region node for stalled.
+                            // Only once the session is Ready: during the world load the counter sits at 0, and a
+                            // load over the 90 s stall kill got every node of the live world declared Dead.
+                            SimulationFrame = MySession.Static is { Ready: true } session
+                                ? session.GameplayFrameCounter
+                                : -1,
                             LocalSendMilliseconds = clockSend,
                             Serving = IsServing,
                             AccessLobby = AdminSafeZones.AccessLobby,
@@ -1197,6 +1266,31 @@ public static class ClusterRuntime
                     && waGateway.ValueKind == JsonValueKind.String
                 )
                     GlobalCommandJournal.GatewaySeen(waGateway.GetString());
+                // SE-2197: the Registry's link-loss window for this node; its node links hold clients that long.
+                DirectTransportNodeLinkPatch.LinkLossHoldSeconds =
+                    heartbeat.RootElement.TryGetProperty(
+                        "LinkLossHoldSeconds",
+                        out JsonElement linkLoss
+                    )
+                    && linkLoss.ValueKind == JsonValueKind.Number
+                        ? linkLoss.GetDouble()
+                        : 0;
+                // SE-2326: the region host's nodes catching up their voxel journal share its fetch budget.
+                VoxelJournalService.RegionFetchShare =
+                    heartbeat.RootElement.TryGetProperty("RegionFetchShare", out JsonElement share)
+                    && share.ValueKind == JsonValueKind.Number
+                        ? Math.Max(1, share.GetInt32())
+                        : 1;
+                // A region host's window (0 on the main host), parsed once: its nodes cap their voxel journal fetches
+                // (SE-2326), and the World Authority keeps their online players that long (SE-2310).
+                OnlinePlayersService.RegionHoldSeconds = VoxelJournalService.RegionHostHoldSeconds =
+                    heartbeat.RootElement.TryGetProperty(
+                        "RegionHostHoldSeconds",
+                        out JsonElement regionHold
+                    )
+                    && regionHold.ValueKind == JsonValueKind.Number
+                        ? regionHold.GetDouble()
+                        : 0;
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AuthorityMilliseconds",
@@ -1238,7 +1332,8 @@ public static class ClusterRuntime
                 );
             }
             // SE-2096: a late heartbeat is a late lease renewal and, during a swap, a node that does not hold its commands.
-            if (beat.ElapsedMilliseconds >= 2000)
+            // SE-2192: a remote node's heartbeat takes a round trip more.
+            if (beat.ElapsedMilliseconds >= 2000 + LinkRtt.Milliseconds)
                 Console.WriteLine(
                     "[ClusterPlugin] heartbeat_slow ms="
                         + beat.ElapsedMilliseconds
