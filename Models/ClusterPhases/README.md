@@ -194,35 +194,37 @@ carry no fairness.
 2026-12-09, sdx1 and sdx3 (Linux VMs shared with other TLC runs, so the times are long), TLC 2.19
 (tla2tools v1.7.4), 2 workers, 4 GB heap. Two nodes, one partition, `MaxVersion` 1 in every run.
 Bounds are `MaxKills`, `MaxNodeCrashes`, `MaxHangs`, `MaxStops`, `MaxStarts`, `MaxHandovers`,
-`MaxSwaps`. The 18 CI runs take about 220 s together there, of which `MainSwapLive.cfg` takes about
-two minutes; the rows not marked CI are the manual runs. `MainKillLarge.cfg` and `MainLiveLarge.cfg`
-are from the run before SE-2354, which changed only the plain Gateway. The state counts of a run
-that ends at a violation vary from run to run.
+`MaxSwaps`. The 19 CI runs take about 340 s together there, of which `MainSwapLive.cfg` takes about
+three minutes; the rows not marked CI are the manual runs. `MainKillLarge.cfg` and `MainLiveLarge.cfg`
+are from the run before SE-2354, which changed only the plain Gateway. The manual runs have no
+swaps, so `GatewaySwapFails` does not change them. The state counts of a run that ends at a
+violation vary from run to run.
 
 | Configuration | Variant | Bounds | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| `Main.cfg` (CI) | managed | 0, 1, 0, 1, 1, 1, 0 | 11 properties | pass | 959,360, 326,769 | 6 s |
+| `Main.cfg` (CI) | managed | 0, 1, 0, 1, 1, 1, 0 | 11 properties | pass | 959,360, 326,769 | 8 s |
 | `MainKill.cfg` (CI) | managed | 1, 0, 0, 1, 1, 1, 0 | 9 properties | pass | 342,525, 111,125 | 3 s |
-| `MainKillNoLoss.cfg` (CI) | managed | 1, 0, 0, 0, 0, 1, 0 | 11 properties | pass | 1,535, 627 | 0 s |
-| `MainKillLive.cfg` (CI) | managed | 1, 0, 0, 1, 0, 1, 0 | 4 properties | pass | 478,864, 128,238 | 33 s |
-| `MainLive.cfg` (CI) | managed | 0, 1, 0, 1, 0, 0, 0 | 4 properties | pass | 144,631, 48,890 | 10 s |
-| `NoDirtyCheck.cfg` (CI) | managed, `DirtyCheck` off | 0, 0, 1, 1, 1, 0, 0 | WarmNeedsCleanMarker | violated, as expected | 1,708, 818 | 1 s |
-| `RespawnClears.cfg` (CI) | managed, `RespawnKeepsState` off | 0, 0, 0, 1, 1, 0, 0 | ProofKept | violated, as expected | 212, 117 | 1 s |
-| `Unmanaged.cfg` (CI) | plain | 0, 1, 0, 1, 1, 0, 0 | 9 properties | pass | 450,313, 145,910 | 3 s |
-| `UnmanagedAdmitsBoot.cfg` (CI) | plain | 0, 0, 0, 0, 0, 0, 0 | AdmitOnlyServing | violated, as expected | violated in the initial state | 1 s |
-| `UnmanagedLive.cfg` (CI) | plain | 1, 0, 0, 0, 0, 0, 1 | 3 properties | pass | 3,029, 967 | 1 s |
-| `MainOpenHandover.cfg` (CI) | managed | 0, 1, 1, 1, 1, 1, 0 | CleanMeansNoHandover | violated, as expected | 54,964, 21,954 | 1 s |
-| `UnmanagedKill.cfg` (CI) | plain | 1, 0, 0, 1, 1, 1, 0 | 7 properties | pass | 1,710,854, 468,392 | 9 s |
-| `MainLiveRestart.cfg` (CI) | managed | 0, 0, 0, 1, 1, 0, 0 | 4 properties | pass | 14,050, 5,772 | 2 s |
+| `MainKillNoLoss.cfg` (CI) | managed | 1, 0, 0, 0, 0, 1, 0 | 11 properties | pass | 1,535, 627 | 1 s |
+| `MainKillLive.cfg` (CI) | managed | 1, 0, 0, 1, 0, 1, 0 | 4 properties | pass | 478,864, 128,238 | 54 s |
+| `MainLive.cfg` (CI) | managed | 0, 1, 0, 1, 0, 0, 0 | 4 properties | pass | 144,631, 48,890 | 18 s |
+| `NoDirtyCheck.cfg` (CI) | managed, `DirtyCheck` off | 0, 0, 1, 1, 1, 0, 0 | WarmNeedsCleanMarker | violated, as expected | 1,670, 792 | 2 s |
+| `RespawnClears.cfg` (CI) | managed, `RespawnKeepsState` off | 0, 0, 0, 1, 1, 0, 0 | ProofKept | violated, as expected | 172, 100 | 2 s |
+| `Unmanaged.cfg` (CI) | plain | 0, 1, 0, 1, 1, 0, 0 | 9 properties | pass | 450,313, 145,910 | 7 s |
+| `UnmanagedAdmitsBoot.cfg` (CI) | plain | 0, 0, 0, 0, 0, 0, 0 | AdmitOnlyServing | violated, as expected | violated in the initial state | 2 s |
+| `UnmanagedLive.cfg` (CI) | plain | 1, 0, 0, 0, 0, 0, 1 | 3 properties | pass | 3,029, 967 | 2 s |
+| `MainOpenHandover.cfg` (CI) | managed | 0, 1, 1, 1, 1, 1, 0 | CleanMeansNoHandover | violated, as expected | 53,211, 21,375 | 4 s |
+| `UnmanagedKill.cfg` (CI) | plain | 1, 0, 0, 1, 1, 1, 0 | 7 properties | pass | 1,710,854, 468,392 | 16 s |
+| `MainLiveRestart.cfg` (CI) | managed | 0, 0, 0, 1, 1, 0, 0 | 4 properties | pass | 14,050, 5,772 | 6 s |
 | `MainLarge.cfg` | managed | 0, 1, 1, 1, 1, 1, 0 | 11 properties | pass | 15,055,455, 4,846,030 | 86 s |
 | `MainKillLarge.cfg` | managed | 1, 1, 1, 1, 1, 1, 0 | 9 properties | pass | 150,292,944, 45,701,665 | 1108 s |
 | `UnmanagedLarge.cfg` | plain | 0, 1, 1, 1, 1, 1, 0 | 9 properties | pass | 43,223,081, 12,345,674 | 244 s |
 | `MainLiveLarge.cfg` | managed | 0, 1, 0, 1, 0, 1, 0 | 4 properties | pass | 1,272,055, 369,248 | 108 s |
-| `MainSwap.cfg` (CI) | managed | 0, 0, 0, 1, 1, 1, 1 | 13 properties | pass | 792,975, 205,916 | 6 s |
-| `MainSwapKill.cfg` (CI) | managed | 1, 0, 0, 1, 1, 0, 1 | 11 properties | pass | 444,439, 130,820 | 4 s |
-| `MainSwapLive.cfg` (CI) | managed | 0, 0, 0, 1, 0, 1, 1 | 5 properties | pass | 1,107,284, 248,837 | 122 s |
-| `UnmanagedSwap.cfg` (CI) | plain | 0, 0, 0, 1, 1, 1, 1 | 10 properties | pass | 1,326,643, 325,207 | 12 s |
-| `MainSwapNoLoss.cfg` (CI) | managed | 0, 0, 0, 0, 0, 1, 2 | 14 properties | pass | 14,670, 4,082 | 2 s |
+| `MainSwap.cfg` (CI) | managed | 0, 0, 0, 1, 1, 1, 1 | 13 properties | pass | 797,364, 205,916 | 10 s |
+| `MainSwapKill.cfg` (CI) | managed | 1, 0, 0, 1, 1, 0, 1 | 11 properties | pass | 451,056, 130,820 | 8 s |
+| `MainSwapLive.cfg` (CI) | managed | 0, 0, 0, 1, 0, 1, 1 | 5 properties | pass | 1,107,869, 248,837 | 178 s |
+| `UnmanagedSwap.cfg` (CI) | plain | 0, 0, 0, 1, 1, 1, 1 | 10 properties | pass | 1,326,643, 325,207 | 15 s |
+| `MainSwapNoLoss.cfg` (CI) | managed | 0, 0, 0, 0, 0, 1, 2 | 14 properties | pass | 15,658, 4,082 | 2 s |
+| `MainSwapFailKeeps.cfg` (CI) | managed, `SwapFailRestores` off | 0, 0, 0, 1, 1, 1, 1 | SwapAuthorized | violated, as expected | 17, 14 | 1 s |
 
 The runs that list a number of properties check these:
 
