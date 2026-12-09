@@ -569,6 +569,12 @@ internal sealed partial class PartitionPersistence
                 m_recoveries.Enqueue(recovery);
                 continue;
             }
+            // SE-2199: this node may hold the partition's uncommitted handover import (it was the target of a handover
+            // whose source died before its tee). The recovery's generation supersedes it, so it goes first.
+            ClusterControlServer.DiscardLiveInboundTransfers(
+                recovery.Partition,
+                recovery.Generation
+            );
             Volatile.Write(ref m_recoveryLoadInFlight, 1);
             // SE-1096: one load per update. A recovery start claims many partitions at once, and each load reads,
             // deserializes and creates its grids on the game thread: all of them in one frame held it for seconds.
@@ -2293,7 +2299,8 @@ internal sealed partial class PartitionPersistence
     // T-0350: the registry requests of the membership pass (partition ids, claims, topology apply) ask with a short
     // timeout, so the first unanswered attempt returns in 3 s and sets the registry hold, and log their retry line once
     // per 10 s. T-0354: sent by the ClusterRegistryApply worker; on the game thread only with CLUSTER_REGISTRY_APPLY_ASYNC=0.
-    private static readonly TimeSpan RetryLoopTimeout = TimeSpan.FromSeconds(3);
+    // SE-2192: plus four round trips to the main host (LinkRtt), so a remote node's request is not cut at 3 s of queueing.
+    private static TimeSpan RetryLoopTimeout => LinkRtt.Scaled(TimeSpan.FromSeconds(3), 4);
     private static readonly long RetryLogTicks = TimeSpan.FromSeconds(10).Ticks;
     private long m_allocationRetryLoggedTicks;
     private long m_topologyRetryLoggedTicks;
@@ -3583,7 +3590,7 @@ internal sealed partial class PartitionPersistence
             );
             return live;
         }
-        using HttpClient peer = ClusterHttp.Client(TimeSpan.FromSeconds(5));
+        using HttpClient peer = ClusterHttp.Client(LinkRtt.Scaled(TimeSpan.FromSeconds(5), 4)); // SE-2192
         // T-0321: N7 is a peer route; over a LAN prefix it needs the join token, which this census never sent.
         ClusterRuntime.AuthorizeRegistryClient(peer);
         // All peers at once: the census is as slow as the slowest peer, not the sum (a wake has a 16 s lead).
@@ -4615,6 +4622,9 @@ internal sealed partial class PartitionPersistence
                         Quarantined = QuarantinedPartitionIds(),
                         // SE-2013: a journal catch-up holds the game thread like a recovery load does, so the
                         // registry gives it the same long stall budget.
+                        // SE-2199: the claims above renew their leases from the grant (T-0295), but the bodies are not
+                        // loaded yet; the registry keeps them Recovering, and joins wait, until they are.
+                        RecoveryClaimsLoading = pendingClaims.Select(x => x.Key).ToArray(),
                         RecoveryLoadsPending = m_recoveries.Count
                             + m_censusChecks.Count
                             + Volatile.Read(ref m_recoveryLoadInFlight)
@@ -4769,10 +4779,14 @@ internal sealed partial class PartitionPersistence
                         )
                         && deadline.ValueKind == JsonValueKind.String
                     )
+                    {
                         Interlocked.Exchange(
                             ref m_forceDrainTicks,
                             deadline.GetDateTimeOffset().UtcTicks
                         );
+                        // SE-2236: past the force-drain deadline the WA outbox journals what it cannot send.
+                        WaOutbox.StopBy(deadline.GetDateTimeOffset().UtcDateTime);
+                    }
                     if (
                         heartbeat.RootElement.TryGetProperty(
                             "ClusterDraining",
@@ -4974,6 +4988,8 @@ internal sealed partial class PartitionPersistence
                             "[ClusterPlugin] drain finals registered; node Empty"
                         );
                         LingerUntilFinalsReplicated(client);
+                        // SE-2236: what the outbox still holds is sent or journaled for the next start, within a bound.
+                        WaOutbox.Flush(TimeSpan.FromSeconds(10));
                         m_exitRequested = true;
                         ClusterRuntime.ArmExitWatchdog("drain complete; node Empty");
                         return;
@@ -4989,6 +5005,7 @@ internal sealed partial class PartitionPersistence
                 );
                 m_fenced = true;
                 m_disconnectForFence = true;
+                WaOutbox.Fence("registry epoch fenced"); // SE-2366
                 lock (m_owned)
                     foreach (
                         KeyValuePair<ulong, uint> partition in m_owned
@@ -5239,6 +5256,7 @@ internal sealed partial class PartitionPersistence
         ClusterRuntime.SetNodeState("Failed", reason);
         m_fenced = true;
         m_disconnectForFence = true;
+        WaOutbox.Fence(reason); // SE-2366
         lock (m_owned)
             foreach (
                 KeyValuePair<ulong, uint> partition in m_owned
@@ -6612,6 +6630,21 @@ internal sealed partial class PartitionPersistence
         // registry fenced the node. The wake needs only the profile sections, so it starts on a worker thread before any
         // entity is deserialized, and the claim waits in the queue until the models are ready. Its next load reads the
         // saves again, screens and commits. The models' wake frame is this one.
+        // SE-2202: the wake's WA clock sample, at least as new as every freeze it ends, comes first, off the game thread.
+        if (
+            recovery.OfflineWake == null
+            && saves.Any(x => x.Save.Profiles != null)
+            && !AccountingClock.EnsureFresh(
+                m_wakeClockAsked.TryGetValue(recovery.Partition, out DateTime asked)
+                    ? asked
+                    : m_wakeClockAsked[recovery.Partition] = DateTime.UtcNow
+            )
+        )
+        {
+            m_recoveries.Enqueue(recovery);
+            return DeferredLoad;
+        }
+        m_wakeClockAsked.Remove(recovery.Partition);
         if (
             recovery.OfflineWake == null
             && saves.Any(x => x.Save.Profiles != null)
@@ -7232,6 +7265,10 @@ internal sealed partial class PartitionPersistence
         ClusterRuntime.ExitProcess(complete ? 0 : 5, "local stop");
     }
 
+    // SE-2202: when each waiting wake first asked for its fresh WA clock sample, by partition.
+    private readonly Dictionary<ulong, DateTime> m_wakeClockAsked =
+        new Dictionary<ulong, DateTime>();
+
     private void UpdateDrain()
     {
         DrainSave[] saves;
@@ -7357,6 +7394,18 @@ internal sealed partial class PartitionPersistence
         HashSet<long> members = next.Members.ToHashSet();
         // T-0237: decided BEFORE the freeze below, which disables physics and would read every body as at rest.
         Func<PendingSave, object> offlineOffer = DrainOfflineOffer(next, clients);
+        // SE-2202: the freeze's WA clock sample comes first, off the game thread; the drain tries again next update. With
+        // the WA unreachable the drain capture takes the last durable clock, as a failed blocking read did.
+        if (
+            offlineOffer != null
+            && !OfflineCompensation.DrainClockLost
+            && !AccountingClock.EnsureFresh()
+        )
+        {
+            if (!AccountingClock.FreshFailed)
+                return;
+            OfflineCompensation.DrainClockLost = true;
+        }
         byte[] profiles = offlineOffer == null ? null : OfflineCompensation.CaptureForDrain(next);
         Dictionary<long, DrainFrozenState> frozen = new Dictionary<long, DrainFrozenState>();
         foreach (
@@ -8783,10 +8832,10 @@ internal sealed partial class PartitionPersistence
     {
         try
         {
-            using HttpClient client = ClusterHttp.Client(TimeSpan.FromSeconds(10));
-            ClusterRuntime.AuthorizeRegistryClient(client);
+            // SE-2221: on the connection the heartbeats keep warm. A new HttpClient per save paid a TCP handshake as well,
+            // and a handover tee registers here: a remote source's tee became durable two round trips after the capture.
             using JsonDocument registration = Post(
-                client,
+                ClusterRuntime.RegistryClient,
                 "/registry/saves?partition="
                     + save.PartitionId.ToString(CultureInfo.InvariantCulture)
                     + "&node="

@@ -189,6 +189,62 @@ Both knobs are 0 in `new CostModel()` (every decision as before) and live-tunabl
 pins under a model: the SE-1130 log's 36 pins in 23:10Z-00:15Z all fall under the floor
 with the sustain, and fix 2 alone refuses 5 of them, Alpha's among them.
 
+## Region affinity ([SE-2195](https://tasks.cometworks.se/tasks/SE-2195), 2026-12-03)
+
+With region relays (SE-2194) a cluster spans hosts in more than one region. `Plan/MultiRegion.md`
+§6 in clustering-plan is the design; this is how the balancer applies it.
+
+A unit (a partition's envelope component) wants a region by
+`want(r) = players who joined through r's relay + W x the PCU share of owners whose home is r`.
+sebot bots (Steam ids 76561202000000000 to 76561202999999999) count for nothing. The node
+reports each partition's top 4 owners as `owners: [[steamId, pcu]]`, by the first big owner
+of each grid. A player's home region is where they played the most minutes, with a 14-day
+half-life, kept in `<registry>/player-regions.json`. A node's region is its host's `region`
+from the hosts file; without one it is the main relay's region.
+
+The region tier runs at the start of each balance pass, without the balance cooldown. A unit
+moves to its preferred region only when all three hold:
+
+1. `want(preferred) - want(current) >= RegionHysteresis` (a tie never moves);
+2. it has preferred that region without a break for `RegionConfirmSeconds`;
+3. no member made a region move in the last `RegionMinDwellSeconds`.
+
+The move goes to the least loaded node of that region that is not busy or heavy, at most one
+move per region pair and per node per pass, and not if it raises the peak above the floor and
+the risk tolerance. Region moves are pinned like the other balance moves, and their nodes sit
+out the pass's paced moves.
+
+The load tiers see the region as a cost: moving a unit out of a region it wants more than the
+target region costs `RegionMsPerPlayer x (want(here) - want(target))` ms. Moving toward a region
+earns nothing, so a load move never makes a region move on its own, and an overloaded host
+still sheds once its overload outweighs the cost. A load or idle move that crosses regions
+starts the dwell too.
+
+| CostModel field | `new CostModel()` | `Deployed()` |
+| --- | --- | --- |
+| `RegionMsPerPlayer` | 0 (off) | 10000 |
+| `RegionOwnerWeight` (W) | 0 | 0.5 |
+| `RegionHysteresis` (H) | 0 | 0.5 |
+| `RegionConfirmSeconds` (D) | 0 | 120 |
+| `RegionMinDwellSeconds` (M) | 0 | 600 |
+| `RegionIgnoreClientIdsFrom`/`To` | sebot range | sebot range |
+
+With one region the tier and the cost term do nothing. W below one player means an online
+player always beats an absent owner: a lone visitor gets an empty base after D, and it
+returns to its owners' region once empty, after M. While the owner plays there, the visitor
+does not move it (1 + W against 1).
+
+Each region move logs `Region move: unit [ids] to<-from, source->target, want ..., confirmed
+N s, with players|empty, ...`. `GET /admin/v1/regions` serves per region the players online
+by ingress region, the cross-region players (playing on a node of another region), the
+region moves of the last hour and the relay's state, per region relay its link, and the
+totals `regionMoves`, `regionMovesWithPlayers` and `crossRegionPairs`.
+
+Self-test sections: `region-want`, `region-tier`, `region-overload`, `player-regions`,
+`region-scenario` (real main and region gateway-rs, the Gateway's own region pass on a
+simulated clock, D 6 s and M 30 s), and `region-replay`, which replays the SE-2191 presence
+recording through the region tier when `REGION_REPLAY` names its `grid.json` files.
+
 ## Saturated nodes ([SE-2388](https://tasks.cometworks.se/tasks/SE-2388), 2026-12-06)
 
 On live octahedron-test, 2026-12-05 22:26Z, a drain put the AS2-BunkHouse base (partition

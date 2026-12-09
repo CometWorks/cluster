@@ -69,7 +69,7 @@ namespace ClusterPlugin;
 /// </summary>
 internal static partial class ContractLedger
 {
-    private const string Subsystem = "contracts";
+    internal const string Subsystem = "contracts";
     private const string AlreadySettled = "already settled";
     private const string Unsupported = "unsupported by the World Authority";
     private const int SettlementsKept = 256;
@@ -239,6 +239,8 @@ internal static partial class ContractLedger
                 );
             return true;
         }
+        if (WaOutbox.Enabled) // SE-2201
+            return AcceptAsync(contract, playerId, blockOwner, operation);
         // SE-1923: vanilla grants a courier's package right after this, on this thread, so no save is captured between.
         Result result = Send(
             AcceptRequest(contract, playerId, blockOwner, operation) with
@@ -272,6 +274,109 @@ internal static partial class ContractLedger
         lock (Sync)
             AcceptedHere[contract.Id] = ClusterRuntime.LocalMilliseconds;
         return true;
+    }
+
+    /// <summary>
+    /// SE-2201: a non-player activation (a mod, station code) decided on this node, the World Authority asked from the
+    /// outbox. A contract this node knows as settled is refused at once, as the WA would. Any other refusal comes a round
+    /// trip later: the active copy goes and the offer comes back here, as the WA's withdrawal does it (SE-1925), and the
+    /// deposit vanilla took goes back to its payer.
+    /// </summary>
+    private static bool AcceptAsync(
+        MyContract contract,
+        long playerId,
+        long blockOwner,
+        Guid operation
+    )
+    {
+        lock (Sync)
+            if (SettledIds.Contains(contract.Id))
+            {
+                Console.WriteLine(
+                    "[ClusterPlugin] contract_accept_refused id="
+                        + contract.Id
+                        + " player="
+                        + playerId
+                        + " reason="
+                        + AlreadySettled
+                );
+                System?.RemoveInactiveContract(contract.Id);
+                return false;
+            }
+        // SE-1923: the grant time is taken here, on the accepting thread, as on the synchronous path.
+        Request request = AcceptRequest(contract, playerId, blockOwner, operation) with
+        {
+            Granted = ClusterRuntime.CatalogClusterMilliseconds(),
+        };
+        long payer = contract.Owners.Count > 0 ? contract.Owners[0] : playerId;
+        long deposit = Math.Max(0, contract.StartingDeposit);
+        long id = contract.Id;
+        lock (Sync)
+            AcceptedHere[id] = ClusterRuntime.LocalMilliseconds;
+        string payload = JsonSerializer.Serialize(request);
+        WaOutbox.Enqueue(
+            Subsystem,
+            () =>
+            {
+                Result result = WaOutbox.Answer(
+                    Subsystem,
+                    () =>
+                        Send(request, operation, payload)
+                        ?? throw new TimeoutException("contract ledger unanswered")
+                );
+                if (result.Success)
+                    return;
+                MySandboxGame.Static?.Invoke(
+                    () => AcceptRefused(id, playerId, payer, deposit, result.Reason),
+                    "ClusterPlugin contract accept refused"
+                );
+            }
+        );
+        return true;
+    }
+
+    private static void AcceptRefused(long id, long player, long payer, long deposit, string reason)
+    {
+        lock (Sync)
+        {
+            AcceptedHere.Remove(id);
+            if (reason == AlreadySettled)
+                Remember(id);
+        }
+        MySessionComponentContractSystem system = System;
+        bool restored = false;
+        if (
+            system != null
+            && system.m_activeContracts.TryGetValue(id, out MyContract contract)
+            && contract.State == MyContractStateEnum.Active
+        )
+        {
+            system.RemoveActiveContract(id);
+            if (reason != AlreadySettled && !system.m_inactiveContracts.ContainsKey(id))
+            {
+                MyObjectBuilder_Contract offer = contract.GetObjectBuilder();
+                offer.State = MyContractStateEnum.Inactive;
+                int acceptor = offer.Owners.LastIndexOf(player);
+                if (acceptor >= 0)
+                    offer.Owners.RemoveAt(acceptor);
+                system.AddContract(MyContractFactory.CreateInstance(offer));
+                restored = true;
+            }
+        }
+        Console.WriteLine(
+            "[ClusterPlugin] contract_accept_refused id="
+                + id
+                + " player="
+                + player
+                + " reason="
+                + reason
+                + " async=true offer_restored="
+                + (restored ? "true" : "false")
+                + " deposit_refund="
+                + deposit
+        );
+        if (deposit > 0)
+            MyBankingSystem.ChangeBalance(payer, deposit);
     }
 
     private static Request AcceptRequest(
@@ -311,7 +416,23 @@ internal static partial class ContractLedger
         }
         lock (Sync)
             AcceptedHere.Remove(contractId);
-        Send(new Request("Withdraw", contractId, AcceptanceOperation: operation));
+        var withdraw = new Request("Withdraw", contractId, AcceptanceOperation: operation);
+        if (WaOutbox.Enabled)
+            WaOutbox.Enqueue(Subsystem, () => SendUntilAnswered(withdraw)); // SE-2193
+        else
+            Send(withdraw);
+    }
+
+    /// <summary>SE-2193, outbox worker: <see cref="Send"/> under one operation until the World Authority answers.</summary>
+    private static Result SendUntilAnswered(Request request)
+    {
+        Guid operation = Guid.NewGuid();
+        return WaOutbox.Answer(
+            Subsystem,
+            () =>
+                Send(request, operation, null)
+                ?? throw new TimeoutException("contract ledger unanswered")
+        );
     }
 
     private static bool TrySettle(MyContract contract, string kind, bool punishOwner)
@@ -332,6 +453,9 @@ internal static partial class ContractLedger
         Unanswered unanswered;
         lock (Sync)
             UnansweredSettlements.TryGetValue(contract.Id, out unanswered);
+        // SE-2209: no game-thread wait; a settlement left unanswered by the blocking path still finishes there first.
+        if (unanswered == null && AsyncSettle)
+            return TrySettleAsync(contract, kind, request);
         // An earlier settlement of this contract is still unanswered: only that one may run, under its own operation.
         if (unanswered != null && unanswered.Kind != kind)
         {

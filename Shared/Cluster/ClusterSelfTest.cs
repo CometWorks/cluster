@@ -26,6 +26,10 @@ internal static partial class ClusterSelfTest
     public static readonly (string Name, Action Body)[] Sections = new (string, Action)[]
     {
         ("membership-determinism", MembershipDeterminism),
+        (
+            "node-link-hold",
+            () => NodeLinkHoldChecks.Run((ok, what) => Assert(ok, "node-link-hold: " + what))
+        ),
         ("offline-save-sections", OfflineSaveSections),
         ("offline-solar-pivots", OfflineSolarPivots),
         ("drain-clock-fallback", DrainClockFallback),
@@ -118,6 +122,7 @@ internal static partial class ClusterSelfTest
         ("meteor-lifetime", MeteorLifetimeRules),
         ("bot-ship-cleanup", BotShipCleanupRules),
         ("drop-cap", DropCapRules),
+        ("config-defaults", ConfigDefaultsRules),
         ("gps-name-cap", GpsNameCapRules), // SE-2000
         ("encounter-cap", EncounterCapRules),
         ("mod-message-to-server", ModMessageToServer),
@@ -127,9 +132,12 @@ internal static partial class ClusterSelfTest
         ("store-payment-settle", StorePaymentSettle),
         ("store-payment-async", StorePaymentAsync), // SE-1525
         ("banking-unanswered", BankingUnanswered), // SE-2333
+        ("wa-outbox-stop", WaOutboxStop), // SE-2236
+        ("wa-outbox-fence", WaOutboxFence), // SE-2366
         ("admin-player-markers", AdminPlayerMarkerRules),
         ("admin-menu", AdminMenuRules),
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
+        ("crew-commit", CrewCommitRules), // SE-2237
     };
 
     /// <summary>

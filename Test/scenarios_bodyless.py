@@ -25,6 +25,7 @@ No timers to shorten: the moves are requested directly, and the recycled node dr
 from __future__ import annotations
 
 import json
+import threading
 import time
 
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _handover_url, _join, _lines, _nodes, \
@@ -242,6 +243,128 @@ def p2_hnd_dies_rollback(bench) -> None:
     bench.exercised(route="dies -> captured within 5 s -> import times out -> re-adopted -> medical screen -> respawn")
 
 
+def _suicide(api) -> float:
+    """The vanilla suicide (Backspace, then Yes), as a player does it: the request travels the client's own link."""
+    for _ in range(3):
+        api.set_input_state(keys=["Back"], mode="enqueue")
+        deadline = time.time() + 4
+        while time.time() < deadline:
+            boxes = [b for b in api.list_screens() if "MessageBox" in str(b.get("type"))]
+            if boxes:
+                api.control_click(text="Yes", screen=boxes[-1]["index"])
+                return time.monotonic()
+            time.sleep(0.2)
+    raise RuntimeError("no suicide confirmation")
+
+
+def _acts(api) -> dict:
+    """Whether the client drives its character: jetpack on (X), W held 3 s, the distance moved (the 0.3.54 rig probe)."""
+    before = api.get_character()
+    if not before.get("jetpack"):
+        api.set_input_state(keys=["X"], mode="enqueue")
+        time.sleep(1.5)
+        before = api.get_character()
+    api.set_input_state(keys=["W"], mode="override")
+    time.sleep(3)
+    api.clear_input_state()
+    time.sleep(1)
+    after = api.get_character()
+    moved = sum((a - b) ** 2 for a, b in zip(after.get("position", [0] * 3), before.get("position", [0] * 3))) ** 0.5
+    return {"movedMeters": round(moved, 2), "jetpack": after.get("jetpack"), "entityId": after.get("entityId"),
+            "state": after.get("state")}
+
+
+def _respawn_states(api, stop: threading.Event, out: list) -> None:
+    """The client's respawn state each 0.5 s while the respawn loop runs, kept only when it changes."""
+    keys = ("screenPresent", "identityPresent", "localPlayerId", "localHumanPlayer", "identityCount", "onlinePlayers",
+            "localCharacter", "rowsCount", "respawnButtonEnabled", "respawning", "haveSelection")
+    started, last = time.monotonic(), None
+    while not stop.is_set():
+        try:
+            state = api.get_respawn_state() or {}
+            now = {k: state.get(k) for k in keys}
+        except Exception as error:  # noqa: BLE001 - recorded, the loop goes on
+            now = {"error": str(error)[:120]}
+        if now != last:
+            out.append({"t": round(time.monotonic() - started, 1), **now})
+            last = now
+        time.sleep(0.5)
+
+
+def _respawn_and_act(bench, leg: str) -> None:
+    stop, states = threading.Event(), []
+    recorder = threading.Thread(target=_respawn_states, args=(bench.apis[CLIENT_ID], stop, states), daemon=True)
+    recorder.start()
+    try:
+        respawned = _try(bench.wait_spawned, CLIENT_ID)
+    finally:
+        stop.set()
+        recorder.join(5)
+        bench.record(f"{leg}-respawn-states", {"states": states})
+    bench.check(f"{leg}: the client respawns", isinstance(respawned, dict) and bench.living_character(CLIENT_ID)
+                is not None, json.dumps(respawned)[:300])
+    probes = [_acts(bench.apis[CLIENT_ID]) for _ in range(2)]
+    bench.record(f"{leg}-acts", {"probes": probes})
+    bench.check(f"{leg}: the respawned character moves under the client's input",
+                any((p.get("movedMeters") or 0) > 1 for p in probes), json.dumps(probes))
+
+
+def p2_hnd_suicide_moving(bench) -> None:
+    """SE-2199 D1 on one host: the player's own suicide, its partition moved 2 s later; the medical screen on the
+    target, a respawn that works within the medical screen's normal time, and a character that moves."""
+    _join(bench)
+    source, partition = _client_node(bench)
+    _require(bench, "SETUP: the living client is on a node's partition", source is not None)
+    target = "node-2" if source == "node-1" else "node-1"
+    died = _suicide(bench.apis[CLIENT_ID])
+    time.sleep(2)
+    answer = _try(bench.cluster.post, _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID),
+                  timeout=120)
+    shown = _poll(lambda: _medical_count(bench) > 0 or None, max(1.0, 30 - (time.monotonic() - died)), 0.5)
+    bench.record("d1-handover", {"answer": answer, "shownAfterS": time.monotonic() - died})
+    bench.check(f"the handover {source} -> {target} committed", _owned_by(bench, partition, target),
+                json.dumps(answer)[:400])
+    bench.check("the medical screen opened within 30 s of the death", shown is not None)
+    started = time.monotonic()
+    _respawn_and_act(bench, "d1")
+    bench.check("the respawn took under 30 s of clicking", time.monotonic() - started < 30 + 15,
+                f"{time.monotonic() - started:.1f} s including the probes")
+    bench.check("the client was never force-reconnected", not _forced(bench), json.dumps(_forced(bench))[:600])
+
+
+def p2_hnd_suicide_in_flight(bench) -> None:
+    """SE-2199 D2 on one host: the player's suicide 1.2 s after the capture while the target's import is held ~5 s.
+    The open switch holds the request until the commit, so the target kills the imported character; the respawned
+    character must take the client's input."""
+    _join(bench)
+    source, partition = _client_node(bench)
+    _require(bench, "SETUP: the living client is on a node's partition", source is not None)
+    target = "node-2" if source == "node-1" else "node-1"
+    captured_before = len(_lines(bench, "gateway", rf"partition={partition} state=captured"))
+    result: dict = {}
+
+    def handover():
+        result["answer"] = _try(bench.cluster.post, _handover_url(bench, partition, source=source, target=target,
+                                                                   client=CLIENT_ID), timeout=120)
+
+    _try(bench.cluster.node, target, "/game-thread-stall?ms=5000")
+    worker = threading.Thread(target=handover, daemon=True)
+    worker.start()
+    captured = _poll(lambda: len(_lines(bench, "gateway", rf"partition={partition} state=captured")) > captured_before
+                     or None, 10, 0.1)
+    _require(bench, "SETUP: the handover captured", captured is not None)
+    time.sleep(1.2)
+    died = _suicide(bench.apis[CLIENT_ID])
+    worker.join(120)
+    shown = _poll(lambda: _medical_count(bench) > 0 or None, max(1.0, 30 - (time.monotonic() - died)), 0.5)
+    bench.record("d2-handover", {**result, "shownAfterS": time.monotonic() - died})
+    bench.check(f"the handover {source} -> {target} committed", _owned_by(bench, partition, target),
+                json.dumps(result)[:400])
+    bench.check("the medical screen opened within 30 s of the death", shown is not None)
+    _respawn_and_act(bench, "d2")
+    bench.check("the client was never force-reconnected", not _forced(bench), json.dumps(_forced(bench))[:600])
+
+
 p2_retire_bodyless.node_control = True
 p2_retire_bodyless.spare_nodes = 1
 
@@ -259,6 +382,16 @@ SCENARIOS_BODYLESS = {
     "P2-HND-DIES-ROLLBACK": (
         p2_hnd_dies_rollback,
         "SE-2250: a player who dies just before a handover that rolls back gets its medical screen",
+        "3",
+    ),
+    "P2-HND-SUICIDE-MOVING": (
+        p2_hnd_suicide_moving,
+        "SE-2199 D1: the player's suicide, its partition moved 2 s later; respawn and the new character moves",
+        "3",
+    ),
+    "P2-HND-SUICIDE-IN-FLIGHT": (
+        p2_hnd_suicide_in_flight,
+        "SE-2199 D2: the player's suicide while the target's import is held; the respawned character moves",
         "3",
     ),
     "P2-RETIRE-BODYLESS": (

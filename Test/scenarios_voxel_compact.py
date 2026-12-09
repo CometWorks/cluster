@@ -90,7 +90,8 @@ def _build_journal(bench) -> tuple[str, list, dict]:
     """Spawns the asteroid, writes the passes from node-1 and returns the storage, its cubes and the WA's hashes."""
     storage = _node(bench, "wa-1", f"/voxel-test-spawn-asteroid?x={ORIGIN}&y={ORIGIN}&z={ORIGIN}"
                                    f"&radius={RADIUS}&seed=23", "POST")["name"]
-    per_axis = max(1, (2 * RADIUS - CUBE) // STEP + 1)
+    size = 1 << (RADIUS - 1).bit_length()  # the storage is the next power of two of the radius (128 for 100)
+    per_axis = max(1, (size - CUBE) // STEP + 1)
     cubes = [(x * STEP, y * STEP, z * STEP) for x in range(per_axis) for y in range(per_axis) for z in range(per_axis)]
     _require(bench, f"setup: {NODE} holds the dispatched asteroid {storage}",
              _try(lambda: wait_until(lambda: _hash(bench, NODE, storage, cubes[0]), 180, "asteroid on node-1")))

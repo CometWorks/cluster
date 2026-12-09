@@ -62,6 +62,18 @@ def _lines(bench, name: str, pattern: str) -> list[str]:
             for line in path.read_text(errors="replace").splitlines() if expression.search(line)]
 
 
+# SE-2237: the Gateway's lines for a client a handover carried but did not deliver: not adopted on the target, not taken
+# back by the source after a rollback, silent on the target, or the whole crew's readiness budget spent.
+UNADOPTED_CLIENT = (r"was not adopted on|could not be re-adopted on source|showed no target traffic"
+                    r"|adoption readiness timed out")
+
+
+def _unadopted_clients(bench, since: int = 0) -> list[str]:
+    """Every client aboard a handover was adopted where its partition ended up: the Gateway lines that say otherwise,
+    after the first ``since`` of them (count them before the scenario's handovers)."""
+    return _lines(bench, "gateway", UNADOPTED_CLIENT)[since:]
+
+
 def _wait_line(bench, name: str, pattern: str, timeout: float = HANDOVER_TIMEOUT) -> str:
     return wait_until(lambda: next(iter(_lines(bench, name, pattern)), None), timeout,
                       f"{name}.log line /{pattern}/")

@@ -179,12 +179,21 @@ public static class MyFactionCollectionPatch
     {
         if (RunOriginal())
             return true;
+        string payload = FactionAuthorityCodec.Write(Request(operation, arguments));
+        // SE-2193: nothing here needs the answer (the WA's change reaches this node's replica), so the game thread does
+        // not wait for it; the outbox keeps the order of this node's faction requests.
+        if (WaOutbox.Enabled)
+        {
+            WaOutbox.Command(
+                Subsystem,
+                payload,
+                refused: exception => CommandFailed(operation, exception)
+            );
+            return false;
+        }
         try
         {
-            GlobalStateChannel.SendCommand(
-                Subsystem,
-                FactionAuthorityCodec.Write(Request(operation, arguments))
-            );
+            GlobalStateChannel.SendCommand(Subsystem, payload);
         }
         catch (Exception exception)
         {
@@ -220,6 +229,18 @@ public static class MyFactionCollectionPatch
     {
         if (RunOriginal())
             return true;
+        if (WaOutbox.Enabled)
+        {
+            __result = AddReputationAsync(
+                playerIdentityId,
+                factionId,
+                delta,
+                reason,
+                propagate,
+                adminChange
+            );
+            return false;
+        }
         try
         {
             string result = GlobalStateChannel.SendCommand(
@@ -263,6 +284,61 @@ public static class MyFactionCollectionPatch
             __result = false;
         }
         return false;
+    }
+
+    /// <summary>
+    /// SE-2193: a reputation change sent to the World Authority in the background. Vanilla answers whether it changed
+    /// anything; this node predicts that from its replica (the faction and the identity exist and the delta is not 0).
+    /// An admin's change still gets its answer, once the WA says it applied.
+    /// </summary>
+    private static bool AddReputationAsync(
+        long playerIdentityId,
+        long factionId,
+        int delta,
+        ReputationChangeReason reason,
+        bool propagate,
+        bool adminChange
+    )
+    {
+        ulong sender = MyEventContext.Current.Sender.Value;
+        bool remoteAdmin =
+            reason == ReputationChangeReason.Admin
+            && sender != 0
+            && !MyEventContext.Current.IsLocallyInvoked;
+        WaOutbox.Command(
+            Subsystem,
+            FactionAuthorityCodec.Write(
+                Request(
+                    "AddReputation",
+                    new object[]
+                    {
+                        playerIdentityId,
+                        factionId,
+                        delta,
+                        reason,
+                        propagate,
+                        adminChange,
+                    }
+                )
+            ),
+            answer =>
+            {
+                if (remoteAdmin && JsonSerializer.Deserialize<bool>(answer))
+                    lock (PendingAdminAnswers)
+                        PendingAdminAnswers.Add(
+                            (
+                                sender,
+                                playerIdentityId,
+                                factionId,
+                                ClusterRuntime.LocalMilliseconds + AdminAnswerTimeoutMs
+                            )
+                        );
+            },
+            exception => CommandFailed("AddReputation", exception)
+        );
+        return delta != 0
+            && MySession.Static.Factions.TryGetFactionById(factionId) != null
+            && MySession.Static.Players.TryGetIdentity(playerIdentityId) != null;
     }
 
     private static Func<IMyEventOwner, Action<long, long, int>> BindAdminReputationAnswer()

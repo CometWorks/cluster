@@ -212,6 +212,9 @@ internal sealed partial class GatewayRegistry : IDisposable
     private readonly string _walPath;
     private readonly Func<DateTimeOffset> _clock;
     private readonly TimeSpan _leaseTtl;
+
+    /// <summary>The node lease time to live.</summary>
+    public TimeSpan LeaseTtl => _leaseTtl;
     private readonly NodeAdmission _admission;
 
     // T-0227: the durable store (registry.db). registry.json / registry.wal are read only to migrate.
@@ -1383,7 +1386,8 @@ internal sealed partial class GatewayRegistry : IDisposable
         string? configurationFailure = null,
         bool liveness = false,
         AccessLobbyReport? accessLobby = null,
-        LobbySpawnReport? lobbySpawn = null
+        LobbySpawnReport? lobbySpawn = null,
+        ulong[]? recoveryClaimsLoading = null
     )
     {
         lock (_lock)
@@ -1517,6 +1521,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 );
             if (!finalizing || current.LeaseExpires < expires)
                 current.LeaseExpires = expires;
+            LinkLossHeard(current, now);
             foreach (PartitionVersion version in ownerships)
                 if (
                     _state.Partitions.TryGetValue(version.Partition, out PartitionOwnership? owner)
@@ -1527,7 +1532,13 @@ internal sealed partial class GatewayRegistry : IDisposable
                 {
                     owner.LeaseExpires = expires;
                     Touch(owner);
-                    if (owner.Recovering)
+                    // SE-2199: a granted claim rides the heartbeat before its save is loaded (T-0295). It stays
+                    // Recovering until it is loaded: a join routed there earlier finds no body and is offered a
+                    // respawn (a seated pilot rejoining after a dead-node recovery, real-client case 6).
+                    if (
+                        owner.Recovering
+                        && recoveryClaimsLoading?.Contains(version.Partition) != true
+                    )
                     {
                         owner.Recovering = false;
                         dirty = true;
@@ -2266,6 +2277,34 @@ internal sealed partial class GatewayRegistry : IDisposable
         );
     }
 
+    /// <summary>
+    /// SE-2235: node epochs declared dead although their lease still runs (<see cref="DeclareDead"/>). The next
+    /// <see cref="ExpireLeases"/> ends them like an expired lease, network window or not.
+    /// </summary>
+    private readonly HashSet<(string Node, long Epoch)> _declaredDead = [];
+
+    /// <summary>
+    /// SE-2235: ends a node epoch that still holds its lease but cannot be reached, so whatever it was about to do
+    /// fails at the Registry (grant validation, handover commit) and its partitions are recovered elsewhere. Used for
+    /// the target of a handover whose source has been held frozen past its cap. False when that epoch is not live.
+    /// </summary>
+    public bool DeclareDead(string node, long epoch, string reason)
+    {
+        lock (_lock)
+        {
+            if (
+                !_state.Nodes.TryGetValue(node, out NodeRegistration? row)
+                || row.Epoch != epoch
+                || row.State is not (NodeState.Active or NodeState.Closed)
+            )
+                return false;
+            Console.WriteLine($"Declaring {node} epoch {epoch} dead: {reason}");
+            _declaredDead.Add((node, epoch));
+            ExpireLeases();
+            return true;
+        }
+    }
+
     public int ExpireLeases()
     {
         lock (_lock)
@@ -2273,7 +2312,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             DateTimeOffset now = _clock();
             // SE-2298 (StallShield.cs): a sweep that comes late after a long hold of the lock renews the leases first.
             ShieldLeasesAfterStall(now);
-            if (now < _expiryHoldUntil)
+            if (now < _expiryHoldUntil && _declaredDead.Count == 0)
                 return 0;
             // T-0321 P4: a remote node's lease is held inside a configured network window (LeaseHeld): not Dead, and its
             // partitions below keep their owner, so a LAN blip recovers nothing and fences nobody. #1218: so is the lease
@@ -2282,19 +2321,24 @@ internal sealed partial class GatewayRegistry : IDisposable
                 .Nodes.Values.Where(x =>
                     x.State is NodeState.Active or NodeState.Closed
                     && (
-                        x.LeaseExpires <= now
-                        || x.SimulationProgress != default
-                            && now - x.SimulationProgress
-                                >= (
-                                    x.RecoveryLoadsPending > 0
-                                        ? SimulationStallRecoveryKill
-                                        : SimulationStallKill
-                                )
+                        _declaredDead.Contains((x.Node, x.Epoch))
+                        || now >= _expiryHoldUntil
+                            && (
+                                x.LeaseExpires <= now
+                                || x.SimulationProgress != default
+                                    && now - x.SimulationProgress
+                                        >= (
+                                            x.RecoveryLoadsPending > 0
+                                                ? SimulationStallRecoveryKill
+                                                : SimulationStallKill
+                                        )
+                            )
+                            && !LeaseHeld(x, now)
                     )
-                    && !LeaseHeld(x, now)
                 )
                 .Select(x => (x.Node, x.Epoch))
                 .ToHashSet();
+            _declaredDead.ExceptWith(dead);
             foreach (
                 NodeRegistration node in _state.Nodes.Values.Where(x =>
                     dead.Contains((x.Node, x.Epoch))
@@ -2389,7 +2433,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                             && !(
                                 _state.Nodes.TryGetValue(x.Node, out NodeRegistration? holder)
                                 && holder.Epoch == x.Epoch
-                                && LeaseHeld(holder, now)
+                                && (LeaseHeld(holder, now) || RegionPartitionGrace(holder, x, now))
                             )
                     )
                 )
@@ -2479,14 +2523,16 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// whole node's content. w23 2026-08-24 18:53-18:58 (-glb4): three balance pins each fired 1-4 s
     /// after a rotation began, one sending 80,379 PCU INTO the node the rotator had started
     /// draining 4 s earlier - it bounced back 110 s later, ~28 s of migration lag for a net zero.
-    /// Balance initiation waits the rotation out; co-location is unaffected.
+    /// Balance initiation waits the rotation out; co-location is unaffected. Returns the node that
+    /// keeps the rotation in flight, as "node-2 closed" or "node-3 settling" (SE-2199: the pause
+    /// line names it), or null when none does.
     /// </summary>
-    public bool RotationInFlight(TimeSpan settling)
+    public string? RotationCause(TimeSpan settling)
     {
         lock (_lock)
         {
             DateTimeOffset now = _clock();
-            return _state.Nodes.Values.Any(x =>
+            NodeRegistration? node = _state.Nodes.Values.FirstOrDefault(x =>
                 x.State == NodeState.Closed
                 || (
                     x.State == NodeState.Active
@@ -2495,6 +2541,9 @@ internal sealed partial class GatewayRegistry : IDisposable
                     && now - activated < settling
                 )
             );
+            return node == null
+                ? null
+                : $"{node.Node} {(node.State == NodeState.Closed ? "closed" : "settling")}";
         }
     }
 
@@ -5115,7 +5164,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             foreach (NodeRegistration end in new[] { source, target })
                 if (LapsedHeld(end, now))
                     throw new RegistryConflictException(
-                        $"Node '{end.Node}' epoch {end.Epoch} has a lapsed lease held by a network window; "
+                        $"Node '{end.Node}' epoch {end.Epoch} has a lapsed lease held by a network or link-loss window; "
                             + "no handover into or out of it until it heartbeats again"
                     );
             if (_state.Handovers.TryGetValue(id, out HandoverRecord? old))
@@ -8904,6 +8953,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         _state.PluginStore.Validate();
         _state.NodeControl ??= new();
         _state.NodeHistory ??= [];
+        // SE-2367: absent in older states; a loaded dictionary has the default comparer.
+        _state.LinkLoss = new(_state.LinkLoss ?? [], StringComparer.OrdinalIgnoreCase);
+        _state.LinkLossDead ??= [];
         _historyIds = null;
         // Readiness is a live runtime observation, never a persisted startup authorization.
         _state.ManagedProofs.Clear();
@@ -9579,6 +9631,11 @@ internal sealed partial class GatewayRegistry : IDisposable
         public AccountingClockSample? AccountingClock { get; set; }
         public TrackedList<AccountingSunRun> AccountingSun { get; set; } = [];
         public Dictionary<string, NodeRegistration> Nodes { get; set; } = [];
+
+        /// <summary>SE-2367: the link-loss windows per region host and the epochs they declared Dead (RegionLinkLoss.cs).</summary>
+        public Dictionary<string, LinkLossWindow> LinkLoss { get; set; } =
+            new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<LinkLossDeadNode> LinkLossDead { get; set; } = [];
         public WorldAuthority WorldAuthority { get; set; } = new(null, 0, 0);
         public TrackedDictionary<ulong, PartitionOwnership> Partitions { get; set; } = [];
         public TrackedDictionary<string, SaveRegistration> Saves { get; set; } = [];
