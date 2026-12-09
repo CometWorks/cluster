@@ -16,8 +16,11 @@ namespace ClusterPlugin;
 /// </summary>
 internal static class WaOutbox
 {
-    private static readonly BlockingCollection<(string Name, Action Work, Journaled Command)> Queue =
-        new();
+    private static readonly BlockingCollection<(
+        string Name,
+        Action Work,
+        Journaled Command
+    )> Queue = new();
 
     /// <summary>SE-2236: a command the outbox can write down at a stop and send again at the next start.</summary>
     internal sealed record Journaled(string Subsystem, string Payload, Guid OperationId);
@@ -26,9 +29,16 @@ internal static class WaOutbox
     internal sealed class StoppedException(string what)
         : Exception("World Authority command " + what + " unanswered at the stop deadline");
 
+    /// <summary>SE-2366: <see cref="Answer{T}"/> gave up because the Registry fenced this node.</summary>
+    internal sealed class FencedException(string what)
+        : Exception("World Authority command " + what + " dropped: this node's epoch is fenced");
+
     // SE-2236: DateTime.UtcNow ticks after which an unanswered command is written to the journal instead of sent again.
     private static long m_stopTicks = long.MaxValue;
     private static string m_journal;
+
+    // SE-2366: the Registry fenced this node's epoch; nothing it holds may reach the WA, now or after a restart.
+    private static volatile bool m_fenced;
     private static readonly object Sync = new object();
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
     private static Thread m_worker;
@@ -107,6 +117,11 @@ internal static class WaOutbox
                     Journal(journaled);
                     return;
                 }
+                catch (FencedException)
+                {
+                    Dropped(journaled);
+                    return;
+                }
                 catch (Exception exception)
                 {
                     Console.WriteLine(
@@ -147,6 +162,8 @@ internal static class WaOutbox
         TimeSpan backoff = TimeSpan.FromSeconds(1);
         for (int attempt = 1; ; attempt++)
         {
+            if (m_fenced)
+                throw new FencedException(what);
             try
             {
                 return send();
@@ -178,7 +195,9 @@ internal static class WaOutbox
         {
             try
             {
-                if (command != null && Stopping)
+                if (command != null && m_fenced)
+                    Dropped(command);
+                else if (command != null && Stopping)
                     Journal(command);
                 else
                     work();
@@ -262,15 +281,62 @@ internal static class WaOutbox
             // Back in the queue now: a stop before they are answered writes them again.
             File.Delete(path);
         }
-        Console.WriteLine("[ClusterPlugin] wa_outbox replays " + replay.Length + " journaled command(s)");
+        Console.WriteLine(
+            "[ClusterPlugin] wa_outbox replays " + replay.Length + " journaled command(s)"
+        );
         foreach (Journaled command in replay)
             Command(command.Subsystem, command.Payload, operationId: command.OperationId);
     }
+
+    /// <summary>
+    /// SE-2366: the Registry fenced this node's epoch (declared Dead, its partitions recovered elsewhere). What the
+    /// outbox holds belongs to a timeline the takeover rolled back: payments, store and contract settlements the
+    /// recovered saves do not have. They are dropped, not sent and not journaled, and the journal this epoch wrote is
+    /// deleted, so a restart on this data root does not send them either. The Gateway refuses a Dead node's frames
+    /// too; this covers the commands that would be journaled at the stop.
+    /// </summary>
+    internal static void Fence(string reason)
+    {
+        lock (Sync)
+        {
+            if (m_fenced)
+                return;
+            m_fenced = true;
+            if (m_journal != null && File.Exists(m_journal))
+            {
+                Console.WriteLine(
+                    "[ClusterPlugin] wa_outbox fenced; deleting the journal " + m_journal
+                );
+                File.Delete(m_journal);
+            }
+        }
+        Console.WriteLine(
+            "[ClusterPlugin] wa_outbox fenced: dropping "
+                + Depth
+                + " queued command(s) ("
+                + SecretRedactor.Redact(reason)
+                + ")"
+        );
+    }
+
+    private static void Dropped(Journaled command) =>
+        Console.WriteLine(
+            "[ClusterPlugin] wa_outbox dropped subsystem="
+                + command.Subsystem
+                + " operation="
+                + command.OperationId
+                + " (fenced)"
+        );
 
     private static void Journal(Journaled command)
     {
         lock (Sync)
         {
+            if (m_fenced)
+            {
+                Dropped(command);
+                return;
+            }
             if (m_journal == null)
             {
                 Console.WriteLine(
@@ -306,6 +372,7 @@ internal static class WaOutbox
     internal static string ResetForTest(string journal)
     {
         Interlocked.Exchange(ref m_stopTicks, long.MaxValue);
+        m_fenced = false;
         lock (Sync)
         {
             string previous = m_journal;

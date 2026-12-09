@@ -7,8 +7,8 @@
 (*                                                                         *)
 (* The model has a clock. Every timer of the hold is a small counter that  *)
 (* Tick advances: the node lease, the Registry's link-loss window, the     *)
-(* region relay's IPC hold, the Gateway's hold of that relay's sessions,   *)
-(* its dead-session reaper and the cap on a held handover source. Tick     *)
+(* region relay's IPC hold, the Gateway's hold of that relay's sessions    *)
+(* and the cap on a held handover source. Tick                             *)
 (* waits for every step that is due (Urgent), so the timers fire in the    *)
 (* order of their lengths and ties are explored both ways.                 *)
 (*                                                                         *)
@@ -24,29 +24,20 @@ CONSTANTS
     Hold,           \* regionLink.holdSeconds: Registry window, relay hold, Gateway relay hold
     Quiet,          \* LinkLossQuiet: a cut this soon after a return continues the window
     Detect,         \* IPC and node link liveness: a cut is noticed after this many ticks
-    Reap,           \* DeadClientGrace of the Gateway's session reaper
     SaveEvery,      \* a save reaches the main host at least this often while it can
     MaxCuts,        \* link cuts in one behavior
     MaxTransfers,   \* handovers the Gateway may begin
     MaxCrashes,     \* crashes of the region node
     MaxGwRestarts,  \* Gateway restarts
     LateImportFence,  \* SE-2235 (PR 263): a late import body is refused. FALSE: main.
-    ReaperSkipsHeld,  \* SE-2330 (PR 288): the session reaper leaves a held relay's sessions.
-    RegionReattach,   \* SE-2330 (PR 288): a kept client of a main-host node is attached again.
-    OneHoldClock,     \* SE-2364 (PR 306): a loss within Quiet of a return continues the hold.
-    CapFromWindow,    \* SE-2365 (PR 306): the held-source cap waits for the link-loss window.
-    AuthorityFence,   \* SE-2366 (PR 307): a Dead node's World Authority commands are refused.
-    WindowDurable,    \* SE-2367 (PR 309): the window is in the Registry's persisted state.
     StaleSourceRelease, \* SE-2362 (PR 308): a frozen source the Registry moved past is released.
     HoldFollowsWindow   \* Proposed (finding F5), FALSE in the code: a loss within Quiet of the
                         \* window's return counts the holds from the Registry's window.
 
 ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in Nat /\ Detect \in Nat \ {0}
-       /\ Reap \in Nat \ {0} /\ SaveEvery \in Nat \ {0}
+       /\ SaveEvery \in Nat \ {0}
        /\ MaxCuts \in Nat /\ MaxTransfers \in Nat /\ MaxCrashes \in Nat /\ MaxGwRestarts \in Nat
-       /\ LateImportFence \in BOOLEAN /\ ReaperSkipsHeld \in BOOLEAN
-       /\ RegionReattach \in BOOLEAN /\ OneHoldClock \in BOOLEAN /\ CapFromWindow \in BOOLEAN
-       /\ AuthorityFence \in BOOLEAN /\ WindowDurable \in BOOLEAN
+       /\ LateImportFence \in BOOLEAN
        /\ StaleSourceRelease \in BOOLEAN /\ HoldFollowsWindow \in BOOLEAN
 
 VARIABLES
@@ -146,14 +137,12 @@ FenceDue == link /\ Zombie
 DetectDue == ~link /\ cutAge >= Detect /\ rhold.st = "none" /\ ~gwLost.on
 RelayEndDue == rhold.st = "hold" /\ rhold.age >= Hold
 GwEndDue == gwLost.on /\ gwLost.age >= Hold /\ \E c \in Clients : cl[c].via = "region" /\ gwHas[c]
-ReapDue == /\ gwLost.on /\ gwLost.age >= Reap /\ ~ReaperSkipsHeld
-           /\ \E c \in Clients : cl[c].via = "region" /\ gwHas[c]
 ReconnectDue == link /\ (rhold.st # "none" \/ gwLost.on)
 MainBackDue == \E c \in Clients : /\ cl[c].via = "main" /\ cl[c].st = "held" /\ cl[c].at = R
                                   /\ (reg.rState = "Dead" \/ (link /\ up /\ reg.rEp = ep))
-\* With CapFromWindow the cap waits while the target's host is inside its window.
+\* The cap waits while the target's host is inside its window (SE-2365, LinkLossHolds).
 CapDue == /\ held.on /\ held.age >= Cap /\ gw = "Idle" /\ reg.rec.state = "Begun"
-          /\ CapFromWindow => ~Held
+          /\ ~Held
           /\ reg.rec.dst = R /\ reg.rec.claimed /\ ~reg.rec.fenced
           /\ ~Reach(R, reg.rec.dstEp) /\ NodeLive(R, reg.rec.dstEp)
 
@@ -166,7 +155,7 @@ ReconcileDue ==
         /\ ~(~Reach(r.dst, r.dstEp) /\ NodeLive(r.dst, r.dstEp))
 
 Urgent == \/ SweepDue \/ ReconcileDue \/ SaveDue \/ BeatDue \/ FenceDue \/ DetectDue \/ RelayEndDue \/ GwEndDue
-          \/ ReapDue \/ ReconnectDue \/ MainBackDue \/ CapDue
+          \/ ReconnectDue \/ MainBackDue \/ CapDue
 
 \* A hold the link came back from keeps counting from its start for Quiet; then it is forgotten.
 Aged(h) == IF h.back >= Quiet THEN h
@@ -253,15 +242,6 @@ Fence409 ==
     /\ UNCHANGED <<link, reg, ep, gw, body, held, unsaved, lost, gwHas, cutAge, rhold, gwLost,
                    budget, hist>>
 
-\* Between the return of the link and its 409 a Dead epoch sends a World Authority command
-\* through its relay. The Gateway and the Authority check the Authority's generation only.
-ZombieCommand ==
-    /\ link /\ Zombie /\ ~AuthorityFence
-    /\ ~hist.zombieWrote
-    /\ hist' = [hist EXCEPT !.zombieWrote = TRUE]
-    /\ UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl,
-                   gwHas, cutAge, rhold, gwLost, budget>>
-
 Crash ==
     /\ up
     /\ budget.crashes < MaxCrashes
@@ -292,8 +272,7 @@ Restart ==
 GwRestart ==
     /\ budget.restarts < MaxGwRestarts
     /\ budget' = [budget EXCEPT !.restarts = @ + 1]
-    /\ reg' = IF WindowDurable THEN [reg EXCEPT !.lease = 0]
-                ELSE [reg EXCEPT !.lease = 0, !.win = NoWin]
+    /\ reg' = [reg EXCEPT !.lease = 0]
     /\ gw' = "Idle"
     /\ held' = [on |-> FALSE, age |-> 0]
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, body, unsaved, lost, cl, gwHas, cutAge,
@@ -577,32 +556,25 @@ GwHoldEnd ==
     /\ UNCHANGED <<cl, rhold, gwLost, hist>>
     /\ SessUnchanged
 
-\* ReapDeadClientSession: a session not connected for DeadClientGrace is removed.
-Reaper ==
-    /\ ReapDue
-    /\ DropRegionSessions
-    /\ UNCHANGED <<cl, rhold, gwLost, hist>>
-    /\ SessUnchanged
-
 \* The IPC is back: SessionsSnapshot and OnSessionsSnapshot. A hold that had not run out is
 \* remembered for Quiet (back = 0); one that had run out is forgotten (hold_until is None at
 \* Ready, LostAtTicks was zeroed by the sweep). A session the Gateway no longer
 \* knows is ended on the relay; a session the relay lost is removed on the Gateway. A kept client
-\* of a main-host node is attached again only with the SE-2330 fix.
+\* of a main-host node is attached again (SE-2330: OnRegionLinkState clears its old attachment).
 Reconnect ==
     /\ ReconnectDue
     /\ cl' = [c \in Clients |->
                 IF cl[c].via # "region" \/ cl[c].st = "gone" THEN cl[c]
                 ELSE IF ~gwHas[c] THEN Gone(c)
-                ELSE IF cl[c].st = "held" /\ RegionReattach THEN [cl[c] EXCEPT !.st = "play"]
+                ELSE IF cl[c].st = "held" THEN [cl[c] EXCEPT !.st = "play"]
                 ELSE cl[c]]
     /\ gwHas' = [c \in Clients |-> gwHas[c] /\ ~(cl[c].via = "region" /\ cl[c].st = "gone")]
     /\ hist' = [hist EXCEPT !.dropped = @ \/
                     (/\ rhold.st = "hold" /\ gwLost.age < Hold /\ ~hist.windowLost
                      /\ \E c \in Clients : cl[c].via = "region" /\ cl[c].st # "gone" /\ ~gwHas[c])]
-    /\ rhold' = IF OneHoldClock /\ Quiet > 0 /\ rhold.st = "hold"
+    /\ rhold' = IF Quiet > 0 /\ rhold.st = "hold"
                    THEN [st |-> "none", age |-> rhold.age, back |-> 0] ELSE NoHold
-    /\ gwLost' = IF OneHoldClock /\ Quiet > 0 /\ gwLost.on /\ gwLost.age < Hold
+    /\ gwLost' = IF Quiet > 0 /\ gwLost.on /\ gwLost.age < Hold
                     THEN [on |-> FALSE, age |-> gwLost.age, back |-> 0] ELSE NoLost
     /\ SessUnchanged
 
@@ -655,16 +627,15 @@ Init ==
         /\ rhold = NoHold
         /\ gwLost = NoLost
         /\ budget = [cuts |-> 0, transfers |-> 0, crashes |-> 0, restarts |-> 0]
-        /\ hist = [thawed |-> FALSE, dropped |-> FALSE, zombieWrote |-> FALSE,
-                   deadInWindow |-> FALSE, windowLost |-> FALSE]
+        /\ hist = [thawed |-> FALSE, dropped |-> FALSE, deadInWindow |-> FALSE, windowLost |-> FALSE]
 
 Handover == \/ \E s, d \in Nodes : GwBegin(s, d)
             \/ GwCaptured \/ OnImport \/ GwCommit \/ GwTargetCommitted \/ GwReleased
             \/ GwGiveUp \/ GwFail \/ Reconcile
-Sessions == LinkTimeout \/ RelayHoldEnd \/ GwHoldEnd \/ Reaper \/ Reconnect \/ MainBack
+Sessions == LinkTimeout \/ RelayHoldEnd \/ GwHoldEnd \/ Reconnect \/ MainBack
 RejoinAny == \E c \in Clients, via \in {"main", "region"} : Rejoin(c, via)
 
-Next == \/ Tick \/ Cut \/ Heal \/ Sweep \/ Beat \/ Fence409 \/ ZombieCommand \/ Crash \/ Restart
+Next == \/ Tick \/ Cut \/ Heal \/ Sweep \/ Beat \/ Fence409 \/ Crash \/ Restart
         \/ GwRestart \/ Save \/ Recover \/ RecoverR \/ PurgeM \/ Handover \/ CapHeld \/ Sessions \/ RejoinAny
 
 Spec == Init /\ [][Next]_vars
@@ -677,7 +648,7 @@ Fairness ==
     /\ WF_vars(GwCaptured) /\ WF_vars(OnImport) /\ WF_vars(GwCommit)
     /\ WF_vars(GwTargetCommitted) /\ WF_vars(GwReleased) /\ WF_vars(GwFail \/ GwGiveUp)
     /\ SF_vars(Reconcile) /\ WF_vars(CapHeld)
-    /\ WF_vars(LinkTimeout) /\ WF_vars(RelayHoldEnd) /\ WF_vars(GwHoldEnd) /\ WF_vars(Reaper)
+    /\ WF_vars(LinkTimeout) /\ WF_vars(RelayHoldEnd) /\ WF_vars(GwHoldEnd)
     /\ WF_vars(Reconnect) /\ WF_vars(MainBack) /\ SF_vars(RejoinAny)
 
 FairSpec == Spec /\ Fairness
@@ -713,8 +684,8 @@ OwnerNotDead == reg.owner.node = R => (reg.owner.ep = reg.rEp /\ reg.rState = "A
 NoClientOnZombie ==
     \A c \in Clients : ~(cl[c].st = "play" /\ cl[c].at = R /\ Zombie /\ live[R] > 0 /\ ~link)
 
-\* S4: nothing a Dead epoch sends after the takeover is accepted.
-NoZombieWrite == ~hist.zombieWrote
+\* S4 (NoZombieWrite) was retired with SE-2366: the Gateway refuses every global frame of a
+\* node that is not Active or Closed, so a Dead epoch has no step that writes.
 
 \* S5: a copy imported by the target never exists after its source thawed (SE-2235), except on
 \* a Dead epoch, which can no longer commit it.

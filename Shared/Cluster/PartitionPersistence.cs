@@ -4971,6 +4971,7 @@ internal sealed partial class PartitionPersistence
                 );
                 m_fenced = true;
                 m_disconnectForFence = true;
+                WaOutbox.Fence("registry epoch fenced"); // SE-2366
                 lock (m_owned)
                     foreach (
                         KeyValuePair<ulong, uint> partition in m_owned
@@ -5181,6 +5182,7 @@ internal sealed partial class PartitionPersistence
         ClusterRuntime.SetNodeState("Failed", reason);
         m_fenced = true;
         m_disconnectForFence = true;
+        WaOutbox.Fence(reason); // SE-2366
         lock (m_owned)
             foreach (
                 KeyValuePair<ulong, uint> partition in m_owned

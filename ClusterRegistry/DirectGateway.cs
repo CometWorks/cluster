@@ -5550,6 +5550,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             else
             {
+                // SE-2366: only a live node talks to the World Authority. A node declared Dead (a region host cut off
+                // past its hold window, whose partitions were recovered from saves) still runs until its heartbeat
+                // learns of the fence, and its outbox resends the commands of the whole cut when the link returns:
+                // payments and settlements of a timeline the takeover rolled back. A draining (Closed) node still asks.
+                if (source.State is not (NodeState.Active or NodeState.Closed))
+                    throw new InvalidDataException(
+                        $"Global frame from {source.Node} epoch {source.Epoch}, which is {source.State}"
+                    );
                 // SE-2096: a World Authority swap holds the regular nodes' frames for it.
                 if (
                     origin == source.Node
@@ -12918,7 +12926,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             HeldSourceCapOverride
             ?? (HeldSourceFloor > registry.LeaseTtl ? HeldSourceFloor : registry.LeaseTtl);
         TimeSpan held = now - since;
-        if (held >= cap)
+        // SE-2365: inside the link-loss window of the target's host the window decides. Its end declares the target
+        // Dead and the next pass aborts and thaws; a return inside it lets the handover finish.
+        bool window =
+            held >= cap && registry.LinkLossHolds(handover.TargetNode, handover.TargetEpoch);
+        if (held >= cap && !window)
         {
             if (
                 registry.DeclareDead(
@@ -12943,7 +12955,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             Console.WriteLine(
                 $"Partition {handover.Partition} stays frozen on {handover.SourceNode}: the target {handover.TargetNode} epoch "
                     + $"{handover.TargetEpoch} claimed handover {handover.Id} and cannot be reached; held {held.TotalSeconds:F0} s of "
-                    + $"{cap.TotalSeconds:F0} s, then the target is declared dead and the source thaws"
+                    + (
+                        window
+                            ? $"{cap.TotalSeconds:F0} s, waiting for the link-loss window of the target's host (SE-2365)"
+                            : $"{cap.TotalSeconds:F0} s, then the target is declared dead and the source thaws"
+                    )
             );
         }
     }

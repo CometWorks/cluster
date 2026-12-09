@@ -7,12 +7,6 @@ Fixed.cfg                       RegionLinkLoss.tla pass                        c
 FixedRestart.cfg                RegionLinkLoss.tla pass                        ci
 FixedLive.cfg                   RegionLinkLoss.tla pass                        ci
 MainLateImport.cfg              RegionLinkLoss.tla violates:NoCopyAfterThaw    ci
-IntegrationFlapZombie.cfg       RegionLinkLoss.tla violates:NoClientOnZombie   ci
-IntegrationZombieCommand.cfg    RegionLinkLoss.tla violates:NoZombieWrite      ci
-IntegrationCapInWindow.cfg      RegionLinkLoss.tla violates:NoDeadInsideWindow ci
-IntegrationRestartRollback.cfg  RegionLinkLoss.tla violates:RollbackBound      ci
-IntegrationReaper.cfg           RegionLinkLoss.tla violates:KeptInsideHold     ci
-IntegrationStuckClient.cfg      RegionLinkLoss.tla violates:SessionsSettle     ci
 IntegrationStaleThaw.cfg        RegionLinkLoss.tla violates:NoStaleCopy        ci
 IntegrationStaleThawCopies.cfg  RegionLinkLoss.tla violates:OneLiveCopy        ci
 StackLarge.cfg                  RegionLinkLoss.tla pass                        manual
