@@ -364,8 +364,10 @@ owner's copy") unless one of them is the WA's acceptor or an owner of its own co
 the WA as an Update). A request without owners (journaled before the change) is compared by its
 first owner. The model's single-owner check `wa.acc = claim[m.n]` is that rule; the `SettleByOwner`
 switch and the two configurations are gone, and `ContractsMain.cfg` and `ContractsAsync.cfg` check
-C4. Settle is the same function on the integration branch, so its Async mode gets the fix when it
-takes `main`. Confirmed on a rig by `P3-CON-OWNER` (`Test/scenarios_contracts.py`).
+C4. In Async mode (SE-2209) the refused node has already run the transition on its copy; nothing
+pays, because the legs wait for the answer, and `ContractLedger.Apply` puts the WA's active copy
+back once no settlement of it is admitted, in flight or unanswered there (`NodeRefresh` with
+`Seen`). Confirmed on a rig by `P3-CON-OWNER` (`Test/scenarios_contracts.py`).
 
 **Not filed: an Accept handled after its Withdraw.** `ContractsMainLateAccept.cfg`, L3. After two
 unanswered attempts the node refuses the activation and sends a `Withdraw`. If the WA handles the
