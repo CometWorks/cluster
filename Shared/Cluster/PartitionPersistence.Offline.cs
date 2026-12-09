@@ -460,6 +460,8 @@ internal sealed partial class PartitionPersistence
             && WreckageCleaner.BeforeOffline(best, this, "before offline", mayEmpty: true)
                 + BotShipCleaner.BeforeOffline(best, this, m_partitions)
                 == 0
+            // SE-2202: the freeze's WA clock sample comes first, off the game thread; the sweep runs again when it is in.
+            && AccountingClock.EnsureFresh(arrived: () => m_nextOfflineSweep = DateTime.MinValue)
         )
             BeginOffline(best, now);
     }

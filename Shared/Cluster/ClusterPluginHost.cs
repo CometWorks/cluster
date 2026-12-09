@@ -50,9 +50,10 @@ public static class ClusterPluginHost
         foreach (var metadata in sdk.GetCustomAttributes<AssemblyMetadataAttribute>())
             if (metadata.Key == PluginSdkContract.Key)
                 contract = metadata.Value;
-        if (contract != null && !PluginSdkContract.IsSatisfiedBy(contract))
+        // SE-2282: contract 1.2 (the shared store) is needed, which no Magnetar from before the contract has.
+        if (contract == null || !PluginSdkContract.IsSatisfiedBy(contract))
             throw new InvalidOperationException(
-                $"Cluster needs PluginSdk contract {PluginSdkContract.Required}, but Magnetar has {contract}. Use a Magnetar and a cluster release with compatible PluginSdk contracts."
+                $"Cluster needs PluginSdk contract {PluginSdkContract.Required}, but Magnetar has {contract ?? "none"}. Use a Magnetar and a cluster release with compatible PluginSdk contracts."
             );
         // Magnetar releases before the contract: the version and the types tell.
         if (

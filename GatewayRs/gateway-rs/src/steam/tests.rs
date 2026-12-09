@@ -187,12 +187,12 @@ fn setup_with_hold(name: &str, join_hold: Duration) -> (Registry, SteamWorker<Fa
     listener.bind(&SockAddr::unix(&path).unwrap()).unwrap();
     listener.listen(1).unwrap();
     let (tx, inbound) = crossbeam_channel::unbounded();
-    let sender = ipc::start(path, "test".into(), tx);
+    let sender = ipc::start(ipc::LinkOptions::local(path), "test".into(), tx);
     let (peer, _) = listener.accept().unwrap();
     peer.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
     let registry = Registry { peer, _listener: listener, _inbound: inbound, dir };
     registry.expect(types::HELLO).unwrap();
-    registry.peer.send(&ipc::encode(types::HELLO, 0, br#"{"version":2,"role":"registry","build":"t"}"#)).unwrap();
+    registry.peer.send(&ipc::encode(types::HELLO, 0, format!(r#"{{"version":{},"role":"registry","build":"t"}}"#, ipc::VERSION).as_bytes())).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     while !sender.connected() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
