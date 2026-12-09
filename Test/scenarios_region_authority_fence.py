@@ -16,6 +16,13 @@ WA applied the rolled-back timeline's credits. With it:
 - the World Authority's balance after the return equals the balance before the cut;
 - the Gateway refused node-2's frames as from a Dead node;
 - node-2's outbox logged the fence and dropped what it held.
+
+SE-2445 adds terrain: node-2 also writes one voxel cube of an asteroid every 2 s, during the cut and after the return,
+as a player mining there would. Its voxel outbox held those entries and sent them when the link returned, and a World
+Authority that checked only its own generation appended them: the rolled-back timeline's terrain reached the world.
+With the fix the World Authority's journal of the asteroid has no entry it did not have before the cut, node-1 (main
+host) still has the cube as it was, and node-2's entries were refused (``voxel-epoch-fenced``) or dropped at the fence.
+The World Authority holds no voxel maps, so the cube is compared on node-1.
 """
 
 from __future__ import annotations
@@ -39,6 +46,11 @@ START_BALANCE = 1000
 STEP = 100
 FENCE = r"registry epoch fenced|registry rejection is terminal|node admission failed terminally|registration heartbeat rejected"
 REFUSED = r"Rejected global-state frame: Global frame from node-2 epoch \d+, which is Dead"
+VOXEL_REFUSED = r"voxel journal append refused: voxel-epoch-fenced: node node-2"
+VOXEL_DROPPED = r"voxel_outbox fenced: dropped|voxel_outbox dropped operation="
+ASTEROID = 2_000_000
+CUBE = (16, 16, 16)
+CUBE_SIZE = 32
 
 
 def _try(function, default=None):
@@ -79,6 +91,29 @@ def p2_region_authority_fence(bench) -> None:
         rows = answer.get("data", answer).get("linkLoss") or []
         return next((row for row in rows if row.get("host") == host), {})
 
+    # SE-2445: the node's voxel outbox keeps the writing epoch across a restart and drops everything at a fence.
+    selftest = _try(lambda: bench.cluster.node("node-1", "/self-test?section=voxel-outbox-fence"), {}) or {}
+    bench.check(
+        "SE-2445: node self-test voxel-outbox-fence",
+        selftest.get("ok") is True and selftest.get("ran") == ["voxel-outbox-fence"],
+        json.dumps(selftest)[:300],
+    )
+    # SE-2445: an asteroid every node holds, and the WA's hash of the cube node-2 writes during the cut.
+    storage = bench.cluster.node(
+        "wa-1", f"/voxel-test-spawn-asteroid?x={ASTEROID}&y={ASTEROID}&z={ASTEROID}&radius=60&seed=23", "POST"
+    )["name"]
+    cube = f"storage={storage}&x={CUBE[0]}&y={CUBE[1]}&z={CUBE[2]}&size={CUBE_SIZE}"
+
+    def cube_hash(node: str):
+        return _try(lambda: bench.cluster.node(node, f"/voxel-range-hash?{cube}", timeout=10).get("hash"))
+
+    def journal_tail():
+        answer = _try(lambda: bench.cluster.node("wa-1", "/voxel-journal-tails", timeout=10))
+        return None if answer is None else (answer.get("tails") or {}).get(storage, 0)
+
+    wait_until(lambda: cube_hash(REGION_NODE) and cube_hash("node-1"), 180, "the asteroid on node-2 and node-1")
+    terrain = cube_hash("node-1")
+    tail = journal_tail()
     owner = 940000000000000000 + random.randrange(32768)
     bench.cluster.node("node-1", f"/banking-test-create?ownerId={owner}&balance={START_BALANCE}", "POST")
     wait_until(
@@ -94,6 +129,7 @@ def p2_region_authority_fence(bench) -> None:
         f"'http://{control}/cluster/banking-test-change?ownerId={owner}&amount={STEP}'"
     )
     applied = {"cut": 0, "gap": 0}
+    mined = {"cut": 0, "gap": 0}
     phase = {"name": "cut"}
     stop = threading.Event()
 
@@ -102,9 +138,18 @@ def p2_region_authority_fence(bench) -> None:
             answer = _try(lambda: multiregion.ssh(config, change, timeout=20, check=False), "")
             if '"success":true' in (answer or "").replace(" ", ""):
                 applied[phase["name"]] += 1
+            content = 30 + (sum(mined.values()) * 37) % 200
+            write = (
+                f"curl -s -m 5 -X POST --data '' -H {shlex.quote('Authorization: Bearer ' + token)} "
+                f"'http://{control}/cluster/voxel-test-write?{cube}&content={content}&material=1'"
+            )
+            answer = _try(lambda: multiregion.ssh(config, write, timeout=20, check=False), "")
+            if '"hash"' in (answer or ""):
+                mined[phase["name"]] += 1
             stop.wait(2)
 
     refused0 = len(_lines(bench, "gateway", REFUSED))
+    voxel_refused0 = len(_lines(bench, "wa-1", VOXEL_REFUSED))
     started = time.time()
     timings: dict = {}
     netem.cut(config, True)
@@ -138,6 +183,10 @@ def p2_region_authority_fence(bench) -> None:
     after = balance("wa-1")
     refused = _lines(bench, "gateway", REFUSED)[refused0:]
     dropped = _lines(bench, REGION_NODE, r"wa_outbox fenced: dropping|wa_outbox dropped ")
+    terrain_after = cube_hash("node-1")
+    tail_after = journal_tail()
+    voxel_refused = _lines(bench, "wa-1", VOXEL_REFUSED)[voxel_refused0:]
+    voxel_dropped = _lines(bench, REGION_NODE, VOXEL_DROPPED)
     result = {
         "owner": owner,
         "before": START_BALANCE,
@@ -148,6 +197,14 @@ def p2_region_authority_fence(bench) -> None:
         "refusedSample": refused[:2],
         "dropped": dropped[:3],
         "fenced": (fenced or [])[-1:],
+        "minedOnNode2": mined,
+        "terrainBefore": terrain,
+        "terrainAfter": terrain_after,
+        "journalTailBefore": tail,
+        "journalTailAfter": tail_after,
+        "voxelRefused": len(voxel_refused),
+        "voxelRefusedSample": voxel_refused[:2],
+        "voxelDropped": voxel_dropped[:3],
     }
     bench.record("authority-fence", result)
     bench.check(
@@ -169,7 +226,34 @@ def p2_region_authority_fence(bench) -> None:
     )
     bench.check("node-2's outbox dropped its commands at the fence", bool(dropped), json.dumps(result))
     bench.check("[INFO] the Gateway refused node-2's frames as from a Dead node", True, f"{len(refused)} refused")
-    bench.exercised(**timings, changesDuringCut=applied["cut"], changesAfterReturn=applied["gap"])
+    bench.check(
+        "node-2 wrote the cube while it was cut off (else the terrain rows prove nothing)",
+        mined["cut"] > 0,
+        json.dumps(result),
+    )
+    bench.check(
+        "SE-2445: the WA's journal of the asteroid gained no entry from the cut-off node",
+        tail is not None and tail_after == tail,
+        json.dumps(result),
+    )
+    bench.check(
+        "SE-2445: node-1's cube after the return equals the one before the cut",
+        terrain is not None and terrain_after == terrain,
+        json.dumps(result),
+    )
+    bench.check(
+        "SE-2445: node-2's voxel entries were refused by the WA or dropped at the fence",
+        bool(voxel_refused or voxel_dropped),
+        json.dumps(result),
+    )
+    bench.exercised(
+        **timings,
+        changesDuringCut=applied["cut"],
+        changesAfterReturn=applied["gap"],
+        cubesDuringCut=mined["cut"],
+        cubesAfterReturn=mined["gap"],
+        voxelRefused=len(voxel_refused),
+    )
 
 
 p2_region_authority_fence.regular_nodes = 3
@@ -177,7 +261,8 @@ p2_region_authority_fence.regular_nodes = 3
 SCENARIOS_REGION_AUTHORITY_FENCE = {
     "P2-REGION-AUTHORITY-FENCE": (
         p2_region_authority_fence,
-        "SE-2366: a region node's balance changes during a cut past the window never reach the ledger",
+        "SE-2366/SE-2445: a region node's balance changes and voxel edits during a cut past the window never reach "
+        "the ledger or the world",
         "2",
     ),
 }

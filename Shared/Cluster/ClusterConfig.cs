@@ -38,6 +38,12 @@ public static class ClusterConfig
         // writes statics that overlapping builds corrupt (SE-1230, SE-1231, SE-1313); N>1 overlaps them
         // as vanilla's parallel world load does (faster for big partitions, not safe for such code).
         ["import.stageWorkers"] = "1",
+        // SE-2331: how many staged builds of plain grids (only base-game code in their Init, see PlainBuild) may run
+        // at once, beside the one-at-a-time builds of everything else. Up to 1 = off: every build takes its turn.
+        ["import.stagePlainWorkers"] = "1",
+        // Harmony ids, comma separated, of plugins whose patches may run on several builders at once. Performance:
+        // its patch on MyCubeGrid.AddCubeBlock only invalidates a conveyor cache behind a reader-writer lock.
+        ["import.stagePlainTrusted"] = "Performance",
         // T-0392, staged only: 0 = activate every staged entity in ONE game-thread frame (as before);
         // N>0 = at most N per frame (whole physical groups: rotor/piston/connector/landing gear never
         // split, a larger group is one frame), then a final frame for partition adopt, the remaining
@@ -406,6 +412,10 @@ public static class ClusterConfig
         // The bots of cleanup.botSteamIds are no visitors (SE-2481), here and for the unowned rule below.
         // The sweep runs every sweepSeconds; 0 = no removals (the census and its unvisited counts keep running).
         // unvisitedMinutes 0 = no NPC grid is removed (#1379; it used to mean "at once").
+        // A run number for EconomyStations: above the run the World Authority's world records, it drops every NPC
+        // trade station not yet built and lets vanilla place them again around the planets loaded now (a world whose
+        // planets came after its factions has deep-space stations only, ~1,000 km from anyone). 0 = never.
+        ["economy.regenerateStations"] = "0",
         ["npc.sweepSeconds"] = "60",
         ["npc.unvisitedMinutes"] = "30",
         ["npc.visitRadius"] = "auto",
@@ -498,6 +508,13 @@ public static class ClusterConfig
         // SE-2326: the same before the node serves (its startup catch-up): nothing plays on it yet, so larger slices
         // finish the replay sooner. A 27k-entry replay took 77 s of apply in 8 ms slices.
         ["voxel.applyCatchUpMs"] = "50",
+        // SE-2326: bytes per second on the wire (compressed) the voxel journal fetches of a REGION host may use in all,
+        // 0 = no cap; main host nodes fetch over loopback and are never capped. The host's nodes that are behind split it
+        // (the Registry counts them, RegionFetchShare), so one node starting alone uses all of it. 5 MiB/s is the
+        // journal total the multi-region rehearsal's start ran at with no loss (five nodes at 1 MiB/s, 6-10 MB/s on the
+        // tunnel in all); 12-27 MB/s lost 10-35%. A late-day live journal (3.4 GB, about 300 MB compressed) takes a lone
+        // starter about a minute. Read per fetch.
+        ["voxel.regionFetchBytesPerSecond"] = "5242880",
         // SE-2326: how long a node whose voxel replica is behind the World Authority (more than 64 entries, a storage not
         // drained yet, or an asteroid not loaded yet) holds back its recovery claims so a caught-up node takes them.
         // After this it claims anyway.
@@ -780,6 +797,14 @@ public static class ClusterConfig
         "bridge.removeFactions",
     };
 
+    // SE-2331: comma lists of Harmony ids (free text, they often hold dots); trimmed, blanks dropped, empty allowed.
+    // Without this set import.stagePlainTrusted fell through to the integer branch, its own default was refused and
+    // the node self-test and every read-back-and-PUT of a node's config failed.
+    private static readonly HashSet<string> HarmonyIds = new HashSet<string>
+    {
+        "import.stagePlainTrusted",
+    };
+
     internal static string Normalize(string key, string value)
     {
         string fallback = Defaults[key];
@@ -834,6 +859,14 @@ public static class ClusterConfig
             }
             return string.Join(",", tags);
         }
+        if (HarmonyIds.Contains(key))
+            return string.Join(
+                ",",
+                (value ?? string.Empty)
+                    .Split(',')
+                    .Select(id => id.Trim())
+                    .Where(id => id.Length > 0)
+            );
         if (Lists.TryGetValue(key, out string[] words))
         {
             List<string> items = new List<string>();

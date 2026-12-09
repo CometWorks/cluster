@@ -486,11 +486,34 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
         # PluginSdk's PluginStorage (T-0256). Optional: the nodes span hosts, so only the operator knows a
         # path that is the same shared mount on every one. Without it, plugins asking for shared storage
         # get an error instead of a directory only their own node sees.
+        shared = None
         if spec.get("sharedStorageRoot"):
             shared = Path(spec["sharedStorageRoot"])
             if not shared.is_absolute():
                 raise ValueError("sharedStorageRoot must be an absolute path")
             plain_path(shared)
+        # SE-2282: with storageListen the Gateway host runs the storage service (the "storage" entry below) on
+        # that address, and every node's plugins reach their shared data through it. The directory itself then
+        # exists on the Gateway host only (sharedStorageRoot, default <runRoot>/plugin-shared), so only that
+        # host's nodes also get it as a path, for plugins that still read files.
+        storage = None
+        if spec.get("storageListen"):
+            listen = spec["storageListen"]
+            address = ipaddress.ip_address(listen.rpartition(":")[0].strip("[]"))
+            if address.is_unspecified or not any(address in ipaddress.ip_network(n) for n in spec["internalNetworks"]) and not address.is_loopback:
+                raise ValueError("storageListen must be an address inside internalNetworks")
+            environment["CLUSTER_STORAGE"] = "tcp://" + listen
+            if host_id == spec["gatewayHost"]:
+                shared = shared or run / "plugin-shared"
+                listens = ["--listen", listen] + ([] if address.is_loopback else ["--listen", f"127.0.0.1:{endpoint(listen)}"])
+                storage = {"executable": "Package/gateway-rs/cluster-storage", "workingDirectory": "{runRoot}",
+                    "arguments": ["serve", "--root", str(shared), *listens, "--registry", "http://" + spec["gatewayControl"],
+                                  *(part for network in spec["internalNetworks"] for part in ("--allow", network))],
+                    "environment": {}, "secretEnvironment": {"CLUSTER_STORAGE_TOKEN": join_ref},
+                    "reservedPorts": [endpoint(listen)]}
+            else:
+                shared = None
+        if shared:
             environment["CLUSTER_SHARED_ROOT"] = str(shared)
         if layout and layout["linkMtu"]:
             environment["CLUSTER_LINK_MTU"] = str(layout["linkMtu"])
@@ -637,7 +660,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
             "files": [{"path": file, "sha256": pin["sha256"]} for file, pin in pins["files"].items()],
             "configFiles": [{"path": file, "sha256": sha} for file, sha in inventory(staging).items()],
             "nodes": descriptions, "gateway": gateway, "requiredHosts": sorted(hosts),
-            **({"relay": relay} if relay else {})}
+            **({"relay": relay} if relay else {}), **({"storage": storage} if storage else {})}
         write_json(staging / "bundle.json", bundle)
         if destination.exists():
             if inventory(staging) != inventory(destination):

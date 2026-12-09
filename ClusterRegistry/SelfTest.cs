@@ -236,6 +236,7 @@ internal static partial class SelfTest
         ("plugin-services", TestPluginServices),
         ("global-route", TestGlobalRoute),
         ("authority-fence", TestAuthorityFence),
+        ("voxel-epoch-fence", TestVoxelEpochFence),
         ("wa-standby", TestStandby),
         ("gateway-swap", TestGatewaySwap),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
@@ -261,9 +262,11 @@ internal static partial class SelfTest
         ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
         ("region-link-continuation", TestRegionLinkContinuation),
         ("region-relay-steam", TestRegionRelaySteam),
+        ("region-relay-same-players", TestRegionRelaySamePlayers),
         ("region-want", TestRegionWant),
         ("region-tier", TestRegionTier),
         ("region-overload", TestRegionOverload),
+        ("region-keep-players", TestRegionKeepPlayers),
         ("player-regions", TestPlayerRegions),
         ("region-scenario", TestRegionScenario),
         ("region-reserve", TestRegionReserveMath),
@@ -394,6 +397,7 @@ internal static partial class SelfTest
         ("handover-late-import", TestHandoverLateImportFenced),
         ("handover-adopt-on-ready", TestHandoverAdoptOnReady),
         ("handover-cut-keeps-client", TestHandoverCutKeepsClient),
+        ("handover-persistence-fail-closed", TestHandoverPersistenceFailClosed),
         ("handover-crew-adopts", TestHandoverCrewAdopts),
         ("handover-crew-switch-parallel", TestHandoverCrewSwitchParallel),
         ("capture-gzip", TestCaptureGzip),
@@ -416,6 +420,7 @@ internal static partial class SelfTest
         ("handover-reconcile-stale-source", TestHandoverReconcileStaleSource),
         ("handover-reconcile-reregistered", TestHandoverReconcileReregistered),
         ("handover-reconcile-held-lease", TestHandoverReconcileHeldLease),
+        ("stale-source-release", TestStaleSourceRelease),
         ("live-process-hold", TestLiveProcessHold),
         ("live-process-hold-recovery", TestLiveProcessHoldRecovery),
         ("live-process-hold-host-store", TestLiveProcessHoldHostStore),
@@ -9093,11 +9098,18 @@ internal static partial class SelfTest
                 _socket.Send(frame);
         }
 
-        public RelayIpcMessage Read(ushort wanted, Func<RelayIpcMessage, bool>? match = null)
+        public RelayIpcMessage Read(ushort wanted, Func<RelayIpcMessage, bool>? match = null) =>
+            Read(wanted, match, 10);
+
+        public RelayIpcMessage Read(
+            ushort wanted,
+            Func<RelayIpcMessage, bool>? match,
+            double seconds
+        )
         {
             byte[] buffer = new byte[RelayIpcServer.MaximumMessage];
             Stopwatch waited = Stopwatch.StartNew();
-            while (waited.Elapsed < TimeSpan.FromSeconds(10))
+            while (waited.Elapsed < TimeSpan.FromSeconds(seconds))
             {
                 int read = _socket.Receive(buffer);
                 var message = new RelayIpcMessage(

@@ -2847,6 +2847,7 @@ internal sealed partial class PartitionPersistence
                     m_endpoint
                 );
                 m_nodeEpoch = node.RootElement.GetProperty("Epoch").GetInt64();
+                ClusterRuntime.IdentifySharedStore(m_nodeEpoch);
             }
             catch (Exception exception)
             {
@@ -3057,8 +3058,8 @@ internal sealed partial class PartitionPersistence
         ReportUnregisteredFinals(client);
         // T-0053: do not announce Serving while the voxel replica is still replaying the journal.
         // Partitions imported onto un-edited terrain fall through it. Bounded, fails open.
-        // SE-2326: the timeout counts from the last progress, so a long replay is waited for, up to
-        // CLUSTER_VOXEL_CATCHUP_MAX_SECONDS in all; a World Authority that answers nothing still fails it open.
+        // SE-2326: the timeout counts from the last progress, so a replay that is still arriving (a region node's,
+        // under voxel.regionFetchBytesPerSecond) is waited for, up to CLUSTER_VOXEL_CATCHUP_MAX_SECONDS in all.
         VoxelJournalService.Instance?.WaitForCatchUp(
             TimeSpan.FromSeconds(EnvSeconds("CLUSTER_VOXEL_CATCHUP_SECONDS", 120)),
             TimeSpan.FromSeconds(EnvSeconds("CLUSTER_VOXEL_CATCHUP_MAX_SECONDS", 1200))
@@ -3620,6 +3621,17 @@ internal sealed partial class PartitionPersistence
         return live;
     }
 
+    private static double EnvSeconds(string name, double fallback) =>
+        double.TryParse(
+            Environment.GetEnvironmentVariable(name),
+            NumberStyles.Float,
+            CultureInfo.InvariantCulture,
+            out double seconds
+        )
+        && seconds >= 0
+            ? seconds
+            : fallback;
+
     private void ReplicationLoop(HttpClient client)
     {
         while (!m_fenced && !m_exitRequested)
@@ -3902,17 +3914,6 @@ internal sealed partial class PartitionPersistence
             && OfflineCompensation.ContentReady
             && SessionClockPatch.AppliedOffsetMilliseconds == TimeOfDayService.OffsetMilliseconds;
 
-    private static double EnvSeconds(string name, double fallback) =>
-        double.TryParse(
-            Environment.GetEnvironmentVariable(name),
-            NumberStyles.Float,
-            CultureInfo.InvariantCulture,
-            out double seconds
-        )
-        && seconds >= 0
-            ? seconds
-            : fallback;
-
     private DateTime m_voxelBehindSince = DateTime.MaxValue;
 
     /// <summary>
@@ -4067,11 +4068,7 @@ internal sealed partial class PartitionPersistence
     /// catalogued (<see cref="ReleaseEmptyRecoveries"/>), and the registry reaps the row. Game thread, right after the
     /// close (the closing grid is out of the census already). Null when queued, else why not.
     /// </summary>
-    internal string ReleaseEmptied(
-        ulong partition,
-        string cause,
-        string ticket = "#1334"
-    )
+    internal string ReleaseEmptied(ulong partition, string cause, string ticket = "#1334")
     {
         string blocker = EmptyReleaseBlocker(partition);
         if (blocker != null)
@@ -4604,6 +4601,8 @@ internal sealed partial class PartitionPersistence
                             + (VoxelJournalService.Instance?.PendingApplies ?? 0),
                         // T-0059: registry Active is set at registration; placement must wait for Serving.
                         Serving = ClusterRuntime.IsServing,
+                        // SE-2326: the region host's journal budget is split among its nodes that are behind.
+                        VoxelBehind = VoxelJournalService.Instance?.Behind ?? false,
                         DeploymentRevision = NodeProcessIdentity.Revision,
                         ConfigurationVerified = NodeProcessIdentity.Verified,
                         ConfigurationFailure = NodeProcessIdentity.Failure,
@@ -4972,6 +4971,8 @@ internal sealed partial class PartitionPersistence
                 m_fenced = true;
                 m_disconnectForFence = true;
                 WaOutbox.Fence("registry epoch fenced"); // SE-2366
+                ClusterRuntime.FenceSharedStore("registry epoch fenced"); // SE-2446
+                VoxelJournalService.Instance?.FenceOutbox("registry epoch fenced"); // SE-2445
                 lock (m_owned)
                     foreach (
                         KeyValuePair<ulong, uint> partition in m_owned
@@ -5183,6 +5184,8 @@ internal sealed partial class PartitionPersistence
         m_fenced = true;
         m_disconnectForFence = true;
         WaOutbox.Fence(reason); // SE-2366
+        ClusterRuntime.FenceSharedStore(reason); // SE-2446
+        VoxelJournalService.Instance?.FenceOutbox(reason); // SE-2445
         lock (m_owned)
             foreach (
                 KeyValuePair<ulong, uint> partition in m_owned

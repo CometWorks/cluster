@@ -228,6 +228,18 @@ starts the dwell too.
 | `RegionConfirmSeconds` (D) | 0 | 120 |
 | `RegionMinDwellSeconds` (M) | 0 | 600 |
 | `RegionIgnoreClientIdsFrom`/`To` | sebot range | sebot range |
+| `RegionKeepPlayers` | false | false |
+| `RegionKeepPlayersMaxLoad` | 900000 | 900000 |
+
+`RegionKeepPlayers` ([SE-2268](https://tasks.cometworks.se/tasks/SE-2268)) makes own-region
+handovers rarer. A handover between two nodes of a region host freezes a region player for about
+five link round trips, about 1.3 s at 220 ms. With the option on, the load, client and idle tiers
+don't move a unit with a player aboard off a node outside the home region. Bots in the ignore
+range don't count as players. The exception is a node whose load is above
+`RegionKeepPlayersMaxLoad`, in the pass's load unit, which counts a sim-ratio dip. The limit is
+absolute, not relative to the mean, because a load move already needs its source above the mean
+by the balance gate. Co-location, heavy moves and the region tier still move the unit. With one
+serving node on the region host there are no own-region handovers at all.
 
 With one region the tier and the cost term do nothing. W below one player means an online
 player always beats an absent owner: a lone visitor gets an empty base after D, and it

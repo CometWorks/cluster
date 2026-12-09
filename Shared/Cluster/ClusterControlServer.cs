@@ -1321,7 +1321,7 @@ internal sealed partial class ClusterControlServer
                     throw new InvalidOperationException(
                         "shutdown-notice is sent at the World Authority"
                     );
-                bool accepted = ChatAuthorityPatch.SendFromControl(Sync.MyId, noticeText);
+                bool accepted = ChatAuthorityPatch.SendAnnouncement(noticeText);
                 Write(
                     context,
                     200,
@@ -1980,9 +1980,29 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/voxel-journal/append", StringComparison.OrdinalIgnoreCase)
             )
             {
-                VoxelJournalCodec.Entry entry = VoxelJournalService.Instance.Accept(
-                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
-                );
+                VoxelJournalCodec.Entry entry;
+                try
+                {
+                    entry = VoxelJournalService.Instance.Accept(
+                        ClusterProtocol.HttpListenerBodyRead.ReadAll(context),
+                        context.Request.QueryString["node"],
+                        long.TryParse(
+                            context.Request.QueryString["epoch"],
+                            NumberStyles.Integer,
+                            CultureInfo.InvariantCulture,
+                            out long epoch
+                        )
+                            ? epoch
+                            : 0
+                    );
+                }
+                catch (VoxelEpochFencedException refused)
+                {
+                    // SE-2445: final for this entry; the node drops it.
+                    Log("voxel journal append refused: " + refused.Message);
+                    WriteText(context, 409, refused.Message + "\n");
+                    return;
+                }
                 WriteText(
                     context,
                     200,
@@ -2012,6 +2032,9 @@ internal sealed partial class ClusterControlServer
                             after,
                             int.Parse(max, CultureInfo.InvariantCulture)
                         );
+                // SE-2326: a node that asks gets the batch compressed (3-13% of its size).
+                if (body != null && context.Request.QueryString["z"] == "1")
+                    body = VoxelJournalWire.Deflate(body);
                 Write(
                     context,
                     body == null ? 204 : 200,
@@ -2919,26 +2942,7 @@ internal sealed partial class ClusterControlServer
                             )
                             ?.Id
                         ?? 0;
-                    // T-0060: a seated character moved by position alone leaves the cockpit's m_pilot pointing
-                    // at it. The partitioner then splits the far-away character into its own partition and
-                    // hands it to the destination's owner, while the cockpit here keeps saving it as its
-                    // Pilot - one character id seated in two grids on two nodes (Pilot-029, w29), which the
-                    // handover validator rejects (T-0051). Leave the seat the way the game does first.
-                    long unseatedFrom = 0;
-                    if (moveCharacter.UsingEntity is MyShipController moveSeat)
-                    {
-                        unseatedFrom = moveSeat.EntityId;
-                        if (moveSeat is MyCockpit moveCockpit)
-                            moveCockpit.RemovePilot();
-                        if (moveCharacter.UsingEntity == moveSeat)
-                            moveCharacter.UsingEntity = null;
-                    }
-                    moveCharacter.PositionComp.SetPosition(new Vector3D(moveX, moveY, moveZ));
-                    if (moveCharacter.Physics != null)
-                    {
-                        moveCharacter.Physics.LinearVelocity = Vector3.Zero;
-                        moveCharacter.Physics.AngularVelocity = Vector3.Zero;
-                    }
+                    long unseatedFrom = MoveCharacter(moveCharacter, new Vector3D(moveX, moveY, moveZ));
                     MyLog.Default?.WriteLineAndConsole(
                         "[ClusterPlugin] teleport arbitrated client "
                             + moveClient
@@ -2974,38 +2978,7 @@ internal sealed partial class ClusterControlServer
                         }
                     );
                 });
-                // Partitioning.md §7.4: the character travels to the destination's owner. Register the
-                // directed-move intent so the co-location resolving the jump moves the character side
-                // instead of pricing the encounter. Best effort: without it the §7.5 chooser still
-                // co-locates, just possibly by pulling the destination partition here.
-                string intentGateway = Environment
-                    .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
-                    ?.TrimEnd('/');
-                if (!string.IsNullOrEmpty(intentGateway))
-                    try
-                    {
-                        using System.Net.Http.HttpClient intentClient = ClusterHttp.Client(
-                            TimeSpan.FromSeconds(5)
-                        );
-                        ClusterRuntime.AuthorizeRegistryClient(intentClient);
-                        intentClient
-                            .PostAsync(
-                                intentGateway + "/registry/teleport-intents?client=" + moveClient,
-                                null
-                            )
-                            .GetAwaiter()
-                            .GetResult()
-                            .EnsureSuccessStatusCode();
-                    }
-                    catch (Exception intentError)
-                    {
-                        MyLog.Default?.WriteLineAndConsole(
-                            "[ClusterPlugin] teleport intent registration failed client="
-                                + moveClient
-                                + " error="
-                                + SecretRedactor.Redact(intentError.Message)
-                        );
-                    }
+                RegisterTeleportIntent(moveClient);
                 Write(context, 200, "application/json", Encoding.UTF8.GetBytes(moveResult));
                 return;
             }
@@ -3634,7 +3607,8 @@ internal sealed partial class ClusterControlServer
         Vector3I min,
         int size,
         byte content,
-        byte material
+        byte material,
+        int noise = 0
     )
     {
         if (size < 1 || size > 64)
@@ -3644,9 +3618,25 @@ internal sealed partial class ClusterControlServer
             ?? throw new KeyNotFoundException(storage);
         Vector3I max = min + size - 1;
         RequireInsideStorage(voxel, min, max);
+        byte[] contents = Enumerable.Repeat(content, size * size * size).ToArray();
+        // SE-2326: noise != 0 writes a drilled surface instead of a uniform cube: solid below a plane, empty above it,
+        // and a band of partial voxels around it, so an entry compresses about as well as a real one (8-10%).
+        if (noise != 0)
+        {
+            Random random = new(noise);
+            for (int i = 0; i < contents.Length; i++)
+            {
+                int y = i / size % size;
+                int surface = size / 2 + (i % size + i / (size * size)) % 7 - 3;
+                contents[i] =
+                    Math.Abs(y - surface) <= 1 ? (byte)random.Next(256)
+                    : y < surface ? (byte)255
+                    : (byte)0;
+            }
+        }
         MyStorageData data = new(
             max - min + 1,
-            Enumerable.Repeat(content, size * size * size).Select(value => (byte)value).ToArray(),
+            contents,
             Enumerable.Repeat(material, size * size * size).Select(value => (byte)value).ToArray()
         );
         voxel.Storage.WriteRange(data, MyStorageDataTypeFlags.ContentAndMaterial, min, max);
@@ -7580,6 +7570,69 @@ internal sealed partial class ClusterControlServer
     private static void WriteText(HttpListenerContext context, int status, string text)
     {
         Write(context, status, "text/plain", System.Text.Encoding.UTF8.GetBytes(text));
+    }
+
+    /// <summary>
+    /// Moves a character by position, the way /cluster/teleport and !lobby do; game thread. Returns the seat it left, 0
+    /// for none. T-0060: a seated character moved by position alone leaves the cockpit's m_pilot pointing at it. The
+    /// partitioner then splits the far-away character into its own partition and hands it to the destination's owner,
+    /// while the cockpit here keeps saving it as its Pilot - one character id seated in two grids on two nodes
+    /// (Pilot-029, w29), which the handover validator rejects (T-0051). Leave the seat the way the game does first.
+    /// </summary>
+    internal static long MoveCharacter(MyCharacter character, Vector3D position)
+    {
+        long unseatedFrom = 0;
+        if (character.UsingEntity is MyShipController seat)
+        {
+            unseatedFrom = seat.EntityId;
+            if (seat is MyCockpit cockpit)
+                cockpit.RemovePilot();
+            if (character.UsingEntity == seat)
+                character.UsingEntity = null;
+        }
+        if (character.IsOnLadder)
+            character.GetOffLadder();
+        character.PositionComp.SetPosition(position);
+        if (character.Physics != null)
+        {
+            character.Physics.LinearVelocity = Vector3.Zero;
+            character.Physics.AngularVelocity = Vector3.Zero;
+        }
+        return unseatedFrom;
+    }
+
+    /// <summary>
+    /// Partitioning.md §7.4: after a teleport the character travels to the destination's owner. Registers the
+    /// directed-move intent so the co-location resolving the jump moves the character side instead of pricing the
+    /// encounter. Best effort, off the game thread: without it the §7.5 chooser still co-locates, just possibly by
+    /// pulling the destination partition here.
+    /// </summary>
+    internal static void RegisterTeleportIntent(ulong client)
+    {
+        string intentGateway = Environment
+            .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
+            ?.TrimEnd('/');
+        if (string.IsNullOrEmpty(intentGateway))
+            return;
+        try
+        {
+            using System.Net.Http.HttpClient intentClient = ClusterHttp.Client(TimeSpan.FromSeconds(5));
+            ClusterRuntime.AuthorizeRegistryClient(intentClient);
+            intentClient
+                .PostAsync(intentGateway + "/registry/teleport-intents?client=" + client, null)
+                .GetAwaiter()
+                .GetResult()
+                .EnsureSuccessStatusCode();
+        }
+        catch (Exception intentError)
+        {
+            MyLog.Default?.WriteLineAndConsole(
+                "[ClusterPlugin] teleport intent registration failed client="
+                    + client
+                    + " error="
+                    + SecretRedactor.Redact(intentError.Message)
+            );
+        }
     }
 
     private static void Write(

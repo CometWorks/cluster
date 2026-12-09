@@ -3679,6 +3679,29 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             load[c.Node] += c.Load;
             clLoad[c.Node] += c.Clients;
         }
+        // SE-2268: a region player's unit stays on its region node unless that node is overloaded
+        int keptCount = 0;
+        if (model.RegionKeepPlayers)
+        {
+            for (int i = 0; i < components.Count; i++)
+            {
+                PlacementComponent c = components[i];
+                if (
+                    c.Movable
+                    && KeptInRegion(
+                        c.Members,
+                        c.Node,
+                        regions,
+                        model,
+                        load[c.Node] > model.RegionKeepPlayersMaxLoad
+                    )
+                )
+                {
+                    components[i] = c with { Movable = false };
+                    keptCount++;
+                }
+            }
+        }
         long oldPeak = load.Max();
         double meanOthers = (load.Sum() - oldPeak) / (double)(nodes.Length - 1);
         double excess = (oldPeak - meanOthers) / Math.Max(meanOthers, 1.0);
@@ -3704,6 +3727,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             + $" (in flight {inFlightCount}, with clients {clientBoundCount}, pinned {pinnedCount},"
             + $" blocked {blockedCount}, empty {emptyCount}"
             + (heavyCount != 0 ? $", heavy {heavyCount}" : "")
+            + (keptCount != 0 ? $", kept in region {keptCount}" : "")
             + ")";
         // #1454: the heavy moves pass no gate - the tolerance, the floor and the peak-drop guard are about whether a
         // relative imbalance is worth a move, and a heavy node's neighbours leave whatever the balance reads (case 4).
@@ -7552,6 +7576,25 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 WriteJson(context, 200, _registry.Status());
                 return;
             }
+            // SE-2446: the storage service's question before a node's write. 200 a member, 409 not (any more).
+            if (
+                _registry != null
+                && context.Request.HttpMethod == "GET"
+                && path.Equals("/registry/nodes/member", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                bool member = _registry.IsMember(
+                    Required(context, "node"),
+                    long.Parse(Required(context, "epoch"))
+                );
+                // The service lets a member's last verdict stand for less than this while the Gateway is away.
+                context.Response.Headers["X-Lease-Ttl-Seconds"] =
+                    _registry.LeaseTtl.TotalSeconds.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture
+                    );
+                WriteJson(context, member ? 200 : 409, new { member });
+                return;
+            }
             if (
                 _registry != null
                 && context.Request.HttpMethod == "POST"
@@ -7832,6 +7875,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     ) ?? throw new ArgumentException("Character reap permit is required");
                 _registry.ResolveCharacterReap(ulong.Parse(Required(context, "client")), permit);
                 WriteJson(context, 200, new { resolved = true });
+                return;
+            }
+            if (
+                _registry != null
+                && context.Request.HttpMethod == "GET"
+                && path.Equals("/registry/lobby-landing", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                // !lobby on a node that does not serve the lobby station: where its owner lands guests.
+                if (_registry.AccessLobbyLanding() is { } lobbyLanding)
+                    WriteJson(context, 200, new { x = lobbyLanding.X, y = lobbyLanding.Y, z = lobbyLanding.Z });
+                else
+                    WriteJson(context, 404, new { error = "The lobby is not ready." });
                 return;
             }
             if (
@@ -8235,6 +8291,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.LobbySpawn,
                     request.RecoveryClaimsLoading
                 );
+                if (request.VoxelBehind is bool voxelBehind)
+                    _voxelBehind[node.Node] = voxelBehind;
                 if (!request.Liveness)
                     _registry.ReportRemoteUse(
                         request.Node,
@@ -8320,7 +8378,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         GlobalFreeze: _globalFrozen,
                         WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
                         GatewayInstance: GatewayInstanceId,
-                        LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(node.Host)
+                        LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(node.Host),
+                        RegionHostHoldSeconds: _registry.RegionHostHoldSecondsFor(node.Host),
+                        RegionFetchShare: RegionFetchShare(
+                            _registry.Nodes(),
+                            _voxelBehind,
+                            node.Host
+                        )
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -11633,7 +11697,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // presented it. Otherwise a body still in flight, across a cut region link for one, could be imported after
                 // the thaw (SE-2199: 34 s later). Then the source stays frozen and reconciliation settles the handover.
                 bool targetFenced = !prepared;
-                if (prepared)
+                // SE-2468: after a persistence failure the Registry's memory may hold what the disk never got (a
+                // Commit whose flush threw). The nodes are told nothing more; the restart reconciles from the disk.
+                if (prepared && !registry.PersistenceFailed)
                 {
                     try
                     {
@@ -11765,16 +11831,21 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 if (!targetFenced && captured)
                     AnnounceHeld(transferId, partition, switchedSessions.Select(x => x.ClientId));
                 bool sourceHadNoCapture = false;
-                if (captured && targetFenced)
+                if (captured && targetFenced && !registry.PersistenceFailed)
                 {
                     try
                     {
-                        bool found = await PostCleanup(ClusterUrl(source, "thaw") + fence);
+                        // SE-2362: a source whose row moved on (its lease expired, another node recovered the
+                        // partition) is released, not thawed.
+                        string cleanup = SourceCleanup(registry, transferId);
+                        bool found = await PostCleanup(ClusterUrl(source, cleanup) + fence);
                         sourceHadNoCapture = !found;
                         LogTransfer(
                             transferId,
                             partition,
-                            found ? "source-thawed" : "source-thaw-not-found"
+                            found
+                                ? (cleanup == "thaw" ? "source-thawed" : "source-released-stale")
+                                : "source-thaw-not-found"
                         );
                     }
                     catch (Exception e)
@@ -12336,7 +12407,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // presented it. Otherwise a body still in flight, across a cut region link for one, could be imported after
                 // the thaw (SE-2199: 34 s later). Then the source stays frozen and reconciliation settles the handover.
                 bool targetFenced = !prepared;
-                if (prepared)
+                // SE-2468: after a persistence failure the Registry's memory may hold what the disk never got (a
+                // Commit whose flush threw). The nodes are told nothing more; the restart reconciles from the disk.
+                if (prepared && !registry.PersistenceFailed)
                 {
                     try
                     {
@@ -12372,16 +12445,21 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         NoteHeld(transferId, partition);
                 }
                 bool sourceHadNoCapture = false;
-                if (captured && targetFenced)
+                if (captured && targetFenced && !registry.PersistenceFailed)
                 {
                     try
                     {
-                        bool found = await PostCleanup(ClusterUrl(source, "thaw") + fence);
+                        // SE-2362: a source whose row moved on (its lease expired, another node recovered the
+                        // partition) is released, not thawed.
+                        string cleanup = SourceCleanup(registry, transferId);
+                        bool found = await PostCleanup(ClusterUrl(source, cleanup) + fence);
                         sourceHadNoCapture = !found;
                         LogTransfer(
                             transferId,
                             partition,
-                            found ? "source-thawed" : "source-thaw-not-found"
+                            found
+                                ? (cleanup == "thaw" ? "source-thawed" : "source-released-stale")
+                                : "source-thaw-not-found"
                         );
                     }
                     catch (Exception e)
@@ -12547,6 +12625,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         NodeRegistration[] nodes = registry.Nodes();
         foreach (HandoverRecord handover in registry.PendingReconciliation())
         {
+            // SE-2468 (StateDurability.md, "Executor acknowledgements and persistence faults"): handover advancement
+            // stops at a persistence failure. No release, thaw or discard is decided on records the disk may not have.
+            if (registry.PersistenceFailed)
+                return;
             // T-0296 round 2: one record that cannot be settled this pass (a node answering an error, a registry
             // fence) must not end the pass. The automatic loop runs this FIRST, so a throw here used to repeat at the
             // same record every second and wedge the whole loop: balancing, scale-in drains, the catalogue GC and
@@ -12697,8 +12779,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && target.Status is null or { Discarded: false, CommittedGeneration: 0 }
             )
                 await PostCleanup(ClusterUrl(targetControl!, "discard") + fence);
+            // SE-2362, SE-2327: the source's frozen copy thaws only while the row is still its own at the handover's
+            // generation and nothing was committed. Otherwise the Registry has moved past that copy (a recovery may
+            // already simulate the partition, or will from the saves), and a thaw makes two live copies until the
+            // source notices its fence. It is released (closed) instead.
             if (source.Status is { Released: false, Thawed: false })
-                await PostCleanup(ClusterUrl(sourceControl!, "thaw") + fence);
+                await PostCleanup(
+                    ClusterUrl(
+                        sourceControl!,
+                        handover.State != HandoverState.Committed && sourceGenerationCurrent
+                            ? "thaw"
+                            : "release"
+                    ) + fence
+                );
             registry.AbandonReconciliation(handover.Id);
         }
         LogTransfer(
@@ -12707,6 +12800,22 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             "restart-" + action.ToString().ToLowerInvariant()
         );
     }
+
+    /// <summary>
+    /// SE-2362: what a failed handover's cleanup sends its frozen source: "thaw" while the row is still the source's at
+    /// the handover's generation and nothing was committed, "release" once the Registry moved past that copy.
+    /// </summary>
+    private static string SourceCleanup(GatewayRegistry registry, string transferId) =>
+        registry.Get(transferId) is not { } handover
+        || handover.State != HandoverState.Committed
+            && registry.OwnedAt(
+                handover.Partition,
+                handover.SourceNode,
+                handover.SourceEpoch,
+                handover.SourceGeneration
+            )
+            ? "thaw"
+            : "release";
 
     /// <summary>SE-2235: since when reconciliation has waited on an unreachable live target, per handover id.</summary>
     private readonly ConcurrentDictionary<string, DateTimeOffset> _heldSources = new();
@@ -15145,6 +15254,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         if (!_clients.TryRemove(new KeyValuePair<ulong, ClientSession>(session.ClientId, session)))
             return false;
         RecordLeft(session);
+        // SE-2310: a leave reaches every relay's browser row as fast as a join, not at the next 5 s refresh.
+        if (session.Credential != null)
+            SteamPublishDirty();
         lock (session.RelayLock)
         {
             NodeLink? link = session.Link;
@@ -15515,6 +15627,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
         /// <summary>gateway-rs's session number for this client (Docs/Gateway/RelayIpc.md); 0 in process.</summary>
         public ulong RelaySession;
+
+        /// <summary>SE-2478: the region relay's IPC connection the join arrived on (<see cref="RelayContext.Connection"/>).</summary>
+        public long RelayConnection;
 
         /// <summary>SE-2194: the relay that terminates this client (null: the main relay or the in-process one).</summary>
         public RelayContext? Relay;
@@ -15903,7 +16018,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         string? ServerData = null,
         AccessLobbyReport? AccessLobby = null,
         LobbySpawnReport? LobbySpawn = null,
-        ulong[]? RecoveryClaimsLoading = null
+        ulong[]? RecoveryClaimsLoading = null,
+        // SE-2326: the node's voxel replica is behind the World Authority (VoxelJournalService.Behind).
+        bool? VoxelBehind = null
     );
 
     /// <summary>A game-thread frame over the node's hitch threshold, with the handover phase that held it (§3).</summary>
@@ -15950,8 +16067,37 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // SE-2104: this Gateway process. A node that sees another one while frozen sends its unanswered commands again.
         string? GatewayInstance = null,
         // SE-2197: how long the node keeps the clients of a lost link to another host (0: not at all).
-        double LinkLossHoldSeconds = 0
+        double LinkLossHoldSeconds = 0,
+        // The node's region host window, 0 on the main host: a region host's nodes cap their voxel journal fetches
+        // (SE-2326), and the World Authority keeps their online players that long (SE-2310).
+        double RegionHostHoldSeconds = 0,
+        // SE-2326: the region host's nodes catching up their voxel journal (at least 1); they split its fetch budget.
+        int RegionFetchShare = 1
     );
+
+    /// <summary>SE-2326: the last voxel replica state each node reported (VoxelBehind in its heartbeat).</summary>
+    private readonly ConcurrentDictionary<string, bool> _voxelBehind = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// SE-2326: how many active nodes on <paramref name="host"/> report their voxel replica behind, at least 1. A region
+    /// host's journal budget (voxel.regionFetchBytesPerSecond) is split among them, so a node that starts alone gets
+    /// all of it and the link carries the budget however many start at once.
+    /// </summary>
+    internal static int RegionFetchShare(
+        IEnumerable<NodeRegistration> nodes,
+        IReadOnlyDictionary<string, bool> behind,
+        string? host
+    ) =>
+        host == null
+            ? 1
+            : Math.Max(
+                1,
+                nodes.Count(x =>
+                    x.State == NodeState.Active
+                    && string.Equals(x.Host, host, StringComparison.OrdinalIgnoreCase)
+                    && behind.GetValueOrDefault(x.Node)
+                )
+            );
 
     // SE-1076: ServerDataWanted asks the node for MyCachedServerItem.GetServerData() in its next heartbeat's ServerData
     // (base64), which the Steam frontend publishes as the "sc" rules of the server details. A node without the field

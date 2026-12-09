@@ -20,6 +20,7 @@ public class Plugin : IPlugin
     public void Init(object gameInstance)
     {
         TestRoutes.RegisterAll();
+        SlowLoadHarness.Install(); // SE-2511 a world load longer than the stall kill
         ClusterControlServer.AddRouteExtension(TestRoutes.Dispatch);
         // The mod-side harness has to register where a mod would: at session init, not here - it needs
         // MyAPIUtilities.Static, which does not exist yet. ClusterRuntime raises this seam at the end
@@ -39,6 +40,7 @@ public class Plugin : IPlugin
         WaCommandBurstRoutes.Update(); // SE-1228
         StorePaymentBurstRoutes.Update(); // SE-1883
         RemoteWorkloadRoutes.Update(); // SE-2193
+        PluginStoreRoutes.Update(); // SE-2282 frame times
     }
 
     public void Dispose() { }

@@ -986,10 +986,14 @@ internal static partial class SelfTest
                     int toTarget = Array.LastIndexOf(frames, "target attach");
                     int detached =
                         toTarget < 0 ? -1 : Array.IndexOf(frames, "target detach", toTarget);
+                    // SE-2443: an import that fails at once cancels the switch before "target attach"; the client
+                    // then never left the source, and any source detach was followed by a source attach.
                     Check(
-                        toTarget >= 0
-                            && detached > toTarget
-                            && Array.LastIndexOf(frames, "source attach") > detached,
+                        toTarget < 0
+                            ? Array.LastIndexOf(frames, "source detach")
+                                <= Array.LastIndexOf(frames, "source attach")
+                            : detached > toTarget
+                                && Array.LastIndexOf(frames, "source attach") > detached,
                         point
                             + ": the client was attached to the source before it was detached from the target: "
                             + string.Join(", ", frames)
@@ -1620,6 +1624,87 @@ internal static partial class SelfTest
     /// its link comes up, and the client then moves to it. B: the target answers again before reconciliation and still
     /// has the client bound; reconciliation's discard (tombstone) goes with a fresh detach for it.
     /// </summary>
+    /// <summary>
+    /// SE-2468: after a persistence failure the Gateway tells the handover's nodes nothing more. A failed handover's
+    /// cleanup neither discards on the target nor thaws or releases the source, and reconciliation does not run: the
+    /// Registry's memory may hold what the disk never got, and the restart reconciles from the disk.
+    /// </summary>
+    private static void TestHandoverPersistenceFailClosed()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("handover-persistence-fail-closed: " + what);
+        }
+        ScriptedHandover? scripted = null;
+        using (
+            scripted = new ScriptedHandover(
+                (call, _) =>
+                {
+                    // The target answers its status probe with an unknown transfer: reachable, so reconciliation
+                    // would decide to abort and discard there.
+                    if (call == "target status")
+                        return 404;
+                    if (call != "target import")
+                        return 200;
+                    typeof(GatewayRegistry)
+                        .GetField(
+                            "_persistenceFailure",
+                            BindingFlags.NonPublic | BindingFlags.Instance
+                        )!
+                        .SetValue(scripted!.Registry, new IOException("injected flush failure"));
+                    return 500;
+                }
+            )
+        )
+        {
+            Exception? failure = scripted.Handover();
+            Console.WriteLine(
+                $"handover-persistence-fail-closed: failure={failure?.GetType().Name ?? "none"} "
+                    + $"calls=[{string.Join(", ", scripted.Calls)}]"
+            );
+            Check(failure != null, "the handover did not fail");
+            Check(scripted.Registry.PersistenceFailed, "the injected failure was not seen");
+            string[] cleanup = ["target discard", "source thaw", "source release"];
+            Check(
+                cleanup.All(call => scripted.Count(call) == 0),
+                "the failed handover's cleanup reached a node"
+            );
+            scripted.Reconcile();
+            Check(
+                cleanup.All(call => scripted.Count(call) == 0),
+                "reconciliation reached a node after the persistence failure"
+            );
+        }
+        // The registry flush on commit (#318): the Commit's own flush fails, so memory says Committed while the disk
+        // does not. The cleanup must not take that for a commit: no target discard, no source release or thaw.
+        using (
+            var committing = new ScriptedHandover((call, _) => call == "target status" ? 404 : 200)
+        )
+        {
+            committing.Registry.TestFaultOnCommitted = new IOException(
+                "injected commit flush failure"
+            );
+            Exception? failure = committing.Handover();
+            Console.WriteLine(
+                $"handover-persistence-fail-closed: commit flush: failure={failure?.GetType().Name ?? "none"} "
+                    + $"calls=[{string.Join(", ", committing.Calls)}]"
+            );
+            Check(failure != null, "the handover with a failed commit flush did not fail");
+            Check(committing.Registry.PersistenceFailed, "the failed commit flush was not seen");
+            string[] cleanup = ["target discard", "target commit", "source thaw", "source release"];
+            Check(
+                cleanup.All(call => committing.Count(call) == 0),
+                "a handover whose commit flush failed reached a node"
+            );
+            committing.Reconcile();
+            Check(
+                cleanup.All(call => committing.Count(call) == 0),
+                "reconciliation reached a node after the failed commit flush"
+            );
+        }
+    }
+
     private static void TestHandoverCutKeepsClient()
     {
         static void Check(bool value, string what)

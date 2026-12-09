@@ -405,6 +405,224 @@ internal static partial class SelfTest
         Directory.Delete(directory, true);
     }
 
+    /// <summary>
+    /// SE-2310 with scripted relays, no Steam: a Steam player joins through the main relay and one through the
+    /// region relay. Both browser rows carry the same players, names and cap; a join and a leave through one
+    /// relay reach the other's row within 2 s; a lost region relay's player stays in the main row through the
+    /// hold, a relay back within it gets the current row at once, and the hold's end takes the player out.
+    /// </summary>
+    private static void TestRegionRelaySamePlayers()
+    {
+        const double HoldSeconds = 8;
+        string directory = Directory.CreateTempSubdirectory("relay-region-players-").FullName;
+        string path = Path.Combine(directory, "gateway-relay.sock");
+        int ipcPort = FreeTcpPort();
+        var options = new GatewayOptions(
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, FreeTcpPort()),
+            false,
+            null,
+            null,
+            null,
+            null,
+            TimeSpan.FromSeconds(10),
+            null,
+            null,
+            [],
+            SteamListen: new(IPAddress.Loopback, FreeUdpPort()),
+            JoinToken: RegionToken,
+            ExternalRelay: true,
+            RelaySocket: path,
+            Region: "eu",
+            RegionRelays:
+            [
+                new RegionRelayOptions(
+                    RegionRelayId,
+                    "us",
+                    new IPEndPoint(IPAddress.Loopback, ipcPort),
+                    Steam: new IPEndPoint(IPAddress.Loopback, FreeUdpPort()),
+                    Direct: null,
+                    ServerName: null,
+                    HoldSeconds: HoldSeconds,
+                    DeadSeconds: 10
+                ),
+            ]
+        );
+        using var gateway = new DirectGateway(options);
+        var gatewayThread = new Thread(() =>
+        {
+            try
+            {
+                gateway.Run();
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine("region-relay-same-players gateway failed: " + e);
+            }
+        })
+        {
+            IsBackground = true,
+        };
+        gatewayThread.Start();
+
+        static string Players(JsonElement row) =>
+            string.Join(
+                ",",
+                row.GetProperty("players")
+                    .EnumerateArray()
+                    .Select(p =>
+                        $"{p.GetProperty("userId").GetUInt64()}:{p.GetProperty("name").GetString()}"
+                    )
+                    .Order()
+            );
+        // A Steam session joins through a relay and Steam accepts its ticket: admitted.
+        static void Join(
+            Action<ushort, uint, object> send,
+            Func<ushort, Func<RelayIpcMessage, bool>?, RelayIpcMessage> read,
+            ulong clientId,
+            ulong session
+        )
+        {
+            send(
+                RelayIpcType.JoinRequest,
+                (uint)session,
+                new
+                {
+                    clientId,
+                    session,
+                    service = "Steam",
+                    name = (string?)null,
+                    remote = $"steam:{clientId}",
+                }
+            );
+            Assert(
+                read(RelayIpcType.JoinAnswer, null).Json.GetProperty("decision").GetString()
+                    == "accept"
+            );
+            send(
+                RelayIpcType.ClientMessage,
+                0,
+                new
+                {
+                    clientId,
+                    session,
+                    messageId = 14,
+                    channel = 2,
+                    packet = Convert.ToBase64String(ClientConnectedFixture),
+                }
+            );
+            read(RelayIpcType.SteamAuth, null);
+            send(
+                RelayIpcType.SteamEvent,
+                0,
+                new
+                {
+                    kind = "ticket",
+                    clientId,
+                    response = 0,
+                    owner = clientId,
+                }
+            );
+        }
+
+        const ulong home = 76561198000002310,
+            visitor = 76561198000002311;
+        using var main = new ScriptedRelay(path);
+        main.Read(RelayIpcType.Config);
+        var region = new ScriptedTcpRelay(ipcPort, RegionRelayId, "us", RegionToken);
+        region.Read(RelayIpcType.Config);
+        void Note(string line) => Console.WriteLine("region-relay-same-players: " + line);
+
+        Join(main.Send, main.Read, home, 1);
+        Stopwatch joined = Stopwatch.StartNew();
+        region.Read(RelayIpcType.SteamPublish, m => Players(m.Json).Contains($"{home}:"));
+        double homeSeen = joined.Elapsed.TotalSeconds;
+        Join(region.Send, region.Read, visitor, 2);
+        joined.Restart();
+        JsonElement mainRow = main.Read(
+            RelayIpcType.SteamPublish,
+            m => Players(m.Json).Contains($"{visitor}:")
+        ).Json;
+        double visitorSeen = joined.Elapsed.TotalSeconds;
+        JsonElement regionRow = region
+            .Read(RelayIpcType.SteamPublish, m => Players(m.Json).Contains($"{visitor}:"))
+            .Json;
+        Note($"join seen: main to region {homeSeen:F1} s, region to main {visitorSeen:F1} s");
+        Assert(homeSeen < 2 && visitorSeen < 2);
+        Assert(Players(mainRow) == Players(regionRow) && Players(mainRow).Split(',').Length == 2);
+        Assert(
+            mainRow.GetProperty("maxPlayers").GetInt32() > 0
+                && mainRow.GetProperty("maxPlayers").GetInt32()
+                    == regionRow.GetProperty("maxPlayers").GetInt32()
+        );
+        Note(
+            $"PASS a join through one relay shows on the other's row (main to region {homeSeen:F1} s, region to main {visitorSeen:F1} s); both rows [{Players(mainRow)}], cap {mainRow.GetProperty("maxPlayers").GetInt32()}"
+        );
+
+        // A leave through the main relay
+        main.Send(
+            RelayIpcType.ClientEvent,
+            0,
+            new
+            {
+                clientId = home,
+                session = 1UL,
+                @event = "disconnected",
+                detail = "left",
+            }
+        );
+        Stopwatch left = Stopwatch.StartNew();
+        region.Read(RelayIpcType.SteamPublish, m => !Players(m.Json).Contains($"{home}:"));
+        double leftSeen = left.Elapsed.TotalSeconds;
+        Note($"a leave through the main relay left the region row in {leftSeen:F1} s");
+        Assert(leftSeen < 2);
+        Note("PASS a leave through one relay shows on the other's row within 2 s");
+
+        // The region relay is lost: the main row keeps its player through the hold.
+        region.Dispose();
+        Stopwatch lost = Stopwatch.StartNew();
+        JsonElement held = main.Read(RelayIpcType.SteamPublish).Json;
+        Assert(Players(held).Contains($"{visitor}:") && lost.Elapsed.TotalSeconds < HoldSeconds);
+
+        // Back within the hold: the relay restates its session and gets the current row at once.
+        region = new ScriptedTcpRelay(ipcPort, RegionRelayId, "us", RegionToken);
+        region.Read(RelayIpcType.Config);
+        region.Send(
+            RelayIpcType.SessionsSnapshot,
+            0,
+            new { sessions = new[] { new { clientId = visitor, session = 2UL } } }
+        );
+        Stopwatch back = Stopwatch.StartNew();
+        JsonElement rejoined = region.Read(RelayIpcType.SteamPublish).Json;
+        Assert(Players(rejoined) == Players(held));
+        Assert(back.Elapsed.TotalSeconds < 2);
+        Note(
+            $"PASS region relay lost: the main row keeps its player; back within the hold it gets the row [{Players(rejoined)}] in {back.Elapsed.TotalSeconds:F1} s"
+        );
+
+        // Lost for longer than the hold: its player leaves the main row once the hold ends.
+        region.Dispose();
+        lost.Restart();
+        // Wait as long as the assert below allows: the hold, then up to 1 s for the 1 Hz sweep that ends it and
+        // 1 s for the 1 Hz row push lands at about HoldSeconds + 2, right at Read's default 10 s (SE-2406).
+        main.Read(
+            RelayIpcType.SteamPublish,
+            m => !Players(m.Json).Contains($"{visitor}:"),
+            HoldSeconds + 3
+        );
+        double ended = lost.Elapsed.TotalSeconds;
+        Note($"lost past the hold: its player left the main row after {ended:F1} s");
+        Assert(ended >= HoldSeconds - 1.5 && ended < HoldSeconds + 3);
+        Note(
+            $"PASS lost past the hold ({HoldSeconds} s): its player left the main row after {ended:F1} s"
+        );
+
+        gateway.Stop();
+        gatewayThread.Join(2000);
+        Directory.Delete(directory, true);
+    }
+
     /// <summary>A region relay's end of the TCP IPC, scripted: Hello with its identity, heartbeats, reads.</summary>
     private sealed class ScriptedTcpRelay : IDisposable
     {

@@ -1159,6 +1159,11 @@ internal sealed partial class GatewayRegistry : IDisposable
                 Host = string.IsNullOrWhiteSpace(request.Host) ? controlled?.Host : request.Host,
                 Pid = request.Pid,
                 Compatibility = request.Compatibility,
+                // SE-2445: an epoch that was Dead or is replaced while live keeps being known as such after the
+                // restart, so the World Authority refuses the voxel entries the new process replays for it.
+                DeadEpoch = old is { State: NodeState.Active or NodeState.Dead }
+                    ? old.Epoch
+                    : old?.DeadEpoch ?? 0,
             };
             registration.Activated = registration.Spare ? null : now;
             if (controlled != null)
@@ -1437,9 +1442,12 @@ internal sealed partial class GatewayRegistry : IDisposable
             }
             if (recoveryLoadsPending.HasValue)
                 current.RecoveryLoadsPending = recoveryLoadsPending.Value;
+            // SE-2503: any heartbeat, not only the one with a frame: after a link-loss return the liveness heartbeat
+            // often comes first.
+            ForgiveFrozenSilence(current, now);
+            current.Heard = now;
             if (simulationFrame >= 0)
             {
-                ForgiveFrozenSilence(current, now);
                 if (current.SimulationFrame != simulationFrame.Value)
                 {
                     current.SimulationFrame = simulationFrame.Value;
@@ -2254,6 +2262,20 @@ internal sealed partial class GatewayRegistry : IDisposable
     private readonly HashSet<(string Node, long Epoch)> _declaredDead = [];
 
     /// <summary>
+    /// SE-2446: whether a node epoch is still a member, Active or draining. The storage service asks before it
+    /// takes a node's write: a node declared Dead behind a cut link reaches the service again before its own
+    /// heartbeat brings it the 409, and what it writes then is from a timeline already rolled back. A row with
+    /// another epoch is the node's next incarnation, so the old one is no member either.
+    /// </summary>
+    public bool IsMember(string node, long epoch)
+    {
+        lock (_lock)
+            return _state.Nodes.TryGetValue(node, out NodeRegistration? row)
+                && row.Epoch == epoch
+                && row.State != NodeState.Dead;
+    }
+
+    /// <summary>
     /// SE-2235: ends a node epoch that still holds its lease but cannot be reached, so whatever it was about to do
     /// fails at the Registry (grant validation, handover commit) and its partitions are recovered elsewhere. Used for
     /// the target of a handover whose source has been held frozen past its cap. False when that epoch is not live.
@@ -2295,7 +2317,11 @@ internal sealed partial class GatewayRegistry : IDisposable
                         || now >= _expiryHoldUntil
                             && (
                                 x.LeaseExpires <= now
+                                // SE-2503: a stall needs heartbeats without frames. A silent node is left to its
+                                // lease: the StallShield (SE-2298) renews it during a cut, and the stall branch
+                                // then declared a region node Dead before its link-loss window could open.
                                 || x.SimulationProgress != default
+                                    && now - x.Heard < _leaseTtl / 2
                                     && now - x.SimulationProgress
                                         >= (
                                             x.RecoveryLoadsPending > 0
@@ -9220,8 +9246,16 @@ internal sealed partial class GatewayRegistry : IDisposable
 
     private void Touch(HandoverRecord handover) => _state.Handovers.Touch(handover.Id);
 
+    /// <summary>SE-2468 self-test: once a handover is Committed in memory, a write fails with this (a Commit whose flush throws).</summary>
+    internal Exception? TestFaultOnCommitted;
+
     private void WritePendingState()
     {
+        if (
+            TestFaultOnCommitted is { } fault
+            && _state.Handovers.Values.Any(handover => handover.State == HandoverState.Committed)
+        )
+            throw fault;
         _store.Write(_state);
         if (VerifyStoreAfterWrite)
         {
@@ -9766,6 +9800,14 @@ internal sealed record NodeRegistration(
     public DateTimeOffset? ForceDrainAt { get; set; }
     public long SimulationFrame { get; set; } = -1;
     public DateTimeOffset SimulationProgress { get; set; }
+
+    /// <summary>
+    /// SE-2503: when the Registry last accepted a heartbeat of this epoch. The stall clock counts only while heartbeats
+    /// arrive: a node that is not heard is its lease's to end (and its link-loss window's). Volatile, like the leases;
+    /// default until the first heartbeat after a Gateway start.
+    /// </summary>
+    [JsonIgnore]
+    public DateTimeOffset Heard { get; set; }
     public SaveFailureReport? LastSaveFailure { get; set; }
     public DateTimeOffset? LastSaveFailureAt { get; set; }
     public long RecoveryCapacity { get; set; }
@@ -9777,6 +9819,13 @@ internal sealed record NodeRegistration(
     /// <summary>Hot spare (HotSpareNodes.md): registered and warm but excluded from every
     /// placement decision until activated. Mirrors RegistryState.SpareNodes for status readers.</summary>
     public bool Spare { get; set; }
+
+    /// <summary>
+    /// SE-2445: the newest earlier epoch of this node that was declared Dead, or was replaced by a restart while still
+    /// Active. The World Authority refuses voxel journal entries of this epoch and older ones: they belong to a
+    /// timeline whose partitions were recovered from saves. 0: none.
+    /// </summary>
+    public long DeadEpoch { get; set; }
 
     /// <summary>The node's own lifecycle has reached Serving (session loaded, voxel replica caught
     /// up, claims registered). State=Active is set at REGISTRATION, minutes before that, and every

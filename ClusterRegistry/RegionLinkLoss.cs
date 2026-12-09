@@ -86,6 +86,11 @@ internal sealed partial class GatewayRegistry
         return hosts;
     }
 
+    /// <summary>SE-2508: the lapse each node was last logged as waiting for its host's window at.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _linkLossWaitLogged = new(
+        StringComparer.Ordinal
+    );
+
     private bool IsRegionHost(string? host) => host != null && RegionLinkHosts.ContainsKey(host);
 
     /// <summary>The window of <paramref name="host"/> holds right now: open, not resumed, not run out. Caller holds _lock.</summary>
@@ -98,8 +103,9 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// Whether the link-loss window of <paramref name="node"/>'s region host holds its lease. Opens the window when the
-    /// node's lease has lapsed and no other node of its host was heard in the last half TTL: one node of the host still
-    /// heartbeating means this node failed on its own, not the link. (The other nodes' leases lapse a heartbeat or so
+    /// node's lease has lapsed and no other node of its host was heard in the last half TTL. Until then the lapsed lease
+    /// waits up to one TTL (SE-2508); one node of the host still heartbeating after that means this node failed on its
+    /// own, not the link. (The other nodes' leases lapse a heartbeat or so
     /// later than this one's after a cut, so "every lease lapsed" would declare the first node Dead.) A cut within <see cref="LinkLossQuiet"/> of the last return continues
     /// that window, so a flapping link cannot hold a host forever. Caller holds _lock.
     /// </summary>
@@ -119,7 +125,7 @@ internal sealed partial class GatewayRegistry
             if (!window.Expired)
             {
                 window.Expired = true;
-                Persist();
+                PersistLinkLoss();
                 Console.WriteLine(
                     $"link-loss: region host {host} stayed silent for the whole {hold:0.#} s window (opened {window.Opened:O}); "
                         + "its nodes' leases lapse now, they are declared Dead and the main host recovers their partitions from saves"
@@ -133,7 +139,7 @@ internal sealed partial class GatewayRegistry
                     !_state.Nodes.TryGetValue(x.Node, out NodeRegistration? row)
                     || row.Epoch != x.Epoch
                 );
-                Persist();
+                PersistLinkLoss();
             }
             return false;
         }
@@ -154,13 +160,30 @@ internal sealed partial class GatewayRegistry
                 && x.LeaseExpires - _leaseTtl > now - _leaseTtl / 2
             )
         )
-            return false;
+        {
+            // SE-2508: the nodes of a host do not go silent together. One busy with an import missed its last
+            // heartbeats while another got one through 11.5 s into the cut, so the first was declared Dead 8 s before
+            // the window opened. A lapsed lease waits one TTL for the window decision; another node of the host still
+            // heard after that means this one failed on its own.
+            if (now >= node.LeaseExpires + _leaseTtl)
+                return false;
+            if (_linkLossWaitLogged.GetValueOrDefault(node.Node) != node.LeaseExpires)
+            {
+                _linkLossWaitLogged[node.Node] = node.LeaseExpires;
+                Console.WriteLine(
+                    $"link-loss: lease of {node.Node} epoch={node.Epoch} on region host {host} lapsed at "
+                        + $"{node.LeaseExpires:O} while another node of the host was heard; it waits up to "
+                        + $"{node.LeaseExpires + _leaseTtl:O} for the host's window (SE-2508)"
+                );
+            }
+            return true;
+        }
         DateTimeOffset opened =
             window is { Resumed: { } resumed } && now - resumed < LinkLossQuiet
                 ? window.Opened
                 : node.LeaseExpires;
         _state.LinkLoss[host] = new LinkLossWindow { Opened = opened };
-        Persist();
+        PersistLinkLoss();
         Console.WriteLine(
             $"link-loss: no heartbeat from any node of region host {host} for a lease TTL; holding their leases and "
                 + $"partitions for {hold:0.#} s from {opened:O}"
@@ -235,6 +258,18 @@ internal sealed partial class GatewayRegistry
                 && now < back + _leaseTtl
         );
 
+    /// <summary>
+    /// SE-2444: a window opening, resuming or running out, and an epoch it declares Dead, are commit points. Left to
+    /// the interval flush, a Gateway crash in the next minute would lose them, and the new process would open a full
+    /// window again. They are rare, so the flush costs nothing. Caller holds _lock.
+    /// </summary>
+    private void PersistLinkLoss()
+    {
+        Persist();
+        if (_dirty)
+            FlushState();
+    }
+
     /// <summary>A heartbeat of a node on a region host was accepted: its window, if open, closes. Caller holds _lock.</summary>
     private void LinkLossHeard(NodeRegistration node, DateTimeOffset now)
     {
@@ -245,7 +280,7 @@ internal sealed partial class GatewayRegistry
         )
             return;
         window.Resumed = now;
-        Persist();
+        PersistLinkLoss();
         Console.WriteLine(
             $"link-loss: region host {host} is back after {(now - window.Opened).TotalSeconds:0.#} s "
                 + (
@@ -330,6 +365,14 @@ internal sealed partial class GatewayRegistry
             return hold;
         return hosts.Count == 0 ? 0 : hosts.Values.Max();
     }
+
+    /// <summary>
+    /// For a node's heartbeat answer: its region host's window, 0 on the main host. A region host's nodes cap their voxel
+    /// journal fetches (SE-2326), and the World Authority keeps such a node's online players that long after its last
+    /// report, as the Gateway keeps its relay's sessions (SE-2310).
+    /// </summary>
+    public double RegionHostHoldSecondsFor(string? host) =>
+        host != null && RegionLinkHosts.TryGetValue(host, out double hold) ? hold : 0;
 
     /// <summary>/admin/v1/regions: per region host its node link (up, held, lost) and the seconds its window has left.</summary>
     public IReadOnlyList<RegionLinkState> LinkLossStatus()

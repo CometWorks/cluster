@@ -113,6 +113,17 @@ internal static partial class SelfTest
 
             Check(Route(live) == "admitted", "an Active node's command is admitted");
             Check(Route(draining) == "admitted", "a Closed (draining) node's command is admitted");
+            // SE-2446: what the storage service asks before it takes a node's write.
+            Check(
+                registry.IsMember(live.Node, live.Epoch)
+                    && registry.IsMember(draining.Node, draining.Epoch)
+                    && registry.IsMember(dead.Node, dead.Epoch),
+                "Active and Closed node epochs are members"
+            );
+            Check(
+                !registry.IsMember(live.Node, live.Epoch + 1) && !registry.IsMember("node-9", 1),
+                "another epoch of a node and an unknown node are no members"
+            );
             Check(
                 registry.DeclareDead(dead.Node, dead.Epoch, "SE-2366 self-test"),
                 "the fixture declares node-3 dead"
@@ -120,6 +131,11 @@ internal static partial class SelfTest
             Check(
                 registry.Nodes().Single(x => x.Node == dead.Node).State == NodeState.Dead,
                 "node-3's row is Dead"
+            );
+            Check(
+                !registry.IsMember(dead.Node, dead.Epoch)
+                    && registry.IsMember(live.Node, live.Epoch),
+                "a Dead node epoch is no member: the storage service refuses its writes"
             );
             string verdict = Route(dead);
             Check(

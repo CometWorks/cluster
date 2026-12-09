@@ -189,7 +189,7 @@ class Bench:
         should not pay for three."""
         self.cluster.kill()
         self.cluster.prepare(wipe=True)   # a bench run root is always reset
-        seed_hub_snapshot(self.cluster)
+        hostenv.repoint_cached_assets()   # the reset just removed the paths Magnetar's cache recorded
         if multiregion.enabled():
             # A selection that names every process is a full start, which a multi-host start can do.
             if nodes is not None and set(nodes) == {node.node_id for node in self.cluster.config.nodes}:
@@ -670,26 +670,6 @@ class Bench:
                 return speed
             time.sleep(1)
         return None if speed is None or speed >= still else speed
-
-
-def seed_hub_snapshot(cluster: Cluster) -> None:
-    """Give a fresh run root's nodes the hub list another run root on this host already has.
-
-    A node with no ``Sources/Hubs/*.bin`` fetches the hub from GitHub with Magnetar's 5 s network timeout,
-    and when that fails it exits on the missing core plugin (SE-2513; 0.3.67 core-on, P2-WA-STORE-TIMEOUT).
-    MAGNETAR_GITHUB_CACHE holds the plugin downloads, not this list, so the newest snapshot of another
-    scenario is copied in, as cluster.py seeds a new node from a warm one. Nodes that have one keep it."""
-    bare = [node for node in cluster.config.nodes
-            if not any((cluster.config.magnetar_config(node) / "Sources/Hubs").glob("*.bin"))]
-    donors = [path for path in HOST.test_root.glob("*/*-magnetar/Sources/Hubs/*.bin")
-              if (path.parents[1] / "sources.xml").is_file() and cluster.config.root not in path.parents]
-    if not bare or not donors:
-        return
-    donor = max(donors, key=lambda path: path.stat().st_mtime).parents[1]
-    for node in bare:
-        cluster._copy_sources(donor, node)
-    print(f"[bench] hub snapshot of {donor.parents[1].name}/{donor.parent.name} seeded into "
-          f"{', '.join(node.node_id for node in bare)}")
 
 
 def cli(bench: Bench, *args: str, shell: bool = False):

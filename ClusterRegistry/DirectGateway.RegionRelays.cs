@@ -43,6 +43,11 @@ internal sealed class RelayContext(
     public long BackAtTicks;
     public long HeldSinceTicks;
 
+    /// <summary>SE-2478: counts this relay's IPC connections, one more on each Hello. A join is tagged with the
+    /// connection it arrived on, so a SessionsSnapshot reconciles only the sessions from before its own
+    /// connection.</summary>
+    public long Connection;
+
     /// <summary>SE-2417: the current hold ends with the link-loss window the cut continued, not after its own length.</summary>
     public volatile bool HoldFollowsWindow;
     public bool SteamPublishDirty = true;
@@ -145,6 +150,8 @@ internal sealed partial class DirectGateway
     private void OnRegionRelayReady(RelayContext relay)
     {
         RegionRelayOptions options = relay.Options!;
+        // On the IPC receive thread, before any message of this connection is dispatched.
+        Interlocked.Increment(ref relay.Connection);
         long heldSince = Interlocked.Exchange(ref relay.LostAtTicks, 0);
         bool wasHeld = heldSince != 0;
         if (wasHeld)
@@ -350,8 +357,11 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// §4.5: what a reconnected region relay still serves. A session the Registry no longer has is ended on
     /// the relay; a session of this relay the relay no longer has is removed here; the rest is restated.
+    /// SE-2478: gateway-rs takes the snapshot when the IPC is up again, and a join it forwards at that moment is not in
+    /// it. Such a join arrived on the snapshot's own <paramref name="connection"/>, and is not removed for being
+    /// unlisted: if the relay loses that client, it reports it as usual.
     /// </summary>
-    private void OnSessionsSnapshot(RelayContext relay, JsonElement body)
+    private void OnSessionsSnapshot(RelayContext relay, JsonElement body, long connection)
     {
         var listed = new Dictionary<ulong, ulong>();
         foreach (JsonElement entry in body.GetProperty("sessions").EnumerateArray())
@@ -397,6 +407,7 @@ internal sealed partial class DirectGateway
         foreach (ClientSession session in _clients.Values)
             if (
                 ReferenceEquals(session.Relay, relay)
+                && session.RelayConnection < connection
                 && (
                     listed.GetValueOrDefault(session.ClientId) != session.RelaySession
                     || session.DisconnectReason != null

@@ -87,10 +87,12 @@ internal static partial class SelfTest
                         S,
                         "return: balancing stays paused for the quiet"
                     );
-                    advance(31);
-                    beat(m1);
-                    beat(r1);
-                    beat(r2);
+                    for (int i = 0; i < 31; i += 5) // every node heartbeats through the quiet (SE-2343)
+                    {
+                        advance(Math.Min(5, 31 - i));
+                        beat(r1);
+                        beat(r2);
+                    }
                     MultiHostCheck(
                         registry.LinkLossPause() == null,
                         S,
@@ -384,22 +386,146 @@ internal static partial class SelfTest
             Scenario(
                 (registry, advance, m1, r1, r2, beat) =>
                 {
-                    // r2 heartbeats, r1 does not: a node failure, not a link loss. r1 goes Dead at its TTL.
-                    advance(11);
+                    // SE-2508 (LINK-HOLD on 0.3.64): r1, the import target, went silent with the cut; r2 got a
+                    // heartbeat through 6 s later. r1 lapses while r2 was heard in the last half TTL. It used to be
+                    // declared Dead there, before the window could open.
+                    int mark = log.ToString().Length;
+                    advance(6);
                     beat(m1);
                     beat(r2);
+                    advance(4); // r1 lapses now
+                    beat(m1);
                     registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r1") && Owner(registry, 7) == "r1",
+                        S,
+                        "early lapse: r1 waits for the window while r2 was heard"
+                    );
+                    advance(1.5); // r2 silent for 5.5 s: the window opens, from r1's lapse
+                    beat(m1);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r1")
+                            && Owner(registry, 7) == "r1"
+                            && registry.LinkLossStatus().Single()
+                                is { State: "held", HoldSecondsLeft: 28.5 },
+                        S,
+                        "early lapse: the window opens and counts from r1's lapse: "
+                            + registry.LinkLossStatus().Single()
+                    );
+                    advance(10); // r2 lapses too, inside the window
+                    beat(m1);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r1")
+                            && Active(registry, "r2")
+                            && Owner(registry, 7) == "r1"
+                            && Owner(registry, 8) == "r2",
+                        S,
+                        "early lapse: both region nodes are held"
+                    );
+                    advance(5);
+                    beat(m1);
+                    beat(r1);
+                    beat(r2);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        registry.LinkLossStatus().Single().State == "up"
+                            && Owner(registry, 7) == "r1"
+                            && Owner(registry, 8) == "r2"
+                            && !log.ToString()[mark..].Contains("declared Dead"),
+                        S,
+                        "early lapse: the return keeps both, nobody declared Dead"
+                    );
+                }
+            );
+
+            Scenario(
+                (registry, advance, m1, r1, r2, beat) =>
+                {
+                    // r2 heartbeats, r1 does not: a node failure, not a link loss. r1 waits one TTL past its lapse
+                    // for a window that does not come (SE-2508), then goes Dead.
+                    for (int i = 0; i < 2; i++)
+                    {
+                        advance(5.5);
+                        beat(m1);
+                        beat(r2);
+                        registry.ExpireLeases();
+                    }
+                    MultiHostCheck(
+                        Active(registry, "r1") && Owner(registry, 7) == "r1",
+                        S,
+                        "one silent node of a live host: it waits one TTL past its lapse (SE-2508)"
+                    );
+                    for (int i = 0; i < 2; i++)
+                    {
+                        advance(5);
+                        beat(m1);
+                        beat(r2);
+                        registry.ExpireLeases();
+                    }
                     MultiHostCheck(
                         !Active(registry, "r1")
                             && Active(registry, "r2")
                             && registry.LinkLossStatus().Single().State == "up",
                         S,
-                        "one silent node of a live host: Dead at its TTL, no window"
+                        "one silent node of a live host: Dead a TTL after its lapse, no window"
                     );
                     MultiHostCheck(
                         !registry.DiedOfLinkLoss(r1.Node, r1.Epoch),
                         S,
                         "one silent node of a live host: its death is its own, not the link's (SE-2235)"
+                    );
+                }
+            );
+
+            Scenario(
+                (registry, advance, m1, r1, r2, beat) =>
+                {
+                    // SE-2503 (0.3.63 live world): a cut longer than the 90 s simulation stall, inside a 300 s window.
+                    // On the return r1's liveness heartbeat (no frame) came first and renewed its lease, the lease
+                    // sweep ran before its persistence heartbeat, and with the lease live the window held nothing:
+                    // the sweep read the cut as a 95 s game-thread stall and declared r1 Dead.
+                    registry.RegionLinkHosts = new Dictionary<string, double> { ["eu1"] = 300 };
+                    void Frame(NodeRegistration node, long frame) =>
+                        registry.Heartbeat(
+                            node.Node,
+                            node.Epoch,
+                            [
+                                .. registry
+                                    .Partitions()
+                                    .Where(x => x.Node == node.Node && x.Epoch == node.Epoch)
+                                    .Select(x => new PartitionVersion(x.Partition, x.Generation)),
+                            ],
+                            simulationFrame: frame
+                        );
+                    Frame(r1, 1);
+                    Frame(r2, 1);
+                    for (int i = 0; i < 19; i++)
+                    {
+                        advance(5);
+                        beat(m1);
+                        registry.ExpireLeases();
+                    }
+                    MultiHostCheck(
+                        Active(registry, "r1")
+                            && registry.LinkLossStatus().Single().State == "held",
+                        S,
+                        "stall-length cut: held inside the window"
+                    );
+                    registry.Heartbeat(r1.Node, r1.Epoch, [], liveness: true);
+                    registry.ExpireLeases();
+                    Frame(r2, 2);
+                    registry.ExpireLeases();
+                    MultiHostCheck(
+                        Active(registry, "r1") && Owner(registry, 7) == "r1",
+                        S,
+                        "stall-length cut: a liveness heartbeat first on the return does not make the cut a stall"
+                    );
+                    MultiHostCheck(
+                        Active(registry, "r2") && Owner(registry, 8) == "r2",
+                        S,
+                        "stall-length cut: a persistence heartbeat first keeps its node as before"
                     );
                 }
             );
@@ -473,6 +599,58 @@ internal static partial class SelfTest
                         S,
                         "ended hold: the relay's loss continues the window, so its hold ends by the window's end, "
                             + "before the Dead declaration"
+                    );
+                }
+            );
+
+            Scenario(
+                (registry, advance, m1, r1, r2, beat) =>
+                {
+                    // SE-2509 (LINK-STALL on 0.3.65): one liveness heartbeat of r1 got through 11 s into a 100 s cut.
+                    // It used up the once-per-90-s forgiveness, and on the return the liveness heartbeat, without a
+                    // frame, was not forgiven; the sweep declared r1 Dead before its persistence heartbeat came. Since
+                    // SE-2509 the liveness heartbeat carries the frame, so every heartbeat shows the game thread moved.
+                    registry.RegionLinkHosts = new Dictionary<string, double> { ["eu1"] = 300 };
+                    void Live(NodeRegistration node, long frame) =>
+                        registry.Heartbeat(
+                            node.Node,
+                            node.Epoch,
+                            [],
+                            simulationFrame: frame,
+                            liveness: true
+                        );
+                    Live(r1, 1);
+                    Live(r2, 1);
+                    void Cut(int seconds)
+                    {
+                        for (int i = 0; i < seconds; i++)
+                        {
+                            advance(1);
+                            beat(m1);
+                            registry.ExpireLeases();
+                        }
+                    }
+                    Cut(11);
+                    Live(r1, 2); // the one that leaks through
+                    registry.ExpireLeases();
+                    Cut(89);
+                    Live(r1, 3); // the return: liveness first, the persistence heartbeat 8 s later
+                    Live(r2, 3);
+                    for (int i = 0; i < 8; i++)
+                    {
+                        advance(1);
+                        beat(m1);
+                        Live(r1, 4 + i);
+                        Live(r2, 4 + i);
+                        registry.ExpireLeases();
+                    }
+                    MultiHostCheck(
+                        Active(registry, "r1")
+                            && Active(registry, "r2")
+                            && Owner(registry, 7) == "r1"
+                            && Owner(registry, 8) == "r2",
+                        S,
+                        "leaked heartbeat: liveness heartbeats with a frame keep both region nodes through the return"
                     );
                 }
             );
@@ -562,6 +740,7 @@ internal static partial class SelfTest
         }
         TestRegionLinkLossReplica();
         TestRegionLinkLossRestart();
+        TestRegionLinkLossCrash();
         Console.WriteLine($"self-test section {S}: OK");
 
         void Scenario(
@@ -584,6 +763,13 @@ internal static partial class SelfTest
                     null,
                     name => name == "CLUSTER_REGION_LINK_HOSTS" ? "eu1=30" : null
                 );
+                // A region host's node is told its window, a main host's 0: it caps its voxel journal fetches (SE-2326),
+                // and the WA keeps its online players that long (SE-2310; a main host node's for 30 s).
+                Assert(
+                    registry.RegionHostHoldSecondsFor("eu1") == 30
+                        && registry.RegionHostHoldSecondsFor("main") == 0
+                        && registry.RegionHostHoldSecondsFor(null) == 0
+                );
                 NodeRegistration On(string node, string host) =>
                     registry.RegisterNode(
                         Join(node, node + "-ep", Guid.NewGuid()) with
@@ -594,6 +780,34 @@ internal static partial class SelfTest
                 NodeRegistration m1 = On("m1", "main"),
                     r1 = On("r1", "eu1"),
                     r2 = On("r2", "eu1");
+                // SE-2326: the region host's fetch budget is split among its nodes that are behind, at least 1.
+                Assert(
+                    DirectGateway.RegionFetchShare(
+                        registry.Nodes(),
+                        new Dictionary<string, bool>(),
+                        "eu1"
+                    ) == 1
+                        && DirectGateway.RegionFetchShare(
+                            registry.Nodes(),
+                            new Dictionary<string, bool> { ["r1"] = true },
+                            "eu1"
+                        ) == 1
+                        && DirectGateway.RegionFetchShare(
+                            registry.Nodes(),
+                            new Dictionary<string, bool>
+                            {
+                                ["r1"] = true,
+                                ["r2"] = true,
+                                ["m1"] = true,
+                            },
+                            "eu1"
+                        ) == 2
+                        && DirectGateway.RegionFetchShare(
+                            registry.Nodes(),
+                            new Dictionary<string, bool> { ["r1"] = true, ["r2"] = true },
+                            null
+                        ) == 1
+                );
                 registry.ClaimPartition(7, r1.Node, r1.Epoch, 0);
                 registry.ClaimPartition(8, r2.Node, r2.Epoch, 0);
                 registry.ClaimPartition(9, m1.Node, m1.Epoch, 0);
@@ -608,7 +822,17 @@ internal static partial class SelfTest
                                 .Select(x => new PartitionVersion(x.Partition, x.Generation)),
                         ]
                     );
-                body(registry, seconds => now += TimeSpan.FromSeconds(seconds), m1, r1, r2, Beat);
+                // SE-2343: a lapsed lease is final, so the clock steps and the main node, which no cut reaches, beats
+                // between the steps; the region nodes stay silent until the scenario beats them.
+                void Advance(double seconds)
+                {
+                    for (double left = seconds; left > 0; left -= 4)
+                    {
+                        now += TimeSpan.FromSeconds(Math.Min(4, left));
+                        Beat(m1);
+                    }
+                }
+                body(registry, Advance, m1, r1, r2, Beat);
             }
             finally
             {
@@ -839,6 +1063,100 @@ internal static partial class SelfTest
         finally
         {
             GatewayRegistry.LateSaveHold = configured;
+            Directory.Delete(directory, true);
+        }
+    }
+
+    /// <summary>
+    /// SE-2444: a window opening, resuming or running out, and the epochs it declares Dead, are on disk when they happen.
+    /// A copy of the store taken without a flush stands in for a Gateway crash: before the fix it had none of them, as
+    /// the interval flush (60 s by default) had not run yet.
+    /// </summary>
+    private static void TestRegionLinkLossCrash()
+    {
+        const string S = "region-link-loss";
+        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        int crashes = 0;
+        try
+        {
+            DateTimeOffset now = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(400);
+            TimeSpan ttl = TimeSpan.FromSeconds(10);
+            GatewayRegistry Open(string from)
+            {
+                var registry = new GatewayRegistry(from, Admission, () => now, ttl);
+                registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(
+                    null,
+                    name => name == "CLUSTER_REGION_LINK_HOSTS" ? "eu1=30,eu2=30" : null
+                );
+                return registry;
+            }
+            // The store as a crash leaves it: the database and its WAL, nothing flushed on the way out.
+            GatewayRegistry Crashed()
+            {
+                string to = Path.Combine(directory, "crash-" + ++crashes);
+                Directory.CreateDirectory(to);
+                foreach (string file in Directory.GetFiles(directory, RegistryStore.FileName + "*"))
+                    if (!file.EndsWith("-shm", StringComparison.Ordinal))
+                        File.Copy(file, Path.Combine(to, Path.GetFileName(file)), true);
+                return Open(to);
+            }
+            RegionLinkState Window(GatewayRegistry registry, string host) =>
+                registry.LinkLossStatus().Single(x => x.Host == host);
+            using GatewayRegistry registry = Open(directory);
+            NodeRegistration m1 = registry.RegisterNode(
+                Join("m1", "m1-ep", Guid.NewGuid()) with
+                {
+                    Host = "main",
+                }
+            );
+            NodeRegistration r1 = registry.RegisterNode(
+                Join("r1", "r1-ep", Guid.NewGuid()) with
+                {
+                    Host = "eu1",
+                }
+            );
+            NodeRegistration r2 = registry.RegisterNode(
+                Join("r2", "r2-ep", Guid.NewGuid()) with
+                {
+                    Host = "eu2",
+                }
+            );
+            registry.ClaimPartition(7, r1.Node, r1.Epoch, 0);
+            registry.Flush();
+            now += TimeSpan.FromSeconds(15); // both region hosts lapsed at 10 s: their windows hold to 40 s
+            registry.Heartbeat(m1.Node, m1.Epoch, []);
+            registry.ExpireLeases();
+            using (GatewayRegistry crashed = Crashed())
+                MultiHostCheck(
+                    Window(crashed, "eu1") is { State: "held", HoldSecondsLeft: 25 }
+                        && Window(crashed, "eu2") is { State: "held" },
+                    S,
+                    "crash: the windows are on disk as they open: " + Window(crashed, "eu1")
+                );
+            now += TimeSpan.FromSeconds(5);
+            registry.Heartbeat(m1.Node, m1.Epoch, []);
+            registry.Heartbeat(r2.Node, r2.Epoch, []); // eu2 is back
+            using (GatewayRegistry crashed = Crashed())
+                MultiHostCheck(
+                    Window(crashed, "eu2").Resumed == now,
+                    S,
+                    "crash: a return is on disk at once: " + Window(crashed, "eu2")
+                );
+            now += TimeSpan.FromSeconds(21); // 41 s: eu1's window ran out
+            registry.Heartbeat(m1.Node, m1.Epoch, []);
+            registry.Heartbeat(r2.Node, r2.Epoch, []);
+            registry.ExpireLeases();
+            using (GatewayRegistry crashed = Crashed())
+                MultiHostCheck(
+                    Window(crashed, "eu1").State == "lost"
+                        && crashed.DiedOfLinkLoss(r1.Node, r1.Epoch),
+                    S,
+                    "crash: the run-out window and the epoch it declared Dead are on disk at once: "
+                        + Window(crashed, "eu1")
+                );
+        }
+        finally
+        {
             Directory.Delete(directory, true);
         }
     }

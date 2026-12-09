@@ -262,6 +262,35 @@ class ManagedPreparationTest(unittest.TestCase):
                                   "environment": {}, "secretEnvironment": {"CLUSTER_RELAY_TOKEN": "JOIN_TOKEN"},
                                   "reservedPorts": [28000, 27116]}, region_bundle["relay"])
                 self.assertIsNone(region_bundle["gateway"])
+                self.assertNotIn("storage", gateway_bundle)
+                # SE-2282: with storageListen the Gateway host runs the storage service on its shared directory and
+                # every node is pointed at it; the region host gets no directory of its own.
+                storage_spec = json.loads(json.dumps(region_spec))
+                storage_spec["storageListen"] = "127.0.0.1:27316"
+                managed.write_json(base / "storage-spec.json", storage_spec)
+                storage_sha = managed.digest(base / "storage-spec.json")
+                main_bundle, far_bundle = (managed.read_json(Path(managed.prepare(
+                    root, base / "storage-spec.json", storage_sha, host, world, base / (host + "-storage-config"))["manifest"]))
+                    for host in ("host-1", "host-2"))
+                shared_root = main_bundle["runtimeRoot"] + "/plugin-shared"
+                self.assertEqual({"executable": "Package/gateway-rs/cluster-storage", "workingDirectory": "{runRoot}",
+                                  "arguments": ["serve", "--root", shared_root, "--listen", "127.0.0.1:27316",
+                                                "--registry", "http://" + storage_spec["gatewayControl"],
+                                                *(part for network in storage_spec["internalNetworks"] for part in ("--allow", network))],
+                                  "environment": {}, "secretEnvironment": {"CLUSTER_STORAGE_TOKEN": "JOIN_TOKEN"},
+                                  "reservedPorts": [27316]}, main_bundle["storage"])
+                self.assertNotIn("storage", far_bundle)
+                self.assertTrue(main_bundle["nodes"] and far_bundle["nodes"])
+                for node in main_bundle["nodes"]:
+                    self.assertEqual(("tcp://127.0.0.1:27316", shared_root),
+                                     (node["environment"]["CLUSTER_STORAGE"], node["environment"]["CLUSTER_SHARED_ROOT"]))
+                for node in far_bundle["nodes"]:
+                    self.assertEqual("tcp://127.0.0.1:27316", node["environment"]["CLUSTER_STORAGE"])
+                    self.assertNotIn("CLUSTER_SHARED_ROOT", node["environment"])
+                storage_spec["storageListen"] = "0.0.0.0:27316"
+                managed.write_json(base / "storage-any.json", storage_spec)
+                with self.assertRaisesRegex(ValueError, "storageListen"):
+                    managed.prepare(root, base / "storage-any.json", managed.digest(base / "storage-any.json"), "host-1", world, base / "storage-any-config")
                 relays_file = managed.read_json(base / "host-1-region-config/region-relays.json")
                 self.assertEqual({"eu": "eu", "us": "us"}.items(), {
                     "eu": relays_file["hostRegions"]["host-1"], "us": relays_file["hostRegions"]["host-2"]}.items())
