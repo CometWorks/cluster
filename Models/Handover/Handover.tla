@@ -15,7 +15,6 @@ CONSTANTS
     MaxNodeCrashes,     \* node process crashes in one behavior
     MaxGatewayCrashes,  \* Gateway (Registry) process crashes in one behavior
     MaxSpuriousFails,   \* reconciliation passes that fail for no visible reason (timeouts)
-    LateImportFence,    \* TRUE: the SE-2235 fix (cluster PR 263). FALSE: main.
     RecoverReleases,    \* TRUE: the SE-2327 fix (cluster PR 308). FALSE: main.
     CaptureFence,       \* TRUE: proposed fix, see README finding F2. FALSE: main.
     MergedCalls         \* TRUE: SE-2221 (multi-region stack): the prepare rides in the import call
@@ -23,7 +22,7 @@ CONSTANTS
 
 ASSUME /\ MaxTransfers \in Nat /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat
        /\ MaxSpuriousFails \in Nat
-       /\ LateImportFence \in BOOLEAN /\ RecoverReleases \in BOOLEAN
+       /\ RecoverReleases \in BOOLEAN
        /\ CaptureFence \in BOOLEAN /\ MergedCalls \in BOOLEAN
 
 VARIABLES
@@ -100,18 +99,19 @@ Reply(m, ok) ==
 Frozen(n) == \E t \in T : srcT[n][t] = "captured"
 Simulating(n) == alive[n] /\ live[n] > 0 /\ ~Frozen(n)
 
-\* ValidateGrant, as the Registry answers the target that presents a grant.
+\* ValidateGrant, as the Registry answers the target that presents a grant. A fenced or settled
+\* handover's grant is refused (SE-2235).
 GrantValid(t, kind, n) ==
     /\ <<t, kind>> \in grants
     /\ reg.rec[t].dst = n
     /\ NodeActive(n, epoch[n])
-    /\ LateImportFence => /\ ~reg.rec[t].fenced
-                          /\ reg.rec[t].state \in {"Begun", "Active"}
+    /\ ~reg.rec[t].fenced
+    /\ reg.rec[t].state \in {"Begun", "Active"}
 
-\* A valid grant is used up; with the fix its presentation claims the transfer for the target.
+\* A valid grant is used up, and its presentation claims the transfer for the target.
 UseGrant(t, kind) ==
     /\ grants' = grants \ {<<t, kind>>}
-    /\ IF LateImportFence /\ ~reg.rec[t].claimed
+    /\ IF ~reg.rec[t].claimed
           THEN SetReg(WithRec(t, [claimed |-> TRUE]))
           ELSE UNCHANGED reg
 
@@ -165,13 +165,13 @@ HCommit(m) ==
         /\ Reply(m, tgtT[n][t] \in {"imported", "committed"})
         /\ UNCHANGED <<reg, grants, srcT, thawedEver>>
 
-\* A discard of an unknown transfer is a no-op on main and leaves a tombstone with the fix.
+\* A discard of an unknown transfer leaves a tombstone that refuses a later prepare or import.
 HDiscard(m) ==
     LET n == m.to
         t == m.t
     IN  /\ m.type = "discard"
         /\ tgtT' = IF \/ tgtT[n][t] \in {"prepared", "imported"}
-                      \/ tgtT[n][t] = "none" /\ LateImportFence
+                      \/ tgtT[n][t] = "none"
                       THEN [tgtT EXCEPT ![n][t] = "discarded"]
                       ELSE tgtT
         /\ Reply(m, tgtT[n][t] # "committed")
@@ -371,19 +371,19 @@ GwDiscardAcked ==
         /\ UNCHANGED <<reg, grants, nextT, committedEver>>
         /\ GwUnchanged
 
-\* The discard got no answer or an error. main thaws the source anyway. With the fix the Registry
-\* fences the target if it has not presented a grant yet (FenceTarget); otherwise the source stays
-\* frozen ("source-held") and reconciliation settles the handover.
+\* The discard got no answer or an error. The Registry fences the target if it has not presented a
+\* grant yet (FenceTarget) and the source is thawed; otherwise the source stays frozen
+\* ("source-held") and reconciliation settles the handover.
 GwDiscardFailed ==
     LET t == gw.t
         r == reg.rec[t]
         already == r.fenced \/ r.state = "Aborted"
         refused == r.claimed \/ r.state = "Committed"
     IN  /\ gw.phase = "CleanDiscard"
-        /\ IF ~LateImportFence \/ already \/ ~refused
+        /\ IF already \/ ~refused
               THEN /\ Send("thaw", t, r.src, r.srcEpoch, r.gen)
                    /\ gw' = [gw EXCEPT !.phase = "CleanThaw", !.clean = FALSE]
-                   /\ IF LateImportFence /\ ~already
+                   /\ IF ~already
                          THEN SetReg(WithRec(t, [fenced |-> TRUE]))
                          ELSE UNCHANGED reg
               ELSE /\ gw' = GwIdle
@@ -448,9 +448,9 @@ ReconcileStart(t, srcReach, tgtReach) ==
                   ELSE IF tgtReady THEN "complete"
                   ELSE "recover"
         discardOnAbort == tgtSt \in {"prepared", "imported", "committed"}
-                              \/ (LateImportFence /\ tgtSt = "none")
+                              \/ tgtSt = "none"
         discardOnRecover == tgtSt \in {"prepared", "imported"}
-                                \/ (LateImportFence /\ tgtSt = "none")
+                                \/ tgtSt = "none"
         discard == <<Call("discard", d, r.dstEpoch, r.gen)>>
         thaw == IF srcSt = "captured" \/ (CaptureFence /\ srcSt = "none")
                    THEN <<Call("thaw", s, r.srcEpoch, r.gen)>> ELSE <<>>
