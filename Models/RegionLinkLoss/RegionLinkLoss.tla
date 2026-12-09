@@ -31,7 +31,6 @@ CONSTANTS
     MaxGwRestarts,  \* Gateway restarts
     LateImportFence,  \* SE-2235 (PR 263): a late import body is refused. FALSE: main.
     AuthorityFence,   \* SE-2366 (PR 307): a Dead node's World Authority commands are refused.
-    WindowDurable,    \* SE-2367 (PR 309): the window is in the Registry's persisted state.
     StaleSourceRelease, \* SE-2362 (PR 308): a frozen source the Registry moved past is released.
     HoldFollowsWindow   \* Proposed (finding F5), FALSE in the code: a loss within Quiet of the
                         \* window's return counts the holds from the Registry's window.
@@ -40,7 +39,7 @@ ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in 
        /\ SaveEvery \in Nat \ {0}
        /\ MaxCuts \in Nat /\ MaxTransfers \in Nat /\ MaxCrashes \in Nat /\ MaxGwRestarts \in Nat
        /\ LateImportFence \in BOOLEAN
-       /\ AuthorityFence \in BOOLEAN /\ WindowDurable \in BOOLEAN
+       /\ AuthorityFence \in BOOLEAN
        /\ StaleSourceRelease \in BOOLEAN /\ HoldFollowsWindow \in BOOLEAN
 
 VARIABLES
@@ -284,8 +283,7 @@ Restart ==
 GwRestart ==
     /\ budget.restarts < MaxGwRestarts
     /\ budget' = [budget EXCEPT !.restarts = @ + 1]
-    /\ reg' = IF WindowDurable THEN [reg EXCEPT !.lease = 0]
-                ELSE [reg EXCEPT !.lease = 0, !.win = NoWin]
+    /\ reg' = [reg EXCEPT !.lease = 0]
     /\ gw' = "Idle"
     /\ held' = [on |-> FALSE, age |-> 0]
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, body, unsaved, lost, cl, gwHas, cutAge,

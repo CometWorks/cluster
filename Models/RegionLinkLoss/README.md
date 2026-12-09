@@ -70,7 +70,7 @@ reduced to what a cut touches; their own models check them in full.
 | `Fence409` | The heartbeat of a Dead epoch is refused; r drops everything and exits | §11 | `Heartbeat` ("is dead"), `PartitionPersistence.FenceForRejection` |
 | `ZombieCommand` | A Dead epoch's World Authority command is accepted after the return. Disabled by `AuthorityFence` | | the global frame check in `DirectGateway` (`source.State is not (Active or Closed)` refuses since SE-2366), `WaOutbox.Fence` |
 | `Crash`, `Restart` | r's process dies; cluster-hostd starts it as a new epoch | | |
-| `GwRestart` | The Gateway restarts: leases start fresh, the window is kept (`WindowDurable`) or forgotten | | `RegistryState.LinkLoss`, `_expiryHoldUntil` |
+| `GwRestart` | The Gateway restarts: leases start fresh, the window is kept (SE-2367) | | `RegistryState.LinkLoss`, `_expiryHoldUntil` |
 | `Save` | A save of the owner's copy reaches the main host | §11 | `MainCopyMissing`, `ReplicaQueue` |
 | `Recover` | The takeover: m claims the released partition from the save copies | §11 | the recovery claim path |
 | `RecoverR` | A restarted r claims its released partition again from the saves on its own host | | `GatewayRegistry.ClaimPartition` (any active node may claim a row whose owner is not live) |
@@ -93,7 +93,7 @@ reduced to what a cut touches; their own models check them in full.
   therefore opens the window too, which the code does as well for a host with one node.
 - A node's lease and its partition leases are one lease (`RegionPartitionGrace` is not modeled).
 - m, the Gateway's host, the World Authority and the main relay do not fail, except for `GwRestart`,
-  which resets the leases and the handover flow (and the window without `WindowDurable`). Sessions
+  which resets the leases and the handover flow (the window is kept). Sessions
   across a Gateway restart, the swap by quick reconnect (SE-2104) and the late-save hold after a
   restart belong to the cluster phases model (SE-2319).
 - The relay and the Gateway notice a loss and a return in the same step, and the Registry's first
@@ -181,7 +181,6 @@ Run on sirius (Linux), 8 workers, 8 GB heap, 2026-12-06.
 | `FixedLive.cfg` (ci) | 1, 1, 0, 0 | L1 to L6 hold | 190,641 / 39,036 | 6 s |
 | `MainLateImport.cfg` (ci) | 2, 1, 0, 0; `LateImportFence` off | violates S5 `NoCopyAfterThaw` | 485 / 271 | 1 s |
 | `IntegrationZombieCommand.cfg` (ci) | 2, 0, 0, 0; `AuthorityFence` off | violates S4 `NoZombieWrite` | 2,801 / 1,109 | 1 s |
-| `IntegrationRestartRollback.cfg` (ci) | 2, 0, 0, 1; `WindowDurable` off | violates S8 `RollbackBound` | 54,408 / 15,576 | 1 s |
 | `IntegrationStaleThaw.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off | violates S10 `NoStaleCopy` | 13,844 / 6,205 | 1 s |
 | `IntegrationStaleThawCopies.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off, S1 only | violates S1 `OneLiveCopy` | 40,449 / 16,843 | 1 s |
 | `StackLarge.cfg` (manual) | 2, 1, 1, 1 | S1, S2, S4 to S10 hold | 549,142,689 / 87,138,982 | 290 s |
@@ -201,7 +200,7 @@ What moved in the modeled code between d9593e9 and cedcd24, and what the model d
 | SE-2364, PR 306: `LinkLossHold.Start`, `hold_start`, `BackAtTicks`/`HeldSinceTicks`, node-side `HoldSince`/`HoldReturns` | No switch since the fix's PR (it was `OneHoldClock`): `rhold.back` and `gwLost.back` count from the side's own return, and a loss within `Quiet` continues the hold from its own start. The first version copied the Registry's window age, which the code does not do |
 | SE-2365, PR 306: `LinkLossHolds` in `CapHeldSource` | No switch since the fix's PR (it was `CapFromWindow`) |
 | SE-2366, PR 307: node state check on global frames, `WaOutbox.Fence` | `AuthorityFence`, unchanged |
-| SE-2367, PR 309: `RegistryState.LinkLoss`, `LinkLossDead`, `DiedOfLinkLossForLateSaveHold` | `WindowDurable` rewritten: the window survives `GwRestart`, the leases start fresh. `RollbackBound` gained one TTL per restart |
+| SE-2367, PR 309: `RegistryState.LinkLoss`, `LinkLossDead`, `DiedOfLinkLossForLateSaveHold` | No switch since the fix's PR (it was `WindowDurable`): the window survives `GwRestart`, the leases start fresh. `RollbackBound` gained one TTL per restart |
 | SE-2362, PR 308: `SourceCleanup`, release instead of thaw | New switch `StaleSourceRelease` in `GwFail` and `Reconcile`, new invariant S10 |
 | Not a code change, the first version left it out: a restarted region node claims its own partitions again | New action `RecoverR`. With it the model reaches a window that a node restart opened, not a cut (F5, second route), and SE-2362's two live copies |
 | Not a code change: the balancer plans from node reports | `GwBegin` waits for a heartbeat that is due (`~BeatDue`), so no handover starts on a restarted Gateway before the region node was heard |
@@ -260,10 +259,11 @@ the fix switched off until their pull request does the same.
   takeover the commands of a timeline that was rolled back reach the ledger before the 409 stops
   the node. Fixed by PR 307, switch `AuthorityFence`.
 - **F4, [SE-2367](https://tasks.cometworks.se/tasks/SE-2367): a Gateway restart forgets the link-loss window.**
-  `IntegrationRestartRollback.cfg`, 21 steps. `_linkLoss` is in memory. After a restart during a cut the
+  21 steps. `_linkLoss` was in memory. After a restart during a cut the
   leases start fresh, lapse again and open a new full window, so the takeover comes up to a lease
   and a window later than the bound says, and `DiedOfLinkLoss` forgets its epochs. Fixed by
-  PR 309, switch `WindowDurable`; one lease TTL per restart remains (see the rollback bound).
+  PR 309, which removed the switch `WindowDurable` and `IntegrationRestartRollback.cfg`; one
+  lease TTL per restart remains (see the rollback bound).
 - **Reproduced, SE-2235:** `MainLateImport.cfg`, 5 steps. The shortest trace needs a delayed body
   and no cut: the handover fails after the capture, the discard reaches a target that does not
   know the transfer, the source thaws, then the body arrives and is imported. A cut during a
