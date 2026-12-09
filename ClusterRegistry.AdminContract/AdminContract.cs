@@ -22,6 +22,7 @@ public static class AdminProtocol
         "GET /admin/v1/nodes",
         "GET /admin/v1/world-authority",
         "GET /admin/v1/partitions",
+        "GET /admin/v1/partitions/at",
         "GET /admin/v1/lobby",
         "PUT /admin/v1/lobby",
         "GET /admin/v1/lobby/site",
@@ -444,6 +445,27 @@ public sealed record PartitionSummary(
     ulong[]? RemoteUsers = null,
     // lobbyPartition=v1: this partition holds the dedicated lobby station and runs in lobby mode.
     bool Lobby = false
+);
+
+/// <summary>partitionAt=v1: <c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>, the partition whose neighbourhood holds
+/// a world position. <c>Covered</c>: the position is within <c>Envelope</c> metres of one of the partition's member
+/// spheres (D + m with a row in the report pass, D otherwise). Otherwise <c>Partition</c> is the nearest one, or null.
+/// <c>Distance</c> is metres from the position to the envelope's edge, negative inside. <c>Node</c> is the node that
+/// reported the partition (for one the pass does not list, its owner when that node reported), null otherwise.
+/// <c>Complete</c> false: a live partition has no known position (<c>Reason</c> names it), so an uncovered answer does not
+/// prove the space empty. <c>Partial</c>: why the newest pass was partial, while the answer comes from an older complete
+/// one; null when the newest pass was complete. See Docs/Gateway/AdminAPI.md "Partition at a position".</summary>
+public sealed record PartitionAtPosition(
+    bool Covered,
+    ulong? Partition,
+    bool Offline,
+    string? Node,
+    double? Distance,
+    double? Envelope,
+    double AgeSeconds,
+    bool Complete,
+    string? Reason,
+    string? Partial
 );
 
 public enum AdminSnapshotKind

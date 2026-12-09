@@ -1747,6 +1747,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             )
                             .Where(x => x != 0),
                     ];
+                    // partitionAt=v1 reports it: a paused pass is as partial as an automatic one.
+                    _missingReports = MissingReportPause([.. silent.Select(x => x.Node.Node)]);
                     if (silent.Count == 0)
                         _lastPartitionReports = (
                             DateTime.UtcNow,

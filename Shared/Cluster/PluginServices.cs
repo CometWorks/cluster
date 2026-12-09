@@ -13,7 +13,7 @@ using PluginSdk.Clustering;
 
 namespace ClusterPlugin;
 
-internal sealed class PluginServices
+internal sealed partial class PluginServices
     : IPluginClusterProvider,
         IPluginClusterBroadcastProvider,
         IPluginClusterViewProvider,

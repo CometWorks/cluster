@@ -2,6 +2,7 @@ using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using PluginSdk.Clustering;
 using Admin = CometWorks.ClusterGateway.AdminContract.V1;
 
 namespace ClusterRegistry;
@@ -355,6 +356,99 @@ internal static partial class SelfTest
                     .GetProperty("offline")
                     .GetBoolean()
             );
+            // partitionAt=v1: query scope; 400 on a bad coordinate, 503 before a complete report pass, then row 17.
+            Assert(
+                Request("/capabilities")
+                    .Json.GetProperty("data")
+                    .GetProperty("features")
+                    .GetProperty("partitionAt")
+                    .GetString() == "v1"
+            );
+            foreach (
+                string invalid in new[]
+                {
+                    "x=0&y=0",
+                    "x=0&y=NaN&z=0",
+                    "x=1e999&y=0&z=0",
+                    "x=1e200&y=0&z=0",
+                }
+            )
+                Assert(Request("/partitions/at?" + invalid).Status == 400);
+            Assert(Request("/partitions/at?x=0&y=0&z=0").Status == 503);
+            typeof(DirectGateway)
+                .GetProperty("_lastPartitionReports", flags)!
+                .SetValue(gateway, (DateTime.UtcNow, Array.Empty<(string, PartitionReport)>()));
+            var at = Request("/partitions/at?x=0.5&y=0&z=0");
+            Assert(
+                at.Status == 200
+                    && at.Json.GetProperty("data").GetProperty("partition").GetUInt64() == 17
+                    && at.Json.GetProperty("data").GetProperty("covered").GetBoolean()
+                    && at.Json.GetProperty("data").GetProperty("offline").GetBoolean()
+                    // Partition 18 is live and was never in a pass: no known position.
+                    && !at.Json.GetProperty("data").GetProperty("complete").GetBoolean()
+            );
+            typeof(DirectGateway)
+                .GetField("_missingReports", flags)!
+                .SetValue(gateway, "no partition report from two");
+            Assert(
+                Request("/partitions/at?x=0&y=0&z=0")
+                    .Json.GetProperty("data")
+                    .GetProperty("partial")
+                    .GetString() == "no partition report from two"
+            );
+            // PluginSdk LocatePointAsync through the Gateway: a malformed sphere is Invalid; while 18 has no known
+            // position nothing is sure, then row 17 covers, Offline, and far space is None; past a plugin's budget,
+            // Capacity.
+            PluginResult Locate(string payload, long incarnation = 0) =>
+                gateway.LocatePoint(
+                    new PluginRequest
+                    {
+                        Plugin = "locate-test",
+                        Action = "locate",
+                        Node = node.Node,
+                        Incarnation = incarnation == 0 ? node.Epoch : incarnation,
+                        Payload = Encoding.UTF8.GetBytes(payload),
+                    }
+                );
+            string Placement(string x)
+            {
+                var result = Locate("{\"X\":" + x + ",\"Y\":0,\"Z\":0,\"Radius\":0}");
+                return result.Code == PluginResultCode.Success
+                    ? Encoding.UTF8.GetString(result.Payload)
+                    : result.Code.ToString();
+            }
+            Assert(Locate("{\"X\":0,\"Y\":0,\"Z\":0}").Code == PluginResultCode.Invalid);
+            Assert(Placement("1e9") == "Unavailable" && Placement("0.5") == "Unavailable");
+            // 18 seen somewhere far, and a new pass: the lookup builds its occupancy again.
+            var memory = (VoxelResetOccupancy.Memory)
+                typeof(DirectGateway).GetField("_voxelResetMemory", flags)!.GetValue(gateway)!;
+            lock (memory)
+                memory.LastSpheres[18] =
+                [
+                    [1e6, 0, 0, 10],
+                ];
+            typeof(DirectGateway)
+                .GetProperty("_lastPartitionReports", flags)!
+                .SetValue(
+                    gateway,
+                    (DateTime.UtcNow.AddTicks(1), Array.Empty<(string, PartitionReport)>())
+                );
+            Assert(Placement("0.5") == "{\"Coverage\":\"Offline\",\"Partition\":17,\"Node\":null}");
+            Assert(Placement("1e9") == "{\"Coverage\":\"None\",\"Partition\":0,\"Node\":null}");
+            // 19 claimed since, never seen: the live partitions changed, so the occupancy is built again, incomplete.
+            registry.ClaimPartition(19, node.Node, node.Epoch, 0);
+            Assert(Placement("1e9") == "Unavailable");
+            // A fenced node's lookups cost the plugin's budget nothing; then the budget runs out (within two windows, if
+            // the test crosses into the next; PluginLocateSelfTest counts it exactly).
+            for (int i = 0; i <= PluginLocate.PerPluginPerSecond; i++)
+                Assert(
+                    Locate("{\"X\":0,\"Y\":0,\"Z\":0,\"Radius\":0}", node.Epoch + 1).Code
+                        == PluginResultCode.Fenced
+                );
+            int lookups = 0;
+            while (lookups <= 2 * PluginLocate.PerPluginPerSecond && Placement("1e9") != "Capacity")
+                lookups++;
+            Assert(lookups > 0 && lookups <= 2 * PluginLocate.PerPluginPerSecond);
             var before = JsonSerializer.Serialize(registry.OfflineRow(17));
             Assert(Request("/offline/details?node=one&partition=17").Status == 200);
             Assert(

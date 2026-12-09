@@ -84,13 +84,13 @@ internal static partial class SelfTest
                     (new Version(2, 4, 2, 0), true, null, false),
                     (new Version(2, 4, 2, 1), false, null, false),
                     (new Version(2, 4, 2, 1), true, null, true),
-                    (new Version(2, 4, 3, 7), true, "1.0", false),
-                    (new Version(2, 4, 3, 7), true, "1.1", true),
+                    (new Version(2, 4, 3, 7), true, "1.3", false),
                     (new Version(2, 4, 3, 7), true, "1.4", true),
+                    (new Version(2, 4, 3, 7), true, "1.6", true),
                     (new Version(2, 4, 3, 7), true, "2.0", false),
                     (new Version(2, 4, 3, 7), true, "0.9", false),
                     (new Version(2, 4, 3, 7), true, "1", false),
-                    (new Version(2, 4, 3, 7), false, "1.1", false),
+                    (new Version(2, 4, 3, 7), false, "1.4", false),
                 }
             )
             {

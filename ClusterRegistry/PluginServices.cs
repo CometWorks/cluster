@@ -93,7 +93,7 @@ internal sealed partial class GatewayRegistry
                 Flush();
                 return PluginResult.Failure(PluginResultCode.Success);
             }
-            if (request.Action == "cas" && !AcceptPluginWrite(request.Plugin))
+            if (request.Action == "cas" && !_pluginWrites.Accept(request.Plugin, _clock()))
                 return PluginResult.Failure(PluginResultCode.Capacity);
             if (request.Action == "cas")
                 EnsurePluginBaseline();
@@ -362,9 +362,12 @@ internal sealed partial class DirectGateway
                 return;
             }
         }
+        // "locate" measures outside the registry lock, which PluginOperation holds throughout.
         var result =
-            _registry?.PluginOperation(request!)
-            ?? PluginResult.Failure(PluginResultCode.Unavailable);
+            request?.Action == "locate"
+                ? LocatePoint(request)
+                : _registry?.PluginOperation(request!)
+                    ?? PluginResult.Failure(PluginResultCode.Unavailable);
         WriteJson(context, 200, result, redact: false);
     }
 
