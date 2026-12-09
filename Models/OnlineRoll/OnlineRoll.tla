@@ -16,7 +16,7 @@ CONSTANTS
     RollbackChecksWa,   \* TRUE: PR 326, rollback is refused while the World Authority runs the candidate
     ConfirmChecksWa,    \* TRUE: PR 326, confirm needs the World Authority on the candidate
     GwOnlyAdmitsFrom,   \* TRUE: PR 326, after a Gateway-only confirm the old revision stays admitted
-    SwapChecksPlan      \* TRUE: PR 387 (SE-2502), a swap is refused onto a standby that does not run its slot's revision
+    SwapChecksPlan      \* TRUE: this PR (SE-2502), a swap is refused onto a standby that does not run its slot's revision
 
 Revs == {"old", "new"}
 Cand == "new"
