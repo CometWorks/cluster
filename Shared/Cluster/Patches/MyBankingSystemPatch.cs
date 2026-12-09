@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -54,6 +55,22 @@ public static class MyBankingSystemPatch
     private static long Version =>
         (ClusterRuntime.AuthorityGeneration << 32)
         | (Interlocked.Read(ref m_mutations) & 0xFFFFFFFFL);
+
+    // SE-2193, regular node: balance changes this node applied to its replica that the WA has not confirmed yet. A snapshot
+    // shows the WA's balance plus these, so an older snapshot does not undo them; each ends once the replica applied the
+    // banking version that carries it. Accounts created or removed here are kept or left out the same way. Game thread.
+    private sealed record Release(long Owner, long Delta, long Version, double QueuedAt);
+
+    private static readonly Dictionary<long, long> Pending = new Dictionary<long, long>();
+    private static readonly Dictionary<long, bool> PendingAccounts = new Dictionary<long, bool>();
+    private static readonly Dictionary<long, long> SnapshotBalances = new Dictionary<long, long>();
+    private static readonly ConcurrentQueue<Release> Released = new ConcurrentQueue<Release>();
+    private static readonly List<Release> WaitingReleases = new List<Release>();
+
+    /// <summary>A settled change the replica never confirmed ends after this long (a lost snapshot, a WA change).</summary>
+    private const double PendingStaleMilliseconds = 60000;
+    private const long AccountRelease = long.MinValue;
+
     private static long m_testDelayOwner;
     private static int m_testDelayMilliseconds;
 
@@ -74,6 +91,8 @@ public static class MyBankingSystemPatch
         if (session?.Ready != true)
             return;
         m_readySession = session;
+        if (!ClusterRuntime.IsWorldAuthority)
+            ReleasePending(AppliedVersion, reconcile: true);
         if (
             !ClusterRuntime.IsWorldAuthority
             || MyBankingSystem.Static == null
@@ -92,6 +111,16 @@ public static class MyBankingSystemPatch
     {
         if (RunOriginal())
             return true;
+        if (WaOutbox.Enabled)
+        {
+            // SE-2193: the account exists here at once; the WA creates it in the background.
+            ApplyLocally(() => __instance.CreateAccount(ownerIdentifier, startingBalance));
+            AccountAsync(
+                new BankingAuthorityRequest("Create", ownerIdentifier, startingBalance),
+                true
+            );
+            return false;
+        }
         BankingAuthorityCodec.ReadResult(
             GlobalStateChannel.SendCommand(
                 Subsystem,
@@ -111,6 +140,14 @@ public static class MyBankingSystemPatch
     {
         if (RunOriginal())
             return true;
+        if (WaOutbox.Enabled)
+        {
+            bool removed = false;
+            ApplyLocally(() => removed = __instance.RemoveAccount(ownerIdentifier));
+            AccountAsync(new BankingAuthorityRequest("Remove", ownerIdentifier, 0), false);
+            __result = removed;
+            return false;
+        }
         __result = BankingAuthorityCodec
             .ReadResult(
                 GlobalStateChannel.SendCommand(
@@ -132,6 +169,11 @@ public static class MyBankingSystemPatch
         {
             PrepareClients(identifierId, amount < 0);
             return true;
+        }
+        if (WaOutbox.Enabled)
+        {
+            __result = ChangeAsync(identifierId, amount);
+            return false;
         }
         __result = BankingAuthorityCodec
             .ReadResult(
@@ -226,6 +268,8 @@ public static class MyBankingSystemPatch
     {
         if (RunOriginal())
             return null;
+        if (WaOutbox.Enabled)
+            return TransferAsync(fromIdentifier, toIdentifier, amount);
         bool success = BankingAuthorityCodec
             .ReadResult(
                 GlobalStateChannel.SendCommand(
@@ -444,6 +488,207 @@ public static class MyBankingSystemPatch
         Interlocked.Exchange(ref m_testDelayOwner, ownerId);
     }
 
+    /// <summary>
+    /// SE-2193: a balance change on a regular node, decided against its replica so the game thread never waits on the
+    /// World Authority. A debit the replica (less this node's store holds) cannot cover is refused at once, as vanilla
+    /// refuses one the account cannot cover; the replica can be up to a snapshot behind a credit made on another node.
+    /// An approved change applies to the replica now and settles in the background like an SE-1525 store payment: a
+    /// debit the WA refuses after all (the money went on another node meanwhile) is clawed back as store debt.
+    /// </summary>
+    private static bool ChangeAsync(long owner, long amount)
+    {
+        MyBankingSystem banking = MyBankingSystem.Static;
+        bool known = banking.TryGetAccountInfo(owner, out MyAccountInfo account);
+        if (amount == 0)
+            return known;
+        if (amount < 0)
+        {
+            if (!known || account.Balance - StorePaymentHolds.HeldOf(owner) < -amount)
+                return Refused("change", owner, 0, amount, known, true);
+        }
+        else if (!known)
+        {
+            // No account here yet (one the WA created a moment ago): the WA credits it, the next snapshot shows it.
+            StorePaymentJournal.SettleBanking(Command, 0, 0, owner, amount, null);
+            return true;
+        }
+        else if (amount > long.MaxValue - account.Balance)
+            return false;
+        ApplyLocally(() => MyBankingSystem.ChangeBalance(owner, amount));
+        AddPending(owner, amount);
+        StorePaymentJournal.SettleBanking(
+            Command,
+            amount < 0 ? owner : 0,
+            amount < 0 ? -amount : 0,
+            amount > 0 ? owner : 0,
+            amount > 0 ? amount : 0,
+            version =>
+                Released.Enqueue(
+                    new Release(owner, amount, version, ClusterRuntime.LocalMilliseconds)
+                )
+        );
+        return true;
+    }
+
+    /// <summary>
+    /// SE-2193: a transfer decided against the replica and settled as one atomic WA transfer. Unlike a balance change
+    /// it is not clawed back: if another node spent the money first, the WA refuses the whole transfer, as the blocking
+    /// call did, and the next snapshot takes it back from both accounts here.
+    /// </summary>
+    private static bool TransferAsync(long from, long to, long amount)
+    {
+        MyBankingSystem banking = MyBankingSystem.Static;
+        bool fromKnown = banking.TryGetAccountInfo(from, out MyAccountInfo fromInfo);
+        bool toKnown = banking.TryGetAccountInfo(to, out MyAccountInfo toInfo);
+        if (
+            amount < 0
+            || !fromKnown
+            || !toKnown
+            || fromInfo.Balance - StorePaymentHolds.HeldOf(from) < amount
+            || amount > long.MaxValue - toInfo.Balance
+        )
+            return Refused("transfer", from, to, amount, fromKnown, toKnown);
+        if (amount == 0)
+            return true;
+        PrepareClients(from, true);
+        PrepareClients(to, false);
+        ChangeBalanceInternal.Invoke(banking, new object[] { from, -amount, null });
+        ChangeBalanceInternal.Invoke(banking, new object[] { to, amount, null });
+        AddPending(from, -amount);
+        AddPending(to, amount);
+        StorePaymentJournal.SettleTransfer(
+            Command,
+            from,
+            to,
+            amount,
+            version =>
+            {
+                double answered = ClusterRuntime.LocalMilliseconds;
+                Released.Enqueue(new Release(from, -amount, version, answered));
+                Released.Enqueue(new Release(to, amount, version, answered));
+            }
+        );
+        return true;
+    }
+
+    private static void AccountAsync(BankingAuthorityRequest request, bool exists)
+    {
+        long owner = request.OwnerId;
+        PendingAccounts[owner] = exists;
+        WaOutbox.Command(
+            Subsystem,
+            BankingAuthorityCodec.WriteRequest(request),
+            answer =>
+                Released.Enqueue(
+                    new Release(
+                        owner,
+                        AccountRelease,
+                        BankingAuthorityCodec.ReadResult(answer).Version,
+                        ClusterRuntime.LocalMilliseconds
+                    )
+                ),
+            _ =>
+                Released.Enqueue(
+                    new Release(owner, AccountRelease, 0, ClusterRuntime.LocalMilliseconds)
+                )
+        );
+    }
+
+    private static double m_refusalLoggedAt = double.MinValue;
+
+    /// <summary>One line at most every 10 s: why the replica refused a change, with what it held.</summary>
+    private static bool Refused(
+        string kind,
+        long owner,
+        long other,
+        long amount,
+        bool ownerKnown,
+        bool otherKnown
+    )
+    {
+        double now = ClusterRuntime.LocalMilliseconds;
+        if (now - m_refusalLoggedAt < 10000)
+            return false;
+        m_refusalLoggedAt = now;
+        MyBankingSystem.Static.TryGetAccountInfo(owner, out MyAccountInfo account);
+        Console.WriteLine(
+            "[ClusterPlugin] banking async refused kind="
+                + kind
+                + " owner="
+                + owner
+                + " other="
+                + other
+                + " amount="
+                + amount
+                + " ownerKnown="
+                + ownerKnown
+                + " otherKnown="
+                + otherKnown
+                + " balance="
+                + account.Balance
+                + " pending="
+                + PendingOf(owner)
+                + " held="
+                + StorePaymentHolds.HeldOf(owner)
+        );
+        return false;
+    }
+
+    private static long PendingOf(long owner) =>
+        Pending.TryGetValue(owner, out long delta) ? delta : 0;
+
+    private static void AddPending(long owner, long delta)
+    {
+        long sum = PendingOf(owner) + delta;
+        if (sum == 0)
+            Pending.Remove(owner);
+        else
+            Pending[owner] = sum;
+    }
+
+    /// <summary>Ends the pending changes a snapshot of <paramref name="version"/> carries; with
+    /// <paramref name="reconcile"/>, sets those accounts back to the last snapshot plus what is still pending.</summary>
+    private static void ReleasePending(long version, bool reconcile)
+    {
+        while (Released.TryDequeue(out Release release))
+            WaitingReleases.Add(release);
+        if (WaitingReleases.Count == 0)
+            return;
+        double now = ClusterRuntime.LocalMilliseconds;
+        var touched = new HashSet<long>();
+        WaitingReleases.RemoveAll(release =>
+        {
+            if (release.Version > version && now - release.QueuedAt < PendingStaleMilliseconds)
+                return false;
+            if (release.Delta == AccountRelease)
+                PendingAccounts.Remove(release.Owner);
+            else
+            {
+                AddPending(release.Owner, -release.Delta);
+                touched.Add(release.Owner);
+            }
+            return true;
+        });
+        MyBankingSystem banking = MyBankingSystem.Static;
+        if (!reconcile || banking == null)
+            return;
+        foreach (long owner in touched)
+            if (
+                SnapshotBalances.TryGetValue(owner, out long settled)
+                && banking.TryGetAccountInfo(owner, out MyAccountInfo account)
+                && account.Balance != settled + PendingOf(owner)
+            )
+                ApplyLocally(() =>
+                    MyBankingSystem.ChangeBalance(
+                        owner,
+                        settled + PendingOf(owner) - account.Balance
+                    )
+                );
+    }
+
+    /// <summary>SE-2193 tests: this node's unconfirmed balance change of <paramref name="owner"/>.</summary>
+    internal static long PendingDelta(long owner) => PendingOf(owner);
+
     private static void ApplySnapshot(string payload)
     {
         BankingAuthoritySnapshot snapshot = BankingAuthorityCodec.ReadSnapshot(payload);
@@ -453,6 +698,11 @@ public static class MyBankingSystemPatch
         var desired = snapshot.Accounts.ToDictionary(x => x.OwnerId);
         MyObjectBuilder_BankingSystem local = (MyObjectBuilder_BankingSystem)
             banking.GetObjectBuilder();
+        // SE-2193: what this node changed and the WA has not confirmed in this snapshot stays on top of it.
+        ReleasePending(snapshot.Version, reconcile: false);
+        SnapshotBalances.Clear();
+        foreach (BankingAuthorityEntry entry in snapshot.Accounts)
+            SnapshotBalances[entry.OwnerId] = entry.Balance;
         m_applying = true;
         try
         {
@@ -460,14 +710,20 @@ public static class MyBankingSystemPatch
                 long ownerId in local.Accounts?.Select(x => x.OwnerIdentifier).ToArray()
                     ?? Array.Empty<long>()
             )
-                if (!desired.ContainsKey(ownerId))
+                if (
+                    !desired.ContainsKey(ownerId)
+                    && !(PendingAccounts.TryGetValue(ownerId, out bool kept) && kept)
+                )
                     banking.RemoveAccount(ownerId);
             foreach (BankingAuthorityEntry entry in snapshot.Accounts)
             {
+                if (PendingAccounts.TryGetValue(entry.OwnerId, out bool exists) && !exists)
+                    continue;
+                long balance = entry.Balance + PendingOf(entry.OwnerId);
                 if (!banking.TryGetAccountInfo(entry.OwnerId, out MyAccountInfo account))
-                    banking.CreateAccount(entry.OwnerId, entry.Balance);
-                else if (account.Balance != entry.Balance)
-                    MyBankingSystem.ChangeBalance(entry.OwnerId, entry.Balance - account.Balance);
+                    banking.CreateAccount(entry.OwnerId, balance);
+                else if (account.Balance != balance)
+                    MyBankingSystem.ChangeBalance(entry.OwnerId, balance - account.Balance);
             }
             OverallBalanceProperty.SetValue(banking, snapshot.OverallBalance);
             Interlocked.Exchange(ref m_appliedVersion, snapshot.Version);

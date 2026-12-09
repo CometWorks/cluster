@@ -17,6 +17,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | [ClusterPhases](ClusterPhases/README.md) | Cluster phases, warm and recovery start, graceful and emergency stop with the clean-shutdown marker, and a Gateway restart on the Registry's last flush |
 | [OfflinePartitions](OfflinePartitions/README.md) | The offline lifecycle of a partition (freeze, offline row, directed load, wake) and the accounting clock its settlement reads |
 | [RegionLinkLoss](RegionLinkLoss/README.md) | Multi-region link loss: the hold timers of the Registry, the relays and the Gateway, the return inside the window and the takeover from save copies |
+| [OnlineRoll](OnlineRoll/README.md) | The online roll of a managed deployment: rollback, confirm, the Gateway-only confirm, and the World Authority swap onto the warm standby against the revisions the Registry admits |
 
 ## Running
 
@@ -26,7 +27,7 @@ Java 17 or newer is the only requirement. The TLA+ tools are downloaded on first
 Models/check.sh                      # every CI run of every model
 Models/check.sh --all                # the manual (larger) runs too
 Models/check.sh Handover             # one model
-Models/check.sh Handover/Main.cfg    # one configuration
+Models/check.sh Handover/Fixed.cfg   # one configuration
 ```
 
 Each run prints one line: `PASS` or `FAIL`, the configuration, what was expected, the states TLC
@@ -38,6 +39,10 @@ TLC's log of each run, with the counterexample, is at `$MODELS_STATE_DIR/<Model>
 `Models/trace.py <tlc.log>` prints it as one line per step with the variables that step changed.
 `MODELS_STATE_DIR` defaults to `${TMPDIR:-/tmp}/cluster-models`, `MODELS_HEAP` to `4g` and
 `MODELS_WORKERS` to `4`. TLC's state files never go into the repository.
+
+`check.sh -j N` runs N configurations at a time, each with `MODELS_HEAP` and `MODELS_WORKERS`, so
+size the three together to the machine. Each run gets its own Java temp folder: TLC unpacks the
+standard modules there, and runs that share one can fail to parse.
 
 `get-tlc.sh` downloads `tla2tools.jar` into `Models/.tools/` (ignored by git) and checks its SHA-256.
 The version and the hash are pinned at the top of that script; change both to upgrade.

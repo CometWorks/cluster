@@ -1,6 +1,7 @@
 # <configuration> <module> <pass|violates:Property> <ci|manual>     (see ../README.md)
 Fixed.cfg                  Handover.tla pass                      ci
 FixedLive.cfg              Handover.tla pass                      ci
+FixedFlushFailOpen.cfg     Handover.tla violates:OwnerNotReleased ci
 FixedMerged.cfg            Handover.tla pass                      ci
 FixedMergedLive.cfg        Handover.tla pass                      ci
 FixedThreeNodes.cfg        Handover.tla pass                      manual

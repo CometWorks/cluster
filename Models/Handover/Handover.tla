@@ -15,12 +15,16 @@ CONSTANTS
     MaxNodeCrashes,     \* node process crashes in one behavior
     MaxGatewayCrashes,  \* Gateway (Registry) process crashes in one behavior
     MaxSpuriousFails,   \* reconciliation passes that fail for no visible reason (timeouts)
+    FlushFailure,       \* TRUE: the flush at registry.Commit (cluster PR 318) may fail once.
+    FailClosed,         \* TRUE: the SE-2468 fix (cluster PR 342): after a persistence failure the
+                        \* Gateway tells the handover's nodes nothing more. FALSE: before it.
     MergedCalls         \* TRUE: SE-2221 (multi-region stack): the prepare rides in the import call
                         \* and the release goes out with the target's commit. FALSE: main.
 
 ASSUME /\ MaxTransfers \in Nat /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat
        /\ MaxSpuriousFails \in Nat
        /\ MergedCalls \in BOOLEAN
+       /\ FlushFailure \in BOOLEAN /\ FailClosed \in BOOLEAN
 
 VARIABLES
     reg,            \* the Registry's durable state: ownership row, node rows, handover records
@@ -38,10 +42,12 @@ VARIABLES
     nextT,          \* next transfer id (a GUID in the code: never reused)
     nodeCrashes, gwCrashes, spurious,   \* failure budgets used
     thawedEver,     \* history: transfers whose source thawed
-    committedEver   \* history: transfers the Registry committed
+    committedEver,  \* history: transfers the Registry committed
+    pf              \* a failed flush: on (the Registry's memory is ahead of its disk), used,
+                    \* and the state the disk still has (saved)
 
 vars == <<reg, grants, gw, rc, alive, epoch, live, srcT, tgtT, msgs, resps,
-          nextEpoch, nextT, nodeCrashes, gwCrashes, spurious, thawedEver, committedEver>>
+          nextEpoch, nextT, nodeCrashes, gwCrashes, spurious, thawedEver, committedEver, pf>>
 
 T == 1..MaxTransfers
 NoNode == "no node"
@@ -96,6 +102,17 @@ Reply(m, ok) ==
 Frozen(n) == \E t \in T : srcT[n][t] = "captured"
 Simulating(n) == alive[n] /\ live[n] > 0 /\ ~Frozen(n)
 
+\* The heartbeat's partition report: a copy with members, frozen or not. A frozen copy does not
+\* save (the periodic save skips a partition with frozen members), so only Simulating saves.
+Reports(n) == alive[n] /\ live[n] > 0
+\* InvariantAudit.SourceStillReleasing (SE-2407, PR 327): n is the source, at its epoch, of a
+\* committed handover that is not reconciled yet, so it may still hold its frozen copy.
+Releasing(n) == \E t \in T : /\ reg.rec[t].state = "Committed" /\ ~reg.rec[t].reconciled
+                             /\ reg.rec[t].src = n /\ reg.rec[t].srcEpoch = epoch[n]
+\* The duplicate audit's alarm: two nodes report the partition and neither is releasing it. Its
+\* 30 s grace and the 300 s cap on the exemption are timing, which this model leaves out.
+DuplicateAlarm == Cardinality({n \in Nodes : Reports(n) /\ ~Releasing(n)}) >= 2
+
 \* ValidateGrant, as the Registry answers the target that presents a grant. A fenced or settled
 \* handover's grant is refused (SE-2235).
 GrantValid(t, kind, n) ==
@@ -119,7 +136,7 @@ HCapture(m) ==
     IN  /\ m.type = "capture"
         /\ srcT' = IF fresh THEN [srcT EXCEPT ![n][t] = "captured"] ELSE srcT
         /\ Reply(m, fresh \/ srcT[n][t] = "captured")
-        /\ UNCHANGED <<reg, grants, live, tgtT, thawedEver>>
+        /\ UNCHANGED <<reg, grants, live, tgtT, thawedEver, pf>>
 
 HPrepare(m) ==
     LET n == m.to
@@ -131,8 +148,8 @@ HPrepare(m) ==
                                  THEN [tgtT EXCEPT ![n][t] = "prepared"] ELSE tgtT
                    /\ Reply(m, tgtT[n][t] \in {"none", "prepared", "imported"})
               ELSE /\ Reply(m, FALSE)
-                   /\ UNCHANGED <<reg, grants, tgtT>>
-        /\ UNCHANGED <<live, srcT, thawedEver>>
+                   /\ UNCHANGED <<reg, grants, tgtT, pf>>
+        /\ UNCHANGED <<live, srcT, thawedEver, pf>>
 
 \* With MergedCalls the import call carries the prepare, so an unknown transfer is imported too.
 Importable == IF MergedCalls THEN {"none", "prepared"} ELSE {"prepared"}
@@ -147,8 +164,8 @@ HImport(m) ==
                                  THEN [tgtT EXCEPT ![n][t] = "imported"] ELSE tgtT
                    /\ Reply(m, tgtT[n][t] \in Importable \cup {"imported"})
               ELSE /\ Reply(m, FALSE)
-                   /\ UNCHANGED <<reg, grants, tgtT>>
-        /\ UNCHANGED <<live, srcT, thawedEver>>
+                   /\ UNCHANGED <<reg, grants, tgtT, pf>>
+        /\ UNCHANGED <<live, srcT, thawedEver, pf>>
 
 \* The staged copy goes live at the committed generation.
 HCommit(m) ==
@@ -158,9 +175,9 @@ HCommit(m) ==
         /\ IF tgtT[n][t] = "imported"
               THEN /\ tgtT' = [tgtT EXCEPT ![n][t] = "committed"]
                    /\ live' = [live EXCEPT ![n] = m.gen]
-              ELSE UNCHANGED <<tgtT, live>>
+              ELSE UNCHANGED <<tgtT, live, pf>>
         /\ Reply(m, tgtT[n][t] \in {"imported", "committed"})
-        /\ UNCHANGED <<reg, grants, srcT, thawedEver>>
+        /\ UNCHANGED <<reg, grants, srcT, thawedEver, pf>>
 
 \* A discard of an unknown transfer leaves a tombstone that refuses a later prepare or import.
 HDiscard(m) ==
@@ -172,7 +189,7 @@ HDiscard(m) ==
                       THEN [tgtT EXCEPT ![n][t] = "discarded"]
                       ELSE tgtT
         /\ Reply(m, tgtT[n][t] # "committed")
-        /\ UNCHANGED <<reg, grants, live, srcT, thawedEver>>
+        /\ UNCHANGED <<reg, grants, live, srcT, thawedEver, pf>>
 
 \* Thaw answers without an error for an unknown, thawed or released transfer too. A thaw of an
 \* unknown transfer leaves a tombstone that refuses a later capture (SE-2328).
@@ -187,7 +204,7 @@ HThaw(m) ==
                                  THEN [srcT EXCEPT ![n][t] = "tombstone"] ELSE srcT
                    /\ UNCHANGED thawedEver
         /\ Reply(m, TRUE)
-        /\ UNCHANGED <<reg, grants, live, tgtT>>
+        /\ UNCHANGED <<reg, grants, live, tgtT, pf>>
 
 \* An unknown transfer is answered 404, which the cleanup calls take as done (PostCleanup); the
 \* release of a finished handover (PostCommittedWithRetry) never meets one. Like the thaw, it leaves
@@ -201,15 +218,15 @@ HRelease(m) ==
                    /\ live' = [live EXCEPT ![n] = 0]
               ELSE /\ srcT' = IF srcT[n][t] = "none"
                                  THEN [srcT EXCEPT ![n][t] = "tombstone"] ELSE srcT
-                   /\ UNCHANGED live
+                   /\ UNCHANGED <<live, pf>>
         /\ Reply(m, srcT[n][t] \in {"captured", "released", "none"})
-        /\ UNCHANGED <<reg, grants, tgtT, thawedEver>>
+        /\ UNCHANGED <<reg, grants, tgtT, thawedEver, pf>>
 
 \* A request in flight reaches the incarnation it was sent to.
 Deliver(m) ==
     /\ alive[m.to] /\ epoch[m.to] = m.ep
     /\ UNCHANGED <<gw, rc, alive, epoch, msgs, nextEpoch, nextT, nodeCrashes, gwCrashes,
-                   spurious, committedEver>>
+                   spurious, committedEver, pf>>
 
 OnCapture == \E m \in msgs : Deliver(m) /\ HCapture(m)
 OnPrepare == \E m \in msgs : Deliver(m) /\ HPrepare(m)
@@ -247,7 +264,7 @@ GwBegin(s, d) ==
         /\ nextT' = nextT + 1
         /\ gw' = [GwIdle EXCEPT !.phase = "Capture", !.t = t]
         /\ Send("capture", t, s, reg.owner.epoch, g)
-        /\ UNCHANGED <<grants, committedEver>>
+        /\ UNCHANGED <<grants, committedEver, pf>>
         /\ GwUnchanged
 
 GwCaptured ==
@@ -263,7 +280,7 @@ GwCaptured ==
               ELSE /\ grants' = grants \cup {<<t, "prepare">>}
                    /\ Send("prepare", t, r.dst, r.dstEpoch, r.gen)
                    /\ gw' = [gw EXCEPT !.phase = "Prepare"]
-        /\ UNCHANGED <<reg, nextT, committedEver>>
+        /\ UNCHANGED <<reg, nextT, committedEver, pf>>
         /\ GwUnchanged
 
 GwPrepared ==
@@ -275,7 +292,7 @@ GwPrepared ==
         /\ grants' = grants \cup {<<t, "import">>}
         /\ Send("import", t, r.dst, r.dstEpoch, r.gen)
         /\ gw' = [gw EXCEPT !.phase = "Import"]
-        /\ UNCHANGED <<reg, nextT, committedEver>>
+        /\ UNCHANGED <<reg, nextT, committedEver, pf>>
         /\ GwUnchanged
 
 \* registry.Activate
@@ -289,7 +306,7 @@ GwImported ==
         /\ OwnedAt(r.src, r.srcEpoch, r.gen)
         /\ SetReg(WithRec(t, [state |-> "Active"]))
         /\ gw' = [gw EXCEPT !.phase = "Commit"]
-        /\ UNCHANGED <<grants, msgs, resps, nextT, committedEver>>
+        /\ UNCHANGED <<grants, msgs, resps, nextT, committedEver, pf>>
         /\ GwUnchanged
 
 RegCommit(t) ==
@@ -316,7 +333,28 @@ GwCommit ==
                             Req("release", t, r.src, r.srcEpoch, r.gen))
               ELSE Send("commit", t, r.dst, r.dstEpoch, r.gen + 1)
         /\ gw' = [gw EXCEPT !.phase = "TargetCommit"]
-        /\ UNCHANGED <<grants, nextT>>
+        /\ UNCHANGED <<grants, nextT, pf>>
+        /\ GwUnchanged
+
+\* cluster PR 318: registry.Commit flushes before it returns. Here the flush throws: the Registry's
+\* memory has the commit, its disk does not, and every later Registry write throws
+\* (EnsurePersistenceHealthy). The flow's catch block cleans up as for any failure before the
+\* commit, unless FailClosed (SE-2468) stops it from telling the nodes anything.
+GwCommitFlushFail ==
+    LET t == gw.t
+        r == reg.rec[t]
+    IN  /\ FlushFailure /\ ~pf.used
+        /\ gw.phase = "Commit"
+        /\ r.state = "Active"
+        /\ CanCommit(t)
+        /\ SetReg(RegCommit(t))
+        /\ pf' = [on |-> TRUE, used |-> TRUE, saved |-> reg]
+        /\ IF FailClosed
+              THEN /\ gw' = GwIdle
+                   /\ UNCHANGED <<msgs, resps>>
+              ELSE /\ Send("discard", t, r.dst, r.dstEpoch, r.gen)
+                   /\ gw' = [gw EXCEPT !.phase = "CleanDiscard", !.clean = FALSE]
+        /\ UNCHANGED <<grants, nextT, committedEver>>
         /\ GwUnchanged
 
 GwTargetCommitted ==
@@ -325,10 +363,10 @@ GwTargetCommitted ==
     IN  /\ gw.phase = "TargetCommit"
         /\ Answered("commit", t, r.dst, TRUE)
         /\ IF MergedCalls
-              THEN UNCHANGED <<msgs, resps>>
+              THEN UNCHANGED <<msgs, resps, pf>>
               ELSE Send("release", t, r.src, r.srcEpoch, r.gen)
         /\ gw' = [gw EXCEPT !.phase = "Release"]
-        /\ UNCHANGED <<reg, grants, nextT, committedEver>>
+        /\ UNCHANGED <<reg, grants, nextT, committedEver, pf>>
         /\ GwUnchanged
 
 \* registry.FinalizeReconciliation
@@ -339,22 +377,22 @@ GwReleased ==
         /\ Answered("release", t, r.src, TRUE)
         /\ SetReg(WithRec(t, [reconciled |-> TRUE]))
         /\ gw' = GwIdle
-        /\ UNCHANGED <<grants, msgs, resps, nextT, committedEver>>
+        /\ UNCHANGED <<grants, msgs, resps, nextT, committedEver, pf>>
         /\ GwUnchanged
 
 \* After the commit a failure cleans up nothing: reconciliation finishes the handover.
 GwGiveUpCommitted ==
     /\ gw.phase \in {"TargetCommit", "Release"}
     /\ gw' = GwIdle
-    /\ UNCHANGED <<reg, grants, msgs, resps, nextT, committedEver>>
+    /\ UNCHANGED <<reg, grants, msgs, resps, nextT, committedEver, pf>>
     /\ GwUnchanged
 
-\* SourceCleanup: what the flow's cleanup sends the source. A thaw while the row is still the
-\* source's at the handover's generation; once the Registry moved past that copy (its lease expired
-\* and the row was released), a release that closes it (SE-2362).
+\* SourceCleanup: what the flow's cleanup sends the source. A thaw while the record is not
+\* committed and the row is still the source's at the handover's generation; once the Registry moved
+\* past that copy, a release that closes it (SE-2362). It reads the Registry's memory.
 SourceCleanup(t) ==
     LET r == reg.rec[t]
-    IN  IF OwnedAt(r.src, r.srcEpoch, r.gen) THEN "thaw" ELSE "release"
+    IN  IF r.state # "Committed" /\ OwnedAt(r.src, r.srcEpoch, r.gen) THEN "thaw" ELSE "release"
 
 \* Any timeout, error answer or Registry refusal before the commit. The discard is sent only once
 \* the capture was answered ("prepared"); the thaw always ("captured" is set before the call).
@@ -367,7 +405,7 @@ GwFail ==
                    /\ gw' = [gw EXCEPT !.phase = "CleanThaw", !.call = SourceCleanup(t)]
               ELSE /\ Send("discard", t, r.dst, r.dstEpoch, r.gen)
                    /\ gw' = [gw EXCEPT !.phase = "CleanDiscard"]
-        /\ UNCHANGED <<reg, grants, nextT, committedEver>>
+        /\ UNCHANGED <<reg, grants, nextT, committedEver, pf>>
         /\ GwUnchanged
 
 GwDiscardAcked ==
@@ -377,7 +415,7 @@ GwDiscardAcked ==
         /\ Answered("discard", t, r.dst, TRUE)
         /\ Send(SourceCleanup(t), t, r.src, r.srcEpoch, r.gen)
         /\ gw' = [gw EXCEPT !.phase = "CleanThaw", !.call = SourceCleanup(t)]
-        /\ UNCHANGED <<reg, grants, nextT, committedEver>>
+        /\ UNCHANGED <<reg, grants, nextT, committedEver, pf>>
         /\ GwUnchanged
 
 \* The discard got no answer or an error. The Registry fences the target if it has not presented a
@@ -397,8 +435,8 @@ GwDiscardFailed ==
                          THEN SetReg(WithRec(t, [fenced |-> TRUE]))
                          ELSE UNCHANGED reg
               ELSE /\ gw' = GwIdle
-                   /\ UNCHANGED <<reg, msgs, resps>>
-        /\ UNCHANGED <<grants, nextT, committedEver>>
+                   /\ UNCHANGED <<reg, msgs, resps, pf>>
+        /\ UNCHANGED <<grants, nextT, committedEver, pf>>
         /\ GwUnchanged
 
 \* registry.Abort, only when no cleanup call failed.
@@ -411,16 +449,17 @@ GwThawAcked ==
               THEN SetReg(WithRec(t, [state |-> "Aborted"]))
               ELSE UNCHANGED reg
         /\ gw' = GwIdle
-        /\ UNCHANGED <<grants, msgs, resps, nextT, committedEver>>
+        /\ UNCHANGED <<grants, msgs, resps, nextT, committedEver, pf>>
         /\ GwUnchanged
 
 GwThawFailed ==
     /\ gw.phase = "CleanThaw"
     /\ gw' = GwIdle
-    /\ UNCHANGED <<reg, grants, msgs, resps, nextT, committedEver>>
+    /\ UNCHANGED <<reg, grants, msgs, resps, nextT, committedEver, pf>>
     /\ GwUnchanged
 
 GwNext ==
+    \/ GwCommitFlushFail
     \/ \E s, d \in Nodes : GwBegin(s, d)
     \/ GwCaptured \/ GwPrepared \/ GwImported \/ GwCommit \/ GwTargetCommitted \/ GwReleased
     \/ GwGiveUpCommitted \/ GwFail \/ GwDiscardAcked \/ GwDiscardFailed \/ GwThawAcked
@@ -430,7 +469,7 @@ GwNext ==
 (* Reconciliation (DirectGateway.ReconcileHandover and DecideReconciliation) *)
 
 RcUnchanged == UNCHANGED <<grants, gw, alive, epoch, live, srcT, tgtT, nextEpoch, nextT,
-                           nodeCrashes, gwCrashes, thawedEver>>
+                           nodeCrashes, gwCrashes, thawedEver, pf>>
 
 Call(type, to, e, g) == [type |-> type, to |-> to, ep |-> e, gen |-> g]
 
@@ -490,9 +529,9 @@ ReconcileStart(t, srcReach, tgtReach) ==
               THEN /\ CanCommit(t)
                    /\ SetReg(RegCommit(t))
                    /\ committedEver' = committedEver \cup {t}
-              ELSE UNCHANGED <<reg, committedEver>>
+              ELSE UNCHANGED <<reg, committedEver, pf>>
         /\ rc' = [act |-> act, t |-> t, todo |-> todo, sent |-> FALSE]
-        /\ UNCHANGED <<msgs, resps>>
+        /\ UNCHANGED <<msgs, resps, pf>>
         /\ RcUnchanged
 
 \* Whether each side can answer a probe at all.
@@ -519,7 +558,7 @@ RcSend ==
     IN  /\ rc.act # "none" /\ rc.todo # <<>> /\ ~rc.sent
         /\ Send(c.type, rc.t, c.to, c.ep, c.gen)
         /\ rc' = [rc EXCEPT !.sent = TRUE]
-        /\ UNCHANGED <<reg, spurious, committedEver>>
+        /\ UNCHANGED <<reg, spurious, committedEver, pf>>
         /\ RcUnchanged
 
 RcAck ==
@@ -527,7 +566,7 @@ RcAck ==
     IN  /\ rc.act # "none" /\ rc.todo # <<>> /\ rc.sent
         /\ Answered(c.type, rc.t, c.to, TRUE)
         /\ rc' = [rc EXCEPT !.todo = Tail(rc.todo), !.sent = FALSE]
-        /\ UNCHANGED <<reg, msgs, resps, spurious, committedEver>>
+        /\ UNCHANGED <<reg, msgs, resps, spurious, committedEver, pf>>
         /\ RcUnchanged
 
 \* registry.Abort, FinalizeReconciliation or AbandonReconciliation, once every call was answered.
@@ -552,7 +591,7 @@ RcDone ==
                         !.rec[t].state = IF @ = "Committed" THEN @ ELSE "Aborted",
                         !.rec[t].reconciled = TRUE])
         /\ rc' = RcIdle
-        /\ UNCHANGED <<msgs, resps, spurious, committedEver>>
+        /\ UNCHANGED <<msgs, resps, spurious, committedEver, pf>>
         /\ RcUnchanged
 
 \* The pass fails because the call was refused or its node is down.
@@ -561,7 +600,7 @@ RcFailHard ==
     IN  /\ rc.act # "none" /\ rc.todo # <<>> /\ rc.sent
         /\ ~alive[c.to] \/ epoch[c.to] # c.ep \/ Answered(c.type, rc.t, c.to, FALSE)
         /\ rc' = RcIdle
-        /\ UNCHANGED <<reg, msgs, resps, spurious, committedEver>>
+        /\ UNCHANGED <<reg, msgs, resps, spurious, committedEver, pf>>
         /\ RcUnchanged
 
 \* The pass fails on a timeout although the node is up. Counted: retries are bounded.
@@ -570,14 +609,14 @@ RcFailSpurious ==
     /\ spurious < MaxSpuriousFails
     /\ spurious' = spurious + 1
     /\ rc' = RcIdle
-    /\ UNCHANGED <<reg, msgs, resps, committedEver>>
+    /\ UNCHANGED <<reg, msgs, resps, committedEver, pf>>
     /\ RcUnchanged
 
 -----------------------------------------------------------------------------
 (* Failures and the node lifecycle, as far as the handover needs them *)
 
 EnvUnchanged ==
-    UNCHANGED <<grants, gw, rc, msgs, resps, nextT, spurious, thawedEver, committedEver>>
+    UNCHANGED <<grants, gw, rc, msgs, resps, nextT, spurious, thawedEver, committedEver, pf>>
 
 Cleared == [t \in T |-> "none"]
 
@@ -589,7 +628,7 @@ NodeCrash(n) ==
     /\ live' = [live EXCEPT ![n] = 0]
     /\ srcT' = [srcT EXCEPT ![n] = Cleared]
     /\ tgtT' = [tgtT EXCEPT ![n] = Cleared]
-    /\ UNCHANGED <<reg, epoch, nextEpoch, gwCrashes>>
+    /\ UNCHANGED <<reg, epoch, nextEpoch, gwCrashes, pf>>
     /\ EnvUnchanged
 
 \* The Registry's clock passes the lease of a node that stopped. A running node keeps its lease:
@@ -598,7 +637,7 @@ LeaseLapse(n) ==
     /\ ~alive[n]
     /\ reg.node[n].epoch = epoch[n] /\ reg.node[n].state = "Active" /\ reg.node[n].lease
     /\ SetReg([reg EXCEPT !.node[n].lease = FALSE])
-    /\ UNCHANGED <<alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes>>
+    /\ UNCHANGED <<alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes, pf>>
     /\ EnvUnchanged
 
 \* ExpireLeases: the node is Dead and its partition row is released at the next generation.
@@ -611,7 +650,7 @@ Expired(r, n) ==
 Expire(n) ==
     /\ reg.node[n].state = "Active" /\ ~reg.node[n].lease
     /\ SetReg(Expired(reg, n))
-    /\ UNCHANGED <<alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes>>
+    /\ UNCHANGED <<alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes, pf>>
     /\ EnvUnchanged
 
 \* A stopped node comes back as a new incarnation; its old epoch is expired on the way.
@@ -622,7 +661,7 @@ NodeRestart(n) ==
     /\ nextEpoch' = nextEpoch + 1
     /\ alive' = [alive EXCEPT ![n] = TRUE]
     /\ epoch' = [epoch EXCEPT ![n] = nextEpoch]
-    /\ UNCHANGED <<live, srcT, tgtT, nodeCrashes, gwCrashes>>
+    /\ UNCHANGED <<live, srcT, tgtT, nodeCrashes, gwCrashes, pf>>
     /\ EnvUnchanged
 
 \* Recovery, reduced to its end: a live node claims the released row and loads the partition.
@@ -632,7 +671,7 @@ Recover(n) ==
     /\ live[n] = 0
     /\ SetReg([reg EXCEPT !.owner = [node |-> n, epoch |-> epoch[n], gen |-> @.gen]])
     /\ live' = [live EXCEPT ![n] = reg.owner.gen]
-    /\ UNCHANGED <<alive, epoch, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes>>
+    /\ UNCHANGED <<alive, epoch, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes, pf>>
     /\ EnvUnchanged
 
 \* The fenced-orphan purge: a node that learns from the Registry (heartbeat, refused save) that it
@@ -641,7 +680,7 @@ FencedPurge(n) ==
     /\ Simulating(n)
     /\ reg.owner # [node |-> n, epoch |-> epoch[n], gen |-> live[n]]
     /\ live' = [live EXCEPT ![n] = 0]
-    /\ UNCHANGED <<reg, alive, epoch, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes>>
+    /\ UNCHANGED <<reg, alive, epoch, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes, pf>>
     /\ EnvUnchanged
 
 \* The Gateway process dies and restarts: the Registry keeps its state, the grants and the running
@@ -652,7 +691,10 @@ GatewayCrash ==
     /\ grants' = {}
     /\ gw' = GwIdle
     /\ rc' = RcIdle
-    /\ UNCHANGED <<reg, alive, epoch, live, srcT, tgtT, msgs, resps, nextEpoch, nextT,
+    \* After a failed flush the restart reads what the disk has.
+    /\ reg' = IF pf.on THEN pf.saved ELSE reg
+    /\ pf' = [pf EXCEPT !.on = FALSE]
+    /\ UNCHANGED <<alive, epoch, live, srcT, tgtT, msgs, resps, nextEpoch, nextT,
                    nodeCrashes, spurious, thawedEver, committedEver>>
 
 -----------------------------------------------------------------------------
@@ -676,14 +718,20 @@ Init ==
         /\ nextT = 1
         /\ nodeCrashes = 0 /\ gwCrashes = 0 /\ spurious = 0
         /\ thawedEver = {} /\ committedEver = {}
+        /\ pf = [on |-> FALSE, used |-> FALSE, saved |-> reg]
 
+\* After a failed flush every Registry write throws. FailClosed stops the flow; reconciliation is
+\* left out in both cases (without SE-2468 it would still probe the nodes and send them its
+\* decision before its own Registry call throws: more of the same as the flow's cleanup).
+GwHealthy == ~(FailClosed /\ pf.on)
 Next ==
-    \/ GwNext
+    \/ GwHealthy /\ GwNext
     \/ OnCapture \/ OnPrepare \/ OnImport \/ OnCommit \/ OnDiscard \/ OnThaw \/ OnRelease
-    \/ \E t \in T : Reconcile(t) \/ RcLossy(t)
-    \/ RcSend \/ RcAck \/ RcDone \/ RcFailHard \/ RcFailSpurious
-    \/ \E n \in Nodes : NodeCrash(n) \/ LeaseLapse(n) \/ Expire(n) \/ NodeRestart(n)
-                            \/ Recover(n) \/ FencedPurge(n)
+    \/ ~pf.on /\ \E t \in T : Reconcile(t) \/ RcLossy(t)
+    \/ ~pf.on /\ (RcSend \/ RcAck \/ RcDone \/ RcFailHard \/ RcFailSpurious)
+    \/ \E n \in Nodes : NodeCrash(n) \/ FencedPurge(n)
+    \* Registry writes: refused while a failed flush stands (EnsurePersistenceHealthy).
+    \/ ~pf.on /\ \E n \in Nodes : LeaseLapse(n) \/ Expire(n) \/ NodeRestart(n) \/ Recover(n)
     \/ GatewayCrash
 
 Spec == Init /\ [][Next]_vars
@@ -727,6 +775,7 @@ TypeOK ==
                                                     "discarded"}
     /\ \A m \in msgs : m.type \in RequestTypes /\ m.t \in T /\ m.to \in Nodes
     /\ thawedEver \subseteq T /\ committedEver \subseteq T
+    /\ pf.on \in BOOLEAN /\ pf.used \in BOOLEAN /\ (pf.on => pf.used)
 
 \* S1. At most one node simulates the partition.
 OneSimulating == Cardinality({n \in Nodes : Simulating(n)}) <= 1
@@ -746,8 +795,33 @@ RegistryKnowsLive ==
 \* S5 (SE-2235). No target holds an imported copy of a transfer whose source thawed.
 NoCopyAfterThaw == \A n \in Nodes, t \in T : t \in thawedEver => tgtT[n][t] # "imported"
 
+\* S7 (SE-2407). The duplicate audit raises its alarm only for two simulating copies.
+\* S10 (SE-2443 review, cluster PR 318 with PR 308): what the Registry's disk names as the owner is
+\* never a copy its node has already released. The Registry's memory can be ahead of the disk only
+\* after a failed flush.
+DiskReg == IF pf.on THEN pf.saved ELSE reg
+OwnerNotReleased ==
+    LET o == DiskReg.owner
+    IN  \A t \in T : ~(/\ o.node # NoNode /\ alive[o.node] /\ epoch[o.node] = o.epoch
+                       /\ srcT[o.node][t] = "released" /\ DiskReg.rec[t].gen = o.gen)
+
+NoFalseAlarm == DuplicateAlarm => Cardinality({n \in Nodes : Simulating(n)}) >= 2
+
+\* S8 (SE-2407). The exemption of a releasing source never hides two simulating copies.
+AuditSeesDuplicates == Cardinality({n \in Nodes : Simulating(n)}) >= 2 => DuplicateAlarm
+
+\* S9 (SE-2387). A source still holding the copy the handover moved holds it frozen: it neither
+\* simulates nor saves until its release, however long its game thread is stalled. (The audit's
+\* exemption matches node and epoch only, so it also covers a copy that node recovered at a newer
+\* generation; S8 shows that this hides no second simulating copy.)
+ExemptIsFrozen ==
+    \A n \in Nodes, t \in T :
+        (/\ reg.rec[t].state = "Committed" /\ ~reg.rec[t].reconciled
+         /\ reg.rec[t].src = n /\ reg.rec[t].srcEpoch = epoch[n] /\ live[n] = reg.rec[t].gen)
+            => ~Simulating(n)
+
 \* S6. The partition's generation only grows.
-GenerationGrows == [][reg'.owner.gen >= reg.owner.gen]_vars
+GenerationGrows == [][DiskReg'.owner.gen >= DiskReg.owner.gen]_vars
 
 \* L1. A handover that began is settled: aborted, or committed and finalized.
 Settles ==

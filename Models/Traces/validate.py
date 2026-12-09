@@ -29,9 +29,8 @@ from pathlib import Path
 MODELS = Path(__file__).resolve().parent.parent
 HANDOVER = MODELS / "Handover"
 
-# The fixes of SE-2235, SE-2362 and SE-2328 are on main and in the model without a switch, so a
-# recording of a build from before them that shows a late import, a stale thaw or a late capture is
-# UNSAFE or REJECTED.
+# The fixes of SE-2235, SE-2362 and SE-2328 have no switch any more, so a recording of a build from
+# before them that shows a late import, a stale thaw or a late capture is UNSAFE or REJECTED.
 VARIANTS = [
     ("main", dict()),
 ]
