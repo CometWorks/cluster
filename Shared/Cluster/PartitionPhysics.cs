@@ -31,12 +31,16 @@ internal static class PartitionPhysics
     private static readonly ConcurrentDictionary<ulong, Realm> Bodies = new();
     private static MyClusterTree physicsTree;
     private static volatile bool enabled;
+
+    // Worlds.IsEmpty takes every lock of an empty dictionary, and the query patches read this
+    // on every raycast, from worker threads too. Worlds changes on the game thread only.
+    private static volatile bool anyWorlds;
     private static long revision = -1;
     private static Dictionary<long, ulong> fastMembers = new();
     private static Dictionary<long, ulong> normalMembers = new();
 
     internal static bool HasOverlappingWorlds =>
-        enabled && !Worlds.IsEmpty && ReferenceEquals(physicsTree, MyPhysics.Clusters);
+        enabled && anyWorlds && ReferenceEquals(physicsTree, MyPhysics.Clusters);
 
     internal static bool AppliesTo(MyClusterTree tree) =>
         enabled && ReferenceEquals(tree, physicsTree);
@@ -82,7 +86,7 @@ internal static class PartitionPhysics
         // A teleport can remove the last tagged world before it creates a replacement.
         if (currentScope.Realm.Partition != 0)
             matches.RemoveAll(IsForeign);
-        else if (!Worlds.IsEmpty)
+        else if (anyWorlds)
             matches.RemoveAll(IsFastWorld);
     }
 
@@ -104,7 +108,10 @@ internal static class PartitionPhysics
     internal static void Created(MyClusterTree tree, MyClusterTree.MyCluster world)
     {
         if (AppliesTo(tree) && currentScope.Realm.Partition != 0)
+        {
             Worlds[world] = currentScope.Realm;
+            anyWorlds = true;
+        }
     }
 
     internal static bool KeepEmpty(MyClusterTree tree, MyClusterTree.MyCluster world) =>
@@ -112,8 +119,8 @@ internal static class PartitionPhysics
 
     internal static void Removed(MyClusterTree tree, MyClusterTree.MyCluster world)
     {
-        if (ReferenceEquals(tree, physicsTree))
-            Worlds.TryRemove(world, out _);
+        if (ReferenceEquals(tree, physicsTree) && Worlds.TryRemove(world, out _))
+            anyWorlds = !Worlds.IsEmpty;
     }
 
     internal static void Added(MyClusterTree tree, MyClusterTree.MyCluster world, ulong id)
@@ -142,6 +149,7 @@ internal static class PartitionPhysics
         {
             enabled = false;
             Worlds.Clear();
+            anyWorlds = false;
             Bodies.Clear();
             fastMembers = new();
             normalMembers = new();
@@ -160,6 +168,23 @@ internal static class PartitionPhysics
             return;
         if (enabled == shouldEnable && revision == manager.PhysicsPlacementRevision)
             return;
+        // Fast isolation alone: nothing to place while no partition is fast and no world is
+        // tagged. PartitionManager re-evaluates every frame, so the revision alone always differs.
+        bool ordinaryWorlds =
+            shouldEnable && ClusterConfig.GetBool("physics.partitionOrdinaryWorlds");
+        if (
+            enabled
+            && shouldEnable
+            && !ordinaryWorlds
+            && !anyWorlds
+            && Volatile.Read(ref fastMembers).Count == 0
+            && Volatile.Read(ref normalMembers).Count == 0
+            && !manager.PhysicsPartitions.Any(partition => partition.Fast)
+        )
+        {
+            revision = manager.PhysicsPlacementRevision;
+            return;
+        }
 
         if (shouldEnable)
             PartitionPhysicsPlacementPatch.InstallReorderScope();
@@ -181,7 +206,7 @@ internal static class PartitionPhysics
                     foreach (var grid in grids)
                         members.Add(grid.EntityId, partition.Id);
                 }
-                else
+                else if (ordinaryWorlds)
                 {
                     foreach (long id in partition.Members)
                         ordinary[id] = partition.Id;
@@ -568,6 +593,7 @@ internal static class PartitionPhysics
             Worlds.TryRemove(world, out _);
         else
             Worlds[world] = realm;
+        anyWorlds = !Worlds.IsEmpty;
         foreach (ulong id in world.Objects)
         {
             if (realm.Partition == 0)

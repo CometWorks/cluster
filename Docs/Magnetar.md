@@ -197,11 +197,22 @@ EOS SDK the Gateway build links against, from the latest `linux-dependencies` re
 ## Partition-based physics placement
 
 `physics.partitionWorlds` defaults to `false`. Set it to `true` in the cluster configuration to
-let a node use its current partition membership for Havok placement. A fast ship can travel in a
-separate world while nearby grids keep their existing world. Ordinary partitions can also occupy
-separate worlds, and Havok can create more than one world within a partition.
+give a fast partition (a ship on a Trade Lanes ride or a warp jump) a Havok world of its own. The
+grids it leaves keep their world and stay asleep, instead of being re-added each time the game
+reorders its worlds around the ship. Once the ship is slow again it moves into the world it
+fits in, or the game's own placement takes over.
 
-Placement uses the grids' bounds, even when the partition has an irregular shape. Groups that
-need shared voxel collision or constraints outside the group use native placement. Queries such as
-raycasts can still reach every local world. Clients continue to build their own physics worlds.
-Keep Performance's separate `FixFastClusterMoves` option off on nodes using partition placement.
+While fast, the ship collides only with its own group and with voxels: the placement checks
+asteroids and planets along each move, but not other grids or characters. This is meant for
+travel that checks its own path, like Trade Lanes and warp drives. On a world where ships fly
+faster than the fast threshold under their own thrust, leave it off.
+
+`physics.partitionOrdinaryWorlds` (default `false`, needs `physics.partitionWorlds`) also splits
+ordinary partitions that share a Havok world, keeping the larger group's world. It is
+experimental: grids of one partition can end up in overlapping worlds that never merge (no
+docking or contact between them), and members joining or leaving re-add whole worlds.
+
+Queries such as raycasts still reach every local world. Groups that need shared voxel collision
+or constraints outside the group use native placement. Clients build their own physics worlds.
+Performance 1.20.0-1.20.2 have a `FixFastClusterMoves` option; keep it off on nodes using
+partition placement. Performance 1.20.3 removed it.
