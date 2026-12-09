@@ -1123,8 +1123,12 @@ internal static partial class SelfTest
             );
             registry.ClaimPartition(7, r1.Node, r1.Epoch, 0);
             registry.Flush();
-            now += TimeSpan.FromSeconds(15); // both region hosts lapsed at 10 s: their windows hold to 40 s
-            registry.Heartbeat(m1.Node, m1.Epoch, []);
+            // both region hosts lapsed at 10 s: their windows hold to 40 s
+            Elapse(
+                ref now,
+                TimeSpan.FromSeconds(15),
+                () => registry.Heartbeat(m1.Node, m1.Epoch, [])
+            );
             registry.ExpireLeases();
             using (GatewayRegistry crashed = Crashed())
                 MultiHostCheck(
@@ -1142,9 +1146,16 @@ internal static partial class SelfTest
                     S,
                     "crash: a return is on disk at once: " + Window(crashed, "eu2")
                 );
-            now += TimeSpan.FromSeconds(21); // 41 s: eu1's window ran out
-            registry.Heartbeat(m1.Node, m1.Epoch, []);
-            registry.Heartbeat(r2.Node, r2.Epoch, []);
+            // 41 s: eu1's window ran out
+            Elapse(
+                ref now,
+                TimeSpan.FromSeconds(21),
+                () =>
+                {
+                    registry.Heartbeat(m1.Node, m1.Epoch, []);
+                    registry.Heartbeat(r2.Node, r2.Epoch, []);
+                }
+            );
             registry.ExpireLeases();
             using (GatewayRegistry crashed = Crashed())
                 MultiHostCheck(

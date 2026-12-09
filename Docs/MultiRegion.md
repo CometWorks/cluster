@@ -298,10 +298,13 @@ link-loss window for that host, `holdSeconds` long (180 s by default). During th
 - The region host's nodes keep their leases and partitions; nothing is recovered elsewhere.
 - No handover goes into or out of the region host, and balancing pauses cluster-wide with the
   reason `link-loss <host>`.
-- The region nodes keep simulating. World Authority commands (bank, factions) wait in their
+- The region nodes pause their simulation one lease TTL after their last answered heartbeat and
+  run on when the link is back ([SE-2340](https://tasks.cometworks.se/tasks/SE-2340)). A node
+  cannot tell a cut of its whole host, which the window covers, from a cut of its own, after which
+  the Registry gives its partitions away. World Authority commands (bank, factions) wait in their
   outboxes and go out when the link is back.
-- The region relay keeps forwarding for its players on region nodes, who keep playing. It refuses
-  new joins.
+- The region relay keeps the sessions of its players on region nodes, who freeze with the paused
+  nodes and continue when the link is back. It refuses new joins.
 - Players routed across the cut, either way, freeze. The relays keep their sessions; the Gateway
   holds them instead of reconnecting them.
 - The main host's own players are not affected.
