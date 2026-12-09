@@ -164,12 +164,9 @@ the epoch and the generation of each one and a renewal that arrives late only ma
 
 ## Switches
 
-| Constant | `FALSE` | `TRUE` |
-| --- | --- | --- |
-| `StaleCopyFence` | `main` | Proposed fix of F2: the node closes an older copy of a partition when it is granted a claim of it, and the heartbeat compares copies and claims by generation |
-
-The fix of F3 (SE-2343, formerly the switch `LapseIsFinal`) is no switch: `Accepted` in NodeLifecycle,
-`LeaseLapse` and `Beat` in `HandoverLease.tla`.
+None. The fixes of F2 (SE-2342, formerly the switch `StaleCopyFence`) and F3 (SE-2343, formerly
+`LapseIsFinal`) are what the model does: `PBeat` and `Claim` for F2; `Accepted` in NodeLifecycle,
+`LeaseLapse` and `Beat` in `HandoverLease.tla` for F3.
 
 ## Properties
 
@@ -180,9 +177,9 @@ The fix of F3 (SE-2343, formerly the switch `LapseIsFinal`) is no switch: `Accep
 | S3 | `GrantToLive` | As S2, and the node's lease has not lapsed (not Suspect) |
 | S4 | `DeadIsFinal` | Dead and Empty are final for the epoch; epochs and the generation only grow |
 | S5 | `HoldBeforeRelease` | A healthy node that lost the Registry has set its hold before the Registry gives its lease away |
-| S6 | `RegistryKnowsLive` | A node simulates the partition only as the Registry's owner at that generation: a node whose lease was given away has stopped |
+| S6 | `RegistryKnowsLive` | A node simulates the partition only as the Registry's owner, at the generation of its copy or of its own pending claim that will adopt the copy: a node whose lease was given away has stopped |
 | S7 | `OneSimulating` | At most one node simulates the partition |
-| S8 | `NoClaimOverCopy` | A node is never granted a claim of a partition it still holds a copy of |
+| S8 | (removed) | `NoClaimOverCopy`, "a node is never granted a claim of a partition it still holds a copy of", was the proposed fix of F2. The fix as built keeps the copy until the load adopts it, so S6 allows that case and S7 covers the harm |
 | S9 | `ReachableNotDead` | A node that keeps its link, never freezes or sticks and is not stall-killed is never declared Dead, whatever the Registry is busy with |
 | L1 | `SuspectResolves` | A node whose lease lapsed heartbeats again or is declared Dead |
 | L2 | `ClosedLeaves` | A Closed node becomes Empty or Dead |
@@ -252,6 +249,7 @@ the changes in between adds or removes a transition of the model; the maps above
 | PR 313, SE-2388; PR 327, SE-2407; PR 284, SE-2263 | Saturated node shed; duplicate audit's releasing grace; handover waits for the voxel cuts | Balancing, the audit and the handover are outside this model |
 | SE-2298 | A sweep that comes half a TTL or more late renews the leases that were live at the previous sweep for one TTL before it expires anything | `RegistryStall` and `RegistryStallEnd` (F5) |
 | SE-2344 | The registry hold sets at half the named lease without an answer, as well as on a timeout | `HoldAfter == TTL \div 2`; `HoldLate.cfg` is gone |
+| SE-2342 | `RegistryLoop` reports every pending claim, also one of a partition the node still holds an older copy of | `PBeat` reports and judges the claim, `Claim` keeps the copy, S6 allows the node's own pending claim; `StaleCopyFence`, S8, `MainSelfClaim.cfg` and `SelfFenceSelfClaim.cfg` are gone |
 | SE-2343 | `RequireNode` refuses a node whose lease lapsed and was not swept yet, by the sweep's own rules (holds, start-up hold, a late sweep shields) | `Accepted`; `ActiveAt`, `Refused`, `SaveAccepted`, `DrainRelease`, `MarkEmpty` and `CloseNode` use it, and S3 `GrantToLive` is checked in every configuration that checks S2. `LapseIsFinal`, `MainSuspectGrant.cfg` and `HandoverSelfFence.cfg` are gone |
 | SE-2340 | The self-fence: a regular node skips its session update once its last answered ownership heartbeat is the lease less 1 s old, after a frame gap of 30 s until a heartbeat sent after it is answered, and from a 409 until it exits. The heartbeat answer names the lease (`LeaseMilliseconds`) | `SelfFenced`, `recheck`, `GameStall`; `StallKill` needs a node whose frames the Registry has not seen move. The `SelfFence` switch and `MainZombie.cfg`, `MainTwoCopies.cfg`, `HandoverMain.cfg` are gone; `FixedStallKill.cfg` is `StallKill.cfg` and passes |
 
@@ -277,25 +275,24 @@ the new rows are from that busy host. The shield is on `main` since PR 339, so i
 Run again on 2026-12-09 for SE-2340 (sdx1, Linux, TLC 2.19, 2 workers, 4 GB heap, the host shared with
 other sessions): 15 of 15 CI runs as expected. The self-fence is on in every configuration, so the
 `main` rows below are `main` with SE-2340; the rows whose counts changed carry the new ones and times
-from sdx1. Run again for SE-2344 and SE-2343 (same host): 12 of 12 CI runs as expected, and the
-table has those counts. Before SE-2343, `MainSuspectGrant.cfg` violated S3 (1,867 generated, 475
-distinct states) and `HandoverSelfFence.cfg` violated the Handover model's S4 (81,050, 28,043).
+from sdx1. Run again for SE-2344 and SE-2343 (same host): 12 of 12 CI runs as expected, and
+again for SE-2342: 10 of 10. The table has the SE-2342 counts. Before SE-2343, `MainSuspectGrant.cfg` violated S3 (1,867 generated, 475
+distinct states) and `HandoverSelfFence.cfg` violated the Handover model's S4 (81,050, 28,043). Before SE-2342, `MainSelfClaim.cfg` violated S8
+(765, 221) and `SelfFenceSelfClaim.cfg` S7 (136,163, 28,386).
 
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| `Main.cfg` (CI) | 2, 1; 1, 1, 1, 1, 0, 0, 0, 0 | `main` | S1 to S4 | pass | 3,037,992, 492,787 | 12 s |
-| `Fixed.cfg` (CI) | 3, 2; 1, 1, 0, 1, 0, 0, 0, 1 | `StaleCopyFence` | S1 to S4, S6, S7, S8 | pass | 7,458,691, 1,481,208 | 31 s |
-| `Hold.cfg` (CI) | 2, 1; 1, 0, 0, 1, 1, 0, 1, 0 | `StaleCopyFence` | S5 | pass | 2,242,284, 466,951 | 9 s |
-| `MainSelfClaim.cfg` (CI) | 2, 1; 0, 1, 0, 0, 0, 0, 0, 0 | `main` | S8 | violated | 765, 221 | 1 s |
-| `SelfFenceSelfClaim.cfg` (CI) | 3, 2; 0, 1, 0, 1, 0, 0, 0, 0 | `main` | S7 | violated | 136,163, 28,386 | 2 s |
-| `StallKill.cfg` (CI) | 3, 2; 0, 1, 1, 0, 0, 0, 0, 0 | `StaleCopyFence` | S1, S6, S7 | pass | 14,262, 2,712 | 1 s |
-| `MainLive.cfg` (CI) | 2, 1; 1, 0, 0, 0, 0, 0, 1, 0 | `main` | L1 to L5 | pass | 46,993, 9,697 | 9 s |
-| `FixedLive.cfg` (CI) | 3, 2; 1, 0, 0, 1, 0, 0, 0, 0 | `StaleCopyFence` | L1 to L5 | pass | 113,074, 22,988 | 18 s |
+| `Main.cfg` (CI) | 2, 1; 1, 1, 1, 1, 0, 0, 0, 0 | `main` | S1 to S4 | pass | 2,844,952, 465,306 | 11 s |
+| `Fixed.cfg` (CI) | 3, 2; 1, 1, 0, 1, 0, 0, 0, 1 | none | S1 to S4, S6, S7 | pass | 7,920,892, 1,565,281 | 30 s |
+| `Hold.cfg` (CI) | 2, 1; 1, 0, 0, 1, 1, 0, 1, 0 | none | S5 | pass | 2,286,561, 475,111 | 8 s |
+| `StallKill.cfg` (CI) | 3, 2; 0, 1, 1, 0, 0, 0, 0, 0 | none | S1, S6, S7 | pass | 15,080, 2,832 | 1 s |
+| `MainLive.cfg` (CI) | 2, 1; 1, 0, 0, 0, 0, 0, 1, 0 | `main` | L1 to L5 | pass | 46,993, 9,697 | 8 s |
+| `FixedLive.cfg` (CI) | 3, 2; 1, 0, 0, 1, 0, 0, 0, 0 | none | L1 to L5 | pass | 115,060, 23,322 | 18 s |
 | `Stall.cfg` (CI) | 2, 1; 1, 0, 0, 0, 1, 0, 1, 2 | `main` | S1 to S4, S9 | pass | 937,392, 216,737 | 5 s |
 | `StallTtl4.cfg` (CI) | 4, 1; 0, 0, 0, 0, 1, 0, 1, 2 | `main` | S1 to S4, S9 | pass | 426,959, 102,453 | 3 s |
 | `StallLive.cfg` | 2, 1; 1, 0, 0, 0, 0, 0, 1, 1 | `main` | L1 to L5 | pass | 321,544, 75,961 | 38 s |
 | `MainLarge.cfg` | 2, 1; 1, 1, 1, 1, 1, 1, 1, 0 | `main` | S1 to S4 | pass | 391,198,304, 66,498,612 | 236 s |
-| `FixedLarge.cfg` | 3, 2; 1, 1, 0, 1, 1, 1, 1, 1 | both fixes | S1 to S4, S6, S7, S8 | pass | 585,780,325, 110,099,596 | 1,747 s (6 workers, 8 GB) |
+| `FixedLarge.cfg` | 3, 2; 1, 1, 0, 1, 1, 1, 1, 1 | none | S1 to S4, S6, S7 | pass | 585,780,325, 110,099,596 | 1,747 s (6 workers, 8 GB) |
 
 The combined model (`HandoverLease.tla`): two nodes, one transfer, one node crash, one Gateway
 crash, one spurious failure, one cut, the three Handover fixes on.
@@ -303,9 +300,9 @@ crash, one spurious failure, one cut, the three Handover fixes on.
 | Configuration | Lease switches | Checks (Handover's numbering) | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- |
 | `HandoverFixed.cfg` (CI) | none | S1 to S4, S6 | pass | 12,574,142, 2,539,716 | 65 s |
-| `HandoverStagedCopy.cfg` (CI) | none | S5 | violated | 234,705, 76,250 | 2 s |
+| `HandoverStagedCopy.cfg` (CI) | none | S5 | violated | 253,315, 82,126 | 3 s |
 
-The CI set is 12 runs (2026-12-09, SE-2343) and took about 40 s here before SE-2298 (about 3 min on the busy host after it). The state counts of the runs that end in a
+The CI set is 10 runs (2026-12-09, SE-2342) and took about 40 s here before SE-2298 (about 3 min on the busy host after it). The state counts of the runs that end in a
 violation vary a little between runs, and so do the length and the steps of their traces.
 
 `TTL = 2` is the smallest lease that tells "lapsed" from "one heartbeat late". The runs that check
@@ -351,9 +348,9 @@ Self-test `lease-self-fence` replays `MainTwoCopies` against the real Registry w
 
 ### F2. A node is granted a claim of a partition it still simulates (S8, S7)
 
-Ticket: [SE-2342](https://tasks.cometworks.se/tasks/SE-2342)
+Ticket: [SE-2342](https://tasks.cometworks.se/tasks/SE-2342), fixed
 
-`MainSelfClaim.cfg` (8 steps): the partition's lease lapses while the node's lease stays live,
+`MainSelfClaim.cfg` (8 steps), before the fix: the partition's lease lapses while the node's lease stays live,
 because two different heartbeats renew them. The sweep releases the row, and the node's replication
 loop is handed the same partition at a new generation while the node still simulates its old copy.
 The heartbeat does not sort it out: it reports the old generation, leaves the pending claim out
@@ -367,10 +364,20 @@ has the self-fence of F1 on to show that it does not cover this. On `main` the f
 dropped claim after all and claim again, so the generation climbs for as long as the race repeats.
 That is why `MainLive.cfg` has no link cut.
 
-With `StaleCopyFence` S8 holds, and S6 and S7 hold together with the self-fence (`Fixed.cfg`).
+The fix (SE-2342): `RegistryLoop` reports every pending claim, also one of a partition the node
+still holds an older copy of, so the claim is renewed and judged like any other. The copy stays
+while the row is the node's (the answer still compares copies by partition id), and the load adopts
+its entities into the new generation. The proposed switch closed the copy when the claim was
+granted instead, which would have rolled the partition back to its last save; S8 said the same and
+is gone with it. S6 now allows the node's own pending claim as the row's generation, and S6 and S7
+hold in `Fixed.cfg`, `StallKill.cfg` and the large runs. `MainSelfClaim.cfg` and
+`SelfFenceSelfClaim.cfg` are gone. Self-test `claim-over-copy` replays the trace against the real
+Registry: with the report as built the reclaimed row stays the node's for two TTLs; with main's
+report the claim lapses and the other node is given the partition after 10 s, while the first still
+holds its copy.
 
 Code: `GatewayRegistry.ClaimRecoveries`, `PartitionPersistence.ReplicationLoop` and `RegistryLoop`
-(`pendingClaims`, `accepted`), `LoadRecovery`. Checked by reading; not replayed on a rig.
+(`pendingClaims`, `accepted`), `LoadRecovery`.
 
 ### F3. A node whose lease lapsed is still given partitions (S3)
 
