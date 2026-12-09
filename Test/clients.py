@@ -209,8 +209,11 @@ class Client:
 
     def __init__(self, root: Path, client_id: int, remote_port: int, connect: str, name: str | None = None,
                  label: str | None = None, render: bool | None = None, max_fps: int = 15,
-                 resolution: str = "1280x720", host: Host = HOST) -> None:
+                 resolution: str = "1280x720", host: Host = HOST, mods: tuple[int, ...] = ()) -> None:
         self.host = host
+        # Pulsar client mods (SE-2534): Workshop ids loaded on this client only, from the Steam library's
+        # workshop/content/244850/<id> next to -bin64; never in the world's mod list
+        self.mods = mods
         self.client_id = client_id
         self.key = label or str(client_id)
         self.data = root / f"client-{self.key}"
@@ -268,6 +271,26 @@ class Client:
             if (template / folder).is_dir():
                 shutil.copytree(template / folder, self.pulsar_data / folder, dirs_exist_ok=True)
         pin_source_age(self.pulsar_data)
+        current = self.pulsar_data / "Profiles/Current.xml"
+        if current.is_file():
+            ids = "".join(f"<unsignedLong>{mod}</unsignedLong>" for mod in self.mods)
+            text = re.sub(r"<Mods\s*/>|<Mods>.*?</Mods>", f"<Mods>{ids}</Mods>" if ids else "<Mods />",
+                          current.read_text(), flags=re.S)
+            current.write_text(text)
+        # Pulsar loads a profile mod only when a source lists it
+        sources_path = self.pulsar_data / "Sources/sources.xml"
+        if self.mods and sources_path.is_file():
+            sources = ET.parse(sources_path)
+            listed = sources.getroot().find("ModSources")
+            if listed is None:
+                listed = ET.SubElement(sources.getroot(), "ModSources")
+            known = {mod.findtext("ID") for mod in listed.findall("Mod")}
+            for mod in self.mods:
+                if str(mod) not in known:
+                    entry = ET.SubElement(listed, "Mod")
+                    for tag, value in (("Name", f"BenchMod{mod}"), ("ID", str(mod)), ("Enabled", "true")):
+                        ET.SubElement(entry, tag).text = value
+            sources.write(sources_path, encoding="utf-8", xml_declaration=True)
         live = Path.home() / ".config/SpaceEngineers"
         cfg = self.user_data / "SpaceEngineers.cfg"
         if not cfg.exists():
