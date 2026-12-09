@@ -31,7 +31,7 @@ back with the handover (SE-2466).
   `UpdateDrain`
 - The game: `MyCharacter.Die` sets `Save` to false and leaves the body in the world
 
-Where the documents and the code differ, the model follows the code (`main` at `4d84a7d`):
+Where the documents and the code differ, the model follows the code (`main` at `75757008` with the SE-2332 fix):
 
 | Document | Code |
 | --- | --- |
@@ -167,63 +167,68 @@ claimed is the node lifecycle's.
 
 ## Runs
 
-On sirius (Linux, 8 workers, 8 GB heap), 2026-12-06, against `main` at `4d84a7d`. Every configuration has 2 nodes, 3 entities,
-partitions 1 = {a, b} and 2 = {c}, at most 4 partition ids, node symmetry. "All" is S1 to S9.
+On sdx2 (Linux, 2 workers, 6 GB heap, shared with other runs), 2026-12-09, against `main` at `75757008`
+with the SE-2332 fix. Every configuration has 2 nodes, 3 entities, partitions 1 = {a, b} and 2 = {c}, at
+most 4 partition ids, node symmetry. "All" is S1 to S9. "Event order": one clock, every stamp moves it
+on. "Ties": one clock that never moves (`ClockTies`, `MaxTime = 1`), every stamp is the same. "Skew": a
+clock per node.
 
-| Configuration | Variant and failures | Expectation | States (generated, distinct) | Time |
+| Configuration | Clocks and failures | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `Main.cfg` | `main`, stamps in event order. 2 saves, 1 split, 1 merge, 1 handover, 1 node crash | All hold | 3,976,641, 1,672,437 | 47 s |
-| `Fixed.cfg` | `GenCuts`, same bounds | All hold | 2,597,526, 1,078,213 | 29 s |
-| `MainClockTie.cfg` | `main`, one clock, ties. 1 save, 1 merge | `NoSavedLoss` violated in 4 steps | about 100 | 1 s |
-| `MainSkewMerge.cfg` | `main`, a clock per node. 1 save, 1 merge, 1 node crash | `NoSavedLoss` violated in 8 steps | about 7,700, 3,400 | 1 s |
-| `MainSkewSplit.cfg` | `main`, a clock per node. 1 save, 1 split, 1 node crash | `NewestSelected` violated in 7 steps | about 12,000, 5,600 | 1 s |
-| `MainSkewTwice.cfg` | `main`, a clock per node. 2 saves, 1 split, 1 merge, 1 handover, 1 node crash | `NoEntityTwice` violated in 13 steps | about 5,200,000, 2,300,000 | 23 s |
-| `MainTransfer.cfg` (manual) | `main`, event order. 2 saves, 1 split, 1 merge, 1 transfer, 1 node crash | All hold | 4,885,945, 2,221,967 | 93 s |
-| `MainHostLoss.cfg` (manual) | `main`, event order. 2 saves, 1 split, 1 merge, 1 handover, 1 host loss, replication | All hold | 6,011,172, 2,826,495 | 68 s |
-| `MainZombie.cfg` (manual) | `main`, event order. 2 saves, 1 split, 1 merge, 1 handover, 1 zombie, 1 lost Gateway row | All hold | 11,028,770, 4,040,746 | 111 s |
-| `FixedTransfer.cfg` (manual) | `GenCuts`, bounds of `MainTransfer.cfg` | All hold | 3,593,274, 1,613,223 | 74 s |
-| `FixedHostLoss.cfg` (manual) | `GenCuts`, bounds of `MainHostLoss.cfg` | All hold | 3,717,702, 1,753,381 | 43 s |
-| `FixedZombie.cfg` (manual) | `GenCuts`, bounds of `MainZombie.cfg` | All hold | 6,973,480, 2,499,969 | 68 s |
+| `Main.cfg` | Event order. 2 saves, 1 split, 1 merge, 1 handover, 1 node crash | All hold | 3,976,641, 1,672,437 | 282 s |
+| `Ties.cfg` | Ties, same bounds | All hold | 1,025,918, 399,903 | 53 s |
+| `ClockTie.cfg` | One clock with ties. 1 save, 1 merge | All hold | 180, 98 | 1 s |
+| `SkewMerge.cfg` | Skew. 1 save, 1 merge, 1 node crash | All hold | 12,939, 4,923 | 1 s |
+| `SkewSplit.cfg` | Skew. 1 save, 1 split, 1 node crash | All hold | 111,327, 36,169 | 5 s |
+| `SkewTwice.cfg` (manual) | Skew. 2 saves, 1 split, 1 merge, 1 handover, 1 node crash | All hold | 10,963,643, 4,009,403 | 760 s |
+| `MainTransfer.cfg` (manual) | Event order. 2 saves, 1 split, 1 merge, 1 transfer, 1 node crash | All hold | 4,885,945, 2,221,967 | 497 s |
+| `MainHostLoss.cfg` (manual) | Event order. 2 saves, 1 split, 1 merge, 1 handover, 1 host loss, replication | All hold | 5,991,420, 2,815,247 | 332 s |
+| `MainZombie.cfg` (manual) | Event order. 2 saves, 1 split, 1 merge, 1 handover, 1 zombie, 1 lost Gateway row | All hold | 11,020,130, 4,035,610 | 547 s |
+| `TiesTransfer.cfg` (manual) | Ties, bounds of `MainTransfer.cfg` | All hold | 248,352, 98,645 | 15 s |
+| `TiesHostLoss.cfg` (manual) | Ties, bounds of `MainHostLoss.cfg` | All hold | 765,788, 358,347 | 42 s |
+| `TiesZombie.cfg` (manual) | Ties, bounds of `MainZombie.cfg` | All hold | 2,835,936, 962,465 | 125 s |
+
+Before the fix (`main` at `75757008`, same host) `MainClockTie.cfg` and `MainSkewMerge.cfg` violated
+`NoSavedLoss`, `MainSkewSplit.cfg` `NewestSelected` and `MainSkewTwice.cfg` `NoEntityTwice`; with the fix
+those bounds are `ClockTie.cfg`, `SkewMerge.cfg`, `SkewSplit.cfg` and `SkewTwice.cfg`, now checked for
+all properties.
 
 The SE-2458 runs, on sirius (Linux, 3 workers, 2 GB heap), 2026-12-07, against `main` at `f7adc58`.
-Partition 1 = {a, b} with `b` a body, 2 = {c}; `GenCuts`, 2 saves, 1 handover, 2 destroys, 2
+Partition 1 = {a, b} with `b` a body, 2 = {c}; 2 saves, 1 handover, 2 destroys, 2
 drains, no splits, merges or failures. "All" is S1 to S10.
 
 | Configuration | Variant | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
 | `Resurrect.cfg` | `main`: a dead body keeps the partition from its empty `Final`. 1 death, no destroy while frozen | `NoResurrection` violated in 5 states: `Destroy`, `Die`, `DrainRelease`, `Recover` | about 950, 500 | 1 s |
-| `ResurrectFixed.cfg` | `DeadBodyCounts`, same bounds | All hold | 97,446, 26,533 | 3 s |
+| `ResurrectFixed.cfg` | `DeadBodyCounts`, same bounds | All hold | 97,446, 26,533 (333,703, 92,723 on sdx2 on 2026-12-09: the clocks run since SE-2332) | 3 s |
 | `FrozenStore.cfg` | `DeadBodyCounts`, no death, a destroy while frozen allowed | `NoResurrection` violated in 5 states: `Capture` (tee), `Destroy`, `Register`, `Handover` | about 450, 250 | 1 s |
 
-The CI set (the first six) takes about 2 minutes here. A run that ends at a violation stops
+The CI set (the runs marked `ci` in `runs.txt`) took about 6 minutes on the loaded sdx2. A run that ends at a violation stops
 its workers at slightly different points, so its counts vary from run to run. With 3 saves instead of 2, `Main.cfg` did
 not finish in 10 minutes (over 19 million distinct states), so a third save stays out.
 
 ## Findings
 
-**[SE-2332](https://tasks.cometworks.se/tasks/SE-2332): the cover is cut by node cluster time.**
-The registry applies saves and lineage records in their real order, but `ResolveCover` orders them
-again by the `ClusterTime` each node stamped from its own clock. When a save carries a stamp at or
+**[SE-2332](https://tasks.cometworks.se/tasks/SE-2332): the cover was cut by node cluster time. Fixed.**
+The registry applies saves and lineage records in their real order, but `ResolveCover` ordered them
+again by the `ClusterTime` each node stamped from its own clock. When a save carried a stamp at or
 after that of a lineage operation applied after it:
 
-- `MainClockTie.cfg` and `MainSkewMerge.cfg`: a merge is not seen as newer than the survivor's save,
-  the absorbed partition is left out of the cover, and a crash before the survivor's next save loses
-  its members although their save is catalogued and reachable (`NoSavedLoss`).
-- `MainSkewSplit.cfg`: the children of a split read an older save of the parent and skip its newest
-  (`NewestSelected`).
-- `MainSkewTwice.cfg`: a split stamped before an earlier merge makes the merge input count again,
-  uncut, so one entity is in the cover of two partitions and both are recovered with it
-  (`NoEntityTwice`).
+- a merge was not seen as newer than the survivor's save, the absorbed partition was left out of the
+  cover, and a crash before the survivor's next save lost its members although their save was
+  catalogued and reachable (`NoSavedLoss`);
+- the children of a split read an older save of the parent and skipped its newest (`NewestSelected`);
+- a split stamped before an earlier merge made the merge input count again, uncut, so one entity was
+  in the cover of two partitions (`NoEntityTwice`).
 
 The stamps get out of order between two nodes (a tee stamped on the source, a merge or split on the
 target right after the handover; `ClusterClock` slews up to 2 s of error away at 0.1 %), or on one
-node within a millisecond. Checked against the code with a scratch registry self-test that replays
-the merge and the split case; its output is attached to the ticket. `Main.cfg` shows the walk is
-right when the stamps follow the order of events, `Fixed*.cfg` that cutting by generations is right
-whatever the clocks do. `Docs/Gateway/StateDurability.md` rule 3 asks for exactly that.
-
-The defect is still in `main` at `4d84a7d`: `ResolveCover`, `EnterCoverHop` and `Newest` have not
-changed since the model was written.
+node within a millisecond. The fix cuts the walk by generations, as `Docs/Gateway/StateDurability.md`
+rule 3 asks: `Newest` takes saves below a generation, an input `(P, g)` is read from saves of `P` up
+to `g`, and a split or merge stands at the generation it gives the partition. `RecordLineage` refuses
+a record that keeps an id at its input generation, which the walk could not order. The registry
+self-test `cover-ignores-stamps` replays the three cases with stamps in event order, tied and
+reversed. The configurations that found it run with the fix and pass (see [Runs](#runs)).
 
 **[SE-2458](https://tasks.cometworks.se/tasks/SE-2458): a dead body keeps a stored grid's partition
 alive.** `Resurrect.cfg`: a grid is stored in the Hangar while the player's body is the only other

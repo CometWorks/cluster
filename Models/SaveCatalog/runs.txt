@@ -1,10 +1,10 @@
 # <configuration> <module> <pass|violates:Property> <ci|manual>     (see ../README.md)
 Main.cfg                   SaveCatalog.tla pass                      ci
 Ties.cfg                   SaveCatalog.tla pass                      ci
-ClockTie.cfg               SaveCatalog.tla pass                     ci
-SkewMerge.cfg              SaveCatalog.tla pass                     ci
-SkewSplit.cfg              SaveCatalog.tla pass                     ci
-SkewTwice.cfg              SaveCatalog.tla pass                     ci
+ClockTie.cfg               SaveCatalog.tla pass                      ci
+SkewMerge.cfg              SaveCatalog.tla pass                      ci
+SkewSplit.cfg              SaveCatalog.tla pass                      ci
+SkewTwice.cfg              SaveCatalog.tla pass                      manual
 Resurrect.cfg              SaveCatalog.tla violates:NoResurrection   ci
 ResurrectFixed.cfg         SaveCatalog.tla pass                      ci
 FrozenStore.cfg            SaveCatalog.tla violates:NoResurrection   ci
