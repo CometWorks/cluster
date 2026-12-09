@@ -24,15 +24,13 @@ CONSTANTS
     MaxLost,            \* lost answers and timeouts (offline offer, clock query)
     MaxFailedLoads,     \* failed recovery loads before the partition is held back for good
     LateReplyIgnored,   \* TRUE: the SE-2211 fix (cluster PR 255). FALSE: main.
-    FreshWindow,        \* TRUE: the clock sample is fetched ahead of the freeze (SE-2202,
+    FreshWindow         \* TRUE: the clock sample is fetched ahead of the freeze (SE-2202,
                         \*       cluster PR 255). FALSE: main, the game thread waits for it.
-    SaveEndsOffline     \* TRUE: proposed fix, README finding F2. FALSE: main.
 
 ASSUME /\ MaxTicks \in Nat /\ MaxFreezes \in Nat /\ MaxDemands \in Nat /\ MaxSaves \in Nat
        /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat /\ MaxWaRestarts \in Nat
        /\ MaxLost \in Nat /\ MaxFailedLoads \in Nat
        /\ LateReplyIgnored \in BOOLEAN /\ FreshWindow \in BOOLEAN
-       /\ SaveEndsOffline \in BOOLEAN
 
 VARIABLES
     reg,        \* the Registry's durable state: ownership row, offline row, newest save, clock
@@ -395,15 +393,17 @@ WakeCommit(n) ==
     /\ UNCHANGED <<reg, req, regUp, inc, alive, off, offer, ask, hb, committed, authGen, wa, now,
                    nextSave, used, lateRefusedEver, owed>>
 
-\* An ordinary save of the live copy is catalogued: no profile, the compensated state.
+\* An ordinary save of the live copy is catalogued: no profile, the compensated state. A save by
+\* the owner of a claimed offline row ends the row (RegisterSave, SE-2339); its Recovering mark
+\* stays until the heartbeat reports members.
 NodeSave(n) ==
     /\ Simulating(n) /\ regUp[n] /\ Owns(n, copy[n].gen)
     /\ off[n].phase \in {"Idle", "Asking", "Fresh"}
     /\ used.saves < MaxSaves
     /\ Spend("saves")
-    /\ reg' = [(IF SaveEndsOffline THEN Loaded(reg) ELSE reg) EXCEPT
-                  !.newest = [id |-> nextSave, gen |-> copy[n].gen,
-                              content |-> copy[n].content, profile |-> NoProfile]]
+    /\ reg' = [reg EXCEPT !.row = NoRow,
+                          !.newest = [id |-> nextSave, gen |-> copy[n].gen,
+                                      content |-> copy[n].content, profile |-> NoProfile]]
     /\ nextSave' = nextSave + 1
     /\ UNCHANGED <<req, regUp, inc, alive, copy, off, offer, wake, ask, hb, committed, authGen,
                    wa, now, doubleEver, lateRefusedEver, owed>>

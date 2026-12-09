@@ -3,8 +3,6 @@ Main.cfg                  OfflinePartitions.tla pass                         ci
 Fixed.cfg                 OfflinePartitions.tla pass                         ci
 FixedLive.cfg             OfflinePartitions.tla pass                         ci
 MainLateClockReply.cfg    OfflinePartitions.tla violates:NoLateRefusal       ci
-MainSaveBeforeReport.cfg  OfflinePartitions.tla violates:OfflineStateIsFinal ci
-MainSkippedTick.cfg       OfflinePartitions.tla violates:NoSkippedTick       ci
 BranchFreshWindow.cfg     OfflinePartitions.tla violates:NoDoubleCredit      ci
 FixedWaRestart.cfg        OfflinePartitions.tla pass                         ci
 FixedGatewayRestart.cfg   OfflinePartitions.tla pass                         manual
