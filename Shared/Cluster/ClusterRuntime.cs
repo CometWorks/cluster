@@ -697,6 +697,8 @@ public static class ClusterRuntime
         WaOutbox.Install(); // SE-2236: commands a stop journaled go out again
         MyContractPatch.Install();
         MyFactionCollectionPatch.Install();
+        EconomyStations.Install();
+        ResearchAuthority.Install();
         ReplicationServerPatch.ClusterAuthorityGeneration = () => AuthorityGeneration;
         WorldAuthorityCheckpointPatch.Install();
         AuthorizeRegistryClient(m_registryClient);
@@ -1852,6 +1854,7 @@ public static class ClusterRuntime
         if (IsClustered)
             ClientDiagnostics.Update();
         GridListCommand.Update();
+        LobbyCommand.Update();
         AdminMenuService.Update();
         JumpObstacleService.Update();
         WatchGameThreadExit();
@@ -1888,6 +1891,8 @@ public static class ClusterRuntime
         ContractLedger.Update();
         StationContractOffers.Update();
         MyFactionCollectionPatch.Update();
+        EconomyStations.Update();
+        ResearchAuthority.Update();
         PositionRegistryService.Update();
         OfflinePartitionService.Update(); // T-0193: the World Authority's offline table poll and player wake pass
         NpcCensusService.Update(); // #1354: the cluster-wide NPC census, polled every 5 s

@@ -115,7 +115,7 @@ and not frozen and `live[n] > 0`.
 | `LinkCut`, `LinkRestore` | The node's link to the Gateway | §4.4 | |
 | `GatewayCrash`, `GatewayStart` | The Gateway stops (a crash, a restart, or a Gateway swap onto another build, which exits on purpose); it comes back with its rows and expires nothing for one TTL | §9.5 | `_expiryHoldUntil`, `GatewaySwap.cs` |
 | `RegistryStall` | A long pass takes the Registry's lock, right after a sweep: no request is answered and no sweep runs, while the leases keep aging. Bounded by `MaxStalls` | | `PlanRetention` (F5), any long hold of `_lock` |
-| `RegistryStallEnd` | The pass lets go of the lock. With `StallShield`, a pass that held it for half a TTL or more is followed by a sweep that first renews every leased node and the partition for one TTL | | `ExpireLeases`, `ShieldLeasesAfterStall` |
+| `RegistryStallEnd` | The pass lets go of the lock. A pass that held it for half a TTL or more is followed by a sweep that first renews every leased node and the partition for one TTL | | `ExpireLeases`, `ShieldLeasesAfterStall` |
 
 The heartbeat exchanges are single steps: the Registry's part and the node's part of one request
 happen together. A late or duplicated heartbeat adds nothing here, because the Registry compares
@@ -162,7 +162,6 @@ the epoch and the generation of each one and a renewal that arrives late only ma
 | `SelfFence` | `main` | Proposed fix of F1: a node stops simulating once its persistence heartbeat has gone unanswered for one period less than the lease TTL, checked on every frame against its own clock, and runs on after the next answered heartbeat |
 | `StaleCopyFence` | `main` | Proposed fix of F2: the node closes an older copy of a partition when it is granted a claim of it, and the heartbeat compares copies and claims by generation |
 | `LapseIsFinal` (`HandoverLease.tla` only) | `main` | Proposed fix of F3: a lapsed lease is a Dead node at once, for every reader |
-| `StallShield` | `main` | Fix of F5 ([SE-2298](https://tasks.cometworks.se/tasks/SE-2298)): the sweep after a stall of half a TTL or more renews the leases first. When it is merged, remove the switch and `MainStall.cfg` |
 
 ## Properties
 
@@ -249,7 +248,7 @@ the changes in between adds or removes a transition of the model; the maps above
 | PR 303, SE-2330 | A control request whose body stops arriving is closed after 15 s. Before, the node answered no control request while it still heartbeat, and the PR says it was declared dead after 180 s (that path was not read) | One cause less of a node that is Dead while it heartbeats, which is what `StallKill` stands for |
 | PR 325, SE-2155; PR 316, SE-2392 | Warm standby World Authority managed by Quasar; the heap watch acts on the live heap | Not modeled (World Authority) |
 | PR 313, SE-2388; PR 327, SE-2407; PR 284, SE-2263 | Saturated node shed; duplicate audit's releasing grace; handover waits for the voxel cuts | Balancing, the audit and the handover are outside this model |
-| SE-2298 | A sweep that comes half a TTL or more late renews the leases that were live at the previous sweep for one TTL before it expires anything | `RegistryStall`, `RegistryStallEnd` and `StallShield` (F5) |
+| SE-2298 | A sweep that comes half a TTL or more late renews the leases that were live at the previous sweep for one TTL before it expires anything | `RegistryStall` and `RegistryStallEnd` (F5) |
 
 The four findings below were read again at `4d84a7d`: the code they rest on is unchanged.
 
@@ -266,13 +265,14 @@ as expected, the runs that pass with the same state counts as in the tables, the
 
 Run again on 2026-12-07 for SE-2298 (sirius, Linux, 4 workers, 4 GB heap, the host busy with other
 work): every configuration without stalls gives the same state counts as before. `Fixed.cfg` and
-`FixedLarge.cfg` now have a stall and the shield; the new rows are `MainStall`, `Stall`,
-`StallTtl4` and `StallLive`. Times in the new rows are from that busy host.
+`FixedLarge.cfg` now have a stall; the new rows are `Stall`, `StallTtl4` and `StallLive`. Times in
+the new rows are from that busy host. The shield is on `main` since PR 339, so it has no switch, and
+`MainStall.cfg`, the run that showed F5 before the fix, is gone.
 
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
 | `Main.cfg` (CI) | 2, 1; 1, 1, 1, 1, 0, 0, 0, 0 | `main` | S1, S2, S4 | pass | 6,197,737, 994,282 | 5 s |
-| `Fixed.cfg` (CI) | 3, 2; 1, 1, 0, 1, 0, 0, 0, 1 | all three fixes | S1, S2, S4, S6, S7, S8 | pass | 6,665,701, 1,310,015 | 23 s |
+| `Fixed.cfg` (CI) | 3, 2; 1, 1, 0, 1, 0, 0, 0, 1 | both fixes | S1, S2, S4, S6, S7, S8 | pass | 6,665,701, 1,310,015 | 23 s |
 | `Hold.cfg` (CI) | 2, 1; 1, 0, 0, 1, 1, 0, 1, 0 | `StaleCopyFence` | S5 | pass | 1,987,007, 412,806 | 2 s |
 | `HoldLate.cfg` (CI) | 2, 2; 0, 0, 0, 1, 0, 0, 0, 0 | `StaleCopyFence` | S5 | violated in 6 steps | 553, 175 | 1 s |
 | `MainZombie.cfg` (CI) | 2, 1; 0, 0, 0, 1, 0, 0, 0, 0 | `main` | S6 | violated in 7 steps | 463, 115 | 1 s |
@@ -283,12 +283,11 @@ work): every configuration without stalls gives the same state counts as before.
 | `FixedStallKill.cfg` (CI) | 3, 2; 0, 0, 1, 0, 0, 0, 0, 0 | `SelfFence`, `StaleCopyFence` | S7 | violated in 5 steps | 378, 137 | 1 s |
 | `MainLive.cfg` (CI) | 2, 1; 1, 0, 0, 0, 0, 0, 1, 0 | `main` | L1 to L5 | pass | 47,109, 9,697 | 3 s |
 | `FixedLive.cfg` (CI) | 3, 2; 1, 0, 0, 1, 0, 0, 0, 0 | `SelfFence`, `StaleCopyFence` | L1 to L5 | pass | 128,764, 26,274 | 4 s |
-| `MainStall.cfg` (CI) | 2, 1; 0, 0, 0, 0, 0, 0, 0, 1 | `main` | S9 | violated in 8 steps | 326, 114 | 2 s |
-| `Stall.cfg` (CI) | 2, 1; 1, 0, 0, 0, 1, 0, 1, 2 | `StallShield` | S1, S2, S4, S9 | pass | 937,916, 216,737 | 6 s |
-| `StallTtl4.cfg` (CI) | 4, 1; 0, 0, 0, 0, 1, 0, 1, 2 | `StallShield` | S1, S2, S4, S9 | pass | 286,430, 72,602 | 3 s |
-| `StallLive.cfg` | 2, 1; 1, 0, 0, 0, 0, 0, 1, 1 | `StallShield` | L1 to L5 | pass | 321,544, 75,961 | 38 s |
+| `Stall.cfg` (CI) | 2, 1; 1, 0, 0, 0, 1, 0, 1, 2 | `main` | S1, S2, S4, S9 | pass | 937,916, 216,737 | 6 s |
+| `StallTtl4.cfg` (CI) | 4, 1; 0, 0, 0, 0, 1, 0, 1, 2 | `main` | S1, S2, S4, S9 | pass | 286,430, 72,602 | 3 s |
+| `StallLive.cfg` | 2, 1; 1, 0, 0, 0, 0, 0, 1, 1 | `main` | L1 to L5 | pass | 321,544, 75,961 | 38 s |
 | `MainLarge.cfg` | 2, 1; 1, 1, 1, 1, 1, 1, 1, 0 | `main` | S1, S2, S4 | pass | 391,198,304, 66,498,612 | 236 s |
-| `FixedLarge.cfg` | 3, 2; 1, 1, 0, 1, 1, 1, 1, 1 | all three fixes | S1, S2, S4, S6, S7, S8 | pass | 585,780,325, 110,099,596 | 1,747 s (6 workers, 8 GB) |
+| `FixedLarge.cfg` | 3, 2; 1, 1, 0, 1, 1, 1, 1, 1 | both fixes | S1, S2, S4, S6, S7, S8 | pass | 585,780,325, 110,099,596 | 1,747 s (6 workers, 8 GB) |
 
 The combined model (`HandoverLease.tla`): two nodes, one transfer, one node crash, one Gateway
 crash, one spurious failure, one cut, the three Handover fixes on.
@@ -381,16 +380,16 @@ numbers together.
 
 ### F5. A long pass in the Registry kills the nodes it kept waiting (S9)
 
-Ticket: [SE-2298](https://tasks.cometworks.se/tasks/SE-2298), fixed by `StallShield`
+Ticket: [SE-2298](https://tasks.cometworks.se/tasks/SE-2298), fixed on `main` by PR 339
 
-`MainStall.cfg` (8 steps): a node heartbeats, a pass takes the Registry's lock, a tick passes and
+Before the fix the model, without the shield, violated S9 in 8 steps: a node heartbeats, a pass takes the Registry's lock, a tick passes and
 the node's lease lapses while its heartbeat waits. The pass lets go, the sweep gets the lock before
 the heartbeat and declares the node Dead, and the heartbeat is answered 409. Found in a rehearsal of
 the live backup's restore: on the first load `PlanRetention` brought about 99,000 archived
 partitions back into memory and held the lock for 16 s, past the World Authority's 10 s lease, and
 the WA exited on the 409. `Monitor` is not fair, so which waiter gets the lock first is luck.
 
-With `StallShield` S9 holds, with the other properties, in `Stall.cfg` (two stalls, a node crash,
+With the shield S9 holds, with the other properties, in `Stall.cfg` (two stalls, a node crash,
 a Gateway crash and a close), in `StallTtl4.cfg` (`TTL = 4`, where a stall of one tick stays under
 the threshold and is not shielded) and in `Fixed.cfg`. `StallLive.cfg` checks L1 to L5 with a stall.
 

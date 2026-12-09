@@ -6,6 +6,7 @@ using System.Text.Json;
 using Sandbox;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Gui;
+using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
 using VRage.GameServices;
 using VRage.Network;
@@ -159,14 +160,44 @@ public static class ChatAuthorityPatch
     /// the global-state channel exactly like a relayed player message. The sender must be a
     /// real identity endpoint - authorship is part of the admission model, not a free string.
     /// </summary>
-    public static bool SendFromControl(ulong sender, string text)
+    public static bool SendFromControl(ulong sender, string text) =>
+        SendFromControl(sender, text, ChatChannel.Global, null);
+
+    /// <summary>
+    /// A line the cluster itself says (joins, leaves, shutdown notices), shown in red under the server's name (the
+    /// cluster's display name, which Quasar writes as every node's ServerName). Sent like a scripted chat message:
+    /// a server-authored Global line was named after the node's server member, "Good.bot", and showed in Discord
+    /// as the server's Steam ID. The scripted channel carries its author name to every node and is not relayed to
+    /// Discord, which posts its own join and leave lines.
+    /// </summary>
+    public static bool SendAnnouncement(string text) =>
+        SendFromControl(
+            Sync.MyId,
+            text,
+            ChatChannel.GlobalScripted,
+            new ChatMessageCustomData { AuthorName = ServerName(), TextColor = Color.Red }
+        );
+
+    internal static string ServerName()
+    {
+        string name = MySandboxGame.ConfigDedicated?.ServerName?.Trim();
+        return string.IsNullOrEmpty(name) ? "Server" : name;
+    }
+
+    private static bool SendFromControl(
+        ulong sender,
+        string text,
+        ChatChannel channel,
+        ChatMessageCustomData? customData
+    )
     {
         var msg = new ChatMsg
         {
             Text = text,
             Author = sender,
-            Channel = (byte)ChatChannel.Global,
+            Channel = (byte)channel,
             CrossChatEnabled = true,
+            CustomData = customData,
         };
         if (!ClusterRuntime.IsClustered || ClusterRuntime.IsWorldAuthority)
         {

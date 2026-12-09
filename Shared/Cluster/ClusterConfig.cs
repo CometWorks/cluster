@@ -412,6 +412,10 @@ public static class ClusterConfig
         // The bots of cleanup.botSteamIds are no visitors (SE-2481), here and for the unowned rule below.
         // The sweep runs every sweepSeconds; 0 = no removals (the census and its unvisited counts keep running).
         // unvisitedMinutes 0 = no NPC grid is removed (#1379; it used to mean "at once").
+        // A run number for EconomyStations: above the run the World Authority's world records, it drops every NPC
+        // trade station not yet built and lets vanilla place them again around the planets loaded now (a world whose
+        // planets came after its factions has deep-space stations only, ~1,000 km from anyone). 0 = never.
+        ["economy.regenerateStations"] = "0",
         ["npc.sweepSeconds"] = "60",
         ["npc.unvisitedMinutes"] = "30",
         ["npc.visitRadius"] = "auto",
