@@ -452,6 +452,78 @@ internal static partial class SelfTest
                     );
                 }
             );
+
+            Scenario(
+                (registry, advance, m1, r1, r2, beat) =>
+                {
+                    // SE-2514 (live world on 0.3.67): offline partitions whose save copies were all on the region host
+                    // were reported "stranded" 18 s into a 90 s window. The window holds the region nodes' partitions,
+                    // but their leases lapse, so the copies counted as unusable until the return, and the alarm then
+                    // cleared without a word.
+                    registry.RegionLinkHosts = new Dictionary<string, double> { ["eu1"] = 300 };
+                    int mark = log.ToString().Length;
+                    string Said() => log.ToString()[mark..];
+                    PartitionOwnership ten = registry.ClaimPartition(10, r1.Node, r1.Epoch, 0);
+                    registry.RegisterSave(
+                        new SaveId(10, ten.Generation, 1),
+                        r1.Node,
+                        r1.Epoch,
+                        SaveKind.Final,
+                        1,
+                        "hash",
+                        2,
+                        "r1/save",
+                        "http://r1/control"
+                    );
+                    registry.ReleasePartition(10, r1.Node, r1.Epoch, ten.Generation);
+                    void Run(int seconds, bool region)
+                    {
+                        for (int i = 0; i < seconds; i++)
+                        {
+                            advance(1);
+                            beat(m1);
+                            if (region)
+                            {
+                                beat(r1);
+                                beat(r2);
+                            }
+                            registry.ExpireLeases();
+                        }
+                    }
+                    Run(360, true); // offline for six minutes, past the five-minute grace, its copy on r1
+                    MultiHostCheck(
+                        !Said().Contains("partition 10 is stranded"),
+                        S,
+                        "stranded alarm: an offline partition with a live holder is not stranded"
+                    );
+                    Run(90, false); // a 90 s cut inside the 300 s window
+                    MultiHostCheck(
+                        registry.LinkLossStatus().Single().State == "held",
+                        S,
+                        "stranded alarm: the window holds during the cut"
+                    );
+                    MultiHostCheck(
+                        !Said().Contains("partition 10 is stranded"),
+                        S,
+                        "stranded alarm: a copy on a held region host is pending, not stranded: "
+                            + Said()
+                    );
+                    Run(5, true);
+                    MultiHostCheck(
+                        registry.LinkLossStatus().Single().State == "up"
+                            && !Said().Contains("stranded"),
+                        S,
+                        "stranded alarm: after the return nothing was reported or cleared"
+                    );
+                    Run(60, true);
+                    Run(320, false); // a cut the window does not outlast: r1 is declared Dead
+                    MultiHostCheck(
+                        !Active(registry, "r1") && Said().Contains("partition 10 is stranded"),
+                        S,
+                        "stranded alarm: once the window runs out and the holder is Dead, the alarm is real"
+                    );
+                }
+            );
         }
         finally
         {
