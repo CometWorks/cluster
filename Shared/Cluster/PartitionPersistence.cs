@@ -207,6 +207,15 @@ internal sealed partial class PartitionPersistence
     private volatile Dictionary<ulong, int> m_partitionMembers = new Dictionary<ulong, int>();
     private long m_nodeEpoch;
     private volatile bool m_registryReady;
+
+    /// <summary>SE-2411: the startup claims are done (claimed or fenced). The startup-fenced probe starts here, not at
+    /// Serving: since PR 302 Serving waits for the voxel catch-up (up to 1200 s), and the content of a refused startup
+    /// partition stayed in the world all that time.</summary>
+    private volatile bool m_startupClaimed;
+
+    // SE-2411: CLUSTER_FENCED_PROBE_AFTER_SERVING=1 starts the startup-fenced probe at Serving again (the bench red).
+    private static readonly bool FencedProbeAfterServing =
+        Environment.GetEnvironmentVariable("CLUSTER_FENCED_PROBE_AFTER_SERVING") == "1";
     private volatile bool m_fenced;
     private volatile bool m_everOwned;
     private volatile bool m_disconnectForFence;
@@ -668,7 +677,7 @@ internal sealed partial class PartitionPersistence
         // partition to the fenced-orphan purge below, same as the save path.
         if (
             !m_startupFenced.IsEmpty
-            && m_registryReady
+            && (FencedProbeAfterServing ? m_registryReady : m_startupClaimed)
             && ClusterRuntime.LocalMilliseconds / 1000.0 >= m_nextFencedProbe
         )
         {
@@ -3032,6 +3041,7 @@ internal sealed partial class PartitionPersistence
                 }
             }
         }
+        m_startupClaimed = true;
         // ponytail: suppress recovery briefly while peers register, but keep heartbeats running so short leases stay live.
         m_recoveryAfter = DateTime.UtcNow.AddSeconds(5);
         // A crashed claimant leaves partitions unowned at a generation no Final save reaches (node-3's
@@ -3061,6 +3071,18 @@ internal sealed partial class PartitionPersistence
         VoxelJournalService.Instance?.WaitForCatchUp(
             TimeSpan.FromSeconds(EnvSeconds("CLUSTER_VOXEL_CATCHUP_SECONDS", 120)),
             TimeSpan.FromSeconds(EnvSeconds("CLUSTER_VOXEL_CATCHUP_MAX_SECONDS", 1200))
+        );
+        // Bench seam only (SE-2411): CLUSTER_TEST_SERVING_DELAY_MS stands in for a long voxel catch-up.
+        if (
+            int.TryParse(
+                Environment.GetEnvironmentVariable("CLUSTER_TEST_SERVING_DELAY_MS"),
+                out int servingDelay
+            )
+            && servingDelay > 0
+        )
+            Thread.Sleep(servingDelay);
+        MyLog.Default?.WriteLineAndConsole(
+            "[ClusterPlugin] node Serving: startup claims and voxel catch-up done"
         );
         m_registryReady = true;
         ClusterRuntime.SetNodeState("Serving");
