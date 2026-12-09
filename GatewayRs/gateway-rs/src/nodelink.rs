@@ -156,12 +156,17 @@ pub fn get_string<'a>(input: &mut &'a [u8]) -> Option<&'a str> {
 }
 
 /// The connect data a gateway sends when opening a node link (`EncodeNodeLinkHandshake`).
-pub fn node_link_handshake(join_token: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64 + join_token.len());
+/// The connect data of a node link. A region relay (SE-2194) appends its gateway id, so the node
+/// can tell it from the main relay; the main relay sends none, as before.
+pub fn node_link_handshake(join_token: &str, relay_id: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64 + join_token.len() + relay_id.len());
     put_string(&mut out, PROTOCOL_KEY);
     out.extend_from_slice(&NODE_LINK_ID.to_le_bytes());
     put_string(&mut out, NODE_LINK_KEY);
     put_string(&mut out, join_token);
+    if !relay_id.is_empty() {
+        put_string(&mut out, relay_id);
+    }
     out
 }
 
@@ -243,7 +248,7 @@ mod tests {
 
     #[test]
     fn handshakes() {
-        let data = node_link_handshake("tok");
+        let data = node_link_handshake("tok", "");
         let mut expected = vec![22, 0];
         expected.extend_from_slice(PROTOCOL_KEY.as_bytes());
         expected.extend_from_slice(&[0xFF; 8]);
@@ -253,6 +258,10 @@ mod tests {
         expected.extend_from_slice(b"tok");
         assert_eq!(data, expected);
         assert_eq!(client_handshake(&data), None, "a node link is not a client");
+        let mut named = expected.clone();
+        named.extend_from_slice(&[4, 0]);
+        named.extend_from_slice(b"us1");
+        assert_eq!(node_link_handshake("tok", "us1"), named, "a region relay appends its gateway id");
 
         let mut client = Vec::new();
         put_string(&mut client, PROTOCOL_KEY);

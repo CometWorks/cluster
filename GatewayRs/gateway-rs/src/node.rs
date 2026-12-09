@@ -440,14 +440,15 @@ impl NodeThread {
         if let Some(peer) = link.peer
             && self.endpoint.peer(peer).is_some_and(|info| matches!(info.state, ConnectionState::Connected | ConnectionState::Outgoing))
         {
-            // SE-2409: a link's state goes out only when it changes, so a ClusterGateway that connected after the link
-            // came up (the new process of a Gateway swap) learns it here, from the EnsureLink it sends after Hello.
+            // A Registry that reconnects after an IPC loss (SE-2194 hold) forgot this link: restate it. SE-2409: a link's
+            // state goes out only when it changes, so a ClusterGateway that connected after the link came up (the new
+            // process of a Gateway swap) learns it here too, from the EnsureLink it sends after Hello.
             if link.connected {
                 self.shared.ipc.send_json(types::LINK_STATE, 0, &LinkState { endpoint: &link.endpoint, connected: true, reason: None });
             }
             return;
         }
-        let data = nodelink::node_link_handshake(&self.join_token);
+        let data = nodelink::node_link_handshake(&self.join_token, &self.shared.relay_id);
         let mut out = Out { sockets: &mut self.sockets, events: &mut self.events };
         match self.endpoint.connect(now, link.addr, &data, &mut out) {
             Ok(peer) => {

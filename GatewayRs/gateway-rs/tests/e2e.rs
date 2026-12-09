@@ -162,7 +162,7 @@ fn a_direct_client_joins_attaches_relays_and_leaves() {
     let Event::ConnectionRequest { request, data, .. } = wait_event(&mut node, &mut [], "node-link request", |e| matches!(e, Event::ConnectionRequest { .. })) else {
         unreachable!()
     };
-    assert_eq!(data, nodelink::node_link_handshake("tok"));
+    assert_eq!(data, nodelink::node_link_handshake("tok", ""));
     let now = Instant::now();
     let gateway_peer = node.with(|endpoint, out| endpoint.accept(now, request, out)).unwrap();
     let (_, link) = registry.expect_json(types::LINK_STATE, &mut [&mut node]);
