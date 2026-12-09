@@ -229,4 +229,33 @@ def _isolate_magnetar_cache(host: Host) -> None:
     os.environ["MAGNETAR_GITHUB_CACHE"] = str(cache)
 
 
+def repoint_cached_assets(cache: Path | str | None = None) -> None:
+    """Point the asset paths in the Magnetar GitHub cache's manifests into the cache itself.
+
+    Magnetar records each downloaded asset (LinuxCompat's native libraries) by the path it extracted
+    it to, which runs through a node's GitHub symlink inside a run root (cluster.share_github_cache).
+    A scenario clears its run root, that path stops existing, and the next node start downloads
+    linux-compat from GitHub again. Without a token that can take longer than Magnetar's 5 s, and
+    wa-1 fails with "Failed to load core plugin LinuxCompat" (SE-2199). The files are still in the
+    cache under the same `<plugin>-<hash>/...` tail. Called before every cluster start.
+    """
+    cache = Path(cache or os.environ.get("MAGNETAR_GITHUB_CACHE") or "")
+    if not str(cache) or not cache.is_dir():
+        return
+    for manifest in cache.glob("*/manifest.xml"):
+        text = manifest.read_text(errors="replace")
+
+        def local(match: re.Match) -> str:
+            tail = re.search(r"/GitHub/(.+)$", match.group(1))
+            if not tail or not (cache / tail.group(1)).exists():
+                return match.group(0)
+            return f"<Path>{cache.resolve() / tail.group(1)}</Path>"
+
+        fixed = re.sub(r"<Path>([^<]+)</Path>", local, text)
+        if fixed != text:
+            temp = manifest.with_name(f"manifest.xml.{os.getpid()}")
+            temp.write_text(fixed)
+            os.replace(temp, manifest)
+
+
 HOST = resolve()

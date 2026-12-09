@@ -133,9 +133,15 @@ internal sealed partial class GatewayRegistry
         {
             if (keep.Count == target)
                 break;
-            string hostKey = _state.Nodes.GetValueOrDefault(holder)?.Host ?? "#" + holder;
+            string hostKey =
+                (IsHostHolder(holder) ? HostOfHolder(holder) : null)
+                ?? _state.Nodes.GetValueOrDefault(holder)?.Host
+                ?? "#" + holder;
             // Multi-host: the second copy must be on another host, as the replica queue counts it (Satisfied).
             if (multiHost && keep.Count == 1 && hosts.Contains(hostKey))
+                continue;
+            // SE-2197: the last kept copy is on a main host when none of the others is.
+            if (keep.Count == target - 1 && MainCopyMissing(hosts.Append(hostKey)))
                 continue;
             keep.Add(holder);
             hosts.Add(hostKey);

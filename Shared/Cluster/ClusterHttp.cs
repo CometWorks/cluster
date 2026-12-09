@@ -139,6 +139,11 @@ internal static class ClusterHttp
 
     private sealed class Handler : DelegatingHandler
     {
+        private static long s_pools;
+
+        /// <summary>This handler's connection pool, for the test link knob's new-connection charge.</summary>
+        private readonly long m_pool = Interlocked.Increment(ref s_pools);
+
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken
@@ -156,8 +161,21 @@ internal static class ClusterHttp
                     .ConfigureAwait(false);
             Stamp(request);
             long started = Stopwatch.GetTimestamp();
+            if (TestLinkDelay.Group != null)
+                request.Headers.TryAddWithoutValidation(
+                    TestLinkDelay.GroupHeader,
+                    TestLinkDelay.Group
+                );
+            await TestLinkDelay.Delay(request.RequestUri, m_pool).ConfigureAwait(false); // SE-2193, SE-2192
             HttpResponseMessage response = await base.SendAsync(request, cancellationToken)
                 .ConfigureAwait(false);
+            await TestLinkDelay
+                .AfterResponse(
+                    request.RequestUri,
+                    request.Content?.Headers.ContentLength,
+                    response.Content?.Headers.ContentLength
+                )
+                .ConfigureAwait(false); // SE-2221
             string body = null;
             if (MayBeRejection(response) && response.Content != null)
             {
