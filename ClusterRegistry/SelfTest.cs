@@ -12488,19 +12488,34 @@ internal static partial class SelfTest
                         "[]"
                     );
 
-                // Refusals: not the newest save, wrong owner. Neither changes anything.
+                // SE-2338: the owner reads a 409 as the node's RegistryLoop sees it (ReadRegistryResponse).
+                static bool OwnerCloses(RegistryConflictException refusal) =>
+                    ClusterPlugin.OfflineRefusal.Closes(
+                        "registry answered 409 Conflict: "
+                            + refusal.GetType().Name
+                            + ": "
+                            + refusal.Message
+                    );
+                // Refusals: not the newest save, wrong owner. Neither changes anything. The owner's refusal thaws;
+                // a node that does not own the partition is told so.
                 try
                 {
                     registry.TakeOffline(Offer(7, seven.Generation, 1));
                     Assert(false);
                 }
-                catch (RegistryConflictException) { }
+                catch (RegistryConflictException refusal)
+                {
+                    Assert(!OwnerCloses(refusal));
+                }
                 try
                 {
                     registry.TakeOffline(Offer(7, seven.Generation, 2, "two", two.Epoch));
                     Assert(false);
                 }
-                catch (RegistryConflictException) { }
+                catch (RegistryConflictException refusal)
+                {
+                    Assert(OwnerCloses(refusal));
+                }
                 Assert(!registry.IsOffline(7) && registry.GetPartitionOwner(7).Node == one.Node);
 
                 OfflinePartition row = registry.TakeOffline(Offer(7, seven.Generation, 2));
@@ -12589,6 +12604,29 @@ internal static partial class SelfTest
                 );
                 Assert(!registry.IsOffline(7) && registry.GetPartitionOwner(7).Node == two.Node);
                 Assert(registry.IsOffline(8));
+                // SE-2338 (OfflinePartitions F1): one's commit of 7 lost its answer, so one still holds the members
+                // frozen and asks again. Meanwhile two loaded and reported 7 and the row is gone. The retry is
+                // refused, and the refusal must tell one to close its copy: a thaw would run 7 on two nodes.
+                try
+                {
+                    registry.TakeOffline(Offer(7, seven.Generation, 2));
+                    Assert(false);
+                }
+                catch (RegistryConflictException refusal)
+                {
+                    Assert(OwnerCloses(refusal));
+                }
+                // The same when the row was replaced: 8 is offline under another save than the one offered.
+                try
+                {
+                    registry.TakeOffline(Offer(8, eight.Generation, 2));
+                    Assert(false);
+                }
+                catch (RegistryConflictException refusal)
+                {
+                    Assert(OwnerCloses(refusal));
+                }
+                Assert(!registry.IsOffline(7) && registry.GetPartitionOwner(7).Node == two.Node);
             }
             // The table is durable: a restarted registry still knows 8 is offline and still refuses it
             // to the auto-pick.
