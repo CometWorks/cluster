@@ -1,0 +1,93 @@
+# OnlineRoll
+
+The online roll of a managed deployment (SE-2095) with its rollback and confirm (SE-2097, PR 326). The regular slots
+move to a candidate one at a time. The World Authority moves by a swap onto the warm standby (SE-2096). The Registry
+admits a node only on a revision it admits. Two revisions: `old`, the deployment's at the start, and `new`, the
+candidate. One roll per behavior.
+
+Sources: the 0.3.63 release tree (6b8cef04, on main dcb85fbd: PR 326, PR 363), `ClusterRegistry/ManagedRoll.cs`, `WorldAuthoritySwap.cs`,
+`Docs/Gateway/ManagedDeployment.md` "Roll", `Docs/Gateway/WorldAuthoritySwap.md`; Quasar `Quasar.Host/NodeActualizer.cs`
+(the standby restart).
+
+## State to code
+
+| Variable | Code |
+| --- | --- |
+| `dep` | `ManagedDeployment.Revision` (registry state; `RollBack` and `ConfirmRoll` persist and flush) |
+| `roll` | `ManagedRollState`: `State`, `Back`, `GatewayOnly`, `From` |
+| `grev` | `GatewayRevision` (SE-2104) |
+| `plan`, `wplan` | `NodeSlotPlan.Revision` of the regular and World Authority slots; `"none"` is null, the deployment's own |
+| `run` | the revision a regular node's incarnation proved (`RunningRevision`); `"down"` while its slot is replaced |
+| `wrun`, `wrole` | the bundle a World Authority slot's process runs, and whether it is the World Authority, a parked standby, exiting after a swap, or down |
+
+| Action | Code |
+| --- | --- |
+| `RollStart` | `POST /admin/v1/roll`; `PointStandbys(candidate)` |
+| `RollStep` | `StartRollStep`: a spare, or the oldest serving node recycled into one, assigned the target; drain and Host restart in one step |
+| `RollEnd` | `StartRollStep` when every regular slot is on the target: `EndRoll` Rolled, or RolledBack with every plan cleared |
+| `RollAbort`, `RollResume` | a failed gate, a step timeout or `roll/abort`; `roll` with the same candidate |
+| `RollBack` | `ManagedRoll.RollBack`: refused while the World Authority runs the candidate, and until a standby is parked; `PointStandbys(null)` |
+| `Confirm` | `ManagedRoll.ConfirmRoll`: needs a Rolled round and the World Authority on the candidate; every plan names the candidate |
+| `GatewaySwapCand`, `ConfirmGateway` | SE-2104's swap onto a candidate that changes the Gateway alone; `ConfirmGatewaySwap` (`gatewayOnly`) |
+| `NodeCrash`, `NodeSpawn` | a regular node dies; Host starts its slot from the bundle the plan names |
+| `WaSwap` | `POST /admin/v1/wa/swap` (`SwapRefusal`). The promotion registers the standby, so a revision the Registry does not admit fails the swap |
+| `WaExit`, `WaSpawn` | the old World Authority exits after the swap; Host starts the slot as a standby from its plan's bundle |
+| `WaRestart` | `NodeActualizer`: a parked standby whose plan names another bundle is restarted (SE-2155) |
+
+`Admitted` is `ManagedRoll.RevisionAdmitted`: the deployment's revision, the candidate unless the round is RolledBack,
+and after a Gateway-only confirm the revision before it.
+
+## Properties
+
+| Id | Name | Meaning |
+| --- | --- | --- |
+| R1 | `NodesAdmitted` | every serving regular node runs an admitted revision, so its next registration is not refused |
+| R2 | `WaAdmitted` | the World Authority runs an admitted revision |
+| R3 | `BackIsClean` | a RolledBack deployment plans nothing on the candidate, so Quasar may drop it from the Hosts |
+
+## Switches
+
+| Constant | Code (dcb85fbd) | Other value |
+| --- | --- | --- |
+| `GwChange` | either | TRUE: the candidate changes the Gateway alone and no round runs |
+| `RollbackChecksWa` | TRUE | FALSE: rollback while the World Authority runs the candidate |
+| `ConfirmChecksWa` | TRUE | FALSE: confirm while the World Authority runs the old revision |
+| `GwOnlyAdmitsFrom` | TRUE | FALSE: a Gateway-only confirm stops admitting the revision the nodes still run |
+| `SwapChecksPlan` | FALSE | TRUE: proposed fix for SE-2502, a swap is refused onto a standby that does not run the revision its slot's plan names |
+
+## Runs
+
+`check.sh OnlineRoll`, Linux, 2026-12-07.
+
+| Configuration | Result | States (generated, distinct) | Time |
+| --- | --- | --- | --- |
+| `Main.cfg` | violates R2 `WaAdmitted` in 7 steps ([SE-2502](https://tasks.cometworks.se/tasks/SE-2502)) | 2,039, 630 | 1 s |
+| `Fixed.cfg` | R1 to R3 hold | 4,961, 1,080 | 1 s |
+| `FixedRollbackNoWaCheck.cfg` | violates R2: a rollback that ends with the World Authority on the candidate | 2,808, 739 | 1 s |
+| `FixedConfirmNoWaCheck.cfg` | violates R2: a confirm that leaves the World Authority on the old revision | 765, 274 | 1 s |
+| `GatewayOnly.cfg` | R1 to R3 hold | 733, 210 | 1 s |
+| `GatewayOnlyNoFrom.cfg` | violates R1: the nodes still on the old revision are no longer admitted | 29, 20 | 1 s |
+
+## Finding: SE-2502
+
+`Main.cfg`, 7 steps: the roll starts and Host restarts the parked standby on the candidate. Then a rollback starts
+(the World Authority runs the old revision, a standby is parked) and points the standby back at the old bundle. Before
+Host restarts it, a World Authority swap promotes it: `SwapRefusal` does not look at the standby's revision, and the
+candidate is still admitted while the rollback runs. The round ends RolledBack, because it checks only the regular
+slots, and the World Authority runs a revision that is no longer admitted. The window is one Host poll. `Fixed.cfg`
+refuses such a swap (`SwapChecksPlan`).
+
+After a confirm the same swap is onto the old revision, which is no longer admitted, so the promotion fails and the
+swap changes nothing.
+
+## Left out
+
+- The health gates (SE-2498's sim-speed gate, PR 363, among them), the settle wait and the step timeout. A failed gate
+  is `RollAbort`, which may happen at any step.
+- Spares and the recycle's drain: a step replaces one slot.
+- The Gateway's own swap during a round (it is taken into the confirm), and a second roll after a confirm.
+- A Gateway restart: the roll record and the deployment's revision are in the registry state, which `RollBack` and
+  `ConfirmRoll` flush. A Gateway restarted from its own bundle keeps the confirmed revision.
+- A Host that still polls with the old revision after a confirm, until Quasar promotes the candidate there.
+- Whether the swap's promotion re-checks admission. The model assumes it does; without that the window of SE-2502 also
+  opens after a RolledBack round.
