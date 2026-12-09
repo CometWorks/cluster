@@ -1019,7 +1019,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                     request.Instance,
                     request.Endpoint,
                     request.Compatibility,
-                    now
+                    now,
+                    request.DeploymentRevision
                 );
                 Emit("wa.standby", request.Node, new Dictionary<string, string>());
             }
@@ -9745,7 +9746,8 @@ internal sealed record WorldAuthorityStandby(
     Guid Instance,
     string Endpoint,
     string? Compatibility,
-    DateTimeOffset Seen
+    DateTimeOffset Seen,
+    string? Revision = null
 )
 {
     public DateTimeOffset Seen { get; set; } = Seen;
@@ -10280,7 +10282,10 @@ internal sealed record NodeJoinRequest(
     int? Pid = null,
     bool HostStore = false,
     // SE-2094: the build's compatibility contract (ClusterProtocol.Compatibility.Own).
-    string? Compatibility = null
+    string? Compatibility = null,
+    // SE-2502: the managed deployment revision the process runs (CLUSTER_DEPLOYMENT_REVISION). Null from a node that
+    // predates it, or outside a managed deployment.
+    string? DeploymentRevision = null
 );
 
 internal sealed class NodeAdmission
