@@ -195,10 +195,11 @@ and `Heartbeat`, `RegisterSave`, `ReleasePartition` and `CloseNode` refuse a Dea
 
 S5 is about a node that lost the Registry, so it is checked without freezes, stuck loops and stall
 kills: a process that was frozen cannot have set anything, and the Registry refuses what it then
-tries. It holds when `HoldAfter < TTL`. In the code the hold sets when a heartbeat times out, up
-to 1 s (period) + 10 s (the HTTP timeout of the heartbeat's client) after the last answer, on a link
-that drops packets without refusing the connection. That is inside the launcher's 15 s lease and
-outside a lease of 11 s or less (finding F4).
+tries. It holds when `HoldAfter < TTL`. In the code the hold sets when a registry request times out,
+and at the latest once half the lease the last answer named has passed since that heartbeat was sent
+(`LeaseSelfFence.HoldDue`, SE-2344), so `HoldAfter` is `TTL \div 2`. Before SE-2344 only the timeout
+set it, up to 1 s (period) + 10 s (the HTTP timeout of the heartbeat's client) after the last answer
+on a link that drops packets: after the lapse of a lease of 11 s or less (finding F4).
 
 S9 is checked without link cuts, freezes, stuck loops and stall kills, the failures that are
 allowed to cost a node its lease.
@@ -248,6 +249,7 @@ the changes in between adds or removes a transition of the model; the maps above
 | PR 325, SE-2155; PR 316, SE-2392 | Warm standby World Authority managed by Quasar; the heap watch acts on the live heap | Not modeled (World Authority) |
 | PR 313, SE-2388; PR 327, SE-2407; PR 284, SE-2263 | Saturated node shed; duplicate audit's releasing grace; handover waits for the voxel cuts | Balancing, the audit and the handover are outside this model |
 | SE-2298 | A sweep that comes half a TTL or more late renews the leases that were live at the previous sweep for one TTL before it expires anything | `RegistryStall` and `RegistryStallEnd` (F5) |
+| SE-2344 | The registry hold sets at half the named lease without an answer, as well as on a timeout | `HoldAfter == TTL \div 2`; `HoldLate.cfg` is gone |
 | SE-2340 | The self-fence: a regular node skips its session update once its last answered ownership heartbeat is the lease less 1 s old, after a frame gap of 30 s until a heartbeat sent after it is answered, and from a 409 until it exits. The heartbeat answer names the lease (`LeaseMilliseconds`) | `SelfFenced`, `recheck`, `GameStall`; `StallKill` needs a node whose frames the Registry has not seen move. The `SelfFence` switch and `MainZombie.cfg`, `MainTwoCopies.cfg`, `HandoverMain.cfg` are gone; `FixedStallKill.cfg` is `StallKill.cfg` and passes |
 
 The four findings below were read again at `4d84a7d`: the code they rest on is unchanged.
@@ -255,7 +257,7 @@ The four findings below were read again at `4d84a7d`: the code they rest on is u
 ## Runs
 
 2026-12-05, sirius (Linux), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. All runs have two
-nodes. Constants are `TTL`, `HoldAfter`, then the budgets: crashes, faults (freeze or stuck loop),
+nodes. Constants are `TTL`, `HoldAfter` (`TTL \div 2` since SE-2344), then the budgets: crashes, faults (freeze or stuck loop),
 stall kills, link cuts, Gateway crashes, spawn failures, closes, Registry stalls. The safety runs use node symmetry
 and `GenBound`. The rows not marked CI are the manual runs.
 
@@ -279,7 +281,6 @@ from sdx1.
 | `Main.cfg` (CI) | 2, 1; 1, 1, 1, 1, 0, 0, 0, 0 | `main` | S1, S2, S4 | pass | 2,846,782, 459,470 | 13 s |
 | `Fixed.cfg` (CI) | 3, 2; 1, 1, 0, 1, 0, 0, 0, 1 | `StaleCopyFence` | S1, S2, S4, S6, S7, S8 | pass | 8,017,111, 1,555,411 | 60 s |
 | `Hold.cfg` (CI) | 2, 1; 1, 0, 0, 1, 1, 0, 1, 0 | `StaleCopyFence` | S5 | pass | 1,987,007, 412,806 | 2 s |
-| `HoldLate.cfg` (CI) | 2, 2; 0, 0, 0, 1, 0, 0, 0, 0 | `StaleCopyFence` | S5 | violated | 228, 80 | 2 s |
 | `MainSelfClaim.cfg` (CI) | 2, 1; 0, 1, 0, 0, 0, 0, 0, 0 | `main` | S8 | violated | 804, 227 | 2 s |
 | `MainSuspectGrant.cfg` (CI) | 2, 1; 0, 1, 0, 0, 0, 0, 0, 0 | `main` | S3 | violated | 1,867, 475 | 1 s |
 | `SelfFenceSelfClaim.cfg` (CI) | 3, 2; 0, 1, 0, 1, 0, 0, 0, 0 | `main` | S7 | violated | 142,437, 29,404 | 7 s |
@@ -380,13 +381,18 @@ variant, S2 holds. The combined check shows a second consequence and has the swi
 
 ### F4. The hold can come after the lease with a short TTL (S5)
 
-Ticket: [SE-2344](https://tasks.cometworks.se/tasks/SE-2344), low priority
+Ticket: [SE-2344](https://tasks.cometworks.se/tasks/SE-2344), fixed
 
-`HoldLate.cfg` (6 steps): with `HoldAfter = TTL` the Registry releases the row before the node has
-set its hold. In the code the hold of a node on a silently dropping link sets up to 11 s after the
-last answered heartbeat (1 s period, 10 s HTTP timeout), so it precedes the release with the
-launcher's 15 s lease and not with `GatewayRegistry`'s own default of 10 s. Nothing ties the two
-numbers together.
+`HoldLate.cfg` (6 steps), before the fix: with `HoldAfter = TTL` the Registry releases the row before
+the node has set its hold. In the code the hold of a node on a silently dropping link set up to 11 s
+after the last answered heartbeat (1 s period, 10 s HTTP timeout), so it preceded the release with
+the launcher's 15 s lease and not with `GatewayRegistry`'s own default of 10 s.
+
+The fix (SE-2344): the node sets the hold once half the lease its last answer named has passed since
+that heartbeat was sent, whatever the HTTP timeouts are. `HoldAfter` is now `TTL \div 2`, a
+definition rather than a constant, and `HoldLate.cfg` is gone. Self-test `lease-self-fence` replays
+`HoldLate` against the real Registry with a 10 s lease: the hold by the timeout alone comes 1 s after
+the release, the hold at half the lease 5 s before it.
 
 ### F5. A long pass in the Registry kills the nodes it kept waiting (S9)
 

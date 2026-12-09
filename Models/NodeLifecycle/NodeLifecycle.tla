@@ -14,7 +14,6 @@ EXTENDS Naturals, FiniteSets, TLC
 CONSTANTS
     Nodes,              \* node slots (model values); a slot's node id is reused, its epoch is not
     TTL,                \* lease time to live, in clock ticks (one tick = one heartbeat period)
-    HoldAfter,          \* ticks without an answered heartbeat after which the node holds its topology
     MaxCrashes,         \* node process crashes in one behavior
     MaxFaults,          \* process freezes, stuck heartbeat loops and game-thread stalls
     MaxStallKills,      \* nodes the Registry declares Dead while they still heartbeat (stall kill)
@@ -26,7 +25,7 @@ CONSTANTS
     MaxGen,             \* state constraint: the partition's generation stays at or below this
     StaleCopyFence      \* TRUE: proposed fix, see README finding F2. FALSE: main.
 
-ASSUME /\ TTL \in Nat /\ TTL >= 2 /\ HoldAfter \in Nat /\ HoldAfter >= 1
+ASSUME /\ TTL \in Nat /\ TTL >= 2
        /\ MaxCrashes \in Nat /\ MaxFaults \in Nat /\ MaxStallKills \in Nat /\ MaxCuts \in Nat
        /\ MaxGatewayCrashes \in Nat /\ MaxSpawnFails \in Nat /\ MaxCloses \in Nat
        /\ MaxStalls \in Nat
@@ -62,6 +61,10 @@ Registered == {"Up", "Closed"}      \* the process runs its loops
 Alive(n) == proc[n] # "Down"
 
 Min(a, b) == IF a < b THEN a ELSE b
+
+\* Ticks without an answered heartbeat after which a node holds its topology at the latest: half the
+\* lease the answer named (LeaseSelfFence.HoldDue, SE-2344). A request that times out sets it sooner.
+HoldAfter == TTL \div 2
 
 -----------------------------------------------------------------------------
 (* Registry reads *)

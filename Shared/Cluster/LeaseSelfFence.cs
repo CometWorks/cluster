@@ -61,6 +61,17 @@ internal sealed class LeaseSelfFence
         }
     }
 
+    /// <summary>
+    /// SE-2344: the registry hold (no split, merge or new partition id) is due: half the lease has passed since the
+    /// last answered heartbeat was sent. The hold also sets when a registry request times out, but the heartbeat
+    /// client's 10 s timeout came after a lease of 11 s or less had lapsed already.
+    /// </summary>
+    internal bool HoldDue(long nowMilliseconds)
+    {
+        lock (m_lock)
+            return m_lease > 0 && nowMilliseconds - m_answeredSend >= m_lease / 2;
+    }
+
     /// <summary>Why the node must not simulate now, or null.</summary>
     internal string? Held(long nowMilliseconds)
     {
