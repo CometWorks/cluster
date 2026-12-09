@@ -384,6 +384,7 @@ internal static partial class SelfTest
         ("handover-reconcile-reregistered", TestHandoverReconcileReregistered),
         ("handover-reconcile-held-lease", TestHandoverReconcileHeldLease),
         ("stale-source-release", TestStaleSourceRelease),
+        ("late-capture-thaw", TestLateCaptureThaw),
         ("live-process-hold", TestLiveProcessHold),
         ("live-process-hold-recovery", TestLiveProcessHoldRecovery),
         ("live-process-hold-host-store", TestLiveProcessHoldHostStore),
