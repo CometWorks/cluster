@@ -28,6 +28,8 @@ the updates looked at.
   without its held-source cap
 - `DirectGateway.SourceCleanup` and the release in `ReconcileHandover`'s Recover branch: the fix of
   SE-2327 and SE-2362, ported to `main` from [cluster PR 308](https://github.com/CometWorks/cluster/pull/308)
+- The source's tombstone (`ClusterControlServer.SourceTombstone`, the refusal in `Capture`) and the
+  thaw or release reconciliation sends a source that does not know the transfer: the SE-2328 fix
 - Changes that are not on `main`, each behind a switch: the merged calls of SE-2221 on the
   multi-region stack (`se-2189-multi-region-integration`)
 
@@ -53,7 +55,7 @@ Where the documents and the code differ, the model follows the code (`main` at `
 | `rc` | The reconciliation of one record: decided action and the calls still to make | Orchestration §9.7 | `ReconcileHandover` |
 | `alive[n]`, `epoch[n]` | Node process and its incarnation | Orchestration §4.1 | node process |
 | `live[n]` | Generation at which the node holds the partition as its owner, 0 if not | Partitioning §3.1 | `PartitionPersistence` owned generation |
-| `srcT[n][t]` | Source record: none, captured (frozen), released, thawed; tombstone with `CaptureFence` | Partitioning §6.4 | `m_sourceTransfers`, `Transfer.Released`, `Thawed` |
+| `srcT[n][t]` | Source record: none, captured (frozen), released, thawed, tombstone (a thaw or release of a transfer it never captured, SE-2328) | Partitioning §6.4 | `m_sourceTransfers`, `Transfer.Released`, `Thawed`, `Tombstone` |
 | `tgtT[n][t]` | Target record: none, prepared, imported (staged, frozen), committed (live), discarded (also the tombstone a discard of an unknown transfer leaves) | Partitioning §6.5 | `m_targetTransfers`, `Transfer.Prepared`, `Imported`, `CommittedGeneration`, `Discarded` |
 | `msgs`, `resps` | Requests to nodes keyed by `(type, transfer, node, epoch, generation)` and the newest answer to each kind | Partitioning §6.2 | `/cluster/capture`, `prepare-import`, `import`, `commit`, `discard`, `thaw`, `release` |
 
@@ -113,7 +115,6 @@ does for handovers and the automatic pass.
 | Constant | `FALSE` | `TRUE` |
 | --- | --- | --- |
 | `MergedCalls` | `main` | SE-2221 on the multi-region stack: the prepare rides in the import call (one grant, the target prepares and imports in one step), and the source's release goes out together with the target's commit |
-| `CaptureFence` | `main` | Proposed fix of F2: a thaw of an unknown transfer leaves a tombstone on the source that refuses a later capture, and reconciliation sends that thaw when the source does not know the transfer |
 
 ## Properties
 
@@ -135,31 +136,29 @@ each kind of failure is bounded by its constant.
 
 ## Runs
 
-2026-12-06, sirius (Linux), TLC 2.19 (tla2tools v1.7.4), 8 workers, 8 GB heap. Constants are nodes,
-`MaxTransfers`, `MaxNodeCrashes`, `MaxGatewayCrashes`, `MaxSpuriousFails`. The rows not marked CI are
-the manual runs. The SE-2235 and SE-2362 fixes have no switch since 2026-12-09; the rows of their
-`Main...` configurations are gone and the other rows are from before that change. "All fixes" has
-`CaptureFence` on, and
-`MergedCalls` is off unless named; the `Main...` runs that expect a violation have only the named
-fix off.
+2026-12-09, sdx1 (Linux, 8 vCPU, shared with other runs), TLC 2.19 (tla2tools v1.7.4), 2 workers,
+4 GB heap, with the fixes of SE-2235, SE-2362 and SE-2328 on `main` and no switch left but
+`MergedCalls`. Constants are nodes, `MaxTransfers`, `MaxNodeCrashes`, `MaxGatewayCrashes`,
+`MaxSpuriousFails`. The rows not marked CI are the manual runs. The times are slower than they would
+be on an idle host.
 
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| `Fixed.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 3,342,585, 731,373 | 4 s |
-| `FixedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes | L1 to L3 | pass | 831,532, 161,926 | 20 s |
-| `Main.cfg` (CI) | 2, 1, 2, 1, 1 | all off (`main`) | S2, S6 | pass | 4,666,267, 968,041 | 5 s |
-| `MainLateCapture.cfg` (CI) | 2, 1, 1, 1, 1 | `CaptureFence` off | L2 | violated | 319,477, 80,832 | 4 s |
-| `FixedMerged.cfg` (CI) | 2, 1, 2, 1, 1 | all fixes, `MergedCalls` | S1 to S6 | pass | 1,883,665, 431,513 | 2 s |
-| `FixedMergedLive.cfg` (CI) | 2, 1, 1, 1, 1 | all fixes, `MergedCalls` | L1 to L3 | pass | 461,844, 97,338 | 11 s |
-| `FixedThreeNodes.cfg` | 3, 1, 2, 1, 1 | all fixes | S1 to S6 | pass | 8,880,340, 1,704,807 | 11 s |
-| `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | all fixes | S1 to S6 | pass | 126,556,248, 16,285,603 | 151 s |
-| `FixedLiveLarge.cfg` | 2, 1, 2, 1, 2 | all fixes | L1 to L3 | pass | 10,927,248, 2,323,014 | 255 s |
-| `FixedLiveTwoTransfers.cfg` | 2, 2, 1, 0, 0 | all fixes | L1 to L3 | pass | 19,102,206, 2,656,104 | 1,529 s on msi |
+| `Fixed.cfg` (CI) | 2, 1, 2, 1, 1 | none | S1 to S6 | pass | 3,458,903, 760,817 | 40 s |
+| `FixedLive.cfg` (CI) | 2, 1, 1, 1, 1 | none | L1 to L3 | pass | 850,462, 166,226 | 187 s |
+| `FixedMerged.cfg` (CI) | 2, 1, 2, 1, 1 | `MergedCalls` | S1 to S6 | pass | 1,962,387, 452,525 | 22 s |
+| `FixedMergedLive.cfg` (CI) | 2, 1, 1, 1, 1 | `MergedCalls` | L1 to L3 | pass | 473,994, 100,398 | 93 s |
+| `FixedThreeNodes.cfg` | 3, 1, 2, 1, 1 | none | S1 to S6 | pass | 9,189,278, 1,773,047 | 113 s |
+| `FixedTwoTransfers.cfg` | 2, 2, 1, 1, 1 | none | S1 to S6 | pass | 130,457,117, 16,844,013 | 947 s |
+| `FixedLiveLarge.cfg` | 2, 1, 2, 1, 2 | none | L1 to L3 | pass | 11,279,444, 2,410,430 | 1,303 s |
+| `FixedLiveTwoTransfers.cfg` | 2, 2, 1, 0, 0 | none | L1 to L3 | running | | |
 
-The safety runs use node symmetry. The state counts of the runs that end in a violation vary a
-little between runs, and so does the order of independent steps in their traces.
+The safety runs use node symmetry.
 
-With `CaptureFence` off the model violates only L2. On `main` S2 and S6 hold within these bounds.
+Before the fixes, on `main` at `75757008` (sdx1, same settings), every configuration that expected
+a violation found it: `MainLateImport` S5 (6,171 states generated), `MainStalePromotion` S3
+(57,360), `MainMergedLateImport` S5 (1,681), `MainRecoverThaw` S1 (151,189) and `MainLateCapture`
+L2 (469,174). They were removed with the fixes, as the [Findings](#findings) say for each.
 
 ## What changed since the model was written
 
@@ -192,6 +191,16 @@ The fix of PR 263 (on the multi-region stack) was ported to `main` without its h
 the `LateImportFence` switch is gone with `MainLateImport.cfg`, `MainStalePromotion.cfg` and
 `MainMergedLateImport.cfg`: the code is the switch's `TRUE` side. Before the change those three
 configurations still found their violations on `main` (TLC on sdx1).
+
+### 2026-12-09: SE-2328 is fixed on `main`
+
+A thaw or a release of a transfer the source never captured leaves a tombstone there that refuses a
+later capture, and reconciliation's Abort and Recover send that call to a source that answers
+"unknown transfer". The `CaptureFence` switch is gone with `MainLateCapture.cfg`. The code differs
+from the switch in one point, which the model now has: in Recover a source the Registry moved past
+gets a release, not a thaw, whether or not it knows the transfer (the SE-2362 rule), so the release
+of an unknown transfer leaves the tombstone too. With every fix on `main`, `Main.cfg` checked the
+same model as `Fixed.cfg` with fewer properties and was removed.
 
 ### 2026-12-09: SE-2327 and SE-2362 are fixed on `main`
 
@@ -257,7 +266,11 @@ settle: there is no record left to reconcile and no timer on the node. `Capture`
 generation, not the handover's state. The request has to overtake nothing on the node; it only has
 to be late, as the import body of SE-2235 was (34 s over a cut region link).
 
-Checked by reading; not replayed on a rig. What a later handover of the same partition does with the
+Fixed on `main` (2026-12-09); `MainLateCapture.cfg` was removed with the fix. The rig scenario
+`P1-HND-LATE` sends a node a thaw of an unknown transfer and then its capture: the capture froze the
+partition before the fix and is refused after it.
+
+Before the fix this was checked by reading only. What a later handover of the same partition does with the
 frozen members is not known. The node's control server handles requests one at a time in arrival
 order, so a capture that already reached the node is handled before a later thaw or probe: the
 capture has to be late on the network, a cut or slow link. A Gateway swap during the capture call

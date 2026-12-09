@@ -15,13 +15,12 @@ CONSTANTS
     MaxNodeCrashes,     \* node process crashes in one behavior
     MaxGatewayCrashes,  \* Gateway (Registry) process crashes in one behavior
     MaxSpuriousFails,   \* reconciliation passes that fail for no visible reason (timeouts)
-    CaptureFence,       \* TRUE: proposed fix, see README finding F2. FALSE: main.
     MergedCalls         \* TRUE: SE-2221 (multi-region stack): the prepare rides in the import call
                         \* and the release goes out with the target's commit. FALSE: main.
 
 ASSUME /\ MaxTransfers \in Nat /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat
        /\ MaxSpuriousFails \in Nat
-       /\ CaptureFence \in BOOLEAN /\ MergedCalls \in BOOLEAN
+       /\ MergedCalls \in BOOLEAN
 
 VARIABLES
     reg,            \* the Registry's durable state: ownership row, node rows, handover records
@@ -175,8 +174,8 @@ HDiscard(m) ==
         /\ Reply(m, tgtT[n][t] # "committed")
         /\ UNCHANGED <<reg, grants, live, srcT, thawedEver>>
 
-\* Thaw answers without an error for an unknown, thawed or released transfer too. With
-\* CaptureFence a thaw of an unknown transfer leaves a tombstone that refuses a later capture.
+\* Thaw answers without an error for an unknown, thawed or released transfer too. A thaw of an
+\* unknown transfer leaves a tombstone that refuses a later capture (SE-2328).
 HThaw(m) ==
     LET n == m.to
         t == m.t
@@ -184,14 +183,15 @@ HThaw(m) ==
         /\ IF srcT[n][t] = "captured"
               THEN /\ srcT' = [srcT EXCEPT ![n][t] = "thawed"]
                    /\ thawedEver' = thawedEver \cup {t}
-              ELSE /\ srcT' = IF srcT[n][t] = "none" /\ CaptureFence
+              ELSE /\ srcT' = IF srcT[n][t] = "none"
                                  THEN [srcT EXCEPT ![n][t] = "tombstone"] ELSE srcT
                    /\ UNCHANGED thawedEver
         /\ Reply(m, TRUE)
         /\ UNCHANGED <<reg, grants, live, tgtT>>
 
 \* An unknown transfer is answered 404, which the cleanup calls take as done (PostCleanup); the
-\* release of a finished handover (PostCommittedWithRetry) never meets one.
+\* release of a finished handover (PostCommittedWithRetry) never meets one. Like the thaw, it leaves
+\* a tombstone that refuses a later capture (SE-2328).
 HRelease(m) ==
     LET n == m.to
         t == m.t
@@ -199,7 +199,9 @@ HRelease(m) ==
         /\ IF srcT[n][t] = "captured"
               THEN /\ srcT' = [srcT EXCEPT ![n][t] = "released"]
                    /\ live' = [live EXCEPT ![n] = 0]
-              ELSE UNCHANGED <<srcT, live>>
+              ELSE /\ srcT' = IF srcT[n][t] = "none"
+                                 THEN [srcT EXCEPT ![n][t] = "tombstone"] ELSE srcT
+                   /\ UNCHANGED live
         /\ Reply(m, srcT[n][t] \in {"captured", "released", "none"})
         /\ UNCHANGED <<reg, grants, tgtT, thawedEver>>
 
@@ -460,10 +462,12 @@ ReconcileStart(t, srcReach, tgtReach) ==
         discardOnRecover == tgtSt \in {"prepared", "imported"}
                                 \/ tgtSt = "none"
         discard == <<Call("discard", d, r.dstEpoch, r.gen)>>
-        thaw == IF srcSt = "captured" \/ (CaptureFence /\ srcSt = "none")
-                   THEN <<Call("thaw", s, r.srcEpoch, r.gen)>> ELSE <<>>
+        \* A source that does not know the transfer gets the call too: it leaves a tombstone that
+        \* refuses a capture still in flight (SE-2328).
+        settled == srcSt \in {"captured", "none"}
+        thaw == IF settled THEN <<Call("thaw", s, r.srcEpoch, r.gen)>> ELSE <<>>
         \* A copy the Registry moved past is released, not thawed (SE-2327, SE-2362)
-        settleSource == IF /\ srcSt = "captured"
+        settleSource == IF /\ settled
                            /\ (r.state = "Committed" \/ ~genCurrent)
                            THEN <<Call("release", s, r.srcEpoch, r.gen)>> ELSE thaw
         todo == CASE act = "abort" ->
