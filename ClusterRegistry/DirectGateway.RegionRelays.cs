@@ -42,6 +42,9 @@ internal sealed class RelayContext(
     /// the return continues that hold (<see cref="ClusterPlugin.LinkLossHold"/>).</summary>
     public long BackAtTicks;
     public long HeldSinceTicks;
+
+    /// <summary>SE-2417: the current hold ends with the link-loss window the cut continued, not after its own length.</summary>
+    public volatile bool HoldFollowsWindow;
     public bool SteamPublishDirty = true;
     public long NextSteamPublish;
 
@@ -198,6 +201,7 @@ internal sealed partial class DirectGateway
             relay.Server.Send(RelayIpcType.Paused, 0, new { paused = RelayPaused });
         }
         catch (IOException) { }
+        PushLinkLossContinuation(relay);
         relay.SteamPublishDirty = true;
         PushRegionSteamPublish(relay, force: true);
         foreach (NodeLink link in _nodes.Values)
@@ -222,14 +226,29 @@ internal sealed partial class DirectGateway
             Interlocked.Read(ref relay.BackAtTicks),
             relay.HeldSinceTicks
         );
+        long hold = TimeSpan.FromSeconds(relay.Options!.HoldSeconds).Ticks;
+        // SE-2417: a loss that continues the Registry's window ends the hold by that window's end, also when this
+        // relay's own hold ended before the return or never started.
+        bool followsWindow = false;
+        if (
+            LinkLossContinuationOf(relay) is { } window
+            && now < window.Before.UtcTicks
+            && (window.Ends - ContinuedHoldLead).UtcTicks - hold < since
+        )
+        {
+            since = (window.Ends - ContinuedHoldLead).UtcTicks - hold;
+            followsWindow = true;
+        }
+        relay.HoldFollowsWindow = followsWindow;
         Interlocked.Exchange(ref relay.LostAtTicks, since);
+        double left = Math.Max(0, TimeSpan.FromTicks(since + hold - now).TotalSeconds);
         Console.WriteLine(
             $"WARNING: region relay {relay.Id} ({relay.Region}) lost ({reason}); holding {held} session(s) for "
                 + (
-                    since == now
-                        ? $"{relay.Options!.HoldSeconds:F0} s"
-                        : $"the {Math.Max(0, relay.Options!.HoldSeconds - TimeSpan.FromTicks(now - since).TotalSeconds):F0} s "
-                            + "left of its hold (the link flapped: the hold continues, SE-2364)"
+                    followsWindow
+                        ? $"the {left:F0} s left of the link-loss window the cut continues (SE-2417)"
+                    : since == now ? $"{relay.Options.HoldSeconds:F0} s"
+                    : $"the {left:F0} s left of its hold (the link flapped: the hold continues, SE-2364)"
                 )
         );
         if (relay.Options.HoldSeconds <= 0)
@@ -248,10 +267,71 @@ internal sealed partial class DirectGateway
                     >= TimeSpan.FromSeconds(relay.Options!.HoldSeconds).Ticks
                 && Interlocked.CompareExchange(ref relay.LostAtTicks, 0, lost) == lost
             )
-                EndRegionHold(relay, $"relay not back within {relay.Options.HoldSeconds:F0} s");
+                EndRegionHold(
+                    relay,
+                    relay.HoldFollowsWindow
+                        ? "relay not back before the link-loss window its cut continued ran out (SE-2417)"
+                        : $"relay not back within {relay.Options.HoldSeconds:F0} s"
+                );
             if (relay.Server.Connected)
+            {
                 PushRegionSteamPublish(relay, force: false);
+                PushLinkLossContinuation(relay);
+            }
         }
+    }
+
+    /// <summary>SE-2417: a region relay's hold that follows a continued link-loss window ends this long before it.</summary>
+    internal static readonly TimeSpan ContinuedHoldLead = TimeSpan.FromSeconds(5);
+
+    /// <summary>SE-2417, self-tests: stands in for <see cref="GatewayRegistry.LinkLossContinuation"/>.</summary>
+    internal static Func<
+        string,
+        (DateTimeOffset Before, DateTimeOffset Ends)?
+    >? LinkLossContinuationForTest;
+
+    /// <summary>
+    /// SE-2417: while a cut of the relay's host would continue the Registry's link-loss window, until when and when that
+    /// window ends. The relay's IPC timeout is the slack: it notices the cut that much after it starts.
+    /// </summary>
+    private (DateTimeOffset Before, DateTimeOffset Ends)? LinkLossContinuationOf(
+        RelayContext relay
+    ) =>
+        LinkLossContinuationForTest != null
+            ? LinkLossContinuationForTest(relay.Id)
+            : _registry?.LinkLossContinuation(
+                relay.Id,
+                TimeSpan.FromSeconds(relay.Options!.DeadSeconds)
+            );
+
+    /// <summary>
+    /// SE-2417: tells a connected region relay how a cut now would end its hold. Sent on its (re)connect and each second
+    /// of the quiet after a window's return, while the link is up, because the relay cannot ask during the cut.
+    /// </summary>
+    private void PushLinkLossContinuation(RelayContext relay)
+    {
+        if (LinkLossContinuationOf(relay) is not { } window)
+            return;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        double continueSeconds = (window.Before - now).TotalSeconds;
+        if (continueSeconds <= 0)
+            return;
+        try
+        {
+            relay.Server.Send(
+                RelayIpcType.LinkLossWindow,
+                0,
+                new
+                {
+                    continueSeconds,
+                    holdLeftSeconds = Math.Max(
+                        0,
+                        (window.Ends - ContinuedHoldLead - now).TotalSeconds
+                    ),
+                }
+            );
+        }
+        catch (IOException) { }
     }
 
     private void EndRegionHold(RelayContext relay, string why)

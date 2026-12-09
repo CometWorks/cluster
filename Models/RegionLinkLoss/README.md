@@ -16,7 +16,9 @@ reduced to what a cut touches; their own models check them in full.
   (the held handover source), §10 (timeouts), §11 (link loss, with its "As built" list). Read on
   the branch `se-2191-multi-region-design`.
 - The code of `se-2189-multi-region-integration` at cedcd24 (the 0.3.59 candidate, 2026-12-06),
-  which has `main` at 4d84a7d merged. The multi-region code is not on `main`. The model was first
+  which has `main` at 4d84a7d merged, with the link-loss fixes on top: PR 288 (SE-2330), PR 306
+  (SE-2364, SE-2365), PR 309 (SE-2367), PR 307 (SE-2366) and the SE-2417 PR, each of which removed
+  its switch from this model. The multi-region code is not on `main`. The model was first
   written from d9593e9 of the same branch; "Changes since d9593e9" below lists what moved.
   `LateImportFence = FALSE` is `main` for the one part both have (the handover's failure path).
 - Models this one is reduced from, each on its own branch until merged:
@@ -33,7 +35,7 @@ reduced to what a cut touches; their own models check them in full.
 | --- | --- | --- |
 | Detection | No heartbeat from any node of the host and no message from its relay for 10 s (§11) | Node leases only: the window opens when a region node's lease has lapsed and no other node of its host was heard in the last half TTL. The relay's IPC plays no part (`GatewayRegistry.LinkLossHeld`) |
 | Start of the window | At the detection | At the lapsed lease's expiry time, one lease TTL after the last heartbeat. The relay starts its own hold 10 s after the cut (`control.rs`), so the two holds end a lease minus 10 s apart |
-| A cut soon after a return | "a cut inside that quiet continues the same window" | The Registry's window continues from its first opening. Since SE-2364 the relay's hold, the Gateway's hold of the relay's sessions and the node-side client hold continue their earlier hold by the same rule (`LinkLossHold.Start`, `hold_start`), each from its own loss and return times, not the Registry's |
+| A cut soon after a return | "a cut inside that quiet continues the same window" | The Registry's window continues from its first opening. Since SE-2364 the relay's hold, the Gateway's hold of the relay's sessions and the node-side client hold continue their earlier hold by the same rule (`LinkLossHold.Start`, `hold_start`), each from its own loss and return times, not the Registry's. Since SE-2417 the Gateway also tells the region relay, while the link is up, until when a cut continues the window and when that window ends (`LinkLossContinuation`, relay IPC type 6); a loss before then ends the relay's hold and the Gateway's hold of its sessions 5 s before the window (`hold_end`, `OnRegionRelayLost`). The node-side hold is not changed: the clients it holds belong to a relay on the other side of the cut, which ends them |
 | The held handover source | "waits out the window like the target does" (§11) | The cap still counts `holdSeconds` from the moment the source was held, but since SE-2365 it does not fire while the window holds the target's lease (`LinkLossHolds`) |
 | Client front timeout | "client front timeout 120 s, longer than the window" | True for the rig's 30 s window, not for the 180 s default. Not modeled |
 | Sessions of a held relay | `relayHeld` per session, removed when the hold ends (§4.5) | One `LostAtTicks` per relay; since SE-2330 the dead-session reaper skips the sessions of a relay whose `LostAtTicks` is set |
@@ -156,32 +158,24 @@ Ticks: `TTL = 2`, `Detect = 1`, `Hold = 4`, `Quiet = 3`, `SaveEvery = 2`. The or
 values is kept (10 s detection < 15 s lease < 30 s quiet < 180 s hold), except that `Quiet` is
 below `Hold` by less than in production.
 
-Three families of configurations:
+Two families of configurations:
 
-- `Stack*`: the code as it is at cedcd24. Every fix switch is on; `HoldFollowsWindow`, which is
-  only proposed, is off. `Stack.cfg` checks every invariant but S3, which that code violates
-  (finding F5: `StackEndedHoldFlap.cfg`, `StackCrashWindowFlap.cfg`).
-- `Fixed*`: the same with `HoldFollowsWindow` on. Everything holds.
-- `Integration*`: the code before a fix, to show that the model still catches each defect. Each
-  has one switch off and expects that defect's violation. `MainLateImport.cfg` is `main`'s
-  failure path. The two runs with every switch off (the branch at d9593e9) are gone: that code
-  no longer exists on the branch.
+- `Fixed*`: the modeled code, every switch on. Everything holds. (The `Stack*` family, the code at
+  cedcd24 without the SE-2417 fix, went with that fix's PR: with it they were the same as these.)
+- `Integration*`: the code before a fix whose PR is still open, to show that the model still
+  catches the defect. Each has one switch off and expects that defect's violation.
+  `MainLateImport.cfg` is `main`'s failure path.
 
 Run on sirius (Linux), 8 workers, 8 GB heap, 2026-12-06.
 
 | Configuration | Bounds (cuts, transfers, crashes, Gateway restarts) | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `Stack.cfg` (ci) | 2, 1, 1, 0 | S1, S2, S5 to S10 hold | 166,906,703 / 27,701,440 | 91 s |
-| `StackLive.cfg` (ci) | 1, 1, 0, 0 | L1 to L6 hold | 190,641 / 39,036 | 6 s |
-| `StackEndedHoldFlap.cfg` (ci) | 2, 0, 0, 0 | violates S3 `NoClientOnZombie` (F5) | 15,185 / 4,932 | 1 s |
-| `StackCrashWindowFlap.cfg` (ci) | 1, 0, 1, 0 | violates S3 `NoClientOnZombie` (F5) | 57,037 / 18,029 | 1 s |
 | `Fixed.cfg` (ci) | 2, 1, 1, 0 | S1 to S10 hold | 138,283,422 / 22,978,288 | 77 s |
 | `FixedRestart.cfg` (ci) | 2, 0, 0, 1 | S1 to S10 hold | 887,842 / 149,114 | 1 s |
 | `FixedLive.cfg` (ci) | 1, 1, 0, 0 | L1 to L6 hold | 190,641 / 39,036 | 6 s |
 | `MainLateImport.cfg` (ci) | 2, 1, 0, 0; `LateImportFence` off | violates S5 `NoCopyAfterThaw` | 485 / 271 | 1 s |
 | `IntegrationStaleThaw.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off | violates S10 `NoStaleCopy` | 13,844 / 6,205 | 1 s |
 | `IntegrationStaleThawCopies.cfg` (ci) | 2, 1, 1, 0; `StaleSourceRelease` off, S1 only | violates S1 `OneLiveCopy` | 40,449 / 16,843 | 1 s |
-| `StackLarge.cfg` (manual) | 2, 1, 1, 1 | S1, S2, S5 to S10 hold | 549,142,689 / 87,138,982 | 290 s |
 | `FixedLarge.cfg` (manual) | 2, 1, 1, 1 | S1 to S10 hold | 441,921,907 / 70,512,317 | 237 s |
 | `FixedLiveCrash.cfg` (manual) | 1, 1, 1, 0 | L1 to L6 hold | 12,005,478 / 2,092,866 | 325 s |
 | `FixedLiveLarge.cfg` (manual) | 2, 1, 0, 0 | L1 to L6 hold | 6,027,403 / 1,045,100 | 153 s |
@@ -200,6 +194,7 @@ What moved in the modeled code between d9593e9 and cedcd24, and what the model d
 | SE-2366, PR 307: node state check on global frames, `WaOutbox.Fence` | No switch since the fix's PR (it was `AuthorityFence`): the `ZombieCommand` action and S4 are gone |
 | SE-2367, PR 309: `RegistryState.LinkLoss`, `LinkLossDead`, `DiedOfLinkLossForLateSaveHold` | No switch since the fix's PR (it was `WindowDurable`): the window survives `GwRestart`, the leases start fresh. `RollbackBound` gained one TTL per restart |
 | SE-2362, PR 308: `SourceCleanup`, release instead of thaw | New switch `StaleSourceRelease` in `GwFail` and `Reconcile`, new invariant S10 |
+| SE-2417 (after cedcd24): `LinkLossContinuation`, `PushLinkLossContinuation`, relay IPC type 6 (`LinkLossWindow`), `hold_end` in `control.rs`, the window clause in `OnRegionRelayLost` | `HoldFollowsWindow` was the proposed fix and is now the code: no switch. A loss within `Quiet` of the window's return counts the relay's and the Gateway's hold from the window (`WindowHoldAge`) |
 | Not a code change, the first version left it out: a restarted region node claims its own partitions again | New action `RecoverR`. With it the model reaches a window that a node restart opened, not a cut (F5, second route), and SE-2362's two live copies |
 | Not a code change: the balancer plans from node reports | `GwBegin` waits for a heartbeat that is due (`~BeatDue`), so no handover starts on a restarted Gateway before the region node was heard |
 | `main` 4d84a7d merged: SE-2326 (PR 302, no Serving or recovery claim until the voxel replica caught up), SE-2330 (PR 303, a stalled request body is closed), SE-2104 (PR 324, Gateway swap by quick reconnect), SE-2155 (PR 325, warm standby World Authority), SE-2407 (PR 327, duplicate audit), SE-2345, SE-2388, lobby spawn | No change. They delay a step this model takes at once (a restarted region node serving, a recovery claim), or belong to other models: the Gateway swap and the standby to ClusterPhases, the audit to Handover. PR 327's rule (a source still releasing a committed handover is no duplicate) agrees with `OneLiveCopy`, which counts simulating copies only |
@@ -213,22 +208,27 @@ violation, so the model describes the code with the fix; the others stay as regr
 the fix switched off until their pull request does the same.
 
 - **F5, [SE-2417](https://tasks.cometworks.se/tasks/SE-2417): a flap can still leave players on Dead region nodes when the
-  Registry's window is older than the relay's hold.** Open in the code at cedcd24. SE-2364's fix
+  Registry's window is older than the relay's hold.** Found in the code at cedcd24. SE-2364's fix
   makes each hold continue its own earlier hold, and only one the link came back inside. The
   Registry's continued window can be older than that, by two routes:
-  - `StackEndedHoldFlap.cfg`, 21 steps. The relay's hold ends a lease TTL minus 10 s before the
+  - 21 steps (was `StackEndedHoldFlap.cfg`). The relay's hold ends a lease TTL minus 10 s before the
     window. A return in that gap finds the relay's hold over (its players were reconnected and
     rejoin onto the region nodes) and the window still open ("nothing lost"). The ended hold is
     forgotten.
-  - `StackCrashWindowFlap.cfg`, 15 steps, one cut and one crash. The window opens because every node of the
+  - 15 steps, one cut and one crash (was `StackCrashWindowFlap.cfg`). The window opens because every node of the
     region host was silent for a lease (here: its one node crashed) while the link was up, so the
     relay has no hold at all. The node restarts, claims its partition again and players rejoin.
 
   A cut inside the quiet then continues the window from its first opening. It runs out early or
   at once, and the region's nodes are Dead while the relay, the Gateway and the nodes hold their
-  players for a fresh `holdSeconds`. Proposed switch: `HoldFollowsWindow` (a loss within the
-  quiet of the window's return counts the holds from the window's start, which the Gateway would
-  have to tell the relay and the nodes while the link is up).
+  players for a fresh `holdSeconds`. Fixed by the SE-2417 PR, the switch `HoldFollowsWindow` as
+  proposed: while the link is up the Gateway tells the region relay, each second of the quiet
+  after a window's return, until when a cut continues that window and when it ends. A loss before
+  then ends the relay's hold, and the Gateway's hold of its sessions, 5 s before the window. The
+  PR removed the switch and both configurations. The relay's IPC timeout is added to the quiet on
+  this side, since the relay notices the cut by that timeout, which can come after the lapse that
+  decides the continuation. The node-side hold needs no change: the clients it holds play through
+  a relay on the other side of the cut, which ends them.
 - **F1, [SE-2364](https://tasks.cometworks.se/tasks/SE-2364): after a flapping link the Registry takes the region over while its relay
   still holds players on it.** 18 steps. A cut lapses the lease and
   opens the window; the link returns inside it; a second cut starts before the lease would lapse
@@ -285,7 +285,12 @@ the fix switched off until their pull request does the same.
   the lease lapse (last heartbeat + TTL) and the first heartbeat after the return. With a 15 s
   lease the relay's interval is about 5 s shorter, so it continues whenever the Registry does,
   unless heartbeat phases add up to more. The ticks here are too coarse for that; noted on
-  SE-2364.
+  SE-2364. Since SE-2417 the window's own quiet reaches the relay too, widened by the relay's
+  IPC timeout, so a loss the Registry counts as a continuation is one for the relay as well.
+- **Not modeled: the delivery of the window to the relay.** The model's relay reads the
+  Registry's window at its loss. The code sends it over the relay's IPC once that is back and then
+  every second, so a cut within about a second of the window's return, before the IPC came back,
+  finds the relay without it (its own hold then counts, as before SE-2417).
 - **Not a finding:** with the link back exactly when the window runs out, the sweep and the first
   heartbeat race. Either the node is Dead and fences within a second, or the heartbeat renews the
   lapsed lease and nothing is lost. `LinkLossHeld` can set `Expired` and add the epoch to

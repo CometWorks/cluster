@@ -14,7 +14,8 @@
 (*                                                                         *)
 (* README.md maps the state and the actions to Plan/MultiRegion.md and to  *)
 (* the code of the multi-region stack (se-2189-multi-region-integration at *)
-(* cedcd24). Every switch below is a fix that is in that code; FALSE gives *)
+(* cedcd24) with the link-loss fixes of PRs 288, 306, 307, 309 and SE-2417 *)
+(* on top. Each switch below is a fix that is in that code; FALSE gives    *)
 (* the code before the fix.                                                *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
@@ -30,15 +31,13 @@ CONSTANTS
     MaxCrashes,     \* crashes of the region node
     MaxGwRestarts,  \* Gateway restarts
     LateImportFence,  \* SE-2235 (PR 263): a late import body is refused. FALSE: main.
-    StaleSourceRelease, \* SE-2362 (PR 308): a frozen source the Registry moved past is released.
-    HoldFollowsWindow   \* Proposed (finding F5), FALSE in the code: a loss within Quiet of the
-                        \* window's return counts the holds from the Registry's window.
+    StaleSourceRelease  \* SE-2362 (PR 308): a frozen source the Registry moved past is released.
 
 ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in Nat /\ Detect \in Nat \ {0}
        /\ SaveEvery \in Nat \ {0}
        /\ MaxCuts \in Nat /\ MaxTransfers \in Nat /\ MaxCrashes \in Nat /\ MaxGwRestarts \in Nat
        /\ LateImportFence \in BOOLEAN
-       /\ StaleSourceRelease \in BOOLEAN /\ HoldFollowsWindow \in BOOLEAN
+       /\ StaleSourceRelease \in BOOLEAN
 
 VARIABLES
     link,       \* the link between the hosts is up
@@ -518,15 +517,18 @@ CapHeld ==
 SessUnchanged == UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved,
                              lost, cutAge, budget>>
 
-\* Proposed: where a hold counts from when the Registry would continue its window. The window
-\* opened TTL - Detect after a hold of the same cut, so the hold ends that much before it.
-WindowHoldAge == IF HoldFollowsWindow /\ reg.win.st = "resumed" /\ reg.win.since < Quiet
+\* SE-2417: a loss within Quiet of the window's return continues the Registry's window, so the
+\* relay's hold and the Gateway's hold of its sessions end by that window's end, whatever their own
+\* hold says. The code ends them ContinuedHoldLead (5 s) before it; here TTL - Detect ticks.
+\* (LinkLossContinuation, PushLinkLossContinuation, hold_end in control.rs.)
+WindowHoldAge == IF reg.win.st = "resumed" /\ reg.win.since < Quiet
                     THEN Min(Hold, reg.win.age + (TTL - Detect)) ELSE 0
 
 \* The IPC of the region relay and the node links across the cut time out. The relay starts its
 \* hold, the Gateway notes the loss, and the clients that cross the cut are held. A loss within
 \* Quiet of the return from a hold continues that hold from its start (LinkLossHold.Start,
-\* hold_start in control.rs): each side on its own clock, by its own loss and return.
+\* hold_start in control.rs): each side on its own clock, by its own loss and return. A loss that
+\* continues the Registry's window ends by the window's end (WindowHoldAge, SE-2417).
 LinkTimeout ==
     /\ DetectDue
     /\ rhold' = [st |-> "hold", back |-> Quiet,

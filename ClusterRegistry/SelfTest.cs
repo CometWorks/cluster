@@ -259,6 +259,7 @@ internal static partial class SelfTest
         ("region-link-loss-gateway", TestRegionLinkLossGateway),
         ("region-relay-rejoin", TestRegionRelayRejoin),
         ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
+        ("region-link-continuation", TestRegionLinkContinuation),
         ("region-relay-steam", TestRegionRelaySteam),
         ("region-want", TestRegionWant),
         ("region-tier", TestRegionTier),

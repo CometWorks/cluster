@@ -183,6 +183,34 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>
+    /// SE-2417: while a cut of <paramref name="host"/> would continue its last link-loss window: until when that is
+    /// (<c>Before</c>) and when the continued window ends (<c>Ends</c>). Null when a cut would open a fresh window. A
+    /// lapse within <see cref="LinkLossQuiet"/> of the window's return continues it from its first opening (see
+    /// <see cref="LinkLossHeld"/>), so it can run out early or at once. The region relay and the Gateway's hold of its
+    /// sessions must end by then, whatever their own hold says: their own hold may have ended before the return (its
+    /// players rejoined) or never started (the window opened for a host-side restart), and a fresh hold would keep
+    /// players on nodes the window has declared Dead. <paramref name="slack"/> widens the quiet: the relay notices a
+    /// cut by its IPC timeout, which can come after the lapse that decides the continuation.
+    /// </summary>
+    public (DateTimeOffset Before, DateTimeOffset Ends)? LinkLossContinuation(
+        string host,
+        TimeSpan slack
+    )
+    {
+        lock (_lock)
+        {
+            if (
+                !RegionLinkHosts.TryGetValue(host, out double hold)
+                || !_state.LinkLoss.TryGetValue(host, out LinkLossWindow? window)
+                || window.Resumed is not { } resumed
+                || _clock() - resumed >= LinkLossQuiet + slack
+            )
+                return null;
+            return (resumed + LinkLossQuiet + slack, window.Opened + TimeSpan.FromSeconds(hold));
+        }
+    }
+
+    /// <summary>
     /// A node's own heartbeat and its partition heartbeat are separate, so a cut lapses a region node's partition leases
     /// up to a heartbeat before the node's lease, while the window cannot open yet. Such a partition waits one more TTL
     /// for its node: lapsed by then, the window decides; still heartbeating, the partition expires as before. Caller

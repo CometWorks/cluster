@@ -316,8 +316,11 @@ its sessions, held clients are re-attached and frozen players continue. Balancin
 30 s of quiet. A cut within those 30 s continues the old window, so a flapping link cannot hold a
 host forever. The region relay, the Gateway's hold of the relay's sessions and the nodes' hold of
 their clients continue their earlier hold the same way, so no player stays on a node the continued
-window has declared dead ([SE-2364](https://tasks.cometworks.se/tasks/SE-2364)). Nothing is lost.
-The window is kept with the Registry state, so a Gateway restart during a cut neither ends nor
+window has declared dead ([SE-2364](https://tasks.cometworks.se/tasks/SE-2364)). Their own earlier
+hold may also have ended before the return, or never started when the window opened because the
+region's nodes restarted together, so while the link is up the Gateway tells the region relay when
+the window it would continue ends; a cut in the quiet ends the relay's hold 5 s before that
+([SE-2417](https://tasks.cometworks.se/tasks/SE-2417)). Nothing is lost. The window is kept with the Registry state, so a Gateway restart during a cut neither ends nor
 restarts it ([SE-2367](https://tasks.cometworks.se/tasks/SE-2367)).
 
 Size `holdSeconds` for the cuts the link really has, including planned ones such as a home
