@@ -87,10 +87,12 @@ internal static partial class SelfTest
                         S,
                         "return: balancing stays paused for the quiet"
                     );
-                    advance(31);
-                    beat(m1);
-                    beat(r1);
-                    beat(r2);
+                    for (int i = 0; i < 31; i += 5) // every node heartbeats through the quiet (SE-2343)
+                    {
+                        advance(Math.Min(5, 31 - i));
+                        beat(r1);
+                        beat(r2);
+                    }
                     MultiHostCheck(
                         registry.LinkLossPause() == null,
                         S,
@@ -385,9 +387,11 @@ internal static partial class SelfTest
                 (registry, advance, m1, r1, r2, beat) =>
                 {
                     // r2 heartbeats, r1 does not: a node failure, not a link loss. r1 goes Dead at its TTL.
-                    advance(11);
-                    beat(m1);
-                    beat(r2);
+                    for (int i = 0; i < 11; i += 5) // r2 heartbeats throughout (SE-2343)
+                    {
+                        advance(Math.Min(5, 11 - i));
+                        beat(r2);
+                    }
                     registry.ExpireLeases();
                     MultiHostCheck(
                         !Active(registry, "r1")
