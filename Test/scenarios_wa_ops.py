@@ -774,7 +774,9 @@ def p2_wa_06c(bench) -> None:
         backend = (_session(bench) or {}).get("backend")
         return next((n for n, node in nodes.items() if node.backend == backend), "node-1")
 
-    failures_before = len(node_lines(r"remote respawn failed"))
+    # SE-2193: with wa.asyncCommands the medbay respawn is queued pending at once and its pending retry fails instead.
+    failure = r"remote respawn failed|respawn pending retry failed"
+    failures_before = len(node_lines(failure))
     generation = _authority(bench)["Generation"]
 
     _kill_player(bench)
@@ -804,7 +806,7 @@ def p2_wa_06c(bench) -> None:
         # The in-flight respawn fails CLEANLY on the source: a logged failure, the request kept PENDING
         # by the node (the stock medical screen cannot retry a refused medbay respawn, so the node owns
         # completion), the player still dead (no local fallback spawn), and the client still connected.
-        failed = _poll(lambda: len(node_lines(r"remote respawn failed")) > failures_before
+        failed = _poll(lambda: len(node_lines(failure)) > failures_before
                        and node_lines(r"respawn pending queued"), HANDOVER_TIMEOUT)
         _require(bench, "the in-flight respawn failed into a pending retry on the client's node", bool(failed))
         holder = client_node()

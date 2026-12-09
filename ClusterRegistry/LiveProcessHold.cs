@@ -87,14 +87,23 @@ internal sealed partial class GatewayRegistry
     /// name. A node that reports while its lease has lapsed (it got here held, <see cref="LiveProcessHeld"/>) was silent
     /// on every heartbeat thread since its last renewal, and that silence says nothing about the game thread, so the
     /// stall clock skips it - once per <see cref="SimulationStallKill"/>, so a process that keeps freezing still accrues
-    /// stall time and is drained and killed as before. Off with the hold (grace 0). Caller holds _lock, before the frame
-    /// comparison and before the lease is renewed.
+    /// stall time and is drained and killed as before.
+    ///
+    /// SE-2503: the same for any heartbeat after half a lease TTL of silence, whatever renewed the lease meanwhile. On
+    /// a region host's return the liveness heartbeat, which carries no frame, often came first and renewed the lease;
+    /// with the lease live this skipped, and the sweep's stall branch declared a node Dead that had simulated through a
+    /// 90 s cut (0.3.63 live world, node-37). Caller holds _lock, on every heartbeat, before the frame comparison and
+    /// before <see cref="NodeRegistration.Heard"/> and the lease are renewed.
+    ///
+    /// SE-2509: since the liveness heartbeat carries the frame as well, a node that simulated through a cut shows a moved
+    /// frame on whatever heartbeat gets through, and this forgiveness only matters for a process that froze whole. Its
+    /// once-per-<see cref="SimulationStallKill"/> limit is for that case alone.
     /// </summary>
     private void ForgiveFrozenSilence(NodeRegistration node, DateTimeOffset now)
     {
+        DateTimeOffset heard = node.Heard != default ? node.Heard : node.LeaseExpires - _leaseTtl;
         if (
-            LiveProcessGrace <= TimeSpan.Zero
-            || node.LeaseExpires > now
+            now - heard < _leaseTtl / 2
             || node.SimulationProgress == default
             || now
                 - _frozenSilenceForgiven.GetValueOrDefault(
@@ -104,12 +113,12 @@ internal sealed partial class GatewayRegistry
                 < SimulationStallKill
         )
             return;
-        TimeSpan silence = now - (node.LeaseExpires - _leaseTtl);
+        TimeSpan silence = now - heard;
         node.SimulationProgress =
             node.SimulationProgress + silence < now ? node.SimulationProgress + silence : now;
         _frozenSilenceForgiven[(node.Node, node.Epoch)] = now;
         Console.WriteLine(
-            $"{node.Node} epoch={node.Epoch} reported again after {silence.TotalSeconds:F1} s of silence past its lease: "
+            $"{node.Node} epoch={node.Epoch} reported again after {silence.TotalSeconds:F1} s of silence: "
                 + "the silence is not counted as a simulation stall (#1218)"
         );
     }
