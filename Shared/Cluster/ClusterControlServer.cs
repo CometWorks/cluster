@@ -2757,7 +2757,10 @@ internal sealed partial class ClusterControlServer
                             )
                             ?.Id
                         ?? 0;
-                    long unseatedFrom = MoveCharacter(moveCharacter, new Vector3D(moveX, moveY, moveZ));
+                    long unseatedFrom = MoveCharacter(
+                        moveCharacter,
+                        new Vector3D(moveX, moveY, moveZ)
+                    );
                     MyLog.Default?.WriteLineAndConsole(
                         "[ClusterPlugin] teleport arbitrated client "
                             + moveClient
@@ -3002,7 +3005,19 @@ internal sealed partial class ClusterControlServer
                 Guid transferId = RequiredTransferId(context);
                 ulong partition = RequiredPartition(context);
                 uint generation = RequiredGeneration(context);
-                int count = Release(transferId, partition, generation);
+                int count;
+                try
+                {
+                    count = Release(transferId, partition, generation);
+                }
+                catch (Exception error) when (IsNotFound(error))
+                {
+                    // SE-2328: still answered 404, but a capture of this transfer that arrives later is refused.
+                    Invoke(() =>
+                        SourceTombstone(transferId, partition, generation, released: true)
+                    );
+                    throw;
+                }
                 WriteText(context, 200, "released " + count + " entities\n");
                 return;
             }
@@ -3015,12 +3030,25 @@ internal sealed partial class ClusterControlServer
                 Guid transferId = RequiredTransferId(context);
                 ulong partition = RequiredPartition(context);
                 uint generation = RequiredGeneration(context);
-                int count = InvokePhase(
-                    "thaw",
-                    transferId,
-                    partition,
-                    () => ThawSource(transferId, partition, generation)
-                );
+                int count;
+                try
+                {
+                    count = InvokePhase(
+                        "thaw",
+                        transferId,
+                        partition,
+                        () => ThawSource(transferId, partition, generation)
+                    );
+                }
+                catch (Exception error) when (IsNotFound(error))
+                {
+                    // SE-2328: the Gateway gave up on this transfer before its capture arrived. Still answered 404, but
+                    // a capture that arrives later (a slow or cut link) is refused: nothing would ever thaw it.
+                    Invoke(() =>
+                        SourceTombstone(transferId, partition, generation, released: false)
+                    );
+                    throw;
+                }
                 WriteText(context, 200, "thawed " + count + " entities\n");
                 return;
             }
@@ -3753,6 +3781,14 @@ internal sealed partial class ClusterControlServer
         )
         {
             Validate(existing, partitionId, generation.Value);
+            // SE-2328: the transfer was thawed or released before this capture arrived; freezing now would leave the
+            // partition frozen with nobody to settle it.
+            if (existing.Tombstone)
+                throw new InvalidOperationException(
+                    "Transfer "
+                        + existing.Id
+                        + " was settled before its capture arrived: capture refused"
+                );
             if (!SameClients(existing.Clients, clients))
             {
                 throw new InvalidOperationException(
@@ -5626,6 +5662,32 @@ internal sealed partial class ClusterControlServer
         return 0;
     }
 
+    /// <summary>
+    /// SE-2328: records a thaw or release of a transfer this node never captured, so a capture request of it that
+    /// arrives later is refused instead of freezing the partition for a handover the Gateway already gave up. The
+    /// transfer sweep drops it with the other finished records. Game thread.
+    /// </summary>
+    private static int SourceTombstone(
+        Guid transferId,
+        ulong partitionId,
+        uint generation,
+        bool released
+    )
+    {
+        if (!m_sourceTransfers.ContainsKey(transferId))
+            m_sourceTransfers.Add(
+                transferId,
+                new Transfer(transferId, partitionId, generation)
+                {
+                    Tombstone = true,
+                    Thawed = !released,
+                    Released = released,
+                    FinishedTimestamp = Stopwatch.GetTimestamp(),
+                }
+            );
+        return 0;
+    }
+
     private static int Discard(Guid transferId, ulong partitionId, uint generation)
     {
         Transfer transfer = GetTarget(transferId, partitionId, generation);
@@ -6344,7 +6406,9 @@ internal sealed partial class ClusterControlServer
             + ",\"generation\":"
             + generation
             + ",\"captured\":"
-            + Json(source != null && (source.Capture != null || source.PayloadDropped))
+            + Json(
+                source is { Tombstone: false } && (source.Capture != null || source.PayloadDropped)
+            )
             + ",\"prepared\":"
             + Json(target?.Prepared == true)
             + ",\"imported\":"
@@ -6949,6 +7013,9 @@ internal sealed partial class ClusterControlServer
         public bool Discarded;
         public bool Thawed;
 
+        /// <summary>SE-2328: a source record left by a thaw or release of a transfer this node never captured.</summary>
+        public bool Tombstone;
+
         /// <summary>import.entitiesPerFrame: the import continuation between frames.</summary>
         public ImportContext Import;
 
@@ -7122,7 +7189,9 @@ internal sealed partial class ClusterControlServer
             return;
         try
         {
-            using System.Net.Http.HttpClient intentClient = ClusterHttp.Client(TimeSpan.FromSeconds(5));
+            using System.Net.Http.HttpClient intentClient = ClusterHttp.Client(
+                TimeSpan.FromSeconds(5)
+            );
             ClusterRuntime.AuthorizeRegistryClient(intentClient);
             intentClient
                 .PostAsync(intentGateway + "/registry/teleport-intents?client=" + client, null)

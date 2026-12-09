@@ -7499,7 +7499,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 // !lobby on a node that does not serve the lobby station: where its owner lands guests.
                 if (_registry.AccessLobbyLanding() is { } lobbyLanding)
-                    WriteJson(context, 200, new { x = lobbyLanding.X, y = lobbyLanding.Y, z = lobbyLanding.Z });
+                    WriteJson(
+                        context,
+                        200,
+                        new
+                        {
+                            x = lobbyLanding.X,
+                            y = lobbyLanding.Y,
+                            z = lobbyLanding.Z,
+                        }
+                    );
                 else
                     WriteJson(context, 404, new { error = "The lobby is not ready." });
                 return;
@@ -11980,7 +11989,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             if (target.Reachable && target.Status is null or { Discarded: false })
                 await PostCleanup(ClusterUrl(targetControl!, "discard") + fence);
-            if (source.Status is { Released: false, Thawed: false })
+            // SE-2328: a reachable source that does not know the transfer is sent the thaw too. It leaves a tombstone
+            // there, so a capture request still in flight is refused when it arrives after the abort.
+            if (source.Reachable && source.Status is null or { Released: false, Thawed: false })
                 await PostCleanup(ClusterUrl(sourceControl!, "thaw") + fence);
             registry.Abort(handover.Id);
         }
@@ -12018,8 +12029,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // SE-2362, SE-2327: the source's frozen copy thaws only while the row is still its own at the handover's
             // generation and nothing was committed. Otherwise the Registry has moved past that copy (a recovery may
             // already simulate the partition, or will from the saves), and a thaw makes two live copies until the
-            // source notices its fence. It is released (closed) instead.
-            if (source.Status is { Released: false, Thawed: false })
+            // source notices its fence. It is released (closed) instead. SE-2328: a source that does not know the
+            // transfer gets the call too; either leaves a tombstone that refuses a capture still in flight.
+            if (source.Reachable && source.Status is null or { Released: false, Thawed: false })
                 await PostCleanup(
                     ClusterUrl(
                         sourceControl!,

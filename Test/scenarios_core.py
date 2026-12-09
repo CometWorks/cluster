@@ -19,6 +19,7 @@ import json
 import math
 import re
 import time
+import uuid
 from pathlib import Path
 
 from cluster import ClusterError, wait_until
@@ -552,11 +553,78 @@ def p1_auto(bench) -> None:
     bench.exercised(route=f"7.1 co-location ({direction})", partition=partition, rawGap=raw_gap)
 
 
+
+def p1_hnd_late(bench) -> None:
+    """SE-2328 and SE-2235: a control request of a handover the Gateway already gave up must not act when it lands late.
+
+        Source: a thaw of a transfer node-1 never captured is answered 404 as before, but a capture of that transfer
+        that arrives afterwards (a slow or cut link) is refused and freezes nothing. Without the fix it froze the
+        partition with no record left to thaw it. Target: a discard of a transfer node-2 never prepared leaves a
+        discarded record, which refuses its prepare and import. No client: the checks are on the control API.
+    """
+    import urllib.error
+    import urllib.request
+
+    bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
+    owners = _owners(bench)
+    row = next((r for r in owners if r["Node"] == "node-1"), None)
+    if row is None:
+        raise ClusterError("node-1 owns no partition")
+    partition, generation = row["Partition"], row["Generation"]
+    control = _nodes(bench)["node-1"].control
+
+    def status(node: str, query: str) -> dict | str:
+        try:
+            return bench.cluster.node(node, f"/status?{query}", timeout=40)
+        except ClusterError as error:
+            return str(error)[:200]
+
+    late = str(uuid.uuid4())
+    query = f"partition={partition}&transferId={late}&generation={generation}"
+    try:
+        bench.cluster.node("node-1", f"/thaw?{query}", method="POST", timeout=40)
+        thaw = "answered 200"
+    except ClusterError as error:
+        thaw = str(error)
+    bench.check("a thaw of an unknown transfer is answered 404", "-> 404:" in thaw, thaw[:200])
+    try:
+        with urllib.request.urlopen(f"http://{control}/cluster/capture?clientless=true&{query}", timeout=120) as response:
+            capture = f"200, {len(response.read())} bytes"
+    except urllib.error.HTTPError as error:
+        capture = f"{error.code}: {error.read().decode(errors='replace')[:300]}"
+    bench.record("late-capture", {"partition": partition, "generation": generation, "transfer": late, "answer": capture})
+    after = status("node-1", query)
+    bench.record("late-capture-status", after)
+    frozen = isinstance(after, dict) and after.get("captured") is True and after.get("thawed") is not True
+    if frozen:  # without the fix: thaw what the late capture froze, so the rest of the run is not left frozen
+        bench.cluster.node("node-1", f"/thaw?{query}", method="POST", timeout=60)
+    bench.check("SE-2328: the late capture is refused", capture.startswith("500") and "settled before its capture" in capture,
+                capture[:300])
+    bench.check("SE-2328: node-1 holds no frozen copy of the late transfer", isinstance(after, dict) and not frozen,
+                json.dumps(after)[:300] if isinstance(after, dict) else after)
+
+    discarded = str(uuid.uuid4())
+    target_query = f"partition={partition}&transferId={discarded}&generation={generation}"
+    bench.cluster.node("node-2", f"/discard?{target_query}", method="POST", timeout=40)
+    tombstone = status("node-2", target_query)
+    bench.record("target-tombstone-status", tombstone)
+    bench.check("SE-2235: a discard of an unknown transfer leaves a discarded record on node-2",
+                isinstance(tombstone, dict) and tombstone.get("discarded") is True and tombstone.get("prepared") is not True,
+                json.dumps(tombstone)[:300] if isinstance(tombstone, dict) else tombstone)
+
+    bench.record("clientless-handover", bench.cluster.post(_handover_url(bench, partition, clientless=True), timeout=300))
+    _wait_line(bench, "gateway", rf"partition={partition} state=released")
+    bench.check("the partition still hands over to node-2 afterwards",
+                any(r["Partition"] == partition and r["Node"] == "node-2" for r in _owners(bench)))
+    bench.exercised(partition=partition, lateCapture=capture[:120])
+
+
 SCENARIOS_CORE = {
     "P1-CTL": (p1_ctl, "client control run on node-1", "3"),
     "P1-MANUAL": (p1_manual, "end-to-end handover with a real client and screenshots", "3"),
     "P1-HND-03": (p1_hnd_03, "clientless partition transfer", "3"),
     "P1-HND-01": (p1_hnd_01, "fly-through handover with exact frozen object builders", "3"),
     "P1-AUTO": (p1_auto, "automatic handover while flying a cockpit", "3"),
+    "P1-HND-LATE": (p1_hnd_late, "a late capture after a thaw, and a late import after a discard, are refused (SE-2328, SE-2235)", "1"),
     "P1-HND-SEAT": (p1_hnd_seat, "a handover seconds after the pilot left its cockpit keeps the ship in view (T-0253)", "3"),
 }
