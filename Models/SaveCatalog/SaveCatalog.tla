@@ -31,10 +31,8 @@ CONSTANTS
     MaxDestroys,    \* grids closed by something other than the cluster (Hangar, grinder, delete)
     MaxDeaths,      \* bodies that die: out of the census, not saved, not closed
     MaxDrains,      \* a drain's release of a memberless partition
-    DeadBodyCounts, \* TRUE: the fix of SE-2458, a dead body does not keep a partition its
+    DeadBodyCounts  \* TRUE: the fix of SE-2458, a dead body does not keep a partition its
                     \* last member left from its empty Final. FALSE: main
-    FrozenStoreRefused  \* TRUE: nothing destroys a grid of a partition frozen for a handover
-                    \* (SE-2466). FALSE: main, the Hangar does not check the frozen mark
 
 VARIABLES
     owner,      \* registry: partition -> ownership row [node, gen]; gen 0 = id not in use
@@ -382,9 +380,10 @@ Frozen(n, p) == \E r \in reqs : /\ r.node = n /\ r.p = p /\ r.kind = "HandoverTe
                                 /\ r.gen = live[n][p].gen /\ r.seq = live[n][p].seq
 
 \* The Hangar stores a grid, a grinder takes its last block, a plugin or an admin deletes it.
+\* None of them closes a grid frozen for a handover: the tee already carries it on (SE-2466).
 Destroy(n, p, e) ==
     /\ Owns(n, p) /\ e \in live[n][p].mem \ Bodies
-    /\ FrozenStoreRefused => ~Frozen(n, p)
+    /\ ~Frozen(n, p)
     /\ cnt.destroys < MaxDestroys
     /\ Leave(n, p, e, TRUE)
     /\ gone' = gone \cup {e}

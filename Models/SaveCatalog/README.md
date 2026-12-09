@@ -9,8 +9,8 @@ zombies belong to the node lifecycle model (Models 2), the handover transaction 
 The model found three defects, listed under [Findings](#findings): the cover is cut by the cluster
 time the nodes stamp, and that order can differ from the order the registry applied the records in;
 a grid stored in the Hangar beside a player who dies before the next save comes back with the
-partition's recovery (SE-2458); a grid stored while its partition is frozen for a handover comes
-back with the handover (SE-2466).
+partition's recovery (SE-2458); a grid stored while its partition is frozen for a handover came
+back with the handover (SE-2466, fixed).
 
 ## Sources
 
@@ -30,6 +30,10 @@ back with the handover (SE-2466).
   (`m_destroyed`); `Shared/Cluster/PartitionPersistence.cs`: `ReleaseDestroyed`, `ReleaseEmptied`,
   `UpdateDrain`
 - The game: `MyCharacter.Die` sets `Save` to false and leaves the body in the world
+- What refuses to close a frozen grid (`ClusterRuntime.IsFrozen`, published to other plugins as the
+  AppDomain data `CometWorks.Cluster.IsFrozen`): `Shared/Cluster/GridDeleteService.cs`,
+  `ShipStorageService.Storing` (the vanilla ship storage terminal), and in the Hangar plugin
+  (CometWorks/hangar) `StoresInFlight.Take` and `StoresInFlight.End`
 
 Where the documents and the code differ, the model follows the code (`main` at `4d84a7d`):
 
@@ -77,7 +81,7 @@ it at the copy's generation.
 | `Transfer` (step `TransferAny`) | Members move from one partition to another, both one generation on | `ApplyLineage`, `IsTransfer` |
 | `HandoverCommit` (step `Handover`) | The handover reduced to what the catalog sees: the tee of the source's generation is catalogued, then the row moves to the target one generation on and the target runs the tee's content | `GatewayRegistry.Commit`, `TeeCatalogued` |
 | `Recover` | An unowned partition with a cover goes to a serving node, which loads the cover | `ClaimRecoveries`, `LoadRecovery` |
-| `Destroy` | A grid leaves the census without the cluster closing it: stored in the Hangar, ground down, deleted. If it was the last member, the node sends an empty `Final` | `PartitionMembership.Evaluate` (`Emptied`), `PartitionManager` (`m_destroyed`), `ReleaseDestroyed`, `ReleaseEmptied` |
+| `Destroy` | A grid leaves the census without the cluster closing it: stored in the Hangar, ground down, deleted. Never while a handover holds its partition frozen. If it was the last member, the node sends an empty `Final` | `PartitionMembership.Evaluate` (`Emptied`), `PartitionManager` (`m_destroyed`), `ReleaseDestroyed`, `ReleaseEmptied`; the frozen guard: `GridDeleteService`, `ShipStorageService.Storing`, Hangar `StoresInFlight.Take` and `End` |
 | `Die` | A body dies and leaves the census, but stays alive. If it was the last member, the node sends the empty `Final` only with `DeadBodyCounts` | `MyCharacter.Die`, the alive-member check in `PartitionManager` |
 | `DrainRelease` | A closing node releases a memberless partition unowned once its last save is catalogued; that save stands | `UpdateDrain`, `ReleaseEmptyRecoveries` |
 | `Retention` | Every save that is neither among the newest `KeepN` of its partition (one for a retired partition) nor in a cover is deleted | `PlanRetention`, `AcknowledgeDelete` |
@@ -158,12 +162,10 @@ claimed is the node lifecycle's.
   still.
 - `KeepN` is 1 in every configuration (3 in the code), so that retention deletes in a short run.
 - `Bodies`, `MaxDestroys`, `MaxDeaths`, `MaxDrains`: which entities are player bodies, and the
-  budgets of `Destroy`, `Die` and `DrainRelease`. All zero or empty outside the `Resurrect*` and
-  `FrozenStore` runs, which leave out splits, merges and failures.
+  budgets of `Destroy`, `Die` and `DrainRelease`. All zero or empty outside the `Resurrect*` runs,
+  which leave out splits, merges and failures.
 - `DeadBodyCounts`: `FALSE` is `main` before SE-2458 (an alive member keeps the partition from its
   empty `Final`), `TRUE` the fix (only an alive member that is still saved does).
-- `FrozenStoreRefused`: `TRUE` leaves out a destroy while a handover has the partition frozen, the
-  case of SE-2466. `FALSE` is `main`.
 
 ## Runs
 
@@ -193,7 +195,6 @@ drains, no splits, merges or failures. "All" is S1 to S10.
 | --- | --- | --- | --- | --- |
 | `Resurrect.cfg` | `main`: a dead body keeps the partition from its empty `Final`. 1 death, no destroy while frozen | `NoResurrection` violated in 5 states: `Destroy`, `Die`, `DrainRelease`, `Recover` | about 950, 500 | 1 s |
 | `ResurrectFixed.cfg` | `DeadBodyCounts`, same bounds | All hold | 97,446, 26,533 | 3 s |
-| `FrozenStore.cfg` | `DeadBodyCounts`, no death, a destroy while frozen allowed | `NoResurrection` violated in 5 states: `Capture` (tee), `Destroy`, `Register`, `Handover` | about 450, 250 | 1 s |
 
 The CI set (the first six) takes about 2 minutes here. A run that ends at a violation stops
 its workers at slightly different points, so its counts vary from run to run. With 3 saves instead of 2, `Main.cfg` did
@@ -236,9 +237,13 @@ cluster on 2026-12-07. The fix counts an alive member only while it is still sav
 `ResurrectFixed.cfg` checks it.
 
 **[SE-2466](https://tasks.cometworks.se/tasks/SE-2466): a store during a handover freeze.**
-`FrozenStore.cfg`: the handover tee is captured, the Hangar stores a grid of the frozen partition,
-and the target loads the tee, grid included. The Hangar does not read the cluster's frozen mark.
-Open; the SE-2458 runs leave this case out with `FrozenStoreRefused`.
+The handover tee is captured, the Hangar stores a grid of the frozen partition, and the target loads
+the tee, grid included (`NoResurrection` violated in 5 states: `Capture` (tee), `Destroy`,
+`Register`, `Handover`). The Hangar did not read the cluster's frozen mark, and neither did the
+vanilla ship storage terminal. Fixed: both refuse a store while any grid of the group is frozen, and
+a Hangar store that lands on a grid frozen meanwhile without a handover call (a drain) takes its
+entry back. `Destroy` now always has the not-frozen guard; the switch `FrozenStoreRefused` and
+`FrozenStore.cfg`, which showed the path, are gone.
 
 Seen while reading:
 
