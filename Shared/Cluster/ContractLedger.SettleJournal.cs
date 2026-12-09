@@ -38,6 +38,9 @@ internal static partial class ContractLedger
     [ThreadStatic]
     private static SettleScope t_settle;
 
+    /// <summary>True while an admitted settlement's transition runs on this thread.</summary>
+    internal static bool InSettlement => t_settle != null;
+
     /// <summary>
     /// The operation id of a World Authority command that names none: a new one, or inside an admitted transition the
     /// settlement's operation with the command's index in its subsystem mixed in.

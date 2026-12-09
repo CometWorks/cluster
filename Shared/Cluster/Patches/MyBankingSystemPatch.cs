@@ -133,16 +133,7 @@ public static class MyBankingSystemPatch
             PrepareClients(identifierId, amount < 0);
             return true;
         }
-        __result = BankingAuthorityCodec
-            .ReadResult(
-                GlobalStateChannel.SendCommand(
-                    Subsystem,
-                    BankingAuthorityCodec.WriteRequest(
-                        new BankingAuthorityRequest("Change", identifierId, amount)
-                    )
-                )
-            )
-            .Success;
+        __result = Blocking(new BankingAuthorityRequest("Change", identifierId, amount)).Success;
         // SE-1488: like a transfer, the settled change reaches this node's replica and its clients now, through vanilla's
         // own ChangeBalance and its broadcast. The caller may read the balance right away: the Alt-F10 Economy page answers
         // the admin with it, and before this the admin was shown the old balance. The next snapshot finds it applied.
@@ -196,6 +187,41 @@ public static class MyBankingSystemPatch
         );
     }
 
+    /// <summary>
+    /// SE-2333: a balance change or transfer the game thread waits for. No answer (a timeout, a generation change) says
+    /// nothing about whether the World Authority applied it: the command may still be on its way or in the WA's queue.
+    /// The caller gets the exception, so the change must not stand. The store payment journal asks again under the same
+    /// id until the WA answers and undoes the change if it applied, as SE-1226 does for a store reserve. Inside a
+    /// contract's admitted transition the settlement's own journal replays the leg under the same id (SE-2334), so an
+    /// undo there would take back a reward the replay then finds paid.
+    /// </summary>
+    private static BankingAuthorityResult Blocking(BankingAuthorityRequest request)
+    {
+        bool settlement = ContractLedger.InSettlement;
+        Guid operation = ContractLedger.NextCommandOperation(Subsystem);
+        try
+        {
+            return Command(request, operation);
+        }
+        catch (Exception exception) when (!settlement)
+        {
+            Console.WriteLine(
+                "[ClusterPlugin] banking command unanswered kind="
+                    + request.Kind
+                    + " operation="
+                    + operation
+                    + " owner="
+                    + request.OwnerId
+                    + " amount="
+                    + request.Amount
+                    + " error="
+                    + SecretRedactor.Redact(exception.Message)
+            );
+            StorePaymentJournal.Unanswered(Command, operation, Guid.NewGuid(), request);
+            throw;
+        }
+    }
+
     private static bool SeamCreateAccount(
         MyBankingSystem instance,
         long ownerIdentifier,
@@ -226,21 +252,9 @@ public static class MyBankingSystemPatch
     {
         if (RunOriginal())
             return null;
-        bool success = BankingAuthorityCodec
-            .ReadResult(
-                GlobalStateChannel.SendCommand(
-                    Subsystem,
-                    BankingAuthorityCodec.WriteRequest(
-                        new BankingAuthorityRequest(
-                            "Transfer",
-                            fromIdentifier,
-                            amount,
-                            toIdentifier
-                        )
-                    )
-                )
-            )
-            .Success;
+        bool success = Blocking(
+            new BankingAuthorityRequest("Transfer", fromIdentifier, amount, toIdentifier)
+        ).Success;
         if (success)
         {
             PrepareClients(fromIdentifier, true);
@@ -303,7 +317,7 @@ public static class MyBankingSystemPatch
                 // lane can kill the WA mid-execution deterministically. Zero in production traffic.
                 int delay = request.DelayMilliseconds;
                 if (
-                    request.Kind == "Change"
+                    request.Kind is "Change" or "Transfer"
                     && Interlocked.CompareExchange(ref m_testDelayOwner, 0, request.OwnerId)
                         == request.OwnerId
                 )
@@ -434,7 +448,7 @@ public static class MyBankingSystemPatch
     }
 
     /// <summary>
-    /// SE-1226 chaos-test knob: the next balance change of <paramref name="ownerId"/> waits this long on the authority's
+    /// SE-1226 chaos-test knob: the next balance change (or, SE-2333, transfer from) <paramref name="ownerId"/> waits this long on the authority's
     /// game thread before it applies, as the live World Authority stalled while a node waited for its answer. Zero in
     /// production traffic.
     /// </summary>

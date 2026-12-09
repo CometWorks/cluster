@@ -1,7 +1,7 @@
 # <configuration> <module> <pass|violates:Property> <ci|manual>     (see ../README.md)
 Main.cfg                 WaLedger.tla pass                         ci
 MainSagaTimeout.cfg      WaLedger.tla pass                         ci
-MainLateDebit.cfg        WaLedger.tla violates:RefusedIsFree       ci
+MainChangeTimeout.cfg    WaLedger.tla pass                         ci
 MainTradeTwoWinners.cfg  WaLedger.tla violates:OneWinner           ci
 MainGatewayRestartLost.cfg     WaLedger.tla violates:SettledIsCharged  ci
 MainGatewayRestartDiverges.cfg WaLedger.tla violates:LedgerBalanced    ci
