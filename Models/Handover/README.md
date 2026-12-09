@@ -34,7 +34,7 @@ Where the documents and the code differ, the model follows the code (`main` at `
 | Partitioning §6.2: six steps, the Registry sends Prepare, then Freeze, the source streams the snapshot to the target, the target reports Activated | The Gateway drives every step with a request to one node: capture (freeze and snapshot) on the source first, then prepare-import and import on the target, `Activate` and `Commit` in the Registry, commit on the target, release on the source |
 | Orchestration §3.3: the row is `HandoverPending(src, dst, gen+1)` during a handover | The row stays `Owned(src, gen)` until `Commit`; a separate `HandoverRecord` (Begun, Active, Committed, Aborted, and the Reconciled flag) carries the transaction |
 | Orchestration §9.7: source and target thaw or discard by themselves after `handoverResolveTimeout` (30 s) without a decision | No such timer on the nodes. A frozen source and a staged import wait for a request from the Gateway |
-| Partitioning §6.2: "registry WAL write is the commit point" | `Commit` is written with the coalesced flush (`GatewayRegistry.PersistInterval`, 60 s), like every Registry change. A killed Gateway can come back without it. The code calls that an accepted trade; what follows such a stop belongs to the cluster phases model (Models 5) |
+| Partitioning §6.2: "registry WAL write is the commit point" | `Begin` and `Commit` are commit points: each is flushed before it is answered, so a killed Gateway comes back with every commit a node acted on. A `Commit` whose flush fails is undone in memory and throws. `Activate`, `Abort` and `FinalizeReconciliation` go with the coalesced flush (`GatewayRegistry.PersistInterval`, 60 s); what a Gateway kill does to those belongs to the cluster phases model (Models 5) |
 | Partitioning §6.2: step deadlines 2 s, 10 s, 5 s | Per-call timeouts of the Gateway's HTTP client; the import's deadline grows with the sector size |
 
 ## Actors and state
@@ -84,8 +84,10 @@ does for handovers and the automatic pass.
 
 - One partition. Handovers of different partitions share no state in this protocol, and `Begin`
   refuses a second handover of the same one.
-- Registry writes are durable when made. The code flushes them every 60 s (see Sources); a Gateway
-  killed inside that window is Models 5.
+- Registry writes are durable when made. The code flushes `Begin` and `Commit` before it answers and
+  the rest every 60 s (see Sources); a Gateway killed inside that window is Models 5. A write that
+  fails is not modeled: the Registry fails closed, a failed `Commit` is undone in memory and
+  reconciliation stops until a restart.
 - A node whose lease lapses has stopped. A node that runs on without a lease (a zombie) is Models 2.
   `FencedPurge` is the only place where a running node learns that it lost the partition.
 - A request reaches only the incarnation it was sent to. `ValidateGrant` on `main` would accept a

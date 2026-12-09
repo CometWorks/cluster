@@ -24,7 +24,7 @@ CONSTANTS
     MaxSwaps,           \* Gateway swaps (SE-2104): the Gateway process is replaced while the nodes run
     DirtyCheck,         \* TRUE: main. FALSE: a marker with dirty entries counts as clean (SE-209's defect)
     RespawnKeepsState,  \* TRUE: main. FALSE: a respawn on the same start generation clears the marker (SE-208's kind)
-    FlushOwnership      \* FALSE: main. TRUE: proposed fix, ownership changes and handover Begin are commit points
+    FlushOwnership      \* FALSE: main. TRUE: proposed fix, claims, releases and lease expiry are commit points
 
 VARIABLES
     reg,        \* Registry state in the Gateway's memory
@@ -127,13 +127,14 @@ NodeStart(n) ==
     /\ UNCHANGED <<reg, disk, gwUp, flow, hb, nep, hung, live, ver, frozen, goal, sw, hostGen,
                    hostRecover, cnt, hist>>
 
-\* GatewayRegistry.RegisterNode. A plain Gateway leaves Bootstrapping at the first registration.
+\* GatewayRegistry.RegisterNode, a commit point. A plain Gateway leaves Bootstrapping at the first
+\* registration.
 NodeRegister(n) ==
     /\ gwUp /\ Answers(n) /\ nep[n] = 0
     /\ reg.phase \notin {"Draining", "Down"}
     /\ LET e == reg.node[n].ep + 1 IN
-        /\ Persist([reg EXCEPT !.node[n] = [st |-> "Active", ep |-> e],
-                               !.phase = IF ~Managed /\ @ = "Boot" THEN "Serving" ELSE @])
+        /\ Commit([reg EXCEPT !.node[n] = [st |-> "Active", ep |-> e],
+                              !.phase = IF ~Managed /\ @ = "Boot" THEN "Serving" ELSE @])
         /\ nep' = [nep EXCEPT ![n] = e]
     /\ hb' = hb \cup {n}
     /\ UNCHANGED <<gwUp, flow, up, hung, live, ver, frozen, goal, sw, hostGen, hostRecover, cnt, hist>>
@@ -287,8 +288,8 @@ HBegin(p, t) ==
         /\ Registered(o.n) /\ o.ep = nep[o.n] /\ reg.node[o.n].st \in {"Active", "Closed"}
         /\ live[o.n][p] = o.g /\ <<o.n, p>> \notin frozen
         /\ Registered(t) /\ reg.node[t].st = "Active"
-        /\ Own([reg EXCEPT !.hand[p] = [st |-> "Begun", src |-> o.n, tgt |-> t,
-                                        se |-> o.ep, te |-> nep[t], g |-> o.g]])
+        /\ Commit([reg EXCEPT !.hand[p] = [st |-> "Begun", src |-> o.n, tgt |-> t,
+                                           se |-> o.ep, te |-> nep[t], g |-> o.g]])
         /\ frozen' = frozen \cup {<<o.n, p>>}
     /\ flow' = flow \cup {p}
     /\ cnt' = [cnt EXCEPT !.handovers = @ + 1]
@@ -300,12 +301,12 @@ CanCommit(p) ==
     /\ reg.node[h.src].ep = h.se /\ Answers(h.src) /\ nep[h.src] = h.se /\ <<h.src, p>> \in frozen
     /\ reg.node[h.tgt] = [st |-> "Active", ep |-> h.te] /\ Answers(h.tgt) /\ nep[h.tgt] = h.te
 
-\* GatewayRegistry.Activate and Commit, then the target's commit.
+\* GatewayRegistry.Activate and Commit (a commit point), then the target's commit.
 HCommit(p) ==
     /\ gwUp /\ p \in flow /\ reg.hand[p].st = "Begun" /\ CanCommit(p)
     /\ LET h == reg.hand[p] IN
-        /\ Own([reg EXCEPT !.owner[p] = [n |-> h.tgt, ep |-> h.te, g |-> h.g + 1],
-                           !.hand[p].st = "Committed"])
+        /\ Commit([reg EXCEPT !.owner[p] = [n |-> h.tgt, ep |-> h.te, g |-> h.g + 1],
+                              !.hand[p].st = "Committed"])
         /\ live' = [live EXCEPT ![h.tgt][p] = h.g + 1]
         /\ ver' = [ver EXCEPT ![h.tgt][p] = ver[h.src][p]]
         /\ granted' = granted \cup {<<p, h.g + 1, h.tgt, h.te>>}
@@ -354,8 +355,8 @@ Reconcile(p) ==
                 /\ Persist([reg EXCEPT !.hand[p] = NoHand])
                 /\ Discarded(IF srcHere THEN Lost(h.src, {p}, reg) ELSE {})
            ELSE IF rowCurrent /\ ~viable /\ tgtHas
-           THEN /\ Own([reg EXCEPT !.owner[p] = [n |-> h.tgt, ep |-> h.te, g |-> h.g + 1],
-                                   !.hand[p] = NoHand])
+           THEN /\ Commit([reg EXCEPT !.owner[p] = [n |-> h.tgt, ep |-> h.te, g |-> h.g + 1],
+                                      !.hand[p] = NoHand])
                 /\ UNCHANGED <<live, ver, frozen, killLost, crashLost>>
            ELSE \* Abort or Recover: the target's copy is discarded, a reachable source thaws
                 /\ Discarded({q \in discard : ver[h.tgt][q] > reg.save[q].ver

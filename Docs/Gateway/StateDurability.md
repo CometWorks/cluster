@@ -238,7 +238,8 @@ acknowledgement or backoff state. Lease renewal and unchanged observations do no
 other pending world mutations. The normal persistence interval still batches those.
 
 After a persistence failure, the Gateway deliberately stays alive but fails closed:
-control requests return 503, client relay pauses and handover advancement stops.
+control requests return 503, client relay pauses and handover advancement stops,
+reconciliation included.
 Supervision must check control health, not only PID liveness. Correct the storage fault
 before restarting with the recorded generation. A new generation after dirty shutdown
 requires the explicit stopped-fleet procedure in [ManagedDeployment.md](ManagedDeployment.md).
@@ -271,19 +272,23 @@ The registry now persists to `registry.db`, a SQLite database in WAL mode with `
   comes, which is what a stopped backup and `ring_reset.py` read. A torn final commit is
   dropped whole by SQLite. A corrupt database refuses to open (`InvalidDataException`), never
   starts empty.
-- **Commit points are unchanged.** A plugin CAS, an offline-partition commit, a clean shutdown and
+- **The old commit points are kept.** A plugin CAS, an offline-partition commit, a clean shutdown and
   an operator checkpoint are durable before they answer. A plugin write now also carries any
   coalesced mutation pending at that moment, which is strictly more durable than the old CGR3
   delta.
-- **Handover commits and node registrations are commit points too.** A handover commit is durable
-  before it is answered, so before the Gateway tells the target to commit and the source to release.
-  A node registration is durable before its epoch is answered, so an epoch is never handed out twice.
+- **Handover Begin and Commit and node registrations are commit points too.** A handover's Begin is
+  durable before the source is frozen, and its Commit before the Gateway tells the target to commit
+  and the source to release; a Commit whose write fails is undone in memory and throws, so the
+  Gateway thaws the source. A node registration is durable before its epoch is answered, so an epoch
+  is never handed out twice. The store audit (below) runs at most once a persist interval, so that
+  each of these writes does not pay for it under the registry lock, a Commit's inside the handover's
+  blackout.
 - **Completeness of change tracking.**
   - The self-test reloads the store after EVERY write in every section and compares it,
     property by property, with the live state. It was shown to fail by removing one `Touch`.
-  - In production, every write also audits the live partition rows and a rotating slice of every
-    table: stored bytes against the live serialisation (`CLUSTER_STORE_AUDIT_BUDGET`, default 50
-    rows per table).
+  - In production, a write also audits the live partition rows and a rotating slice of every table,
+    at most once a persist interval: stored bytes against the live serialisation
+    (`CLUSTER_STORE_AUDIT_BUDGET`, default 50 rows per table).
   - A row changed without being recorded is logged (`WARNING: registry store audit: ...`) and
     repaired by the next write.
   - `/registry/status` reports `storeAudited` and `storeAuditRepairs`.

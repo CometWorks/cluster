@@ -190,9 +190,9 @@ Every ownership change is one call under `GatewayRegistry._lock` that checks the
 the change before answering: ClaimPartition, ClaimRecoveries, ReleasePartition, ExpireLeases, handover
 Begin/Activate/Commit/Abort/FinalizeReconciliation, topology apply, offline registration. Recording is
 not flushing: a registry crash loses what the interval flush has not written yet (StateDurability.md).
-A handover commit is flushed before it is answered, so before the target commits and the source
-releases; an offline commit before the owner closes the entities; a node registration before its
-epoch is answered. A node that
+A handover Begin is flushed before the source freezes, and a Commit before it is answered, so before
+the target commits and the source releases; an offline commit before the owner closes the entities;
+a node registration before its epoch is answered. A node that
 changes what it SIMULATES (loads, discards, closes entities) must do it only after the matching
 registry answer, and must treat its own belief as stale the moment a heartbeat says otherwise.
 

@@ -365,6 +365,7 @@ internal static partial class SelfTest
         ("character-reap-permits", TestCharacterReapPermits),
         ("allocation-crash-durability", TestAllocationCrashDurability),
         ("commit-flush", TestCommitFlush),
+        ("commit-flush-failure", TestCommitFlushFailure),
         ("network-id-cold-start-reclaim", TestNetworkIdColdStartReclaim),
         ("character-home-lineage", TestCharacterHomeFollowsLineage),
         ("restart-reconciliation", TestRestartReconciliationDecision),
@@ -386,6 +387,7 @@ internal static partial class SelfTest
         ("live-process-hold-recovery", TestLiveProcessHoldRecovery),
         ("live-process-hold-host-store", TestLiveProcessHoldHostStore),
         ("handover-reconcile-committed-pruned", TestHandoverReconcileCommittedPruned),
+        ("handover-reconcile-persistence-failed", TestHandoverReconcilePersistenceFailed),
         ("handover-finalization-lease", TestHandoverFinalizationLease),
         ("store-recovery", TestStoreRecovery),
         ("store-growth", TestStoreGrowth),
@@ -6125,6 +6127,8 @@ internal static partial class SelfTest
                 target.Node,
                 target.Epoch
             );
+            using (var crashed = new GatewayRegistry(Copy(), Admission))
+                Assert(crashed.Get("h") is { State: HandoverState.Begun });
             registry.Activate("h");
             long committed = registry.Commit("h").CommittedGeneration!.Value;
             using (var crashed = new GatewayRegistry(Copy(), Admission))
@@ -6137,6 +6141,62 @@ internal static partial class SelfTest
         {
             foreach (string copy in copies)
                 Directory.Delete(copy, true);
+            Directory.Delete(directory, true);
+        }
+    }
+
+    /// <summary>
+    /// A handover commit whose flush fails is not a commit: Commit throws with the record Active, the source owning the
+    /// row, the target's lease and the partition's handover block as before and no claim logged, so the Gateway's
+    /// rollback thaws the source instead of releasing it.
+    /// </summary>
+    private static void TestCommitFlushFailure()
+    {
+        string directory = Directory.CreateTempSubdirectory("gw-selftest-commit-fail-").FullName;
+        try
+        {
+            using var registry = new GatewayRegistry(directory, Admission);
+            NodeRegistration source = Register(registry, "source", "source", Guid.NewGuid());
+            NodeRegistration target = Register(registry, "target", "target", Guid.NewGuid());
+            PartitionOwnership owner = registry.ClaimPartition(1, source.Node, source.Epoch, 0);
+            registry.Begin(
+                "h",
+                1,
+                source.Node,
+                source.Epoch,
+                owner.Generation,
+                target.Node,
+                target.Epoch
+            );
+            registry.Activate("h");
+            // A handover block on the partition, which Commit clears and its undo must put back.
+            registry.RecordValidationAbort(1, "signature", "an earlier abort");
+            var emitted = new List<string>();
+            registry.EventSink = (type, _, _) => emitted.Add(type);
+            DateTimeOffset lease = target.LeaseExpires;
+            registry.CloseStoreForSelfTest();
+            bool threw = false;
+            try
+            {
+                registry.Commit("h");
+            }
+            catch (Exception)
+            {
+                threw = true;
+            }
+            Assert(
+                threw
+                    && registry.PersistenceFailed
+                    && registry.Get("h")
+                        is { State: HandoverState.Active, CommittedGeneration: null }
+                    && registry.OwnedAt(1, source.Node, source.Epoch, owner.Generation)
+                    && target.LeaseExpires == lease
+                    && registry.HandoverBlocks().Any(x => x.Partition == 1)
+                    && !emitted.Contains("partition.claimed")
+            );
+        }
+        finally
+        {
             Directory.Delete(directory, true);
         }
     }
@@ -15535,8 +15595,9 @@ internal static partial class SelfTest
             }
 
             // The live audit: a change that bypassed tracking (a missing Touch) is found by the next
-            // write's audit and is in the store after the write after that. The full verifier would
-            // (rightly) flag the untracked change itself, so it is off for this part.
+            // write's audit and is in the store after the write after that. The audit runs at most once a
+            // persist interval. The full verifier would (rightly) flag the untracked change itself, so it
+            // is off for this part.
             string audit = Path.Combine(directory, "audit");
             bool verify = GatewayRegistry.VerifyStoreAfterWrite;
             GatewayRegistry.VerifyStoreAfterWrite = false;
@@ -15552,6 +15613,14 @@ internal static partial class SelfTest
                 long claimed = registry.ClaimPartition(5, node.Node, node.Epoch, 0).Generation;
                 registry.Flush();
                 registry.TestUntrackedChange(5, 100);
+                registry.Flush();
+                Assert(
+                    GatewayRegistry.PersistInterval == TimeSpan.Zero
+                        ? registry.StoreAuditRepairs == 1
+                        : registry.StoreAuditRepairs == 0
+                );
+                now += GatewayRegistry.PersistInterval;
+                registry.TestPersist();
                 registry.Flush();
                 Assert(registry.StoreAuditRepairs == 1);
                 registry.TestPersist();

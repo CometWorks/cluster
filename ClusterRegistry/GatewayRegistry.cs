@@ -250,7 +250,8 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// WHOLE registry and fsync it, inside the global lock: 99 MB/s and ~8.5 TB/day on w18,
     /// climbing with state size, and blocking every handover behind each fsync. Losing up to
     /// this much state on an unclean stop is an accepted trade; the explicit commit points
-    /// (clean shutdown, operator checkpoint) still flush immediately.
+    /// (clean shutdown, operator checkpoint, a node registration, a handover Begin and Commit)
+    /// still flush immediately.
     /// </summary>
     public static readonly TimeSpan PersistInterval = TimeSpan.FromSeconds(
         double.TryParse(
@@ -1185,9 +1186,14 @@ internal sealed partial class GatewayRegistry : IDisposable
                         Touch(save);
                     }
             }
-            if (_state.Phase == ClusterPhase.Bootstrapping && _state.ManagedDeployment is null)
-            {
+            bool startsServing =
+                _state.Phase == ClusterPhase.Bootstrapping && _state.ManagedDeployment is null;
+            if (startsServing)
                 _state.Phase = ClusterPhase.Serving;
+            // Durable before the epoch is answered: a crash that lost it would hand the same (node, epoch) out twice.
+            Persist();
+            Flush();
+            if (startsServing)
                 Emit(
                     "cluster.phase",
                     data: new Dictionary<string, string>
@@ -1195,7 +1201,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                         ["phase"] = nameof(ClusterPhase.Serving),
                     }
                 );
-            }
             Emit(
                 "node.registered",
                 node,
@@ -1205,9 +1210,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                     ["role"] = registration.Role.ToString(),
                 }
             );
-            // Durable before the epoch is answered: a crash that lost it would hand the same (node, epoch) out twice.
-            Persist();
-            Flush();
             return registration;
         }
     }
@@ -5116,7 +5118,9 @@ internal sealed partial class GatewayRegistry : IDisposable
             );
             _state.Handovers[id] = handover;
             IndexHandover(handover);
+            // Durable before the source is frozen, so a restarted Registry knows to reconcile it. Precedes the blackout.
             Persist();
+            Flush();
             return handover;
         }
     }
@@ -5329,6 +5333,13 @@ internal sealed partial class GatewayRegistry : IDisposable
             DateTimeOffset expires =
                 _clock()
                 + (_leaseTtl > HandoverFinalizationLease ? _leaseTtl : HandoverFinalizationLease);
+            // What the commit changes, for the undo of a write that fails.
+            PartitionOwnership previousOwner = _state.Partitions[handover.Partition];
+            DateTimeOffset previousLease = _state.Nodes[handover.TargetNode].LeaseExpires;
+            _state.HandoverBlocks.TryGetValue(
+                handover.Partition,
+                out HandoverBlockRecord? previousBlock
+            );
             _state.Nodes[handover.TargetNode].LeaseExpires = expires;
             _state.Partitions[handover.Partition] = new PartitionOwnership(
                 handover.Partition,
@@ -5337,6 +5348,37 @@ internal sealed partial class GatewayRegistry : IDisposable
                 generation,
                 expires
             );
+            handover.CommittedGeneration = generation;
+            handover.State = HandoverState.Committed;
+            Touch(handover);
+            ClearHandoverBlockLocked(handover.Partition, "committed-handover");
+            // Durable before it is answered: on this answer the target takes the partition and the source deletes its copy.
+            try
+            {
+                Persist();
+                Flush();
+            }
+            catch
+            {
+                // Not durable, so not committed: the Gateway rolls the handover back on this throw, and what it asks
+                // the Registry next must still say Active with the source owning the row. Should the write have
+                // reached the disk before it threw (a failed fsync after the WAL frame, a failed Down checkpoint), a
+                // restart finds Committed with the source thawed, and reconciliation keeps one copy: a rollback, not
+                // two copies.
+                _state.Partitions[handover.Partition] = previousOwner;
+                _state.Nodes[handover.TargetNode].LeaseExpires = previousLease;
+                if (previousBlock is not null)
+                {
+                    _state.HandoverBlocks[handover.Partition] = previousBlock;
+                    Console.WriteLine(
+                        $"handover block restored partition={handover.Partition} by=failed-commit-write"
+                    );
+                }
+                handover.CommittedGeneration = null;
+                handover.State = HandoverState.Active;
+                Touch(handover);
+                throw;
+            }
             EmitPartition(
                 "claimed",
                 handover.Partition,
@@ -5345,13 +5387,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 generation,
                 "handover-commit"
             );
-            handover.CommittedGeneration = generation;
-            handover.State = HandoverState.Committed;
-            Touch(handover);
-            ClearHandoverBlockLocked(handover.Partition, "committed-handover");
-            // Durable before it is answered: on this answer the target takes the partition and the source deletes its copy.
-            Persist();
-            Flush();
             return handover;
         }
     }
@@ -9049,6 +9084,14 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// the old full-state serialise + deflate + fsync held the registry lock for ~3 s on w32.
     /// </summary>
     internal object LockForSelfTest => _lock;
+
+    /// <summary>Closes the store under the Registry, as a failing disk would leave it: the next write fails.</summary>
+    internal void CloseStoreForSelfTest()
+    {
+        lock (_lock)
+            _store.Dispose();
+    }
+
     internal long StoreCommits
     {
         get
@@ -9134,10 +9177,13 @@ internal sealed partial class GatewayRegistry : IDisposable
         }
         // The live safety net: every live partition row and a rotating slice of every table are
         // compared with what the store holds; a row changed without a Touch is repaired by the next
-        // write (and logged, so the missing Touch can be fixed). About 10 ms under the lock.
-        if (++_writesSinceAudit >= StoreAuditEvery)
+        // write (and logged, so the missing Touch can be fixed). About 10 ms under the lock, so at most once a persist
+        // interval: handover Begin and Commit and node registrations are written before they are answered, and the
+        // audit would otherwise land on each of them, a Commit's inside the handover's blackout.
+        if (++_writesSinceAudit >= StoreAuditEvery && _clock() >= _nextAudit)
         {
             _writesSinceAudit = 0;
+            _nextAudit = _clock() + PersistInterval;
             _store.Audit(
                 _state,
                 StoreAuditBudget,
@@ -9149,6 +9195,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     }
 
     private int _writesSinceAudit;
+    private DateTimeOffset _nextAudit = DateTimeOffset.MinValue;
     private static readonly int StoreAuditEvery = EnvInt("CLUSTER_STORE_AUDIT_EVERY", 1);
     private static readonly int StoreAuditBudget = EnvInt("CLUSTER_STORE_AUDIT_BUDGET", 50);
 

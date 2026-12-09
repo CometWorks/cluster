@@ -11911,7 +11911,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             targetNodeLive,
             sourceGenerationCurrent
         );
-        if (action == ReconciliationAction.Wait)
+        // After a failed write the Registry's memory is ahead of its disk: settle nothing on it (StateDurability.md).
+        // Checked here, after the probes, because a write can fail while they are in flight. One that fails later in
+        // this record is harmless: what follows is a discard or thaw, a Commit that refuses then, or the commit and
+        // release of a record whose Commit was already durable.
+        if (action == ReconciliationAction.Wait || registry.PersistenceFailed)
             return;
         if (TargetDiedMidHandover(handover, action, targetNodeLive))
             registry.RecordValidationAbort(
