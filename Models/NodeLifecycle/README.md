@@ -276,7 +276,8 @@ Run again on 2026-12-09 for SE-2340 (sdx1, Linux, TLC 2.19, 2 workers, 4 GB heap
 other sessions): 15 of 15 CI runs as expected. The self-fence is on in every configuration, so the
 `main` rows below are `main` with SE-2340; the rows whose counts changed carry the new ones and times
 from sdx1. Run again for SE-2344 and SE-2343 (same host): 12 of 12 CI runs as expected, and
-again for SE-2342: 10 of 10. The table has the SE-2342 counts. Before SE-2343, `MainSuspectGrant.cfg` violated S3 (1,867 generated, 475
+again for SE-2342: 10 of 10. The table has the SE-2342 counts. `check.sh NodeLifecycle --all` at the top of the
+stack (SE-2411, same model): 13 of 13 as expected; the manual rows are from that run. Before SE-2343, `MainSuspectGrant.cfg` violated S3 (1,867 generated, 475
 distinct states) and `HandoverSelfFence.cfg` violated the Handover model's S4 (81,050, 28,043). Before SE-2342, `MainSelfClaim.cfg` violated S8
 (765, 221) and `SelfFenceSelfClaim.cfg` S7 (136,163, 28,386).
 
@@ -290,9 +291,9 @@ distinct states) and `HandoverSelfFence.cfg` violated the Handover model's S4 (8
 | `FixedLive.cfg` (CI) | 3, 2; 1, 0, 0, 1, 0, 0, 0, 0 | none | L1 to L5 | pass | 115,060, 23,322 | 18 s |
 | `Stall.cfg` (CI) | 2, 1; 1, 0, 0, 0, 1, 0, 1, 2 | `main` | S1 to S4, S9 | pass | 937,392, 216,737 | 5 s |
 | `StallTtl4.cfg` (CI) | 4, 1; 0, 0, 0, 0, 1, 0, 1, 2 | `main` | S1 to S4, S9 | pass | 426,959, 102,453 | 3 s |
-| `StallLive.cfg` | 2, 1; 1, 0, 0, 0, 0, 0, 1, 1 | `main` | L1 to L5 | pass | 321,544, 75,961 | 38 s |
-| `MainLarge.cfg` | 2, 1; 1, 1, 1, 1, 1, 1, 1, 0 | `main` | S1 to S4 | pass | 391,198,304, 66,498,612 | 236 s |
-| `FixedLarge.cfg` | 3, 2; 1, 1, 0, 1, 1, 1, 1, 1 | none | S1 to S4, S6, S7 | pass | 585,780,325, 110,099,596 | 1,747 s (6 workers, 8 GB) |
+| `StallLive.cfg` | 2, 1; 1, 0, 0, 0, 0, 0, 1, 1 | `main` | L1 to L5 | pass | 321,224, 75,961 | 46 s |
+| `MainLarge.cfg` | 2, 1; 1, 1, 1, 1, 1, 1, 1, 0 | none | S1 to S4 | pass | 257,307,701, 44,573,921 | 843 s |
+| `FixedLarge.cfg` | 3, 2; 1, 1, 0, 1, 1, 1, 1, 1 | none | S1 to S4, S6, S7 | pass | 738,637,094, 141,682,922 | 3,378 s |
 
 The combined model (`HandoverLease.tla`): two nodes, one transfer, one node crash, one Gateway
 crash, one spurious failure, one cut, the three Handover fixes on.
