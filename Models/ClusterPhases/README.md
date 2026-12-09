@@ -15,8 +15,8 @@ interface.
 On `main` every safety property holds for a managed and for a plain Gateway, also with a Gateway
 kill inside the 60 s flush interval: a registration, a claim, a release and a handover Begin and
 Commit are commit points. A Gateway swap is not such a kill: it flushes before it exits, and every
-property holds across it on a managed deployment. A plain Gateway stays Bootstrapping after a
-restart ([Findings](#findings), F3).
+property holds across it on a managed deployment. A plain Gateway serves again at the first
+heartbeat after a restart and repeats a warm start that no node registered after (F3).
 
 ## Sources
 
@@ -39,13 +39,13 @@ restart ([Findings](#findings), F3).
   [SE-209](https://tasks.cometworks.se/tasks/SE-209), the two clean-Down proof defects found in Quasar
 
 Where the documents and the code differ, the model follows the code (`main` at `75757008` with
-SE-2352):
+SE-2352 and SE-2354):
 
 | Document | Code |
 | --- | --- |
 | Orchestration §3.1: Degraded is a phase | `RegistryState.Phase` is never Degraded. `Lifecycle()` reports Degraded when the phase is Serving and `DegradedReasons()` is not empty. The model has no Degraded |
 | §3.1: clients are rejected while Bootstrapping | A managed Gateway does (`AdmissionOpen`: Serving, plus a ready World Authority and regular node). A plain Gateway admits in every phase but Draining and Down, Bootstrapping included (`UnmanagedAdmitsBoot.cfg`) |
-| §3.1: Bootstrapping ends when the World Authority and `minReadyNodes` are ready | Managed: when every regular slot's node and one World Authority slot's node are registered, Active and proven ready (a second World Authority slot is the parked standby, SE-2155). Plain: at the first registration of any node |
+| §3.1: Bootstrapping ends when the World Authority and `minReadyNodes` are ready | Managed: when every regular slot's node and one World Authority slot's node are registered, Active and proven ready (a second World Authority slot is the parked standby, SE-2155). Plain: at the first registration of any node, and after a restart at the first heartbeat of an Active node (SE-2354) |
 | §3.1: "Down: Gateway may exit" | The Gateway stays up after Down until its host stops it, and still writes (`FlushState` checkpoints while Down) |
 | §5.3: a recovery start bumps generations on first load and reconciles save manifests from every joining node's disk | A plain recovery start changes nothing but `Startup`. A managed one (`CLUSTER_START_RECOVERY`) fences every node, releases every row at generation + 1 and aborts open handovers. Saves the catalogue lost come back only through the late-save report (T-0347, SE-2317) |
 | §8.1: nodes are saved in place, then terminated; no drain | A stop closes every node (`BeginShutdown`); each node registers a Final per partition, releases the row and reports Empty |
@@ -53,7 +53,7 @@ SE-2352):
 | §8.3: emergency stop saves best effort for 30 s, then kills | `ShutdownCluster(emergency)` sets the force-drain deadline to now, waits for `ShutdownReady` up to the request's timeout and completes with `allowDirty` |
 | §9.5: "a Gateway restart is a client-only event"; split-brain "impossible by construction" | Holds for the ownership changes, which are commit points (F1, F2). Everything else is written every 60 s (`PersistInterval`), so a killed Gateway returns up to a minute behind its nodes in saves, stops and lease expiry |
 | §9.5: nodes re-register after a Gateway restart with their partitions and generations, and the Registry reconciles claims | No rejoin. A node keeps heartbeating with its epoch. The Registry trusts its own rows; the node closes what the reply does not list, and a node whose row has another epoch discards everything and exits |
-| GatewaySwap.md: the nodes ride out a Gateway restart, "the registry is on disk" | True for a swap and a SIGTERM, which flush before the exit; a kill returns the last flush (above). A plain Gateway is Bootstrapping again after any restart, a swap included (F3) |
+| GatewaySwap.md: the nodes ride out a Gateway restart, "the registry is on disk" | True for a swap and a SIGTERM, which flush before the exit; a kill returns the last flush (above). A plain Gateway is Bootstrapping again after any restart, a swap included, until the first heartbeat of an Active node |
 | GatewaySwap.md: "If something fails before step 4 the Gateway thaws and keeps running" | Step 4 authorizes the revision first. A failure after that (the marker's write, the checkpoint) thaws too, and the candidate revision stays authorized until the Gateway next starts from its own bundle or a new generation |
 | §9.5: handovers in flight time out on both nodes | No timer on the nodes (see the Handover model). `ReconcileHandovers` settles the records the restarted Registry still has |
 
@@ -91,7 +91,7 @@ ahead of the catalogue was destroyed.
 | --- | --- | --- |
 | `NodeStart`, `NodeRegister` | The executor spawns a wanted node; it registers with the next epoch, a commit point (#318). A plain Gateway turns Serving here | `NodePlan`, `RegisterNode` |
 | `ManagedServing` | Every regular slot's node (and the World Authority, not modeled) is registered, Active and heard: Serving | `AdvanceManagedReadiness`, `ManagedSlotsServe` |
-| `Heartbeat` | Fenced (other epoch, or Dead): the node discards everything and exits. Else it closes the partitions the reply does not list | `Heartbeat`, `PartitionsOwnedBy`, `RegistryLoop` |
+| `Heartbeat` | Fenced (other epoch, or Dead): the node discards everything and exits. Else it closes the partitions the reply does not list. A plain Gateway that is Bootstrapping turns Serving at the heartbeat of an Active node | `Heartbeat`, `PartitionsOwnedBy`, `RegistryLoop` |
 | `Claim` | A node claims an unowned row, or one whose owner is gone, at generation + 1 and loads the newest catalogued save. A commit point | `ClaimPartition`, `ClaimRecoveries` |
 | `Simulate`, `Save` | Progress; a periodic save of the owner | `RegisterSave` |
 | `DrainFinal`, `MarkEmpty` | A Closed node registers a partition's Final and releases the row, a commit point that writes the Final with it; with nothing left it reports Empty and exits | `RegisterSave`, `ReleasePartition`, `MarkEmpty` |
@@ -105,7 +105,7 @@ ahead of the catalogue was destroyed.
 | `GatewayExit` | The host stops a Down Gateway | |
 | `GatewaySwap` | A Gateway swap from the freeze to the exit: a candidate revision is authorized, the marker written, the Registry checkpointed, and the process exits. Allowed while Bootstrapping or Serving, with or without a managed deployment | `RunGatewaySwap`, `AuthorizeGatewayRevision` |
 | `SwapThaw`, `SwapFallback` | The next Gateway thaws the commands and deletes the marker; the supervisor goes back to the deployment's own build when the candidate does not take over | `ResumeGatewaySwap`, Quasar.Host |
-| `GatewayStart` | Start on the flushed state: a plain Gateway consumes the marker and decides Warm or Recovery; a managed one keeps everything on the same generation (respawn), consumes the marker for a new one, or fences the fleet for a recovery. A respawn from a candidate's bundle needs `.grev`; one from the deployment's own bundle clears it. With a swap marker it starts frozen | the constructor, `InitializeManagedDeployment`, `ResumeGatewaySwap` |
+| `GatewayStart` | Start on the flushed state: a plain Gateway consumes the marker and decides Warm or Recovery, or repeats a warm start that no node registered after (`PlainReplay`); a managed one keeps everything on the same generation (respawn), consumes the marker for a new one, or fences the fleet for a recovery. A respawn from a candidate's bundle needs `.grev`; one from the deployment's own bundle clears it. With a swap marker it starts frozen | the constructor, `InitializeManagedDeployment`, `ResumeGatewaySwap` |
 | `HostStart`, `HostRecover` | The cluster is started again (managed: new generation); after a refused generation the Host stops every node and authorizes a recovery start | Quasar, `CLUSTER_START_RECOVERY` |
 
 ## Simplifications and assumptions
@@ -188,46 +188,45 @@ carry no fairness.
 2026-12-09, sdx1 and sdx3 (Linux VMs shared with other TLC runs, so the times are long), TLC 2.19
 (tla2tools v1.7.4), 2 workers, 4 GB heap. Two nodes, one partition, `MaxVersion` 1 in every run.
 Bounds are `MaxKills`, `MaxNodeCrashes`, `MaxHangs`, `MaxStops`, `MaxStarts`, `MaxHandovers`,
-`MaxSwaps`. The 20 CI runs take about 400 s together there, of which `MainSwapLive.cfg` and
-`MainKillLive.cfg` take about two minutes each; the rows not marked CI are the manual runs. The
-state counts of a run that ends at a violation vary from run to run.
+`MaxSwaps`. The 18 CI runs take about 220 s together there, of which `MainSwapLive.cfg` takes about
+two minutes; the rows not marked CI are the manual runs. `MainKillLarge.cfg` and `MainLiveLarge.cfg`
+are from the run before SE-2354, which changed only the plain Gateway. The state counts of a run
+that ends at a violation vary from run to run.
 
 | Configuration | Variant | Bounds | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| `Main.cfg` (CI) | managed | 0, 1, 0, 1, 1, 1, 0 | 11 properties | pass | 959,360, 326,769 | 17 s |
-| `MainKill.cfg` (CI) | managed | 1, 0, 0, 1, 1, 1, 0 | 9 properties | pass | 342,525, 111,125 | 10 s |
-| `MainKillNoLoss.cfg` (CI) | managed | 1, 0, 0, 0, 0, 1, 0 | 11 properties | pass | 1,535, 627 | 2 s |
-| `MainKillLive.cfg` (CI) | managed | 1, 0, 0, 1, 0, 1, 0 | 4 properties | pass | 478,864, 128,238 | 115 s |
-| `MainLive.cfg` (CI) | managed | 0, 1, 0, 1, 0, 0, 0 | 4 properties | pass | 144,631, 48,890 | 39 s |
-| `NoDirtyCheck.cfg` (CI) | managed, `DirtyCheck` off | 0, 0, 1, 1, 1, 0, 0 | WarmNeedsCleanMarker | violated, as expected | 2,224, 1,048 | 4 s |
-| `RespawnClears.cfg` (CI) | managed, `RespawnKeepsState` off | 0, 0, 0, 1, 1, 0, 0 | ProofKept | violated, as expected | 86, 50 | 2 s |
-| `Unmanaged.cfg` (CI) | plain | 0, 1, 0, 1, 1, 0, 0 | 8 properties | pass | 450,313, 145,910 | 17 s |
-| `UnmanagedAdmitsBoot.cfg` (CI) | plain | 0, 0, 0, 0, 0, 0, 0 | AdmitOnlyServing | violated, as expected | violated in the initial state | 2 s |
-| `UnmanagedReplay.cfg` (CI) | plain | 0, 0, 0, 1, 1, 0, 0 | ReplayStable | violated, as expected | 44, 30 | 2 s |
-| `UnmanagedRespawnBoot.cfg` (CI) | plain | 1, 0, 0, 0, 0, 0, 0 | StartReachesServing | violated, as expected | 585, 263 | 4 s |
-| `MainOpenHandover.cfg` (CI) | managed | 0, 1, 1, 1, 1, 1, 0 | CleanMeansNoHandover | violated, as expected | 52,857, 21,364 | 5 s |
-| `UnmanagedKill.cfg` (CI) | plain | 1, 0, 0, 1, 1, 1, 0 | 6 properties | pass | 1,709,916, 471,906 | 41 s |
-| `MainLiveRestart.cfg` (CI) | managed | 0, 0, 0, 1, 1, 0, 0 | 4 properties | pass | 14,050, 5,772 | 11 s |
-| `MainLarge.cfg` | managed | 0, 1, 1, 1, 1, 1, 0 | 11 properties | pass | 15,055,455, 4,846,030 | 306 s |
+| `Main.cfg` (CI) | managed | 0, 1, 0, 1, 1, 1, 0 | 11 properties | pass | 959,360, 326,769 | 6 s |
+| `MainKill.cfg` (CI) | managed | 1, 0, 0, 1, 1, 1, 0 | 9 properties | pass | 342,525, 111,125 | 3 s |
+| `MainKillNoLoss.cfg` (CI) | managed | 1, 0, 0, 0, 0, 1, 0 | 11 properties | pass | 1,535, 627 | 0 s |
+| `MainKillLive.cfg` (CI) | managed | 1, 0, 0, 1, 0, 1, 0 | 4 properties | pass | 478,864, 128,238 | 33 s |
+| `MainLive.cfg` (CI) | managed | 0, 1, 0, 1, 0, 0, 0 | 4 properties | pass | 144,631, 48,890 | 10 s |
+| `NoDirtyCheck.cfg` (CI) | managed, `DirtyCheck` off | 0, 0, 1, 1, 1, 0, 0 | WarmNeedsCleanMarker | violated, as expected | 1,708, 818 | 1 s |
+| `RespawnClears.cfg` (CI) | managed, `RespawnKeepsState` off | 0, 0, 0, 1, 1, 0, 0 | ProofKept | violated, as expected | 212, 117 | 1 s |
+| `Unmanaged.cfg` (CI) | plain | 0, 1, 0, 1, 1, 0, 0 | 9 properties | pass | 450,313, 145,910 | 3 s |
+| `UnmanagedAdmitsBoot.cfg` (CI) | plain | 0, 0, 0, 0, 0, 0, 0 | AdmitOnlyServing | violated, as expected | violated in the initial state | 1 s |
+| `UnmanagedLive.cfg` (CI) | plain | 1, 0, 0, 0, 0, 0, 1 | 3 properties | pass | 3,029, 967 | 1 s |
+| `MainOpenHandover.cfg` (CI) | managed | 0, 1, 1, 1, 1, 1, 0 | CleanMeansNoHandover | violated, as expected | 54,964, 21,954 | 1 s |
+| `UnmanagedKill.cfg` (CI) | plain | 1, 0, 0, 1, 1, 1, 0 | 7 properties | pass | 1,710,854, 468,392 | 9 s |
+| `MainLiveRestart.cfg` (CI) | managed | 0, 0, 0, 1, 1, 0, 0 | 4 properties | pass | 14,050, 5,772 | 2 s |
+| `MainLarge.cfg` | managed | 0, 1, 1, 1, 1, 1, 0 | 11 properties | pass | 15,055,455, 4,846,030 | 86 s |
 | `MainKillLarge.cfg` | managed | 1, 1, 1, 1, 1, 1, 0 | 9 properties | pass | 150,292,944, 45,701,665 | 1108 s |
-| `UnmanagedLarge.cfg` | plain | 0, 1, 1, 1, 1, 1, 0 | 8 properties | pass | 43,223,081, 12,345,674 | 228 s |
+| `UnmanagedLarge.cfg` | plain | 0, 1, 1, 1, 1, 1, 0 | 9 properties | pass | 43,223,081, 12,345,674 | 244 s |
 | `MainLiveLarge.cfg` | managed | 0, 1, 0, 1, 0, 1, 0 | 4 properties | pass | 1,272,055, 369,248 | 108 s |
 | `MainSwap.cfg` (CI) | managed | 0, 0, 0, 1, 1, 1, 1 | 13 properties | pass | 792,975, 205,916 | 6 s |
 | `MainSwapKill.cfg` (CI) | managed | 1, 0, 0, 1, 1, 0, 1 | 11 properties | pass | 444,439, 130,820 | 4 s |
-| `MainSwapLive.cfg` (CI) | managed | 0, 0, 0, 1, 0, 1, 1 | 5 properties | pass | 1,107,284, 248,837 | 117 s |
-| `UnmanagedSwap.cfg` (CI) | plain | 0, 0, 0, 1, 1, 1, 1 | 9 properties | pass | 1,345,465, 335,535 | 8 s |
-| `UnmanagedSwapBoot.cfg` (CI) | plain | 0, 0, 0, 0, 0, 0, 1 | StartReachesServing | violated, as expected | 1,254, 466 | 2 s |
-| `MainSwapNoLoss.cfg` (CI) | managed | 0, 0, 0, 0, 0, 1, 2 | 14 properties | pass | 14,670, 4,082 | 1 s |
+| `MainSwapLive.cfg` (CI) | managed | 0, 0, 0, 1, 0, 1, 1 | 5 properties | pass | 1,107,284, 248,837 | 122 s |
+| `UnmanagedSwap.cfg` (CI) | plain | 0, 0, 0, 1, 1, 1, 1 | 10 properties | pass | 1,326,643, 325,207 | 12 s |
+| `MainSwapNoLoss.cfg` (CI) | managed | 0, 0, 0, 0, 0, 1, 2 | 14 properties | pass | 14,670, 4,082 | 2 s |
 
 The runs that list a number of properties check these:
 
 - `Main.cfg`, `MainLarge.cfg`, `MainKillNoLoss.cfg`: S1 to S10 with S8b, without S4b.
 - `MainKill.cfg`, `MainKillLarge.cfg`: the same without S8 and S8b (see Findings).
-- `Unmanaged.cfg`, `UnmanagedLarge.cfg`: S1 to S6, S8, S8b. `UnmanagedKill.cfg`: S1 to S6.
+- `Unmanaged.cfg`, `UnmanagedLarge.cfg`: S1 to S6, S8, S8b, S9. `UnmanagedKill.cfg`: S1 to S6, S9.
 - `MainLive.cfg`, `MainLiveLarge.cfg`, `MainLiveRestart.cfg`, `MainKillLive.cfg`: L1 to L4.
 - `MainSwap.cfg`: S1 to S12 with S8b, without S4b. `MainSwapNoLoss.cfg`: the same with S13.
-- `MainSwapKill.cfg`: S1 to S7, S9 to S12. `UnmanagedSwap.cfg`: S1 to S6, S8, S8b, S12.
-- `MainSwapLive.cfg`: L1 to L5.
+- `MainSwapKill.cfg`: S1 to S7, S9 to S12. `UnmanagedSwap.cfg`: S1 to S6, S8, S8b, S9, S12.
+- `MainSwapLive.cfg`: L1 to L5. `UnmanagedLive.cfg`: L2, L4 and L5, with a kill and a swap.
 
 Safety configurations use node symmetry; the liveness ones do not.
 
@@ -251,8 +250,7 @@ partition. The model gives these outcomes for a partition, by what was in the lo
 | A stop request | None. The cluster is Serving again and the requester asks again (L1) |
 
 On `main` before SE-2352 a claim, a release and a Begin were not commit points either, and before
-#318 a registration and a Commit were not. The model found three defects there; F1 and F2 are
-fixed, F3 is open:
+#318 a registration and a Commit were not. The model found three defects there, all fixed now:
 
 - **F1, [SE-2352](https://tasks.cometworks.se/tasks/SE-2352)**, fixed. A recovery claim lost in
   the kill let a second node claim the same row at the same generation and load the same save
@@ -269,17 +267,24 @@ fixed, F3 is open:
   Gateway asks the source to capture, so the record survives and reconciliation aborts it and thaws
   the source. The source-side cover of [SE-2328](https://tasks.cometworks.se/tasks/SE-2328) is
   independent of this.
-- **F3, [SE-2354](https://tasks.cometworks.se/tasks/SE-2354)**, low, open. A plain Gateway is set to
-  Bootstrapping at every start and leaves it only at a registration, so after a respawn it stays
-  Bootstrapping while its nodes run (`UnmanagedRespawnBoot.cfg`, L2). It also consumes the marker at
-  once, so a warm start that is restarted becomes a recovery start (`UnmanagedReplay.cfg`, S9). A
-  managed Gateway keeps its state on the same start generation and has neither.
+- **F3, [SE-2354](https://tasks.cometworks.se/tasks/SE-2354)**, low, fixed. A plain Gateway was set
+  to Bootstrapping at every start and left it only at a registration, so after a respawn or a swap
+  it stayed Bootstrapping while its nodes ran (L2 failed). It now turns Serving at the first
+  heartbeat of an Active node. It also consumed the marker at once, so a warm start that was
+  restarted became a recovery start (S9 failed). A plain Gateway still Bootstrapping with a warm
+  start on disk now repeats that start: a registration would have ended Bootstrapping and is a
+  commit point, so no node has run since. Like a managed respawn it does not vouch for the global
+  save (`_startedFromGlobal`). A managed Gateway keeps its state on the same start generation and
+  had neither defect.
 
-The runs that reproduced F1 and F2 (`MainKillTwoCopies`, `MainKillGeneration`, `MainKillRollback`,
-`MainKillFrozen`, `MainKillCleanRunning`, `MainKillFinal`) and the `FlushOwnership` switch are gone;
+The runs that reproduced F1 to F3 (`MainKillTwoCopies`, `MainKillGeneration`, `MainKillRollback`,
+`MainKillFrozen`, `MainKillCleanRunning`, `MainKillFinal`, `UnmanagedRespawnBoot`, `UnmanagedReplay`,
+`UnmanagedSwapBoot`) and the `FlushOwnership` switch are gone; `UnmanagedLive.cfg` checks that a
+plain Gateway reaches Serving after a kill and a swap, and the plain safety runs check S9;
 `MainKill.cfg`, `MainKillNoLoss.cfg`, `MainKillLive.cfg` and `MainKillLarge.cfg` check the
 properties with one kill on `main`. The Registry self-test `ownership-flush` reopens a copy of the
-Registry taken after each of these calls, as a kill leaves it.
+Registry taken after each of these calls, as a kill leaves it; `plain-gateway-restart` and
+`global-save-stands-without-authority` cover F3.
 
 ### A Gateway swap
 
@@ -292,9 +297,9 @@ dead flow left. A stop still reaches Down, the cluster still reaches Serving and
 (`MainSwapLive.cfg`). The candidate's authorization is on disk whenever the candidate runs, also
 after a kill (`MainSwapKill.cfg`, which checks every safety property but S8 and S8b).
 
-A plain Gateway is different: every start sets Bootstrapping, so after a swap it stays there while
-its nodes run (`UnmanagedSwapBoot.cfg`, L2). This is F3, now reached by a planned operation and
-not only by a crash. Its safety properties hold (`UnmanagedSwap.cfg`).
+A plain Gateway sets Bootstrapping at every start, a swap included, and turns Serving again at the
+first heartbeat of an Active node (F3, `UnmanagedLive.cfg`). Its safety properties hold
+(`UnmanagedSwap.cfg`).
 
 ### Not defects
 
