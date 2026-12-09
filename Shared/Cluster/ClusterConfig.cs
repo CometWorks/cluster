@@ -536,6 +536,12 @@ public static class ClusterConfig
         // T-0368: how long a target waits for a carried asteroid it has not generated (or not caught up) yet
         // before it destroys the client's copy and streams its own. "0" restores the immediate fallback.
         ["handover.voxelCarryWaitSeconds"] = "10",
+        // SE-2534: clients running OctahedronMod keep their generated planets and get only the edited 16^3 regions
+        // within voxelRegions.range metres (0 = the world's sync distance), at most voxelRegions.bytesPerSecond each,
+        // instead of the whole saved storage on the reliable channel. "false" sends every client the vanilla payload.
+        ["voxelRegions.enabled"] = "true",
+        ["voxelRegions.range"] = "0",
+        ["voxelRegions.bytesPerSecond"] = "131072",
         // T-0388: a recovery that loads none of its saves' entities (all live elsewhere or stale) releases the empty
         // partition unowned once its empty Final is catalogued, and the registry reaps the row. "false" restores
         // holding it, unreported, until the node's drain releases it.
