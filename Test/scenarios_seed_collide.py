@@ -13,11 +13,18 @@ stray grid far from everything gets a new layout on node-2, under one of node-1'
 that seed is refused. Green: node-1 keeps the seed's members, they get a new partition with a fresh id that the
 registry gives to node-1, and nothing of the seed is purged. Red (the 0.3.11 rule: every fenced partition owned
 elsewhere is purged): the seed's members are closed.
+
+``P3-FENCED-PROBE-EARLY`` (SE-2411) makes the same collision while node-1's Serving is held back by
+CLUSTER_TEST_SERVING_DELAY_MS, which stands in for a long voxel catch-up. The startup-fenced probe must find the
+collision before node-1 is Serving, as it does right after the startup claims. Red (CLUSTER_FENCED_PROBE_AFTER_SERVING=1
+on node-1, main's order since PR 302): the probe waits for Serving, and the refused seed's content sits in the world
+until then.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import time
 
 from scenarios_core import _lines, _owners, _partitions
@@ -29,10 +36,13 @@ CLAIM_DELAY_MS = 90_000   # node-1 holds its startup claims this long after its 
 REHOME_S = 300            # the first registry probe after the claims, then the next membership pass
 
 
-def p3_seed_collide(bench) -> None:
+def _collide(bench, node1_env: dict[str, str] | None = None) -> int | None:
+    """Boots node-2 and wa-1, then node-1 with held startup claims, and makes a stray on node-2 take one of node-1's
+    seed ids. Returns that id, or None."""
     env = bench.cluster.config.node_env_by_id
     env["node-2"] = {**env.get("node-2", {}), "CLUSTER_TEST_MINT_SEED_IDS": "1"}
-    env["node-1"] = {**env.get("node-1", {}), "CLUSTER_TEST_STARTUP_CLAIM_DELAY_MS": str(CLAIM_DELAY_MS)}
+    env["node-1"] = {**env.get("node-1", {}), "CLUSTER_TEST_STARTUP_CLAIM_DELAY_MS": str(CLAIM_DELAY_MS),
+                     **(node1_env or {})}
     bench.start_cluster(nodes=["wa-1", "node-2"])
     bench.cluster.post("/automatic/pause")   # no balancing: every partition stays where it is made
     selftest = bench.cluster.node("node-2", "/self-test?section=fenced-id-collision")
@@ -61,6 +71,11 @@ def p3_seed_collide(bench) -> None:
             collided = partition
             break
     bench.check("a stray's layout on node-2 took a seed id of node-1", collided is not None, f"node-1 seed ids {sorted(mine)}")
+    return collided
+
+
+def p3_seed_collide(bench) -> None:
+    collided = _collide(bench)
     if collided is None:
         return
 
@@ -100,6 +115,32 @@ def p3_seed_collide(bench) -> None:
                 str(owners.get(collided)))
 
 
+SERVING_DELAY_S = 400     # node-1's Serving held this long after its startup claims (the voxel catch-up)
+
+
+def p3_fenced_probe_early(bench) -> None:
+    red = os.environ.get("P3_FENCED_PROBE_RED") == "1"
+    node1 = {"CLUSTER_TEST_SERVING_DELAY_MS": str(SERVING_DELAY_S * 1000)}
+    if red:
+        node1["CLUSTER_FENCED_PROBE_AFTER_SERVING"] = "1"
+    collided = _collide(bench, node1)
+    if collided is None:
+        return
+    fenced = _poll(lambda: _lines(bench, "node-1", rf"startup partition fenced, waiting for recovery: {collided} ")
+                   or None, CLAIM_DELAY_MS / 1000 + 300)
+    bench.check(f"node-1's startup claim of seed {collided} is refused", bool(fenced))
+    pattern = rf"startup-fenced partition id taken by another node's partition \(SE-1461\): {collided}\b"
+    found = _poll(lambda: _lines(bench, "node-1", pattern) or None, 180)
+    serving = _lines(bench, "node-1", r"node Serving: startup claims and voxel catch-up done")
+    bench.record("outcome", {"red": red, "fenced": fenced and fenced[-1][-200:], "probe": found and found[-1][-200:],
+                             "serving": serving[-1:]})
+    bench.check("the startup-fenced probe found the collision while node-1 was not Serving yet",
+                bool(found) and not serving, f"probe {'found' if found else 'not found'} within 180 s of the refusal; "
+                                             f"Serving {'reported' if serving else 'not reported yet'}")
+    bench.exercised(partition=collided, red=red, servingDelaySeconds=SERVING_DELAY_S)
+
+
 SCENARIOS_SEED_COLLIDE = {
     "P3-SEED-COLLIDE": (p3_seed_collide, "SE-1461: a seed whose id another node took keeps its content under a fresh id instead of being purged", "2"),
+    "P3-FENCED-PROBE-EARLY": (p3_fenced_probe_early, "SE-2411: the startup-fenced probe runs after the startup claims, not after a long voxel catch-up", "2"),
 }
