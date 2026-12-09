@@ -138,7 +138,10 @@ def p2_region_link_loss(bench) -> None:
         return {row.get("node", row.get("Node")): str(row.get("state", row.get("State"))) for row in rows}
 
     def handovers() -> int:
-        return len(bench.cluster.get("/registry/handovers/history") or [])
+        # Region moves don't count: once balancing resumes, the region tier may move a unit without players to the
+        # region its owners play from (SE-2195 §6.2), such as node-3's partition 2. The cut did not start that one.
+        moved = int(regions().get("regionMoves") or 0)
+        return len(bench.cluster.get("/registry/handovers/history") or []) - moved
 
     expired = lambda: len(_lines(bench, "gateway", r"lease expired partition="))  # noqa: E731
     before = owners()
