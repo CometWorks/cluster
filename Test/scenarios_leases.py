@@ -32,7 +32,7 @@ def _row(bench, partition: int) -> dict | None:
 
 def p1_self_fence(bench) -> None:
     red = os.environ.get("P1_SELF_FENCE_RED") == "1"
-    cut = bench.cluster.root / "p1-self-fence-cut"
+    cut = bench.cluster.config.root / "p1-self-fence-cut"
     cut.unlink(missing_ok=True)
     env = bench.cluster.config.node_env_by_id
     node1 = {"CLUSTER_TEST_REGISTRY_CUT_FILE": str(cut)}
