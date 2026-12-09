@@ -662,12 +662,10 @@ internal sealed partial class GatewayRegistry
     /// is longer. The node holds its simulation shortly before it runs out (LeaseSelfFence). The live-process hold is
     /// left out: it depends on what the host reports later, so the node cannot count on it.
     ///
-    /// A node on a region host also gets the link-loss window a cut starting now would get (SE-2197), so the region
-    /// nodes keep simulating through a cut as Docs/MultiRegion.md promises: the lease, then the window, which opens at
-    /// the first lapse of the host's nodes, less one heartbeat period for the node that lapsed first. A cut within the
-    /// quiet after a return continues the old window and gets only what is left of it. Not covered: a region node that
-    /// alone goes silent while its host's other nodes are heard is declared Dead one TTL after its lapse (SE-2508),
-    /// before this guarantee runs out.
+    /// A region host's link-loss window is left out as well: the Registry opens it only when no node of the host is
+    /// heard, and a region node cut off on its own while the others are heard is declared Dead one TTL after its lapse
+    /// (SE-2508). The answer cannot know which cut comes, so a region node holds after the TTL like any other and runs
+    /// on when the link is back; the window keeps its partitions meanwhile.
     /// </summary>
     public TimeSpan LeaseGuarantee(string node)
     {
@@ -682,18 +680,6 @@ internal sealed partial class GatewayRegistry
                 TimeSpan held = hold.Remaining(now);
                 if (held > lease)
                     lease = held;
-            }
-            if (current.Host is { } host && RegionLinkHosts.TryGetValue(host, out double seconds))
-            {
-                TimeSpan window = TimeSpan.FromSeconds(seconds);
-                TimeSpan linkLoss =
-                    _state.LinkLoss.TryGetValue(host, out LinkLossWindow? last)
-                    && last is { Resumed: { } back, Expired: false }
-                    && now - back < LinkLossQuiet
-                        ? last.Opened + window - now
-                        : _leaseTtl + window - TimeSpan.FromSeconds(1);
-                if (linkLoss > lease)
-                    lease = linkLoss;
             }
             return lease;
         }
