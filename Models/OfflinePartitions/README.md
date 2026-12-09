@@ -12,7 +12,8 @@ World Authority updates ("ticks") it has been credited with, either by running t
 settlement. That is enough to say "every offline tick is paid exactly once".
 
 The model found two defects on `main` and reproduces
-[SE-2211](https://tasks.cometworks.se/tasks/SE-2211); see [Findings](#findings).
+[SE-2211](https://tasks.cometworks.se/tasks/SE-2211); see [Findings](#findings). The first, F1, is
+fixed ([SE-2338](https://tasks.cometworks.se/tasks/SE-2338)).
 
 ## Sources
 
@@ -20,14 +21,14 @@ The model found two defects on `main` and reproduces
   `Docs/AccountingClock.md`
 - `clustering-plan/Plan/Partitioning.md` §3.6, `Plan/OfflineCallUp.md` §3.1, §3.3, §3.6,
   `Plan/OfflineCompensation.md`
-- `ClusterRegistry/OfflinePartitions.cs`: `TakeOffline`, `FlushOfflineCommit`, `RequestOfflineLoad`,
+- `ClusterRegistry/OfflinePartitions.cs`: `TakeOffline`, `RequireOfferOwner`, `FlushOfflineCommit`, `RequestOfflineLoad`,
   `DirectedOfflineLoads`, `DropOfflineRow`, `SettleOfflineRows`, `HandleOfflineRoutes`;
   `ClusterRegistry/AdminLobby.cs`: `KeepLobbyAwake`, `LobbyPartition`
 - `ClusterRegistry/GatewayRegistry.cs`: `ClaimRecoveries`, `Heartbeat`, `RegisterSave`,
   `ReleaseOwnership`, `ReleasePartition`, `ExpireLeases`, `RegisterNode`
 - `ClusterRegistry/AccountingClock.cs`: `GatewayRegistry.AccountingClock`
 - `Shared/Cluster/PartitionPersistence.Offline.cs`: `BeginOffline`, `ProgressOffline`,
-  `StartOfflinePost`, `FinishOffline`, `AbortOffline`
+  `StartOfflinePost`, `FinishOffline`, `CloseOffline`, `AbortOffline`; `OfflineRefusal.cs`
 - `Shared/Cluster/PartitionPersistence.cs`: `LoadRecovery`, `RegistryLoop`, `Update` (the lost
   ownership queue), `ReleaseFailedRecoveries`, `RecoveryLoading`, `VoxelBehindHoldsClaims`;
   `PartitionPersistence.StagedRecovery.cs`: `AdoptRecovered`, `CompleteRecovery`, `FailRecovery`;
@@ -65,6 +66,7 @@ changed in the code it covers:
 | Lobby partition ([PR 289](https://github.com/CometWorks/cluster/pull/289)): the Gateway refuses to take it offline and requests its load when it finds it offline | A refusal of `RegHandleOffer`, a `Demand`. Finding F5 |
 | SE-2104 ([PR 324](https://github.com/CometWorks/cluster/pull/324)): Gateway swap | Lost answers; the Registry is checkpointed first |
 | SE-2263, SE-2388, SE-2155, SE-2330, SE-2407 | Handover, balancing, the standby World Authority, node control requests and the audit: outside this model |
+| SE-2338 (F1, 2026-12-09): the offer route checks the offering node's ownership first and refuses a node that is not the owner at the offer's generation with `OfflineOwnerLostException`; the node closes its frozen copy on that refusal | `RegHandleOffer` marks such a refusal `lost`, `OfferReturns` closes on it. The `RefusalCloses` switch and `MainRefusedRetry.cfg` are gone; `Main.cfg` checks S1 and S2 |
 
 `Offline.cs` on the node, `TakeOffline`, `RegisterSave` and the accounting clock did not change, so
 F1, F2 and SE-2211 stand as they were. No switch changed and the state space is the same.
@@ -82,7 +84,7 @@ F1, F2 and SE-2211 stand as they were. No switch changed and the state space is 
 | `alive[n]` | Node process | | node process |
 | `copy[n]` | The node's copy: generation, content, and live, blocked (the game thread waits for the clock), or frozen | OfflinePartitions.md "Lifecycle" | `m_partitions`, `m_owned`, `ClusterRuntime.MarkFrozen` |
 | `off[n]` | The offline transition: Asking, Fresh (PR 255 only), Saving, Posting, and its Final | | `m_offlining`, `OfflinePhase` |
-| `offer[n]` | The offline offer on the wire and its answer on the way back | | `POST /registry/partitions/offline`, `OfflineAnswer` |
+| `offer[n]` | The offline offer on the wire and its answer on the way back; `lost` when a refusal says the node is not the owner | | `POST /registry/partitions/offline`, `OfflineAnswer`, `OfflineOwnerLostException` |
 | `wake[n]` | The recovery claim: generation, the save it loads, the wake frame | OfflinePartitions.md "Lifecycle" | `RecoveryClaim`, `m_recoveries`, `RecoveryClaim.OfflineWake` |
 | `ask[n]` | The fresh clock query and its reply | AccountingClock.md | `AccountingClock.ReadFresh`, the `offline-accounting-clock` global query |
 | `hb[n]` | A heartbeat answer on its way back: clock sample and authority generation | AccountingClock.md | `ClusterRuntime.RegistrationHeartbeat` |
@@ -105,8 +107,8 @@ F1, F2 and SE-2211 stand as they were. No switch changed and the state space is 
 | `FreezeNow` | PR 255 only: the freeze, some frames after the sample | `EnsureFresh`, `ReadFresh` |
 | `AskTimeout` | The query or its reply is lost | the 10 s timeout of `GlobalStateChannel.SendCommand` |
 | `SaveCatalogued` | The Final is registered, then the offer is posted. A refused registration aborts | `ProgressOffline`, `RegisterSave`, `StartOfflinePost` |
-| `RegHandleOffer` | The Registry answers the offer: the same row again, a new row, or a refusal | `HandleOfflineRoutes` (its refusals, the lobby partition among them), `TakeOffline` |
-| `OfferReturns` | Accepted: close the entities. Refused: thaw | `FinishOffline`, `AbortOffline` |
+| `RegHandleOffer` | The Registry answers the offer: the same row again, a new row, or a refusal. A refusal to a node that is not the owner at the offer's generation says so (SE-2338) | `HandleOfflineRoutes` (its refusals, the lobby partition among them), `RequireOfferOwner`, `TakeOffline` |
+| `OfferReturns` | Accepted, or refused with the owner lost: close the entities. Refused otherwise: thaw | `FinishOffline`, `CloseOffline` (`OfflineRefusal.Closes`), `AbortOffline` |
 | `OfferLost` | No verdict: ask again with the members frozen | `ProgressOffline`, `OfflineAnswer.Unavailable` |
 | `Demand` | Demand aims a directed load at a node | `RequestOfflineLoad`, `WakeOfflinePartitions`, `RemotePullService`, `KeepLobbyAwake` |
 | `ReqExpires` | The request is not re-asserted for 60 s | `OfflineLoadRequestTtl` |
@@ -166,7 +168,6 @@ F1, F2 and SE-2211 stand as they were. No switch changed and the state space is 
 | --- | --- | --- |
 | `LateReplyIgnored` | `main`: a sample below the committed frame throws | [PR 255](https://github.com/CometWorks/cluster/pull/255) (SE-2211): a late sample of this or an older generation is ignored |
 | `FreshWindow` | `main`: the game thread waits for the sample, then freezes | PR 255 (SE-2202): the sample is fetched ahead and the copy keeps running until the freeze |
-| `RefusalCloses` | `main`: a refused offer thaws | Proposed fix of F1: a refused offer closes the copy when the Registry does not record the node as its owner |
 | `SaveEndsOffline` | `main` | Proposed fix of F2: a save registered by the claimant ends the offline row |
 
 ## Properties
@@ -197,16 +198,15 @@ All runs have 2 nodes, 1 offline transition, 1 load request and at most 1 failed
 
 | Configuration | Bounds and switches | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `Main.cfg` | `main`; 2 ticks, 1 save, 1 node crash, 1 lost answer | S3, S6, S7, S9 hold | 39,810,989, 9,506,343 | 38 s |
-| `Fixed.cfg` | the three fixes; same bounds | S1 to S9 hold | 28,405,684, 6,759,358 | 29 s |
-| `FixedLive.cfg` | the three fixes; 1 tick, no save, 1 node crash, 1 lost answer; no symmetry | L1 to L4 hold | 2,174,178, 583,308 | 59 s |
-| `FixedWaRestart.cfg` | the three fixes; 1 tick, 1 World Authority restart, no crash, nothing lost | S1 to S9 hold | 1,834,782, 433,864 | 3 s |
+| `Main.cfg` | `main`; 2 ticks, 1 save, 1 node crash, 1 lost answer | S1, S2, S3, S6, S7, S9 hold | 39,810,989, 9,506,343 | 38 s |
+| `Fixed.cfg` | the fixes; same bounds | S1 to S9 hold | 28,405,684, 6,759,358 | 29 s |
+| `FixedLive.cfg` | the fixes; 1 tick, no save, 1 node crash, 1 lost answer; no symmetry | L1 to L4 hold | 2,174,178, 583,308 | 59 s |
+| `FixedWaRestart.cfg` | the fixes; 1 tick, 1 World Authority restart, no crash, nothing lost | S1 to S9 hold | 1,834,782, 433,864 | 3 s |
 | `MainLateClockReply.cfg` | `main`; 1 tick | S8 violated (SE-2211) | 428, 227 | 1 s |
-| `MainRefusedRetry.cfg` | `main`; 1 lost answer | S1 violated (F1) | 44,479, 15,001 | 1 s |
 | `MainSaveBeforeReport.cfg` | `main`; 1 save, 1 node crash | S5 violated (F2) | 87,681, 28,882 | 1 s |
 | `MainSkippedTick.cfg` | `main`; 1 tick, 1 save, 1 node crash | S4 violated (F2) | 323,037, 95,534 | 1 s |
 | `BranchFreshWindow.cfg` | `LateReplyIgnored`, `FreshWindow`; 2 ticks | S3 violated (F3) | 22,800, 9,346 | 1 s |
-| `FixedGatewayRestart.cfg` (manual) | the three fixes; `Fixed.cfg` plus 1 Gateway restart | S1 to S9 hold | 70,811,332, 15,313,375 | 66 s |
+| `FixedGatewayRestart.cfg` (manual) | the fixes; `Fixed.cfg` plus 1 Gateway restart | S1 to S9 hold | 70,811,332, 15,313,375 | 66 s |
 
 The passing runs have the state counts of 2026-12-05; a run that ends at a violation stops at a
 different count each time. The CI set takes about two and a quarter minutes here. Not run: a second offline cycle (two
@@ -231,8 +231,13 @@ alike. A's copy lives until its next heartbeat answer, which no longer lists the
 before the retry closes the frozen copy first, so it takes a node cut off from the Gateway for the
 length of B's load. Checked by reading, not on a rig.
 
-Proposed fix, `RefusalCloses`: on a refusal, thaw only when the Registry still records this node as
-the owner at this generation; otherwise close. S1 and S2 then hold.
+Fixed (SE-2338): the offer route asks `RequireOfferOwner` before any other refusal, and a node that
+is not the owner at the offer's generation gets a 409 naming `OfflineOwnerLostException`, also from
+`TakeOffline` when another row stands. `ProgressOffline` then closes the frozen members
+(`CloseOffline`) instead of thawing them; every other refusal still thaws, since the node is still the
+owner then. The decision is made when the Registry handles the offer, which is what the model's
+`lost` flag records. S1 and S2 hold on `main` now; the configuration that showed the violation
+(`MainRefusedRetry.cfg`, 17 steps) is gone, and its bounds pass with the fix.
 
 ### F2. The offline row outlives the paid Final of a wake ([SE-2339](https://tasks.cometworks.se/tasks/SE-2339))
 
@@ -305,12 +310,13 @@ The model shows two more effects of the same exception on `main`, both covered b
 
 On `main` as it is: no double credit (S3), also across node crashes at every stage of the freeze
 and the wake and across a lost offer answer; no backward interval (S6); the node's clock is always
-a durable one (S7, S9), also across a World Authority restart. With the three fixes on, all nine
-safety properties and the four liveness properties hold.
+a durable one (S7, S9), also across a World Authority restart, and since SE-2338 one simulating copy
+(S1) that its node owns (S2). With the remaining fixes switched on, all nine safety properties and
+the four liveness properties hold.
 
 An offline row is loaded on at most one node: the claim is atomic in the Registry, and two
 call-ups or a call-up racing an approach end with one claimant. The only second live copy the model
-finds is F1's.
+found was F1's, fixed now.
 
 ## Handed to other models
 
