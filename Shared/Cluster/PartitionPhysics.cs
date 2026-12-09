@@ -708,9 +708,12 @@ internal static class PartitionPhysics
         MyClusterTree.IMyActivationHandler handler
     )
     {
+        // A static body must never land in a scoped world: the game's unscoped reorder skips
+        // fast worlds, and a static object in one keeps its search from ever converging.
         if (
             !AppliesTo(tree)
             || currentScope.Realm.Partition != 0
+            || handler.IsStaticForCluster
             || handler is not MyPhysicsBody { Entity: { } entity }
         )
             return currentScope;
