@@ -193,3 +193,14 @@ workflow (`.github/workflows/release.yml`) builds and publishes a release only w
 version changes. `Build/fetch-linux-dependencies.sh` downloads the Steam pair and the Linux
 EOS SDK the Gateway build links against, from the latest `linux-dependencies` release. See
 `Docs/Gateway/DeploymentArchive.md`.
+
+## Partition-based physics placement
+
+`physics.partitionWorlds` defaults to `false`. Set it to `true` in the cluster configuration to
+let a node use its current partition membership for Havok placement. A fast ship can travel in a
+separate world while nearby grids keep their existing world. Ordinary partitions can also occupy
+separate worlds, and Havok can create more than one world within a partition.
+
+Placement uses the grids' bounds, even when the partition has an irregular shape. Groups that
+need shared voxel collision or constraints outside the group use native placement. Queries such as
+raycasts can still reach every local world. Clients continue to build their own physics worlds.
