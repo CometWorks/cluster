@@ -15,14 +15,12 @@ CONSTANTS
     MaxNodeCrashes,     \* node process crashes in one behavior
     MaxGatewayCrashes,  \* Gateway (Registry) process crashes in one behavior
     MaxSpuriousFails,   \* reconciliation passes that fail for no visible reason (timeouts)
-    RecoverReleases,    \* TRUE: the SE-2327 fix (cluster PR 308). FALSE: main.
     CaptureFence,       \* TRUE: proposed fix, see README finding F2. FALSE: main.
     MergedCalls         \* TRUE: SE-2221 (multi-region stack): the prepare rides in the import call
                         \* and the release goes out with the target's commit. FALSE: main.
 
 ASSUME /\ MaxTransfers \in Nat /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat
        /\ MaxSpuriousFails \in Nat
-       /\ RecoverReleases \in BOOLEAN
        /\ CaptureFence \in BOOLEAN /\ MergedCalls \in BOOLEAN
 
 VARIABLES
@@ -51,7 +49,7 @@ NoNode == "no node"
 
 NoRec == [state |-> "None", src |-> NoNode, srcEpoch |-> 0, gen |-> 0, dst |-> NoNode,
           dstEpoch |-> 0, reconciled |-> FALSE, claimed |-> FALSE, fenced |-> FALSE]
-GwIdle == [phase |-> "Idle", t |-> 0, clean |-> TRUE]
+GwIdle == [phase |-> "Idle", t |-> 0, clean |-> TRUE, call |-> "thaw"]
 RcIdle == [act |-> "none", t |-> 0, todo |-> <<>>, sent |-> FALSE]
 
 RequestTypes == {"capture", "prepare", "import", "commit", "discard", "thaw", "release"}
@@ -192,6 +190,8 @@ HThaw(m) ==
         /\ Reply(m, TRUE)
         /\ UNCHANGED <<reg, grants, live, tgtT>>
 
+\* An unknown transfer is answered 404, which the cleanup calls take as done (PostCleanup); the
+\* release of a finished handover (PostCommittedWithRetry) never meets one.
 HRelease(m) ==
     LET n == m.to
         t == m.t
@@ -200,7 +200,7 @@ HRelease(m) ==
               THEN /\ srcT' = [srcT EXCEPT ![n][t] = "released"]
                    /\ live' = [live EXCEPT ![n] = 0]
               ELSE UNCHANGED <<srcT, live>>
-        /\ Reply(m, srcT[n][t] \in {"captured", "released"})
+        /\ Reply(m, srcT[n][t] \in {"captured", "released", "none"})
         /\ UNCHANGED <<reg, grants, tgtT, thawedEver>>
 
 \* A request in flight reaches the incarnation it was sent to.
@@ -243,7 +243,7 @@ GwBegin(s, d) ==
                 [NoRec EXCEPT !.state = "Begun", !.src = s, !.srcEpoch = reg.owner.epoch,
                               !.gen = g, !.dst = d, !.dstEpoch = reg.node[d].epoch]])
         /\ nextT' = nextT + 1
-        /\ gw' = [phase |-> "Capture", t |-> t, clean |-> TRUE]
+        /\ gw' = [GwIdle EXCEPT !.phase = "Capture", !.t = t]
         /\ Send("capture", t, s, reg.owner.epoch, g)
         /\ UNCHANGED <<grants, committedEver>>
         /\ GwUnchanged
@@ -347,6 +347,13 @@ GwGiveUpCommitted ==
     /\ UNCHANGED <<reg, grants, msgs, resps, nextT, committedEver>>
     /\ GwUnchanged
 
+\* SourceCleanup: what the flow's cleanup sends the source. A thaw while the row is still the
+\* source's at the handover's generation; once the Registry moved past that copy (its lease expired
+\* and the row was released), a release that closes it (SE-2362).
+SourceCleanup(t) ==
+    LET r == reg.rec[t]
+    IN  IF OwnedAt(r.src, r.srcEpoch, r.gen) THEN "thaw" ELSE "release"
+
 \* Any timeout, error answer or Registry refusal before the commit. The discard is sent only once
 \* the capture was answered ("prepared"); the thaw always ("captured" is set before the call).
 GwFail ==
@@ -354,8 +361,8 @@ GwFail ==
         r == reg.rec[t]
     IN  /\ gw.phase \in {"Capture", "Prepare", "Import", "Commit"}
         /\ IF gw.phase = "Capture"
-              THEN /\ Send("thaw", t, r.src, r.srcEpoch, r.gen)
-                   /\ gw' = [gw EXCEPT !.phase = "CleanThaw"]
+              THEN /\ Send(SourceCleanup(t), t, r.src, r.srcEpoch, r.gen)
+                   /\ gw' = [gw EXCEPT !.phase = "CleanThaw", !.call = SourceCleanup(t)]
               ELSE /\ Send("discard", t, r.dst, r.dstEpoch, r.gen)
                    /\ gw' = [gw EXCEPT !.phase = "CleanDiscard"]
         /\ UNCHANGED <<reg, grants, nextT, committedEver>>
@@ -366,8 +373,8 @@ GwDiscardAcked ==
         r == reg.rec[t]
     IN  /\ gw.phase = "CleanDiscard"
         /\ Answered("discard", t, r.dst, TRUE)
-        /\ Send("thaw", t, r.src, r.srcEpoch, r.gen)
-        /\ gw' = [gw EXCEPT !.phase = "CleanThaw"]
+        /\ Send(SourceCleanup(t), t, r.src, r.srcEpoch, r.gen)
+        /\ gw' = [gw EXCEPT !.phase = "CleanThaw", !.call = SourceCleanup(t)]
         /\ UNCHANGED <<reg, grants, nextT, committedEver>>
         /\ GwUnchanged
 
@@ -381,8 +388,9 @@ GwDiscardFailed ==
         refused == r.claimed \/ r.state = "Committed"
     IN  /\ gw.phase = "CleanDiscard"
         /\ IF already \/ ~refused
-              THEN /\ Send("thaw", t, r.src, r.srcEpoch, r.gen)
-                   /\ gw' = [gw EXCEPT !.phase = "CleanThaw", !.clean = FALSE]
+              THEN /\ Send(SourceCleanup(t), t, r.src, r.srcEpoch, r.gen)
+                   /\ gw' = [gw EXCEPT !.phase = "CleanThaw", !.clean = FALSE,
+                                        !.call = SourceCleanup(t)]
                    /\ IF ~already
                          THEN SetReg(WithRec(t, [fenced |-> TRUE]))
                          ELSE UNCHANGED reg
@@ -396,7 +404,7 @@ GwThawAcked ==
     LET t == gw.t
         r == reg.rec[t]
     IN  /\ gw.phase = "CleanThaw"
-        /\ Answered("thaw", t, r.src, TRUE)
+        /\ Answered(gw.call, t, r.src, TRUE)
         /\ IF gw.clean /\ r.state \in {"Begun", "Active"} /\ OwnedAt(r.src, r.srcEpoch, r.gen)
               THEN SetReg(WithRec(t, [state |-> "Aborted"]))
               ELSE UNCHANGED reg
@@ -454,8 +462,8 @@ ReconcileStart(t, srcReach, tgtReach) ==
         discard == <<Call("discard", d, r.dstEpoch, r.gen)>>
         thaw == IF srcSt = "captured" \/ (CaptureFence /\ srcSt = "none")
                    THEN <<Call("thaw", s, r.srcEpoch, r.gen)>> ELSE <<>>
-        \* main thaws the frozen source of a committed handover whose target is lost (F1)
-        settleSource == IF /\ RecoverReleases /\ srcSt = "captured"
+        \* A copy the Registry moved past is released, not thawed (SE-2327, SE-2362)
+        settleSource == IF /\ srcSt = "captured"
                            /\ (r.state = "Committed" \/ ~genCurrent)
                            THEN <<Call("release", s, r.srcEpoch, r.gen)>> ELSE thaw
         todo == CASE act = "abort" ->
