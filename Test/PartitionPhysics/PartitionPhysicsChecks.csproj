@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../ClusterNodePlugin/ClusterNodePlugin.csproj" AdditionalProperties="RunPostBuildEvent=Never" />
+    <Reference Include="Sandbox.Game" HintPath="$(Dedicated64Dir)Sandbox.Game.dll" Private="False" />
+    <Reference Include="VRage.Math" HintPath="$(Dedicated64Dir)VRage.Math.dll" Private="False" />
+    <Reference Include="VRage.Library" HintPath="$(Dedicated64Dir)VRage.Library.dll" Private="False" />
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>Dedicated64Dir</_Parameter1>
+      <_Parameter2>$(Dedicated64Dir)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>
