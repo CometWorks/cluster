@@ -4499,10 +4499,12 @@ internal sealed partial class PartitionPersistence
                 KeyValuePair<ulong, uint>[] owned;
                 lock (m_owned)
                     owned = m_owned.ToArray();
-                KeyValuePair<ulong, uint>[] pendingClaims = m_claimedPending
-                    .ToArray()
-                    .Where(pending => owned.All(o => o.Key != pending.Key))
-                    .ToArray();
+                // SE-2342: every pending claim, also one of a partition this node still holds an older copy of. The
+                // partition's lease can lapse while the node's does not (two heartbeats renew them), and the replication
+                // loop then claims the partition back. Left out of the report, that claim lapsed in turn and the next
+                // claimant loaded the partition while this node still simulated the old copy. Reported, it is renewed,
+                // the copy stays (the row is this node's) and the load adopts its entities (create-if-absent).
+                KeyValuePair<ulong, uint>[] pendingClaims = m_claimedPending.ToArray();
                 // T-0354: what a queued claim or topology apply makes this node's once the registry has applied it.
                 KeyValuePair<ulong, uint>[] expected = m_apply
                     .Expected()

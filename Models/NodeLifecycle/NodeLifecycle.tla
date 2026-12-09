@@ -22,14 +22,13 @@ CONSTANTS
     MaxSpawnFails,      \* spawns that fail before the node registers
     MaxCloses,          \* nodes closed by a rotation, a drain or an operator
     MaxStalls,          \* long passes that hold the Registry's lock (SE-2298)
-    MaxGen,             \* state constraint: the partition's generation stays at or below this
-    StaleCopyFence      \* TRUE: proposed fix, see README finding F2. FALSE: main.
+    MaxGen              \* state constraint: the partition's generation stays at or below this
 
 ASSUME /\ TTL \in Nat /\ TTL >= 2
        /\ MaxCrashes \in Nat /\ MaxFaults \in Nat /\ MaxStallKills \in Nat /\ MaxCuts \in Nat
        /\ MaxGatewayCrashes \in Nat /\ MaxSpawnFails \in Nat /\ MaxCloses \in Nat
        /\ MaxStalls \in Nat
-       /\ MaxGen \in Nat /\ StaleCopyFence \in BOOLEAN
+       /\ MaxGen \in Nat
 
 VARIABLES
     rnode,      \* Registry: node -> its row: epoch, state and the age of its lease
@@ -217,20 +216,18 @@ Refused(n) == ~Accepted(n, epoch[n]) \/ rnode[n].state = "Dead"
 \* The ownership heartbeat (RegistryLoop): renews the node lease and the lease of the partition
 \* the node reports at the row's generation. Its answer releases the hold, tells the node that it
 \* is Closed, and names the partitions the Registry has for it: a live copy of a partition that
-\* is not among them is discarded, a pending claim that is not the row's is dropped.
-\* main compares the live copy by partition id only, and neither reports nor judges a pending claim
-\* of a partition it holds a copy of. With StaleCopyFence both are compared by generation.
+\* is not among them is discarded (by partition id), a pending claim that is not the row's is
+\* dropped. Every pending claim is reported and judged, also one of a partition the node still holds
+\* an older copy of (SE-2342): the copy stays while the row is the node's, and the load adopts it.
 PBeat(n) ==
     /\ proc[n] \in Registered /\ mode[n] \in Beating /\ Reach(n)
     /\ IF Refused(n)
           THEN /\ proc' = [proc EXCEPT ![n] = "Exiting"]
                /\ UNCHANGED <<rnode, rpart, live, claim, hold, quiet, recheck>>
           ELSE LET mine == OwnedBy(n, epoch[n])
-                   reported == IF StaleCopyFence \/ live[n] = 0
-                                  THEN {live[n], claim[n]} \ {0} ELSE {live[n]}
-                   keepLive == mine /\ (StaleCopyFence => rpart.gen = live[n])
-                   keepClaim == (mine /\ rpart.gen = claim[n])
-                                    \/ (~StaleCopyFence /\ live[n] > 0)
+                   reported == {live[n], claim[n]} \ {0}
+                   keepLive == mine
+                   keepClaim == mine /\ rpart.gen = claim[n]
                IN  /\ rnode' = [rnode EXCEPT ![n].age = 0]
                    /\ rpart' = IF mine /\ rpart.gen \in reported
                                   THEN [rpart EXCEPT !.age = 0] ELSE rpart
@@ -311,8 +308,8 @@ CloseNode(n) ==
 (* Ownership: recovery claims, loads, saves, drain *)
 
 \* ClaimRecoveries and ClaimPartition (the replication loop and the startup claim): an Active node
-\* is given the row unless a live owner holds it. On main the node does not look at what it holds
-\* itself; with StaleCopyFence it closes an older copy of the partition when the claim is granted.
+\* is given the row unless a live owner holds it. An older copy the node still holds of the
+\* partition stays: the claim is reported and renewed until the load adopts the copy (SE-2342).
 \* A node may hold its recovery claims back (at capacity; its voxel replica behind the World
 \* Authority, SE-2326, for a bounded time). Claim carries no fairness, so that is a behavior here.
 Claim(n) ==
@@ -323,8 +320,7 @@ Claim(n) ==
     /\ ~OwnerLive
     /\ rpart' = [node |-> n, epoch |-> epoch[n], gen |-> rpart.gen + 1, age |-> 0]
     /\ claim' = [claim EXCEPT ![n] = rpart.gen + 1]
-    /\ live' = [live EXCEPT ![n] = IF StaleCopyFence THEN 0 ELSE @]
-    /\ UNCHANGED <<rnode, gwUp, stall, backoff, proc, epoch, hold, quiet, mode, recheck, link>>
+    /\ UNCHANGED <<rnode, gwUp, stall, backoff, proc, epoch, live, hold, quiet, mode, recheck, link>>
     /\ UNCHANGED Budgets
 
 \* The game thread loads the claimed partition from its newest save. Entities it still has from
@@ -600,16 +596,14 @@ HoldBeforeRelease ==
         (proc[n] = "Up" /\ mode[n] = "ok" /\ live[n] > 0 /\ ~hold[n] /\ ~Reach(n))
             => OwnedBy(n, epoch[n])
 
-\* S6. A node simulates the partition only as the Registry's owner at that generation: a node
-\* whose lease was given away has stopped. This is what the Handover model assumes.
+\* S6. A node simulates the partition only as the Registry's owner, at the generation of its copy
+\* or of its own pending claim that will adopt the copy: a node whose lease was given away has
+\* stopped. This is what the Handover model assumes.
 RegistryKnowsLive ==
-    \A n \in Nodes : Simulating(n) => OwnedAt(n, epoch[n], live[n])
+    \A n \in Nodes : Simulating(n) => OwnedBy(n, epoch[n]) /\ rpart.gen \in {live[n], claim[n]}
 
 \* S7. At most one node simulates the partition.
 OneSimulating == Cardinality({n \in Nodes : Simulating(n)}) <= 1
-
-\* S8. A node is never granted a claim of the partition while it still holds a copy of it.
-NoClaimOverCopy == \A n \in Nodes : ~(live[n] > 0 /\ claim[n] > 0)
 
 \* S9. A node that never lost its link, never froze or stuck and was not stall-killed is not
 \* declared Dead: a long pass in the Registry does not kill the nodes whose heartbeats waited behind

@@ -412,6 +412,7 @@ internal static partial class SelfTest
         ("lease-stall-shield", TestLeaseStallShield),
         ("lease-self-fence", TestLeaseSelfFence),
         ("lease-lapse-final", TestLeaseLapseIsFinal),
+        ("claim-over-copy", TestClaimOverCopy),
         ("archive-retention", TestArchiveRetention),
         ("archive-retention-guards", TestArchiveRetentionGuards),
         ("archive-retention-first-sight", TestArchiveRetentionFirstSight),
