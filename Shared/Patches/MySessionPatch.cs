@@ -16,10 +16,14 @@ namespace Shared.Patches;
 [HarmonyPatch(typeof(MySession))]
 public static class MySessionPatch
 {
+    // SE-2340: a node that may have lost its lease skips the update (MySessionSeams.ClusterHoldSimulation).
     [HarmonyPrefix]
     [HarmonyPatch(nameof(MySession.Update), new[] { typeof(MyTimeSpan) })]
-    private static void BeforeUpdate(MySession __instance, out (int Frame, long Sun) __state) =>
+    private static bool BeforeUpdate(MySession __instance, out (int Frame, long Sun) __state)
+    {
         __state = (__instance.GameplayFrameCounter, AccountingClock.SunTicks(__instance));
+        return MySessionSeams.ClusterHoldSimulation?.Invoke() != true;
+    }
 
     // SessionClockPatch.Postfix: slew the node's session clock to the WA clock plus the admin time-of-day offset.
     [HarmonyPostfix]
