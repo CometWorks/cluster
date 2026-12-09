@@ -68,6 +68,9 @@ internal sealed record PartitionInfo(
     // that predates the field.
     [property: JsonPropertyName("npc")] NpcGrid[]? Npc = null,
     [property: JsonPropertyName("remoteUsers")] ulong[]? RemoteUsers = null,
+    // SE-2195: the top owners of the partition's grids as [steamId, pcu] rows (at most 4), for region
+    // affinity (Plan/MultiRegion.md §6.1). Null from a node that predates the field.
+    [property: JsonPropertyName("owners")] ulong[][]? Owners = null,
     // SE-2483: the partition's costliest members by measured cost (partition.costTop, default 10), costliest first.
     // Null from a node that predates the field.
     [property: JsonPropertyName("cost")] MemberCost[]? Cost = null,
