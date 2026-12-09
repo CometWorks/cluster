@@ -227,29 +227,29 @@ a little from run to run.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `Main.cfg` | Sync, Change and Saga, 1 nc, 1 wc, 1 WA swap | S1 to S6 hold | 3,345,095, 373,375 | 4 s |
-| `MainSagaTimeout.cfg` | Sync, Saga, 1 nc, 1 wc, 1 timeout | S1 to S6 hold | 1,943,448, 215,929 | 3 s |
-| `MainChangeTimeout.cfg` | Sync, Change, 1 nc, 1 wc, 1 WA swap, 1 timeout, SE-2333 | S1 to S6 hold | 477,345, 59,969 | 4 s (sdx2, 2 workers, 2026-12-09) |
+| `Main.cfg` | Sync, Change and Saga, 1 nc, 1 wc, 1 WA swap | S1 to S6 hold | 3,603,480, 404,161 | 28 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
+| `MainSagaTimeout.cfg` | Sync, Saga, 1 nc, 1 wc, 1 timeout | S1 to S6 hold | 2,303,729, 257,719 | 17 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
+| `MainChangeTimeout.cfg` | Sync, Change, 1 nc, 1 wc, 1 WA swap, 1 timeout, SE-2333 | S1 to S6 hold | 590,760, 74,665 | 7 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
 | `MainTradeTwoWinners.cfg` | Sync, Trade | S4 violated (by design, SE-1525) | 6, 3 | 1 s |
 | `MainGatewayRestartLost.cfg` | Sync, Change, 1 wc, 1 Gateway restart, before SE-2414 | S5 violated (F5, the documented part) | 1,023, 325 | 1 s |
 | `MainGatewayRestartDiverges.cfg` | same | S2 violated (F5) | 3,867, 857 | 2 s |
 | `MainGatewayRestartWindow.cfg` | `MainGatewayRestartLost.cfg` with `Rejournal` | S5 violated (the WA dies before it appended again) | 2,351, 544 | 2 s |
-| `MainGatewayRestartFixed.cfg` | Sync, Change and Saga, 1 nc, 1 wc, 1 Gateway restart, `Rejournal`, no WA crash in the window | S1 to S6 hold | 3,552,166, 367,273 | 25 s |
+| `MainGatewayRestartFixed.cfg` | Sync, Change and Saga, 1 nc, 1 wc, 1 Gateway restart, `Rejournal`, no WA crash in the window | S1 to S6 hold | 3,843,245, 399,284 | 28 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
 | `AsyncTwoWinners.cfg` | Async, Change | S4 violated (by design, SE-2223) | 6, 3 | 1 s |
 | `AsyncClawback.cfg` | Async, Change | S7 violated (the clawback trace) | 1,007, 203 | 1 s |
-| `Async.cfg` | Async, Change and Trade, 1 nc, 1 wc, 1 WA swap | S1, S2, S3, S5, S6 hold | 11,115,435, 1,069,067 | 12 s |
+| `Async.cfg` | Async, Change and Trade, 1 nc, 1 wc, 1 WA swap | S1, S2, S3, S5, S6 hold | 11,404,275, 1,100,393 | 82 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
 | `AsyncFailOpenLost.cfg` | Async, Change, 1 wc, 1 fail-open answer | S5 violated (F2, accepted) | 1,406, 499 | 1 s |
 | `AsyncReplayDiverges.cfg` | same | S2 violated (F2) | 2,943, 867 | 1 s |
-| `AsyncGatewayRestartFixed.cfg` | Async, Change and Trade, 1 nc, 1 wc, 1 Gateway restart, `Rejournal`, no WA crash in the window | S1, S2, S3, S5, S6 hold | 12,168,168, 1,076,829 | 62 s |
-| `MainLive.cfg` | Sync, Change and Saga, 1 nc, 1 timeout | L1, L2 hold | 1,684,223, 195,538 | 130 s (sdx2, 2 workers, 2026-12-09, with SE-2333) |
-| `AsyncLive.cfg` | Async, Change and Trade, 1 nc | L1, L2 hold | 1,865,155, 188,830 | 24 s |
+| `AsyncGatewayRestartFixed.cfg` | Async, Change and Trade, 1 nc, 1 wc, 1 Gateway restart, `Rejournal`, no WA crash in the window | S1, S2, S3, S5, S6 hold | 12,520,325, 1,111,470 | 83 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
+| `MainLive.cfg` | Sync, Change and Saga, 1 nc, 1 timeout | L1, L2 hold | 2,040,283, 238,630 | 146 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
+| `AsyncLive.cfg` | Async, Change and Trade, 1 nc | L1, L2 hold | 1,917,059, 194,766 | 98 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
 | `MainLiveWaCrash.cfg` (manual) | `MainLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 20,822,285, 2,273,404 | 1259 s (sdx2, 2 workers, 2026-12-09, with SE-2333) |
 | `AsyncLiveWaCrash.cfg` (manual) | `AsyncLive.cfg` with 1 wc and 1 WA swap | L1, L2 hold | 22,230,377, 2,138,054 | 279 s |
 | `AsyncLiveRetiredId.cfg` | `AsyncLive.cfg` without `FailedIdRestarts` (node control) | violates L3 `Completes` (SE-2499) | 202,904, 33,398 | 3 s |
-| `AsyncLiveRetiredIdFixed.cfg` | the same with `WaFinishesPayments` (PR 365) | S1-S6, L3 hold | 2,547,639, 263,674 | 35 s |
+| `AsyncLiveRetiredIdFixed.cfg` | the same with `WaFinishesPayments` (PR 365) | S1-S6, L3 hold | 10,620,647, 1,087,528 | 404 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
 | `AsyncLiveSameIdNoWait.cfg` | `AsyncLive.cfg` with `WaFinishesPayments`, the same id restarts, without `SameIdReconcile` | S1-S6, L3 hold | 4,468,593, 448,326 | 63 s |
 | `MainLiveRetiredId.cfg` | Sync, Saga, 1 nc, 1 timeout, without `FailedIdRestarts` | violates L3 `Completes` (SE-2499) | 191,880, 33,904 | 3 s |
-| `MainLiveRetiredIdFixed.cfg` | the same with `WaFinishesPayments` (PR 365) | S1-S6, L3 hold | 2,106,521, 246,724 | 32 s |
+| `MainLiveRetiredIdFixed.cfg` | the same with `WaFinishesPayments` (PR 365) | S1-S6, L3 hold | 9,768,381, 1,122,014 | 394 s (sdx2, 2 workers, 2026-12-09, on cluster#412) |
 | `MainLiveSameIdNoWait.cfg` | Sync, Saga, `WaFinishesPayments`, the same id restarts, without `SameIdReconcile` | violates S5 `SettledIsCharged`: what the report protects | 66,990, 16,752 | 2 s |
 | `MainLiveSameIdReconcileNoRecharge.cfg` | the same with `SameIdReconcile` (PR 365 before 95f7f345) | violates S5 `SettledIsCharged` in 11 steps: the WA finishes while the id is down, then the same id restarts on its own data root | 185,283, 44,370 | 10 s |
 | `MainLiveSameIdReconcile.cfg` | the same with `ReportRecharges` (PR 365 at 95f7f345) | S1-S6, L3 hold | 12,224,745, 1,393,992 | 310 s |
