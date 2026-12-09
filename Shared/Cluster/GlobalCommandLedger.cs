@@ -120,6 +120,15 @@ internal static class GlobalCommandLedger
     private static GlobalCommandResult Conflict() =>
         new(false, string.Empty, "Operation ID was reused with a different payload");
 
+    /// <summary>The place in the ledger of the result kept for <paramref name="operationId"/>; 0 when it keeps none.</summary>
+    public static long OrderOf(string subsystem, Guid operationId)
+    {
+        lock (Sync)
+            return Results.TryGetValue(new Key(subsystem, operationId), out Stored stored)
+                ? stored.Order
+                : 0;
+    }
+
     /// <summary>
     /// <paramref name="order"/>: every result up to it is in <paramref name="ledger"/>, and no handler ran while
     /// <paramref name="capture"/> did, so the state those results describe is in <paramref name="value"/> too.

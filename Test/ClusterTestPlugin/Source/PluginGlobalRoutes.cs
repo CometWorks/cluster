@@ -97,6 +97,32 @@ internal static class PluginGlobalRoutes
                 );
             }
         );
+        // GET /plugin-global-saved?op=GUID[&async=1] - wait up to 15 s until a global save holds the command's outcome for
+        // op (UntilGlobalCommandSavedAsync). {code}. Use async=1, so the wait does not hold the control listener meanwhile.
+        TestRoutes.Add(
+            "GET",
+            "/plugin-global-saved",
+            context =>
+            {
+                string operation = TestRoutes.Query(context, "op");
+                object Saved() =>
+                    new
+                    {
+                        code = PluginCluster
+                            .ForPlugin(PluginStorageRoutes.OwnId())
+                            .UntilGlobalCommandSavedAsync(
+                                Command,
+                                Guid.Parse(operation),
+                                TimeSpan.FromSeconds(15)
+                            )
+                            .GetAwaiter()
+                            .GetResult()
+                            .Code.ToString(),
+                    };
+                if (!TestRoutes.StartAsync(context, operation, Saved))
+                    TestRoutes.Json(context, 200, Saved());
+            }
+        );
         // GET /plugin-global-save?op=GUID[&ms=N] - SE-865: with ms, start waiting up to N ms for a recoverable global save
         // that holds all the World Authority did so far, as a plugin asks for it. {node, code}: null while it waits. Never
         // waits here: this thread also serves the WA's global saves to the nodes, so waiting would hold the save back.

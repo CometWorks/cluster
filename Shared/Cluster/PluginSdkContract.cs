@@ -16,7 +16,7 @@ internal static class PluginSdkContract
 
     // Raise when the cluster starts to use PluginSdk API added in a later contract.
     internal const int Major = 1;
-    internal const int Minor = 1;
+    internal const int Minor = 4;
 
     internal static string Required => Major + "." + Minor;
 

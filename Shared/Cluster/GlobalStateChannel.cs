@@ -525,6 +525,7 @@ public static class GlobalStateChannel
             ApplyAuthorityQueue();
             RetryPendingPublishes();
             ReleaseHeldResponses();
+            GlobalSaveWaits.Instance.Update();
             return;
         }
         ApplyReplicaQueue();
@@ -571,6 +572,7 @@ public static class GlobalStateChannel
                 heldResponses = HeldResponses.Count,
                 heldResponsesTotal = m_heldTotal,
                 heldResponsesDropped = m_heldDropped,
+                saveWaits = GlobalSaveWaits.Instance.Count,
                 durableLedgerOrder = GlobalCommandLedger.DurableOrder,
                 journal = GlobalCommandJournal.Status(),
                 // T-0154: LiteNetLib packets still queued on the gateway link (channel 0, ordered =
@@ -1037,25 +1039,6 @@ public static class GlobalStateChannel
         }
     }
 
-    /// <summary>
-    /// SE-865: done once a recoverable global save holds the ledger up to <paramref name="order"/>, on the same terms as a
-    /// held answer: a fenced World Authority never finishes it, and neither does one that dies first. At once when this
-    /// World Authority writes no saves, so there is nothing to wait for.
-    /// </summary>
-    internal static Task UntilDurable(long order)
-    {
-        if (!ClusterRuntime.GlobalSavesPersist || GlobalCommandLedger.IsDurable(order))
-            return Task.CompletedTask;
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (Sync)
-        {
-            HeldResponses.Add(new HeldResponse(order, null, Done: done));
-            m_heldTotal++;
-        }
-        ClusterRuntime.RequestGlobalSave();
-        return done.Task;
-    }
-
     /// <summary>An answer covered by a ledger order up to <paramref name="order"/> is held, waiting for a save to be recoverable.</summary>
     internal static bool HoldsResponsesThrough(long order)
     {
@@ -1107,11 +1090,6 @@ public static class GlobalStateChannel
             return;
         foreach (HeldResponse held in ready)
         {
-            if (held.Done != null)
-            {
-                held.Done.TrySetResult();
-                continue;
-            }
             Envelope envelope = held.Response;
             bool failedOpen =
                 held.Journal?.State == GlobalCommandJournal.EntryState.Queued
@@ -1465,8 +1443,7 @@ public static class GlobalStateChannel
         long Order,
         Envelope Response,
         GlobalCommandJournal.Entry Journal = null,
-        double HeldAt = 0,
-        TaskCompletionSource Done = null
+        double HeldAt = 0
     );
 
     private sealed class SubsystemState

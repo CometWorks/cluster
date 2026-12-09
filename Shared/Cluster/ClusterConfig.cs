@@ -66,6 +66,12 @@ public static class ClusterConfig
         // SE-1346, read by the WORLD AUTHORITY: seconds between its Periodic global saves (default 60). Tests set a few
         // seconds so global save retention can be watched without waiting minutes. Read per check, so a change applies at once.
         ["wa.globalSaveSeconds"] = "60",
+        // Read by the WORLD AUTHORITY: plugins waiting for a global save (cluster.global-save, UntilGlobalCommandSavedAsync;
+        // GlobalSaveWaits). At most saveWaits wait at once, each at most saveWaitSeconds (a wait past either answers
+        // Unavailable), and the saves they ask for come no sooner than saveWaitSpacingSeconds after the last one.
+        ["wa.saveWaits"] = "16",
+        ["wa.saveWaitSeconds"] = "30",
+        ["wa.saveWaitSpacingSeconds"] = "10",
         // SE-1382, read by the WORLD AUTHORITY every 2 s: one heap dump (dotnet-dump readable) when its managed heap first passes
         // heapDumpMb, and exit 6 when it passes heapLimitMb, so Host restarts it before it takes the host's memory. Its heap is
         // 1.2-1.7 GB in a 100-trader soak; the one that grew to 67 GB froze the host. 0 = off.
