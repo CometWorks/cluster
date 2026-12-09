@@ -74,8 +74,12 @@ Lapsed(n) == Leased(n) /\ rnode[n].age >= TTL
 
 \* RequireNode: the request names the current incarnation.
 Current(n, e) == rnode[n].epoch = e /\ rnode[n].state # "None"
+\* SE-2343: RequireNode also refuses an incarnation whose lease lapsed and was not swept yet, as it
+\* refuses a Dead one. The sweep's own rules decide (a held lease, the start-up hold and a late sweep
+\* that will shield the leases do not lapse); here the lease ages only while the Registry runs.
+Accepted(n, e) == Current(n, e) /\ ~Lapsed(n)
 \* RequireRegularActiveNode
-ActiveAt(n, e) == Current(n, e) /\ rnode[n].state = "Active"
+ActiveAt(n, e) == Accepted(n, e) /\ rnode[n].state = "Active"
 
 OwnedBy(n, e) == rpart.node = n /\ rpart.epoch = e
 OwnedAt(n, e, g) == OwnedBy(n, e) /\ rpart.gen = g
@@ -208,7 +212,7 @@ Kill(n) ==
 (* Heartbeats *)
 
 \* What a heartbeat answered with 409 does: the incarnation is fenced, it discards and exits.
-Refused(n) == ~Current(n, epoch[n]) \/ rnode[n].state = "Dead"
+Refused(n) == ~Accepted(n, epoch[n]) \/ rnode[n].state = "Dead"
 
 \* The ownership heartbeat (RegistryLoop): renews the node lease and the lease of the partition
 \* the node reports at the row's generation. Its answer releases the hold, tells the node that it
@@ -296,7 +300,7 @@ StallKill(n) ==
 
 \* CloseNode, and every other way to Closed: rotation, a reported save failure, the stall drain.
 CloseNode(n) ==
-    /\ Serving /\ rnode[n].state = "Active"
+    /\ Serving /\ rnode[n].state = "Active" /\ ~Lapsed(n)
     /\ closes < MaxCloses
     /\ closes' = closes + 1
     /\ rnode' = [rnode EXCEPT ![n].state = "Closed"]
@@ -337,7 +341,7 @@ Load(n) ==
 \* RegisterSave accepts a save of the row's owner at the row's generation, from an incarnation
 \* that is current and neither Dead nor Empty.
 SaveAccepted(n) ==
-    /\ Current(n, epoch[n]) /\ rnode[n].state \notin {"Dead", "Empty"}
+    /\ Accepted(n, epoch[n]) /\ rnode[n].state \notin {"Dead", "Empty"}
     /\ OwnedAt(n, epoch[n], live[n])
 
 \* A refused save registration is the other way a running node learns that its copy is stale:
@@ -355,7 +359,7 @@ SaveRefused(n) ==
 DrainRelease(n) ==
     /\ proc[n] = "Closed" /\ mode[n] = "ok" /\ Reach(n)
     /\ live[n] > 0
-    /\ Current(n, epoch[n]) /\ rnode[n].state # "Dead"
+    /\ Accepted(n, epoch[n]) /\ rnode[n].state # "Dead"
     /\ OwnedAt(n, epoch[n], live[n])
     /\ rpart' = Released(rpart)
     /\ live' = [live EXCEPT ![n] = 0]
@@ -367,7 +371,7 @@ DrainRelease(n) ==
 MarkEmpty(n) ==
     /\ proc[n] = "Closed" /\ mode[n] = "ok" /\ Reach(n)
     /\ live[n] = 0 /\ claim[n] = 0
-    /\ rnode' = IF Current(n, epoch[n]) /\ rnode[n].state = "Closed" /\ ~OwnedBy(n, epoch[n])
+    /\ rnode' = IF Accepted(n, epoch[n]) /\ rnode[n].state = "Closed" /\ ~OwnedBy(n, epoch[n])
                    THEN [rnode EXCEPT ![n].state = "Empty"] ELSE rnode
     /\ proc' = [proc EXCEPT ![n] = "Exiting"]
     /\ UNCHANGED <<rpart, gwUp, stall, backoff, epoch, live, claim, hold, quiet, mode, recheck, link>>

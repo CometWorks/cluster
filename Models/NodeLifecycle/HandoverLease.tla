@@ -22,14 +22,13 @@ CONSTANTS
     LateImportFence,    \* TRUE: the SE-2235 fix (cluster PR 263). FALSE: main.
     RecoverReleases,    \* TRUE: proposed fix, see README finding F1. FALSE: main.
     CaptureFence,       \* TRUE: proposed fix, see README finding F2. FALSE: main.
-    MaxCuts,            \* cuts of a node's link to the Gateway in one behavior
-    LapseIsFinal        \* TRUE: a lapsed lease is Dead at once, no renewal (NodeLifecycle F3)
+    MaxCuts             \* cuts of a node's link to the Gateway in one behavior
 
 ASSUME /\ MaxTransfers \in Nat /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat
        /\ MaxSpuriousFails \in Nat
        /\ LateImportFence \in BOOLEAN /\ RecoverReleases \in BOOLEAN
        /\ CaptureFence \in BOOLEAN
-       /\ MaxCuts \in Nat /\ LapseIsFinal \in BOOLEAN
+       /\ MaxCuts \in Nat
 
 VARIABLES
     reg,            \* the Registry's durable state: ownership row, node rows, handover records
@@ -582,12 +581,12 @@ Expired(r, n) ==
                            ELSE @]
 
 \* The Registry's clock passes the lease of a node that stopped or is cut off. A node that runs
-\* and is reachable keeps its lease. With LapseIsFinal a lapsed lease is a Dead node at once, for
-\* every reader: there is no time between the lapse and the sweep.
+\* and is reachable keeps its lease. A lapsed lease is a Dead node at once, for every reader: there
+\* is no time between the lapse and the sweep (SE-2343, RequireNode refuses a lapsed lease).
 LeaseLapse(n) ==
     /\ ~alive[n] \/ cut[n]
     /\ reg.node[n].epoch = epoch[n] /\ reg.node[n].state = "Active" /\ reg.node[n].lease
-    /\ SetReg(IF LapseIsFinal THEN Expired(reg, n) ELSE [reg EXCEPT !.node[n].lease = FALSE])
+    /\ SetReg(Expired(reg, n))
     /\ stopped' = [stopped EXCEPT ![n] = alive[n]]
     /\ UNCHANGED <<alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes, cut, cuts>>
     /\ EnvUnchanged
@@ -651,12 +650,12 @@ Heal(n) ==
 
 \* The ownership heartbeat of a node that was cut off is answered: a lapsed lease that was not
 \* swept yet is live again, a copy the Registry no longer has as the node's is closed (as in
-\* FencedPurge), and a node that had stopped by itself runs on. With LapseIsFinal there is no
-\* lapsed lease to renew: the node is Dead and Fence409 ends it.
+\* FencedPurge), and a node that had stopped by itself runs on. There is no lapsed lease to renew
+\* (SE-2343): the node is Dead and Fence409 ends it.
 Beat(n) ==
     /\ alive[n] /\ ~cut[n]
     /\ reg.node[n].epoch = epoch[n] /\ reg.node[n].state = "Active"
-    /\ IF reg.node[n].lease THEN stopped[n] ELSE ~LapseIsFinal
+    /\ reg.node[n].lease /\ stopped[n]
     /\ SetReg([reg EXCEPT !.node[n].lease = TRUE])
     /\ live' = [live EXCEPT ![n] =
                     IF ~Frozen(n) /\ reg.owner # [node |-> n, epoch |-> epoch[n], gen |-> @]

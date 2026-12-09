@@ -54,7 +54,7 @@ code (`main` at `4d84a7d`) keeps three partial views instead:
 | Ready → Closed | `CloseNode` (rotation, operator), a save failure reported in a heartbeat, a simulation stall of 45 s | `CloseNode`, `Heartbeat` |
 | Closed → Empty | The node posts `nodes/empty` once it holds nothing; the Registry requires Closed and no row | `MarkEmpty`, `RegistryLoop` |
 | Empty → Terminating → Gone | The node exits by itself (exit watchdog, 60 s); the slot's incumbent is marked `Kill` and the executor reports `Gone` | `MarkEmpty`, `ArmExitWatchdog`, `ApplyExecutorObservations` |
-| Ready or Closed → Suspect → Ready | No Suspect state. A node whose lease lapsed stays Active or Closed until the next sweep, and a heartbeat that arrives first renews the lease | `ExpireLeases`, `Heartbeat` |
+| Ready or Closed → Suspect → Ready | No Suspect state. A node whose lease lapsed stays Active or Closed until the next sweep, but since SE-2343 every request reads it as Dead (`RequireNode`, 409), unless the sweep would keep the lease: a held lease, the start-up hold, a sweep late enough to shield the leases | `ExpireLeases`, `RequireNode`, `LeaseLapsed` |
 | Suspect → Dead | The sweep (once per second) marks every Active or Closed node with a lapsed lease Dead and releases its rows in the same pass | `ExpireLeases` |
 | Dead → end, epoch retired | The row stays Dead until the node id registers again, which replaces the row at epoch + 1 | `RegisterNode` |
 
@@ -62,7 +62,7 @@ Where the documents and the code differ, the model follows the code:
 
 | Document | Code |
 | --- | --- |
-| §3.2: a Suspect node gets no new partitions and no handovers | There is no Suspect state. `RequireRegularActiveNode` checks the state, not the lease, so a node whose lease lapsed but was not swept yet is still given a recovery claim (finding F3) and accepted as a handover target |
+| §3.2: a Suspect node gets no new partitions and no handovers | There is no Suspect state. Before SE-2343 `RequireRegularActiveNode` checked the state, not the lease, so a node whose lease lapsed but was not swept yet was still given a recovery claim (finding F3) and accepted as a handover target. Now `RequireNode` refuses it like a Dead node |
 | §4.3: one heartbeat per second renews the node lease and, piggybacked, the lease of every partition | Two heartbeats on two threads post to the same route. The registration heartbeat (`Liveness = true`) renews the node lease only. The persistence heartbeat renews the node lease and the lease of every partition it reports at the row's generation |
 | §4.4: no heartbeat for `suspectAfter` (3 s) is Suspect, for `leaseTTL` (10 s) is Dead | Only the lease TTL exists: 10 s in `GatewayRegistry`, 15 s as the launcher's default (`CLUSTER_LEASE_TTL_SECONDS`). A transport disconnect changes nothing by itself |
 | §4.4: a simulation stall of 15 s closes the node, of 60 s kills it | 45 s and 90 s (`SimulationStallDrain`, `SimulationStallKill`), longer while the node loads recoveries |
@@ -167,7 +167,9 @@ the epoch and the generation of each one and a renewal that arrives late only ma
 | Constant | `FALSE` | `TRUE` |
 | --- | --- | --- |
 | `StaleCopyFence` | `main` | Proposed fix of F2: the node closes an older copy of a partition when it is granted a claim of it, and the heartbeat compares copies and claims by generation |
-| `LapseIsFinal` (`HandoverLease.tla` only) | `main` | Proposed fix of F3: a lapsed lease is a Dead node at once, for every reader |
+
+The fix of F3 (SE-2343, formerly the switch `LapseIsFinal`) is no switch: `Accepted` in NodeLifecycle,
+`LeaseLapse` and `Beat` in `HandoverLease.tla`.
 
 ## Properties
 
@@ -218,15 +220,15 @@ version) with these changes, and nothing else:
   answers no probe, cannot register, claim or be purged, and runs on.
 - `LeaseLapse` applies to a stopped node or a cut one. Handover had "a node whose lease lapsed has
   stopped" here.
-- `Beat`: the heartbeat of a reachable node is answered. A lapsed lease that was not swept yet is
-  live again, and a copy the Registry no longer has as the node's is closed.
+- `Beat`: the heartbeat of a reachable node is answered, and a copy the Registry no longer has as
+  the node's is closed. A node whose lease lapsed is Dead already, so `Fence409` answers it.
 - `Fence409`: a reachable node whose incarnation is Dead or replaced at the Registry discards what
   it holds and exits.
 - `stopped[n]`: a cut-off node has stopped simulating when its lease lapses, and runs on after
   `Beat` (SE-2340). This is S6 of NodeLifecycle taken as given.
-- `LapseIsFinal`: with the switch, a lapsed lease is a Dead node at once (lapse and sweep are one
-  step), so no reader sees a Suspect node and no heartbeat renews a lapsed lease. This is the fix
-  suggested for F3.
+- A lapsed lease is a Dead node at once (lapse and sweep are one step), so no reader sees a Suspect
+  node and no heartbeat renews a lapsed lease. This was the switch `LapseIsFinal` and is the fix of
+  F3 (SE-2343).
 
 `diff ../Handover/Handover.tla HandoverLease.tla` shows them. The configurations have the three
 fixes of the Handover model switched on, so what they find comes from the lease. When
@@ -250,6 +252,7 @@ the changes in between adds or removes a transition of the model; the maps above
 | PR 313, SE-2388; PR 327, SE-2407; PR 284, SE-2263 | Saturated node shed; duplicate audit's releasing grace; handover waits for the voxel cuts | Balancing, the audit and the handover are outside this model |
 | SE-2298 | A sweep that comes half a TTL or more late renews the leases that were live at the previous sweep for one TTL before it expires anything | `RegistryStall` and `RegistryStallEnd` (F5) |
 | SE-2344 | The registry hold sets at half the named lease without an answer, as well as on a timeout | `HoldAfter == TTL \div 2`; `HoldLate.cfg` is gone |
+| SE-2343 | `RequireNode` refuses a node whose lease lapsed and was not swept yet, by the sweep's own rules (holds, start-up hold, a late sweep shields) | `Accepted`; `ActiveAt`, `Refused`, `SaveAccepted`, `DrainRelease`, `MarkEmpty` and `CloseNode` use it, and S3 `GrantToLive` is checked in every configuration that checks S2. `LapseIsFinal`, `MainSuspectGrant.cfg` and `HandoverSelfFence.cfg` are gone |
 | SE-2340 | The self-fence: a regular node skips its session update once its last answered ownership heartbeat is the lease less 1 s old, after a frame gap of 30 s until a heartbeat sent after it is answered, and from a 409 until it exits. The heartbeat answer names the lease (`LeaseMilliseconds`) | `SelfFenced`, `recheck`, `GameStall`; `StallKill` needs a node whose frames the Registry has not seen move. The `SelfFence` switch and `MainZombie.cfg`, `MainTwoCopies.cfg`, `HandoverMain.cfg` are gone; `FixedStallKill.cfg` is `StallKill.cfg` and passes |
 
 The four findings below were read again at `4d84a7d`: the code they rest on is unchanged.
@@ -274,35 +277,35 @@ the new rows are from that busy host. The shield is on `main` since PR 339, so i
 Run again on 2026-12-09 for SE-2340 (sdx1, Linux, TLC 2.19, 2 workers, 4 GB heap, the host shared with
 other sessions): 15 of 15 CI runs as expected. The self-fence is on in every configuration, so the
 `main` rows below are `main` with SE-2340; the rows whose counts changed carry the new ones and times
-from sdx1.
+from sdx1. Run again for SE-2344 and SE-2343 (same host): 12 of 12 CI runs as expected, and the
+table has those counts. Before SE-2343, `MainSuspectGrant.cfg` violated S3 (1,867 generated, 475
+distinct states) and `HandoverSelfFence.cfg` violated the Handover model's S4 (81,050, 28,043).
 
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| `Main.cfg` (CI) | 2, 1; 1, 1, 1, 1, 0, 0, 0, 0 | `main` | S1, S2, S4 | pass | 2,846,782, 459,470 | 13 s |
-| `Fixed.cfg` (CI) | 3, 2; 1, 1, 0, 1, 0, 0, 0, 1 | `StaleCopyFence` | S1, S2, S4, S6, S7, S8 | pass | 8,017,111, 1,555,411 | 60 s |
-| `Hold.cfg` (CI) | 2, 1; 1, 0, 0, 1, 1, 0, 1, 0 | `StaleCopyFence` | S5 | pass | 1,987,007, 412,806 | 2 s |
-| `MainSelfClaim.cfg` (CI) | 2, 1; 0, 1, 0, 0, 0, 0, 0, 0 | `main` | S8 | violated | 804, 227 | 2 s |
-| `MainSuspectGrant.cfg` (CI) | 2, 1; 0, 1, 0, 0, 0, 0, 0, 0 | `main` | S3 | violated | 1,867, 475 | 1 s |
-| `SelfFenceSelfClaim.cfg` (CI) | 3, 2; 0, 1, 0, 1, 0, 0, 0, 0 | `main` | S7 | violated | 142,437, 29,404 | 7 s |
-| `StallKill.cfg` (CI) | 3, 2; 0, 1, 1, 0, 0, 0, 0, 0 | `StaleCopyFence` | S1, S6, S7 | pass | 13,747, 2,612 | 4 s |
-| `MainLive.cfg` (CI) | 2, 1; 1, 0, 0, 0, 0, 0, 1, 0 | `main` | L1 to L5 | pass | 47,109, 9,697 | 3 s |
-| `FixedLive.cfg` (CI) | 3, 2; 1, 0, 0, 1, 0, 0, 0, 0 | `StaleCopyFence` | L1 to L5 | pass | 128,764, 26,274 | 4 s |
-| `Stall.cfg` (CI) | 2, 1; 1, 0, 0, 0, 1, 0, 1, 2 | `main` | S1, S2, S4, S9 | pass | 937,916, 216,737 | 6 s |
-| `StallTtl4.cfg` (CI) | 4, 1; 0, 0, 0, 0, 1, 0, 1, 2 | `main` | S1, S2, S4, S9 | pass | 286,430, 72,602 | 3 s |
+| `Main.cfg` (CI) | 2, 1; 1, 1, 1, 1, 0, 0, 0, 0 | `main` | S1 to S4 | pass | 3,037,992, 492,787 | 12 s |
+| `Fixed.cfg` (CI) | 3, 2; 1, 1, 0, 1, 0, 0, 0, 1 | `StaleCopyFence` | S1 to S4, S6, S7, S8 | pass | 7,458,691, 1,481,208 | 31 s |
+| `Hold.cfg` (CI) | 2, 1; 1, 0, 0, 1, 1, 0, 1, 0 | `StaleCopyFence` | S5 | pass | 2,242,284, 466,951 | 9 s |
+| `MainSelfClaim.cfg` (CI) | 2, 1; 0, 1, 0, 0, 0, 0, 0, 0 | `main` | S8 | violated | 765, 221 | 1 s |
+| `SelfFenceSelfClaim.cfg` (CI) | 3, 2; 0, 1, 0, 1, 0, 0, 0, 0 | `main` | S7 | violated | 136,163, 28,386 | 2 s |
+| `StallKill.cfg` (CI) | 3, 2; 0, 1, 1, 0, 0, 0, 0, 0 | `StaleCopyFence` | S1, S6, S7 | pass | 14,262, 2,712 | 1 s |
+| `MainLive.cfg` (CI) | 2, 1; 1, 0, 0, 0, 0, 0, 1, 0 | `main` | L1 to L5 | pass | 46,993, 9,697 | 9 s |
+| `FixedLive.cfg` (CI) | 3, 2; 1, 0, 0, 1, 0, 0, 0, 0 | `StaleCopyFence` | L1 to L5 | pass | 113,074, 22,988 | 18 s |
+| `Stall.cfg` (CI) | 2, 1; 1, 0, 0, 0, 1, 0, 1, 2 | `main` | S1 to S4, S9 | pass | 937,392, 216,737 | 5 s |
+| `StallTtl4.cfg` (CI) | 4, 1; 0, 0, 0, 0, 1, 0, 1, 2 | `main` | S1 to S4, S9 | pass | 426,959, 102,453 | 3 s |
 | `StallLive.cfg` | 2, 1; 1, 0, 0, 0, 0, 0, 1, 1 | `main` | L1 to L5 | pass | 321,544, 75,961 | 38 s |
-| `MainLarge.cfg` | 2, 1; 1, 1, 1, 1, 1, 1, 1, 0 | `main` | S1, S2, S4 | pass | 391,198,304, 66,498,612 | 236 s |
-| `FixedLarge.cfg` | 3, 2; 1, 1, 0, 1, 1, 1, 1, 1 | both fixes | S1, S2, S4, S6, S7, S8 | pass | 585,780,325, 110,099,596 | 1,747 s (6 workers, 8 GB) |
+| `MainLarge.cfg` | 2, 1; 1, 1, 1, 1, 1, 1, 1, 0 | `main` | S1 to S4 | pass | 391,198,304, 66,498,612 | 236 s |
+| `FixedLarge.cfg` | 3, 2; 1, 1, 0, 1, 1, 1, 1, 1 | both fixes | S1 to S4, S6, S7, S8 | pass | 585,780,325, 110,099,596 | 1,747 s (6 workers, 8 GB) |
 
 The combined model (`HandoverLease.tla`): two nodes, one transfer, one node crash, one Gateway
 crash, one spurious failure, one cut, the three Handover fixes on.
 
 | Configuration | Lease switches | Checks (Handover's numbering) | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- |
-| `HandoverSelfFence.cfg` (CI) | none | S4 | violated | 81,050, 28,043 | 7 s |
-| `HandoverFixed.cfg` (CI) | `LapseIsFinal` | S1 to S4, S6 | pass | 12,574,142, 2,539,716 | 226 s |
-| `HandoverStagedCopy.cfg` (CI) | `LapseIsFinal` | S5 | violated | 248,411, 80,734 | 10 s |
+| `HandoverFixed.cfg` (CI) | none | S1 to S4, S6 | pass | 12,574,142, 2,539,716 | 65 s |
+| `HandoverStagedCopy.cfg` (CI) | none | S5 | violated | 234,705, 76,250 | 2 s |
 
-The CI set is 15 runs (2026-12-09) and took about 40 s here before SE-2298 (about 3 min on the busy host after it). The state counts of the runs that end in a
+The CI set is 12 runs (2026-12-09, SE-2343) and took about 40 s here before SE-2298 (about 3 min on the busy host after it). The state counts of the runs that end in a
 violation vary a little between runs, and so do the length and the steps of their traces.
 
 `TTL = 2` is the smallest lease that tells "lapsed" from "one heartbeat late". The runs that check
@@ -371,13 +374,22 @@ Code: `GatewayRegistry.ClaimRecoveries`, `PartitionPersistence.ReplicationLoop` 
 
 ### F3. A node whose lease lapsed is still given partitions (S3)
 
-Ticket: [SE-2343](https://tasks.cometworks.se/tasks/SE-2343), low priority
+Ticket: [SE-2343](https://tasks.cometworks.se/tasks/SE-2343), fixed
 
-`MainSuspectGrant.cfg` (11 steps): a node frozen for longer than the TTL resumes and claims the
-released partition before a heartbeat of it arrives or the sweep runs. `RequireRegularActiveNode`
-checks the state, not the lease, and the code has no Suspect state. If the sweep comes first the
-node is Dead and the claim is released again. NodeLifecycle has no switch for it: S3 fails in every
-variant, S2 holds. The combined check shows a second consequence and has the switch `LapseIsFinal`.
+`MainSuspectGrant.cfg` (11 steps), before the fix: a node frozen for longer than the TTL resumes and
+claims the released partition before a heartbeat of it arrives or the sweep runs.
+`RequireRegularActiveNode` checked the state, not the lease, and the code has no Suspect state. If
+the sweep came first the node was Dead and the claim was released again. S3 failed in every
+variant, S2 held. The combined check showed a second consequence (below).
+
+The fix (SE-2343): `RequireNode` refuses a node whose lease lapsed, as it refuses a Dead one, and
+the sweep's own rules decide what lapsed: a lease held by a network window or the live-process hold,
+any lease in the start-up hold of a restarted Gateway, and every lease when the next sweep will
+shield them (it comes half a TTL late by both clocks, SE-2298) are not lapsed. The simulation stall
+kill stays the sweep's. In the model this is `Accepted`; S3 now holds in `Main`, `Fixed`, `Stall`,
+`StallTtl4` and the large runs, and `MainSuspectGrant.cfg` is gone. Self-test `lease-lapse-final`:
+a lapsed, unswept node's heartbeat, claim and recovery claim are refused while a live node's are
+answered, and a node silent through a Gateway restart or a late sweep is answered.
 
 ### F4. The hold can come after the lease with a short TTL (S5)
 
@@ -419,27 +431,28 @@ later.
 `HandoverMain.cfg` (5 steps), before SE-2340: the owner is cut off, its lease lapses and is swept,
 another node recovers the partition, and both simulate. This is F1 seen from the Handover model.
 
-`HandoverSelfFence.cfg` (12 steps), the self-fence without `LapseIsFinal`: reconciliation finds the source of an
+`HandoverSelfFence.cfg` (12 steps), the self-fence before SE-2343: reconciliation finds the source of an
 unsettled handover unreachable with a lapsed lease and decides to recover. Before it releases the
 row, the source's heartbeat arrives ahead of the sweep and renews the lease, and the source runs
 on. `AbandonReconciliation` then releases the row of a node that simulates, which loses the row
 until its next heartbeat. The window is the time between a lapse and the next sweep (up to 1 s),
 and it is the second consequence of F3: `Heartbeat` renews a lapsed lease that other readers
-already took as gone. Added to [SE-2343](https://tasks.cometworks.se/tasks/SE-2343).
+already took as gone. Fixed with F3 by [SE-2343](https://tasks.cometworks.se/tasks/SE-2343), and
+`HandoverSelfFence.cfg` is gone.
 
-`HandoverFixed.cfg`, the self-fence and `LapseIsFinal`: S1 to S4 and S6 of the Handover model hold
-with one node crash, one Gateway crash, one spurious failure and one cut.
+`HandoverFixed.cfg`, the self-fence and a lapse that is final: S1 to S4 and S6 of the Handover model
+hold with one node crash, one Gateway crash, one spurious failure and one cut.
 
-`HandoverStagedCopy.cfg` (13 steps), same switches: Handover's S5 (`NoCopyAfterThaw`) does not
+`HandoverStagedCopy.cfg` (13 steps), the same model: Handover's S5 (`NoCopyAfterThaw`) does not
 hold. A target that is cut off after its import keeps the imported copy. Reconciliation takes the
 target as gone, thaws the source and aborts. The copy stays on a node that is Dead at the Registry
 until that node is fenced or killed, and it cannot be promoted (S3 holds, `Commit` needs an Active
 target). It is one more thing a node of F1 holds on to, and not filed separately.
 
-Without `LapseIsFinal` the model also promotes that copy (S3 fails): the target would have to stay
-lapsed and unswept while the source runs on, stops and lapses in turn, which takes a TTL. The sweep
-runs once per second, and a held lease counts as live for reconciliation, so the code does not
-allow it as far as it was read.
+Before SE-2343 the model also promoted that copy (S3 failed): the target had to stay lapsed and
+unswept while the source ran on, stopped and lapsed in turn, which takes a TTL. The sweep runs once
+per second, and a held lease counts as live for reconciliation, so the code did not allow it as far
+as it was read; now the model does not either.
 
 ### Found while reading, outside the model
 
