@@ -2723,8 +2723,13 @@ def p2_wa_change_timeout(bench) -> None:
     The caller gets an exception, so the change must not stand. Before the fix the command was sent once under a new
     id and nothing asked again, so the WA applied it later anyway (the WaLedger model's MainLateDebit trace). Here the
     WA holds the debit, then the transfer, for 7 s on its game thread. Each time the node's call must fail, and the
-    node's journal must ask again under the same id and undo it, leaving both accounts as they were."""
+    node's journal must ask again under the same id and undo it, leaving both accounts as they were. With
+    wa.asyncCommands (SE-2193) a node settles a change on its outbox and never waits, so the scenario turns it off."""
     _wa_cluster(bench)
+    bench.record("config-blocking", bench.cluster.handover_config({"wa.asyncCommands": "false"}))
+    _require(bench, "node-1 sends blocking WA commands (wa.asyncCommands=false)",
+             _poll(lambda: ((_try(bench, "node-1", "/config") or {}).get("values") or {}).get("wa.asyncCommands")
+                   == "false", 30))
     selftest = _try(bench, "node-1", "/self-test?section=banking-unanswered") or {}
     bench.check("node self-test banking-unanswered (late debit, credit and transfer undone, refused retry, lost answer)",
                 selftest.get("ok") is True and selftest.get("ran") == ["banking-unanswered"], json.dumps(selftest)[:300])
