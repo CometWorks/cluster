@@ -2718,6 +2718,54 @@ def p2_wa_store_timeout(bench) -> None:
     bench.exercised(credit=credit, reserve=reserve, asyncReserve=late, delayMs=STORE_WA_DELAY_MS)
 
 
+def p2_wa_change_timeout(bench) -> None:
+    """SE-2333: a plain balance change or transfer the World Authority answers after the node's 5 s command timeout.
+    The caller gets an exception, so the change must not stand. Before the fix the command was sent once under a new
+    id and nothing asked again, so the WA applied it later anyway (the WaLedger model's MainLateDebit trace). Here the
+    WA holds the debit, then the transfer, for 7 s on its game thread. Each time the node's call must fail, and the
+    node's journal must ask again under the same id and undo it, leaving both accounts as they were. With
+    wa.asyncCommands (SE-2193) a node settles a change on its outbox and never waits, so the scenario turns it off."""
+    _wa_cluster(bench)
+    bench.record("config-blocking", bench.cluster.handover_config({"wa.asyncCommands": "false"}))
+    _require(bench, "node-1 sends blocking WA commands (wa.asyncCommands=false)",
+             _poll(lambda: ((_try(bench, "node-1", "/config") or {}).get("values") or {}).get("wa.asyncCommands")
+                   == "false", 30))
+    selftest = _try(bench, "node-1", "/self-test?section=banking-unanswered") or {}
+    bench.check("node self-test banking-unanswered (late debit, credit and transfer undone, refused retry, lost answer)",
+                selftest.get("ok") is True and selftest.get("ran") == ["banking-unanswered"], json.dumps(selftest)[:300])
+    owner, other = (base + random.randrange(1000000) for base in (923330000000000000, 933330000000000000))
+    for account, balance in ((owner, 1000), (other, 0)):
+        _post(bench, "node-1", f"/banking-test-create?ownerId={account}&balance={balance}")
+    _require(bench, "the accounts exist at the WA and in node-1's replica",
+             _poll(lambda: _wa_balance(bench, owner) == 1000 and _wa_balance(bench, other) == 0
+                   and _balances(bench, owner, 1000, ("node-1",)), HANDOVER_TIMEOUT))
+
+    def late(kind: str, path: str) -> dict:
+        _post(bench, "wa-1", f"/banking-test-delay?ownerId={owner}&ms={STORE_WA_DELAY_MS}")
+        started = time.monotonic()
+        answer = _try(bench, "node-1", path, method="POST")
+        seconds = time.monotonic() - started
+        # Past the WA's hold, the retry and the undo; then the balances must stay put.
+        reached = _poll(lambda: (_wa_balance(bench, owner), _wa_balance(bench, other)) == (1000, 0),
+                        STORE_WA_DELAY_MS / 1000 + 20)
+        first = (_wa_balance(bench, owner), _wa_balance(bench, other))
+        time.sleep(3)
+        result = {"answer": answer, "seconds": round(seconds, 2), "reached": bool(reached), "balances": first,
+                  "later": (_wa_balance(bench, owner), _wa_balance(bench, other))}
+        bench.record(f"change-timeout-{kind.lower()}", result)
+        bench.check(f"the {kind} call failed at the node (no answer within its 5 s timeout)", answer is None, json.dumps(result))
+        bench.check(f"a late {kind} does not stand: 1000 and 0, as before the call",
+                    result["balances"] == (1000, 0) and result["later"] == (1000, 0), json.dumps(result))
+        bench.check(f"node-1's journal asked again and undid the {kind} (applied=True undone=True)",
+                    bool(_lines(bench, "node-1", rf"banking command settled kind={kind} operation=\S+ owner={owner} .*"
+                                                 rf"applied=True undone=True")))
+        return result
+
+    change = late("Change", f"/banking-test-change?ownerId={owner}&amount=-300")
+    transfer = late("Transfer", f"/banking-test-transfer?from={owner}&to={other}&amount=300")
+    bench.exercised(change=change, transfer=transfer, delayMs=STORE_WA_DELAY_MS)
+
+
 def p2_wa_respawn_points(bench) -> None:
     """SE-1150: one bad respawn point no longer costs a node its whole list at the World Authority. On
     octahedron-test a medbay in an overfilled room reported an oxygen level just above 1 for 12 minutes; the WA
@@ -3618,6 +3666,8 @@ SCENARIOS_WA = {
     "P2-WA-ECON": (p2_wa_econ, "WA-2 economy: store, trade, contracts, PCU ledger, grid transfer", "3"),
     "P2-WA-STORE-TIMEOUT": (p2_wa_store_timeout, "SE-1226: a store payment leg the WA answers after the node's timeout is "
                                                  "settled once, never paid and refunded both", "3"),
+    "P2-WA-CHANGE-TIMEOUT": (p2_wa_change_timeout, "SE-2333: a balance change or transfer the WA answers after the node's "
+                                                   "timeout is undone, as its caller was told it failed", "3"),
     "P2-MOD-LASER-GPS": (p2_mod_laser_gps, "SE1-0226, SE1-0235: a laser links by GPS to a laser on another node, which points back", "3"),
     "P2-MOD-01": (p2_mod_01, "cross-node IGC unicast and broadcast, no leak to other nodes", "3"),
     "P2-MOD-02": (p2_mod_02, "IGC in flight across a handover: WA buffering, order preserved", "3"),

@@ -25,16 +25,12 @@ CONSTANTS
     Replication,    \* TRUE: the newest save of a partition is copied to a second holder
     ClockSkew,      \* TRUE: every node has its own cluster clock. FALSE: one clock
     ClockTies,      \* TRUE: two stamps can be equal. FALSE: every stamp moves the clock on
-    GenCuts,        \* TRUE: the fix of SE-2332, the cover is cut by generations.
-                    \* FALSE: main, by cluster time
     Bodies,         \* the entities of Ents that are player bodies: they can die
     MaxDestroys,    \* grids closed by something other than the cluster (Hangar, grinder, delete)
     MaxDeaths,      \* bodies that die: out of the census, not saved, not closed
     MaxDrains,      \* a drain's release of a memberless partition
-    DeadBodyCounts, \* TRUE: the fix of SE-2458, a dead body does not keep a partition its
+    DeadBodyCounts  \* TRUE: the fix of SE-2458, a dead body does not keep a partition its
                     \* last member left from its empty Final. FALSE: main
-    FrozenStoreRefused  \* TRUE: nothing destroys a grid of a partition frozen for a handover
-                    \* (SE-2466). FALSE: main, the Hangar does not check the frozen mark
 
 VARIABLES
     owner,      \* registry: partition -> ownership row [node, gen]; gen 0 = id not in use
@@ -78,12 +74,14 @@ Producing(p) == {i \in 1..Len(lineage) : \E o \in lineage[i].outs : o[1] = p}
 OutGen(l, p) == (CHOOSE o \in l.outs : o[1] = p)[2]     \* SplitOutputGeneration
 IsTransfer(l) == l.src # 0
 
-(* Where a save and a lineage record stand in a partition's history. main   *)
-(* reads the cluster time the node stamped; GenCuts reads the generations.  *)
-SavePos(s) == IF GenCuts THEN s.gen ELSE s.time
-LinPos(i, p) == IF GenCuts THEN OutGen(lineage[i], p) ELSE lineage[i].time
-\* The bound under which an input of record i is read: "before the operation".
-InputBound(i, in) == IF GenCuts THEN in[2] + 1 ELSE lineage[i].time
+(* Where a save and a lineage record stand in a partition's history: by     *)
+(* generation, never by the cluster time a node stamped (SE-2332). The      *)
+(* stamps stay in the records, and the clocks may skew and tie, but no cut  *)
+(* reads them.                                                              *)
+SavePos(s) == s.gen
+LinPos(i, p) == OutGen(lineage[i], p)
+\* The bound under which an input <<P, g>> of a record is read: saves of P up to g.
+InputBound(in) == in[2] + 1
 
 \* GatewayRegistry.Newest: the newest reachable save of p before `until`.
 Newest(S, p, until) == NewestOf({s \in SavesOf(S, p) : SavePos(s) < until /\ Reachable(s)})
@@ -96,7 +94,7 @@ Cover(S, p, until, filter) ==
     ELSE
         LET newest == Newest(S, p, until)
             splits == {i \in Producing(p) : lineage[i].kind = "S" /\ LinPos(i, p) < until}
-            \* OrderByDescending(ClusterTime).FirstOrDefault(): the latest; on a tie the first one
+            \* OrderByDescending(OutputGeneration).FirstOrDefault(): the latest
             split == IF splits = {} THEN 0
                      ELSE CHOOSE i \in splits : \A j \in splits :
                             \/ j = i \/ LinPos(j, p) < LinPos(i, p)
@@ -110,13 +108,13 @@ Cover(S, p, until, filter) ==
                        THEN {in \in lineage[split].ins : in[1] = p}
                        ELSE lineage[split].ins
             viaSplit == IF anchor = NoSave /\ split # 0
-                        THEN UNION {Cover(S, in[1], InputBound(split, in),
+                        THEN UNION {Cover(S, in[1], InputBound(in),
                                           lineage[split].mem[p] \cap filter) : in \in parents}
                         ELSE {}
             merges == {i \in Producing(p) : /\ lineage[i].kind = "M"
                                             /\ LinPos(i, p) > after
                                             /\ LinPos(i, p) < until}
-            viaMerges == UNION {UNION {Cover(S, in[1], InputBound(m, in), filter)
+            viaMerges == UNION {UNION {Cover(S, in[1], InputBound(in), filter)
                                        : in \in {x \in lineage[m].ins : x[1] # p}} : m \in merges}
         IN (IF anchor = NoSave THEN {} ELSE {<<anchor, filter>>}) \cup viaSplit \cup viaMerges
 
@@ -167,11 +165,11 @@ Owns(n, p) == /\ up[n] /\ ~fenced[n]
 (* ClusterClock: a node's estimate of the Gateway clock. It never runs      *)
 (* backwards, and two nodes can disagree (it is slewed up to 2 s of error). *)
 Stamped(n, t) ==    \* the clock after a record was stamped t
-    IF ClockTies \/ GenCuts THEN clk
+    IF ClockTies THEN clk
     ELSE [m \in Nodes |-> IF m = n \/ ~ClockSkew THEN Max(clk[m], t + 1) ELSE clk[m]]
 
 Tick(n) ==
-    /\ (ClockSkew \/ ClockTies) /\ ~GenCuts      \* GenCuts reads no time: the clocks stand still
+    /\ ClockSkew \/ ClockTies
     /\ clk[n] < MaxTime
     /\ clk' = [m \in Nodes |-> IF m = n \/ ~ClockSkew THEN clk[m] + 1 ELSE clk[m]]
     /\ UNCHANGED <<owner, retired, lineage, saves, nparts, world, gone, reqs,
@@ -190,7 +188,7 @@ Capture(n, p, kind) ==
     /\ clk[n] <= MaxTime
     /\ LET copy == live[n][p] IN
         /\ reqs' = reqs \cup {[p |-> p, gen |-> copy.gen, seq |-> copy.seq + 1, kind |-> kind,
-                               time |-> IF GenCuts THEN 0 ELSE clk[n], mem |-> copy.mem,
+                               time |-> clk[n], mem |-> copy.mem,
                                node |-> n]}
         /\ live' = [live EXCEPT ![n][p].seq = copy.seq + 1]
     /\ clk' = Stamped(n, clk[n])
@@ -226,7 +224,7 @@ Replicate(s, n) ==
                    up, fenced, reach, clk, topo, cnt>>
 
 \* PartitionMembership.NextChangeTime: the clock, but strictly after the node's previous change.
-ChangeTime(n) == IF GenCuts THEN 0 ELSE Max(clk[n], topo[n] + 1)
+ChangeTime(n) == Max(clk[n], topo[n] + 1)
 
 (* GatewayRegistry.ApplyLineage, Split with one input. keep: the first      *)
 (* output keeps the input's id one generation on (T-0339). Else the input   *)
@@ -368,7 +366,7 @@ Leave(n, p, e, counts) ==
     IN  /\ IF rest = {} /\ counts
            THEN /\ clk[n] <= MaxTime
                 /\ reqs' = reqs \cup {[p |-> p, gen |-> copy.gen, seq |-> copy.seq + 1,
-                                       kind |-> "Final", time |-> IF GenCuts THEN 0 ELSE clk[n],
+                                       kind |-> "Final", time |-> clk[n],
                                        mem |-> {}, node |-> n]}
                 /\ live' = [live EXCEPT ![n][p] = [gen |-> copy.gen, mem |-> {}, seq |-> copy.seq + 1]]
                 /\ clk' = Stamped(n, clk[n])
@@ -382,9 +380,10 @@ Frozen(n, p) == \E r \in reqs : /\ r.node = n /\ r.p = p /\ r.kind = "HandoverTe
                                 /\ r.gen = live[n][p].gen /\ r.seq = live[n][p].seq
 
 \* The Hangar stores a grid, a grinder takes its last block, a plugin or an admin deletes it.
+\* None of them closes a grid frozen for a handover: the tee already carries it on (SE-2466).
 Destroy(n, p, e) ==
     /\ Owns(n, p) /\ e \in live[n][p].mem \ Bodies
-    /\ FrozenStoreRefused => ~Frozen(n, p)
+    /\ ~Frozen(n, p)
     /\ cnt.destroys < MaxDestroys
     /\ Leave(n, p, e, TRUE)
     /\ gone' = gone \cup {e}

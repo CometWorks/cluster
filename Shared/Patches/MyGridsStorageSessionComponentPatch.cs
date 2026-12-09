@@ -34,6 +34,10 @@ public static class MyGridsStorageSessionComponentPatch
     )]
     private static class Store
     {
+        [HarmonyPrefix]
+        private static bool Prefix(MyGridsStorageSessionComponent.StoreRequest __instance) =>
+            ShipStorageService.Storing(__instance);
+
         [HarmonyPostfix]
         private static void Postfix(
             MyGridsStorageSessionComponent.StoreRequest __instance,

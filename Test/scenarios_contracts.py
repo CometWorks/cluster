@@ -18,6 +18,11 @@
   the block. The node keeps the contract and asks again under the same operation, so the reward, and the refund
   of the abandoned one, are paid exactly once. Red (before #1271): the contract is gone everywhere and nobody is
   paid.
+* ``P3-CON-OWNER`` - SE-2335, clientless. A contract accepted on node-1 is finished on node-2 from a copy that
+  names another player, as a node keeps when its acceptance lost (two nodes held the same offer) or when the World
+  Authority lost the acceptance in a crash. The World Authority must refuse it: the contract stays the acceptor's
+  and the other player is paid nothing. The acceptor's own finish on node-2 then pays the acceptor once. Red
+  (before SE-2335): the World Authority admits the wrong copy, node-2 pays the other player.
 * ``P3-CON-CLIENTS`` - two headless clients attached to different nodes. B owns two contract blocks on A's
   node and posts a courier contract between them there (vanilla needs both blocks to post it). A accepts it
   at the first block through the block's own request handler and gets the package. Then the blocks and A
@@ -532,6 +537,62 @@ def p3_con_lost(bench) -> None:
     bench.exercised(block=block, contracts=[finished, abandoned], legs="finish and abandon, both answers lost")
 
 
+def p3_con_owner(bench) -> None:
+    """SE-2335 - a settlement from a copy that names another owner is refused; the acceptor's own one still pays."""
+    bench.start_cluster()
+    bench.quiesce()
+    bench.cluster.post("/automatic/pause")
+    ledger = _Ledger(bench)
+    suffix = random.randrange(10 ** 6)
+    poster = _identity(bench, f"t2335-poster-{suffix}")
+    acceptor = _identity(bench, f"t2335-acceptor-{suffix}")
+    other = _identity(bench, f"t2335-other-{suffix}")
+    paid = {who: ledger.balance(who) for who in (poster, acceptor, other)}
+    bench.record("start-balances", paid)
+
+    def expect(label: str, deltas: dict[int, int]) -> None:
+        for who, name in ((poster, "poster"), (acceptor, "acceptor"), (other, "other player")):
+            paid[who] += deltas.get(who, 0)
+            ledger.wait_balance(f"{label}: the {name}'s balance is {paid[who]}", who, paid[who])
+
+    try:
+        grid, block, partition = _block_grid(bench, ledger, poster, 892000)
+        contract = ledger.post("node-1", block)
+        expect("posted", {poster: -REWARD})
+        ledger.accept("node-1", contract, acceptor, block)
+        expect("accepted", {acceptor: -COLLATERAL})
+        ledger.wait_listed("accept: every node and the World Authority list the contract for the acceptor", contract,
+                           acceptor, True)
+
+        # -- the wrong copy: node-2's copy names the other player, and node-2 finishes it --
+        answer = ledger.node("node-2", f"/contract-test-finish-as?contract={contract}&identity={other}", "POST")
+        bench.record("wrong-copy-finish", answer)
+        # Blocking, node-2's finish waits for the WA's refusal. SE-2209 (wa.asyncCommands): it finishes here at once, the
+        # refused settlement pays nothing, and the next ledger snapshot brings the WA's copy back.
+        asynchronous = ledger.node("node-2", "/config")["values"].get("wa.asyncCommands") == "true"
+        bench.check("wrong copy: node-2's finish did not complete" + (" (async: it answers at once)" if asynchronous else ""),
+                    answer.get("finished") is asynchronous, json.dumps(answer))
+        bench.check("wrong copy: the World Authority refused it (reason=another owner's copy)",
+                    _node_line(bench, ledger.wa, rf"contract_ledger kind=Finish id={contract} origin=node-2 "
+                                                 rf"success=False reason=another owner's copy") is not None)
+        ledger.wait_listed("wrong copy: the contract is still the acceptor's on every node and the World Authority",
+                           contract, acceptor, True)
+        time.sleep(5)
+        for who, name in ((acceptor, "acceptor"), (other, "other player")):
+            bench.check(f"wrong copy: nothing was paid to the {name}", ledger.balance(who) == paid[who],
+                        f"balance {ledger.balance(who)}, expected {paid[who]}")
+
+        # -- the acceptor's own finish on node-2, from a copy that names the acceptor --
+        answer = ledger.node("node-2", f"/contract-test-finish-as?contract={contract}&identity={acceptor}", "POST")
+        bench.record("acceptor-finish", answer)
+        bench.check("acceptor: the finish on node-2 completed", answer.get("finished") is True, json.dumps(answer))
+        expect("acceptor's finish", {acceptor: REWARD + COLLATERAL})
+        ledger.wait_listed("acceptor: no node lists the finished contract any more", contract, acceptor, False)
+    finally:
+        _try(lambda: bench.cluster.post("/automatic/resume"))
+    bench.exercised(block=block, contract=contract, wrong=other)
+
+
 def _client_node(bench, user: int) -> str | None:
     for node in REGULAR:
         player = _try(lambda node=node: bench.cluster.node(node, f"/respawn-test-player?userId={user}"))
@@ -910,6 +971,7 @@ SCENARIOS_CONTRACTS = {
     "P3-CON-LEDGER": (p3_con_ledger, "SE1-0247: accepted contracts on the WA, settled once (clientless)", "3"),
     "P3-CON-ROLLBACK": (p3_con_rollback, "#1272: a settled contract is not offered again after a partition rollback", "3"),
     "P3-CON-LOST": (p3_con_lost, "#1271: an admitted settlement whose answers were lost is paid once", "3"),
+    "P3-CON-OWNER": (p3_con_owner, "SE-2335: a settlement from a copy naming another owner is refused", "3"),
     "P3-CON-STATION": (p3_con_station, "SE-1511: station offers posted on the WA show on every node", "3"),
     "P3-CON-CLIENTS": (p3_con_clients, "SE1-0247: accept on one node, deliver on another (two clients)", "3"),
 }
