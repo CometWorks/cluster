@@ -52,7 +52,7 @@ against `12466a7`, see [Code changes followed](#code-changes-followed)):
 | AccountingClock.md: "Wrong world/epoch, backwards work, future generation and missing history refuse settlement before any group mutates" | The refusal is an exception out of `AccountingClock.Receive`. In a freeze it leaves the partition online (`BeginOffline`'s catch). In a wake it fails the recovery: the claim is released with `failed=true` and backs off (`FailRecovery`). In the heartbeat it fails that beat. SE-2211 names only the freeze |
 | OfflinePartitions.md: the wake frame "is the one taken at the start" of the wake | So the frames between that sample and the commit on the game thread are forfeited. The model has the same gap and does not count it as a skipped tick |
 | Partitioning §3.6: the offline row is the Registry's record of the state | `row.Save` is written once, in `TakeOffline`. Since SE-2339 any other save the owner registers while the row stands ends it (`RegisterSave`) |
-| OfflinePartitions.md lists the admission refusals (a player near, a route, remote use) | The Gateway also refuses the dedicated lobby partition (`Docs/Gateway/Lobby.md`). The node does not know which partition that is: it freezes it, registers a Final and thaws on the 409 every `offline.retrySeconds` (300 s) while nobody is near |
+| OfflinePartitions.md lists the admission refusals (a player near, a route, remote use) | The Gateway also refuses the dedicated lobby partition (`Docs/Gateway/Lobby.md`). Since SE-2413 the heartbeat answer names it and the node's `OfflineBlocker` leaves it alone; before, the node froze it, registered a Final and thawed on the 409 every `offline.retrySeconds` (300 s) while nobody was near |
 
 ## Code changes followed
 
@@ -70,6 +70,7 @@ changed in the code it covers:
 | SE-2338 (F1, 2026-12-09): the offer route checks the offering node's ownership first and refuses a node that is not the owner at the offer's generation with `OfflineOwnerLostException`; the node closes its frozen copy on that refusal | `RegHandleOffer` marks such a refusal `lost`, `OfferReturns` closes on it. The `RefusalCloses` switch and `MainRefusedRetry.cfg` are gone; `Main.cfg` checks S1 and S2 |
 | SE-2339 (F2, 2026-12-09): a save the owner registers while an offline row stands drops the row ("saved by") | `NodeSave` ends the row (its Recovering mark stays until `RegHeartbeat`). The `SaveEndsOffline` switch, `MainSaveBeforeReport.cfg` and `MainSkippedTick.cfg` are gone; `Main.cfg` checks S4 and S5 |
 | SE-2412 (F4, 2026-12-09): the voxel hold skips only generic claims; a held node asks with `DirectedOnly` | Nothing: `Claim` had no hold. Comment and finding F4 updated |
+| SE-2413 (F5, 2026-12-09): the heartbeat answer names the lobby partition and the node does not offer it | Nothing: a refusal stays possible for any reason. Finding F5 updated |
 
 Up to `4d84a7d`, `Offline.cs` on the node, `TakeOffline`, `RegisterSave` and the accounting clock did
 not change, so F1, F2 and SE-2211 stood as they were. The rows dated 2026-12-09 are the fixes of the findings.
@@ -301,6 +302,11 @@ no player within `offline.quietMeters` it tries again every `offline.retrySecond
 round is `BeginOffline`, `SaveCatalogued`, a refused `RegHandleOffer` and a thaw in this model:
 safe (S1 to S9 hold through refusals), but the station is frozen for the length of a save and its
 newest save carries a profile until the next periodic one.
+
+Fixed (SE-2413): every heartbeat answer carries `LobbyPartition` (`GatewayRegistry.LobbyPartition`),
+the node keeps it (`ClusterRuntime.LobbyPartition`) and `OfflineBlocker` returns "lobby" for it, so
+the sweep never begins a transition there. The Gateway's refusal stays for a node that has not heard
+yet. In the model this only removes refusal rounds that were already safe; nothing changes.
 
 ### SE-2211 reproduced
 
