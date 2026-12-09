@@ -1253,6 +1253,16 @@ public static class ReplicationClientViewPatch
             server,
             clientState
         );
+        // SE-2250: a capture names a dead body as no binding (SE-1876), and one that ended a death's countdown left the
+        // body here as the client's only binding. Taken back after a failed switch, the client still holds that body:
+        // the same thing the captured state says.
+        if (
+            state.ControlledReplicableId == 0
+            && state.CharacterReplicableId == 0
+            && (clientState.ControlledReplicable == null || DeadBody(clientState.ControlledReplicable))
+            && (clientState.CharacterReplicable == null || DeadBody(clientState.CharacterReplicable))
+        )
+            return;
         if (
             controlled != state.ControlledReplicableId
             || character != state.CharacterReplicableId

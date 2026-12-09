@@ -95,16 +95,17 @@ internal sealed partial class DirectGateway
             return null;
         try
         {
-            RelayIpcMessage answer = await _relay.RequestAsync(
-                RelayIpcType.SteamSkins,
-                new
-                {
-                    clientId = session.ClientId,
-                    session = client.Session,
-                    data = Convert.ToBase64String(data),
-                },
-                TimeSpan.FromSeconds(7)
-            );
+            RelayIpcMessage answer = await RelayServerOf(session)!
+                .RequestAsync(
+                    RelayIpcType.SteamSkins,
+                    new
+                    {
+                        clientId = session.ClientId,
+                        session = client.Session,
+                        data = Convert.ToBase64String(data),
+                    },
+                    TimeSpan.FromSeconds(7)
+                );
             return
                 answer.Type == RelayIpcType.SteamSkins
                 && answer.Json.TryGetProperty("skins", out JsonElement skins)

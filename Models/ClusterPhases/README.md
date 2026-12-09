@@ -54,7 +54,7 @@ SE-2352 and SE-2354):
 | §9.5: "a Gateway restart is a client-only event"; split-brain "impossible by construction" | Holds for the ownership changes, which are commit points (F1, F2). Everything else is written every 60 s (`PersistInterval`), so a killed Gateway returns up to a minute behind its nodes in saves, stops and lease expiry |
 | §9.5: nodes re-register after a Gateway restart with their partitions and generations, and the Registry reconciles claims | No rejoin. A node keeps heartbeating with its epoch. The Registry trusts its own rows; the node closes what the reply does not list, and a node whose row has another epoch discards everything and exits |
 | GatewaySwap.md: the nodes ride out a Gateway restart, "the registry is on disk" | True for a swap and a SIGTERM, which flush before the exit; a kill returns the last flush (above). A plain Gateway is Bootstrapping again after any restart, a swap included, until the first heartbeat of an Active node |
-| GatewaySwap.md: "If something fails before step 4 the Gateway thaws and keeps running" | Step 4 authorizes the revision first. A failure after that (the marker's write, the checkpoint) thaws too, and the candidate revision stays authorized until the Gateway next starts from its own bundle or a new generation |
+| GatewaySwap.md: "If something fails before step 4 the Gateway thaws and keeps running" | Step 4 authorizes the revision first. A failure after that (the marker's write, the checkpoint) thaws too. Since SE-2418 (PR 348) it also restores the authorization that was there before; earlier the candidate stayed authorized (`MainSwapFailKeeps.cfg`) |
 | §9.5: handovers in flight time out on both nodes | No timer on the nodes (see the Handover model). `ReconcileHandovers` settles the records the restarted Registry still has |
 
 ## Actors and state
@@ -103,6 +103,7 @@ ahead of the catalogue was destroyed.
 | `Flush` | The flush loop writes the state. With the process exit that follows it is a SIGTERM. A commit point (`Commit` in the model) writes it inside its action | `FlushDue`, `Flush`, `FlushAndHold` |
 | `GatewayKill` | SIGKILL, crash or power loss: memory is replaced by the flushed state | Orchestration §9.5 |
 | `GatewayExit` | The host stops a Down Gateway | |
+| `GatewaySwapFails` | A swap that fails after authorizing the candidate: the Gateway thaws and keeps running its own bundle; with `SwapFailRestores` the previous authorization is back on disk | `AuthorizedExit`, `RestoreGatewayRevision` (PR 348) |
 | `GatewaySwap` | A Gateway swap from the freeze to the exit: a candidate revision is authorized, the marker written, the Registry checkpointed, and the process exits. Allowed while Bootstrapping or Serving, with or without a managed deployment | `RunGatewaySwap`, `AuthorizeGatewayRevision` |
 | `SwapThaw`, `SwapFallback` | The next Gateway thaws the commands and deletes the marker; the supervisor goes back to the deployment's own build when the candidate does not take over | `ResumeGatewaySwap`, Quasar.Host |
 | `GatewayStart` | Start on the flushed state: a plain Gateway consumes the marker and decides Warm or Recovery, or repeats a warm start that no node registered after (`PlainReplay`); a managed one keeps everything on the same generation (respawn), consumes the marker for a new one, or fences the fleet for a recovery. A respawn from a candidate's bundle needs `.grev`; one from the deployment's own bundle clears it. With a swap marker it starts frozen | the constructor, `InitializeManagedDeployment`, `ResumeGatewaySwap` |
@@ -133,11 +134,15 @@ ahead of the catalogue was destroyed.
   World Authority serves; the model allows one in every Bootstrapping or Serving state, which is
   more than the code does.
 - The standby World Authority (SE-2155) never registers and holds nothing, so it is left out.
-  `StandbyStops` is the answer that ends it.
+  `StandbyStops` is the answer that ends it. Since SE-2422 (PR 329) a standby that gets no answer
+  from any Gateway for its give-up time stops by itself too; it still holds nothing.
+- SE-2409 (PR 330): after a swap the Gateway announces the links again, the thaw does not wait on
+  a link that dropped, and the nodes resend what was unanswered. `SwapThaw` already happens either
+  when every link is back or when the freeze limit runs out, so the model does not change.
 - A node's own gates before it serves or claims (the voxel catch-up of SE-2326) and a save
   registration refused for its sequence number (SE-2345) are inside `NodeRegister`, `Claim` and
   `Save`.
-- Not modeled: clients beyond admission, executors, hot spares, managed rolls, restore
+- Not modeled: clients beyond admission, executors, hot spares, managed rolls (see [OnlineRoll](../OnlineRoll/README.md)), restore
   authorization, provenance stamp, persistence faults.
 
 ## Switches
@@ -145,6 +150,7 @@ ahead of the catalogue was destroyed.
 | Constant | `main` | Other value |
 | --- | --- | --- |
 | `Managed` | both exist | `TRUE`: managed deployment (Quasar). `FALSE`: plain Gateway, as the rigs and `cluster` CLI start it |
+| `SwapFailRestores` | `TRUE` | `FALSE`: the code before SE-2418 (PR 348), where a failed swap left the candidate authorized |
 | `DirtyCheck` | `TRUE` | `FALSE`: a marker with dirty entries counts as clean, the cluster-side form of SE-209 |
 | `RespawnKeepsState` | `TRUE` | `FALSE`: a respawn on the same start generation consumes the marker, the cluster-side form of SE-208 |
 

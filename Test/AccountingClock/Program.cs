@@ -97,7 +97,23 @@ Check(
 Refuses(() => AccountingClock.Receive(proposal with { Epoch = Guid.NewGuid().ToString("D") }, 2));
 AccountingClock.Receive(proposal with { HistoryFrom = proposal.Frame, SunRuns = [] }, 2);
 Check(AccountingClock.Ready, "late previous-generation reply cannot revoke a current clock");
-Refuses(() => AccountingClock.Receive(proposal with { Frame = 106, Generation = 2 }, 2));
+
+// SE-2211: a late reply of the same generation below the committed frame is stale, not a regression.
+AccountingClock.Receive(
+    proposal with
+    {
+        Frame = 106,
+        Generation = 2,
+        HistoryFrom = 106,
+        SunRuns = [],
+    },
+    2
+);
+Check(
+    AccountingClock.Ready && AccountingClock.Read().Frame == 107,
+    "a late same-generation reply below the committed frame keeps the newer sample"
+);
+Refuses(() => AccountingClock.Receive(proposal with { Frame = 106, Generation = 3 }, 3));
 string oldNativeEpoch = AccountingClock.NativeEpoch;
 session = MySession.Static = new()
 {

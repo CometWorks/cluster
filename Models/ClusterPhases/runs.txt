@@ -21,3 +21,4 @@ MainSwapKill.cfg ClusterPhases pass ci
 MainSwapLive.cfg ClusterPhases pass ci
 UnmanagedSwap.cfg ClusterPhases pass ci
 MainSwapNoLoss.cfg ClusterPhases pass ci
+MainSwapFailKeeps.cfg ClusterPhases violates:SwapAuthorized ci

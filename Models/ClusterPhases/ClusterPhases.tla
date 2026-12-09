@@ -23,7 +23,9 @@ CONSTANTS
     MaxHandovers,
     MaxSwaps,           \* Gateway swaps (SE-2104): the Gateway process is replaced while the nodes run
     DirtyCheck,         \* TRUE: main. FALSE: a marker with dirty entries counts as clean (SE-209's defect)
-    RespawnKeepsState   \* TRUE: main. FALSE: a respawn on the same start generation clears the marker (SE-208's kind)
+    RespawnKeepsState,  \* TRUE: main. FALSE: a respawn on the same start generation clears the marker (SE-208's kind)
+    SwapFailRestores    \* TRUE: main since SE-2418 (PR 348): a swap that fails after authorizing the
+                        \* candidate puts the previous authorization back. FALSE: before it.
 
 VARIABLES
     reg,        \* Registry state in the Gateway's memory
@@ -464,6 +466,18 @@ GatewaySwap(rev) ==
     /\ cnt' = [cnt EXCEPT !.swaps = @ + 1]
     /\ UNCHANGED <<nodeVars, goal, hostGen, hostRecover, hist>>
 
+\* A swap that fails after step 4 authorized the candidate (writing the marker, the reconnects, the
+\* checkpoint throws): the Gateway thaws and keeps running its own bundle. Since SE-2418
+\* AuthorizedExit restores the previous authorization (persisted and flushed); before, the
+\* candidate stayed authorized.
+GatewaySwapFails ==
+    /\ gwUp /\ ~sw.frozen /\ cnt.swaps < MaxSwaps
+    /\ reg.phase \in {"Boot", "Serving"}
+    /\ Managed
+    /\ Commit([reg EXCEPT !.grev = IF SwapFailRestores THEN reg.grev ELSE "cand"])
+    /\ cnt' = [cnt EXCEPT !.swaps = @ + 1]
+    /\ UNCHANGED <<gwUp, flow, hb, sw, nodeVars, goal, hostGen, hostRecover, hist>>
+
 \* ResumeGatewaySwap's thread: the World Authority and every Active regular node are linked again,
 \* or the freeze limit ran out. The global commands thaw and the marker is deleted.
 SwapThaw ==
@@ -561,7 +575,7 @@ Next ==
     \/ ManagedServing \/ BeginShutdown \/ CompleteShutdown
     \/ RequestStop("off") \/ RequestStop("kill")
     \/ Flush \/ GatewayKill \/ GatewayExit \/ GatewayStart \/ HostStart \/ HostRecover
-    \/ GatewaySwap("own") \/ GatewaySwap("cand") \/ SwapThaw \/ SwapFallback
+    \/ GatewaySwap("own") \/ GatewaySwap("cand") \/ GatewaySwapFails \/ SwapThaw \/ SwapFallback
 
 Spec == Init /\ [][Next]_vars
 
