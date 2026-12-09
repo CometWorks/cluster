@@ -207,6 +207,15 @@ internal sealed partial class PartitionPersistence
     private volatile Dictionary<ulong, int> m_partitionMembers = new Dictionary<ulong, int>();
     private long m_nodeEpoch;
     private volatile bool m_registryReady;
+
+    /// <summary>SE-2411: the startup claims are done (claimed or fenced). The startup-fenced probe starts here, not at
+    /// Serving: since PR 302 Serving waits for the voxel catch-up (up to 1200 s), and the content of a refused startup
+    /// partition stayed in the world all that time.</summary>
+    private volatile bool m_startupClaimed;
+
+    // SE-2411: CLUSTER_FENCED_PROBE_AFTER_SERVING=1 starts the startup-fenced probe at Serving again (the bench red).
+    private static readonly bool FencedProbeAfterServing =
+        Environment.GetEnvironmentVariable("CLUSTER_FENCED_PROBE_AFTER_SERVING") == "1";
     private volatile bool m_fenced;
     private volatile bool m_everOwned;
     private volatile bool m_disconnectForFence;
@@ -468,6 +477,12 @@ internal sealed partial class PartitionPersistence
         WriteLastStateSnapshot();
         // T-0354: before the first sweep of this update, so it sees the layouts the registry has answered for unlocked.
         CompleteRegistryApplies();
+        // SE-2344: the hold sets after half the lease without an answer, however long the HTTP calls take to time out.
+        if (m_leaseFence.HoldDue(Environment.TickCount64))
+            NoteRegistryReachable(
+                false,
+                new TimeoutException("no heartbeat answered for half the lease (SE-2344)")
+            );
         // Until registration completes, no entity can be legitimate cluster content (recovery claims
         // start 5 s after m_registryReady, imports need registration): everything that appears is the
         // node's own world file streaming in, and one sweep at first Update proved too early - the
@@ -668,7 +683,7 @@ internal sealed partial class PartitionPersistence
         // partition to the fenced-orphan purge below, same as the save path.
         if (
             !m_startupFenced.IsEmpty
-            && m_registryReady
+            && (FencedProbeAfterServing ? m_registryReady : m_startupClaimed)
             && ClusterRuntime.LocalMilliseconds / 1000.0 >= m_nextFencedProbe
         )
         {
@@ -3034,6 +3049,7 @@ internal sealed partial class PartitionPersistence
                 }
             }
         }
+        m_startupClaimed = true;
         // ponytail: suppress recovery briefly while peers register, but keep heartbeats running so short leases stay live.
         m_recoveryAfter = DateTime.UtcNow.AddSeconds(5);
         // A crashed claimant leaves partitions unowned at a generation no Final save reaches (node-3's
@@ -3063,6 +3079,18 @@ internal sealed partial class PartitionPersistence
         VoxelJournalService.Instance?.WaitForCatchUp(
             TimeSpan.FromSeconds(EnvSeconds("CLUSTER_VOXEL_CATCHUP_SECONDS", 120)),
             TimeSpan.FromSeconds(EnvSeconds("CLUSTER_VOXEL_CATCHUP_MAX_SECONDS", 1200))
+        );
+        // Bench seam only (SE-2411): CLUSTER_TEST_SERVING_DELAY_MS stands in for a long voxel catch-up.
+        if (
+            int.TryParse(
+                Environment.GetEnvironmentVariable("CLUSTER_TEST_SERVING_DELAY_MS"),
+                out int servingDelay
+            )
+            && servingDelay > 0
+        )
+            Thread.Sleep(servingDelay);
+        MyLog.Default?.WriteLineAndConsole(
+            "[ClusterPlugin] node Serving: startup claims and voxel catch-up done"
         );
         m_registryReady = true;
         ClusterRuntime.SetNodeState("Serving");
@@ -3673,6 +3701,9 @@ internal sealed partial class PartitionPersistence
                     // T-0399: no copy handed out - the worker is idle, so it re-reads one held global copy (PartitionPersistence.Scrub.cs).
                     if (!copied && !m_closed && !m_exitRequested)
                         ScrubGlobals(client);
+                    // SE-2412: a replica that is behind still takes its directed offline loads. Only this node may: the
+                    // Registry hands an offline row to the node its load request names, which is where the player is.
+                    bool directedOnly = false;
                     if (
                         DateTime.UtcNow >= m_recoveryAfter
                         && (
@@ -3681,15 +3712,16 @@ internal sealed partial class PartitionPersistence
                             || DateTime.UtcNow >= m_genericRecoveryAfter
                         )
                         && BelowRecoveryCapacity()
-                        && !VoxelBehindHoldsClaims()
                         && !m_closed
                     )
                     {
                         try
                         {
-                            ulong[] requested = m_warmRecovery
-                                ? m_recoveryCandidates.Keys.ToArray()
-                                : Array.Empty<ulong>();
+                            directedOnly = VoxelBehindHoldsClaims();
+                            ulong[] requested =
+                                m_warmRecovery && !directedOnly
+                                    ? m_recoveryCandidates.Keys.ToArray()
+                                    : Array.Empty<ulong>();
                             using JsonDocument claims = PostJson(
                                 client,
                                 "/registry/recoveries/claim",
@@ -3698,6 +3730,7 @@ internal sealed partial class PartitionPersistence
                                     Node = m_node,
                                     Epoch = m_nodeEpoch,
                                     Partitions = requested,
+                                    DirectedOnly = directedOnly,
                                 }
                             );
                             // T-0295: every granted claim rides the heartbeat from the moment of the grant. It used
@@ -3784,6 +3817,11 @@ internal sealed partial class PartitionPersistence
                                             + " from "
                                             + parsed.Files.Length
                                             + " save(s)"
+                                            + (
+                                                directedOnly
+                                                    ? " (directed offline load while the voxel replica is behind, SE-2412)"
+                                                    : ""
+                                            )
                                     );
                                 }
                             }
@@ -3916,15 +3954,21 @@ internal sealed partial class PartitionPersistence
 
     private DateTime m_voxelBehindSince = DateTime.MaxValue;
 
+    /// <summary>Bench seam (SE-2412): the test plugin's /test-voxel-behind holds the claims as a replica behind the World
+    /// Authority would. Production never sets it.</summary>
+    internal static volatile bool TestVoxelBehind;
+
     /// <summary>
-    /// SE-2326: a node whose voxel replica is behind the World Authority claims no recovery until it has caught up. A
-    /// recovery onto stale terrain places the grids against un-edited voxels (T-0053), and a player's edit there
+    /// SE-2326: a node whose voxel replica is behind the World Authority claims no generic recovery until it has caught
+    /// up. A recovery onto stale terrain places the grids against un-edited voxels (T-0053), and a player's edit there
     /// journals a range read from the stale storage. Another node claims instead. Bounded by
-    /// voxel.behindClaimHoldSeconds: a replica that stays behind that long claims anyway.
+    /// voxel.behindClaimHoldSeconds: a replica that stays behind that long claims anyway. SE-2412: its directed offline
+    /// loads are not held. No other node can take them, so the hold only kept the base a player approaches, joins or
+    /// calls up offline for up to two minutes; its grids were at rest when it went offline and nobody was near.
     /// </summary>
     private bool VoxelBehindHoldsClaims()
     {
-        if (VoxelJournalService.Instance?.Behind != true)
+        if (!TestVoxelBehind && VoxelJournalService.Instance?.Behind != true)
         {
             m_voxelBehindSince = DateTime.MaxValue;
             return false;
@@ -4501,10 +4545,12 @@ internal sealed partial class PartitionPersistence
                 KeyValuePair<ulong, uint>[] owned;
                 lock (m_owned)
                     owned = m_owned.ToArray();
-                KeyValuePair<ulong, uint>[] pendingClaims = m_claimedPending
-                    .ToArray()
-                    .Where(pending => owned.All(o => o.Key != pending.Key))
-                    .ToArray();
+                // SE-2342: every pending claim, also one of a partition this node still holds an older copy of. The
+                // partition's lease can lapse while the node's does not (two heartbeats renew them), and the replication
+                // loop then claims the partition back. Left out of the report, that claim lapsed in turn and the next
+                // claimant loaded the partition while this node still simulated the old copy. Reported, it is renewed,
+                // the copy stays (the row is this node's) and the load adopts its entities (create-if-absent).
+                KeyValuePair<ulong, uint>[] pendingClaims = m_claimedPending.ToArray();
                 // T-0354: what a queued claim or topology apply makes this node's once the registry has applied it.
                 KeyValuePair<ulong, uint>[] expected = m_apply
                     .Expected()
@@ -4512,6 +4558,7 @@ internal sealed partial class PartitionPersistence
                     .ToArray();
                 Dictionary<ulong, int> memberCounts = m_partitionMembers;
                 double clockSend = ClusterRuntime.LocalMilliseconds;
+                long beatSent = Environment.TickCount64; // SE-2340: the lease this answers runs from no earlier
                 // Game-thread hitches since the last heartbeat, with the handover phase that held the
                 // thread - the gateway files them on the transfer beside its own stamps (§3).
                 HitchRecorder.Hitch[] hitches = HitchRecorder.Snapshot(m_lastHitchUtc);
@@ -4726,6 +4773,13 @@ internal sealed partial class PartitionPersistence
                     );
                 JsonElement state = heartbeat.RootElement.GetProperty("State");
                 Interlocked.Exchange(ref m_heartbeatAnsweredMilliseconds, Environment.TickCount64);
+                m_leaseFence.Answered(
+                    beatSent,
+                    heartbeat.RootElement.TryGetProperty("LeaseMilliseconds", out JsonElement lease)
+                    && lease.ValueKind == JsonValueKind.Number
+                        ? lease.GetInt64()
+                        : 0
+                );
                 NoteRegistryReachable(true, null);
                 bool closed =
                     state.ValueKind == JsonValueKind.String
@@ -5077,6 +5131,46 @@ internal sealed partial class PartitionPersistence
 
     /// <summary>Environment.TickCount64 of the last answered heartbeat.</summary>
     private long m_heartbeatAnsweredMilliseconds;
+
+    /// <summary>SE-2340: the answered ownership heartbeats and the leases they named.</summary>
+    private readonly LeaseSelfFence m_leaseFence = new LeaseSelfFence();
+
+    private volatile bool m_simulationHeld; // written by the game thread
+
+    /// <summary>SE-2340: the game thread skipped its last session update (for /node-state).</summary>
+    internal bool SimulationHeldNow => m_simulationHeld;
+
+    private static readonly bool SelfFenceEnabled =
+        Environment.GetEnvironmentVariable("CLUSTER_SELF_FENCE") != "0";
+
+    /// <summary>
+    /// SE-2340: whether the game thread must skip this frame's session update, asked once per frame before it
+    /// (MySessionPatch). A regular node holds its simulation once its ownership heartbeat has gone unanswered for
+    /// nearly the lease the Registry last named, after a long game-thread stall until a heartbeat sent after it is
+    /// answered (LeaseSelfFence), and from a 409 until it exits: after that the Registry may have given its
+    /// partitions to another node, which loads their newest save. A skipped session update is what the dedicated
+    /// server's own pause when empty does; the plugins and the heartbeat threads run on. The World Authority owns no
+    /// partitions and never holds. Rollback: CLUSTER_SELF_FENCE=0.
+    /// </summary>
+    internal bool SimulationHeld()
+    {
+        if (!SelfFenceEnabled || ClusterRuntime.IsWorldAuthority)
+            return false;
+        long now = Environment.TickCount64;
+        m_leaseFence.Frame(now);
+        string reason = m_fenced ? "the Registry fenced this node" : m_leaseFence.Held(now);
+        bool held = reason != null;
+        if (held != m_simulationHeld)
+        {
+            m_simulationHeld = held;
+            MyLog.Default?.WriteLineAndConsole(
+                held
+                    ? "[ClusterPlugin] simulation held (SE-2340): " + reason
+                    : "[ClusterPlugin] simulation runs again: the Registry answered (SE-2340)"
+            );
+        }
+        return held;
+    }
 
     private static readonly bool RegistryHoldEnabled =
         Environment.GetEnvironmentVariable("CLUSTER_REGISTRY_HOLD") != "0";
