@@ -433,6 +433,9 @@ internal sealed partial class ClusterControlServer
                                 // SE-2345: owned partitions whose local saves the catalogue does not have.
                                 catalogueLag = m_persistence?.CatalogueLagging()
                                     ?? Array.Empty<object>(),
+                                // SE-2340: whether the session still advances (P1-SELF-FENCE reads it off-thread).
+                                frame = MySession.Static?.GameplayFrameCounter ?? -1,
+                                simulationHeld = m_persistence?.SimulationHeldNow == true,
                             }
                         )
                     )
@@ -2942,7 +2945,10 @@ internal sealed partial class ClusterControlServer
                             )
                             ?.Id
                         ?? 0;
-                    long unseatedFrom = MoveCharacter(moveCharacter, new Vector3D(moveX, moveY, moveZ));
+                    long unseatedFrom = MoveCharacter(
+                        moveCharacter,
+                        new Vector3D(moveX, moveY, moveZ)
+                    );
                     MyLog.Default?.WriteLineAndConsole(
                         "[ClusterPlugin] teleport arbitrated client "
                             + moveClient
@@ -7680,7 +7686,9 @@ internal sealed partial class ClusterControlServer
             return;
         try
         {
-            using System.Net.Http.HttpClient intentClient = ClusterHttp.Client(TimeSpan.FromSeconds(5));
+            using System.Net.Http.HttpClient intentClient = ClusterHttp.Client(
+                TimeSpan.FromSeconds(5)
+            );
             ClusterRuntime.AuthorizeRegistryClient(intentClient);
             intentClient
                 .PostAsync(intentGateway + "/registry/teleport-intents?client=" + client, null)

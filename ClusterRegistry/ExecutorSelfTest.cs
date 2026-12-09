@@ -54,8 +54,8 @@ internal static partial class SelfTest
                     ],
                 };
                 registry.PollExecutor(request);
+                registry.ClaimPartition(1, node.Node, node.Epoch, 0); // a commit point of its own
                 long before = registry.StoreCommits;
-                registry.ClaimPartition(1, node.Node, node.Epoch, 0);
                 ReportCharacterHome(registry, 1, 1, 1, 1, node.Node); // Unrelated coalesced mutation.
                 registry.PollExecutor(request with { Sequence = 3 });
                 if (GatewayRegistry.PersistInterval > TimeSpan.Zero)

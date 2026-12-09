@@ -1302,8 +1302,11 @@ internal static partial class SelfTest
             HandoverRecord committed = registry.Commit("h7");
             string heldFresh = string.Join(",", registry.LapsedHeldNodes());
             // The LAN goes: the remote node is silent past its TTL and the finalization lease; the local node heartbeats.
-            now += TimeSpan.FromSeconds(60);
-            registry.Heartbeat(local.Node, local.Epoch, []);
+            Elapse(
+                ref now,
+                TimeSpan.FromSeconds(60),
+                () => registry.Heartbeat(local.Node, local.Epoch, [])
+            );
             registry.ExpireLeases();
             string heldLapsed = string.Join(",", registry.LapsedHeldNodes());
             bool heldBefore =
@@ -1357,8 +1360,11 @@ internal static partial class SelfTest
                 claimRefused = true;
             }
             // Past the window and its grace a still-silent remote node dies as before; nothing is held forever.
-            now = day + TimeSpan.Parse("04:09:00");
-            registry.Heartbeat(local.Node, local.Epoch, []);
+            Elapse(
+                ref now,
+                day + TimeSpan.Parse("04:09:00") - now,
+                () => registry.Heartbeat(local.Node, local.Epoch, [])
+            );
             registry.ExpireLeases();
             bool deadAfter = !registry.HasLiveNode(remote.Node, remote.Epoch);
             result = (targetNodeLive, targetOwnerLive, action, claimRefused, heldBefore, deadAfter);
@@ -1589,8 +1595,11 @@ internal static partial class SelfTest
             );
             registry.RegisterHolder(s2, r.Node, r.Epoch, 1, "h2", "r/s2", "http://r/control");
             // The window: R goes silent (held), X dies (local: not held), L heartbeats.
-            now = day + TimeSpan.Parse("03:55:00");
-            registry.Heartbeat(l.Node, l.Epoch, []);
+            Elapse(
+                ref now,
+                day + TimeSpan.Parse("03:55:00") - now,
+                () => registry.Heartbeat(l.Node, l.Epoch, [])
+            );
             registry.ExpireLeases();
             NodeRegistration[] rows = registry.Nodes();
             setup =
@@ -1605,8 +1614,7 @@ internal static partial class SelfTest
             if (during.Length != 0)
                 registry.ReleasePartition(11, l.Node, l.Epoch, during[0].Ownership.Generation);
             // R comes back inside the window; the claim now names the newest save.
-            now += TimeSpan.FromMinutes(5);
-            registry.Heartbeat(l.Node, l.Epoch, []);
+            Elapse(ref now, TimeSpan.FromMinutes(5), () => registry.Heartbeat(l.Node, l.Epoch, []));
             registry.Heartbeat(r.Node, r.Epoch, []);
             registry.ExpireLeases();
             RecoveryClaim[] after = registry.ClaimRecoveries(l.Node, l.Epoch, []);
