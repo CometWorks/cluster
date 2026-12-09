@@ -10301,6 +10301,13 @@ internal sealed class PartitionIdConflictException(string message)
 internal sealed class SaveContentConflictException(string message)
     : RegistryConflictException(message);
 
+/// <summary>SE-2338: an offline offer from a node the registry no longer records as the partition's owner at the offer's
+/// generation: its commit's answer was lost and the partition has since been loaded elsewhere, taken offline again or
+/// released. A 409 like any refusal; its name in the answer tells the node to close its frozen copy
+/// (ClusterPlugin.OfflineRefusal) instead of thawing a second live one.</summary>
+internal sealed class OfflineOwnerLostException(string message)
+    : RegistryConflictException(message);
+
 /// <summary>T-0354b: a handover refused because a registry request about the partition is unanswered on its source (a new
 /// layout's id claim, a topology apply). Nothing was frozen; DirectGateway.WhenRegistryApplied retries a requested move.</summary>
 internal sealed class RegistryApplyPendingRefusal(string message, Exception? inner = null)

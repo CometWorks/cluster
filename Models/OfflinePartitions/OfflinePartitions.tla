@@ -26,14 +26,13 @@ CONSTANTS
     LateReplyIgnored,   \* TRUE: the SE-2211 fix (cluster PR 255). FALSE: main.
     FreshWindow,        \* TRUE: the clock sample is fetched ahead of the freeze (SE-2202,
                         \*       cluster PR 255). FALSE: main, the game thread waits for it.
-    RefusalCloses,      \* TRUE: proposed fix, README finding F1. FALSE: main.
     SaveEndsOffline     \* TRUE: proposed fix, README finding F2. FALSE: main.
 
 ASSUME /\ MaxTicks \in Nat /\ MaxFreezes \in Nat /\ MaxDemands \in Nat /\ MaxSaves \in Nat
        /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat /\ MaxWaRestarts \in Nat
        /\ MaxLost \in Nat /\ MaxFailedLoads \in Nat
        /\ LateReplyIgnored \in BOOLEAN /\ FreshWindow \in BOOLEAN
-       /\ RefusalCloses \in BOOLEAN /\ SaveEndsOffline \in BOOLEAN
+       /\ SaveEndsOffline \in BOOLEAN
 
 VARIABLES
     reg,        \* the Registry's durable state: ownership row, offline row, newest save, clock
@@ -70,7 +69,7 @@ NoRow == [save |-> 0, by |-> NoNode]
 NoReq == [node |-> NoNode, callUp |-> FALSE, fresh |-> FALSE]
 NoCopy == [gen |-> 0, content |-> {}, st |-> "none"]
 OffIdle == [phase |-> "Idle", final |-> NoSave]
-NoOffer == [st |-> "none", inc |-> 0, gen |-> 0, save |-> 0, ok |-> FALSE]
+NoOffer == [st |-> "none", inc |-> 0, gen |-> 0, save |-> 0, ok |-> FALSE, lost |-> FALSE]
 NoWake == [phase |-> "None", gen |-> 0, save |-> NoSave, w |-> 0]
 NoAsk == [st |-> "none", frame |-> 0, gen |-> 0]
 NoSample == [frame |-> 0, gen |-> 0]        \* generation 0: no sample
@@ -276,7 +275,7 @@ SaveCatalogued(n) ==
                                              final |-> [@.final EXCEPT !.id = nextSave]]]
                /\ offer' = [offer EXCEPT ![n] = [st |-> "sent", inc |-> inc[n],
                                                  gen |-> off[n].final.gen, save |-> nextSave,
-                                                 ok |-> FALSE]]
+                                                 ok |-> FALSE, lost |-> FALSE]]
                /\ UNCHANGED copy
           ELSE /\ Abort(n)
                /\ UNCHANGED <<reg, nextSave, offer>>
@@ -285,6 +284,8 @@ SaveCatalogued(n) ==
 
 \* POST /registry/partitions/offline and TakeOffline. The Registry may refuse an offer for a
 \* reason outside the model (a player near, remote use, a pinned migration, the lobby partition).
+\* SE-2338: an offer from a node that is not the owner at the offer's generation is refused first,
+\* with OfflineOwnerLostException (RequireOfferOwner): the answer says the owner is lost.
 RegHandleOffer(n) ==
     /\ offer[n].st = "sent"
     /\ regUp[n] /\ offer[n].inc = inc[n]
@@ -298,19 +299,21 @@ RegHandleOffer(n) ==
                                     !.row = [save |-> offer[n].save, by |-> n]]
               /\ offer' = [offer EXCEPT ![n].st = "answered", ![n].ok = TRUE]
            \/ /\ ~same
-              /\ offer' = [offer EXCEPT ![n].st = "answered", ![n].ok = FALSE]
+              /\ offer' = [offer EXCEPT ![n].st = "answered", ![n].ok = FALSE,
+                                         ![n].lost = ~Owns(n, offer[n].gen)]
               /\ UNCHANGED reg
     \* A new row has no load request.
     /\ req' = IF reg'.row # reg.row THEN NoReq ELSE req
     /\ UNCHANGED <<regUp, inc, alive, copy, off, wake, ask, hb, committed, authGen, wa, now,
                    nextSave, used, doubleEver, lateRefusedEver, owed>>
 
-\* The answer arrives: FinishOffline closes the entities, AbortOffline thaws them.
+\* The answer arrives: FinishOffline closes the entities, AbortOffline thaws them. A refusal that
+\* says the owner is lost closes them too (CloseOffline, SE-2338).
 OfferReturns(n) ==
     /\ alive[n] /\ off[n].phase = "Posting" /\ offer[n].st = "answered"
     /\ offer[n].inc = inc[n]
     /\ offer' = [offer EXCEPT ![n] = NoOffer]
-    /\ IF offer[n].ok \/ (RefusalCloses /\ ~Owns(n, copy[n].gen))
+    /\ IF offer[n].ok \/ offer[n].lost
           THEN /\ copy' = [copy EXCEPT ![n] = NoCopy]
                /\ off' = [off EXCEPT ![n] = OffIdle]
           ELSE Abort(n)
@@ -322,7 +325,7 @@ OfferLost(n) ==
     /\ alive[n] /\ off[n].phase = "Posting" /\ offer[n].st # "none"
     /\ used.lost < MaxLost
     /\ Spend("lost")
-    /\ offer' = [offer EXCEPT ![n].st = "sent", ![n].ok = FALSE]
+    /\ offer' = [offer EXCEPT ![n].st = "sent", ![n].ok = FALSE, ![n].lost = FALSE]
     /\ UNCHANGED <<reg, req, regUp, inc, alive, copy, off, wake, ask, hb, committed, authGen, wa,
                    now, nextSave, doubleEver, lateRefusedEver, owed>>
 
@@ -569,7 +572,7 @@ TypeOK ==
     /\ off \in [Nodes -> [phase : {"Idle", "Asking", "Fresh", "Saving", "Posting"},
                           final : Saves]]
     /\ offer \in [Nodes -> [st : {"none", "sent", "answered"}, inc : Nat, gen : Nat, save : Nat,
-                            ok : BOOLEAN]]
+                            ok : BOOLEAN, lost : BOOLEAN]]
     /\ wake \in [Nodes -> [phase : {"None", "Claimed", "Asking", "Ready"}, gen : Nat,
                            save : Saves, w : Frames]]
     /\ ask \in [Nodes -> [st : {"none", "sent", "replied"}, frame : Frames,
