@@ -1424,8 +1424,25 @@ internal static partial class ContractLedger
             {
                 // Settled here, and this snapshot was published before that: the next one drops it.
                 if (local.State == MyContractStateEnum.Active)
+                {
                     Refresh(local, builder);
-                continue;
+                    continue;
+                }
+                // SE-2335: settled here asynchronously and refused for another owner's copy, while the World
+                // Authority still holds it active: the WA's copy comes back. Admitted or settled elsewhere is in
+                // SettledIds, and one still in flight or unanswered waits for its answer.
+                lock (Sync)
+                    if (
+                        SettledIds.Contains(builder.Id)
+                        || SettlesInFlight.ContainsKey(builder.Id)
+                        || UnansweredSettlements.ContainsKey(builder.Id)
+                    )
+                        continue;
+                system.RemoveActiveContract(builder.Id);
+                Console.WriteLine(
+                    "[ClusterPlugin] contract restored after a refused settlement: contract="
+                        + builder.Id
+                );
             }
             // The offer, where the block was before. Kept until the contract settles: a withdrawn acceptance
             // drops the active copy unsettled, and the offer has to come back (SE-1925).

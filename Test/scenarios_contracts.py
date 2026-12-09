@@ -567,7 +567,11 @@ def p3_con_owner(bench) -> None:
         # -- the wrong copy: node-2's copy names the other player, and node-2 finishes it --
         answer = ledger.node("node-2", f"/contract-test-finish-as?contract={contract}&identity={other}", "POST")
         bench.record("wrong-copy-finish", answer)
-        bench.check("wrong copy: node-2's finish did not complete", answer.get("finished") is False, json.dumps(answer))
+        # Blocking, node-2's finish waits for the WA's refusal. SE-2209 (wa.asyncCommands): it finishes here at once, the
+        # refused settlement pays nothing, and the next ledger snapshot brings the WA's copy back.
+        asynchronous = ledger.node("node-2", "/config")["values"].get("wa.asyncCommands") == "true"
+        bench.check("wrong copy: node-2's finish did not complete" + (" (async: it answers at once)" if asynchronous else ""),
+                    answer.get("finished") is asynchronous, json.dumps(answer))
         bench.check("wrong copy: the World Authority refused it (reason=another owner's copy)",
                     _node_line(bench, ledger.wa, rf"contract_ledger kind=Finish id={contract} origin=node-2 "
                                                  rf"success=False reason=another owner's copy") is not None)
