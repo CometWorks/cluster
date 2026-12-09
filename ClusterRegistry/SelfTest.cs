@@ -365,6 +365,7 @@ internal static partial class SelfTest
         ("character-reap-permits", TestCharacterReapPermits),
         ("allocation-crash-durability", TestAllocationCrashDurability),
         ("commit-flush", TestCommitFlush),
+        ("ownership-flush", TestOwnershipFlush),
         ("network-id-cold-start-reclaim", TestNetworkIdColdStartReclaim),
         ("character-home-lineage", TestCharacterHomeFollowsLineage),
         ("restart-reconciliation", TestRestartReconciliationDecision),
@@ -6164,17 +6165,130 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>
+    /// SE-2352, SE-2353: a claim, a recovery claim, a release and a handover Begin are durable before they are answered.
+    /// After each, the directory is copied without Dispose, as a SIGKILL inside the flush interval leaves it, and
+    /// reopened: a second node is not granted the generation the first one already simulates, a drained Final and its
+    /// release are still there, and the source the capture froze has its handover record to reconcile.
+    /// </summary>
+    private static void TestOwnershipFlush()
+    {
+        string directory = Directory
+            .CreateTempSubdirectory("gw-selftest-ownership-flush-")
+            .FullName;
+        var copies = new List<string>();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        GatewayRegistry Killed()
+        {
+            string target = Directory.CreateTempSubdirectory("gw-selftest-killed-").FullName;
+            foreach (string file in Directory.GetFiles(directory))
+                File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
+            copies.Add(target);
+            return new GatewayRegistry(target, Admission, () => now);
+        }
+        // Every case runs, so a failure names all the calls that were not durable.
+        List<string> lost = [];
+        void Durable(string call, bool kept)
+        {
+            if (!kept)
+                lost.Add(call);
+        }
+        bool Granted(Func<RecoveryClaim[]> claim)
+        {
+            try
+            {
+                return claim().Length != 0;
+            }
+            catch (RegistryConflictException)
+            {
+                return false;
+            }
+        }
+        try
+        {
+            using var registry = new GatewayRegistry(directory, Admission, () => now);
+            NodeRegistration a = Register(registry, "a", "a", Guid.NewGuid());
+            NodeRegistration b = Register(registry, "b", "b", Guid.NewGuid());
+            NodeRegistration c = Register(registry, "c", "c", Guid.NewGuid());
+
+            // A claim: node b is not granted the generation node a loaded.
+            // The registry answers with its live row: keep the generation, not the row.
+            long claimed = registry.ClaimPartition(1, a.Node, a.Epoch, 0).Generation;
+            using (GatewayRegistry killed = Killed())
+            {
+                Durable(
+                    "claim",
+                    killed.OwnedAt(1, a.Node, a.Epoch, claimed)
+                        && Throws<RegistryConflictException>(() =>
+                            killed.ClaimPartition(1, b.Node, b.Epoch, 0)
+                        )
+                );
+            }
+
+            // A drained Final and its release: the node dropped its copy, so neither may be forgotten.
+            registry.RegisterSave(
+                new SaveId(1, claimed, 1),
+                a.Node,
+                a.Epoch,
+                SaveKind.Final,
+                1,
+                "final",
+                1,
+                "a/final",
+                entities: 3
+            );
+            long released = registry.ReleasePartition(1, a.Node, a.Epoch, claimed).Generation;
+            using (GatewayRegistry killed = Killed())
+            {
+                Durable(
+                    "release",
+                    killed.Partitions().SingleOrDefault(x => x.Partition == 1) is { Node: null } row
+                        && row.Generation == released
+                        && killed.SavesFor(1).Any(x => x.SaveId == new SaveId(1, claimed, 1))
+                );
+            }
+
+            // A recovery claim: node c is not granted the row node b recovers.
+            RecoveryClaim[] recovered = registry.ClaimRecoveries(b.Node, b.Epoch, [1]);
+            Assert(recovered.Length == 1);
+            long generation = recovered[0].Ownership.Generation;
+            using (GatewayRegistry killed = Killed())
+            {
+                Durable(
+                    "recovery claim",
+                    killed.OwnedAt(1, b.Node, b.Epoch, generation)
+                        && !Granted(() => killed.ClaimRecoveries(c.Node, c.Epoch, [1]))
+                );
+            }
+
+            // A handover Begin: the capture freezes the source, and reconciliation needs the record to thaw it.
+            registry.Begin("h", 1, b.Node, b.Epoch, generation, a.Node, a.Epoch);
+            using (GatewayRegistry killed = Killed())
+                Durable("handover begin", killed.Get("h") is { State: HandoverState.Begun });
+            if (lost.Count != 0)
+                throw new InvalidOperationException(
+                    "self-test failed: lost in a kill after the answer: " + string.Join(", ", lost)
+                );
+        }
+        finally
+        {
+            foreach (string copy in copies)
+                Directory.Delete(copy, true);
+            Directory.Delete(directory, true);
+        }
+    }
+
     internal static void AwaitSigterm(string directory, bool locked)
     {
         var registry = new GatewayRegistry(directory, Admission);
-        // The registration is durable at once; the claim is what waits for a flush.
+        // The registration is durable at once; the close is what waits for a flush.
         NodeRegistration node = Register(
             registry,
             "registered-before-sigterm",
             "one",
             Guid.NewGuid()
         );
-        registry.ClaimPartition(1, node.Node, node.Epoch, 0);
+        registry.CloseNode(node.Node, node.Epoch);
         if (locked)
         {
             ManualResetEventSlim taken = new();
@@ -6242,7 +6356,11 @@ internal static partial class SelfTest
                 }
                 using var restarted = new GatewayRegistry(directory, Admission);
                 // Held by another thread nothing can be committed, and the exit doesn't wait for it.
-                Assert(restarted.OwnedAt(1, "registered-before-sigterm", 1, 1) != locked);
+                Assert(
+                    restarted.Nodes().Single(x => x.Node == "registered-before-sigterm").State
+                        == NodeState.Closed
+                        != locked
+                );
             }
             finally
             {

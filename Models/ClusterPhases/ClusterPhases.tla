@@ -23,8 +23,7 @@ CONSTANTS
     MaxHandovers,
     MaxSwaps,           \* Gateway swaps (SE-2104): the Gateway process is replaced while the nodes run
     DirtyCheck,         \* TRUE: main. FALSE: a marker with dirty entries counts as clean (SE-209's defect)
-    RespawnKeepsState,  \* TRUE: main. FALSE: a respawn on the same start generation clears the marker (SE-208's kind)
-    FlushOwnership      \* FALSE: main. TRUE: proposed fix, ownership changes and handover Begin are commit points
+    RespawnKeepsState   \* TRUE: main. FALSE: a respawn on the same start generation clears the marker (SE-208's kind)
 
 VARIABLES
     reg,        \* Registry state in the Gateway's memory
@@ -86,9 +85,9 @@ Init ==
 -----------------------------------------------------------------------------
 \* Registry writes. GatewayRegistry.Persist marks the state dirty and the flush loop writes it
 \* within PersistInterval (60 s); a commit point (Flush, Checkpoint) writes it before it answers.
+\* A commit writes everything pending, so it also covers the writes before it.
 Persist(r) == reg' = r /\ UNCHANGED disk
 Commit(r) == reg' = r /\ disk' = r
-Own(r) == IF FlushOwnership THEN Commit(r) ELSE Persist(r)
 
 Answers(n) == up[n] /\ n \notin hung
 Registered(n) == Answers(n) /\ nep[n] > 0 /\ reg.node[n].ep = nep[n]
@@ -127,13 +126,14 @@ NodeStart(n) ==
     /\ UNCHANGED <<reg, disk, gwUp, flow, hb, nep, hung, live, ver, frozen, goal, sw, hostGen,
                    hostRecover, cnt, hist>>
 
-\* GatewayRegistry.RegisterNode. A plain Gateway leaves Bootstrapping at the first registration.
+\* GatewayRegistry.RegisterNode, a commit point (#318). A plain Gateway leaves Bootstrapping at the
+\* first registration.
 NodeRegister(n) ==
     /\ gwUp /\ Answers(n) /\ nep[n] = 0
     /\ reg.phase \notin {"Draining", "Down"}
     /\ LET e == reg.node[n].ep + 1 IN
-        /\ Persist([reg EXCEPT !.node[n] = [st |-> "Active", ep |-> e],
-                               !.phase = IF ~Managed /\ @ = "Boot" THEN "Serving" ELSE @])
+        /\ Commit([reg EXCEPT !.node[n] = [st |-> "Active", ep |-> e],
+                              !.phase = IF ~Managed /\ @ = "Boot" THEN "Serving" ELSE @])
         /\ nep' = [nep EXCEPT ![n] = e]
     /\ hb' = hb \cup {n}
     /\ UNCHANGED <<gwUp, flow, up, hung, live, ver, frozen, goal, sw, hostGen, hostRecover, cnt, hist>>
@@ -169,13 +169,14 @@ Heartbeat(n) ==
     /\ UNCHANGED <<reg, disk, gwUp, flow, hung, goal, sw, hostGen, hostRecover, cnt,
                    topVer, granted, rowLost, warmOK, cleanDown>>
 
-\* GatewayRegistry.ClaimPartition and the node's recovery load of the newest catalogued save.
+\* GatewayRegistry.ClaimPartition or ClaimRecoveries, a commit point (SE-2352), and the node's
+\* recovery load of the newest catalogued save.
 Claim(n, p) ==
     /\ gwUp /\ Registered(n) /\ reg.node[n].st = "Active" /\ live[n][p] = 0
     /\ LET o == reg.owner[p] IN
         /\ \/ o.n = NoNode
            \/ o.n # NoNode /\ (reg.node[o.n].ep # o.ep \/ reg.node[o.n].st \in {"Dead", "Empty"})
-        /\ Own([reg EXCEPT !.owner[p] = [n |-> n, ep |-> nep[n], g |-> o.g + 1]])
+        /\ Commit([reg EXCEPT !.owner[p] = [n |-> n, ep |-> nep[n], g |-> o.g + 1]])
         /\ live' = [live EXCEPT ![n][p] = o.g + 1]
         /\ ver' = [ver EXCEPT ![n][p] = reg.save[p].ver]
         /\ granted' = granted \cup {<<p, o.g + 1, n, nep[n]>>}
@@ -198,12 +199,13 @@ Save(n, p) ==
     /\ Persist([reg EXCEPT !.save[p] = [ver |-> ver[n][p], final |-> FALSE]])
     /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, sw, hostGen, hostRecover, cnt, hist>>
 
-\* A Closed node registers the Final of a partition and releases it (drain finals, ReleasePartition).
+\* A Closed node registers the Final of a partition and releases it (drain finals, ReleasePartition,
+\* a commit point: SE-2352).
 DrainFinal(n, p) ==
     /\ gwUp /\ Registered(n) /\ reg.node[n].st = "Closed"
     /\ Simulating(n, p) /\ Owns(n, p)
-    /\ Own([reg EXCEPT !.save[p] = [ver |-> ver[n][p], final |-> TRUE],
-                       !.owner[p] = Unowned(@.g + 1)])
+    /\ Commit([reg EXCEPT !.save[p] = [ver |-> ver[n][p], final |-> TRUE],
+                          !.owner[p] = Unowned(@.g + 1)])
     /\ Drop(n, {p})
     /\ UNCHANGED <<gwUp, flow, hb, up, nep, hung, goal, sw, hostGen, hostRecover, cnt, hist>>
 
@@ -253,11 +255,12 @@ ForceKill(n) ==
 HoldOver == \A m \in Nodes : (Answers(m) /\ nep[m] > 0) => m \in hb
 
 \* GatewayRegistry.ExpireLeases: the incarnation is gone, its row turns Dead, its partitions are released.
+\* Not a commit point: no node acts on it, and the claim that hands the row out again commits it.
 Expire(n) ==
     /\ gwUp /\ HoldOver
     /\ reg.node[n].st \in {"Active", "Closed"}
     /\ ~up[n] \/ nep[n] # reg.node[n].ep
-    /\ Own([reg EXCEPT
+    /\ Persist([reg EXCEPT
             !.node[n].st = "Dead",
             !.owner = [p \in Parts |->
                 IF @[p].n = n /\ @[p].ep = reg.node[n].ep THEN Unowned(@[p].g + 1) ELSE @[p]]])
@@ -273,12 +276,13 @@ PartitionExpire(p) ==
         /\ Registered(o.n)
         /\ live[o.n][p] # o.g
         /\ reg.hand[p].st = "none"
-        /\ Own([reg EXCEPT !.owner[p] = Unowned(o.g + 1)])
+        /\ Persist([reg EXCEPT !.owner[p] = Unowned(o.g + 1)])
     /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, sw, hostGen, hostRecover, cnt, hist>>
 
 -----------------------------------------------------------------------------
 \* Handover, reduced from the Handover model: Begin (the source is frozen), Commit (the row moves and
-\* the target's copy goes live), Release (the source drops its copy).
+\* the target's copy goes live), Release (the source drops its copy). Begin (SE-2353) and Commit (#318)
+\* are commit points.
 
 HBegin(p, t) ==
     /\ gwUp /\ cnt.handovers < MaxHandovers /\ p \notin flow /\ reg.hand[p].st = "none"
@@ -287,8 +291,8 @@ HBegin(p, t) ==
         /\ Registered(o.n) /\ o.ep = nep[o.n] /\ reg.node[o.n].st \in {"Active", "Closed"}
         /\ live[o.n][p] = o.g /\ <<o.n, p>> \notin frozen
         /\ Registered(t) /\ reg.node[t].st = "Active"
-        /\ Own([reg EXCEPT !.hand[p] = [st |-> "Begun", src |-> o.n, tgt |-> t,
-                                        se |-> o.ep, te |-> nep[t], g |-> o.g]])
+        /\ Commit([reg EXCEPT !.hand[p] = [st |-> "Begun", src |-> o.n, tgt |-> t,
+                                           se |-> o.ep, te |-> nep[t], g |-> o.g]])
         /\ frozen' = frozen \cup {<<o.n, p>>}
     /\ flow' = flow \cup {p}
     /\ cnt' = [cnt EXCEPT !.handovers = @ + 1]
@@ -304,8 +308,8 @@ CanCommit(p) ==
 HCommit(p) ==
     /\ gwUp /\ p \in flow /\ reg.hand[p].st = "Begun" /\ CanCommit(p)
     /\ LET h == reg.hand[p] IN
-        /\ Own([reg EXCEPT !.owner[p] = [n |-> h.tgt, ep |-> h.te, g |-> h.g + 1],
-                           !.hand[p].st = "Committed"])
+        /\ Commit([reg EXCEPT !.owner[p] = [n |-> h.tgt, ep |-> h.te, g |-> h.g + 1],
+                              !.hand[p].st = "Committed"])
         /\ live' = [live EXCEPT ![h.tgt][p] = h.g + 1]
         /\ ver' = [ver EXCEPT ![h.tgt][p] = ver[h.src][p]]
         /\ granted' = granted \cup {<<p, h.g + 1, h.tgt, h.te>>}
@@ -354,8 +358,8 @@ Reconcile(p) ==
                 /\ Persist([reg EXCEPT !.hand[p] = NoHand])
                 /\ Discarded(IF srcHere THEN Lost(h.src, {p}, reg) ELSE {})
            ELSE IF rowCurrent /\ ~viable /\ tgtHas
-           THEN /\ Own([reg EXCEPT !.owner[p] = [n |-> h.tgt, ep |-> h.te, g |-> h.g + 1],
-                                   !.hand[p] = NoHand])
+           THEN /\ Commit([reg EXCEPT !.owner[p] = [n |-> h.tgt, ep |-> h.te, g |-> h.g + 1],
+                                      !.hand[p] = NoHand])
                 /\ UNCHANGED <<live, ver, frozen, killLost, crashLost>>
            ELSE \* Abort or Recover: the target's copy is discarded, a reachable source thaws
                 /\ Discarded({q \in discard : ver[h.tgt][q] > reg.save[q].ver

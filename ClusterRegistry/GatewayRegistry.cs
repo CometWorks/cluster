@@ -1212,6 +1212,19 @@ internal sealed partial class GatewayRegistry : IDisposable
         }
     }
 
+    /// <summary>
+    /// SE-2352: an ownership change is durable before it is answered. The node acts on the answer (loads and
+    /// simulates, drops its copy, freezes for a capture), and a Registry killed before the interval flush would come
+    /// back without it: the same generation granted to a second node, a Final and its release forgotten, a frozen
+    /// source with no handover record to reconcile (SE-2353). The flush writes everything pending, so a lease expiry
+    /// or a release before the claim that hands the row out again is written with it.
+    /// </summary>
+    private void PersistOwnership()
+    {
+        Persist();
+        Flush();
+    }
+
     public PartitionOwnership ClaimPartition(
         ulong partition,
         string node,
@@ -1270,7 +1283,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 ownership.Generation,
                 old is null ? "claim-created-row" : "claim"
             );
-            Persist();
+            PersistOwnership();
             return ownership;
         }
     }
@@ -1312,7 +1325,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 ownership.Generation,
                 "closed-node-placeholder"
             );
-            Persist();
+            PersistOwnership();
             return ownership;
         }
     }
@@ -1675,7 +1688,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 NoteFailedRecovery(partition, node); // SE-1161 (FailedRecoveries.cs)
             if (!ReapIfStillborn(owner) && !(memberless && ReapIfMemberlessUnsaved(owner)))
                 ReapIfEmpty(owner);
-            Persist();
+            PersistOwnership();
             return owner;
         }
     }
@@ -2751,7 +2764,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             if (claims.Count != 0)
             {
                 _recoveryWaitedFor.Remove(node);
-                Persist();
+                PersistOwnership();
             }
             return claims.ToArray();
         }
@@ -5124,7 +5137,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             );
             _state.Handovers[id] = handover;
             IndexHandover(handover);
-            Persist();
+            PersistOwnership(); // the source freezes on the capture that follows
             return handover;
         }
     }
