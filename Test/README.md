@@ -1,5 +1,10 @@
 # Cluster scenario suite
 
+`dotnet run -c Release --project Test/PartitionPhysics/PartitionPhysicsChecks.csproj`
+checks predictive placement on overlapping native VRage worlds with stub activation handlers and
+no terrain. An unscoped prediction rebuilds the residents' world and reactivates all 120 bodies.
+With the shuttle's partition available to the prediction, both worlds keep their identity.
+
 Steam skin ownership can be checked without a game process or Steam login:
 `dotnet run -c Release --project Test/PlayerSkins/PlayerSkins.csproj` patches a stand-in game
 with the production Harmony patch and runs the production ownership service against a scripted HTTP

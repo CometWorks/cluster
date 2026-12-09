@@ -1689,6 +1689,7 @@ public static class ClusterRuntime
         {
             if (m_partitions.Tick())
                 RequestGatewayPass();
+            PartitionPhysics.Update(m_partitions);
         }
         catch (Exception exception)
         {
