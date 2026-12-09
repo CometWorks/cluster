@@ -2,7 +2,6 @@
 Fixed.cfg                  Handover.tla pass                      ci
 FixedLive.cfg              Handover.tla pass                      ci
 Main.cfg                   Handover.tla pass                      ci
-MainRecoverThaw.cfg        Handover.tla violates:OneSimulating    ci
 MainLateCapture.cfg        Handover.tla violates:Unfreezes        ci
 FixedMerged.cfg            Handover.tla pass                      ci
 FixedMergedLive.cfg        Handover.tla pass                      ci

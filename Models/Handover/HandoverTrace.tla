@@ -51,9 +51,12 @@ Gateway(ev) ==
           [] ev.e = "source-thawed" ->
                 Seen(Flow("CleanThaw", t) /\ Answered("thaw", t, Src(t), TRUE)
                         /\ srcT[Src(t)][t] = "thawed")
+          [] ev.e = "source-released-stale" ->
+                Seen(Flow("CleanThaw", t) /\ Answered("release", t, Src(t), TRUE)
+                        /\ srcT[Src(t)][t] = "released")
           [] ev.e = "source-thaw-not-found" ->
-                Seen(Flow("CleanThaw", t) /\ Answered("thaw", t, Src(t), TRUE)
-                        /\ srcT[Src(t)][t] # "thawed")
+                Seen(Flow("CleanThaw", t) /\ Answered(gw.call, t, Src(t), TRUE)
+                        /\ srcT[Src(t)][t] \notin {"thawed", "released"})
           [] ev.e = "aborted" ->
                 Flow("CleanThaw", t) /\ GwThawAcked /\ reg'.rec[t].state = "Aborted"
           [] ev.e = "source-held" -> Flow("CleanDiscard", t) /\ GwDiscardFailed /\ gw' = GwIdle
