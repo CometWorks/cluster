@@ -454,8 +454,11 @@ ReconcileStart(t, srcReach, tgtReach) ==
         discard == <<Call("discard", d, r.dstEpoch, r.gen)>>
         thaw == IF srcSt = "captured" \/ (CaptureFence /\ srcSt = "none")
                    THEN <<Call("thaw", s, r.srcEpoch, r.gen)>> ELSE <<>>
-        \* main thaws the frozen source of a committed handover whose target is lost (F1)
-        settleSource == IF RecoverReleases /\ r.state = "Committed" /\ srcSt = "captured"
+        \* main thaws the frozen source of a committed handover whose target is lost (F1). With
+        \* the fix (SourceCleanup, PR 308) it releases it when the record is committed or the row
+        \* is no longer the source's at the handover's generation.
+        settleSource == IF RecoverReleases /\ (r.state = "Committed" \/ ~genCurrent)
+                              /\ srcSt = "captured"
                            THEN <<Call("release", s, r.srcEpoch, r.gen)>> ELSE thaw
         todo == CASE act = "abort" ->
                         (IF discardOnAbort THEN discard ELSE <<>>) \o thaw

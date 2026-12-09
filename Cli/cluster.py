@@ -260,9 +260,73 @@ STATE_LEGEND = ("Starting = launched, not serving yet; Serving = may host partit
 HOSTS_FILE_KEYS = frozenset({"version", "gateway", "worldAuthority", "hosts"})
 HOST_KEYS = frozenset({"serving", "spares", "ramFloorGb", "diskFloorGb"})
 #: T-0321 hosts file v2 (additive): where each host is and how the launcher reaches it.
-HOSTS_FILE_KEYS_V2 = HOSTS_FILE_KEYS | {"network"}
-HOST_KEYS_V2 = HOST_KEYS | {"address", "ssh", "runRoot", "serverEnv", "portSlots", "portBase", "executor"}
-NETWORK_KEYS = frozenset({"internalNetworks", "portBase", "networkWindows"})
+#: SE-2194 (Plan/MultiRegion.md §3) adds regions, gateways, hosts.<h>.region and network.regionLink, all optional.
+HOSTS_FILE_KEYS_V2 = HOSTS_FILE_KEYS | {"network", "regions", "gateways", "regionNotice"}
+HOST_KEYS_V2 = HOST_KEYS | {"address", "ssh", "runRoot", "serverEnv", "portSlots", "portBase", "executor", "region"}
+NETWORK_KEYS = frozenset({"internalNetworks", "portBase", "networkWindows", "regionLink"})
+GATEWAY_KEYS = frozenset({"host", "steam", "direct", "publicAddress", "serverName"})
+REGION_KEYS = frozenset({"reserve", "displayName"})
+REGION_LINK_KEYS = frozenset({"rttMs", "mtu", "holdSeconds"})
+#: SE-2196: the cross-region chat notice (ClusterRegistry RegionPolicy); the Gateway checks the values.
+REGION_NOTICE_KEYS = frozenset({"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText",
+                                "pausedText", "resumedText", "reconnectGraceSeconds"})
+#: The main relay's region when no host names one (GatewayOptions.HomeRegion).
+HOME_REGION = "home"
+REGION_NAME = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
+#: Region relay k (0-based, in gateways order) reaches the Registry at <gateway address>:27216+B+k over TCP.
+RELAY_IPC_PORT = 27216
+#: SE-2282: the shared storage service (cluster-storage) listens on the Gateway host at 27316+B, TCP
+#: (Docs/Gateway/SharedStorage.md).
+STORAGE_PORT = 27316
+
+
+def storage_service_on() -> bool:
+    """CLUSTER_STORAGE_SERVICE: "on" (default) starts cluster-storage with the Gateway and points every node's
+    plugins at it (CLUSTER_STORAGE). "off" is the rollback: one host keeps the plain shared directory, several
+    hosts have no shared storage. Read at each use: a host agent gets it with the launch environment."""
+    value = os.environ.get("CLUSTER_STORAGE_SERVICE", "on").strip().lower()
+    if value not in ("on", "off"):
+        raise ClusterError(f"CLUSTER_STORAGE_SERVICE must be on or off, not {value!r}")
+    return value == "on"
+
+
+#: A region relay's Direct Transport port on its host: 27116+B (the Gateway host's --listen default).
+DIRECT_PORT = 27116
+DEFAULT_HOLD_SECONDS = 180.0
+#: SE-2220 (Shared/Cluster/Transport/LinkMtu.cs): node links run LiteNetLib without MTU discovery, so a datagram
+#: carries at most 1024 bytes of payload; with IPv6 and UDP headers (48) it fits any path MTU of 1072 or more.
+LINK_PAYLOAD = 1024
+LINK_HEADERS = 48
+
+
+def link_mtu_warnings(spec: dict) -> list[str]:
+    """SE-2220: what network.regionLink.mtu costs. A path MTU below 1072 caps the node links that cross the
+    region link at mtu - 48 bytes per datagram (more fragments per message); at 1072 or more nothing changes."""
+    mtu = ((spec.get("network") or {}).get("regionLink") or {}).get("mtu")
+    if mtu is None or mtu - LINK_HEADERS >= LINK_PAYLOAD:
+        return []
+    return [f"network.regionLink.mtu {mtu:g} is below {LINK_PAYLOAD + LINK_HEADERS}: node links across the region"
+            f" link send at most {int(mtu) - LINK_HEADERS}-byte datagrams instead of {LINK_PAYLOAD}, so large"
+            " messages take more fragments; check the VPN's MTU"]
+
+
+def region_reserve_warnings(spec: dict, member_limit: int) -> list[str]:
+    """SE-2196: a region whose players find every slot of the cap reserved for the other regions. The reserves of
+    the other regions are held free while fewer of their players are online, so this region's first player is
+    refused as server full until they fill (as designed, but rarely what the operator meant)."""
+    regions = spec.get("regions") or {}
+    if len(regions) < 2:
+        return []
+    warnings = []
+    for name in sorted(regions):
+        others = sum(entry["reserve"] for other, entry in regions.items() if other != name)
+        if others >= member_limit:
+            warnings.append(f"the other regions reserve {others} of the {member_limit} player slots (memberLimit), so"
+                            f" players of region {name} are refused as server full while those reserves are not"
+                            " filled; lower the reserves or raise memberLimit")
+    return warnings
+
+
 MAX_NODES_PER_HOST = 16
 #: Port slots per host: node i on a host has backend 28416+B+i and control 29416+B+i, i = 1..portSlots.
 DEFAULT_PORT_SLOTS = 16
@@ -487,12 +551,163 @@ def validate_hosts_file_v2(data: dict, here: str, root: Path | None = None) -> d
         for (first, _, end), (second, begin, _) in zip(entries, entries[1:]):
             if begin <= end:
                 problems.append(f"{first} and {second} share {address} with overlapping port slots")
+    region_link = _validate_region_link(network.get("regionLink"), problems)
+    regions, gateways = _validate_regions(data, hosts, normalized, gateway, base, problems)
+    notice = data.get("regionNotice")
+    if notice is not None and (not isinstance(notice, dict) or set(notice) - REGION_NOTICE_KEYS):
+        problems.append(f"regionNotice takes only {sorted(REGION_NOTICE_KEYS)}")
     if problems:
         raise ClusterError("hosts file: " + "; ".join(problems))
     return {"version": 2, "gateway": gateway, "worldAuthority": authority,
+            **({"regionNotice": notice} if notice is not None else {}),
             "network": {"internalNetworks": [str(net) for net in networks], "portBase": base,
-                        "networkWindows": list(windows)},
-            "hosts": normalized}
+                        "networkWindows": list(windows), "regionLink": region_link},
+            "regions": regions, "gateways": gateways, "hosts": normalized}
+
+
+def _validate_region_link(link, problems: list[str]) -> dict:
+    """network.regionLink: rttMs (0 = LAN), mtu, holdSeconds (180). deadSeconds is derived: the IPC of a region
+    relay counts as lost after max(10, 3 + 4 x RTT) seconds of silence (§4.2)."""
+    if link is None:
+        link = {}
+    if not isinstance(link, dict):
+        problems.append("network.regionLink must be an object")
+        link = {}
+    problems += [f"network.regionLink: unknown key {key!r}" for key in sorted(set(link) - REGION_LINK_KEYS)]
+    out = {}
+    for key, default, low, high in (("rttMs", 0, 0, 5000), ("mtu", None, 576, 9000), ("holdSeconds", DEFAULT_HOLD_SECONDS, 0, 3600)):
+        value = link.get(key, default)
+        if key == "mtu" and value == 0 and not isinstance(value, bool):
+            value = None  # 0 means unset, as Quasar writes it (CometWorks/quasar#500)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high):
+            problems.append(f"network.regionLink.{key} must be a number {low}..{high}, not {value!r}")
+            value = default
+        out[key] = value
+    out["deadSeconds"] = max(10.0, 3 + 4 * out["rttMs"] / 1000)
+    return out
+
+
+def _bind(value, name: str, problems: list[str]) -> str | None:
+    """An "ip:port" bind of a gateway entry, or None."""
+    import ipaddress
+    if value is None:
+        return None
+    try:
+        host, port = str(value).rsplit(":", 1)
+        ipaddress.ip_address(host.strip("[]"))
+        if not 1 <= int(port) <= 65535:
+            raise ValueError
+        return str(value)
+    except ValueError:
+        problems.append(f"{name} must be \"ip:port\", not {value!r}")
+        return None
+
+
+def _validate_regions(data: dict, hosts: dict, normalized: dict[str, dict], gateway: str, base: int,
+                      problems: list[str]) -> tuple[dict, list[dict]]:
+    """SE-2194 (§3): the region of every host, the regions' reserves and one relay per gateways[] entry.
+
+    Each normalized gateway: host, region, main (the Registry host's relay), steam and direct ("ip:port" or
+    None), publicAddress, serverName (None: the admission name, with " <REGION>" for a region relay) and, for a
+    region relay, ipcListen (the Registry's TCP endpoint for it). Without "gateways" there is one implicit main
+    entry and the Gateway's flags decide its frontends, as before."""
+    home = hosts.get(gateway, {}).get("region") if isinstance(hosts.get(gateway), dict) else None
+    home = home if isinstance(home, str) else HOME_REGION
+    for name, out in normalized.items():
+        region = hosts[name].get("region", home)
+        if not isinstance(region, str) or not REGION_NAME.match(region):
+            problems.append(f"{name}: region must match {REGION_NAME.pattern}, not {region!r}")
+            region = home
+        out["region"] = region
+    raw_regions = data.get("regions", {})
+    regions: dict[str, dict] = {}
+    if not isinstance(raw_regions, dict):
+        problems.append("regions must be an object {region: {reserve}}")
+        raw_regions = {}
+    for name, entry in raw_regions.items():
+        if not isinstance(name, str) or not REGION_NAME.match(name):
+            problems.append(f"regions: {name!r} is not a region name")
+            continue
+        if not isinstance(entry, dict):
+            problems.append(f"regions.{name} must be an object")
+            continue
+        problems += [f"regions.{name}: unknown key {key!r}" for key in sorted(set(entry) - REGION_KEYS)]
+        display = entry.get("displayName", name.upper())
+        if not isinstance(display, str) or not display.strip():
+            problems.append(f"regions.{name}.displayName must be a non-empty string, not {display!r}")
+            display = name.upper()
+        regions[name] = {"reserve": _non_negative_int(entry.get("reserve"), f"regions.{name}.reserve", problems, 0, 1000),
+                         "displayName": display}
+    for region in {out["region"] for out in normalized.values()}:
+        regions.setdefault(region, {"reserve": 0, "displayName": region.upper()})
+    raw = data.get("gateways")
+    if raw is None:
+        raw = [{"host": gateway}]
+        implicit = True
+    else:
+        implicit = False
+    if not isinstance(raw, list) or not raw:
+        problems.append("gateways must be a non-empty list of {host, steam, direct, publicAddress, serverName}")
+        raw = []
+    gateways: list[dict] = []
+    for index, entry in enumerate(raw):
+        label = f"gateways[{index}]"
+        if not isinstance(entry, dict):
+            problems.append(f"{label} must be an object")
+            continue
+        problems += [f"{label}: unknown key {key!r}" for key in sorted(set(entry) - GATEWAY_KEYS)]
+        host = entry.get("host")
+        if host not in normalized:
+            problems.append(f"{label}: host {host!r} is not one of the hosts")
+            continue
+        main = host == gateway
+        direct = entry.get("direct")
+        if direct is True:
+            address = normalized[host].get("address") or "127.0.0.1"
+            direct = f"{address}:{DIRECT_PORT + normalized[host]['portBase']}"
+        server_name = entry.get("serverName")
+        if server_name is not None and (not isinstance(server_name, str) or not server_name.strip()):
+            problems.append(f"{label}: serverName must be a non-empty string, not {server_name!r}")
+            server_name = None
+        public = entry.get("publicAddress")
+        if public is not None:
+            import ipaddress
+            try:
+                ipaddress.ip_address(str(public))
+            except ValueError:
+                problems.append(f"{label}: publicAddress must be an IP literal, not {public!r}")
+                public = None
+        gateways.append({"host": host, "region": normalized[host]["region"], "main": main,
+                         # The main entry without "steam" keeps the Gateway's own Steam flag (implicit: today's start).
+                         "steam": _bind(entry.get("steam"), f"{label}.steam", problems),
+                         "steamSet": "steam" in entry and not implicit,
+                         "direct": _bind(direct, f"{label}.direct", problems),
+                         "publicAddress": public, "serverName": server_name})
+    by_host = [g["host"] for g in gateways]
+    by_region = [g["region"] for g in gateways]
+    problems += [f"gateways: host {h} has more than one gateway" for h in sorted({h for h in by_host if by_host.count(h) > 1})]
+    problems += [f"gateways: region {r} has more than one gateway" for r in sorted({r for r in by_region if by_region.count(r) > 1})]
+    if gateways and gateway not in by_host:
+        problems.append(f"gateways: the gateway host {gateway} needs an entry (its relay is the main one)")
+    serving_regions = {out["region"] for out in normalized.values() if out["serving"] > 0}
+    problems += [f"region {r} has serving nodes but no gateway" for r in sorted(serving_regions - set(by_region))]
+    # SE-2088: a second GameServer on the same public IP and query port takes the first one off the browser.
+    steam = [g for g in gateways if g["steam"]]
+    for i, first in enumerate(steam):
+        for second in steam[i + 1:]:
+            same_port = first["steam"].rsplit(":", 1)[1] == second["steam"].rsplit(":", 1)[1]
+            same_ip = (first["publicAddress"] is None or second["publicAddress"] is None
+                       or first["publicAddress"] == second["publicAddress"])
+            if same_port and same_ip:
+                problems.append(f"gateways {first['host']} and {second['host']} share Steam port"
+                                f" {first['steam'].rsplit(':', 1)[1]} on one public address (SE-2088); give them"
+                                " different ports or distinct publicAddress values")
+    names = [g["serverName"] for g in gateways if g["serverName"]]
+    problems += [f"gateways: serverName {n!r} is used twice" for n in sorted({n for n in names if names.count(n) > 1})]
+    for index, relay in enumerate(g for g in gateways if not g["main"]):
+        address = normalized[gateway].get("address") or "127.0.0.1"
+        relay["ipcListen"] = f"{address}:{RELAY_IPC_PORT + base + index}"
+    return regions, gateways
 
 
 def is_multi_host(spec: dict) -> bool:
@@ -513,7 +728,9 @@ def hosts_file_request(spec: dict, sha256: str) -> dict:
     def mb(gb):
         return None if gb is None else int(round(gb * 1024))
     return {"hosts": {name: {"serving": entry["serving"], "spares": entry["spares"],
-                             "ramFloorMb": mb(entry.get("ramFloorGb")), "diskFloorMb": mb(entry.get("diskFloorGb"))}
+                             "ramFloorMb": mb(entry.get("ramFloorGb")), "diskFloorMb": mb(entry.get("diskFloorGb")),
+                             # SE-2195: the balancer's node regions (HostTargetSpec.Region).
+                             **({"region": entry["region"]} if "region" in entry else {})}
                       for name, entry in spec["hosts"].items()},
             "sha256": sha256}
 
@@ -783,6 +1000,8 @@ class Config:
     # Extra Gateway command line arguments, appended after the CLI's own (CLUSTER_GATEWAY_ARGS,
     # shell-split), and extra Gateway environment.
     gateway_args: list[str] = field(default_factory=lambda: shlex.split(os.environ.get("CLUSTER_GATEWAY_ARGS", "")))
+    #: Extra cluster-storage arguments (limits such as --quota-gib, --trash-hours; SE-2282).
+    storage_args: list[str] = field(default_factory=lambda: shlex.split(os.environ.get("CLUSTER_STORAGE_ARGS", "")))
     gateway_env: dict[str, str] = field(default_factory=dict)
     # Extra precompiled local plugins per role ("node", "wa"): folders laid out like the packaged
     # plugins (<Name>/<Name>.dll + <Name>.xml), installed next to the cluster plugin and enabled in
@@ -902,6 +1121,26 @@ class Config:
             return self.gateway_control
         gateway = topology["hosts"][topology["gateway"]]
         return f"{gateway['address']}:{29416 + gateway['portBase']}"
+
+    @property
+    def storage_root(self) -> Path:
+        """The directory the storage service serves on the Gateway host: the shared directory of T-0256."""
+        return self.root / "shared"
+
+    @property
+    def storage_endpoint(self) -> str:
+        """SE-2282: where every node reaches the storage service: the Gateway host's cluster address in a
+        multi-host start (the tunnel address of a region deployment), else loopback."""
+        topology = self.topology()
+        if topology is None:
+            return f"127.0.0.1:{STORAGE_PORT + self.port_base}"
+        gateway = topology["hosts"][topology["gateway"]]
+        return f"{gateway['address']}:{STORAGE_PORT + gateway['portBase']}"
+
+    @property
+    def on_gateway_host(self) -> bool:
+        topology = self.topology()
+        return topology is None or self.host == topology["gateway"]
 
     @property
     def secrets(self) -> Path:
@@ -1299,23 +1538,31 @@ class Cluster:
             "CLUSTER_DATA_ROOT": str(self.config.node_data(node)),
             # PluginSdk's PluginStorage (T-0256): one directory every node and the WA share. The nodes of
             # this launcher all run on one host, so a directory under the root is shared by construction.
-            "CLUSTER_SHARED_ROOT": str(self.config.root / "shared"),
+            "CLUSTER_SHARED_ROOT": str(self.config.storage_root),
         }
         if node.role == "WA":
             env["CLUSTER_NODE_ROLE"] = "WA"
+        # SE-2282: plugins' SharedStore calls go to the storage service on the Gateway host, from every host.
+        # A standalone prewarm node has no service to talk to and keeps the plain directory.
+        if storage_service_on() and not standalone:
+            env["CLUSTER_STORAGE"] = f"tcp://{self.config.storage_endpoint}"
         # A standalone prewarm node never joins (no Gateway is up) and runs before `cluster start` has minted
         # this start's tokens: it gets the single-host env (r64 prewarm failed on the missing join.token).
         if self.config.multi_host and not standalone:
             env.update(self._multi_host_node_env(node))
-            env.pop("CLUSTER_SHARED_ROOT", None)
+            # The directory exists on the Gateway host only, where the storage service serves it: its nodes
+            # keep the path for plugins that still read files. Other hosts never get a directory of their own.
+            if not storage_service_on() or not self.config.on_gateway_host:
+                env.pop("CLUSTER_SHARED_ROOT", None)
         env.update(self.config.node_env)
         env.update(self.config.node_env_by_id.get(node.node_id, {}))
         return env
 
     def _multi_host_node_env(self, node: NodeSpec) -> dict[str, str]:
         """T-0321 (PLAN §2): a node of a multi-host start binds and advertises its host's LAN address, reaches
-        the registry on the Gateway host's, and carries this start's tokens. No CLUSTER_SHARED_ROOT: a
-        directory under one host's run root is not shared across hosts (F3)."""
+        the registry on the Gateway host's, and carries this start's tokens. CLUSTER_SHARED_ROOT is the
+        caller's: a directory under one host's run root is not shared across hosts (F3), so only the Gateway
+        host's nodes keep it, beside the storage service (SE-2282)."""
         address = self.config.node_address
         control_port = node.control.rpartition(":")[2]
         env = {
@@ -1324,6 +1571,10 @@ class Cluster:
             "CLUSTER_NODE_CONTROL_ENDPOINT": f"http://{address}:{control_port}",
             "CLUSTER_INTERNAL_NETWORKS": ",".join(self.config.topology()["network"]["internalNetworks"]),
         }
+        # SE-2220: the region link's path MTU; the node caps its node links when it is small (LinkMtu.Cap).
+        mtu = (self.config.topology()["network"].get("regionLink") or {}).get("mtu")
+        if mtu is not None:
+            env["CLUSTER_LINK_MTU"] = str(int(mtu))
         for name, key in (("CLUSTER_JOIN_TOKEN", "join.token"), ("CLUSTER_ADMIN_TOKEN", "admin.token")):
             value = self.config.read_secret(key)
             if not value:
@@ -1431,15 +1682,12 @@ class Cluster:
             f" under {registry}) but no node data. Starting fresh nodes against it would fence them into a"
             " half-dead cluster. `cluster fresh --wipe` erases it and starts a new world.")
 
-    def start(self, nodes: list[str] | None = None) -> None:
-        self.require_plugin_sdk()
-        self.require_clean_run_root()
-        multi = self.config.multi_host
-        if multi:
-            if nodes is not None or not self.config.node_control:
-                raise ClusterError("a multi-host hosts file needs node control: no explicit node selection and no"
-                                   " CLUSTER_NODE_CONTROL=0")
-            self.prepare_multi_host()
+    def restart_gateway(self) -> None:
+        """SE-2444: starts the Gateway alone again on its registry folder, after a test killed it. Works on a
+        multi-host rig too, where start() refuses a partial start; the nodes reconnect by themselves."""
+        self._launch_gateway(self.config.multi_host)
+
+    def _launch_gateway(self, multi: bool) -> None:
         # MAGNETAR_GATEWAY_DLL runs a packaged gateway build; the default builds and runs from source.
         gateway_dll = os.environ.get("MAGNETAR_GATEWAY_DLL")
         gateway = (["dotnet", str(Path(gateway_dll).expanduser())] if gateway_dll else
@@ -1472,8 +1720,12 @@ class Cluster:
             **({"kickTimeoutSeconds": self.config.kick_timeout_seconds}
                if self.config.kick_timeout_seconds is not None else {})}))
         gateway += ["--admission", str(admission)]
-        if self.config.steam_listen:
-            gateway += ["--steam", self.config.steam_listen]
+        topology = self.config.topology() if multi else None
+        main_gateway = next((g for g in (topology or {}).get("gateways", []) if g["main"]), None)
+        steam_listen = main_gateway["steam"] if main_gateway and main_gateway["steamSet"] else self.config.steam_listen
+        if steam_listen:
+            gateway += ["--steam", steam_listen]
+        gateway += self.region_relay_args(topology)
         # T-0229: CLUSTER_RELAY=external moves the packet path to gateway-rs, which connects to the
         # Gateway's relay socket; the C# relay stays in the Gateway as the reference and fallback.
         relay_socket = self.config.root / "gateway-relay.sock"
@@ -1482,9 +1734,21 @@ class Cluster:
             binary = self.gateway_rs_binary()
             gateway += ["--relay", "external", "--relay-socket", str(relay_socket)]
         gateway += self.config.gateway_args
+        self._start_storage()
         self._spawn("gateway", gateway, self._gateway_env())
         if external:
-            self._spawn_gateway_rs(binary, relay_socket)
+            self._ensure_gateway_rs(binary, relay_socket)
+
+    def start(self, nodes: list[str] | None = None) -> None:
+        self.require_plugin_sdk()
+        self.require_clean_run_root()
+        multi = self.config.multi_host
+        if multi:
+            if nodes is not None or not self.config.node_control:
+                raise ClusterError("a multi-host hosts file needs node control: no explicit node selection and no"
+                                   " CLUSTER_NODE_CONTROL=0")
+            self.prepare_multi_host()
+        self._launch_gateway(multi)
         # T-0320: a plain start applies the hosts file and runs the registry's node plan with fresh node
         # ids. An explicit node selection (the test bench's staged starts), Config.node_control=False
         # (the scenario bench) and a registry without node control keep the positional start below.
@@ -1697,6 +1961,8 @@ class Cluster:
         print(f"[cluster] multi-host start from {source}: gateway {spec['gateway']}, "
               + ", ".join(f"{name} {entry['address']} {entry['serving']}+{entry['spares']}"
                           for name, entry in spec["hosts"].items()))
+        for warning in link_mtu_warnings(spec) + region_reserve_warnings(spec, self.config.member_limit):
+            print(f"[cluster] warning: {warning}")
         local_archive = archive_identity(ARCHIVE)
         for host in remote:
             self.check_host_idle(host)
@@ -1840,25 +2106,71 @@ class Cluster:
 
     def wait_ready_multi_host(self, timeout: float) -> None:
         """Ready = the Gateway listens, and on every host the serving and spare counts reached their targets
-        with no node still Starting (the registry's operator view, not local logs: most nodes run elsewhere)."""
+        with no node still Starting (the registry's operator view, not local logs: most nodes run elsewhere).
+
+        SE-2326: the Gateway resumes as soon as its own host has settled. A region host's node is not Serving until
+        its voxel journal catch-up over the region link is done (11 min on the restored live world), and nothing
+        routes to a node that is not Serving, so the players on every relay can join the main host's nodes
+        meanwhile. The other hosts get the catch-up's own bound (CLUSTER_VOXEL_CATCHUP_MAX_SECONDS, 1200 s) on top
+        of ``timeout``. Before, the start gave up at 600 s without resuming and left every relay paused."""
         wait_log(self.config.root / "gateway.log", "Gateway listening", timeout=min(timeout, 120))
-        deadline = time.time() + timeout
+        gateway = (self.config.topology() or {}).get("gateway")
+        catch_up = float(os.environ.get("CLUSTER_VOXEL_CATCHUP_MAX_SECONDS") or 1200)
+        started = time.time()
+        resumed = False
         last = None
         while True:
             view = self.node_control()
             hosts = view.get("hosts") or []
+            nodes = view.get("nodes") or []
             line = "; ".join(format_host_line(host) for host in hosts)
             if line != last:
                 print(f"[cluster] {line}", flush=True)
                 last = line
-            settled = hosts and all((host.get(key) or {}).get("actual") == (host.get(key) or {}).get("target")
-                                    for host in hosts for key in ("serving", "spares"))
-            if settled and not any(node.get("state") == "Starting" for node in view.get("nodes") or []):
+
+            def settled(host: dict) -> bool:
+                return all(
+                    (host.get(key) or {}).get("actual") == (host.get(key) or {}).get("target")
+                    for key in ("serving", "spares")
+                ) and not any(n.get("state") == "Starting" and n.get("host") == host.get("host") for n in nodes)
+
+            if hosts and all(settled(host) for host in hosts):
                 break
-            if time.time() >= deadline:
-                raise ClusterError(f"multi-host start not settled within {timeout:.0f}s: {line}")
+            main = [host for host in hosts if host.get("host") == gateway]
+            if not resumed and main and all(settled(host) for host in main):
+                waiting = ", ".join(host.get("host", "?") for host in hosts if not settled(host))
+                print(f"[cluster] {gateway} settled: resuming the Gateway while {waiting} start", flush=True)
+                self.post("/resume")
+                resumed = True
+            limit = timeout + (catch_up if resumed else 0)
+            if time.time() - started >= limit:
+                raise ClusterError(f"multi-host start not settled within {limit:.0f}s: {line}")
             time.sleep(5)
-        self.post("/resume")
+        if not resumed:
+            self.post("/resume")
+
+    def region_relay_args(self, topology: dict | None) -> list[str]:
+        """SE-2194: --region for the main relay and --region-relays with the relays the hosts file puts on
+        other hosts (ClusterRegistry RegionRelayOptions). Nothing for a single-region file."""
+        if topology is None:
+            return []
+        gateway = topology["gateway"]
+        args = ["--region", topology["hosts"][gateway]["region"]]
+        relays = [g for g in topology["gateways"] if not g["main"]]
+        if not relays:
+            return args
+        link = topology["network"]["regionLink"]
+        path = self.config.root / "region-relays.json"
+        # SE-2196: the per-region reserve and the cross-region notice ride in the same file.
+        # SE-2199: and the link's round trip, which the Gateway hands to every RTT-aware timeout.
+        extra = {"regions": topology["regions"], "regionLink": {"rttMs": round(link["rttMs"])}}
+        if "regionNotice" in topology:
+            extra["regionNotice"] = topology["regionNotice"]
+        path.write_text(json.dumps({**extra, "relays": [
+            {"id": g["host"], "region": g["region"], "ipcListen": g["ipcListen"], "steam": g["steam"],
+             "direct": g["direct"], "serverName": g["serverName"], "holdSeconds": link["holdSeconds"],
+             "deadSeconds": link["deadSeconds"], "linkMtu": int(link["mtu"] or 0)} for g in relays]}, indent=1) + "\n")
+        return args + ["--region-relays", str(path)]
 
     def gateway_rs_binary(self) -> Path:
         """gateway-rs: MAGNETAR_GATEWAY_RS, else the package's gateway-rs/ beside the packaged Gateway
@@ -1890,10 +2202,92 @@ class Cluster:
         env.setdefault("ERROR_REPORTING_DIRECTORY", str(self.config.root / "diagnostics/runs/gateway-wrapper"))
         return self._spawn("gateway-rs", argv, env)
 
+    def _ensure_gateway_rs(self, binary: Path, socket_path: Path) -> None:
+        """SE-2236: gateway-rs outlives a Gateway that crashed and connects to the new one by itself. A second restart
+        loop beside it fought the first for the relay socket and the node links, and the nodes' frames to the World
+        Authority went to the relay the Gateway no longer listened to, so a start keeps the one that runs."""
+        if not self.gateway_rs_pids():
+            self._spawn_gateway_rs(binary, socket_path)
+
     def gateway_rs_pids(self) -> list[int]:
         """The gateway-rs restart loop and the binary of this run root (the socket path names it)."""
         marker = re.escape(f"{self.config.root}/gateway-relay.sock")
         return sorted(set(self._pgrep(f"gateway-rs.*{marker}")))
+
+    def storage_binary(self) -> Path:
+        """cluster-storage: CLUSTER_STORAGE_BIN, else beside gateway-rs in the package or the checkout."""
+        explicit = os.environ.get("CLUSTER_STORAGE_BIN")
+        gateway_dll = os.environ.get("MAGNETAR_GATEWAY_DLL")
+        if explicit:
+            binary = Path(explicit).expanduser()
+        elif gateway_dll:
+            binary = Path(gateway_dll).expanduser().resolve().parent.parent / "gateway-rs/cluster-storage"
+        else:
+            binary = self.config.gateway_repo / "GatewayRs/target/release/cluster-storage"
+        if not os.access(binary, os.X_OK):
+            raise ClusterError(f"the storage service needs cluster-storage, not found at {binary} (set "
+                               "CLUSTER_STORAGE_BIN, run Build/build-gateway-rs.sh in the checkout, or set "
+                               "CLUSTER_STORAGE_SERVICE=off to run without it)")
+        return binary
+
+    def storage_command(self, binary: Path) -> list[str]:
+        """Loopback for this host's nodes and, in a multi-host start, the Gateway host's cluster address for
+        the others, open to the internal networks only. SE-2446: it asks the Registry (--registry) before a
+        node's write, so a node declared Dead writes nothing between its link's return and its own 409."""
+        port = self.config.storage_endpoint.rpartition(":")[2]
+        command = [str(binary), "serve", "--root", str(self.config.storage_root), "--listen", f"127.0.0.1:{port}",
+                   "--registry", f"http://{self.config.gateway_bind}"]
+        topology = self.config.topology()
+        if topology is not None:
+            command += ["--listen", self.config.storage_endpoint]
+            for network in topology["network"]["internalNetworks"]:
+                command += ["--allow", network]
+        return command + self.config.storage_args
+
+    def _start_storage(self) -> None:
+        """SE-2282: cluster-storage under the restart loop gateway-rs uses. Its state is the files it serves,
+        so a restart loses nothing: an unfinished upload resumes. It starts before the Gateway and is replaced
+        at every start, because a multi-host start mints a new join token, which is also its token."""
+        if not storage_service_on():
+            return
+        binary = self.storage_binary()
+        self._stop_pids(self.storage_pids())
+        token = self.config.read_secret("join.token") if self.config.multi_host else JOIN_TOKEN
+        if not token:
+            raise ClusterError(f"multi-host start: {self.config.secrets / 'join.token'} is missing")
+        self.config.storage_root.mkdir(parents=True, exist_ok=True)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("CLUSTER_JOIN_TOKEN")}
+        env.update(CLUSTER_STORAGE_TOKEN=token, CLUSTER_SUPERVISED_ROLE="cluster-storage")
+        env.setdefault("ERROR_REPORTING_DIRECTORY", str(self.config.root / "diagnostics/runs/storage-wrapper"))
+        argv = [sys.executable, str(Path(__file__).with_name("gateway_supervisor.py")), *self.storage_command(binary)]
+        self._spawn("cluster-storage", argv, env)
+        port = int(self.config.storage_endpoint.rpartition(":")[2])
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                return
+            except OSError:
+                time.sleep(0.1)
+        raise ClusterError(f"cluster-storage did not listen on 127.0.0.1:{port} within 15 s; see "
+                           f"{self.config.root / 'cluster-storage.log'}")
+
+    def storage_pids(self) -> list[int]:
+        """The storage service's restart loop and the binary of this run root (the --root path names it)."""
+        marker = re.escape(f"serve --root {self.config.storage_root} ")
+        return sorted(set(self._pgrep(f"cluster-storage {marker}")))
+
+    def _stop_pids(self, pids: list[int]) -> None:
+        """SIGTERM (the restart loop ends its child), then SIGKILL what is left after 3 s."""
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for pid in pids:
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    pass
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and any(Path(f"/proc/{pid}").exists() for pid in pids):
+                time.sleep(0.05)
 
     def propagate_sources(self, warm: NodeSpec, nodes: list[NodeSpec] | None = None) -> list[str]:
         """Copy the warm-up node's hub state (Sources/sources.xml + Sources/Hubs/) into every other
@@ -3104,7 +3498,7 @@ class Cluster:
             pids = self._node_pids(slot)
         else:
             # The restart loop first, or it would start gateway-rs again.
-            pids = self.gateway_rs_pids() + self.running_pids()
+            pids = self.gateway_rs_pids() + self.storage_pids() + self.running_pids()
             supervisors = []
             for pid in pids:
                 try:
@@ -3121,7 +3515,7 @@ class Cluster:
                 if supervisors:
                     time.sleep(0.05)
             # Re-discover after waiting, avoiding stale child PIDs reused during the grace period.
-            survivors = self.gateway_rs_pids() + self.running_pids()
+            survivors = self.gateway_rs_pids() + self.storage_pids() + self.running_pids()
             original_pids = pids
             pids = survivors
         for pid in pids:
@@ -3181,8 +3575,8 @@ class Cluster:
 
     def logs(self, selector: str, lines: int = 100, follow: bool = False, game: bool = False) -> int:
         """A process's log read where it lives: this host directly, another host over ssh (tail, never a copy).
-        ``gateway``/``gateway-rs``/``hostd`` name this host's own logs."""
-        if selector in ("gateway", "gateway-rs", "hostd"):
+        ``gateway``/``gateway-rs``/``cluster-storage``/``hostd`` name this host's own logs."""
+        if selector in ("gateway", "gateway-rs", "cluster-storage", "hostd"):
             host, name = self.config.host, selector
         else:
             try:
