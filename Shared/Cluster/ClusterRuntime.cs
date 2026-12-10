@@ -472,6 +472,12 @@ public static class ClusterRuntime
         m_isWorldAuthority && Volatile.Read(ref m_authorityFenced) == 0;
     public static bool IsAuthorityFenced => Volatile.Read(ref m_authorityFenced) != 0;
     public static long AuthorityGeneration { get; private set; }
+
+    private static long m_lobbyPartition;
+
+    /// <summary>SE-2413: the dedicated lobby partition as the last heartbeat answer named it, or 0. The Gateway refuses
+    /// its offline offer, so the offline sweep does not freeze and save it for nothing.</summary>
+    public static ulong LobbyPartition => (ulong)Interlocked.Read(ref m_lobbyPartition);
     public static bool HasAuthorityClock => m_clock.IsInitialized;
 
     /// <summary>The authority clock's last step, once - see ClusterClock.TakeStep.</summary>
@@ -697,6 +703,8 @@ public static class ClusterRuntime
         WaOutbox.Install(); // SE-2236: commands a stop journaled go out again
         MyContractPatch.Install();
         MyFactionCollectionPatch.Install();
+        EconomyStations.Install();
+        ResearchAuthority.Install();
         ReplicationServerPatch.ClusterAuthorityGeneration = () => AuthorityGeneration;
         WorldAuthorityCheckpointPatch.Install();
         AuthorizeRegistryClient(m_registryClient);
@@ -726,6 +734,7 @@ public static class ClusterRuntime
         MyMultiplayerServerBaseSeams.ClusterAdjustUpdateTime = vanilla =>
             MyTimeSpan.FromMilliseconds(ClusterMilliseconds(vanilla.Milliseconds));
         MySessionSeams.ClusterAdjustElapsedGameTime = SessionClockPatch.Postfix;
+        MySessionSeams.ClusterHoldSimulation = () => m_persistence?.SimulationHeld() == true;
         // The control server binds BEFORE registration (Orchestration §4.2): it must stay responsive
         // through any registration failure, so a Failed node is diagnosable from one /cluster/node-state
         // probe instead of from a wedged half-dead process. Routes needing the partition services answer
@@ -1217,6 +1226,16 @@ public static class ClusterRuntime
                             + SecretRedactor.Redact(exception.Message)
                     );
                 }
+                Interlocked.Exchange(
+                    ref m_lobbyPartition,
+                    heartbeat.RootElement.TryGetProperty(
+                        "LobbyPartition",
+                        out JsonElement lobbyPartition
+                    )
+                    && lobbyPartition.ValueKind == JsonValueKind.Number
+                        ? (long)lobbyPartition.GetUInt64()
+                        : 0
+                );
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AccountingClock",
@@ -1785,6 +1804,7 @@ public static class ClusterRuntime
         {
             if (m_partitions.Tick())
                 RequestGatewayPass();
+            PartitionPhysics.Update(m_partitions);
         }
         catch (Exception exception)
         {
@@ -1855,6 +1875,7 @@ public static class ClusterRuntime
         if (IsClustered)
             ClientDiagnostics.Update();
         GridListCommand.Update();
+        LobbyCommand.Update();
         AdminMenuService.Update();
         JumpObstacleService.Update();
         WatchGameThreadExit();
@@ -1891,6 +1912,8 @@ public static class ClusterRuntime
         ContractLedger.Update();
         StationContractOffers.Update();
         MyFactionCollectionPatch.Update();
+        EconomyStations.Update();
+        ResearchAuthority.Update();
         PositionRegistryService.Update();
         OfflinePartitionService.Update(); // T-0193: the World Authority's offline table poll and player wake pass
         NpcCensusService.Update(); // #1354: the cluster-wide NPC census, polled every 5 s
@@ -1912,6 +1935,7 @@ public static class ClusterRuntime
         }
         GroupPoolScrubber.Update(); // T-0147, drops pooled grid groups that pin closed grids; CLUSTER_GROUP_SCRUB_SECONDS (default 60)
         ClientChildRepair.Update(); // T-0225, re-sends block child replicables a client lacks; CLUSTER_CHILD_REPAIR_SECONDS (default 5)
+        VoxelRegionService.Update(); // SE-2534, edited planet regions for clients with OctahedronMod
         ClientLayerRefresh.Update(); // T-0300, early update-layer refresh on motion (CLUSTER_LAYER_REFRESH_METERS, default 500) and partition import
         ClusterControlServer.SweepFinishedTransfers(); // T-0147, drops payloads of finished handovers; CLUSTER_TRANSFER_PAYLOAD_SECONDS (default 600)
         // Measurement only, one ratio read per tick while an import is recovering. See ImportRecoveryProbe.

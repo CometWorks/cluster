@@ -1803,6 +1803,7 @@ class Cluster:
         when a plugin its profile declares failed to load (T-0102)."""
         print(f"[cluster] warming the shared plugin caches with {warm.node_id} before the rest "
               "(the only node allowed to update)")
+        self.seed_sources(warm, warm_up=True)
         self.start_node(warm.node_id, allow_update=True)
         self.wait_node_log(warm.node_id, "Game ready", timeout=SERIAL_WARMUP_TIMEOUT)
         # T-0102. The warm-up node is the ONE instance whose plugin fetch can time out:
@@ -2333,6 +2334,7 @@ class Cluster:
         print(f"[cluster] prewarm: node set {', '.join(node.node_id for node in self.config.nodes)}; "
               f"warm-up node {warm.node_id}")
         config = self.prepare_magnetar_config(warm)
+        self.seed_sources(warm, warm_up=True)
         sources = config / "Sources/sources.xml"
         if refresh and sources.is_file():
             text = sources.read_text()
@@ -2588,13 +2590,32 @@ class Cluster:
         mb = lambda gb: None if gb is None else gb * 1024  # noqa: E731
         return mb(entry.get("ramFloorGb")), mb(entry.get("diskFloorGb"))
 
+    def _node_rss_mb(self) -> float:
+        """The largest resident size of this host's running nodes, in MB (0 with none running): what the
+        next node will take once it has loaded."""
+        largest = 0.0
+        for spec in self.config.nodes:
+            for pid in self._node_pids(spec.node_id):
+                try:
+                    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+                        if line.startswith("VmRSS:"):
+                            largest = max(largest, int(line.split()[1]) / 1024)
+                except (OSError, ValueError):
+                    continue
+        return largest
+
     def floor_problem(self, floors: tuple[float | None, float | None]) -> str | None:
-        """Why a launch now would take this host below its RAM or disk floor, or None."""
+        """Why a launch now would take this host below its RAM or disk floor, or None. SE-2590: the RAM check
+        counts the node being started, sized as the largest running one; MemAvailable alone let a node start
+        whenever a guard had just stopped another, and the host went under again once it loaded."""
         ram, disk = floors
         if ram is not None:
             available = self._memory_available_mb()
-            if available < ram:
-                return f"host_floor: MemAvailable {available:.0f} MB < RAM floor {ram:.0f} MB on {self.config.host}"
+            expected = self._node_rss_mb()
+            if available - expected < ram:
+                after = f" - {expected:.0f} MB for the new node" if expected else ""
+                return (f"host_floor: MemAvailable {available:.0f} MB{after} < RAM floor {ram:.0f} MB "
+                        f"on {self.config.host}")
         if disk is not None:
             free = self._disk_free_mb()
             if free < disk:
@@ -2771,12 +2792,25 @@ class Cluster:
             self.config.save_node_set()
         return summary
 
-    def seed_sources(self, spec: NodeSpec) -> None:
-        """Give a new node the host's hub snapshot before its launch: a node on this host that has one (the
-        WA first), else CLUSTER_PREWARM_SOURCES - the snapshot bin/server-sync stages on a node host that has
-        no warm node yet (T-0321). Neither: the node starts with the sources it has."""
+    def _has_hub_list(self, node: NodeSpec) -> bool:
+        """The node's Magnetar has the hub's plugin list (Sources/Hubs/*.bin). Every prepared node has a
+        sources.xml, so that file alone says nothing about the list."""
+        return any((self.config.magnetar_config(node) / "Sources/Hubs").glob("*.bin"))
+
+    def seed_sources(self, spec: NodeSpec, warm_up: bool = False) -> None:
+        """Give a node the host's hub snapshot before its launch: a node on this host that has the hub list
+        (the WA first), else CLUSTER_PREWARM_SOURCES - the snapshot bin/server-sync stages on a node host that
+        has no warm node yet (T-0321).
+
+        SE-2513: the warm-up node is seeded too when it has no hub list of its own (``warm_up``; one that has
+        one keeps it). With no list Magnetar fetches the hub from GitHub with a 5 s timeout, and when that
+        fails the hub adds no plugins, the core plugins are missing and the node exits ("Failed to load core
+        plugin"). A fresh data root's WA did exactly that in the 0.3.67 core-on run while the host's
+        CLUSTER_PREWARM_SOURCES snapshot sat unused. Neither source: the node goes to GitHub, said here."""
+        if warm_up and self._has_hub_list(spec):
+            return
         warm = next((node for node in [*[n for n in self.config.nodes if n.role == "WA"], *self.config.nodes]
-                     if node is not spec and (self.config.magnetar_config(node) / "Sources/sources.xml").is_file()), None)
+                     if node is not spec and self._has_hub_list(node)), None)
         if warm is not None:
             self.propagate_sources(warm, [spec])
             return
@@ -2784,6 +2818,11 @@ class Cluster:
         if staged and (Path(staged).expanduser() / "sources.xml").is_file():
             self._copy_sources(Path(staged).expanduser(), spec)
             print(f"[cluster] {spec.node_id}: hub snapshot seeded from {staged}")
+            return
+        print(f"[cluster] {spec.node_id}: no hub snapshot on this host (no node with one, CLUSTER_PREWARM_SOURCES "
+              f"{'unset' if not staged else 'has no sources.xml'}): it fetches the hub from GitHub, and stops on a "
+              "missing core plugin if that fails")
+
     def report_observations(self, observations: list[dict]) -> None:
         """The legacy executor heartbeat (unmanaged mode): one batch, or one slot at a time when the batch
         is refused (the registry rejects the whole batch for one slot it has just dropped)."""

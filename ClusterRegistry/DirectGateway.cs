@@ -2107,6 +2107,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// set (live 2026-09-30 20:27:45-20:31:01: 44 passes in a row, "Connection refused"). A node that fails at the
     /// transport is listed in <paramref name="silent"/> and the pass goes on with the others; anything else (a
     /// malformed report) still fails the pass.
+    ///
+    /// SE-2512: the pass holds <see cref="_rotation"/> while it collects, so a forced handover, a pull demand or a
+    /// close waited behind a stalled node's 10 s (0.3.66/0.3.67 P2-HND-DIES-ROLLBACK: rotation_wait source=forced
+    /// ms=9851 and 9844, the body's 5 s countdown long over by the capture). The nodes are asked in parallel and
+    /// each answer has <see cref="PartitionReportTimeout"/>, so the semaphore is held for the slowest answer up to that
+    /// bound, not for the sum of every node's wait.
     /// </summary>
     internal static (T Node, PartitionReport Report)[] CollectReports<T>(
         IEnumerable<T> served,
@@ -2114,11 +2120,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         List<(T Node, string Error)> silent
     )
     {
+        T[] nodes = [.. served];
+        Task<PartitionReport>[] fetches = [.. nodes.Select(node => Task.Run(() => fetch(node)))];
         List<(T, PartitionReport)> reports = [];
-        foreach (T node in served)
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            T node = nodes[i];
             try
             {
-                reports.Add((node, fetch(node)));
+                reports.Add((node, fetches[i].GetAwaiter().GetResult()));
             }
             catch (Exception exception)
                 when (exception is HttpRequestException or OperationCanceledException or IOException
@@ -2126,6 +2136,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 silent.Add((node, SecretRedactor.Redact(exception.Message)));
             }
+        }
         return [.. reports];
     }
 
@@ -2162,10 +2173,48 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         return bearing;
     }
 
-    private PartitionReport GetPartitions(string endpoint) =>
-        JsonSerializer.Deserialize<PartitionReport>(
-            _http.GetStringAsync(ClusterUrl(endpoint, "partitions")).GetAwaiter().GetResult()
-        ) ?? throw new InvalidDataException("Empty partition report from " + endpoint);
+    /// <summary>
+    /// SE-2512: how long the automatic pass waits for one node's partition report before it counts the node as silent
+    /// for that pass (<see cref="CollectReports"/>). The node answers on its game thread, so this is a game-thread stall
+    /// bound, not a network one: a region node 300 ms away answers in well under a second. CLUSTER_PARTITION_REPORT_
+    /// TIMEOUT_SECONDS, default 3 s; at most 10 s, the HttpClient timeout (<see cref="NodeCallTimeout"/>, which is
+    /// declared further down and so not yet initialized here).
+    /// </summary>
+    internal static readonly TimeSpan PartitionReportTimeout = TimeSpan.FromSeconds(
+        Math.Min(
+            10,
+            double.TryParse(
+                Environment.GetEnvironmentVariable("CLUSTER_PARTITION_REPORT_TIMEOUT_SECONDS"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out double seconds
+            )
+            && seconds > 0
+                ? seconds
+                : 3
+        )
+    );
+
+    private PartitionReport GetPartitions(string endpoint)
+    {
+        using CancellationTokenSource timeout = new(PartitionReportTimeout);
+        string json;
+        try
+        {
+            json = _http
+                .GetStringAsync(ClusterUrl(endpoint, "partitions"), timeout.Token)
+                .GetAwaiter()
+                .GetResult();
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            throw new TaskCanceledException(
+                $"no partition report within {PartitionReportTimeout.TotalSeconds:0.#} s"
+            );
+        }
+        return JsonSerializer.Deserialize<PartitionReport>(json)
+            ?? throw new InvalidDataException("Empty partition report from " + endpoint);
+    }
 
     private static double SphereGap(PartitionSphere a, PartitionSphere b)
     {
@@ -7879,6 +7928,28 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && context.Request.HttpMethod == "GET"
+                && path.Equals("/registry/lobby-landing", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                // !lobby on a node that does not serve the lobby station: where its owner lands guests.
+                if (_registry.AccessLobbyLanding() is { } lobbyLanding)
+                    WriteJson(
+                        context,
+                        200,
+                        new
+                        {
+                            x = lobbyLanding.X,
+                            y = lobbyLanding.Y,
+                            z = lobbyLanding.Z,
+                        }
+                    );
+                else
+                    WriteJson(context, 404, new { error = "The lobby is not ready." });
+                return;
+            }
+            if (
+                _registry != null
                 && context.Request.HttpMethod == "POST"
                 && path.Equals("/registry/teleport-intents", StringComparison.OrdinalIgnoreCase)
             )
@@ -8362,6 +8433,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         ),
                         ServerDataWanted: _admission.ServerData == null,
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
+                        LobbyPartition: _registry.LobbyPartition(),
                         GlobalFreeze: _globalFrozen,
                         WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
                         GatewayInstance: GatewayInstanceId,
@@ -8371,7 +8443,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             _registry.Nodes(),
                             _voxelBehind,
                             node.Host
-                        )
+                        ),
+                        LeaseMilliseconds: (long)
+                            _registry.LeaseGuarantee(node.Node).TotalMilliseconds
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -8678,7 +8752,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 WriteJson(
                     context,
                     200,
-                    _registry.ClaimRecoveries(request.Node, request.Epoch, request.Partitions)
+                    _registry.ClaimRecoveries(
+                        request.Node,
+                        request.Epoch,
+                        request.Partitions,
+                        request.DirectedOnly
+                    )
                 );
                 return;
             }
@@ -11191,7 +11270,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ClusterUrl(source, "capture") + fence + "&clients=" + clientList + presyncQuery,
                 partition,
                 DirectFetch(source, target),
-                !OnGatewayHost(source)
+                CaptureAcrossRegions(sourceNode.Node)
             );
             // Every client must have come back with a view. A missing one would only surface at its
             // own adopt, after other clients are already on the target - too late to abort cleanly.
@@ -11970,16 +12049,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// claim of a layout it made a frame ago, a topology apply - and nothing is frozen yet (ClusterControlServer.Capture);
     /// that becomes a <see cref="RegistryApplyPendingRefusal"/>, which a requested move retries.
     /// </summary>
-    private async Task<HandoverCapture> FencedCapture(
-        string url,
-        ulong partition,
-        bool keep,
-        bool gzip = false
-    )
+    /// <summary>SE-2577: whether a source's capture answer crosses the region link: its host's region (hosts file) is
+    /// not the Gateway's. Its address can't say (the one-host delay bench runs region nodes on loopback), and gzip on
+    /// a local handover only adds to the freeze.</summary>
+    internal bool CaptureAcrossRegions(string sourceNode) => RegionOfNode(sourceNode) != _options.Region;
+
+    private async Task<HandoverCapture> FencedCapture(string url, ulong partition, bool keep, bool gzip)
     {
-        // SE-2237: a source on another host gzips its answer. Its network state is text, and raw the answer (27-30 KB
-        // on the delayed rig) outgrew the initial TCP window: the second half waited for the first ACKs, a round trip
-        // more across the region link (rig: 330 ms back instead of 110). A node without it answers plain.
+        // SE-2237: a source across the region link gzips its answer. Its network state is text, and raw the answer
+        // (27-30 KB on the delayed rig) outgrew the initial TCP window: the second half waited for the first ACKs, a
+        // round trip more across the link (rig: 330 ms back instead of 110). A node without it answers plain.
         if (gzip)
             url += "&encoding=gzip";
         // SE-2237: the send time, against the node's capture_request receivedAtMs (both UTC).
@@ -12289,7 +12368,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     + presyncQuery,
                 partition,
                 DirectFetch(source, target),
-                !OnGatewayHost(source)
+                CaptureAcrossRegions(sourceNode.Node)
             );
             if (handover.ClientStates.Count != 0)
                 throw new InvalidDataException("Clientless capture included client state");
@@ -12731,7 +12810,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             if (target.Reachable && target.Status is null or { Discarded: false })
                 await PostCleanup(ClusterUrl(targetControl!, "discard") + fence);
-            if (source.Status is { Released: false, Thawed: false })
+            // SE-2328: a reachable source that does not know the transfer is sent the thaw too. It leaves a tombstone
+            // there, so a capture request still in flight is refused when it arrives after the abort.
+            if (source.Reachable && source.Status is null or { Released: false, Thawed: false })
                 await PostCleanup(ClusterUrl(sourceControl!, "thaw") + fence);
             registry.Abort(handover.Id);
         }
@@ -12769,8 +12850,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // SE-2362, SE-2327: the source's frozen copy thaws only while the row is still its own at the handover's
             // generation and nothing was committed. Otherwise the Registry has moved past that copy (a recovery may
             // already simulate the partition, or will from the saves), and a thaw makes two live copies until the
-            // source notices its fence. It is released (closed) instead.
-            if (source.Status is { Released: false, Thawed: false })
+            // source notices its fence. It is released (closed) instead. SE-2328: a source that does not know the
+            // transfer gets the call too; either leaves a tombstone that refuses a capture still in flight.
+            if (source.Reachable && source.Status is null or { Released: false, Thawed: false })
                 await PostCleanup(
                     ClusterUrl(
                         sourceControl!,
@@ -16047,6 +16129,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         AccountingClockSample? AccountingClock = null,
         bool ServerDataWanted = false,
         CometWorks.ClusterGateway.AdminContract.V1.LobbyAnchor? Lobby = null,
+        // SE-2413: the dedicated lobby partition (lobby mode), or 0. Its offline offer is refused, so the node's offline
+        // sweep leaves it alone instead of freezing it and saving a Final every offline.retrySeconds.
+        ulong LobbyPartition = 0,
         // SE-2096: a World Authority swap freezes the global commands: a node holds its pending ones. WaSwap tells
         // the World Authority a swap closed it, so it exits once its Final is registered.
         bool GlobalFreeze = false,
@@ -16059,7 +16144,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // (SE-2326), and the World Authority keeps their online players that long (SE-2310).
         double RegionHostHoldSeconds = 0,
         // SE-2326: the region host's nodes catching up their voxel journal (at least 1); they split its fetch budget.
-        int RegionFetchShare = 1
+        int RegionFetchShare = 1,
+        // SE-2340: the lease the node holds from this answer on (GatewayRegistry.LeaseGuarantee); it holds its
+        // simulation shortly before that runs out without another answer. A node never sees it from an older Gateway.
+        long? LeaseMilliseconds = null
     );
 
     /// <summary>SE-2326: the last voxel replica state each node reported (VoxelBehind in its heartbeat).</summary>
@@ -16091,7 +16179,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     // never sends it; a registry without it never asks.
     // T-0339 (design C): TopologyTransfer tells the node this registry applies a transfer (GatewayRegistry.IsTransfer); a
     // registry without the field is one that refuses it, and the node then makes the split and the merge instead.
-    private sealed record RecoveryRequest(string Node, long Epoch, ulong[] Partitions);
+    // SE-2412: DirectedOnly asks for the node's directed offline loads alone (its voxel replica is behind).
+    private sealed record RecoveryRequest(
+        string Node,
+        long Epoch,
+        ulong[] Partitions,
+        bool DirectedOnly = false
+    );
 
     private sealed record NodeSlotRequest(
         string SlotKey,

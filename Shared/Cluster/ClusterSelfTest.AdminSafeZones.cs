@@ -17,6 +17,25 @@ internal static partial class ClusterSelfTest
         public override void InitComponents() => InitComponentsForTesting();
     }
 
+    // A planet entry from the medical screen carries the planet's id without NewIdentity; it must spawn locally rather
+    // than wait for a medical room with that id that never exists.
+    private static void PlanetRespawnLocal()
+    {
+        const long planet = 6261090881314925117, medical = 72057603735167665;
+        bool IsPlanet(long id) => id == planet;
+        bool Local(long entity, bool newIdentity) =>
+            RespawnRegistryService.SpawnsLocally(
+                new() { RespawnEntityId = entity, NewIdentity = newIdentity },
+                IsPlanet
+            );
+        if (!Local(planet, false) || !Local(planet, true))
+            throw new InvalidOperationException("Planet respawn was sent to arbitration");
+        if (Local(medical, false))
+            throw new InvalidOperationException("Medical room respawn skipped arbitration");
+        if (!Local(0, false) || !Local(medical, true))
+            throw new InvalidOperationException("Vanilla respawn was sent to arbitration");
+    }
+
     private static void LobbyEntry()
     {
         var lobby = new AdminSafeZones.Lobby(101, 202, []);

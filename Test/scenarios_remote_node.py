@@ -328,21 +328,28 @@ def _offline_phase(bench, label: str, timings: dict) -> dict:
     from scenarios_ext import _wait_partition
     from scenarios_offline import _offline_row, _put_config
 
-    spawned = bench.cluster.node("node-1", f"/trash-test-spawn?x={-900000 if label == 'blocking' else -960000}"
-                                           f"&y=0&z=0&builtBy=0&static=true&blocks=20", "POST")
-    grid = spawned["grid"]
-    partition = _wait_partition(bench, "node-1", grid)
-    bench.cluster.node("node-1", "/test-game-thread-waits", "POST")
-    # offline.retrySeconds 5: a refused attempt comes round again within the poll (SE-2211: a late clock reply under
-    # the delay can refuse one).
-    _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0",
-                                  "offline.graceSeconds": "0", "offline.settleFrames": "0",
-                                  "offline.retrySeconds": "5"})
-    started = time.monotonic()
-    row = _poll(lambda: _offline_row(bench, partition), 180, 2)
-    timings["offlineS"] = round(time.monotonic() - started, 2)
-    bench.record(f"offline-status-{label}", bench.cluster.node("node-1", "/offline"))
-    _put_config(bench, "node-1", {"offline.enabled": "false"})
+    # SE-2579: the idle rebalancer may move this one-grid partition to node-2 before node-1 takes it offline. A
+    # tolerance no imbalance reaches stops balance moves; the automatic loop keeps running, the offline needs its reports.
+    tolerance = bench.cluster.get("/balance/cost-model")["BalanceRiskTolerance"]
+    bench.cluster.post("/balance/cost-model?BalanceRiskTolerance=1000")
+    try:
+        spawned = bench.cluster.node("node-1", f"/trash-test-spawn?x={-900000 if label == 'blocking' else -960000}"
+                                               f"&y=0&z=0&builtBy=0&static=true&blocks=20", "POST")
+        grid = spawned["grid"]
+        partition = _wait_partition(bench, "node-1", grid)
+        bench.cluster.node("node-1", "/test-game-thread-waits", "POST")
+        # offline.retrySeconds 5: a refused attempt comes round again within the poll (SE-2211: a late clock reply
+        # under the delay can refuse one).
+        _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0",
+                                      "offline.graceSeconds": "0", "offline.settleFrames": "0",
+                                      "offline.retrySeconds": "5"})
+        started = time.monotonic()
+        row = _poll(lambda: _offline_row(bench, partition), 180, 2)
+        timings["offlineS"] = round(time.monotonic() - started, 2)
+        bench.record(f"offline-status-{label}", bench.cluster.node("node-1", "/offline"))
+        _put_config(bench, "node-1", {"offline.enabled": "false"})
+    finally:
+        bench.cluster.post(f"/balance/cost-model?BalanceRiskTolerance={tolerance}")
     bench.check(f"{label}: the grid went offline", bool(row), str(partition))
     if row:
         bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=remote")
