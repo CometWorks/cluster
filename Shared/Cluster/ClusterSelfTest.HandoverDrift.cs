@@ -24,6 +24,7 @@ internal static partial class ClusterSelfTest
         HandoverResidualsSe2291();
         HandoverResidualsSe2295();
         HandoverResidualsSe2248();
+        HandoverResidualsSe2606();
     }
 
     /// <summary>
@@ -204,6 +205,10 @@ internal static partial class ClusterSelfTest
         string Grid(string groups) =>
             DriftHead
             + "<MyObjectBuilder_EntityBase xsi:type=\"MyObjectBuilder_CubeGrid\"><EntityId>1</EntityId><GridSizeEnum>Small</GridSizeEnum>"
+            + "<CubeBlocks>"
+            + "<MyObjectBuilder_CubeBlock xsi:type=\"MyObjectBuilder_Thrust\"><EntityId>2</EntityId><Min x=\"1\" y=\"2\" z=\"3\" /></MyObjectBuilder_CubeBlock>"
+            + "<MyObjectBuilder_CubeBlock xsi:type=\"MyObjectBuilder_Thrust\"><EntityId>3</EntityId><Min x=\"4\" y=\"2\" z=\"3\" /></MyObjectBuilder_CubeBlock>"
+            + "</CubeBlocks>"
             + (groups == null ? "" : "<BlockGroups>" + groups + "</BlockGroups>")
             + "<DisplayName>Small Grid 766</DisplayName></MyObjectBuilder_EntityBase>"
             + DriftTail;
@@ -229,6 +234,72 @@ internal static partial class ClusterSelfTest
         Assert(
             residuals.Count == 1 && residuals[0].Contains("/Blocks/"),
             "a group's blocks must stay compared, got: " + DriftReport(residuals)
+        );
+    }
+
+    /// <summary>
+    /// SE-2606 (octahedron-test 2026-12-10, partition 201740): the Kosher Moon Base's "Strike" group named 32 positions,
+    /// one of them the connector of the docked drone CCP LSD 3 at -1,7,-24, which the load drops from the base's copy;
+    /// and a cockpit toolbar's SelectedSlot 0 came back nil. Both must pass; a lost member of the grid's own and a changed
+    /// toolbar slot item must not.
+    /// </summary>
+    private static void HandoverResidualsSe2606()
+    {
+        static string Position(int x, int y, int z) =>
+            $"<Vector3I><X>{x}</X><Y>{y}</Y><Z>{z}</Z></Vector3I>";
+        string Base(params string[] members) =>
+            DriftHead
+            + "<MyObjectBuilder_EntityBase xsi:type=\"MyObjectBuilder_CubeGrid\"><EntityId>72057625730285188</EntityId>"
+            + "<CubeBlocks>"
+            + "<MyObjectBuilder_CubeBlock xsi:type=\"MyObjectBuilder_ShipConnector\"><SubtypeName>Connector</SubtypeName><EntityId>72057625730286872</EntityId><Min x=\"-1\" y=\"6\" z=\"-24\" /></MyObjectBuilder_CubeBlock>"
+            + "<MyObjectBuilder_CubeBlock xsi:type=\"MyObjectBuilder_Projector\"><SubtypeName>LargeProjector</SubtypeName><EntityId>72057625730286883</EntityId><Min x=\"-1\" y=\"6\" z=\"-26\" /></MyObjectBuilder_CubeBlock>"
+            + "</CubeBlocks>"
+            + "<BlockGroups><MyObjectBuilder_BlockGroup><Name>Strike</Name><Blocks>"
+            + string.Concat(members)
+            + "</Blocks></MyObjectBuilder_BlockGroup></BlockGroups>"
+            + "<DisplayName>Kosher Moon Base</DisplayName></MyObjectBuilder_EntityBase>"
+            + DriftTail;
+        string pad = Position(-1, 6, -24),
+            projector = Position(-1, 6, -26),
+            drone = Position(-1, 7, -24);
+        List<string> residuals = ImportRoundTrip.ResidualsOfXml(
+            Base(pad, drone, projector),
+            Base(pad, projector)
+        );
+        Assert(
+            residuals.Count == 0,
+            "a docked grid's group member the load drops was reported: " + DriftReport(residuals)
+        );
+        residuals = ImportRoundTrip.ResidualsOfXml(Base(pad, drone, projector), Base(pad, drone));
+        Assert(
+            residuals.Exists(entry => entry.Contains("BlockGroups")),
+            "a LOST member of the grid's own must stay a residual, got: " + DriftReport(residuals)
+        );
+
+        string Cockpit(string slot, string item) =>
+            DriftHead
+            + "<MyObjectBuilder_EntityBase xsi:type=\"MyObjectBuilder_CubeGrid\"><EntityId>72057625864381828</EntityId><CubeBlocks>"
+            + "<MyObjectBuilder_CubeBlock xsi:type=\"MyObjectBuilder_Cockpit\"><EntityId>72057625864381829</EntityId><Min x=\"0\" y=\"0\" z=\"0\" />"
+            + "<Toolbar><ToolbarType>Ship</ToolbarType>"
+            + slot
+            + "<Slots><Slot><Index>0</Index><Item>"
+            + item
+            + "</Item></Slot></Slots></Toolbar>"
+            + "<BuildToolbar>"
+            + slot
+            + "</BuildToolbar></MyObjectBuilder_CubeBlock></CubeBlocks></MyObjectBuilder_EntityBase>"
+            + DriftTail;
+        const string selected = "<SelectedSlot>0</SelectedSlot>",
+            none = "<SelectedSlot xsi:nil=\"true\" />";
+        residuals = ImportRoundTrip.ResidualsOfXml(Cockpit(selected, "a"), Cockpit(none, "a"));
+        Assert(
+            residuals.Count == 0,
+            "a toolbar's staged SelectedSlot was reported: " + DriftReport(residuals)
+        );
+        residuals = ImportRoundTrip.ResidualsOfXml(Cockpit(selected, "a"), Cockpit(none, "b"));
+        Assert(
+            residuals.Count == 1 && residuals[0].Contains("Slots"),
+            "a toolbar's slot items must stay compared, got: " + DriftReport(residuals)
         );
     }
 
