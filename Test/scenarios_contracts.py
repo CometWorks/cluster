@@ -457,7 +457,23 @@ def p3_con_rollback(bench) -> None:
         back = ledger.node(holder, f"/contract-test-reoffer?offer={copy}", "POST")
         bench.record("reoffer", back)
         _require(bench, f"failover: the stale offer is back at the block on {holder}", bool(back.get("offered")), json.dumps(back))
-        third = ledger.node(holder, f"/contract-test-accept?contract={contract}&identity={acceptor}&block={block}", "POST")
+        if ledger.node(holder, "/config")["values"].get("wa.asyncCommands") == "true":
+            # SE-2201: the holder knows the contract as settled from the WA's snapshots and refuses at once, without
+            # asking wa-2 (SE-2563). Blocking commands ask wa-2, so the rest of the leg checks the record it restored.
+            early = ledger.node(holder, f"/contract-test-accept?contract={contract}&identity={acceptor}&block={block}", "POST")
+            bench.record("failover-accept-async", early)
+            bench.check("failover (async): accepting the stale offer is refused", early.get("accepted") is False, json.dumps(early))
+            here = _node_line(bench, holder, f"contract_accept_refused id={contract} player={acceptor} reason=already settled")
+            bench.check(f"failover (async): {holder} refused it from the settlement it knows", here is not None, here or "")
+            bench.record("config-blocking", bench.cluster.handover_config({"wa.asyncCommands": "false"}))
+            _require(bench, f"{holder} sends blocking WA commands (wa.asyncCommands=false)",
+                     _poll(lambda: ((_try(lambda: ledger.node(holder, "/config")) or {}).get("values") or {})
+                           .get("wa.asyncCommands") == "false" or None, 30) is not None)
+            back = ledger.node(holder, f"/contract-test-reoffer?offer={copy}", "POST")
+            bench.record("reoffer-blocking", back)
+            _require(bench, f"failover: the stale offer is back at the block on {holder} again", bool(back.get("offered")),
+                     json.dumps(back))
+        third =ledger.node(holder, f"/contract-test-accept?contract={contract}&identity={acceptor}&block={block}", "POST")
         bench.record("failover-accept", third)
         bench.check("failover: accepting the stale offer is refused", third.get("accepted") is False, json.dumps(third))
         refused = _node_line(bench, "wa-2", f"contract_ledger kind=Accept id={contract} .*reason=already settled", 30)
@@ -703,15 +719,21 @@ def _accept_while_save_held(
         _poll(lambda: ledger.node(node, drop)["dropped"] > 0 or None, 30, interval=0.2)
         is not None,
     )
+    # Blocking (wa.asyncCommands=false), the other node waits for the WA and refuses. SE-2201, asynchronous: a non-player
+    # activation is decided there at once, and the WA's refusal takes it back a round trip later (SE-2561).
+    asynchronous = ledger.node(other, "/config")["values"].get("wa.asyncCommands") == "true"
+    funds = ledger.balance(competitor)
     race = ledger.node(
         other,
         f"/contract-test-accept?contract={contract}&block={block}&identity={competitor}",
         "POST",
     )
+    bench.record("race", {"asynchronous": asynchronous, "answer": race, "funds": funds})
     _require(
         bench,
-        "the other player cannot win the reserved offer",
-        race.get("accepted") is False,
+        "the other player cannot win the reserved offer"
+        + (" (async: activated there until the WA refuses)" if asynchronous else ""),
+        race.get("accepted") is asynchronous,
         json.dumps(race),
     )
     _require(
@@ -724,7 +746,27 @@ def _accept_while_save_held(
         )
         is not None,
     )
-    generation = int(bench.cluster.get("/registry/world-authority")["Generation"])
+    if asynchronous:
+        _require(
+            bench,
+            f"{other} took the other player's activation back and offers the contract again",
+            _node_line(
+                bench,
+                other,
+                f"contract_accept_refused id={contract} player={competitor} reason=offer reserved "
+                "async=true offer_restored=true",
+                30,
+            )
+            is not None,
+        )
+        ledger.wait_balance("the other player's deposit came back", competitor, funds)
+        time.sleep(5)
+        bench.check(
+            "the other player paid nothing for the refused activation",
+            ledger.balance(competitor) == funds,
+            f"balance {ledger.balance(competitor)}, expected {funds}",
+        )
+    generation =int(bench.cluster.get("/registry/world-authority")["Generation"])
     _wa_failover(bench, generation, fresh=True)
     ledger.wa = "wa-2"
     restored = ledger.active(ledger.wa, contract, identity)
