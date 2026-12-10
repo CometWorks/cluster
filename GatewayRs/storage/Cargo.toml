@@ -1,0 +1,11 @@
+[package]
+name = "cluster-storage"
+version = "0.1.0"
+edition = "2024"
+description = "Shared storage service of the cluster: plugin records and blobs served from the main host over an API shaped for a slow region link (SE-2282)"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+sha2 = "0.10"
+libc = "0.2"

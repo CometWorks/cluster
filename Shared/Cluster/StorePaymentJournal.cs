@@ -40,12 +40,10 @@ namespace ClusterPlugin;
 internal static class StorePaymentJournal
 {
     private static readonly object Sync = new object();
-    private static readonly BlockingCollection<Work> Queue = new BlockingCollection<Work>();
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
     private static string m_path;
     private static bool m_ready;
     private static bool m_reconciled;
-    private static Thread m_worker;
 
     private sealed record Entry(
         string Op,
@@ -61,6 +59,14 @@ internal static class StorePaymentJournal
             Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
         )]
             Guid ContractOperation = default,
+        [property: System.Text.Json.Serialization.JsonIgnore(
+            Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
+        )]
+            bool Transfer = false,
+        [property: System.Text.Json.Serialization.JsonIgnore(
+            Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
+        )]
+            Guid SettleOperation = default,
         [property: System.Text.Json.Serialization.JsonIgnore(
             Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
         )]
@@ -111,7 +117,8 @@ internal static class StorePaymentJournal
         Entry Commit,
         bool Reserved,
         string Verb,
-        Func<BankingAuthorityRequest, Guid, BankingAuthorityResult> Command = null
+        Func<BankingAuthorityRequest, Guid, BankingAuthorityResult> Command = null,
+        Action<long> Settled = null
     );
 
     /// <summary>SE-1525 test knobs, zero in production: the worker waits before a payment until this
@@ -135,6 +142,12 @@ internal static class StorePaymentJournal
         Append(
             new Entry("closed", reserveId, Guid.Empty, 0, 0, ContractOperation: contractOperation)
         );
+
+    /// <summary>SE-2209: a contract settlement whose legs wait for the World Authority's answer.</summary>
+    internal static void OpenSettleGate(Guid operation, string payload) =>
+        Append(new Entry("settle", operation, Guid.Empty, 0, 0, SettlePayload: payload));
+
+    internal static void CloseSettleGate(Guid operation) => Close(operation);
 
     /// <summary>SE-2334: a blocking contract settlement about to be sent; <see cref="Close"/> ends it.</summary>
     internal static void OpenSettlement(Guid operation, string payload, string contract) =>
@@ -243,6 +256,129 @@ internal static class StorePaymentJournal
         );
         Append(entry);
         Enqueue(new Work(null, entry, entry, false, "settled", command));
+    }
+
+    /// <summary>
+    /// SE-2333: a blocking balance change or transfer (<paramref name="request"/>, sent under <paramref name="operation"/>)
+    /// the World Authority did not answer. Its caller got the exception. Journaled, then asked again in the background
+    /// until the WA answers; one that applied is undone under <paramref name="undo"/>.
+    /// </summary>
+    internal static void Unanswered(
+        Func<BankingAuthorityRequest, Guid, BankingAuthorityResult> command,
+        Guid operation,
+        Guid undo,
+        BankingAuthorityRequest request
+    )
+    {
+        var entry = new Entry(
+            "unanswered",
+            operation,
+            undo,
+            request.OwnerId,
+            request.Amount,
+            Payee: request.ToId
+        );
+        Append(entry);
+        Enqueue(new Work(null, entry, null, false, "settled", command));
+    }
+
+    /// <summary>Self-test: settles one SE-2333 unanswered command on the calling thread, as the worker would.</summary>
+    internal static void SettleUnansweredNow(
+        Func<BankingAuthorityRequest, Guid, BankingAuthorityResult> command,
+        Guid operation,
+        Guid undo,
+        BankingAuthorityRequest request
+    ) =>
+        SettleUnanswered(
+            new Work(
+                null,
+                new Entry(
+                    "unanswered",
+                    operation,
+                    undo,
+                    request.OwnerId,
+                    request.Amount,
+                    Payee: request.ToId
+                ),
+                null,
+                false,
+                "self-test",
+                command
+            )
+        );
+
+    /// <summary>
+    /// SE-2193: journals a balance change or transfer the node already applied to its replica and settles it like an
+    /// SE-1525 store payment: <paramref name="payer"/> 0 is a credit alone, <paramref name="payee"/> 0 a debit alone.
+    /// <paramref name="settled"/> gets the banking version that carries the last leg, on the outbox worker.
+    /// </summary>
+    internal static void SettleBanking(
+        Func<BankingAuthorityRequest, Guid, BankingAuthorityResult> command,
+        long payer,
+        long amount,
+        long payee,
+        long credit,
+        Action<long> settled
+    )
+    {
+        Settle(
+            command,
+            new Entry(
+                "async",
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                payer,
+                amount,
+                Guid.NewGuid(),
+                payee,
+                credit,
+                Async: true
+            ),
+            settled
+        );
+    }
+
+    /// <summary>
+    /// SE-2193: journals a transfer between two accounts the node already applied to its replica, and settles it as one
+    /// atomic WA "Transfer": all or nothing, so two nodes spending the same money admit exactly one transfer. A refused
+    /// one moves nothing at the WA, and the next snapshot takes it back from both replica accounts.
+    /// <paramref name="settled"/> gets the WA's banking version, also on a refusal.
+    /// </summary>
+    internal static void SettleTransfer(
+        Func<BankingAuthorityRequest, Guid, BankingAuthorityResult> command,
+        long from,
+        long to,
+        long amount,
+        Action<long> settled
+    ) =>
+        Settle(
+            command,
+            new Entry(
+                "async",
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                from,
+                amount,
+                Guid.Empty,
+                to,
+                amount,
+                Async: true,
+                Transfer: true
+            ),
+            settled
+        );
+
+    private static void Settle(
+        Func<BankingAuthorityRequest, Guid, BankingAuthorityResult> command,
+        Entry entry,
+        Action<long> settled
+    )
+    {
+        // SE-2209: a leg of a contract Finish or Fail pays only if the World Authority admits the settlement.
+        if (ContractLedger.CurrentSettleGate is { } gate)
+            entry = entry with { SettleOperation = gate.Operation };
+        Append(entry);
+        Enqueue(new Work(null, entry, entry, false, "banking", command, settled));
     }
 
     /// <summary>Self-test: settles one SE-1525 payment on the calling thread, as the background worker would.</summary>
@@ -444,6 +580,12 @@ internal static class StorePaymentJournal
             .ToDictionary(group => group.Key, group => group.Last());
         foreach (
             Entry entry in entries.Where(entry =>
+                entry.Op == "settle" && !closed.Contains(entry.ReserveId)
+            )
+        )
+            ContractLedger.RestoreSettleGate(entry.ReserveId, entry.SettlePayload);
+        foreach (
+            Entry entry in entries.Where(entry =>
                 entry.Op == "reserve" && !closed.Contains(entry.ReserveId)
             )
         )
@@ -458,6 +600,13 @@ internal static class StorePaymentJournal
             )
         )
             Enqueue(new Work(null, entry, entry, false, "reconciled", command));
+        // SE-2333: a blocking change the node gave up on before it died.
+        foreach (
+            Entry entry in entries.Where(entry =>
+                entry.Op == "unanswered" && !closed.Contains(entry.ReserveId)
+            )
+        )
+            Enqueue(new Work(null, entry, null, false, "reconciled", command));
     }
 
     private static List<Entry> ReadEntries()
@@ -493,52 +642,54 @@ internal static class StorePaymentJournal
     internal static HashSet<Guid> ContractOperations() =>
         m_ready ? ContractOperations(ReadEntries()) : new HashSet<Guid>();
 
-    private static void Enqueue(Work work)
-    {
-        lock (Sync)
-        {
-            if (m_worker == null)
-            {
-                m_worker = new Thread(SettleLoop)
-                {
-                    IsBackground = true,
-                    Name = "ClusterStorePaymentSettle",
-                };
-                m_worker.Start();
-            }
-        }
-        Queue.Add(work);
-    }
+    // SE-2193: on the WA outbox, so a payment settles in order with the node's other queued WA commands.
+    private static void Enqueue(Work work) => WaOutbox.Enqueue("store-payment", () => Run(work));
 
-    private static void SettleLoop()
+    private static void Run(Work work)
     {
-        foreach (Work work in Queue.GetConsumingEnumerable())
+        try
         {
-            try
+            long holdUntil = Interlocked.Read(ref TestHoldUntil);
+            while (Environment.TickCount64 < holdUntil)
             {
-                long holdUntil = Interlocked.Read(ref TestHoldUntil);
-                while (Environment.TickCount64 < holdUntil)
-                {
-                    Thread.Sleep(50);
-                    holdUntil = Interlocked.Read(ref TestHoldUntil);
-                }
-                if (work.Reserve.Async)
-                    SettleAsync(work);
-                else
-                    Settle(work);
+                Thread.Sleep(50);
+                holdUntil = Interlocked.Read(ref TestHoldUntil);
             }
-            catch (Exception exception)
+            Guid settle = work.Reserve.SettleOperation;
+            if (settle != Guid.Empty && !ContractLedger.SettleAdmitted(settle))
             {
-                // Left open: the next restart retries with the same ids, which stays exactly-once.
+                // The World Authority settled the contract elsewhere: the replica's change here goes with the next snapshot.
                 Console.WriteLine(
                     "[ClusterPlugin] store payment "
                         + work.Verb
-                        + " failed reserve="
+                        + " skipped reserve="
                         + work.Reserve.ReserveId
-                        + " error="
-                        + SecretRedactor.Redact(exception.Message)
+                        + " settle="
+                        + settle
+                        + " reason=contract settlement refused"
                 );
+                work.Settled?.Invoke(0);
+                Close(work.Reserve.ReserveId);
+                return;
             }
+            if (work.Reserve.Op == "unanswered")
+                SettleUnanswered(work);
+            else if (work.Reserve.Async)
+                SettleAsync(work);
+            else
+                Settle(work);
+        }
+        catch (Exception exception)
+        {
+            // Left open: the next restart retries with the same ids, which stays exactly-once.
+            Console.WriteLine(
+                "[ClusterPlugin] store payment "
+                    + work.Verb
+                    + " failed reserve="
+                    + work.Reserve.ReserveId
+                    + " error="
+                    + SecretRedactor.Redact(exception.Message)
+            );
         }
     }
 
@@ -637,11 +788,41 @@ internal static class StorePaymentJournal
             version = Math.Max(version, result.Version);
             return result;
         }
-        bool reserved = Leg(
-            "reserve",
-            new BankingAuthorityRequest("Change", entry.Payer, -entry.Amount),
-            entry.ReserveId
-        ).Success;
+        if (entry.Transfer)
+        {
+            bool moved = Leg(
+                "transfer",
+                new BankingAuthorityRequest("Transfer", entry.Payer, entry.Amount, entry.Payee),
+                entry.ReserveId
+            ).Success;
+            Console.WriteLine(
+                "[ClusterPlugin] banking transfer "
+                    + work.Verb
+                    + " operation="
+                    + entry.ReserveId
+                    + " from="
+                    + entry.Payer
+                    + " to="
+                    + entry.Payee
+                    + " amount="
+                    + entry.Amount
+                    + " moved="
+                    + moved
+                    + " version="
+                    + version
+            );
+            work.Settled?.Invoke(version);
+            Close(entry.ReserveId);
+            return version;
+        }
+        // SE-2193: payer 0 is a credit alone.
+        bool reserved =
+            entry.Payer == 0
+            || Leg(
+                "reserve",
+                new BankingAuthorityRequest("Change", entry.Payer, -entry.Amount),
+                entry.ReserveId
+            ).Success;
         long collected = entry.Amount,
             debt = 0;
         bool clawed = false;
@@ -712,11 +893,86 @@ internal static class StorePaymentJournal
             MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] " + line);
         else
             MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] ERROR: " + line);
-        if (work.Verb != "self-test")
+        if (!reserved && clawed && debt > 0)
+            TellDebt(entry.Payer, collected, debt);
+        if (work.Settled != null)
+            work.Settled(version);
+        else if (work.Verb != "self-test")
             StorePaymentHolds.End(entry.Payer, entry.Amount, version);
         Close(entry.ReserveId);
         return version;
     }
+
+    /// <summary>
+    /// SE-2333: asks the WA again for a blocking command's answer under its own id, and undoes a command that applied: a
+    /// change with the opposite amount, a transfer in the other direction. An undo the WA refuses (the money was spent in
+    /// between) is logged as an error.
+    /// </summary>
+    private static void SettleUnanswered(Work work)
+    {
+        Entry entry = work.Reserve;
+        bool transfer = entry.Payee != 0;
+        BankingAuthorityRequest request = transfer
+            ? new BankingAuthorityRequest("Transfer", entry.Payer, entry.Amount, entry.Payee)
+            : new BankingAuthorityRequest("Change", entry.Payer, entry.Amount);
+        BankingAuthorityRequest undo = transfer
+            ? new BankingAuthorityRequest("Transfer", entry.Payee, entry.Amount, entry.Payer)
+            : new BankingAuthorityRequest("Change", entry.Payer, -entry.Amount);
+        bool applied = Answer(
+            work,
+            "command",
+            () => work.Command(request, entry.ReserveId)
+        ).Success;
+        bool undone =
+            applied && Answer(work, "undo", () => work.Command(undo, entry.RefundId)).Success;
+        string line =
+            "banking command "
+            + work.Verb
+            + " kind="
+            + request.Kind
+            + " operation="
+            + entry.ReserveId
+            + " owner="
+            + entry.Payer
+            + (transfer ? " to=" + entry.Payee : string.Empty)
+            + " amount="
+            + entry.Amount
+            + " applied="
+            + applied
+            + " undone="
+            + undone;
+        if (applied && !undone)
+            MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] ERROR: " + line);
+        else
+            Console.WriteLine("[ClusterPlugin] " + line);
+        Close(entry.ReserveId);
+    }
+
+    /// <summary>
+    /// SE-2193 (P2-WA-00): a payment this node approved against its replica was refused at the World Authority because
+    /// the money went on another node first. The WA took what was there and booked the rest as debt, which the payer's
+    /// next income pays off. The payer hears it here, if they are on this node.
+    /// </summary>
+    private static void TellDebt(long payer, long collected, long debt) =>
+        Sandbox.MySandboxGame.Static?.Invoke(
+            () =>
+            {
+                bool online =
+                    Sandbox.Game.World.MySession.Static?.Players.IsPlayerOnline(payer) == true;
+                Console.WriteLine(
+                    $"[ClusterPlugin] store debt notice payer={payer} collected={collected} debt={debt} online={online}"
+                );
+                if (!online)
+                    return;
+                Sandbox.Game.MyVisualScriptLogicProvider.SendChatMessage(
+                    $"A payment of {collected + debt} SC made a moment ago found your balance already spent on another server. "
+                        + $"{collected} SC was taken now; {debt} SC is owed and comes out of your next income.",
+                    "Bank",
+                    payer
+                );
+            },
+            "ClusterPlugin store debt notice"
+        );
 
     /// <summary>
     /// The World Authority's yes or no to one leg. Anything else (a timeout, a lost link, a generation change) says

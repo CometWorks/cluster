@@ -212,6 +212,9 @@ internal sealed partial class GatewayRegistry : IDisposable
     private readonly string _walPath;
     private readonly Func<DateTimeOffset> _clock;
     private readonly TimeSpan _leaseTtl;
+
+    /// <summary>The node lease time to live.</summary>
+    public TimeSpan LeaseTtl => _leaseTtl;
     private readonly NodeAdmission _admission;
 
     // T-0227: the durable store (registry.db). registry.json / registry.wal are read only to migrate.
@@ -760,12 +763,22 @@ internal sealed partial class GatewayRegistry : IDisposable
         else
         {
             bool consumedCleanShutdown = _state.CleanShutdown != null;
-            _state.Startup = IsWarmShutdown(_state.CleanShutdown)
-                ? StartupKind.Warm
-                : StartupKind.Recovery;
-            _state.LastShutdown = _state.CleanShutdown;
-            if (_state.Startup == StartupKind.Warm)
-                _startedFromGlobal = _state.LastShutdown?.GlobalRef;
+            // SE-2354: still Bootstrapping after a warm start means no node has registered since (a registration ends
+            // Bootstrapping and is a commit point). A restart then repeats that start instead of turning it into a
+            // Recovery start. Like a managed respawn it does not vouch for the global save (_startedFromGlobal).
+            bool replay =
+                !consumedCleanShutdown
+                && _state.Phase == ClusterPhase.Bootstrapping
+                && _state.Startup == StartupKind.Warm;
+            if (!replay)
+            {
+                _state.Startup = IsWarmShutdown(_state.CleanShutdown)
+                    ? StartupKind.Warm
+                    : StartupKind.Recovery;
+                _state.LastShutdown = _state.CleanShutdown;
+                if (_state.Startup == StartupKind.Warm)
+                    _startedFromGlobal = _state.LastShutdown?.GlobalRef;
+            }
             _state.CleanShutdown = null;
             _state.ShutdownStarted = null;
             _state.ShutdownNodes.Clear();
@@ -1156,6 +1169,11 @@ internal sealed partial class GatewayRegistry : IDisposable
                 Host = string.IsNullOrWhiteSpace(request.Host) ? controlled?.Host : request.Host,
                 Pid = request.Pid,
                 Compatibility = request.Compatibility,
+                // SE-2445: an epoch that was Dead or is replaced while live keeps being known as such after the
+                // restart, so the World Authority refuses the voxel entries the new process replays for it.
+                DeadEpoch = old is { State: NodeState.Active or NodeState.Dead }
+                    ? old.Epoch
+                    : old?.DeadEpoch ?? 0,
             };
             registration.Activated = registration.Spare ? null : now;
             if (controlled != null)
@@ -1185,17 +1203,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                         Touch(save);
                     }
             }
-            if (_state.Phase == ClusterPhase.Bootstrapping && _state.ManagedDeployment is null)
-            {
-                _state.Phase = ClusterPhase.Serving;
-                Emit(
-                    "cluster.phase",
-                    data: new Dictionary<string, string>
-                    {
-                        ["phase"] = nameof(ClusterPhase.Serving),
-                    }
-                );
-            }
+            LeavePlainBootstrapping();
             Emit(
                 "node.registered",
                 node,
@@ -1210,6 +1218,36 @@ internal sealed partial class GatewayRegistry : IDisposable
             Flush();
             return registration;
         }
+    }
+
+    /// <summary>
+    /// A Gateway without a managed deployment serves from the first registration of a node, and after a restart from
+    /// the first heartbeat of an Active one: its nodes kept running and do not register again (SE-2354). Caller holds
+    /// _lock and persists. True when the phase changed.
+    /// </summary>
+    private bool LeavePlainBootstrapping()
+    {
+        if (_state.Phase != ClusterPhase.Bootstrapping || _state.ManagedDeployment is not null)
+            return false;
+        _state.Phase = ClusterPhase.Serving;
+        Emit(
+            "cluster.phase",
+            data: new Dictionary<string, string> { ["phase"] = nameof(ClusterPhase.Serving) }
+        );
+        return true;
+    }
+
+    /// <summary>
+    /// SE-2352: an ownership change is durable before it is answered. The node acts on the answer (loads and
+    /// simulates, drops its copy, freezes for a capture), and a Registry killed before the interval flush would come
+    /// back without it: the same generation granted to a second node, a Final and its release forgotten, a frozen
+    /// source with no handover record to reconcile (SE-2353). The flush writes everything pending, so a lease expiry
+    /// or a release before the claim that hands the row out again is written with it.
+    /// </summary>
+    private void PersistOwnership()
+    {
+        Persist();
+        Flush();
     }
 
     public PartitionOwnership ClaimPartition(
@@ -1270,7 +1308,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 ownership.Generation,
                 old is null ? "claim-created-row" : "claim"
             );
-            Persist();
+            PersistOwnership();
             return ownership;
         }
     }
@@ -1312,7 +1350,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 ownership.Generation,
                 "closed-node-placeholder"
             );
-            Persist();
+            PersistOwnership();
             return ownership;
         }
     }
@@ -1353,7 +1391,8 @@ internal sealed partial class GatewayRegistry : IDisposable
         string? configurationFailure = null,
         bool liveness = false,
         AccessLobbyReport? accessLobby = null,
-        LobbySpawnReport? lobbySpawn = null
+        LobbySpawnReport? lobbySpawn = null,
+        ulong[]? recoveryClaimsLoading = null
     )
     {
         lock (_lock)
@@ -1398,7 +1437,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             // how an idle cluster wrote a 32 GB WAL); only material state changes persist, and the
             // volatile fields (leases, simulation progress, executor freshness) are re-established
             // by NormalizeState and the 1 Hz heartbeats after a restart.
-            bool dirty = false;
+            bool dirty = current.State == NodeState.Active && LeavePlainBootstrapping();
             if (quarantined != null && !quarantined.SequenceEqual(current.Quarantined))
             {
                 current.Quarantined = quarantined;
@@ -1433,9 +1472,12 @@ internal sealed partial class GatewayRegistry : IDisposable
             }
             if (recoveryLoadsPending.HasValue)
                 current.RecoveryLoadsPending = recoveryLoadsPending.Value;
+            // SE-2503: any heartbeat, not only the one with a frame: after a link-loss return the liveness heartbeat
+            // often comes first.
+            ForgiveFrozenSilence(current, now);
+            current.Heard = now;
             if (simulationFrame >= 0)
             {
-                ForgiveFrozenSilence(current, now);
                 if (current.SimulationFrame != simulationFrame.Value)
                 {
                     current.SimulationFrame = simulationFrame.Value;
@@ -1487,6 +1529,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 );
             if (!finalizing || current.LeaseExpires < expires)
                 current.LeaseExpires = expires;
+            LinkLossHeard(current, now);
             foreach (PartitionVersion version in ownerships)
                 if (
                     _state.Partitions.TryGetValue(version.Partition, out PartitionOwnership? owner)
@@ -1497,7 +1540,13 @@ internal sealed partial class GatewayRegistry : IDisposable
                 {
                     owner.LeaseExpires = expires;
                     Touch(owner);
-                    if (owner.Recovering)
+                    // SE-2199: a granted claim rides the heartbeat before its save is loaded (T-0295). It stays
+                    // Recovering until it is loaded: a join routed there earlier finds no body and is offered a
+                    // respawn (a seated pilot rejoining after a dead-node recovery, real-client case 6).
+                    if (
+                        owner.Recovering
+                        && recoveryClaimsLoading?.Contains(version.Partition) != true
+                    )
                     {
                         owner.Recovering = false;
                         dirty = true;
@@ -1675,7 +1724,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 NoteFailedRecovery(partition, node); // SE-1161 (FailedRecoveries.cs)
             if (!ReapIfStillborn(owner) && !(memberless && ReapIfMemberlessUnsaved(owner)))
                 ReapIfEmpty(owner);
-            Persist();
+            PersistOwnership();
             return owner;
         }
     }
@@ -2236,6 +2285,48 @@ internal sealed partial class GatewayRegistry : IDisposable
         );
     }
 
+    /// <summary>
+    /// SE-2235: node epochs declared dead although their lease still runs (<see cref="DeclareDead"/>). The next
+    /// <see cref="ExpireLeases"/> ends them like an expired lease, network window or not.
+    /// </summary>
+    private readonly HashSet<(string Node, long Epoch)> _declaredDead = [];
+
+    /// <summary>
+    /// SE-2446: whether a node epoch is still a member, Active or draining. The storage service asks before it
+    /// takes a node's write: a node declared Dead behind a cut link reaches the service again before its own
+    /// heartbeat brings it the 409, and what it writes then is from a timeline already rolled back. A row with
+    /// another epoch is the node's next incarnation, so the old one is no member either.
+    /// </summary>
+    public bool IsMember(string node, long epoch)
+    {
+        lock (_lock)
+            return _state.Nodes.TryGetValue(node, out NodeRegistration? row)
+                && row.Epoch == epoch
+                && row.State != NodeState.Dead;
+    }
+
+    /// <summary>
+    /// SE-2235: ends a node epoch that still holds its lease but cannot be reached, so whatever it was about to do
+    /// fails at the Registry (grant validation, handover commit) and its partitions are recovered elsewhere. Used for
+    /// the target of a handover whose source has been held frozen past its cap. False when that epoch is not live.
+    /// </summary>
+    public bool DeclareDead(string node, long epoch, string reason)
+    {
+        lock (_lock)
+        {
+            if (
+                !_state.Nodes.TryGetValue(node, out NodeRegistration? row)
+                || row.Epoch != epoch
+                || row.State is not (NodeState.Active or NodeState.Closed)
+            )
+                return false;
+            Console.WriteLine($"Declaring {node} epoch {epoch} dead: {reason}");
+            _declaredDead.Add((node, epoch));
+            ExpireLeases();
+            return true;
+        }
+    }
+
     public int ExpireLeases()
     {
         lock (_lock)
@@ -2243,7 +2334,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             DateTimeOffset now = _clock();
             // SE-2298 (StallShield.cs): a sweep that comes late after a long hold of the lock renews the leases first.
             ShieldLeasesAfterStall(now);
-            if (now < _expiryHoldUntil)
+            if (now < _expiryHoldUntil && _declaredDead.Count == 0)
                 return 0;
             // T-0321 P4: a remote node's lease is held inside a configured network window (LeaseHeld): not Dead, and its
             // partitions below keep their owner, so a LAN blip recovers nothing and fences nobody. #1218: so is the lease
@@ -2252,19 +2343,28 @@ internal sealed partial class GatewayRegistry : IDisposable
                 .Nodes.Values.Where(x =>
                     x.State is NodeState.Active or NodeState.Closed
                     && (
-                        x.LeaseExpires <= now
-                        || x.SimulationProgress != default
-                            && now - x.SimulationProgress
-                                >= (
-                                    x.RecoveryLoadsPending > 0
-                                        ? SimulationStallRecoveryKill
-                                        : SimulationStallKill
-                                )
+                        _declaredDead.Contains((x.Node, x.Epoch))
+                        || now >= _expiryHoldUntil
+                            && (
+                                x.LeaseExpires <= now
+                                // SE-2503: a stall needs heartbeats without frames. A silent node is left to its
+                                // lease: the StallShield (SE-2298) renews it during a cut, and the stall branch
+                                // then declared a region node Dead before its link-loss window could open.
+                                || x.SimulationProgress != default
+                                    && now - x.Heard < _leaseTtl / 2
+                                    && now - x.SimulationProgress
+                                        >= (
+                                            x.RecoveryLoadsPending > 0
+                                                ? SimulationStallRecoveryKill
+                                                : SimulationStallKill
+                                        )
+                            )
+                            && !LeaseHeld(x, now)
                     )
-                    && !LeaseHeld(x, now)
                 )
                 .Select(x => (x.Node, x.Epoch))
                 .ToHashSet();
+            _declaredDead.ExceptWith(dead);
             foreach (
                 NodeRegistration node in _state.Nodes.Values.Where(x =>
                     dead.Contains((x.Node, x.Epoch))
@@ -2359,7 +2459,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                             && !(
                                 _state.Nodes.TryGetValue(x.Node, out NodeRegistration? holder)
                                 && holder.Epoch == x.Epoch
-                                && LeaseHeld(holder, now)
+                                && (LeaseHeld(holder, now) || RegionPartitionGrace(holder, x, now))
                             )
                     )
                 )
@@ -2449,14 +2549,16 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// whole node's content. w23 2026-08-24 18:53-18:58 (-glb4): three balance pins each fired 1-4 s
     /// after a rotation began, one sending 80,379 PCU INTO the node the rotator had started
     /// draining 4 s earlier - it bounced back 110 s later, ~28 s of migration lag for a net zero.
-    /// Balance initiation waits the rotation out; co-location is unaffected.
+    /// Balance initiation waits the rotation out; co-location is unaffected. Returns the node that
+    /// keeps the rotation in flight, as "node-2 closed" or "node-3 settling" (SE-2199: the pause
+    /// line names it), or null when none does.
     /// </summary>
-    public bool RotationInFlight(TimeSpan settling)
+    public string? RotationCause(TimeSpan settling)
     {
         lock (_lock)
         {
             DateTimeOffset now = _clock();
-            return _state.Nodes.Values.Any(x =>
+            NodeRegistration? node = _state.Nodes.Values.FirstOrDefault(x =>
                 x.State == NodeState.Closed
                 || (
                     x.State == NodeState.Active
@@ -2465,10 +2567,21 @@ internal sealed partial class GatewayRegistry : IDisposable
                     && now - activated < settling
                 )
             );
+            return node == null
+                ? null
+                : $"{node.Node} {(node.State == NodeState.Closed ? "closed" : "settling")}";
         }
     }
 
-    public RecoveryClaim[] ClaimRecoveries(string node, long epoch, ulong[] partitions)
+    /// <param name="directedOnly">SE-2412: only this node's directed offline loads. A node whose voxel replica is
+    /// behind asks so: a generic recovery waits for a node that has caught up, but a directed load is the player's,
+    /// and no other node may take it.</param>
+    public RecoveryClaim[] ClaimRecoveries(
+        string node,
+        long epoch,
+        ulong[] partitions,
+        bool directedOnly = false
+    )
     {
         lock (_lock)
         {
@@ -2551,7 +2664,9 @@ internal sealed partial class GatewayRegistry : IDisposable
                     && !HeldForLateSave(partition, _clock())
                 )
                     reservedHere.Add(partition);
-            if (directed.Length != 0 || reservedHere.Count != 0)
+            if (directedOnly)
+                requested = directed;
+            else if (directed.Length != 0 || reservedHere.Count != 0)
                 requested = directed.Concat(reservedHere).Distinct().ToArray();
             else if (partitions.Length != 0)
                 requested = partitions
@@ -2751,7 +2866,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             if (claims.Count != 0)
             {
                 _recoveryWaitedFor.Remove(node);
-                Persist();
+                PersistOwnership();
             }
             return claims.ToArray();
         }
@@ -4193,6 +4308,14 @@ internal sealed partial class GatewayRegistry : IDisposable
                 save.HolderEndpoints[node] = control;
             PutSave(key, save);
             UpdateCollapsed();
+            // SE-2339: the owner of a claimed offline row saved the partition: its state is not the row's Final any
+            // more (a wake's AdoptRecovered Final holds the settled profile). Without this the row outlived a claimant
+            // that died before its first report, and the next load found a paid save and no profile.
+            if (
+                _state.OfflinePartitions.TryGetValue(id.Partition, out OfflinePartition? row)
+                && row.Save != id
+            )
+                DropOfflineRow(id.Partition, "saved by " + node);
             Persist();
             return Snapshot(save); // KI-15: never hand out the live registration
         }
@@ -5077,7 +5200,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             foreach (NodeRegistration end in new[] { source, target })
                 if (LapsedHeld(end, now))
                     throw new RegistryConflictException(
-                        $"Node '{end.Node}' epoch {end.Epoch} has a lapsed lease held by a network window; "
+                        $"Node '{end.Node}' epoch {end.Epoch} has a lapsed lease held by a network or link-loss window; "
                             + "no handover into or out of it until it heartbeats again"
                     );
             if (_state.Handovers.TryGetValue(id, out HandoverRecord? old))
@@ -5116,7 +5239,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             );
             _state.Handovers[id] = handover;
             IndexHandover(handover);
-            Persist();
+            PersistOwnership(); // the source freezes on the capture that follows
             return handover;
         }
     }
@@ -5282,7 +5405,51 @@ internal sealed partial class GatewayRegistry : IDisposable
                 throw new RegistryConflictException(
                     $"Grant receiver '{request.Receiver}' is {receiver.State}"
                 );
+            // SE-2235: presenting a handover grant claims the transfer for its target. From then on the Gateway may thaw
+            // the source only once the target answered its discard; before it, FenceTarget makes every later
+            // presentation fail, so a body that arrives after an abort is never imported.
+            if (
+                request.Operation == "handover"
+                && _state.Handovers.TryGetValue(request.TransferId, out HandoverRecord? handover)
+            )
+            {
+                if (
+                    handover.TargetFenced
+                    || handover.State is not (HandoverState.Begun or HandoverState.Active)
+                )
+                    throw new RegistryConflictException(
+                        $"Handover '{handover.Id}' is {(handover.TargetFenced ? "fenced against its target" : handover.State)}"
+                    );
+                if (!handover.TargetClaimed)
+                {
+                    handover.TargetClaimed = true;
+                    Touch(handover);
+                    Persist();
+                }
+            }
             _grants.Remove(request.Token);
+        }
+    }
+
+    /// <summary>
+    /// SE-2235: makes sure the target of an uncommitted handover can no longer import it, without reaching the
+    /// target: true when its grant validation now fails (it had not presented one yet, or the record is already
+    /// fenced or aborted), false when the target has claimed the transfer and may still import it. On false the
+    /// source must stay frozen until the target answers a discard or reconciliation settles the handover.
+    /// </summary>
+    public bool FenceTarget(string id)
+    {
+        lock (_lock)
+        {
+            HandoverRecord handover = GetRequiredHandover(id);
+            if (handover.TargetFenced || handover.State == HandoverState.Aborted)
+                return true;
+            if (handover.TargetClaimed || handover.State == HandoverState.Committed)
+                return false;
+            handover.TargetFenced = true;
+            Touch(handover);
+            Persist();
+            return true;
         }
     }
 
@@ -5798,6 +5965,19 @@ internal sealed partial class GatewayRegistry : IDisposable
                 throw new ArgumentException("Split lineage requires every output's member list");
             if (kind == LineageKind.Merge && members is { Count: > 0 })
                 throw new ArgumentException("Merge lineage does not carry member lists");
+            // SE-2332: the cover walk orders a record against the saves of an id it keeps by the generation it gives
+            // that id (ApplyLineage moves it one on), so a record that keeps an id at its input generation could not
+            // be told apart from a save of that generation.
+            if (
+                outputs.Any(output =>
+                    inputs.Any(input =>
+                        input.Partition == output.Partition && output.Generation <= input.Generation
+                    )
+                )
+            )
+                throw new ArgumentException(
+                    "A lineage output that keeps an input's id must be at a later generation than that input"
+                );
             foreach (PartitionVersion input in inputs)
                 DropOfflineRow(input.Partition, "topology-input");
             var record = new LineageRecord(
@@ -7066,7 +7246,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 throw new RegistryConflictException(
                     $"Slot '{slotKey}' observes '{slot.ObservedNode ?? "nothing"}', not '{node}'"
                 );
-            NodeRegistration current = RequireNode(node, epoch);
+            // An operator kills a node whose lease lapsed too (SE-2343): that is often why it is killed.
+            NodeRegistration current = RequireIncarnation(node, epoch);
             slot.IncumbentNode = node;
             slot.IncumbentEpoch = epoch;
             slot.IncumbentAction = NodeIncumbentAction.Kill;
@@ -7723,10 +7904,17 @@ internal sealed partial class GatewayRegistry : IDisposable
             : [];
 
     /// <summary>
-    /// The saves that make up <paramref name="partition"/>'s state before <paramref name="until"/>: its newest usable
-    /// save, or else the lineage that produced it, walked back to saves through every split and merge hop.
+    /// The saves that make up <paramref name="partition"/>'s state below generation <paramref name="until"/>: its
+    /// newest usable save, or else the lineage that produced it, walked back to saves through every split and merge hop.
     /// </summary>
     /// <remarks>
+    /// SE-2332: the walk is cut by generations, never by ClusterTime. A save and a lineage record are stamped by
+    /// nodes, each from its own estimate of the Gateway clock, and two stamps can tie or come out in the opposite
+    /// order to the one the registry applied them in. Every lineage record names its inputs and outputs with their
+    /// generations, and every save names its generation, so the generations decide: an input (P, g) of an operation
+    /// is read from saves of P with generation &lt;= g, an operation is after a save of X when its output generation of
+    /// X is above the save's.
+    ///
     /// SE-2119: the walk keeps its own stack on the heap. It recursed once per hop, and a live registry grew merge
     /// chains thousands of hops deep: a Recovery start, which walks every unowned partition, overran the main
     /// thread's 8 MB stack at 7-8k frames and the Gateway died with "Stack overflow." before it could serve.
@@ -7858,8 +8046,8 @@ internal sealed partial class GatewayRegistry : IDisposable
             ? NewestForRecovery(partition, until)
             : Newest(partition, until);
         LineageRecord? split = LineageProducing(partition)
-            .Where(x => x.Kind == LineageKind.Split && x.ClusterTime < until)
-            .OrderByDescending(x => x.ClusterTime)
+            .Where(x => x.Kind == LineageKind.Split && OutputGeneration(x, partition) < until)
+            .OrderByDescending(x => OutputGeneration(x, partition))
             .FirstOrDefault();
         // T-0339: a split may keep its input's id for one output. A save of that id from before the split holds
         // the members that left as well, so it is not the partition's state: it is the PARENT's, and is read
@@ -7868,14 +8056,14 @@ internal sealed partial class GatewayRegistry : IDisposable
         if (
             anchor != null
             && split != null
-            && anchor.SaveId.Generation < SplitOutputGeneration(split, partition)
+            && anchor.SaveId.Generation < OutputGeneration(split, partition)
         )
             anchor = null;
         long after = 0;
         if (anchor != null)
         {
             result.Add(new SaveCover(anchor, filter?.Order().ToArray()));
-            after = anchor.ClusterTime;
+            after = anchor.SaveId.Generation;
         }
         else if (split != null)
         {
@@ -7891,18 +8079,20 @@ internal sealed partial class GatewayRegistry : IDisposable
                     ? split.Inputs.Take(1)
                     : split.Inputs;
             foreach (PartitionVersion parent in parents)
-                steps.Add((parent.Partition, split.ClusterTime, child));
-            after = split.ClusterTime;
+                steps.Add((parent.Partition, parent.Generation + 1, child));
+            after = OutputGeneration(split, partition);
         }
         foreach (
             LineageRecord merge in LineageProducing(partition)
                 .Where(x =>
-                    x.Kind == LineageKind.Merge && x.ClusterTime > after && x.ClusterTime < until
+                    x.Kind == LineageKind.Merge
+                    && OutputGeneration(x, partition) > after
+                    && OutputGeneration(x, partition) < until
                 )
-                .OrderBy(x => x.ClusterTime)
+                .OrderBy(x => OutputGeneration(x, partition))
         )
         foreach (PartitionVersion input in merge.Inputs.Where(x => x.Partition != partition))
-            steps.Add((input.Partition, merge.ClusterTime, filter));
+            steps.Add((input.Partition, input.Generation + 1, filter));
         visiting.Add((partition, until));
         return new CoverHop(partition, until, key, steps, result);
     }
@@ -7939,8 +8129,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         && outputIds[0] == inputs[0].Partition
         && outputIds[1] == inputs[1].Partition;
 
-    /// <summary>The generation <paramref name="partition"/> has as an output of <paramref name="split"/>.</summary>
-    private static long SplitOutputGeneration(LineageRecord split, ulong partition) =>
+    /// <summary>The generation <paramref name="partition"/> has as an output of <paramref name="split"/> (a split, a
+    /// transfer or a merge).</summary>
+    private static long OutputGeneration(LineageRecord split, ulong partition) =>
         split.Outputs.First(x => x.Partition == partition).Generation;
 
     /// <summary>
@@ -7952,7 +8143,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         LineageProducing(older.SaveId.Partition)
             .Any(x =>
                 x.Kind == LineageKind.Split
-                && SplitOutputGeneration(x, older.SaveId.Partition) is long generation
+                && OutputGeneration(x, older.SaveId.Partition) is long generation
                 && generation > older.SaveId.Generation
                 && generation <= newer.SaveId.Generation
             );
@@ -7968,10 +8159,11 @@ internal sealed partial class GatewayRegistry : IDisposable
             && LocationUsable(save.HolderEndpoints, holder)
         );
 
+    /// <summary>The newest usable save of <paramref name="partition"/> below generation <paramref name="until"/>.</summary>
     private SaveRegistration? Newest(ulong partition, long until) =>
         SavesOf(partition)
             .Where(x =>
-                x.ClusterTime < until
+                x.SaveId.Generation < until
                 && !x.PendingDelete
                 && x.Locations.Any(location =>
                     x.LocationHolders.TryGetValue(location, out string? holder)
@@ -7985,7 +8177,9 @@ internal sealed partial class GatewayRegistry : IDisposable
     private SaveRegistration? NewestForRecovery(ulong partition, long until) =>
         SavesOf(partition)
             .Where(save =>
-                save.ClusterTime < until && !save.PendingDelete && SaveHolders(save).Length != 0
+                save.SaveId.Generation < until
+                && !save.PendingDelete
+                && SaveHolders(save).Length != 0
             )
             .OrderByDescending(save => save.SaveId)
             .FirstOrDefault();
@@ -8553,6 +8747,17 @@ internal sealed partial class GatewayRegistry : IDisposable
 
     private NodeRegistration RequireNode(string node, long epoch)
     {
+        NodeRegistration current = RequireIncarnation(node, epoch);
+        if (LeaseLapsed(current, _clock()))
+            throw new RegistryConflictException(
+                $"Node '{node}' epoch {epoch} is dead: its lease lapsed at {current.LeaseExpires:O}"
+            );
+        return current;
+    }
+
+    /// <summary>The request names the current incarnation, whatever its lease.</summary>
+    private NodeRegistration RequireIncarnation(string node, long epoch)
+    {
         EnsurePersistenceHealthy();
         if (
             !_state.Nodes.TryGetValue(node, out NodeRegistration? current)
@@ -8561,6 +8766,22 @@ internal sealed partial class GatewayRegistry : IDisposable
             throw new RegistryConflictException($"Node '{node}' epoch {epoch} is fenced");
         return current;
     }
+
+    /// <summary>
+    /// SE-2343: the node's lease lapsed and the next sweep (ExpireLeases) will declare it Dead. Every request reads it
+    /// as Dead already: between a lapse and the sweep (up to a second) a node used to be given a recovery claim or a
+    /// handover as a live one, and its heartbeat renewed a lease that reconciliation had already taken as gone
+    /// (NodeLifecycle finding F3, "LapseIsFinal"). The sweep's own rules decide, so nothing lapses here that the sweep
+    /// would keep: a lease held by a network window or the live-process hold, any lease during the start-up hold of a
+    /// restarted Gateway, and every lease when the sweep is late enough to shield them first (SE-2298). The
+    /// simulation stall kill stays the sweep's alone. Caller holds _lock.
+    /// </summary>
+    private bool LeaseLapsed(NodeRegistration node, DateTimeOffset now) =>
+        node.State is NodeState.Active or NodeState.Closed
+        && node.LeaseExpires <= now
+        && now >= _expiryHoldUntil
+        && !SweepWillShield(now)
+        && !LeaseHeld(node, now);
 
     /// <summary>Active OR Closed: a node the registry is draining still replicates saves and reports
     /// voxel watermarks - refusing those with "is Closed" left every drain final unreplicated in a
@@ -8768,6 +8989,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         _state.PluginStore.Validate();
         _state.NodeControl ??= new();
         _state.NodeHistory ??= [];
+        // SE-2367: absent in older states; a loaded dictionary has the default comparer.
+        _state.LinkLoss = new(_state.LinkLoss ?? [], StringComparer.OrdinalIgnoreCase);
+        _state.LinkLossDead ??= [];
         _historyIds = null;
         // Readiness is a live runtime observation, never a persisted startup authorization.
         _state.ManagedProofs.Clear();
@@ -9124,8 +9348,16 @@ internal sealed partial class GatewayRegistry : IDisposable
 
     private void Touch(HandoverRecord handover) => _state.Handovers.Touch(handover.Id);
 
+    /// <summary>SE-2468 self-test: once a handover is Committed in memory, a write fails with this (a Commit whose flush throws).</summary>
+    internal Exception? TestFaultOnCommitted;
+
     private void WritePendingState()
     {
+        if (
+            TestFaultOnCommitted is { } fault
+            && _state.Handovers.Values.Any(handover => handover.State == HandoverState.Committed)
+        )
+            throw fault;
         _store.Write(_state);
         if (VerifyStoreAfterWrite)
         {
@@ -9443,6 +9675,11 @@ internal sealed partial class GatewayRegistry : IDisposable
         public AccountingClockSample? AccountingClock { get; set; }
         public TrackedList<AccountingSunRun> AccountingSun { get; set; } = [];
         public Dictionary<string, NodeRegistration> Nodes { get; set; } = [];
+
+        /// <summary>SE-2367: the link-loss windows per region host and the epochs they declared Dead (RegionLinkLoss.cs).</summary>
+        public Dictionary<string, LinkLossWindow> LinkLoss { get; set; } =
+            new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<LinkLossDeadNode> LinkLossDead { get; set; } = [];
         public WorldAuthority WorldAuthority { get; set; } = new(null, 0, 0);
         public TrackedDictionary<ulong, PartitionOwnership> Partitions { get; set; } = [];
         public TrackedDictionary<string, SaveRegistration> Saves { get; set; } = [];
@@ -9665,6 +9902,14 @@ internal sealed record NodeRegistration(
     public DateTimeOffset? ForceDrainAt { get; set; }
     public long SimulationFrame { get; set; } = -1;
     public DateTimeOffset SimulationProgress { get; set; }
+
+    /// <summary>
+    /// SE-2503: when the Registry last accepted a heartbeat of this epoch. The stall clock counts only while heartbeats
+    /// arrive: a node that is not heard is its lease's to end (and its link-loss window's). Volatile, like the leases;
+    /// default until the first heartbeat after a Gateway start.
+    /// </summary>
+    [JsonIgnore]
+    public DateTimeOffset Heard { get; set; }
     public SaveFailureReport? LastSaveFailure { get; set; }
     public DateTimeOffset? LastSaveFailureAt { get; set; }
     public long RecoveryCapacity { get; set; }
@@ -9676,6 +9921,13 @@ internal sealed record NodeRegistration(
     /// <summary>Hot spare (HotSpareNodes.md): registered and warm but excluded from every
     /// placement decision until activated. Mirrors RegistryState.SpareNodes for status readers.</summary>
     public bool Spare { get; set; }
+
+    /// <summary>
+    /// SE-2445: the newest earlier epoch of this node that was declared Dead, or was replaced by a restart while still
+    /// Active. The World Authority refuses voxel journal entries of this epoch and older ones: they belong to a
+    /// timeline whose partitions were recovered from saves. 0: none.
+    /// </summary>
+    public long DeadEpoch { get; set; }
 
     /// <summary>The node's own lifecycle has reached Serving (session loaded, voxel replica caught
     /// up, claims registered). State=Active is set at REGISTRATION, minutes before that, and every
@@ -9799,6 +10051,12 @@ internal sealed record HandoverRecord(
     public HandoverState State { get; set; } = State;
     public long? CommittedGeneration { get; set; } = CommittedGeneration;
     public bool Reconciled { get; set; }
+
+    /// <summary>SE-2235: the target presented its handover grant (see GatewayRegistry.FenceTarget).</summary>
+    public bool TargetClaimed { get; set; }
+
+    /// <summary>SE-2235: the target's grant validation fails from now on; the source may thaw without reaching it.</summary>
+    public bool TargetFenced { get; set; }
 }
 
 /// <summary>
@@ -10249,6 +10507,13 @@ internal sealed class PartitionIdConflictException(string message)
 /// the node its sequence is taken (SaveSequencePolicy.ContentConflict), not that its ownership is fenced, so it moves on
 /// to a free number instead of counting the refusal toward closing the partition.</summary>
 internal sealed class SaveContentConflictException(string message)
+    : RegistryConflictException(message);
+
+/// <summary>SE-2338: an offline offer from a node the registry no longer records as the partition's owner at the offer's
+/// generation: its commit's answer was lost and the partition has since been loaded elsewhere, taken offline again or
+/// released. A 409 like any refusal; its name in the answer tells the node to close its frozen copy
+/// (ClusterPlugin.OfflineRefusal) instead of thawing a second live one.</summary>
+internal sealed class OfflineOwnerLostException(string message)
     : RegistryConflictException(message);
 
 /// <summary>T-0354b: a handover refused because a registry request about the partition is unanswered on its source (a new

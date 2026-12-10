@@ -15,7 +15,7 @@ operator contract for Quasar and automation is `/admin/v1` — see `Docs/AdminAP
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /diag?depth=cluster|nodes|partitions|entities` | structured cluster snapshot; filters `node`, `partition`, `player`, `entity`, paging `limit`/`cursor`; `registry=summary` trims the registry section for pollers: `partitions` keeps only rows that are live, or retired but still Recovering or blocked, with `partitionCounts {total, retired, owned, offline, unowned}` beside it, and `entityIdRanges` is replaced by `entityIdRangeSummary {issued, firstIndex, lastIndex, byNode, current}` (current = ranges of the registered node incarnations). w32: 34.7 MB -> see T-0227. Every registry row is listed; a stopped node's row (Empty or Dead) is `stale` with `section: null` and is never queried, since its port slot may serve another node by now (T-0320) |
-| `POST /handover?partition=P&target=NODE` | move a partition to a node |
+| `POST /handover?source=CTRL&target=CTRL&backend=EP&partition=P` | move a partition between nodes, named by their control endpoints; optional `clientless`, `pauseAfterCapture`, `client`. `drain=true` says the move is part of draining `source`: the node is then marked as a drain source for 90 s after each such move, which pauses balancing ("node rotation in flight (drain source node-N)") and drops balance pins into it (T-0235). A mark refreshed for more than 10 minutes in a row stops pausing balancing and logs a WARNING once. Without `drain=true` a move marks nothing (SE-2199) |
 | `GET /handover/paused` / `POST /handover/release` | inspect / release a paused handover (test hook) |
 | `POST /switch` | switch a client's route to its partition's current owner |
 | `POST /close-node?node=N` | drain and close a node through the registry |
@@ -32,6 +32,9 @@ operator contract for Quasar and automation is `/admin/v1` — see `Docs/AdminAP
 State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
 
 - **Nodes**: `GET|POST /registry/nodes`, `POST /registry/nodes/heartbeat`,
+  `GET /registry/nodes/member` (200 while a node epoch is Active or draining, 409 once it is not: the
+  storage service's question before a node's write, SE-2446; the answer carries the lease time as
+  `X-Lease-Ttl-Seconds`),
   `POST /registry/nodes/close`, `POST /registry/nodes/empty`, `GET|POST /registry/node-plan`,
   `POST /registry/executors/heartbeat`
 - **Online node scaling** (T-0312, NodeScaling.md; DEPRECATED by node control, T-0320 NodeControl.md and the

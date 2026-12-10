@@ -1,10 +1,13 @@
 using System.Collections.Generic;
 using System.Linq;
+using Sandbox.Engine.Physics;
+using Sandbox.Engine.Voxels;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Multiplayer;
 using SpaceEngineers.Game.Entities.Blocks;
 using SpaceEngineers.Game.ModAPI.Ingame;
 using VRage.Game.Entity;
+using VRageMath;
 
 namespace ClusterPlugin;
 
@@ -17,6 +20,13 @@ namespace ClusterPlugin;
 /// turns the lock off for good. A gear on rock whose voxel physics cells this node had not built yet came back
 /// <c>Unlocked</c> after an offline wake (P2-OFF-DOCKED on main). The saved partner and pivots need no query, so the
 /// thaw uses them; anything it cannot attach (partner missing, no body) is left to the vanilla retry as before.
+/// </para>
+/// <para>
+/// SE-2572: a gear on a planet is locked to a physics sector (<c>MyVoxelPhysics</c>), which the planet creates only near
+/// moving entities, every tenth frame, and closes when they leave. Its id is derived from the planet and the sector, so
+/// the saved id holds on every node, but a node that the grids left earlier has closed it, and a sector it creates
+/// gets its rigid body only on its next tenth frame. Vanilla's four retries can all come before that and unlock the
+/// gear. The thaw creates the sector and builds its body first.
 /// </para>
 /// </summary>
 internal static class LandingGearRelock
@@ -61,10 +71,17 @@ internal static class LandingGearRelock
             || !state.GearPivotPosition.HasValue
             || !state.OtherPivot.HasValue
             || gear.CubeGrid?.Physics?.Enabled != true
-            || !MyEntities.TryGetEntityById(state.OtherEntityId.Value, out MyEntity other)
-            || other.MarkedForClose
-            || other.GetTopMostParent()?.Physics?.RigidBody == null
         )
+            return false;
+        long otherId = state.OtherEntityId.Value;
+        if (!MyEntities.EntityExists(otherId))
+            CreatePlanetSectors(gear.CubeGrid);
+        if (!MyEntities.TryGetEntityById(otherId, out MyEntity other) || other.MarkedForClose)
+            return false;
+        var body = other.GetTopMostParent()?.Physics as MyPhysicsBody;
+        if (body is MyVoxelPhysicsBody { m_bodiesInitialized: false, m_world: not null } voxel)
+            voxel.CreateRigidBodies();
+        if (body?.RigidBody == null || body.HavokWorld != gear.CubeGrid.Physics.HavokWorld)
             return false;
         gear.Attach(other, state.GearPivotPosition.Value, state.OtherPivot.Value.Matrix);
         if (gear.m_constraint == null)
@@ -73,5 +90,16 @@ internal static class LandingGearRelock
         gear.m_needsToRetryLock = false;
         gear.m_retryCounter = 0;
         return true;
+    }
+
+    /// <summary>What <c>MyPlanet.UpdatePlanetPhysics</c> does for the grid on the planet's next tenth frame.</summary>
+    private static void CreatePlanetSectors(MyCubeGrid grid)
+    {
+        BoundingBoxD box = grid.PositionComp.WorldAABB.GetInflated(32);
+        MyPlanet planet = MyGamePruningStructure.GetClosestPlanet(ref box);
+        if (planet?.Storage == null)
+            return;
+        Vector3I increment = planet.Storage.Size / (planet.m_numCells + 1);
+        planet.GeneratePhysicalShapeForBox(ref increment, ref box);
     }
 }

@@ -38,6 +38,9 @@ internal static partial class ContractLedger
     [ThreadStatic]
     private static SettleScope t_settle;
 
+    /// <summary>True while an admitted settlement's transition runs on this thread.</summary>
+    internal static bool InSettlement => t_settle != null;
+
     /// <summary>
     /// The operation id of a World Authority command that names none: a new one, or inside an admitted transition the
     /// settlement's operation with the command's index in its subsystem mixed in.
@@ -61,17 +64,37 @@ internal static partial class ContractLedger
         return new Guid(bytes);
     }
 
-    /// <summary>Prefix of Finish/Fail: the scope of an enclosing transition, put back by <see cref="SettleEnd"/>.</summary>
-    private static object SettleBegin() => t_settle;
+    /// <summary>What <see cref="SettleBegin"/> saves of an enclosing transition: its blocking scope and its async gate.</summary>
+    private sealed record SettleState(SettleScope Scope, object Gate);
 
     /// <summary>
-    /// Finalizer of Finish/Fail. A transition that ended closes its journal entry. One that threw keeps it, and the next
-    /// start of the node replays it with the same leg ids.
+    /// Prefix of Finish/Fail. A settlement takes one of two paths: the blocking one journals here (SE-2334), the async
+    /// one gates the transition's legs (SE-2209, <see cref="TrySettleAsync"/>). The state of an enclosing transition of
+    /// either kind is put back by <see cref="SettleEnd"/>.
     /// </summary>
-    private static void SettleEnd(object previous, Exception exception)
+    private static object SettleBegin() => new SettleState(t_settle, SettleGateBegin());
+
+    private static void SettleEnd(object state, Exception exception)
+    {
+        var saved = state as SettleState;
+        try
+        {
+            SettleJournalEnd(saved?.Scope, exception);
+        }
+        finally
+        {
+            SettleGateEnd(saved?.Gate);
+        }
+    }
+
+    /// <summary>
+    /// A blocking transition that ended closes its journal entry. One that threw keeps it, and the next start of the
+    /// node replays it with the same leg ids.
+    /// </summary>
+    private static void SettleJournalEnd(SettleScope previous, Exception exception)
     {
         SettleScope scope = t_settle;
-        t_settle = previous as SettleScope;
+        t_settle = previous;
         if (scope == null || ReferenceEquals(scope, previous))
             return;
         if (exception != null)

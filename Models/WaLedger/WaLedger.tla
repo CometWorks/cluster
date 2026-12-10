@@ -26,7 +26,17 @@ CONSTANTS
     MaxFailOpen,    \* answers the WA sends without the journal append (fail-open)
     MaxTimeouts,    \* blocking calls that give up before the answer (5 s in the code)
     Pipelined,      \* TRUE: several outbox entries in flight (SE-2204, not built). FALSE: one
-    Rejournal       \* TRUE: main since SE-2414, the WA appends again what a new Gateway lost. FALSE: before
+    Rejournal,      \* TRUE: main since SE-2414, the WA appends again what a new Gateway lost. FALSE: before
+    FailedIdRestarts, \* TRUE: a crashed node comes back on its own data root and journal. FALSE: node
+                    \* control (SE-2499): a new id on an empty data root; the old journal is gone
+    WaFinishesPayments, \* TRUE: PR 365, the WA runs a store payment's missing legs once its node's
+                    \* epoch is gone, and refuses every later leg of it
+    SameIdReconcile, \* TRUE: PR 365: a node reports its open payments at start (store-payment-
+                    \* reconcile), and the WA finishes a payment of a live newer epoch only once that
+                    \* epoch reported and did not list it. FALSE: no wait at all
+    ReportRecharges \* TRUE: PR 365 at 95f7f345: a report that lists a blocking payment the WA refunded
+                    \* charges the payer again (as debt if short) and lifts the credit's refusal; the
+                    \* node sends its report before any leg
 
 ASSUME /\ OpsPerNode \in Nat /\ Mode \in {"Sync", "Async"}
        /\ Kinds \subseteq {"Change", "Trade", "Saga"}
@@ -35,6 +45,7 @@ ASSUME /\ OpsPerNode \in Nat /\ Mode \in {"Sync", "Async"}
        /\ MaxTimeouts \in Nat
        /\ Pipelined \in BOOLEAN /\ Rejournal \in BOOLEAN
        /\ MaxWaSwaps \in Nat /\ MaxGwCrashes \in Nat
+       /\ FailedIdRestarts \in BOOLEAN /\ WaFinishesPayments \in BOOLEAN /\ SameIdReconcile \in BOOLEAN /\ ReportRecharges \in BOOLEAN
 
 VARIABLES
     wa,             \* the WA's memory: balances, store debt and the command ledger
@@ -55,15 +66,18 @@ VARIABLES
     held,           \* node -> its store payment holds (SE-1525)
     rel,            \* node -> settled changes and holds waiting for the snapshot that carries them
     reported,       \* history: payment -> what its caller was told
+    orphan,         \* payments whose node's process died after they started (the WA's epoch check)
+    recd,           \* nodes whose current epoch sent its store-payment-reconcile report to the WA
+    recOpen,        \* node -> the payments that report listed as open
     nodeCrashes, waCrashes, waSwaps, gwCrashes, failOpens, timeouts     \* budgets used
 
 vars == <<wa, waSave, journal, ver, msgs, resp, alive, kind, st, jr, q, rep, snapBal, applied,
-          pend, held, rel, reported, nodeCrashes, waCrashes, waSwaps, gwCrashes, failOpens, timeouts>>
+          pend, held, rel, reported, orphan, recd, recOpen, nodeCrashes, waCrashes, waSwaps, gwCrashes, failOpens, timeouts>>
 
 Ops == Nodes \X (1..OpsPerNode)
 LegNames == {"reserve", "refund", "credit"}
 Legs == Ops \X LegNames
-Reqs == {"debit", "credit", "refund", "collect"}
+Reqs == {"debit", "credit", "refund", "collect", "block"}
 NoRes == [reserve |-> "?", refund |-> "?", credit |-> "?"]
 Done == <<"done", "done">>
 Min(a, b) == IF a < b THEN a ELSE b
@@ -86,6 +100,8 @@ Effect(w, req) ==
       \* "Collect": takes what is there and books the rest as store debt.
       [] req = "collect" -> LET taken == Min(w.bal, Price)
                             IN  [w EXCEPT !.bal = @ - taken, !.debt = @ + Price - taken]
+      \* "Block": PR 365 refuses a leg the WA's completion left out; it moves nothing.
+      [] OTHER -> w
 
 \* GlobalCommandLedger: the result kept under the operation id.
 Record(w, m, ok) == [w EXCEPT !.led[<<m.op, m.leg>>] = IF ok THEN m.req ELSE "no"]
@@ -105,7 +121,7 @@ WaHandle(m, failOpen) ==
                /\ ~failOpen
                /\ wa.led[k] \in {"no", m.req}
                /\ Answer(m, wa.led[k] # "no")
-               /\ UNCHANGED <<waSwaps, gwCrashes, wa, journal, ver, failOpens>>
+               /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, journal, ver, failOpens>>
           ELSE LET ok == Ok(wa, m.req) IN
                /\ wa' = Record(Effect(wa, m.req), m, ok)
                /\ ver' = IF ok THEN ver + 1 ELSE ver
@@ -121,7 +137,7 @@ WaHandle(m, failOpen) ==
                                                 ok |-> ok, gw |-> TRUE])
                           /\ UNCHANGED failOpens
                /\ Answer(m, ok)
-    /\ UNCHANGED <<waSwaps, gwCrashes, waSave, msgs, alive, kind, st, jr, q, rep, snapBal, applied,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, waSave, msgs, alive, kind, st, jr, q, rep, snapBal, applied,
                    pend, held, rel,
                    reported, nodeCrashes, waCrashes, timeouts>>
 
@@ -132,7 +148,7 @@ WaSave ==
     /\ waSave # wa \/ journal # <<>>
     /\ waSave' = wa
     /\ journal' = <<>>
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, ver, msgs, resp, alive, kind, st, jr, q, rep, snapBal,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, ver, msgs, resp, alive, kind, st, jr, q, rep, snapBal,
                    applied, pend,
                    held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
@@ -152,7 +168,7 @@ WaCrashStep ==
     \* The entries only the dead WA held are gone with it.
     /\ journal' = SelectSeq(journal, LAMBDA e : e.gw)
     /\ ver' = ver + 1
-    /\ UNCHANGED <<waSwaps, gwCrashes, waSave, msgs, resp, alive, kind, st, jr, q, rep,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, waSave, msgs, resp, alive, kind, st, jr, q, rep,
                    snapBal, applied,
                    pend, held, rel, reported, nodeCrashes, failOpens, timeouts>>
 
@@ -166,7 +182,7 @@ WaSwap ==
     /\ waSave' = wa
     /\ journal' = <<>>
     /\ ver' = ver + 1
-    /\ UNCHANGED <<gwCrashes, wa, msgs, resp, alive, kind, st, jr, q, rep, snapBal, applied, pend,
+    /\ UNCHANGED <<orphan, recd, recOpen, gwCrashes, wa, msgs, resp, alive, kind, st, jr, q, rep, snapBal, applied, pend,
                    held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 \* The Gateway process is replaced without a Gateway swap (a crash, a plain restart). Its journal
@@ -178,7 +194,7 @@ GwCrash ==
     /\ gwCrashes < MaxGwCrashes
     /\ gwCrashes' = gwCrashes + 1
     /\ journal' = IF Rejournal THEN LostByGateway(journal) ELSE <<>>
-    /\ UNCHANGED <<waSwaps, wa, waSave, ver, msgs, resp, alive, kind, st, jr, q, rep, snapBal, applied,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, wa, waSave, ver, msgs, resp, alive, kind, st, jr, q, rep, snapBal, applied,
                    pend,
                    held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
@@ -187,7 +203,7 @@ GwCrash ==
 WaRejournal ==
     /\ \E i \in DOMAIN journal : ~journal[i].gw
     /\ journal' = AtGateway(journal)
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, ver, msgs, resp, alive, kind, st, jr, q, rep,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, ver, msgs, resp, alive, kind, st, jr, q, rep,
                    snapBal, applied, pend, held, rel, reported, nodeCrashes, waCrashes, failOpens,
                    timeouts>>
 
@@ -213,7 +229,7 @@ StartChangeSync(op) ==
     /\ Mode = "Sync" /\ CanStart(op, "Change")
     /\ msgs' = msgs \cup {Cmd(op, "reserve", "debit")}
     /\ st' = [st EXCEPT ![op] = "wait"]
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, resp, alive, jr, q, rep, snapBal,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, resp, alive, jr, q, rep, snapBal,
                    applied, pend,
                    held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
@@ -225,18 +241,23 @@ SyncChangeAnswer(op) ==
           /\ reported' = [reported EXCEPT ![op] = IF a.ok THEN "yes" ELSE "no"]
           /\ rep' = IF a.ok /\ rep[n] >= Price THEN [rep EXCEPT ![n] = @ - Price] ELSE rep
     /\ st' = [st EXCEPT ![op] = "done"]
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, jr, q,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, jr, q,
                    snapBal, applied,
                    pend, held, rel, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 \* SendCommandCore: no answer in 5 s throws at the caller. The command may still reach the WA.
+\* SE-2333: before the exception the node journals the command ("unanswered") and the outbox asks
+\* again under its id, undoing it if it applied, as SagaTimeout does for a store reserve.
 SyncChangeTimeout(op) ==
-    /\ alive[NodeOf(op)] /\ st[op] = "wait" /\ kind[op] = "Change"
+    LET n == NodeOf(op) IN
+    /\ alive[n] /\ st[op] = "wait" /\ kind[op] = "Change"
     /\ timeouts < MaxTimeouts
     /\ timeouts' = timeouts + 1
+    /\ jr' = [jr EXCEPT ![op] = "reserve"]
+    /\ Enqueue(n, op, "abandonU")
     /\ reported' = [reported EXCEPT ![op] = "unknown"]
     /\ st' = [st EXCEPT ![op] = "done"]
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, jr, q,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind,
                    rep, snapBal,
                    applied, pend, held, rel, nodeCrashes, waCrashes, failOpens>>
 
@@ -253,8 +274,8 @@ StartChangeAsync(op) ==
                /\ Enqueue(n, op, "async")
                /\ reported' = [reported EXCEPT ![op] = "yes"]
           ELSE /\ reported' = [reported EXCEPT ![op] = "no"]
-               /\ UNCHANGED <<waSwaps, gwCrashes, rep, pend, jr, q>>
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, snapBal,
+               /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, rep, pend, jr, q>>
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, snapBal,
                    applied, held, rel,
                    nodeCrashes, waCrashes, failOpens, timeouts>>
 
@@ -270,8 +291,8 @@ StartTrade(op) ==
                /\ Enqueue(n, op, "async")
                /\ reported' = [reported EXCEPT ![op] = "yes"]
           ELSE /\ reported' = [reported EXCEPT ![op] = "no"]
-               /\ UNCHANGED <<waSwaps, gwCrashes, held, jr, q>>
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, rep, snapBal,
+               /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, held, jr, q>>
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, rep, snapBal,
                    applied, pend, rel,
                    nodeCrashes, waCrashes, failOpens, timeouts>>
 
@@ -282,7 +303,7 @@ StartSaga(op) ==
     /\ jr' = [jr EXCEPT ![op] = "reserve"]
     /\ msgs' = msgs \cup {Cmd(op, "reserve", "debit")}
     /\ st' = [st EXCEPT ![op] = "wait"]
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, resp, alive, q, rep, snapBal,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, resp, alive, q, rep, snapBal,
                    applied, pend, held,
                    rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
@@ -305,7 +326,7 @@ SagaAnswer(op, goods) ==
                   /\ jr' = [jr EXCEPT ![op] = "closed"]
                   /\ reported' = [reported EXCEPT ![op] = "no"]
                   /\ UNCHANGED q
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, rep,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, rep,
                    snapBal, applied,
                    pend, held, rel, nodeCrashes, waCrashes, failOpens, timeouts>>
 
@@ -319,7 +340,7 @@ SagaTimeout(op) ==
     /\ Enqueue(n, op, "abandonU")
     /\ reported' = [reported EXCEPT ![op] = "no"]
     /\ st' = [st EXCEPT ![op] = "done"]
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, jr, rep,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, jr, rep,
                    snapBal, applied,
                    pend, held, rel, nodeCrashes, waCrashes, failOpens>>
 
@@ -346,18 +367,21 @@ HeadLeg(n) == LET h == Head(q[n]) IN NextLeg(h.w, h.r, kind[h.op])
 \* Sends the leg. The set of commands never shrinks, which stands for every retry under the same id.
 WorkerSend(n) ==
     /\ Working(n) /\ HeadLeg(n) # Done
+    /\ (WaFinishesPayments /\ SameIdReconcile /\ ReportRecharges) => n \in recd
     /\ LET m == Cmd(Head(q[n]).op, HeadLeg(n)[1], HeadLeg(n)[2]) IN
           /\ m \notin msgs
           /\ msgs' = msgs \cup {m}
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, resp, alive, kind, st, jr, q, rep,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, resp, alive, kind, st, jr, q, rep,
                    snapBal, applied,
                    pend, held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 WorkerAnswer(n) ==
     /\ Working(n) /\ HeadLeg(n) # Done
+    \* 95f7f345: a restarted process takes answers only to what it sent after its report.
+    /\ (WaFinishesPayments /\ SameIdReconcile /\ ReportRecharges) => n \in recd
     /\ \E a \in Answers(Head(q[n]).op, HeadLeg(n)[1]) :
           q' = [q EXCEPT ![n][1].r[HeadLeg(n)[1]] = IF a.ok THEN "yes" ELSE "no"]
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st, jr,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st, jr,
                    rep, snapBal,
                    applied, pend, held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
@@ -372,7 +396,7 @@ WorkerDone(n) ==
     /\ rel' = IF h.w = "async"
                  THEN [rel EXCEPT ![n] = @ \cup {[op |-> h.op, ver |-> ver]}]
                  ELSE rel
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st, rep,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st, rep,
                    snapBal, applied,
                    pend,
                    held, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
@@ -382,7 +406,7 @@ WorkerDone(n) ==
 WorkerRotate(n) ==
     /\ Pipelined /\ alive[n] /\ Len(q[n]) > 1
     /\ q' = [q EXCEPT ![n] = Append(Tail(@), Head(@))]
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st, jr,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st, jr,
                    rep, snapBal, applied,
                    pend, held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
@@ -407,9 +431,85 @@ NodeRefresh(n, fresh) ==
         /\ pend' = [pend EXCEPT ![n] = p]
         /\ held' = [held EXCEPT ![n] = @ - Price * Cardinality({x \in go : kind[x.op] = "Trade"})]
         /\ rep' = IF (fresh \/ p # pend[n]) /\ shown >= 0 THEN [rep EXCEPT ![n] = shown] ELSE rep
-        /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st,
+        /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, alive, kind, st,
                        jr, q, reported,
                        nodeCrashes, waCrashes, failOpens, timeouts>>
+
+-----------------------------------------------------------------------------
+(* PR 365: the WA finishes a store payment whose node's epoch is gone *)
+
+\* The req the completion runs for a leg, "keep" for a leg the WA already has, "block" for one it
+\* refuses from now on. A trade (async): a clawback if its reserve was refused, then the credit.
+\* A blocking saga: a refund of an admitted reserve with no credit.
+CompletionReq(op, leg) ==
+    LET L == wa.led
+        r == L[<<op, "reserve">>] f == L[<<op, "refund">>] c == L[<<op, "credit">>]
+    IN  IF L[<<op, leg>>] # "none" THEN "keep"
+        ELSE CASE leg = "reserve" -> "block"
+               [] leg = "refund" /\ kind[op] = "Trade" -> IF r = "no" THEN "collect" ELSE "block"
+               [] leg = "refund" -> IF r = "debit" /\ c = "none" THEN "refund" ELSE "block"
+               [] leg = "credit" /\ kind[op] = "Trade" -> "credit"
+               [] OTHER -> "block"
+
+CompletionLegs == <<"reserve", "refund", "credit">>
+
+RECURSIVE RunCompletion(_, _, _)
+RunCompletion(w, op, i) ==
+    IF i > 3 THEN w
+    ELSE LET leg == CompletionLegs[i]
+             req == CompletionReq(op, leg)
+             m == Cmd(op, leg, req)
+         IN  RunCompletion(IF req = "keep" THEN w ELSE Record(Effect(w, req), m, req # "block"), op, i + 1)
+
+CompletionEntries(op) ==
+    [i \in 1..Cardinality({k \in 1..3 : CompletionReq(op, CompletionLegs[k]) # "keep"}) |->
+        LET idx == CHOOSE x \in 1..3 :
+                      /\ CompletionReq(op, CompletionLegs[x]) # "keep"
+                      /\ Cardinality({y \in 1..x : CompletionReq(op, CompletionLegs[y]) # "keep"}) = i
+            leg == CompletionLegs[idx]
+            req == CompletionReq(op, leg)
+        IN  [op |-> op, leg |-> leg, req |-> req, ok |-> req # "block", gw |-> TRUE]]
+
+Reached(op) == \E leg \in LegNames : wa.led[<<op, leg>>] # "none"
+
+WaComplete(op) ==
+    LET n == NodeOf(op) IN
+    /\ WaFinishesPayments /\ kind[op] \in {"Trade", "Saga"} /\ op \in orphan
+    /\ Reached(op) /\ \E leg \in LegNames : wa.led[<<op, leg>>] = "none"
+    /\ alive[n] => (SameIdReconcile => n \in recd /\ op \notin recOpen[n])
+    /\ wa' = [RunCompletion(wa, op, 1) EXCEPT
+                !.wr = IF CompletionReq(op, "refund") = "refund" THEN @ \cup {op} ELSE @]
+    /\ journal' = AtGateway(journal) \o CompletionEntries(op)
+    /\ ver' = ver + 1
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, waSave, msgs, resp, alive, kind, st, jr, q, rep, snapBal,
+                   applied, pend, held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
+
+\* PR 365: after reading its journal at start, a node reports its epoch and its open payments; it
+\* retries until the WA answers.
+\* 95f7f345: a listed blocking payment the WA refunded is charged again (StoreDebt.Collect) and its
+\* credit's refusal lifted; the answer to the old credit was for the dead process. Not journaled
+\* in the model (the configurations that use it have no WA crash).
+RECURSIVE Recharge(_, _)
+Recharge(w, S) ==
+    IF S = {} THEN w
+    ELSE LET op == CHOOSE x \in S : TRUE IN
+         Recharge([Effect(w, "collect") EXCEPT !.led[<<op, "refund">>] = "recharge",
+                                              !.led[<<op, "credit">>] = "none", !.wr = @ \ {op}],
+                  S \ {op})
+
+NodeReport(n) ==
+    LET listed == {op \in Ops : NodeOf(op) = n /\ jr[op] \in {"reserve", "commit", "async"}}
+        back == IF ReportRecharges THEN {op \in listed : op \in wa.wr /\ jr[op] = "commit"} ELSE {}
+    IN
+    /\ WaFinishesPayments /\ SameIdReconcile /\ alive[n] /\ n \notin recd
+    /\ recd' = recd \cup {n}
+    /\ recOpen' = [recOpen EXCEPT ![n] = listed]
+    /\ wa' = Recharge(wa, back)
+    /\ ver' = IF back = {} THEN ver ELSE ver + 1
+    /\ resp' = resp \ {a \in resp : a.op \in back /\ a.leg = "credit" /\ ~a.ok}
+    /\ UNCHANGED <<orphan, waSwaps, gwCrashes, waSave, journal, msgs, alive, kind, st,
+                   jr, q, rep, snapBal, applied, pend, held, rel, reported, nodeCrashes, waCrashes,
+                   failOpens, timeouts>>
 
 -----------------------------------------------------------------------------
 (* Node crash and restart *)
@@ -419,13 +519,15 @@ NodeCrash(n) ==
     /\ nodeCrashes < MaxNodeCrashes
     /\ nodeCrashes' = nodeCrashes + 1
     /\ alive' = [alive EXCEPT ![n] = FALSE]
+    /\ recd' = recd \ {n}
+    /\ orphan' = orphan \cup {op \in Ops : NodeOf(op) = n /\ kind[op] # "none"}
     /\ q' = [q EXCEPT ![n] = <<>>]
     /\ pend' = [pend EXCEPT ![n] = 0]
     /\ held' = [held EXCEPT ![n] = 0]
     /\ rel' = [rel EXCEPT ![n] = {}]
     \* A call the game thread was waiting in dies with the process.
     /\ st' = [op \in Ops |-> IF NodeOf(op) = n /\ st[op] = "wait" THEN "done" ELSE st[op]]
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, kind, jr, rep, snapBal,
+    /\ UNCHANGED <<recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, kind, jr, rep, snapBal,
                    applied, reported,
                    waCrashes, failOpens, timeouts>>
 
@@ -444,17 +546,20 @@ Reconciled(n, i) ==
 NodeRestart(n) ==
     /\ ~alive[n]
     /\ alive' = [alive EXCEPT ![n] = TRUE]
-    /\ q' = [q EXCEPT ![n] = Reconciled(n, 1)]
+    /\ q' = [q EXCEPT ![n] = IF FailedIdRestarts THEN Reconciled(n, 1) ELSE <<>>]
+    /\ jr' = IF FailedIdRestarts THEN jr
+             ELSE [op \in Ops |-> IF NodeOf(op) = n /\ jr[op] \in {"reserve", "commit", "async"}
+                                  THEN "lost" ELSE jr[op]]
     /\ rep' = [rep EXCEPT ![n] = wa.bal]
     /\ snapBal' = [snapBal EXCEPT ![n] = wa.bal]
     /\ applied' = [applied EXCEPT ![n] = ver]
-    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, kind, st, jr, pend,
+    /\ UNCHANGED <<orphan, recd, recOpen, waSwaps, gwCrashes, wa, waSave, journal, ver, msgs, resp, kind, st, pend,
                    held, rel, reported,
                    nodeCrashes, waCrashes, failOpens, timeouts>>
 
 -----------------------------------------------------------------------------
 
-NoWa == [bal |-> Start, payee |-> 0, debt |-> 0, led |-> [k \in Legs |-> "none"]]
+NoWa == [bal |-> Start, payee |-> 0, debt |-> 0, led |-> [k \in Legs |-> "none"], wr |-> {}]
 
 Init ==
     /\ wa = NoWa /\ waSave = NoWa /\ journal = <<>> /\ ver = 1
@@ -471,6 +576,7 @@ Init ==
     /\ held = [n \in Nodes |-> 0]
     /\ rel = [n \in Nodes |-> {}]
     /\ reported = [op \in Ops |-> "none"]
+    /\ orphan = {} /\ recd = {} /\ recOpen = [n \in Nodes |-> {}]
     /\ nodeCrashes = 0 /\ waCrashes = 0 /\ waSwaps = 0 /\ gwCrashes = 0
     /\ failOpens = 0 /\ timeouts = 0
 
@@ -489,7 +595,8 @@ Next ==
     \/ \E n \in Nodes :
           \/ WorkerSend(n) \/ WorkerAnswer(n) \/ WorkerDone(n) \/ WorkerRotate(n)
           \/ \E fresh \in BOOLEAN : NodeRefresh(n, fresh)
-          \/ NodeCrash(n) \/ NodeRestart(n)
+          \/ NodeCrash(n) \/ NodeRestart(n) \/ NodeReport(n)
+    \/ \E op \in Ops : WaComplete(op)
 
 Spec == Init /\ [][Next]_vars
 
@@ -504,17 +611,19 @@ FairSpec ==
     /\ \A n \in Nodes : /\ WF_vars(WorkerSend(n)) /\ WF_vars(WorkerAnswer(n))
                         /\ WF_vars(WorkerDone(n))
                         /\ WF_vars(NodeRefresh(n, TRUE)) /\ WF_vars(NodeRestart(n))
+    /\ \A op \in Ops : WF_vars(WaComplete(op))
+    /\ \A n \in Nodes : WF_vars(NodeReport(n))
 
 NodeSymmetry == Permutations(Nodes)
 
 -----------------------------------------------------------------------------
 (* Properties *)
 
-Marks == {"none", "no", "debit", "credit", "refund", "collect"}
+Marks == {"none", "no", "debit", "credit", "refund", "collect", "block", "recharge"}
 
 TypeOK ==
-    /\ wa \in [bal : Int, payee : Nat, debt : Int, led : [Legs -> Marks]]
-    /\ waSave \in [bal : Int, payee : Nat, debt : Int, led : [Legs -> Marks]]
+    /\ wa \in [bal : Int, payee : Nat, debt : Int, led : [Legs -> Marks], wr : SUBSET Ops]
+    /\ waSave \in [bal : Int, payee : Nat, debt : Int, led : [Legs -> Marks], wr : SUBSET Ops]
     /\ journal \in Seq([op : Ops, leg : LegNames, req : Reqs, ok : BOOLEAN, gw : BOOLEAN])
     /\ ver \in Nat
     /\ msgs \subseteq [op : Ops, leg : LegNames, req : Reqs]
@@ -522,7 +631,8 @@ TypeOK ==
     /\ alive \in [Nodes -> BOOLEAN]
     /\ kind \in [Ops -> Kinds \cup {"none"}]
     /\ st \in [Ops -> {"new", "wait", "done"}]
-    /\ jr \in [Ops -> {"none", "reserve", "commit", "async", "closed"}]
+    /\ jr \in [Ops -> {"none", "reserve", "commit", "async", "closed", "lost"}]
+    /\ orphan \subseteq Ops /\ recd \subseteq Nodes /\ recOpen \in [Nodes -> SUBSET Ops]
     /\ \A n \in Nodes : \A i \in 1..Len(q[n]) :
           q[n][i] \in [op : Ops, w : {"async", "asyncR", "commit", "abandonR", "abandonU"},
                        r : [reserve : {"?", "yes", "no"}, refund : {"?", "yes", "no"},
@@ -581,5 +691,12 @@ Converged ==
     \A n \in Nodes : /\ alive[n] /\ q[n] = <<>> /\ rel[n] = {}
                      /\ pend[n] = 0 /\ held[n] = 0 /\ rep[n] = wa.bal
 Converges == <>[]Converged
+
+\* L3. A store payment one of whose legs reached the WA ends charged and credited, or neither
+\*     (SE-2499, PR 365).
+Finished(op) ==
+    LET cr == wa.led[<<op, "credit">>] = "credit" IN
+    (Charge(op) = Price /\ cr) \/ (Charge(op) = 0 /\ ~cr)
+Completes == \A op \in Ops : (kind[op] \in {"Trade", "Saga"} /\ Reached(op)) ~> Finished(op)
 
 =============================================================================

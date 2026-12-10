@@ -18,6 +18,10 @@ public static class MySessionSeams
     // SessionClockPatch.Postfix, invoked right after the vanilla ElapsedGameTime increment (postfix on Update).
     public static Action<MySession> ClusterAdjustElapsedGameTime;
 
+    // SE-2340 (PartitionPersistence.SimulationHeld): true skips this frame's session update, as the dedicated
+    // server's pause when empty does.
+    public static Func<bool> ClusterHoldSimulation;
+
     // ClusterPlugin seam adapter for PlayerProfileService.AugmentSavedPlayers, invoked between
     // SavePlayers and SaveToolbars. A cluster player's settings of record live at the World Authority
     // and the player is attached to whichever node hosts them, so this node's own player list cannot

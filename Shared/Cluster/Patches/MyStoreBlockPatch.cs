@@ -73,6 +73,14 @@ public static class MyStoreBlockPatch
     {
         if (!ClusterRuntime.IsClustered || ClusterRuntime.IsWorldAuthority || amount == 0)
             return new StorePaymentScope(null, payerId, amount);
+        // SE-2193: with async WA commands a deferred purchase is held against the replica too, and one the replica
+        // cannot cover is refused rather than asked of the WA on the game thread.
+        if (amount > 0 && WaOutbox.Enabled && ClusterConfig.GetBool("store.asyncPayments"))
+            return new StorePaymentScope(
+                payerId,
+                amount,
+                StorePaymentHolds.TryHold(payerId, amount) == StorePaymentHolds.Hold.Held
+            );
         return new StorePaymentScope(
             MyBankingSystemPatch.ChangeBalanceWithOperation,
             payerId,
@@ -183,12 +191,8 @@ public static class MyStoreBlockPatch
         {
             if (settle == null)
                 throw new ArgumentNullException(nameof(settle));
-            if (!Approved || m_change == null)
+            if (!Approved || m_change == null && !m_async)
             {
-                if (m_async)
-                    throw new InvalidOperationException(
-                        "A store payment settled by the node is not deferred"
-                    );
                 settle();
                 return;
             }

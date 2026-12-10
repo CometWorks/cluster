@@ -447,10 +447,11 @@ internal static partial class SelfTest
                 target.Node,
                 target.Epoch
             );
-            // The window opens; the remote target goes silent for 60 s while the local source keeps heartbeating.
-            for (int i = 0; i < 6; i++)
+            // The window opens; the remote target goes silent for 60 s while the local source keeps heartbeating
+            // within its 10 s lease (SE-2343: a heartbeat that comes when the lease has lapsed is refused).
+            for (int i = 0; i < 12; i++)
             {
-                now += TimeSpan.FromSeconds(10);
+                now += TimeSpan.FromSeconds(5);
                 registry.Heartbeat(source.Node, source.Epoch, [new(7, generation)]);
                 registry.ExpireLeases();
             }
@@ -486,9 +487,15 @@ internal static partial class SelfTest
                 "the unreachable held target is waited for, not aborted around: " + action
             );
             // After the window and its grace the registry declares it Dead; then reconciliation decides without it.
-            now = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(500) + TimeSpan.Parse("04:09:00");
-            registry.Heartbeat(source.Node, source.Epoch, [new(7, generation)]);
-            registry.ExpireLeases();
+            // The source heartbeats on within its lease all the while (SE-2343: a lapsed one would be refused).
+            DateTimeOffset after =
+                DateTimeOffset.UnixEpoch + TimeSpan.FromDays(500) + TimeSpan.Parse("04:09:00");
+            while (now < after)
+            {
+                now = now + TimeSpan.FromSeconds(5) < after ? now + TimeSpan.FromSeconds(5) : after;
+                registry.Heartbeat(source.Node, source.Epoch, [new(7, generation)]);
+                registry.ExpireLeases();
+            }
             Check(
                 !registry.HasLiveNode(target.Node, target.Epoch),
                 "after the window the silent target is dead"

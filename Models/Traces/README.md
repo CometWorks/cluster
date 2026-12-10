@@ -121,9 +121,10 @@ middle of a handover (the rigs keep the tail of long logs) is left out for that 
 
 TLC searches for a behavior that consumes every event. `validate.py` tries, in this order:
 
-1. the model as it is on `main`, then with the PR 263 switch (`LateImportFence`), then with PR 308's
-   as well (`RecoverReleases`), each with a failure budget of 0, then 1, then 2 node crashes,
-   Gateway crashes and timeouts;
+1. the model with a failure budget of 0, then 1, then 2 node crashes, Gateway crashes and timeouts.
+   The fixes of SE-2235, SE-2362 and SE-2328 have no switch any more, so a build from before them
+   whose run shows a late import after the thaw, a thaw of a source the Registry moved past, or a
+   capture after the abort comes out UNSAFE or REJECTED;
 2. the same with `ZombieLapse`: a running node may lose its lease. This is outside the Handover
    model, which takes a node whose lease lapsed as stopped. A cut region link does exactly that,
    and the multi-region rig runs are full of them.
