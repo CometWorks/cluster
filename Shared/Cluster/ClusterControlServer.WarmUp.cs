@@ -63,7 +63,14 @@ internal sealed partial class ClusterControlServer
             PartitionSaveFile.Parsed save = PartitionSaveFile.Read(file);
             PartitionSaveFile.ValidateEnvelope(save, ulong.MaxValue, 1);
             // SE-2611: the same dry run the round-trip sweep and the pre-flight use; one worker, as before.
-            DryRunResult result = DryRunImport(save.Body, save.EntityCount, 1, keepBuilders: false);
+            DryRunResult result = DryRunImport(
+                save.Body,
+                save.EntityCount,
+                save.PartitionId,
+                1,
+                activate: false,
+                keepBuilders: false
+            );
             Log(
                 "import warm-up done deserializeMs="
                     + F(result.DeserializeMs)

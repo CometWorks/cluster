@@ -14,14 +14,16 @@ using VRage.ObjectBuilders.Private;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-2611: an import dry run. A partition body goes through the first half of a staged import (deserialise,
-/// build dormant copies on the import workers) and through the handover gate (the copies' builders against the
-/// source, ImportRoundTrip), then the copies are discarded without ever being added to the scene. The import
-/// warm-up does this with its canned grid; the round-trip sweep does it with every partition save of a world
-/// backup, so a residual the gate would refuse shows up offline instead of as a frozen handover on live.
+/// SE-2611: an import dry run. A partition body goes through a staged import (deserialise, build the copies on the
+/// import workers, and with activate the activation frame's ActivateEntities) and through the handover gate (the
+/// copies' builders against the source, ImportRoundTrip). Then the copies are closed. The round-trip sweep runs it
+/// over every partition save of a world backup on a test node, so a residual the gate would refuse shows up offline
+/// instead of as a frozen handover on live. The import warm-up runs it without activation on its canned grid.
 ///
-/// It does not cover what changes only once the entities are in the scene (activation, physics, connections
-/// between grids). The source velocities stand in for the frozen state a handover re-applies.
+/// Without activation the copies stay dormant, and every field the Add sets differs (PersistentFlags InScene,
+/// IsNpcSpawnedGrid, use-object components, mod storage). With it the copies are in the scene for the one game-thread
+/// call that reads their builders, so the ids must not exist on the node: a test node, never a node holding them.
+/// There is no transfer, so no freeze; the source velocities stand in for the frozen state a handover re-applies.
 /// </summary>
 internal sealed partial class ClusterControlServer
 {
@@ -48,7 +50,9 @@ internal sealed partial class ClusterControlServer
     internal static DryRunResult DryRunImport(
         byte[] body,
         int entityCount,
+        ulong partition,
         int workers,
+        bool activate,
         bool keepBuilders
     )
     {
@@ -100,27 +104,51 @@ internal sealed partial class ClusterControlServer
                     failed.Error
                 );
 
-            // Game thread: the builders of the dormant copies, as CollectImportedState reads the imported ones.
+            // Game thread, one call: with activate, the copies are Added as the import's activation frame Adds them
+            // (ActivateEntities; no transfer, so no freeze), their builders read as CollectImportedState reads them,
+            // and they are closed again before a frame passes. Without, the dormant copies' builders are read.
             Stopwatch collect = Stopwatch.StartNew();
             MyObjectBuilder_EntityBase[] imported = Invoke(() =>
             {
+                List<MyEntity> activated = new List<MyEntity>(plan.Staged.Count);
                 try
                 {
-                    return plan
-                        .Staged.Select(
-                            (slot, i) =>
-                            {
-                                MyEntity entity = slot.Entity;
-                                entity.BeforeSave();
-                                MyObjectBuilder_EntityBase builder = entity.GetObjectBuilder();
-                                CopyVelocity(source[i], builder);
-                                return builder;
-                            }
-                        )
+                    if (!activate)
+                        return plan
+                            .Staged.Select(
+                                (slot, i) => WithVelocity(source[i], slot.Entity.GetObjectBuilder())
+                            )
+                            .ToArray();
+                    ImportContext context = new ImportContext
+                    {
+                        PartitionId = partition,
+                        Entities = entities,
+                        Created = new HashSet<long>(),
+                    };
+                    bool suspended = VRage.MyEntityIdentifier.AllocationSuspended;
+                    VRage.MyEntityIdentifier.AllocationSuspended = true;
+                    try
+                    {
+                        ActivateEntities(context, plan.Staged, new HashSet<long>(), activated);
+                    }
+                    finally
+                    {
+                        VRage.MyEntityIdentifier.AllocationSuspended = suspended;
+                    }
+                    Dictionary<long, MyEntity> byId = activated.ToDictionary(e => e.EntityId);
+                    return source
+                        .Select(expected =>
+                        {
+                            MyEntity entity = byId[expected.EntityId];
+                            entity.BeforeSave();
+                            return WithVelocity(expected, entity.GetObjectBuilder());
+                        })
                         .ToArray();
                 }
                 finally
                 {
+                    foreach (MyEntity entity in activated)
+                        ClusterCloseScope.Run(entity.Close);
                     foreach (StagedEntity slot in plan.Staged)
                         DiscardDormant(slot);
                     ReleaseSerialUpdate(plan);
@@ -163,8 +191,8 @@ internal sealed partial class ClusterControlServer
         return result;
     }
 
-    /// <summary>The handover re-applies the frozen velocities (ApplyVelocity); a dormant copy has no physics.</summary>
-    private static void CopyVelocity(
+    /// <summary>The handover re-applies the frozen velocities (ApplyVelocity); a dry-run copy is never simulated.</summary>
+    private static MyObjectBuilder_EntityBase WithVelocity(
         MyObjectBuilder_EntityBase source,
         MyObjectBuilder_EntityBase imported
     )
@@ -182,6 +210,7 @@ internal sealed partial class ClusterControlServer
             && imported is MyObjectBuilder_Character character
         )
             character.LinearVelocity = sourceCharacter.LinearVelocity;
+        return imported;
     }
 
     // ---- the round-trip sweep (POST and GET /cluster/round-trip) ----
@@ -257,7 +286,9 @@ internal sealed partial class ClusterControlServer
                     DryRunResult result = DryRunImport(
                         save.Body,
                         save.EntityCount,
+                        save.PartitionId,
                         workers,
+                        activate: true,
                         keepBuilders: true
                     );
                     line["entities"] = result.Entities;

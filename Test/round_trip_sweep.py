@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""SE-2611: the offline handover round-trip sweep.
+
+Every partition save in a folder (Tools/round-trip-sweep/fetch_backup.py extracts the current save of each live
+partition from a cluster backup) goes through an import dry run on a test node: dormant copies built on the import
+workers, their builders compared with the source by the handover gate (ImportRoundTrip), then discarded
+(ClusterControlServer.DryRun.cs). A residual here is one a real handover of that partition would be refused for.
+
+The test cluster is the package's own (Gateway, wa-1, node-1) on the example world, with the backup world's Workshop
+mods staged into each process's Mods folder, so modded blocks build as they do on live. The node gets
+CLUSTER_ROUND_TRIP_SWEEP=1, which enables POST /cluster/round-trip.
+
+Output in --out: results.jsonl (one line per save), diffs/ (the source and target XML of the first save of each
+shape), summary.json and summary.md. Exit code 0 = PASS (no residuals and no errors), 1 = residuals or errors,
+2 = the rig failed.
+
+usage: round_trip_sweep.py --saves DIR --mods-config Sandbox_config.sbc --workshop DIR --out DIR
+                           [--node-dll ClusterNode.dll] [--timeout SECONDS]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import sys
+import time
+import urllib.request
+from collections import defaultdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import hostenv  # noqa: E402
+
+hostenv.activate(hostenv.HOST)
+
+from cluster import Cluster, ClusterError, Config  # noqa: E402  (the package's cli/cluster.py)
+
+HOST = hostenv.HOST
+
+
+def world_with_mods(mods_config: Path, target: Path) -> list[str]:
+    """A copy of the package's example world whose Sandbox.sbc and Sandbox_config.sbc list the mods of
+    ``mods_config``. Returns the Workshop ids."""
+    source = HOST.package / "examples/Cluster-Simple"
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(source, target)
+    mods = re.search(r"<Mods>.*?</Mods>", mods_config.read_text(), re.S)
+    if mods is None:
+        raise SystemExit(f"no <Mods> in {mods_config}")
+    for name in ("Sandbox.sbc", "Sandbox_config.sbc"):
+        path = target / name
+        text = path.read_text()
+        text, n = re.subn(r"<Mods\s*/>|<Mods>.*?</Mods>", lambda _: mods.group(0), text, count=1, flags=re.S)
+        if n != 1:
+            raise SystemExit(f"{path}: no <Mods> element to replace")
+        path.write_text(text)
+    return re.findall(r"<PublishedFileId>(\d+)</PublishedFileId>", mods.group(0))
+
+
+def stage_mods(cluster: Cluster, ids: list[str], workshop: Path) -> None:
+    """LocalWorldModsPatch loads each world mod from <data>/Mods/<id>.sbm and never downloads (T-0290)."""
+    missing = [mod for mod in ids if not (workshop / mod).is_dir()]
+    if missing:
+        raise SystemExit(f"Workshop items missing in {workshop}: {', '.join(missing)}")
+    for node in cluster.config.nodes:
+        folder = cluster.config.root / f"{node.node_id}-data" / "Mods"
+        folder.mkdir(parents=True, exist_ok=True)
+        for mod in ids:
+            link = folder / f"{mod}.sbm"
+            if not link.exists():
+                link.symlink_to(workshop / mod)
+
+
+def control(node, path: str, method: str = "GET") -> dict:
+    request = urllib.request.Request(f"http://{node.control}/cluster{path}", method=method, data=b"" if method == "POST" else None)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read())
+
+
+def summarize(out: Path, label: str) -> dict:
+    lines = [json.loads(line) for line in (out / "results.jsonl").read_text().splitlines() if line.strip()]
+    shapes: dict[str, dict] = {}
+    errors = []
+    for line in lines:
+        if line.get("error"):
+            errors.append({"file": line["file"], "partition": line.get("partition"), "error": line["error"]})
+            continue
+        if not line.get("residuals"):
+            continue
+        shape = shapes.setdefault(line["shape"], {"shape": line["shape"], "fields": line["fields"], "partitions": [],
+                                                  "residuals": 0, "entities": set(), "diff": None})
+        shape["partitions"].append(line["partition"])
+        shape["residuals"] += line["residuals"]
+        shape["entities"].update(filter(None, line.get("entityIds", "").replace("residual-entities=", "").split(",")))
+        shape["diff"] = shape["diff"] or line.get("diff")
+        shape.setdefault("sample", line["residualLines"][:5])
+    for shape in shapes.values():
+        shape["entities"] = sorted(shape["entities"])
+    walls = sorted(line.get("wallMs", 0) for line in lines if "wallMs" in line)
+    biggest = max((line for line in lines if "wallMs" in line), key=lambda line: line["wallMs"], default=None)
+    summary = {
+        "label": label,
+        "verdict": "PASS" if not shapes and not errors else "FAIL",
+        "saves": len(lines),
+        "clean": sum(1 for line in lines if line.get("residuals") == 0 and not line.get("error")),
+        "red": sum(len(shape["partitions"]) for shape in shapes.values()),
+        "errors": errors,
+        "shapes": sorted(shapes.values(), key=lambda shape: -len(shape["partitions"])),
+        "entities": sum(line.get("entities", 0) for line in lines),
+        "wallMsTotal": round(sum(walls)),
+        "wallMsMax": biggest and {"partition": biggest["partition"], "entities": biggest["entities"],
+                                  "ms": biggest["wallMs"], "stageMs": biggest["stageMs"],
+                                  "collectMs": biggest["collectMs"], "compareMs": biggest["compareMs"]},
+    }
+    (out / "summary.json").write_text(json.dumps(summary, indent=2, default=list))
+    md = [f"# Round-trip sweep {label}: {summary['verdict']}", "",
+          f"{summary['saves']} saves, {summary['entities']} entities: {summary['clean']} clean, "
+          f"{summary['red']} with residuals in {len(shapes)} shapes, {len(errors)} errors.", ""]
+    for shape in summary["shapes"]:
+        md += [f"## shape {shape['shape']}: {len(shape['partitions'])} partitions, {shape['residuals']} residuals", "",
+               "fields: " + " | ".join(shape["fields"]),
+               "partitions: " + ", ".join(map(str, shape["partitions"][:20])) + (" ..." if len(shape["partitions"]) > 20 else ""),
+               "entities: " + ", ".join(shape["entities"][:20]) + (" ..." if len(shape["entities"]) > 20 else ""),
+               f"diff: diffs/{shape['diff']}-source.xml.gz, -target.xml.gz", "", "```", *shape["sample"], "```", ""]
+    for error in errors[:50]:
+        md.append(f"- error in {error['file']} (partition {error['partition']}): {error['error']}")
+    (out / "summary.md").write_text("\n".join(md) + "\n")
+    return summary
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--saves", type=Path, required=True)
+    parser.add_argument("--mods-config", type=Path, required=True, help="the backup world's Sandbox_config.sbc")
+    parser.add_argument("--workshop", type=Path, required=True, help="a Workshop content/244850 folder")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--node-dll", type=Path, help="a ClusterNode.dll to swap into node-1 (an A/B of the gate)")
+    parser.add_argument("--label", default="")
+    parser.add_argument("--timeout", type=float, default=3600)
+    args = parser.parse_args()
+    saves, out = args.saves.resolve(), args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    root = HOST.test_root / "round-trip-sweep"
+    world = HOST.test_root / "round-trip-sweep-world"
+    ids = world_with_mods(args.mods_config, world)
+    cluster = Cluster(Config(root=root, regular_nodes=1, world_template=world, steam_listen=None, node_control=False,
+                             node_env={"CLUSTER_ROUND_TRIP_SWEEP": "1"}))
+    started = time.time()
+    try:
+        cluster.kill()
+        cluster.prepare(wipe=True)
+        hostenv.repoint_cached_assets()
+        stage_mods(cluster, ids, args.workshop.resolve())
+        if args.node_dll:
+            # The node loads the plugin from the package's plugins/ClusterNode folder (CLUSTER_PLUGIN_BINARIES).
+            swapped = HOST.test_root / "round-trip-sweep-plugins"
+            if swapped.exists():
+                shutil.rmtree(swapped)
+            shutil.copytree(HOST.package / "plugins", swapped)
+            shutil.copy2(args.node_dll, swapped / "ClusterNode" / "ClusterNode.dll")
+            cluster.config.plugin_binaries = swapped
+        cluster.start(["wa-1", "node-1"])
+        cluster.wait_ready(timeout=900, nodes=["wa-1", "node-1"], serving=True)
+        ready = time.time() - started
+        node = next(n for n in cluster.config.nodes if n.node_id == "node-1")
+        (out / "done.json").unlink(missing_ok=True)
+        print("[sweep] start", control(node, f"/round-trip?dir={saves}&out={out}", "POST"))
+        deadline = time.time() + args.timeout
+        last = None
+        while not (out / "done.json").exists():
+            if time.time() > deadline:
+                raise ClusterError(f"sweep not done within {args.timeout:.0f} s")
+            status = control(node, "/round-trip")
+            if status.get("done") != last and status.get("done", 0) % 100 == 0:
+                print("[sweep]", status, flush=True)
+                last = status.get("done")
+            time.sleep(5)
+        final = json.loads((out / "done.json").read_text())
+        if final["state"] != "done":
+            raise ClusterError("sweep failed: " + str(final.get("error")))
+    except (ClusterError, OSError) as error:
+        print(f"[sweep] RIG FAILED: {error}", file=sys.stderr)
+        return 2
+    finally:
+        cluster.stop(grace=30)
+        for log in ("node-1.log", "wa-1.log", "gateway.log"):
+            if (root / log).exists():
+                shutil.copy2(root / log, out / log)
+    summary = summarize(out, args.label)
+    summary["readySeconds"] = round(ready)
+    summary["sweepSeconds"] = final["seconds"]
+    (out / "summary.json").write_text(json.dumps(summary, indent=2, default=list))
+    print(f"[sweep] {summary['verdict']}: {summary['saves']} saves, {summary['red']} red in {len(summary['shapes'])} "
+          f"shapes, {len(summary['errors'])} errors; ready {ready:.0f} s, sweep {final['seconds']:.0f} s")
+    return 0 if summary["verdict"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
