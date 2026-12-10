@@ -11,6 +11,9 @@ The World Authority hands the settlement to a live node (``contract_settle_orpha
 ``P3-CON-SETTLE-REPLACED-EVICTED``: the same, but while the node is down the other node sends 4300 contract commands,
 more than the World Authority's command ledger keeps. The admission and its legs are pinned while the settlement waits
 for its end; without that the replay was refused ("not an active contract") and nothing was paid.
+
+Each row runs with the cluster's ``wa.asyncCommands`` (the default, SE-2193 and SE-2209), and as ``-BLOCKING`` with it
+off right after the cluster starts.
 """
 
 from __future__ import annotations
@@ -35,6 +38,41 @@ PAY_SECONDS = 180
 
 #: More commands than the World Authority's command ledger keeps (4096 results).
 FLOOD = 4300
+
+
+def blocking(scenario):
+    """The scenario with ``wa.asyncCommands=false`` from the start of its cluster on."""
+
+    def run(bench) -> None:
+        start = bench.start_cluster
+
+        def started(*args, **kwargs):
+            result = start(*args, **kwargs)
+            bench.record("config-blocking", bench.cluster.handover_config({"wa.asyncCommands": "false"}))
+            _require(
+                bench,
+                "node-1 sends blocking WA commands (wa.asyncCommands=false)",
+                _poll(
+                    lambda: bench.cluster.node("node-1", "/config")["values"].get("wa.asyncCommands") == "false"
+                    or None,
+                    30,
+                )
+                is not None,
+            )
+            return result
+
+        bench.start_cluster = started
+        scenario(bench)
+
+    return run
+
+
+def with_blocking(scenarios: dict) -> dict:
+    """Each row as is and as ``<row>-BLOCKING``."""
+    variants = dict(scenarios)
+    for name, (scenario, title, tier) in scenarios.items():
+        variants[name + "-BLOCKING"] = (blocking(scenario), title + " (wa.asyncCommands=false)", tier)
+    return variants
 
 
 def _settle_replaced(bench, flood: int) -> None:
@@ -142,15 +180,17 @@ def p3_con_settle_replaced_evicted(bench) -> None:
     _settle_replaced(bench, flood=FLOOD)
 
 
-SCENARIOS_CONTRACT_REPLACED = {
-    "P3-CON-SETTLE-REPLACED": (
-        p3_con_settle_replaced,
-        "SE-2499: a node replaced after the WA admitted its Finish (blocking) leaves the reward paid once",
-        "3",
-    ),
-    "P3-CON-SETTLE-REPLACED-EVICTED": (
-        p3_con_settle_replaced_evicted,
-        "SE-2499: the admission of a replaced node's Finish outlives 4300 newer commands and is paid once",
-        "3",
-    ),
-}
+SCENARIOS_CONTRACT_REPLACED = with_blocking(
+    {
+        "P3-CON-SETTLE-REPLACED": (
+            p3_con_settle_replaced,
+            "SE-2499: a node replaced after the WA admitted its Finish leaves the reward paid once",
+            "3",
+        ),
+        "P3-CON-SETTLE-REPLACED-EVICTED": (
+            p3_con_settle_replaced_evicted,
+            "SE-2499: the admission of a replaced node's Finish outlives 4300 newer commands and is paid once",
+            "3",
+        ),
+    }
+)
