@@ -171,6 +171,18 @@ from node to node.
   qualifies only if its gain (overload reduction over the mean node load, the pin log's
   `gain=`) is at least this much per second of its estimated migration lag. Counted with
   the min-gain skips.
+- **Long client moves** (`ClientLagKneeSeconds`, deployed 15; SE-2581). Past the knee the
+  rate above grows with the lag: a move of L seconds must gain
+  `ClientMinGainPerLagSecond` x L x max(1, L / knee) (`CostModel.ClientGainRequired`).
+  On octahedron-test 0.3.53-0.3.64 the balancer moved the whole Moon partition (~250
+  members, 2-10 clients, 50-70 s estimated lag, a 9-17 s freeze for everyone aboard) every
+  30-120 minutes for a gain of 0.85-1.9, which clears the linear bar: its load is most of its
+  node's, so the move carries the peak to the target, and co-location piles the next
+  neighbours onto it there. `--balance-replay --decisions` over the gateway logs of
+  2026-12-07 to 12-10 with the gateway's own loads (`--assume-sustained`): of the 54 client
+  pins with 45 s or more of lag, the knee refuses 53, and of the other 368 it refuses 15,
+  all of 17-45 s. `ClientMinGainPerLagSecond` 0.03 without the knee refused 48 and 236.
+  0 = the linear rule. Self-test: `balance-client-lag-knee`.
 - **HandoverBlocked backoff.** A node that aborts an import on a residual names the
   top-level entities the residual paths are in (`residual-entities=`), and the block keeps
   them. A split, merge or transfer that leaves one of them in the partition keeps the
@@ -184,7 +196,7 @@ from node to node.
   being offered to the next node. On 2026-11-15 one partition stopped seven nodes in
   five minutes this way.
 
-Both knobs are 0 in `new CostModel()` (every decision as before) and live-tunable through
+These knobs are 0 in `new CostModel()` (every decision as before) and live-tunable through
 `POST /balance/cost-model`. `--balance-replay --decisions LOG` re-decides a gateway log's
 pins under a model: the SE-1130 log's 36 pins in 23:10Z-00:15Z all fall under the floor
 with the sustain, and fix 2 alone refuses 5 of them, Alpha's among them.

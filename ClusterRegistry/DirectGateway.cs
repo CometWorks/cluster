@@ -3996,10 +3996,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     continue;
                 }
                 // SE-1134: its players sit through the whole estimated lag, so the load picture has to gain in proportion.
+                // SE-2581: and more than in proportion past CostModel.ClientLagKneeSeconds (the whole Moon partition).
                 if (
                     model.ClientMinGainPerLagSecond > 0
                     && reduction / Math.Max(meanLoad, 1.0)
-                        < model.ClientMinGainPerLagSecond * components[i].CostMs / 1000
+                        < model.ClientGainRequired(components[i].CostMs)
                 )
                 {
                     minGainSkipped++;
