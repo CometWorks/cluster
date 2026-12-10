@@ -47,6 +47,11 @@ internal static class PartitionPhysics
     private static readonly ConcurrentDictionary<MyClusterTree.MyCluster, long> SettlingSince =
         new();
 
+    // The last refusal logged per fast partition. Isolate retries every frame, so the same
+    // reason is repeated only after this many frames. Game thread only.
+    private const long RefusalLogFrames = 600;
+    private static readonly Dictionary<ulong, (string Reason, long Frame)> Refusals = new();
+
     internal static bool HasOverlappingWorlds =>
         enabled && anyWorlds && ReferenceEquals(physicsTree, MyPhysics.Clusters);
 
@@ -164,6 +169,7 @@ internal static class PartitionPhysics
             Worlds.Clear();
             anyWorlds = false;
             SettlingSince.Clear();
+            Refusals.Clear();
             Bodies.Clear();
             fastMembers = new();
             normalMembers = new();
@@ -227,7 +233,10 @@ internal static class PartitionPhysics
                 if (partition.Fast)
                 {
                     if (!TryReadGroup(partition, out var grids))
+                    {
+                        LogRefusal(partition.Id, "group_unreadable");
                         continue;
+                    }
                     groups.Add(partition.Id, grids);
                     foreach (var grid in grids)
                         members.Add(grid.EntityId, partition.Id);
@@ -287,6 +296,15 @@ internal static class PartitionPhysics
 
             foreach (var (partition, grids) in groups)
                 Isolate(tree, partition, grids);
+            if (Refusals.Count != 0)
+            {
+                var fast = manager
+                    .PhysicsPartitions.Where(partition => partition.Fast)
+                    .Select(partition => partition.Id)
+                    .ToHashSet();
+                foreach (ulong partition in Refusals.Keys.Where(id => !fast.Contains(id)).ToArray())
+                    Refusals.Remove(partition);
+            }
 
             if (ordinaryChanged && shouldEnable && ordinaryWorlds)
             {
@@ -344,10 +362,11 @@ internal static class PartitionPhysics
         return bodyBounds;
     }
 
+    private static BoundingBoxD FastBounds(BoundingBoxD bounds) =>
+        bounds.GetInflated(MyClusterTree.MinimumDistanceFromBorder);
+
     private static bool FastBoundsClear(BoundingBoxD bounds) =>
-        PartitionPhysicsTerrain.CanUseSeparateWorld(
-            bounds.GetInflated(MyClusterTree.MinimumDistanceFromBorder)
-        );
+        PartitionPhysicsTerrain.CanUseSeparateWorld(FastBounds(bounds));
 
     private static ulong OrdinaryPartition(MyClusterTree.MyObjectData body) =>
         body.ActivationHandler is MyPhysicsBody { Entity: MyCubeGrid grid }
@@ -478,22 +497,39 @@ internal static class PartitionPhysics
         var bodies = new MyClusterTree.MyObjectData[grids.Length];
         for (int i = 0; i < grids.Length; i++)
             if (!tree.m_objectsData.TryGetValue(grids[i].Physics.ClusterObjectID, out bodies[i]))
+            {
+                LogRefusal(partition, "no_body");
                 return;
+            }
 
+        var realm = new Realm(partition, true);
         var source = bodies[0].Cluster;
+        if (source != null && WorldRealm(source) == realm)
+            return;
+        if (source == null || bodies.Any(body => body.Cluster != source))
+        {
+            LogRefusal(partition, "split_worlds");
+            return;
+        }
         if (
-            source == null
-            || bodies.Any(body => body.Cluster != source)
-            || WorldRealm(source) == new Realm(partition, true)
-            || PartitionPhysicsTerrain.HasExternalConstraints(
+            PartitionPhysicsTerrain.HasExternalConstraints(
                 grids.Select(grid => grid.Physics).ToArray()
             )
         )
+        {
+            LogRefusal(partition, "external_constraints");
             return;
-        var realm = new Realm(partition, true);
+        }
         var bodyBounds = Bounds(bodies);
-        if (!FastBoundsClear(bodyBounds))
+        string refusal = PartitionPhysicsTerrain.Refusal(
+            FastBounds(bodyBounds),
+            out MyVoxelBase voxel
+        );
+        if (refusal != null)
+        {
+            LogRefusal(partition, voxel == null ? refusal : $"{refusal} voxel={voxel.StorageName}");
             return;
+        }
         if (source.Objects.Count == bodies.Length)
         {
             Retag(source, realm);
@@ -503,7 +539,10 @@ internal static class PartitionPhysics
 
         var destination = WorldBounds(bodyBounds);
         if (destination.Size.AbsMax() > MyClusterTree.MaximumClusterSize)
+        {
+            LogRefusal(partition, "too_large");
             return;
+        }
 
         Scope previous = Enter(realm);
         try
@@ -518,10 +557,28 @@ internal static class PartitionPhysics
         }
     }
 
-    private static void LogIsolation(ulong partition, MyClusterTree.MyCluster world, int bodies) =>
+    private static void LogIsolation(ulong partition, MyClusterTree.MyCluster world, int bodies)
+    {
+        Refusals.Remove(partition);
         MyLog.Default.WriteLine(
             $"[ClusterPlugin] partition_physics isolated partition={partition} world={world.ClusterId} roots={bodies}"
         );
+    }
+
+    private static void LogRefusal(ulong partition, string reason)
+    {
+        long frame = MySession.Static.GameplayFrameCounter;
+        if (
+            Refusals.TryGetValue(partition, out var last)
+            && last.Reason == reason
+            && frame - last.Frame < RefusalLogFrames
+        )
+            return;
+        Refusals[partition] = (reason, frame);
+        MyLog.Default.WriteLine(
+            $"[ClusterPlugin] partition_physics refused partition={partition} reason={reason}"
+        );
+    }
 
     private static void Rejoin(
         MyClusterTree tree,

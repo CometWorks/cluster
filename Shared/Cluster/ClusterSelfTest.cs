@@ -87,6 +87,7 @@ internal static partial class ClusterSelfTest
         ("game-thread-stacks", GameThreadStacksRender),
         ("heap-watch", HeapWatchDecide),
         ("command-in-flight", CommandInFlight),
+        ("contract-orphans", ContractOrphans),
         ("string-hash-collision", StringHashCollision),
         ("resync-backlog", ResyncBacklog),
         ("global-scrub", GlobalScrub),
@@ -144,6 +145,7 @@ internal static partial class ClusterSelfTest
         ("character-without-identity", CharacterWithoutIdentity),
         ("store-payment-settle", StorePaymentSettle),
         ("store-payment-async", StorePaymentAsync), // SE-1525
+        ("store-payment-report", StorePaymentReportOnGameThread), // SE-2647
         ("wa-outbox-stop", WaOutboxStop), // SE-2236
         ("wa-outbox-fence", WaOutboxFence), // SE-2366
         ("storage-fence", StorageFence), // SE-2446

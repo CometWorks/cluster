@@ -112,7 +112,7 @@ internal static partial class ContractLedger
             );
             return;
         }
-        StorePaymentJournal.Close(scope.Operation);
+        EndSettlement(scope.Operation, scope.ContractId);
     }
 
     /// <summary>
