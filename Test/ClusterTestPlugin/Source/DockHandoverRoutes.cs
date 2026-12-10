@@ -9,7 +9,6 @@ using Sandbox.Game.Entities.Cube;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
-using VRage.Voxels;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRageMath;
 using IMyLandingGear = SpaceEngineers.Game.ModAPI.IMyLandingGear;
@@ -219,13 +218,7 @@ internal static class DockHandoverRoutes
             center + Vector3D.Normalize(direction) * planet.MaximumRadius
         );
         // The sector key and id as MyPlanet.CreateVoxelPhysics and MyVoxelPhysics.Init derive them.
-        Vector3D at = surface;
-        MyVoxelCoordSystems.WorldPositionToVoxelCoord(
-            planet.PositionLeftBottomCorner,
-            ref at,
-            out Vector3I voxel
-        );
-        Vector3I key = voxel / 1024;
+        Vector3I key = Vector3I.Floor(surface - planet.PositionLeftBottomCorner) / 1024;
         Vector3I increment = planet.Storage.Size / (planet.m_numCells + 1);
         Vector3I storageMin = key * increment;
         long hash = storageMin.X;
