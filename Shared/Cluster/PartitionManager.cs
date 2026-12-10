@@ -134,6 +134,8 @@ internal sealed class PartitionManager
 
     private readonly Func<uint> m_rangeIndex;
     private readonly Dictionary<ulong, Partition> m_partitions = new Dictionary<ulong, Partition>();
+    internal long PhysicsPlacementRevision { get; private set; }
+    internal IEnumerable<Partition> PhysicsPartitions => m_partitions.Values;
     private ulong m_nextId = 1;
     private readonly PartitionMembership m_membership;
     private Func<int, ulong[]> m_allocate;
@@ -443,6 +445,7 @@ internal sealed class PartitionManager
             .Where(IsMember)
             .ToDictionary(entity => entity.EntityId);
         m_partitions.Clear();
+        PhysicsPlacementRevision++;
         foreach (PartitionMembership.Layout layout in m_membership.Layouts)
             Add(
                 layout.Id,
@@ -762,6 +765,7 @@ internal sealed class PartitionManager
                         + since.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)
                 );
         m_partitions.Clear();
+        PhysicsPlacementRevision++;
         foreach (PartitionMembership.Layout layout in m_membership.Layouts)
             Add(
                 layout.Id,
@@ -856,6 +860,7 @@ internal sealed class PartitionManager
     {
         m_partitions.Remove(id);
         m_membership.Remove(id);
+        PhysicsPlacementRevision++;
     }
 
     /// <summary>T-0296 r3: <see cref="PartitionMembership.Return"/>, then the partition view rebuilt from the layouts.</summary>
@@ -867,6 +872,7 @@ internal sealed class PartitionManager
             .Where(IsMember)
             .ToDictionary(entity => entity.EntityId);
         m_partitions.Clear();
+        PhysicsPlacementRevision++;
         foreach (PartitionMembership.Layout layout in m_membership.Layouts)
             Add(
                 layout.Id,
@@ -1848,6 +1854,7 @@ internal sealed class PartitionManager
                 partition.FastSpeed = Math.Max(partition.FastSpeed, m_fast.SpeedOf(member));
             }
         m_partitions.Add(id, partition);
+        PhysicsPlacementRevision++;
         Update(partition, entities);
     }
 
