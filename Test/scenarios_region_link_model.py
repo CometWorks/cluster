@@ -8,6 +8,8 @@ the Gateway's log and the region relay's log (over ssh) every 0.25 s and keeps t
 the region relay. Cut 25 s, up 5 s, cut 75 s. The hold keeps one clock across the flap: the relay, the Gateway and
 the node say the link flapped and the hold continues with the seconds left, and the relay force-reconnects its
 clients no later than 1 s after the Registry declares node-2 Dead. Before the fix the relay held until about t=60.
+The second cut also continues the Registry's link-loss window, which ends before the relay's own hold, so since
+SE-2417 the relay and the Gateway log the seconds left of that window instead; the checks take either line.
 
 ``P2-REGION-LINK-CAP`` (SE-2365, hold 30, lease TTL 60 s): a 3,000-block grid is handed from node-1 to node-2 and
 the link is cut 0.3 s after node-2 claimed the transfer (its grant validation). (a) The link returns at cut+80 s,
@@ -191,10 +193,14 @@ def p2_region_link_flap(bench) -> None:
     watch = LogWatch(
         bench,
         {
-            "relayFlapHold": ("relay", r"holding \d+ client\(s\) for the (\d+) s left of the hold \(the link flapped"),
+            "relayFlapHold": (
+                "relay",
+                r"holding \d+ client\(s\) for the (\d+) s left of the "
+                r"(?:hold \(the link flapped|link-loss window the cut continues)",
+            ),
             "relayForced": ("relay", r"the hold ended without ClusterGateway"),
             "relayHold": ("relay", r"relay IPC: holding \d+ client\(s\) for"),
-            "gatewayFlap": ("gateway", r"left of its hold \(the link flapped"),
+            "gatewayFlap": ("gateway", r"left of (?:its hold \(the link flapped|the link-loss window the cut continues)"),
             "windowFlap": ("gateway", r"the link flapped: the window continues"),
             "silent": ("gateway", SILENT),
             "dead": ("gateway", DECLARED_DEAD_2),
