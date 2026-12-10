@@ -27,7 +27,7 @@ Java 17 or newer is the only requirement. The TLA+ tools are downloaded on first
 Models/check.sh                      # every CI run of every model
 Models/check.sh --all                # the manual (larger) runs too
 Models/check.sh Handover             # one model
-Models/check.sh Handover/Main.cfg    # one configuration
+Models/check.sh Handover/Fixed.cfg   # one configuration
 ```
 
 Each run prints one line: `PASS` or `FAIL`, the configuration, what was expected, the states TLC

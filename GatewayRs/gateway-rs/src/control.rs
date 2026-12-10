@@ -35,6 +35,28 @@ fn hold_start(now: std::time::Instant, back: Option<(std::time::Instant, std::ti
     }
 }
 
+/// SE-2417: when a hold that counts from `since` ends. A loss before `window.0` continues the Registry's
+/// link-loss window, which then ends the hold by `window.1` whatever the relay's own hold says: that hold may
+/// have ended before the return (its players rejoined) or never started (the window opened for a host-side
+/// restart). The bool says the window cut the hold short.
+fn hold_end(
+    now: std::time::Instant,
+    since: std::time::Instant,
+    hold: Duration,
+    window: Option<(std::time::Instant, std::time::Instant)>,
+) -> (std::time::Instant, bool) {
+    let own = since + hold;
+    match window {
+        Some((before, end)) if now < before && end < own => (end, true),
+        _ => (own, false),
+    }
+}
+
+/// Seconds from the Registry, never negative or NaN.
+fn seconds(value: f64) -> Duration {
+    Duration::from_secs_f64(if value.is_finite() && value > 0.0 { value } else { 0.0 })
+}
+
 pub fn default_workers() -> u16 {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     cores.saturating_sub(2).clamp(1, 8) as u16
@@ -47,6 +69,8 @@ pub fn run(shared: Arc<Shared>, inbound: Receiver<Inbound>, options: Options) {
     // SE-2364: the start of the hold the IPC last came back from, and when it came back.
     let mut hold_since: Option<std::time::Instant> = None;
     let mut back: Option<(std::time::Instant, std::time::Instant)> = None;
+    // SE-2417: until when a loss continues the Registry's link-loss window, and when that window ends the hold.
+    let mut window: Option<(std::time::Instant, std::time::Instant)> = None;
     let mut unlisted = false;
     loop {
         let message = match inbound.recv_timeout(HOLD_POLL) {
@@ -80,8 +104,14 @@ pub fn run(shared: Arc<Shared>, inbound: Receiver<Inbound>, options: Options) {
                 if hold > 0.0 {
                     let now = std::time::Instant::now();
                     let since = hold_start(now, back.take());
-                    let until = since + Duration::from_secs_f64(hold);
-                    if since == now {
+                    let (until, follows) = hold_end(now, since, Duration::from_secs_f64(hold), window.take());
+                    if follows {
+                        let left = until.saturating_duration_since(now).as_secs_f64();
+                        eprintln!(
+                            "relay IPC: holding {} client(s) for the {left:.0} s left of the link-loss window the cut continues (SE-2417)",
+                            shared.sessions().len()
+                        );
+                    } else if since == now {
                         eprintln!("relay IPC: holding {} client(s) for {hold:.0} s on the last routing state", shared.sessions().len());
                     } else {
                         let left = until.saturating_duration_since(now).as_secs_f64();
@@ -114,6 +144,10 @@ pub fn run(shared: Arc<Shared>, inbound: Receiver<Inbound>, options: Options) {
                     started = Some(running);
                 }
             },
+            Inbound::LinkLossWindow { continue_seconds, hold_left_seconds } => {
+                let now = std::time::Instant::now();
+                window = Some((now + seconds(continue_seconds), now + seconds(hold_left_seconds)));
+            }
             Inbound::Paused(paused) => {
                 let was = shared.paused.swap(paused, Ordering::AcqRel);
                 if was && !paused {
@@ -369,5 +403,24 @@ mod tests {
         let late = back + LINK_LOSS_QUIET + Duration::from_secs(1);
         assert_eq!(hold_start(late, Some((first, back))), late);
         assert_eq!(hold_start(back, None), back);
+    }
+
+    /// SE-2417: a loss inside the quiet of the Registry's window ends the hold by that window's end, even when
+    /// the relay's own hold is fresh; after the quiet, or when the own hold ends first, the own hold counts.
+    #[test]
+    fn a_continued_window_ends_the_hold() {
+        let now = std::time::Instant::now();
+        let hold = Duration::from_secs(180);
+        let window = Some((now + Duration::from_secs(20), now + Duration::from_secs(3)));
+        assert_eq!(hold_end(now, now, hold, window), (now + Duration::from_secs(3), true));
+        let ended = Some((now + Duration::from_secs(20), now));
+        assert_eq!(hold_end(now, now, hold, ended), (now, true), "a window that already ran out ends the hold at once");
+        let past_quiet = Some((now, now + Duration::from_secs(3)));
+        assert_eq!(hold_end(now, now, hold, past_quiet), (now + hold, false));
+        let earlier = now - Duration::from_secs(179);
+        assert_eq!(hold_end(now, earlier, hold, window), (earlier + hold, false), "the own hold ends first");
+        assert_eq!(hold_end(now, now, hold, None), (now + hold, false));
+        assert_eq!(seconds(-4.0), Duration::ZERO);
+        assert_eq!(seconds(f64::NAN), Duration::ZERO);
     }
 }

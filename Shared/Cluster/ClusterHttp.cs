@@ -128,6 +128,12 @@ internal static class ClusterHttp
             ClusterRuntime.PeerCredentialRejected(uri, code, body, token);
     }
 
+    private static readonly string TestRegistryCutFile = string.IsNullOrWhiteSpace(
+        Environment.GetEnvironmentVariable("CLUSTER_TEST_REGISTRY_CUT_FILE")
+    )
+        ? null
+        : Environment.GetEnvironmentVariable("CLUSTER_TEST_REGISTRY_CUT_FILE");
+
     private static bool MayBeRejection(HttpResponseMessage response) =>
         (int)response.StatusCode is 401 or 403;
 
@@ -143,6 +149,16 @@ internal static class ClusterHttp
             CancellationToken cancellationToken
         )
         {
+            // SE-2340 bench seam (P1-SELF-FENCE): while this file exists the registry does not answer this node, as on
+            // a link that drops packets - the request waits until the caller's timeout cancels it. Never set in
+            // production.
+            if (
+                TestRegistryCutFile != null
+                && IsRegistry(request.RequestUri)
+                && System.IO.File.Exists(TestRegistryCutFile)
+            )
+                await Task.Delay(System.Threading.Timeout.Infinite, cancellationToken)
+                    .ConfigureAwait(false);
             Stamp(request);
             long started = Stopwatch.GetTimestamp();
             if (TestLinkDelay.Group != null)

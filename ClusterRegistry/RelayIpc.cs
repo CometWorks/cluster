@@ -14,6 +14,13 @@ internal static class RelayIpcType
         Heartbeat = 2,
         Config = 3,
         Paused = 5;
+
+    /// <summary>
+    /// SE-2417, Registry to a region relay, each second of the quiet after a link-loss window's return:
+    /// <c>{continueSeconds, holdLeftSeconds}</c>. A loss within <c>continueSeconds</c> continues the Registry's window,
+    /// so the relay's hold ends at most <c>holdLeftSeconds</c> after this message.
+    /// </summary>
+    public const ushort LinkLossWindow = 6;
     public const ushort JoinRequest = 10,
         JoinAnswer = 11,
         ClientMessage = 12,

@@ -863,6 +863,19 @@ def _try(function, default=None):
         return default
 
 
+def _settle_partitions(bench, node: str = "node-1") -> None:
+    """A merge right after the start or a restart replaces the node's partition: wait until its set holds 10 s."""
+    settled = {"set": None, "since": time.time()}
+
+    def stable() -> bool:
+        owned = sorted(row["Partition"] for row in _owners(bench) if row["Node"] == node)
+        if owned != settled["set"]:
+            settled.update(set=owned, since=time.time())
+        return bool(owned) and time.time() - settled["since"] >= 10
+
+    wait_until(lambda: stable() or None, 120, f"{node}'s partitions to settle")
+
+
 def _save_writers(bench):
     """node-1's partition, the newest global and partition save sequences, and a capture of both."""
     cluster = bench.cluster
@@ -934,16 +947,7 @@ def p2_war_02(bench) -> None:
         cluster = bench.cluster
 
         def settle() -> None:
-            # A merge right after the start or a restart replaces node-1's partition: wait until its set holds 10 s.
-            settled = {"set": None, "since": time.time()}
-
-            def stable() -> bool:
-                owned = sorted(row["Partition"] for row in _owners(bench) if row["Node"] == "node-1")
-                if owned != settled["set"]:
-                    settled.update(set=owned, since=time.time())
-                return bool(owned) and time.time() - settled["since"] >= 10
-
-            wait_until(lambda: stable() or None, 120, "node-1's partitions to settle")
+            _settle_partitions(bench)
 
         def owned() -> list[int]:
             return sorted(row["Partition"] for row in _owners(bench) if row["Node"] == "node-1")
@@ -1165,6 +1169,10 @@ def p2_war_04(bench) -> None:
     try:
         bench.start_cluster(nodes=["node-1", "wa-1"])
         cluster = bench.cluster
+        # SE-2557: the world's partitions can still be merging when node-1 starts. A merge that is pending when the
+        # Gateway goes down waits for the Registry (the node holds its topology while it is unreachable) and commits
+        # after the respawn, so the partition read here would be gone by the next capture ("Unknown partition 1").
+        _settle_partitions(bench)
         partition, newest_global, newest_save, capture_both = _save_writers(bench)
 
         capture_both()

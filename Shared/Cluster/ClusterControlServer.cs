@@ -433,6 +433,9 @@ internal sealed partial class ClusterControlServer
                                 // SE-2345: owned partitions whose local saves the catalogue does not have.
                                 catalogueLag = m_persistence?.CatalogueLagging()
                                     ?? Array.Empty<object>(),
+                                // SE-2340: whether the session still advances (P1-SELF-FENCE reads it off-thread).
+                                frame = MySession.Static?.GameplayFrameCounter ?? -1,
+                                simulationHeld = m_persistence?.SimulationHeldNow == true,
                             }
                         )
                     )
@@ -1321,7 +1324,7 @@ internal sealed partial class ClusterControlServer
                     throw new InvalidOperationException(
                         "shutdown-notice is sent at the World Authority"
                     );
-                bool accepted = ChatAuthorityPatch.SendFromControl(Sync.MyId, noticeText);
+                bool accepted = ChatAuthorityPatch.SendAnnouncement(noticeText);
                 Write(
                     context,
                     200,
@@ -2942,26 +2945,10 @@ internal sealed partial class ClusterControlServer
                             )
                             ?.Id
                         ?? 0;
-                    // T-0060: a seated character moved by position alone leaves the cockpit's m_pilot pointing
-                    // at it. The partitioner then splits the far-away character into its own partition and
-                    // hands it to the destination's owner, while the cockpit here keeps saving it as its
-                    // Pilot - one character id seated in two grids on two nodes (Pilot-029, w29), which the
-                    // handover validator rejects (T-0051). Leave the seat the way the game does first.
-                    long unseatedFrom = 0;
-                    if (moveCharacter.UsingEntity is MyShipController moveSeat)
-                    {
-                        unseatedFrom = moveSeat.EntityId;
-                        if (moveSeat is MyCockpit moveCockpit)
-                            moveCockpit.RemovePilot();
-                        if (moveCharacter.UsingEntity == moveSeat)
-                            moveCharacter.UsingEntity = null;
-                    }
-                    moveCharacter.PositionComp.SetPosition(new Vector3D(moveX, moveY, moveZ));
-                    if (moveCharacter.Physics != null)
-                    {
-                        moveCharacter.Physics.LinearVelocity = Vector3.Zero;
-                        moveCharacter.Physics.AngularVelocity = Vector3.Zero;
-                    }
+                    long unseatedFrom = MoveCharacter(
+                        moveCharacter,
+                        new Vector3D(moveX, moveY, moveZ)
+                    );
                     MyLog.Default?.WriteLineAndConsole(
                         "[ClusterPlugin] teleport arbitrated client "
                             + moveClient
@@ -2997,38 +2984,7 @@ internal sealed partial class ClusterControlServer
                         }
                     );
                 });
-                // Partitioning.md §7.4: the character travels to the destination's owner. Register the
-                // directed-move intent so the co-location resolving the jump moves the character side
-                // instead of pricing the encounter. Best effort: without it the §7.5 chooser still
-                // co-locates, just possibly by pulling the destination partition here.
-                string intentGateway = Environment
-                    .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
-                    ?.TrimEnd('/');
-                if (!string.IsNullOrEmpty(intentGateway))
-                    try
-                    {
-                        using System.Net.Http.HttpClient intentClient = ClusterHttp.Client(
-                            TimeSpan.FromSeconds(5)
-                        );
-                        ClusterRuntime.AuthorizeRegistryClient(intentClient);
-                        intentClient
-                            .PostAsync(
-                                intentGateway + "/registry/teleport-intents?client=" + moveClient,
-                                null
-                            )
-                            .GetAwaiter()
-                            .GetResult()
-                            .EnsureSuccessStatusCode();
-                    }
-                    catch (Exception intentError)
-                    {
-                        MyLog.Default?.WriteLineAndConsole(
-                            "[ClusterPlugin] teleport intent registration failed client="
-                                + moveClient
-                                + " error="
-                                + SecretRedactor.Redact(intentError.Message)
-                        );
-                    }
+                RegisterTeleportIntent(moveClient);
                 Write(context, 200, "application/json", Encoding.UTF8.GetBytes(moveResult));
                 return;
             }
@@ -3265,7 +3221,19 @@ internal sealed partial class ClusterControlServer
                 Guid transferId = RequiredTransferId(context);
                 ulong partition = RequiredPartition(context);
                 uint generation = RequiredGeneration(context);
-                int count = Release(transferId, partition, generation);
+                int count;
+                try
+                {
+                    count = Release(transferId, partition, generation);
+                }
+                catch (Exception error) when (IsNotFound(error))
+                {
+                    // SE-2328: still answered 404, but a capture of this transfer that arrives later is refused.
+                    Invoke(() =>
+                        SourceTombstone(transferId, partition, generation, released: true)
+                    );
+                    throw;
+                }
                 WriteText(context, 200, "released " + count + " entities\n");
                 return;
             }
@@ -3278,12 +3246,25 @@ internal sealed partial class ClusterControlServer
                 Guid transferId = RequiredTransferId(context);
                 ulong partition = RequiredPartition(context);
                 uint generation = RequiredGeneration(context);
-                int count = InvokePhase(
-                    "thaw",
-                    transferId,
-                    partition,
-                    () => ThawSource(transferId, partition, generation)
-                );
+                int count;
+                try
+                {
+                    count = InvokePhase(
+                        "thaw",
+                        transferId,
+                        partition,
+                        () => ThawSource(transferId, partition, generation)
+                    );
+                }
+                catch (Exception error) when (IsNotFound(error))
+                {
+                    // SE-2328: the Gateway gave up on this transfer before its capture arrived. Still answered 404, but
+                    // a capture that arrives later (a slow or cut link) is refused: nothing would ever thaw it.
+                    Invoke(() =>
+                        SourceTombstone(transferId, partition, generation, released: false)
+                    );
+                    throw;
+                }
                 WriteText(context, 200, "thawed " + count + " entities\n");
                 return;
             }
@@ -4039,6 +4020,14 @@ internal sealed partial class ClusterControlServer
         )
         {
             Validate(existing, partitionId, generation.Value);
+            // SE-2328: the transfer was thawed or released before this capture arrived; freezing now would leave the
+            // partition frozen with nobody to settle it.
+            if (existing.Tombstone)
+                throw new InvalidOperationException(
+                    "Transfer "
+                        + existing.Id
+                        + " was settled before its capture arrived: capture refused"
+                );
             if (!SameClients(existing.Clients, clients))
             {
                 throw new InvalidOperationException(
@@ -5993,6 +5982,32 @@ internal sealed partial class ClusterControlServer
         return 0;
     }
 
+    /// <summary>
+    /// SE-2328: records a thaw or release of a transfer this node never captured, so a capture request of it that
+    /// arrives later is refused instead of freezing the partition for a handover the Gateway already gave up. The
+    /// transfer sweep drops it with the other finished records. Game thread.
+    /// </summary>
+    private static int SourceTombstone(
+        Guid transferId,
+        ulong partitionId,
+        uint generation,
+        bool released
+    )
+    {
+        if (!m_sourceTransfers.ContainsKey(transferId))
+            m_sourceTransfers.Add(
+                transferId,
+                new Transfer(transferId, partitionId, generation)
+                {
+                    Tombstone = true,
+                    Thawed = !released,
+                    Released = released,
+                    FinishedTimestamp = Stopwatch.GetTimestamp(),
+                }
+            );
+        return 0;
+    }
+
     private static int Discard(Guid transferId, ulong partitionId, uint generation)
     {
         Transfer transfer = GetTarget(transferId, partitionId, generation);
@@ -6731,7 +6746,9 @@ internal sealed partial class ClusterControlServer
             + ",\"generation\":"
             + generation
             + ",\"captured\":"
-            + Json(source != null && (source.Capture != null || source.PayloadDropped))
+            + Json(
+                source is { Tombstone: false } && (source.Capture != null || source.PayloadDropped)
+            )
             + ",\"prepared\":"
             + Json(target?.Prepared == true)
             + ",\"imported\":"
@@ -7493,6 +7510,9 @@ internal sealed partial class ClusterControlServer
         public bool Discarded;
         public bool Thawed;
 
+        /// <summary>SE-2328: a source record left by a thaw or release of a transfer this node never captured.</summary>
+        public bool Tombstone;
+
         /// <summary>import.entitiesPerFrame: the import continuation between frames.</summary>
         public ImportContext Import;
 
@@ -7620,6 +7640,71 @@ internal sealed partial class ClusterControlServer
     private static void WriteText(HttpListenerContext context, int status, string text)
     {
         Write(context, status, "text/plain", System.Text.Encoding.UTF8.GetBytes(text));
+    }
+
+    /// <summary>
+    /// Moves a character by position, the way /cluster/teleport and !lobby do; game thread. Returns the seat it left, 0
+    /// for none. T-0060: a seated character moved by position alone leaves the cockpit's m_pilot pointing at it. The
+    /// partitioner then splits the far-away character into its own partition and hands it to the destination's owner,
+    /// while the cockpit here keeps saving it as its Pilot - one character id seated in two grids on two nodes
+    /// (Pilot-029, w29), which the handover validator rejects (T-0051). Leave the seat the way the game does first.
+    /// </summary>
+    internal static long MoveCharacter(MyCharacter character, Vector3D position)
+    {
+        long unseatedFrom = 0;
+        if (character.UsingEntity is MyShipController seat)
+        {
+            unseatedFrom = seat.EntityId;
+            if (seat is MyCockpit cockpit)
+                cockpit.RemovePilot();
+            if (character.UsingEntity == seat)
+                character.UsingEntity = null;
+        }
+        if (character.IsOnLadder)
+            character.GetOffLadder();
+        character.PositionComp.SetPosition(position);
+        if (character.Physics != null)
+        {
+            character.Physics.LinearVelocity = Vector3.Zero;
+            character.Physics.AngularVelocity = Vector3.Zero;
+        }
+        return unseatedFrom;
+    }
+
+    /// <summary>
+    /// Partitioning.md §7.4: after a teleport the character travels to the destination's owner. Registers the
+    /// directed-move intent so the co-location resolving the jump moves the character side instead of pricing the
+    /// encounter. Best effort, off the game thread: without it the §7.5 chooser still co-locates, just possibly by
+    /// pulling the destination partition here.
+    /// </summary>
+    internal static void RegisterTeleportIntent(ulong client)
+    {
+        string intentGateway = Environment
+            .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
+            ?.TrimEnd('/');
+        if (string.IsNullOrEmpty(intentGateway))
+            return;
+        try
+        {
+            using System.Net.Http.HttpClient intentClient = ClusterHttp.Client(
+                TimeSpan.FromSeconds(5)
+            );
+            ClusterRuntime.AuthorizeRegistryClient(intentClient);
+            intentClient
+                .PostAsync(intentGateway + "/registry/teleport-intents?client=" + client, null)
+                .GetAwaiter()
+                .GetResult()
+                .EnsureSuccessStatusCode();
+        }
+        catch (Exception intentError)
+        {
+            MyLog.Default?.WriteLineAndConsole(
+                "[ClusterPlugin] teleport intent registration failed client="
+                    + client
+                    + " error="
+                    + SecretRedactor.Redact(intentError.Message)
+            );
+        }
     }
 
     private static void Write(
