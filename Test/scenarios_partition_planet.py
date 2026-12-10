@@ -11,7 +11,7 @@ then:
 
 * gate: a box at a Delta-like station point (140 km from Earth's center, outside its gravity, inside its storage cube)
   may have a world of its own; a box at the surface may not; a box around voxels filled at the station's height may
-  not, neither in the same frame as the fill (the edit still in the planet's write cache) nor once it is written.
+  not, neither in the same frame as the fill nor once it is written.
 * ride: a 27-block flyer among a crowd of dynamic grids at the station point is driven radially out at 3 km/s for 20 s.
   It must log ``partition_physics isolated`` within 1 s of ``fast_member enter``, the crowd must keep its Havok world
   the whole time, and no planet refusal or ``Optimizing physics step`` line may appear.

@@ -73,8 +73,7 @@ internal static class PartitionPlanetRoutes
             }
         );
         // POST /partition-planet-test-fill-check?storage=&x=&y=&z=&half=[&size=] - fill a cube of size voxels at the
-        // point and ask the gate about the box around it in the same game-thread call, while the edit is still in
-        // the planet's write cache.
+        // point and ask the gate about the box around it in the same game-thread call.
         TestRoutes.Add(
             "POST",
             "/partition-planet-test-fill-check",
@@ -111,12 +110,10 @@ internal static class PartitionPlanetRoutes
                             min,
                             max
                         );
-                        var cache = (MyStorageBase)planet.Storage;
                         return (object)
                             new
                             {
                                 clear = PartitionPhysicsTerrain.CanUseSeparateWorld(box),
-                                pendingWrites = cache.CachedWrites && cache.HasPendingWrites,
                                 contentChanged = planet.ContentChanged,
                             };
                     })

@@ -57,15 +57,12 @@ internal static class PartitionPhysicsTerrain
 
     private static bool CanContainEdits(MyPlanet planet, BoundingBoxD bounds)
     {
-        // The procedural radius does not cover material placed outside it.
+        // The procedural radius does not cover material placed outside it. Edits reach the octree
+        // in the same call (the storage write cache is a debug option), so this sees them at once.
         if (!planet.GetContainedVoxelCoords(ref bounds, out var min, out var max))
             return false;
-        if (planet.Storage is not MyStorageBase storage)
-            return true;
         var voxels = new BoundingBoxI(min, max);
-        // A fresh edit waits in the write cache until a worker writes it into the octree.
-        return storage.IsRangeModified(ref voxels)
-            || storage.CachedWrites && storage.OverlapsAnyCachedCell(min, max);
+        return planet.Storage is not MyStorageBase storage || storage.IsRangeModified(ref voxels);
     }
 
     // Include the hierarchy that Havok's batch callbacks carry. A connector detector can share
