@@ -110,6 +110,50 @@ class Fixture(unittest.TestCase):
         return cluster.Cluster(config)
 
 
+class WarmUpSeedTest(Fixture):
+    """SE-2513: the warm-up node gets the host's hub snapshot when it has no hub list of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.instance = self.make(regular=1, spares=0)
+        self.wa = next(node for node in self.instance.config.nodes if node.role == "WA")
+        self.node = next(node for node in self.instance.config.nodes if node.role != "WA")
+        self.staged = Path(self.temporary.name) / "prewarm/Sources"
+        (self.staged / "Hubs").mkdir(parents=True)
+        (self.staged / "sources.xml").write_text("<Sources/>")
+        (self.staged / "Hubs/StarCpt-PluginHub.bin").write_text("staged")
+        for name, value in {"_write_magnetar_config": lambda node: [], "start_node": lambda *a, **k: None,
+                            "wait_node_log": lambda *a, **k: "", "_report_plugin_failures": lambda node: []}.items():
+            patcher = patch.object(self.instance, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def hub(self, node) -> Path:
+        return self.instance.config.magnetar_config(node) / "Sources/Hubs/StarCpt-PluginHub.bin"
+
+    def test_a_fresh_warm_up_node_is_seeded_from_the_staged_snapshot(self):
+        # node-1 has a sources.xml (every prepared node has) but no hub list: it is not a source.
+        (self.instance.config.magnetar_config(self.node) / "Sources").mkdir(parents=True)
+        (self.instance.config.magnetar_config(self.node) / "Sources/sources.xml").write_text("<Sources/>")
+        with patch.dict(os.environ, {"CLUSTER_PREWARM_SOURCES": str(self.staged)}):
+            self.instance._warm_up(self.wa)
+        self.assertEqual(self.hub(self.wa).read_text(), "staged")
+
+    def test_a_warm_up_node_with_its_own_hub_list_keeps_it(self):
+        self.hub(self.wa).parent.mkdir(parents=True)
+        self.hub(self.wa).write_text("own")
+        with patch.dict(os.environ, {"CLUSTER_PREWARM_SOURCES": str(self.staged)}):
+            self.instance._warm_up(self.wa)
+        self.assertEqual(self.hub(self.wa).read_text(), "own")
+
+    def test_no_snapshot_anywhere_is_said(self):
+        with patch.dict(os.environ, {"CLUSTER_PREWARM_SOURCES": ""}), \
+                patch("builtins.print") as printed:
+            self.instance._warm_up(self.wa)
+        self.assertFalse(self.hub(self.wa).exists())
+        self.assertTrue(any("no hub snapshot on this host" in str(call) for call in printed.call_args_list))
+
+
 class HostsFileTest(Fixture):
     def test_parse_file_and_request_body(self):
         text = json.dumps({"version": 1, "gateway": HERE, "worldAuthority": HERE,
