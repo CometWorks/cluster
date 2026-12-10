@@ -183,19 +183,27 @@ def _client_node(bench) -> tuple[str, int] | tuple[None, None]:
     return None, None
 
 
+# SE-2512: how long the target's game thread is stopped before the death in the rolled-back leg.
+STALL_LEAD_S = 2.0
+
+
 def _dies_then_moves(bench, leg: str, stop_target: bool) -> None:
     source, partition = _client_node(bench)
     _require(bench, f"{leg}: SETUP: the living client is on a node's partition", source is not None)
     target = "node-2" if source == "node-1" else "node-1"
     finished_before = len(_lines(bench, source, r"finished a pending death"))
+    if stop_target:
+        # The target's game thread stops while its control endpoint keeps answering: the handover captures at once and
+        # its import times out (10 s), so it rolls back to the source as 0.3.48 case 2/eu did. SE-2512: the stall starts
+        # STALL_LEAD_S before the death, so an automatic pass (one a second) is already waiting on the target's partition
+        # report when the forced handover asks for the rotation. 0.3.66/0.3.67 hit that by chance (rotation_wait
+        # source=forced ms=9851/9844); this makes it the rule, and the capture must still come inside the 5 s.
+        _try(bench.cluster.node, target, "/game-thread-stall?ms=22000")
+        time.sleep(STALL_LEAD_S)
     killed = _try(bench.cluster.node, source, f"/respawn-test-kill?userId={CLIENT_ID}", method="POST")
     died = time.monotonic()
     _require(bench, f"{leg}: SETUP: {source} killed the client's character", killed.get("killed") is True,
              json.dumps(killed))
-    if stop_target:
-        # The target's game thread stops while its control endpoint keeps answering: the handover captures at once and
-        # its import times out (10 s), so it rolls back to the source as 0.3.48 case 2/eu did.
-        _try(bench.cluster.node, target, "/game-thread-stall?ms=20000")
     answer = _try(
         bench.cluster.post,
         _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID),
@@ -208,7 +216,8 @@ def _dies_then_moves(bench, leg: str, stop_target: bool) -> None:
     after = time.monotonic() - died
     session = _session(bench) or {}
     bench.record(f"{leg}-handover", {"answer": answer, "movedAfterS": moved, "shownAfterS": after,
-                                     "session": session, "player": _player(bench, ends_on)})
+                                     "session": session, "player": _player(bench, ends_on),
+                                     "rotationWait": _lines(bench, "gateway", rf"rotation_wait source=forced partition={partition} ")})
     bench.check(f"{leg}: {source} captured the client inside the body's 5 s countdown and ended it there",
                 bool(captured) and len(_lines(bench, source, r"finished a pending death")) > finished_before,
                 f"{moved:.1f} s to the handover's answer")
