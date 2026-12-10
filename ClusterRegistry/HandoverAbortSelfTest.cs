@@ -1370,16 +1370,25 @@ internal static partial class SelfTest
                 crew.All(client => capture.StateFor(client) == ScriptedHandover.StateOf(client)),
                 "a client's view did not survive the round trip"
             );
-        // SE-2577: the Gateway asks every source for it, its own host included. A source on loopback stands for a
-        // remote one on the one-host link-delay bench, and a plain 30 KB answer there paid a slow-start round trip.
-        using var scripted = new ScriptedHandover((_, _) => 200);
-        Exception? failure = scripted.Handover();
-        Check(failure == null, "the handover failed: " + failure?.Message);
-        var captures = scripted.Requests.Where(x => x.Call == "source capture").ToArray();
-        Check(
-            captures.Length > 0 && captures.All(x => x.Query["encoding"] == "gzip"),
-            "a capture on the Gateway's host was not asked for gzip"
-        );
+        // SE-2577: the Gateway asks for it by region, not by address: a source in another region gzips (on the one-host
+        // delay bench region nodes run on loopback), one in the Gateway's own region answers plain (a local handover's
+        // freeze gets no compression time).
+        foreach (string? region in new[] { null, "us" })
+        {
+            using var scripted = new ScriptedHandover((_, _) => 200);
+            if (region != null)
+                scripted.Gateway.TestNodeRegions = new() { ["source"] = region };
+            Exception? failure = scripted.Handover();
+            Check(failure == null, "the handover failed: " + failure?.Message);
+            var captures = scripted.Requests.Where(x => x.Call == "source capture").ToArray();
+            Check(
+                captures.Length > 0
+                    && captures.All(x => (x.Query["encoding"] == "gzip") == (region != null)),
+                region == null
+                    ? "a capture in the Gateway's region was asked for gzip"
+                    : "a capture from another region was not asked for gzip"
+            );
+        }
     }
 
     private static void TestHandoverAdoptReadyTransportFailure()
