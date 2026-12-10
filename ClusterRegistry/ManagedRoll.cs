@@ -136,6 +136,32 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    /// <summary>
+    /// SE-2502: why a World Authority swap must not promote <paramref name="standby"/> now, or null. Host restarts a
+    /// parked standby on the bundle its slot's plan names (PointStandbys); until it has, a standby still runs the old
+    /// one. A rollback points the standby back at the deployment's revision, and a swap onto a standby still on the
+    /// candidate would leave the World Authority on a revision the round no longer admits once it ends RolledBack.
+    /// A standby that reports no revision (a build before SE-2502, or no managed deployment) is not judged.
+    /// </summary>
+    public string? StandbyRevisionRefusal(WorldAuthorityStandby standby)
+    {
+        lock (_lock)
+        {
+            if (
+                _state.ManagedDeployment is not { } deployment
+                || standby.Revision is not { } running
+                || deployment.Slots.SingleOrDefault(slot => slot.Node == standby.Node)
+                    is not { } slot
+                || !_state.NodePlan.TryGetValue(slot.SlotKey, out NodeSlotPlan? plan)
+            )
+                return null;
+            string planned = AssignedRevision(plan);
+            return running == planned
+                ? null
+                : $"The standby World Authority '{standby.Node}' runs {running}; Host is restarting it onto {planned}.";
+        }
+    }
+
     /// <summary>The revision a slot spawns from.</summary>
     private string AssignedRevision(NodeSlotPlan slot) =>
         slot.Revision ?? _state.ManagedDeployment!.Revision;
