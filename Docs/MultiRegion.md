@@ -74,7 +74,7 @@ stays.
 | Direction | Round trips on the critical path | netem, 220 ± 20 ms (median) |
 |---|---|---|
 | main → remote | import 2 (the call, the target's grant check with the Registry), commit 1 | 812 ms |
-| remote → main | capture 1 (the call; the source gzips its answer, about 4.5 KB, so it fits the first TCP window), the source's answer that its tee is durable 1 (the import on the main node runs meanwhile), source release 1 | 901 ms (before the gzip, when the capture took 2) |
+| remote → main | capture 1 (the call; a source in another region gzips its answer, about 4.5 KB, so it fits the first TCP window), the source's answer that its tee is durable 1 (the import on the main node runs meanwhile), source release 1 | 901 ms (before the gzip, when the capture took 2) |
 | remote ↔ remote | capture 1, import 2, commit 1 | 997.5 ms |
 
 remote ↔ remote pays one round trip more than main → remote, because the Gateway asks the remote
