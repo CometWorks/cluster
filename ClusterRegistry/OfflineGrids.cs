@@ -7,10 +7,11 @@ namespace ClusterRegistry;
 /// SE-810: one grid of an offline partition as it was at the freeze. Nothing can change it while the partition is offline, so
 /// plugins can answer "whose grids are where" without loading anything: Essentials' grid list, Octahedron's salvage contracts.
 /// Owners = the grid's big owners. A null fact is unknown: a row read back from a Final has no live blocks to ask.
-/// Group = the smallest entity id of the grid's physical group (connectors and landing gear too). Powered = a functional
+/// Group = the smallest entity id of the grid's physical group (connectors and landing gear too). Mechanical = the same of its
+/// mechanical group (rotors, pistons, hinges: one ship), so a list can show a ship docked to another as its own (SE-2492). Powered = a functional
 /// working power source (a charged battery, a fueled producer, any other). Functional = a functional terminal block.
 /// Station = a registered faction station. Usage = what its blocks count against their builders' block limits, null while not
-/// known (SE-2021).
+/// known (SE-2021). SafeZones = its safe zone blocks whose zone was on, null while not known (SE-2477).
 /// </summary>
 internal sealed record OfflineGrid(
     [property: JsonPropertyName("id")] long Id,
@@ -33,8 +34,26 @@ internal sealed record OfflineGrid(
     [property: JsonPropertyName("t"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         bool? Station = null,
     [property: JsonPropertyName("u"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        OfflineUsage[]? Usage = null
+        OfflineUsage[]? Usage = null,
+    [property: JsonPropertyName("mg"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        long? Mechanical = null,
+    [property: JsonPropertyName("sz"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        OfflineSafeZone[]? SafeZones = null
 );
+
+/// <summary>SE-2477: a safe zone block whose zone was on at the freeze: block id, owner, builder.</summary>
+internal sealed record OfflineSafeZone(
+    [property: JsonPropertyName("i")] long Block,
+    [property: JsonPropertyName("o")] long Owner,
+    [property: JsonPropertyName("b")] long Builder
+)
+{
+    /// <summary>A row's zones; null while any of its grids' zones are unknown.</summary>
+    public static OfflineSafeZone[]? All(OfflineGrid[]? grids) =>
+        grids == null || grids.Any(grid => grid.SafeZones == null)
+            ? null
+            : [.. grids.SelectMany(grid => grid.SafeZones!)];
+}
 
 /// <summary>
 /// SE-2021: what one builder's blocks add to the block limits, as MySlimBlock.AddAuthorship counts them: PCU (the definition's
@@ -135,7 +154,7 @@ internal sealed partial class GatewayRegistry
             [
                 .. _state
                     .OfflinePartitions.Values.Where(row =>
-                        row.Grids == null || row.Grids.Any(grid => grid.Usage == null)
+                        row.Grids == null || row.Grids.Any(Incomplete)
                     )
                     .Select(row => row.Save)
                     .OrderBy(x => x.Partition),
@@ -150,9 +169,13 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    /// <summary>A grid frozen before the offers carried its usage (SE-2021) or its safe zones (SE-2477).</summary>
+    private static bool Incomplete(OfflineGrid grid) =>
+        grid.Usage == null || grid.SafeZones == null;
+
     /// <summary>A node read the grids of a row from its Final. A row that has since woken, or gone offline again, stays as it is.
-    /// A row whose grids are known takes only the usage they lack (SE-2021: rows frozen before the offers carried it), so the
-    /// facts only a live grid can tell stay. A grid the Final doesn't have counts nothing.</summary>
+    /// A row whose grids are known takes only the usage and safe zones they lack (rows frozen before the offers carried them), so
+    /// the facts only a live grid can tell stay. A grid the Final doesn't have counts nothing.</summary>
     public bool SetOfflineGrids(OfflineGridsRequest request)
     {
         lock (_lock)
@@ -164,28 +187,28 @@ internal sealed partial class GatewayRegistry
                 return false;
             if (row.Grids == null)
                 row.Grids = request.Grids;
-            else if (row.Grids.Any(grid => grid.Usage == null))
+            else if (row.Grids.Any(Incomplete))
             {
-                Dictionary<long, OfflineUsage[]?> read = request
+                Dictionary<long, OfflineGrid> read = request
                     .Grids.GroupBy(grid => grid.Id)
-                    .ToDictionary(grid => grid.Key, grid => grid.First().Usage);
-                if (read.Values.Any(usage => usage == null))
+                    .ToDictionary(grid => grid.Key, grid => grid.First());
+                if (read.Values.Any(Incomplete))
                     return false;
                 row.Grids =
                 [
                     .. row.Grids.Select(grid =>
-                        grid.Usage != null
-                            ? grid
-                            : grid with
-                            {
-                                Usage = read.GetValueOrDefault(grid.Id) ?? [],
-                            }
+                        grid with
+                        {
+                            Usage = grid.Usage ?? read.GetValueOrDefault(grid.Id)?.Usage ?? [],
+                            SafeZones =
+                                grid.SafeZones ?? read.GetValueOrDefault(grid.Id)?.SafeZones ?? [],
+                        }
                     ),
                 ];
             }
             else
                 return false;
-            // The table carries the rows' usage now: the World Authority's poll sees it
+            // The table carries the rows' usage and safe zones now: the World Authority's poll sees it
             _state.OfflineRevision++;
             Persist();
             return true;

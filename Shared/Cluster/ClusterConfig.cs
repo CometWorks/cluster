@@ -207,6 +207,31 @@ public static class ClusterConfig
         // partition only whole (an estimated 335 s of lag, never worth it). At 5 km it falls into 51 pieces, the largest
         // 215. A compact base stays whole at any cut. Read every membership pass; a non-negative integer; "0" = off.
         ["partition.oversizeMembers"] = "150",
+        // SE-2483: the partition report lists each partition's this many costliest members ("cost": id and measured
+        // us/s, members under 1 us/s left out); 0 = no list.
+        ["partition.costTop"] = "10",
+        // SE-2483: a partition over partition.oversizeMembers members or over this many measured sim-us/s gets a
+        // "bridge" in the partition report: the fewest members whose removal lets it split. 0 = the load trigger off.
+        ["partition.bridgeLoadUs"] = "300000",
+        // SE-2483: how old a partition's bridge may get before it is computed again, seconds (tests: 1).
+        ["partition.bridgeSeconds"] = "30",
+        // SE-2484 (BridgeCleanup), under load: a partition over partition.oversizeMembers or partition.bridgeLoadUs, or
+        // every partition of a node whose sim speed (a ~30 s mean) is under nodeSimSpeed (0 = never),
+        // gets a kind-aware bridge: Remove members (NPC, ownerless and removeFactions grids), Move members (a player's)
+        // and members never cut. Once it has been overloaded for triggerSeconds, the node removes the physical groups of
+        // its cut's Remove members every removeSeconds (0 = never), at most removeMaxGroups a pass (0 = no limit), the
+        // longest unvisited first, each with a Grid Backups copy (needsBackup: none, no removal), and publishes the Move
+        // members in the CometWorks.Cluster.BridgeMoves.v1 slot. Never a grid with a player or viewed camera within
+        // playerRadius, seated, controlled, mid-handover or kept. cleanup = false: neither (the bridges stay in the report).
+        ["bridge.cleanup"] = "true",
+        ["bridge.triggerSeconds"] = "300",
+        ["bridge.nodeSimSpeed"] = "0.9",
+        ["bridge.removeSeconds"] = "60",
+        ["bridge.removeMaxGroups"] = "5",
+        ["bridge.playerRadius"] = "200",
+        // OAB (the abandoned ships' faction) and the wreck faction: non-default NPC factions the NPC sweep keeps.
+        ["bridge.removeFactions"] = "OAB,WRECKS",
+        ["bridge.needsBackup"] = "true",
         // T-0319: judge a non-atomic merge on the cores (PartitionMembership.CoresHold): two layouts whose
         // only contact is a piece band-attached to its own core (a traveller between groups) are not
         // merged, so the split rule never has to undo it seconds later. Touching and attached grids merge
@@ -216,6 +241,12 @@ public static class ClusterConfig
         // one topology transfer instead of a split (new id) and a merge (id retired) in the same pass. Takes effect only
         // on a registry that applies transfers (heartbeat TopologyTransfer). "false" restores the split and the merge.
         ["partition.transfer"] = "true",
+        // SE-2533: a fast partition (Trade Lanes, warp) gets a Havok world of its own, so the grids it leaves keep
+        // theirs instead of being re-added and woken by the game's reorders.
+        ["physics.partitionWorlds"] = "false",
+        // With physics.partitionWorlds, also split ordinary partitions that share a Havok world. Off: same-partition
+        // grids could end up in overlapping worlds that never merge, and member churn re-adds whole worlds.
+        ["physics.partitionOrdinaryWorlds"] = "false",
         // T-0339 (design C2): widen that transfer to a band. A piece may also go to a partition whose nearest member is
         // D <= gap < min(split distance, D + piece speed x transferBandSeconds, its gap to the rest of its source - D/3)
         // (speed = the largest member speed of the piece, physics, no direction). Needs partition.transfer (and a registry
@@ -365,8 +396,13 @@ public static class ClusterConfig
         // #1354 (UnvisitedNpcSweeper): an NPC grid (a top-level grid whose big owners are all NPC identities) that has
         // been online for unvisitedMinutes with no player or viewed camera within visitRadius ("auto" = the sync
         // distance) is removed; inside a gap band of the mod-mes spawn pattern after unvisitedMinutes / gapRemovalFactor.
+        // The bots of cleanup.botSteamIds are no visitors (SE-2481), here and for the unowned rule below.
         // The sweep runs every sweepSeconds; 0 = no removals (the census and its unvisited counts keep running).
         // unvisitedMinutes 0 = no NPC grid is removed (#1379; it used to mean "at once").
+        // A run number for EconomyStations: above the run the World Authority's world records, it drops every NPC
+        // trade station not yet built and lets vanilla place them again around the planets loaded now (a world whose
+        // planets came after its factions has deep-space stations only, ~1,000 km from anyone). 0 = never.
+        ["economy.regenerateStations"] = "0",
         ["npc.sweepSeconds"] = "60",
         ["npc.unvisitedMinutes"] = "30",
         ["npc.visitRadius"] = "auto",
@@ -377,15 +413,23 @@ public static class ClusterConfig
         // spawned or not (a piece split off an MES grid loses MES's storage key), goes by the npc.* rule above. A grid with
         // no big owner (container drops, debris, cut-off pieces) goes after unownedMinutes with no player or viewed camera
         // within unownedVisitRadius metres - a fly-by at the sync distance is not a visit - divided by gapRemovalFactor in a
-        // gap band; 0 = never. A static one only with unownedStatic (the world's trade lane computers are static and ownerless).
+        // gap band; 0 = never. A static one only with unownedStatic, and never one a player built a block of (armor-only
+        // walls and pads have no owner) or one holding a block of unownedStaticKeepBlocks, a comma list of block subtype
+        // ids (the world's trade lane computers are static and ownerless; SE-2480).
         // A grid of a live global encounter is never taken by this sweep or the wreck cleanup: vanilla's removal timer ends it.
         ["npc.sweepKeepFactions"] = "OCT",
+        // SE-2487: a static NPC grid (MES installations and stations; MES never removes its IgnoreCleanupRules groups) also goes
+        // after installationMinutes with no player or viewed camera within installationVisitRadius metres of any grid of its
+        // installation (the static NPC grids within that distance of each other), players inside visitRadius or not; 0 = off.
+        ["npc.installationMinutes"] = "240",
+        ["npc.installationVisitRadius"] = "300",
         // At most sweepMaxRemovals top-level grids go per pass and node, the most overdue first; 0 = no limit.
         ["npc.sweepMaxRemovals"] = "50",
         ["cleanup.keepTradeStations"] = "true",
         ["cleanup.unownedMinutes"] = "5",
         ["cleanup.unownedVisitRadius"] = "200",
         ["cleanup.unownedStatic"] = "false",
+        ["cleanup.unownedStaticKeepBlocks"] = "",
         // #1390 (WreckageCleaner), whatever the owner: a dynamic physical group of at most wreckMaxBlocks blocks, of which at
         // most wreckMaxOtherBlocks are not cheap (a cheap block has only components of wreckCheapComponents, a comma list of
         // component subtype ids), is wreckage. Never removed: a group with a grid that has a player among its big owners and
@@ -498,6 +542,12 @@ public static class ClusterConfig
         // T-0368: how long a target waits for a carried asteroid it has not generated (or not caught up) yet
         // before it destroys the client's copy and streams its own. "0" restores the immediate fallback.
         ["handover.voxelCarryWaitSeconds"] = "10",
+        // SE-2534: clients running OctahedronMod keep their generated planets and get only the edited 16^3 regions
+        // within voxelRegions.range metres (0 = the world's sync distance), at most voxelRegions.bytesPerSecond each,
+        // instead of the whole saved storage on the reliable channel. "false" sends every client the vanilla payload.
+        ["voxelRegions.enabled"] = "true",
+        ["voxelRegions.range"] = "0",
+        ["voxelRegions.bytesPerSecond"] = "131072",
         // T-0388: a recovery that loads none of its saves' entities (all live elsewhere or stale) releases the empty
         // partition unowned once its empty Final is catalogued, and the registry reaps the row. "false" restores
         // holding it, unreported, until the node's drain releases it.
@@ -511,6 +561,10 @@ public static class ClusterConfig
         // its Final captured after the last one. "inline" restores creating every entity in the load frame.
         ["recovery.mode"] = "staged",
         ["recovery.activatePerFrame"] = "8",
+        // SE-2432, staged recovery only: "true" freezes each slice's entities as a handover import does and thaws them
+        // together after the last slice, so nothing simulates beside a missing neighbor (a ship on a pad in a later
+        // slice fell, a gear on rock unlocked). "false" restores simulating each slice from its own frame.
+        ["recovery.freeze"] = "true",
         // SE-1317: POST /cluster/grid-delete refuses a grid for this long after its handover commit or recovery load,
         // while its links re-form (T-0254's 60 s). Not the trash's 300 s recovery grace: an offline wake is a recovery
         // load and the woken partition goes offline again before that ends. A bench sets a few seconds.
@@ -710,17 +764,22 @@ public static class ClusterConfig
         "offline.wakeOverloadRatio",
         "npc.visitRadius",
         "npc.gapRemovalFactor",
+        "npc.installationVisitRadius",
         "cleanup.unownedVisitRadius",
         "cleanup.wreckAggressiveSimSpeed",
         "cleanup.wreckTouchMeters",
+        "bridge.nodeSimSpeed",
+        "bridge.playerRadius",
     };
 
     // #1379: comma lists of faction tags (letters, digits, '-' and '_'); order is kept, blanks dropped, empty allowed.
-    // #1390: and of component subtype ids, which have the same shape.
+    // #1390: and of component subtype ids, which have the same shape. SE-2480: and of block subtype ids.
     private static readonly HashSet<string> FactionTags = new HashSet<string>
     {
         "npc.sweepKeepFactions",
         "cleanup.wreckCheapComponents",
+        "cleanup.unownedStaticKeepBlocks",
+        "bridge.removeFactions",
     };
 
     internal static string Normalize(string key, string value)

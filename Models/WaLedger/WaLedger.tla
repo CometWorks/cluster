@@ -26,20 +26,20 @@ CONSTANTS
     MaxFailOpen,    \* answers the WA sends without the journal append (fail-open)
     MaxTimeouts,    \* blocking calls that give up before the answer (5 s in the code)
     Pipelined,      \* TRUE: several outbox entries in flight (SE-2204, not built). FALSE: one
-    SaveOnGwRestart \* TRUE: proposed fix, see README finding F5. FALSE: main.
+    Rejournal       \* TRUE: main since SE-2414, the WA appends again what a new Gateway lost. FALSE: before
 
 ASSUME /\ OpsPerNode \in Nat /\ Mode \in {"Sync", "Async"}
        /\ Kinds \subseteq {"Change", "Trade", "Saga"}
        /\ Start \in Nat /\ Price \in Nat \ {0}
        /\ MaxNodeCrashes \in Nat /\ MaxWaCrashes \in Nat /\ MaxFailOpen \in Nat
        /\ MaxTimeouts \in Nat
-       /\ Pipelined \in BOOLEAN /\ SaveOnGwRestart \in BOOLEAN
+       /\ Pipelined \in BOOLEAN /\ Rejournal \in BOOLEAN
        /\ MaxWaSwaps \in Nat /\ MaxGwCrashes \in Nat
 
 VARIABLES
     wa,             \* the WA's memory: balances, store debt and the command ledger
     waSave,         \* the newest recoverable global save: a copy of wa
-    journal,        \* the Gateway's journal of the commands answered since that save (its memory)
+    journal,        \* the commands journaled since that save; gw: the Gateway holds the entry
     ver,            \* the WA's banking version; never repeats (the generation is its high half)
     msgs,           \* commands sent to the WA; never removed (late, duplicated, reordered)
     resp,           \* answers sent to the nodes; never removed
@@ -90,6 +90,9 @@ Effect(w, req) ==
 \* GlobalCommandLedger: the result kept under the operation id.
 Record(w, m, ok) == [w EXCEPT !.led[<<m.op, m.leg>>] = IF ok THEN m.req ELSE "no"]
 
+AtGateway(j) == [i \in DOMAIN j |-> [j[i] EXCEPT !.gw = TRUE]]
+LostByGateway(j) == [i \in DOMAIN j |-> [j[i] EXCEPT !.gw = FALSE]]
+
 Answer(m, ok) == resp' = resp \cup {[op |-> m.op, leg |-> m.leg, ok |-> ok]}
 
 \* ReceiveAtAuthority: runs a command once under its operation id, appends it to the journal and
@@ -110,8 +113,12 @@ WaHandle(m, failOpen) ==
                      THEN /\ failOpens < MaxFailOpen
                           /\ failOpens' = failOpens + 1
                           /\ UNCHANGED journal
-                     ELSE /\ journal' = Append(journal, [op |-> m.op, leg |-> m.leg, req |-> m.req,
-                                                         ok |-> ok])
+                     \* SE-2414: an append to a Gateway the WA has not appended to before is
+                     \* refused (412), and the WA appends every entry since its save again in
+                     \* the same batch.
+                     ELSE /\ journal' = Append(AtGateway(journal),
+                                               [op |-> m.op, leg |-> m.leg, req |-> m.req,
+                                                ok |-> ok, gw |-> TRUE])
                           /\ UNCHANGED failOpens
                /\ Answer(m, ok)
     /\ UNCHANGED <<waSwaps, gwCrashes, waSave, msgs, alive, kind, st, jr, q, rep, snapBal, applied,
@@ -138,12 +145,14 @@ Replay(w, j) ==
 
 \* The WA dies and its replacement restores the save and replays the journal. One step: while no
 \* WA runs, commands simply wait.
-WaCrash ==
+WaCrashStep ==
     /\ waCrashes < MaxWaCrashes
     /\ waCrashes' = waCrashes + 1
-    /\ wa' = Replay(waSave, journal)
+    /\ wa' = Replay(waSave, SelectSeq(journal, LAMBDA e : e.gw))
+    \* The entries only the dead WA held are gone with it.
+    /\ journal' = SelectSeq(journal, LAMBDA e : e.gw)
     /\ ver' = ver + 1
-    /\ UNCHANGED <<waSwaps, gwCrashes, waSave, journal, msgs, resp, alive, kind, st, jr, q, rep,
+    /\ UNCHANGED <<waSwaps, gwCrashes, waSave, msgs, resp, alive, kind, st, jr, q, rep,
                    snapBal, applied,
                    pend, held, rel, reported, nodeCrashes, failOpens, timeouts>>
 
@@ -161,16 +170,32 @@ WaSwap ==
                    held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
 
 \* The Gateway process is replaced without a Gateway swap (a crash, a plain restart). Its journal
-\* was in memory only (GlobalJournal.cs). The WA keeps appending to the new process. With the
-\* proposed fix the WA writes a global save when it sees the new Gateway instance.
+\* was in memory only (GlobalJournal.cs). Before SE-2414 the WA kept appending to the new process.
+\* Since then the WA still holds its entries since the save, and its next append (WaHandle) or the
+\* heartbeat that shows the new process (WaRejournal) brings them to it first; until then a
+\* replacement finds none of them.
 GwCrash ==
     /\ gwCrashes < MaxGwCrashes
     /\ gwCrashes' = gwCrashes + 1
-    /\ journal' = <<>>
-    /\ waSave' = IF SaveOnGwRestart THEN wa ELSE waSave
-    /\ UNCHANGED <<waSwaps, wa, ver, msgs, resp, alive, kind, st, jr, q, rep, snapBal, applied,
+    /\ journal' = IF Rejournal THEN LostByGateway(journal) ELSE <<>>
+    /\ UNCHANGED <<waSwaps, wa, waSave, ver, msgs, resp, alive, kind, st, jr, q, rep, snapBal, applied,
                    pend,
                    held, rel, reported, nodeCrashes, waCrashes, failOpens, timeouts>>
+
+\* SE-2414: the WA's heartbeat names the new Gateway process, and the WA appends its entries since
+\* the save to it again (GlobalCommandJournal.GatewaySeen, Rejournal).
+WaRejournal ==
+    /\ \E i \in DOMAIN journal : ~journal[i].gw
+    /\ journal' = AtGateway(journal)
+    /\ UNCHANGED <<waSwaps, gwCrashes, wa, waSave, ver, msgs, resp, alive, kind, st, jr, q, rep,
+                   snapBal, applied, pend, held, rel, reported, nodeCrashes, waCrashes, failOpens,
+                   timeouts>>
+
+\* Replaces WaCrash in the configurations that check SE-2414 apart from its window: the WA does
+\* not die between a Gateway restart and its next append (MainGatewayRestartWindow.cfg is that
+\* window: what the WA journaled before the restart is lost then, as when both die at once).
+WaCrash == WaCrashStep
+WaCrashOutsideGwWindow == (\A i \in DOMAIN journal : journal[i].gw) /\ WaCrashStep
 
 -----------------------------------------------------------------------------
 (* A node's game thread *)
@@ -455,6 +480,7 @@ Next ==
     \/ WaCrash
     \/ WaSwap
     \/ GwCrash
+    \/ WaRejournal
     \/ \E op \in Ops :
           \/ StartChangeSync(op) \/ SyncChangeAnswer(op) \/ SyncChangeTimeout(op)
           \/ StartChangeAsync(op) \/ StartTrade(op)
@@ -489,7 +515,7 @@ Marks == {"none", "no", "debit", "credit", "refund", "collect"}
 TypeOK ==
     /\ wa \in [bal : Int, payee : Nat, debt : Int, led : [Legs -> Marks]]
     /\ waSave \in [bal : Int, payee : Nat, debt : Int, led : [Legs -> Marks]]
-    /\ journal \in Seq([op : Ops, leg : LegNames, req : Reqs, ok : BOOLEAN])
+    /\ journal \in Seq([op : Ops, leg : LegNames, req : Reqs, ok : BOOLEAN, gw : BOOLEAN])
     /\ ver \in Nat
     /\ msgs \subseteq [op : Ops, leg : LegNames, req : Reqs]
     /\ resp \subseteq [op : Ops, leg : LegNames, ok : BOOLEAN]

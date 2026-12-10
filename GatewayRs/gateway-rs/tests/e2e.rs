@@ -258,6 +258,28 @@ fn a_direct_client_joins_attaches_relays_and_leaves() {
 /// A held join is re-asked every second while its client keeps resending the request, and dropped
 /// once the client gives up: accepting it minutes later made a session for nobody (P3-PLR-02,
 /// 2026-09-24: "Accepted client" then "disconnected: PeerNotFound" 2.5 min after the client left).
+/// SE-2409: a ClusterGateway that connects after a node link came up (the new process of a Gateway swap; gateway-rs and
+/// its links stay) sends EnsureLink for every node after its Hello and must hear that the link is up. The link's state
+/// used to go out only when it changed, so the new process saw every node unlinked and thawed its swap without them.
+#[test]
+fn ensure_link_on_a_connected_link_reports_it_again() {
+    let (_child, registry, _) = spawn_gateway("ensure-again", 5);
+    let mut node = UdpEndpoint::bind("127.0.0.1:0".parse().unwrap(), lnl_config()).unwrap();
+    let node_addr = node.local_addr().unwrap().to_string();
+    registry.send(types::ENSURE_LINK, 0, &json!({"endpoint": node_addr}));
+    let Event::ConnectionRequest { request, .. } = wait_event(&mut node, &mut [], "node-link request", |e| matches!(e, Event::ConnectionRequest { .. })) else {
+        unreachable!()
+    };
+    let now = Instant::now();
+    node.with(|endpoint, out| endpoint.accept(now, request, out)).unwrap();
+    let (_, link) = registry.expect_json(types::LINK_STATE, &mut [&mut node]);
+    assert_eq!(link["connected"].as_bool(), Some(true));
+
+    registry.send(types::ENSURE_LINK, 0, &json!({"endpoint": node_addr}));
+    let (_, again) = registry.expect_json(types::LINK_STATE, &mut [&mut node]);
+    assert_eq!((again["endpoint"].as_str(), again["connected"].as_bool()), (Some(node_addr.as_str()), Some(true)));
+}
+
 #[test]
 fn a_held_join_is_dropped_when_its_client_gives_up() {
     let (_child, registry, port) = spawn_gateway("e2e-hold", 300);
