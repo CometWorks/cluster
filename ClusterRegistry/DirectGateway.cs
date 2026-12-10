@@ -11269,7 +11269,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             HandoverCapture handover = await FencedCapture(
                 ClusterUrl(source, "capture") + fence + "&clients=" + clientList + presyncQuery,
                 partition,
-                DirectFetch(source, target)
+                DirectFetch(source, target),
+                CaptureAcrossRegions(sourceNode.Node)
             );
             // Every client must have come back with a view. A missing one would only surface at its
             // own adopt, after other clients are already on the target - too late to abort cleanly.
@@ -12048,14 +12049,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// claim of a layout it made a frame ago, a topology apply - and nothing is frozen yet (ClusterControlServer.Capture);
     /// that becomes a <see cref="RegistryApplyPendingRefusal"/>, which a requested move retries.
     /// </summary>
-    private async Task<HandoverCapture> FencedCapture(string url, ulong partition, bool keep)
+    /// <summary>SE-2577: whether a source's capture answer crosses the region link: its host's region (hosts file) is
+    /// not the Gateway's. Its address can't say (the one-host delay bench runs region nodes on loopback), and gzip on
+    /// a local handover only adds to the freeze.</summary>
+    internal bool CaptureAcrossRegions(string sourceNode) => RegionOfNode(sourceNode) != _options.Region;
+
+    private async Task<HandoverCapture> FencedCapture(string url, ulong partition, bool keep, bool gzip)
     {
-        // SE-2237: the source gzips its answer. Its network state is text, and raw the answer (27-30 KB on the delayed
-        // rig) outgrew the initial TCP window: the second half waited for the first ACKs, a round trip more across the
-        // region link (rig: 330 ms back instead of 110). SE-2577: asked of every source, its own host included; whether
-        // a source is across a link isn't known from its address (the one-host delay bench runs remote nodes on
-        // loopback), and gzip costs about a millisecond. A node without it answers plain.
-        url += "&encoding=gzip";
+        // SE-2237: a source across the region link gzips its answer. Its network state is text, and raw the answer
+        // (27-30 KB on the delayed rig) outgrew the initial TCP window: the second half waited for the first ACKs, a
+        // round trip more across the link (rig: 330 ms back instead of 110). A node without it answers plain.
+        if (gzip)
+            url += "&encoding=gzip";
         // SE-2237: the send time, against the node's capture_request receivedAtMs (both UTC).
         long sentAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Stopwatch watch = Stopwatch.StartNew();
@@ -12362,7 +12367,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     + (allowRemoteUse ? "&allowRemoteUse=true" : "")
                     + presyncQuery,
                 partition,
-                DirectFetch(source, target)
+                DirectFetch(source, target),
+                CaptureAcrossRegions(sourceNode.Node)
             );
             if (handover.ClientStates.Count != 0)
                 throw new InvalidDataException("Clientless capture included client state");
