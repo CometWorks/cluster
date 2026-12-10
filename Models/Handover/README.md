@@ -61,7 +61,7 @@ one partition.
 
 | Action | Meaning | Code |
 | --- | --- | --- |
-| `GwBegin` | Record the handover as Begun, ask the source to capture. Which partition moves where and when (balancing, co-location, no move of the lobby partition or of a partition whose offline row stands) is left open: any owned partition may move to any Active node | `GatewayRegistry.Begin`, `FencedCapture` |
+| `GwBegin` | Record the handover as Begun, ask the source to capture. Which partition moves where and when (balancing, co-location and its load-floor hold, no move of the lobby partition or of a partition whose offline row stands) is left open: any owned partition may move to any Active node | `GatewayRegistry.Begin`, `FencedCapture` |
 | `GwCaptured`, `GwPrepared` | Issue a grant, send prepare-import, then import | `IssueGrant`, `PostGranted`, `ImportWithFallback` |
 | `GwImported`, `GwCommit` | `Activate`, then `Commit`: the row moves to the target at generation + 1 | `GatewayRegistry.Activate`, `Commit` |
 | `GwTargetCommitted`, `GwReleased` | Target commit answered, source release answered, record finalized | `PostCommittedWithRetry`, `FinalizeReconciliation` |
