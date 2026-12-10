@@ -7,7 +7,7 @@
 (* This is Models/Handover/Handover.tla with the assumption "a node whose   *)
 (* lease lapsed has stopped" taken out: a node can be cut off from the     *)
 (* Gateway and run on (variables cut and stopped, actions Cut, Heal, Beat   *)
-(* and Fence409), and SelfFence switches on the fix of NodeLifecycle F1.   *)
+(* and Fence409), stopped by the self-fence of NodeLifecycle (SE-2340).   *)
 (* ../Handover/README.md maps the rest; README.md in this folder lists the *)
 (* changes.                                                                *)
 (***************************************************************************)
@@ -22,15 +22,13 @@ CONSTANTS
     LateImportFence,    \* TRUE: the SE-2235 fix (cluster PR 263). FALSE: main.
     RecoverReleases,    \* TRUE: proposed fix, see README finding F1. FALSE: main.
     CaptureFence,       \* TRUE: proposed fix, see README finding F2. FALSE: main.
-    MaxCuts,            \* cuts of a node's link to the Gateway in one behavior
-    SelfFence,          \* TRUE: a node stops simulating before its lease lapses (NodeLifecycle F1)
-    LapseIsFinal        \* TRUE: a lapsed lease is Dead at once, no renewal (NodeLifecycle F3)
+    MaxCuts             \* cuts of a node's link to the Gateway in one behavior
 
 ASSUME /\ MaxTransfers \in Nat /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat
        /\ MaxSpuriousFails \in Nat
        /\ LateImportFence \in BOOLEAN /\ RecoverReleases \in BOOLEAN
        /\ CaptureFence \in BOOLEAN
-       /\ MaxCuts \in Nat /\ SelfFence \in BOOLEAN /\ LapseIsFinal \in BOOLEAN
+       /\ MaxCuts \in Nat
 
 VARIABLES
     reg,            \* the Registry's durable state: ownership row, node rows, handover records
@@ -50,7 +48,7 @@ VARIABLES
     thawedEver,     \* history: transfers whose source thawed
     committedEver,  \* history: transfers the Registry committed
     cut,            \* node -> its link to the Gateway is cut: no request, no heartbeat, no answer
-    stopped,        \* node -> it stopped simulating by its own clock (SelfFence only)
+    stopped,        \* node -> it stopped simulating by its own clock (SE-2340)
     cuts            \* cuts used
 
 vars == <<reg, grants, gw, rc, alive, epoch, live, srcT, tgtT, msgs, resps,
@@ -102,7 +100,7 @@ Reply(m, ok) ==
 (* Nodes *)
 
 Frozen(n) == \E t \in T : srcT[n][t] = "captured"
-\* With SelfFence a node that is cut off stops by its own clock before its lease lapses
+\* A node that is cut off stops by its own clock before its lease lapses
 \* (NodeLifecycle, RegistryKnowsLive) and runs on only after an answered heartbeat (Beat).
 Simulating(n) == alive[n] /\ live[n] > 0 /\ ~Frozen(n) /\ ~stopped[n]
 
@@ -456,8 +454,11 @@ ReconcileStart(t, srcReach, tgtReach) ==
         discard == <<Call("discard", d, r.dstEpoch, r.gen)>>
         thaw == IF srcSt = "captured" \/ (CaptureFence /\ srcSt = "none")
                    THEN <<Call("thaw", s, r.srcEpoch, r.gen)>> ELSE <<>>
-        \* main thaws the frozen source of a committed handover whose target is lost (F1)
-        settleSource == IF RecoverReleases /\ r.state = "Committed" /\ srcSt = "captured"
+        \* main thaws the frozen source of a committed handover whose target is lost (F1). With
+        \* the fix (SourceCleanup, PR 308) it releases it when the record is committed or the row
+        \* is no longer the source's at the handover's generation.
+        settleSource == IF RecoverReleases /\ (r.state = "Committed" \/ ~genCurrent)
+                              /\ srcSt = "captured"
                            THEN <<Call("release", s, r.srcEpoch, r.gen)>> ELSE thaw
         todo == CASE act = "abort" ->
                         (IF discardOnAbort THEN discard ELSE <<>>) \o thaw
@@ -583,13 +584,13 @@ Expired(r, n) ==
                            ELSE @]
 
 \* The Registry's clock passes the lease of a node that stopped or is cut off. A node that runs
-\* and is reachable keeps its lease. With LapseIsFinal a lapsed lease is a Dead node at once, for
-\* every reader: there is no time between the lapse and the sweep.
+\* and is reachable keeps its lease. A lapsed lease is a Dead node at once, for every reader: there
+\* is no time between the lapse and the sweep (SE-2343, RequireNode refuses a lapsed lease).
 LeaseLapse(n) ==
     /\ ~alive[n] \/ cut[n]
     /\ reg.node[n].epoch = epoch[n] /\ reg.node[n].state = "Active" /\ reg.node[n].lease
-    /\ SetReg(IF LapseIsFinal THEN Expired(reg, n) ELSE [reg EXCEPT !.node[n].lease = FALSE])
-    /\ stopped' = [stopped EXCEPT ![n] = SelfFence /\ alive[n]]
+    /\ SetReg(Expired(reg, n))
+    /\ stopped' = [stopped EXCEPT ![n] = alive[n]]
     /\ UNCHANGED <<alive, epoch, live, srcT, tgtT, nextEpoch, nodeCrashes, gwCrashes, cut, cuts>>
     /\ EnvUnchanged
 
@@ -652,12 +653,12 @@ Heal(n) ==
 
 \* The ownership heartbeat of a node that was cut off is answered: a lapsed lease that was not
 \* swept yet is live again, a copy the Registry no longer has as the node's is closed (as in
-\* FencedPurge), and a node that had stopped by itself runs on. With LapseIsFinal there is no
-\* lapsed lease to renew: the node is Dead and Fence409 ends it.
+\* FencedPurge), and a node that had stopped by itself runs on. There is no lapsed lease to renew
+\* (SE-2343): the node is Dead and Fence409 ends it.
 Beat(n) ==
     /\ alive[n] /\ ~cut[n]
     /\ reg.node[n].epoch = epoch[n] /\ reg.node[n].state = "Active"
-    /\ IF reg.node[n].lease THEN stopped[n] ELSE ~LapseIsFinal
+    /\ reg.node[n].lease /\ stopped[n]
     /\ SetReg([reg EXCEPT !.node[n].lease = TRUE])
     /\ live' = [live EXCEPT ![n] =
                     IF ~Frozen(n) /\ reg.owner # [node |-> n, epoch |-> epoch[n], gen |-> @]

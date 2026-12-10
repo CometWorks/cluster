@@ -417,6 +417,22 @@ class ActualizerTest(Fixture):
         self.instance.actualize_step()           # back above both floors
         self.assertEqual(self.started, ["node-7"])
 
+    def test_a_launch_counts_the_size_of_the_node_it_starts(self):
+        # SE-2590: 18 GB available over a 16 GB floor passed, and the new node took the host under once it
+        # loaded; a guard stopping the youngest node then freed room for the next start, round after round.
+        self.registry.routes[("GET", "/admin/v1/node-control")] = envelope(
+            {"hosts": [host_view(ram=16 * 1024, disk=50 * 1024)], "nodes": []})
+        self.plan = [slot("node-7")]
+        with patch.object(self.instance, "_memory_available_mb", lambda: 18 * 1024), \
+                patch.object(self.instance, "_node_rss_mb", lambda: 5 * 1024, create=True):
+            summary = self.instance.actualize_step()
+        self.assertEqual((self.started, summary["refused"]), ([], ["node-7"]))
+        self.assertIn("5120 MB for the new node", self.observations()[-1]["failure"])
+        with patch.object(self.instance, "_memory_available_mb", lambda: 22 * 1024), \
+                patch.object(self.instance, "_node_rss_mb", lambda: 5 * 1024, create=True):
+            self.instance.actualize_step()
+        self.assertEqual(self.started, ["node-7"])
+
     def test_spawn_false_starts_nothing_but_still_stops(self):
         self.running.add("node-5")
         self.plan = [slot("node-7"), slot("node-5", desired=2, incumbent=2)]
@@ -447,6 +463,7 @@ class StartTest(Fixture):
     def start(self, instance):
         calls = []
         with patch.object(cluster, "RELAY", "internal"), patch.object(instance, "require_plugin_sdk"), \
+                patch.object(instance, "_start_storage"), \
                 patch.object(instance, "require_clean_run_root"), patch.object(instance, "_gateway_env", return_value={}), \
                 patch.object(instance, "_spawn", lambda name, argv, env, cwd=None: calls.append(("spawn", name))), \
                 patch.object(instance, "_warm_up", lambda warm: calls.append(("warm", warm.node_id))), \
@@ -501,7 +518,7 @@ class StartTest(Fixture):
     def test_an_explicit_node_selection_keeps_the_positional_start(self):
         instance = self.make(regular=2, spares=0)
         calls = []
-        with patch.object(cluster, "RELAY", "internal"), patch.object(instance, "require_plugin_sdk"), \
+        with patch.object(cluster, "RELAY", "internal"), patch.object(instance, "_start_storage"), patch.object(instance, "require_plugin_sdk"), \
                 patch.object(instance, "require_clean_run_root"), patch.object(instance, "_gateway_env", return_value={}), \
                 patch.object(instance, "_spawn", lambda *a, **k: None), \
                 patch.object(instance, "start_node", lambda node_id, allow_update=False: calls.append(node_id)):

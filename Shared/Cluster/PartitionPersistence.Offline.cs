@@ -460,6 +460,8 @@ internal sealed partial class PartitionPersistence
             && WreckageCleaner.BeforeOffline(best, this, "before offline", mayEmpty: true)
                 + BotShipCleaner.BeforeOffline(best, this, m_partitions)
                 == 0
+            // SE-2202: the freeze's WA clock sample comes first, off the game thread; the sweep runs again when it is in.
+            && AccountingClock.EnsureFresh(arrived: () => m_nextOfflineSweep = DateTime.MinValue)
         )
             BeginOffline(best, now);
     }
@@ -483,6 +485,8 @@ internal sealed partial class PartitionPersistence
             return "offlining";
         if (!owned.Contains(id))
             return "unowned";
+        if (id == ClusterRuntime.LobbyPartition)
+            return "lobby"; // SE-2413: the Gateway refuses it (lobby mode)
         if (m_apply.IsPending(id))
             return "registry"; // T-0354: its topology apply is unanswered
         if (partition.Members.Count == 0)
@@ -993,7 +997,17 @@ internal sealed partial class PartitionPersistence
                 case OfflineAnswer.Refused:
                     m_offlineRefused++;
                     m_offlineLastRefusal = detail;
-                    AbortOffline(transition, "the gateway refused: " + detail, failed: false);
+                    // SE-2338: a refusal that says this node is not the owner any more (a retry after a lost commit
+                    // answer, and the partition was loaded elsewhere meanwhile) closes the frozen copy: thawing it
+                    // would run the partition on two nodes until the next heartbeat purged this one.
+                    if (OfflineRefusal.Closes(detail))
+                        CloseOffline(
+                            transition,
+                            "the gateway refused and no longer records this node as the owner: "
+                                + detail
+                        );
+                    else
+                        AbortOffline(transition, "the gateway refused: " + detail, failed: false);
                     return;
                 default:
                     // Not a verdict: the registry may or may not have committed (a lost reply). The offer is
@@ -1074,24 +1088,8 @@ internal sealed partial class PartitionPersistence
 
     private void FinishOffline(OfflineTransition transition)
     {
-        m_offlining = null;
         ulong partition = transition.Partition;
-        // Hierarchy, not membership: a seated (offline, cryo) body must leave with its grid, never be
-        // ejected into a live top-level stray (see CloseWithHierarchy, T-0213).
-        CloseWithHierarchy(
-            MyEntities
-                .GetEntities()
-                .Where(entity =>
-                    transition.Members.Contains(entity.EntityId) && !entity.MarkedForClose
-                )
-        );
-        foreach (long member in transition.Members)
-            ClusterRuntime.ClearFrozen(member, transition.FreezeId);
-        m_partitions.Remove(partition);
-        ForgetOwnership(partition);
-        m_state.TryRemove(partition, out _);
-        m_offlineQuietSince.Remove(partition);
-        m_onlineSince.Remove(partition);
+        CloseOfflineCopy(transition);
         AntennaGraphService.RetainOffline(partition, transition.Antennas);
         Shared.Patches.MyProxyAntennaScanPatch.KeepThrottleWhenEmpty = true;
         m_offlineTaken++;
@@ -1114,6 +1112,44 @@ internal sealed partial class PartitionPersistence
                     CultureInfo.InvariantCulture
                 )
                 + "ms: Final catalogued, gateway committed, entities closed; no node hosts it now"
+        );
+    }
+
+    /// <summary>Closes the frozen members and forgets the partition: the registry has it offline, or no longer
+    /// records this node as its owner.</summary>
+    private void CloseOfflineCopy(OfflineTransition transition)
+    {
+        m_offlining = null;
+        ulong partition = transition.Partition;
+        // Hierarchy, not membership: a seated (offline, cryo) body must leave with its grid, never be
+        // ejected into a live top-level stray (see CloseWithHierarchy, T-0213).
+        CloseWithHierarchy(
+            MyEntities
+                .GetEntities()
+                .Where(entity =>
+                    transition.Members.Contains(entity.EntityId) && !entity.MarkedForClose
+                )
+        );
+        foreach (long member in transition.Members)
+            ClusterRuntime.ClearFrozen(member, transition.FreezeId);
+        m_partitions.Remove(partition);
+        ForgetOwnership(partition);
+        m_state.TryRemove(partition, out _);
+        m_offlineQuietSince.Remove(partition);
+        m_onlineSince.Remove(partition);
+    }
+
+    /// <summary>SE-2338: the registry refused the offer because another node owns the partition now, or its row is
+    /// another one. The Final is catalogued, so whoever loads the partition loads this content or newer: close the
+    /// stale copy as the lost-ownership purge would, never thaw it.</summary>
+    private void CloseOffline(OfflineTransition transition, string why)
+    {
+        CloseOfflineCopy(transition);
+        MyLog.Default?.WriteLineAndConsole(
+            "[ClusterPlugin] offline of partition "
+                + transition.Partition
+                + " abandoned, stale copy closed: "
+                + SecretRedactor.Redact(why)
         );
     }
 

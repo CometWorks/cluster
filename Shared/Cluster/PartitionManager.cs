@@ -950,7 +950,7 @@ internal sealed class PartitionManager
             evaluated.Select(partition =>
                 string.Format(
                     CultureInfo.InvariantCulture,
-                    "{{\"id\":{0},\"memberCount\":{1},\"anchored\":{2},\"fenced\":{12},\"fast\":{16},\"fastSpeed\":{17:R},\"sphere\":{{\"x\":{3:R},\"y\":{4:R},\"z\":{5:R},\"radius\":{6:R}}},\"maxMemberSpeed\":{7:R},\"pcu\":{10},\"estimatedSnapshotBytes\":{11},\"simLoadUs\":{14},\"clients\":[{8}],\"members\":[{9}],\"seated\":[{15}],\"memberSpheres\":[{13}],\"npc\":[{18}],\"remoteUsers\":[{19}],\"cost\":[{20}],\"bridge\":{21}}}",
+                    "{{\"id\":{0},\"memberCount\":{1},\"anchored\":{2},\"fenced\":{12},\"fast\":{16},\"fastSpeed\":{17:R},\"sphere\":{{\"x\":{3:R},\"y\":{4:R},\"z\":{5:R},\"radius\":{6:R}}},\"maxMemberSpeed\":{7:R},\"pcu\":{10},\"estimatedSnapshotBytes\":{11},\"simLoadUs\":{14},\"clients\":[{8}],\"members\":[{9}],\"seated\":[{15}],\"memberSpheres\":[{13}],\"npc\":[{18}],\"remoteUsers\":[{19}],\"owners\":[{20}],\"cost\":[{21}],\"bridge\":{22}}}",
                     partition.Id,
                     partition.Members.Count,
                     partition.Anchored.ToString().ToLowerInvariant(),
@@ -980,6 +980,7 @@ internal sealed class PartitionManager
                     remoteUsers.TryGetValue(partition.Id, out var users)
                         ? string.Join(',', users)
                         : string.Empty,
+                    OwnersJson(partition),
                     MemberCosts.TopJson(partition.Members, memberCosts, costTop),
                     BridgeJson(partition.Id)
                 )
@@ -1495,6 +1496,54 @@ internal sealed class PartitionManager
     /// <summary>The same estimate for a caller that already walked the members for their PCU.</summary>
     public static long EstimatedSnapshotBytes(Partition partition, int pcu) =>
         400L * pcu + 8_000L * partition.Members.Count + 2_000;
+
+    /// <summary>SE-2194/2195 (Plan/MultiRegion.md §6.1): how often a partition's owners are walked again.</summary>
+    private const long OwnersRefreshMs = 10_000;
+    private readonly Dictionary<ulong, (long At, string Json)> m_owners =
+        new Dictionary<ulong, (long At, string Json)>();
+
+    /// <summary>
+    /// SE-2195: the partition's top owners by PCU as <c>[steamId,pcu]</c> rows, at most 4, for the
+    /// balancer's region affinity: a grid's PCU counts for its first big owner (vanilla's majority
+    /// owner). NPC identities have no Steam id and are skipped. Cached for 10 s per partition, because
+    /// the report runs every second on the game thread and owners change slowly.
+    /// </summary>
+    private string OwnersJson(Partition partition)
+    {
+        long now = (long)ClusterRuntime.ClusterMilliseconds();
+        if (m_owners.TryGetValue(partition.Id, out var cached) && now - cached.At < OwnersRefreshMs)
+            return cached.Json;
+        if (m_owners.Count > 4 * Math.Max(m_partitions.Count, 64))
+            m_owners.Clear();
+        Dictionary<ulong, long> pcu = null;
+        foreach (long member in partition.Members)
+        {
+            if (
+                !MyEntities.TryGetEntityById(member, out MyEntity entity)
+                || entity is not MyCubeGrid grid
+                || grid.BigOwners.Count == 0
+                || MySession.Static?.Players == null
+            )
+                continue;
+            ulong steamId = MySession.Static.Players.TryGetSteamId(grid.BigOwners[0]);
+            if (steamId == 0)
+                continue;
+            pcu ??= new Dictionary<ulong, long>();
+            pcu[steamId] = pcu.TryGetValue(steamId, out long sum) ? sum + grid.BlocksPCU : grid.BlocksPCU;
+        }
+        string json =
+            pcu == null
+                ? string.Empty
+                : string.Join(
+                    ',',
+                    pcu.OrderByDescending(x => x.Value)
+                        .ThenBy(x => x.Key)
+                        .Take(4)
+                        .Select(x => string.Format(CultureInfo.InvariantCulture, "[{0},{1}]", x.Key, x.Value))
+                );
+        m_owners[partition.Id] = (now, json);
+        return json;
+    }
 
     /// <summary>Returns the partition's PCU and also hands it back through <paramref name="pcu"/>.</summary>
     private static int PcuOf(Partition partition, out int pcu) => pcu = Pcu(partition);

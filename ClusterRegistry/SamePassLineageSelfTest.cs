@@ -6,10 +6,10 @@ internal static partial class SelfTest
     /// T-0339: a split child that merges into a neighbour in the pass that made it (the children of a split
     /// carry the parent's age). Neither the child nor the neighbour is saved in between, so the member that
     /// moved is covered only through the lineage: the neighbour's cover reaches the child as a merge input, cut
-    /// at the merge's time, and the child's cover is its parent's save through the split. That walk needs the
-    /// split to be strictly EARLIER than the merge; the node stamps its changes that way
-    /// (PartitionMembership.NextChangeTime). The control stamps both with the same millisecond and must lose
-    /// the member - if it did not, this section would not be testing the ordering.
+    /// at the merge input's generation, and the child's cover is its parent's save through the split. SE-2332: the
+    /// walk orders the two by generation, so it no longer needs the node to stamp the split strictly earlier than
+    /// the merge (PartitionMembership.NextChangeTime): the same millisecond, and a merge stamped before the split,
+    /// give the same covers.
     /// </summary>
     private static void TestLineageSamePass()
     {
@@ -86,9 +86,10 @@ internal static partial class SelfTest
             }
         }
         string later = Run(201),
-            tied = Run(200);
+            tied = Run(200),
+            reversed = Run(199);
         Console.WriteLine(
-            $"lineage-same-pass: merge 1 ms after the split: {later}; at the same millisecond (control): {tied}"
+            $"lineage-same-pass: merge 1 ms after the split: {later}; at the same millisecond: {tied}; 1 ms before: {reversed}"
         );
         Check(
             later == "2:* + 1:901 | 1:900",
@@ -96,9 +97,8 @@ internal static partial class SelfTest
                 + later
         );
         Check(
-            tied == "2:* | 1:900",
-            "control: at an equal time the walk does not see the split (the defect the node's strictly increasing change times avoid): "
-                + tied
+            tied == later && reversed == later,
+            $"SE-2332: the covers must not depend on the stamps: at the same millisecond {tied}, stamped before the split {reversed}"
         );
     }
 }
