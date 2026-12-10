@@ -248,9 +248,8 @@ internal static class DockHandoverRoutes
         lockedGear.LockMode = SpaceEngineers.Game.ModAPI.Ingame.LandingGearMode.Locked;
         lockedGear.AttachedEntityId = sectorId;
         lockedGear.GearPivotPosition = Vector3.Zero;
-        lockedGear.OtherPivot = new CompressedPositionOrientation(
-            Matrix.CreateTranslation((Vector3)(surface - sectorCenter))
-        );
+        Matrix otherPivot = Matrix.CreateTranslation((Vector3)(surface - sectorCenter));
+        lockedGear.OtherPivot = new CompressedPositionOrientation(ref otherPivot);
         var grid = (MyCubeGrid)builder.Build();
         int clustersAfterAdd = MyPhysics.Clusters.m_clusters.Count;
         var gear = grid.GetFatBlocks<MyLandingGear>().First();
