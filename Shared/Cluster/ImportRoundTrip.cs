@@ -1007,6 +1007,50 @@ internal static class ImportRoundTrip
         // warhead) keeps IsCountingDown with CountdownMs at -1 or another value under 1000, so its import restarts
         // from 1000, as a world reload does (octahedron-test 2026-11-06, partition 4494: six NPC drone warheads,
         // "-1 != 984"). Model the clamp on both sides; the import's own ticks are WarheadClockEpsilon.
+        // SE-2606. A block group names its members by position only, and MyBlockGroup.GetObjectBuilder writes every member
+        // of the terminal system's group, including blocks of other grids docked by connector or rotor. MyBlockGroup.Init
+        // keeps only the positions it finds a terminal block at on this grid, so a foreign member drops out of this grid's
+        // copy on every load, as on a world reload; the docked grid's own copy of the group keeps it (octahedron-test
+        // 2026-12-10: Kosher Moon Base "Strike" lost the connector of the drone CCP LSD 3 at -1,7,-24, 12 failed Moon
+        // handovers). Keep the positions where this grid has a block.
+        foreach (XElement groups in document.Descendants("BlockGroups").ToArray())
+        {
+            if (groups.Parent?.Element("CubeBlocks") is not { } cubeBlocks)
+                continue;
+            var positions = cubeBlocks
+                .Elements()
+                .Select(block => block.Element("Min"))
+                .Select(min =>
+                    (
+                        (int?)min?.Attribute("x") ?? 0,
+                        (int?)min?.Attribute("y") ?? 0,
+                        (int?)min?.Attribute("z") ?? 0
+                    )
+                )
+                .ToHashSet();
+            groups
+                .Elements("MyObjectBuilder_BlockGroup")
+                .Elements("Blocks")
+                .Elements("Vector3I")
+                .Where(position =>
+                    !positions.Contains(
+                        (
+                            (int?)position.Element("X") ?? 0,
+                            (int?)position.Element("Y") ?? 0,
+                            (int?)position.Element("Z") ?? 0
+                        )
+                    )
+                )
+                .Remove();
+        }
+        // SE-2606. A toolbar's SelectedSlot is staged on load: MyToolbar.Init puts it in StagedSelectedSlot and
+        // GetObjectBuilder writes m_selectedSlot, which only MyToolbar.Update sets from the staged value, so a frozen
+        // import re-emits nil for a cockpit whose slot was 0 (the same partition, cockpit 72057625864381829). It is the
+        // pilot's highlighted slot, nothing a handover has to restore.
+        document
+            .Descendants("SelectedSlot")
+            .Where(slot => slot.Parent?.Name.LocalName.EndsWith("Toolbar") == true)
+            .Remove();
         // SE-1153. A block group with no blocks does not survive a load: MyCubeGrid.AddGroup skips a group builder
         // whose Blocks list is empty, and GetObjectBuilder writes only the groups the grid holds, so the target
         // re-emits the grid without it (octahedron-test 2026-11-06, partition 4925: an empty "Railguns" group on two

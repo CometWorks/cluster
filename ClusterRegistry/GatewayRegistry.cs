@@ -5666,12 +5666,59 @@ internal sealed partial class GatewayRegistry : IDisposable
     }
 
     /// <summary>SE-1185: a lineage that retires a blocked input ends the block, which otherwise kept the retired row
-    /// in the summary listing for good.</summary>
-    private void ClearRetiredHandoverBlocksLocked(PartitionVersion[] inputs)
+    /// in the summary listing for good. SE-2606: unless an output still holds a residual entity the block names - then
+    /// the block moves to that output with its attempts and backoff. Clearing it there let the balancer pin the same
+    /// doomed import again after every trader ride off the Moon (octahedron-test 0.3.64, 2026-12-10).</summary>
+    private void ClearRetiredHandoverBlocksLocked(
+        PartitionVersion[] inputs,
+        LineageKind kind,
+        ulong[] outputIds,
+        Dictionary<ulong, long[]>? members
+    )
     {
         foreach (PartitionVersion input in inputs)
-            if (IsRetired(input.Partition))
-                ClearHandoverBlockLocked(input.Partition, "retired");
+        {
+            if (!IsRetired(input.Partition))
+                continue;
+            if (
+                _state.HandoverBlocks.TryGetValue(input.Partition, out HandoverBlockRecord? block)
+                && block.Entities is { Length: > 0 } entities
+                && outputIds.FirstOrDefault(output =>
+                    kind == LineageKind.Merge
+                    || members != null
+                        && members.TryGetValue(output, out long[]? kept)
+                        && kept.Intersect(entities).Any()
+                )
+                    is var successor
+                        and not 0
+            )
+            {
+                _state.HandoverBlocks.Remove(input.Partition);
+                CarryHandoverBlockLocked(block, successor);
+                continue;
+            }
+            ClearHandoverBlockLocked(input.Partition, "retired");
+        }
+    }
+
+    /// <summary>SE-2606: moves a retired partition's block to <paramref name="successor"/>. A block the successor already
+    /// has keeps going as the longer episode of the two, and names the residual entities of both.</summary>
+    private void CarryHandoverBlockLocked(HandoverBlockRecord block, ulong successor)
+    {
+        HandoverBlockRecord carried = block with { Partition = successor };
+        if (_state.HandoverBlocks.TryGetValue(successor, out HandoverBlockRecord? existing))
+        {
+            HandoverBlockRecord longer = existing.Attempts >= block.Attempts ? existing : carried;
+            longer.Entities = (existing.Entities ?? []).Union(block.Entities ?? []).ToArray();
+            longer.FirstAbort =
+                existing.FirstAbort < block.FirstAbort ? existing.FirstAbort : block.FirstAbort;
+            carried = longer;
+        }
+        _state.HandoverBlocks[successor] = carried;
+        Console.WriteLine(
+            $"handover block carried partition={block.Partition}->{successor} by=retired: residual entity still in it; "
+                + $"signature={carried.Signature} attempts={carried.Attempts}"
+        );
     }
 
     /// <summary>How often <see cref="SweepHandoverBlocks"/> runs. A test sets it to seconds.</summary>
@@ -6012,7 +6059,12 @@ internal sealed partial class GatewayRegistry : IDisposable
             }
             _state.Lineage.Add(record);
             IndexLineage(record);
-            ClearRetiredHandoverBlocksLocked(inputs);
+            ClearRetiredHandoverBlocksLocked(
+                inputs,
+                kind,
+                outputs.Select(x => x.Partition).ToArray(),
+                members
+            );
             // A recorded lineage retires its inputs just as surely as ApplyLineage does, so it
             // must repair client state the same way - this path (the rotator's retire-empty
             // merge) used to leave any placement naming an input pointing at a partition that
@@ -6185,7 +6237,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             // keep the attempt count, and a repeat abort re-blocks immediately at the escalated backoff.
             // SE-1134: only if the residual's entity has left the partition. Alpha Station (partition 4728, an open
             // maintenance panel) had its backoff released by a trader shuttle's split, and the next pin froze Alpha again.
-            ClearRetiredHandoverBlocksLocked(inputs);
+            ClearRetiredHandoverBlocksLocked(inputs, kind, outputIds, members);
             foreach (ulong changed in inputs.Select(x => x.Partition).Concat(outputIds).Distinct())
                 if (ResidualStays(changed, kind, outputIds, members) is { } entity)
                     Console.WriteLine(

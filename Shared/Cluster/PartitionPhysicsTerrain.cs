@@ -11,44 +11,54 @@ namespace ClusterPlugin;
 internal static class PartitionPhysicsTerrain
 {
     // The voxel pruning tree contains the planet even before the game generates its collision tiles.
-    internal static bool CanUseSeparateWorld(BoundingBoxD bounds)
+    internal static bool CanUseSeparateWorld(BoundingBoxD bounds) => Refusal(bounds, out _) == null;
+
+    // Why a box can't have a world of its own, or null when it can.
+    internal static string Refusal(BoundingBoxD bounds, out MyVoxelBase voxel)
     {
+        voxel = null;
         var pruning = MyGamePruningStructure.Instance;
         if (pruning == null || !bounds.Valid || !bounds.Min.IsValid() || !bounds.Max.IsValid())
-            return false;
+            return "invalid_bounds";
         if (!pruning.AnyVoxelMap(ref bounds))
-            return true;
+            return null;
 
         var voxels = new List<MyVoxelBase>();
         pruning.GetVoxelMaps(ref bounds, voxels);
-        foreach (MyVoxelBase voxel in voxels)
+        foreach (MyVoxelBase candidate in voxels)
         {
-            if (voxel.Closed)
+            if (candidate.Closed)
                 continue;
-            if (voxel is MyPlanet planet)
+            voxel = candidate;
+            if (candidate is MyPlanet planet)
             {
+                // Not ContentChanged: any edit sets it for good, so an edited planet would refuse
+                // its whole storage cube, far beyond its surface (SE-2580).
                 double radius = planet.MaximumRadius;
                 if (
                     !(radius > 0)
                     || double.IsInfinity(radius)
-                    || planet.BeforeContentChanged
-                    || planet.ContentChanged
                     || bounds.DistanceSquared(planet.PositionComp.GetPosition()) <= radius * radius
-                    || CanContainSavedEdits(planet, bounds)
                 )
-                    return false;
+                    return "planet_radius";
+                if (planet.BeforeContentChanged)
+                    return "planet_editing";
+                if (CanContainEdits(planet, bounds))
+                    return "planet_edits";
             }
-            else if (voxel.PositionComp.WorldAABB.Intersects(bounds))
+            else if (candidate.PositionComp.WorldAABB.Intersects(bounds))
             {
-                return false;
+                return "asteroid";
             }
         }
-        return true;
+        voxel = null;
+        return null;
     }
 
-    private static bool CanContainSavedEdits(MyPlanet planet, BoundingBoxD bounds)
+    private static bool CanContainEdits(MyPlanet planet, BoundingBoxD bounds)
     {
-        // The procedural radius does not cover material placed outside it and saved in the octree.
+        // The procedural radius does not cover material placed outside it. Edits reach the octree
+        // in the same call (the storage write cache is a debug option), so this sees them at once.
         if (!planet.GetContainedVoxelCoords(ref bounds, out var min, out var max))
             return false;
         var voxels = new BoundingBoxI(min, max);
