@@ -1205,7 +1205,7 @@ internal sealed partial class ClusterControlServer
                     throw new InvalidOperationException(
                         "shutdown-notice is sent at the World Authority"
                     );
-                bool accepted = ChatAuthorityPatch.SendFromControl(Sync.MyId, noticeText);
+                bool accepted = ChatAuthorityPatch.SendAnnouncement(noticeText);
                 Write(
                     context,
                     200,
@@ -2757,26 +2757,7 @@ internal sealed partial class ClusterControlServer
                             )
                             ?.Id
                         ?? 0;
-                    // T-0060: a seated character moved by position alone leaves the cockpit's m_pilot pointing
-                    // at it. The partitioner then splits the far-away character into its own partition and
-                    // hands it to the destination's owner, while the cockpit here keeps saving it as its
-                    // Pilot - one character id seated in two grids on two nodes (Pilot-029, w29), which the
-                    // handover validator rejects (T-0051). Leave the seat the way the game does first.
-                    long unseatedFrom = 0;
-                    if (moveCharacter.UsingEntity is MyShipController moveSeat)
-                    {
-                        unseatedFrom = moveSeat.EntityId;
-                        if (moveSeat is MyCockpit moveCockpit)
-                            moveCockpit.RemovePilot();
-                        if (moveCharacter.UsingEntity == moveSeat)
-                            moveCharacter.UsingEntity = null;
-                    }
-                    moveCharacter.PositionComp.SetPosition(new Vector3D(moveX, moveY, moveZ));
-                    if (moveCharacter.Physics != null)
-                    {
-                        moveCharacter.Physics.LinearVelocity = Vector3.Zero;
-                        moveCharacter.Physics.AngularVelocity = Vector3.Zero;
-                    }
+                    long unseatedFrom = MoveCharacter(moveCharacter, new Vector3D(moveX, moveY, moveZ));
                     MyLog.Default?.WriteLineAndConsole(
                         "[ClusterPlugin] teleport arbitrated client "
                             + moveClient
@@ -2812,38 +2793,7 @@ internal sealed partial class ClusterControlServer
                         }
                     );
                 });
-                // Partitioning.md §7.4: the character travels to the destination's owner. Register the
-                // directed-move intent so the co-location resolving the jump moves the character side
-                // instead of pricing the encounter. Best effort: without it the §7.5 chooser still
-                // co-locates, just possibly by pulling the destination partition here.
-                string intentGateway = Environment
-                    .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
-                    ?.TrimEnd('/');
-                if (!string.IsNullOrEmpty(intentGateway))
-                    try
-                    {
-                        using System.Net.Http.HttpClient intentClient = ClusterHttp.Client(
-                            TimeSpan.FromSeconds(5)
-                        );
-                        ClusterRuntime.AuthorizeRegistryClient(intentClient);
-                        intentClient
-                            .PostAsync(
-                                intentGateway + "/registry/teleport-intents?client=" + moveClient,
-                                null
-                            )
-                            .GetAwaiter()
-                            .GetResult()
-                            .EnsureSuccessStatusCode();
-                    }
-                    catch (Exception intentError)
-                    {
-                        MyLog.Default?.WriteLineAndConsole(
-                            "[ClusterPlugin] teleport intent registration failed client="
-                                + moveClient
-                                + " error="
-                                + SecretRedactor.Redact(intentError.Message)
-                        );
-                    }
+                RegisterTeleportIntent(moveClient);
                 Write(context, 200, "application/json", Encoding.UTF8.GetBytes(moveResult));
                 return;
             }
@@ -5246,8 +5196,40 @@ internal sealed partial class ClusterControlServer
             character.LinearVelocity = frozen.LinearVelocity;
     }
 
+    /// <summary>
+    /// SE-2250: a player whose character died less than 5 s before the capture. Vanilla starts the respawn from the
+    /// dead body's countdown (MyCharacter.UpdateRespawnAndLooting: KillPlayer tells the client it is dead, the client
+    /// asks to respawn, the node answers with the medical screen). The body stays here, in no partition (SE-1876), and
+    /// the client moves on without it, so the countdown ran out where the client no longer was and the player sat
+    /// without a character and without a medical screen (SE-2199 0.3.48 case 2/eu, 3+ minutes). The countdown ends
+    /// here instead, while the client is still on this node; its respawn request follows it to the node it ends on.
+    /// Game thread.
+    /// </summary>
+    internal static bool FinishPendingDeath(ulong client)
+    {
+        if (
+            !MySession.Static.Players.TryGetPlayerBySteamId(client, out MyPlayer player)
+            || player.Character is not { IsDead: true } body
+            || body.CurrentRespawnCounter <= 0
+        )
+            return false;
+        float left = body.CurrentRespawnCounter;
+        body.DeactivateRespawn();
+        MySession.Static.Players.KillPlayer(player);
+        Log(
+            "client-view export finished a pending death client="
+                + client
+                + " body="
+                + body.EntityId
+                + " countdownLeft="
+                + left.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)
+        );
+        return true;
+    }
+
     private static string ExportClientState(ulong client, HashSet<long> members)
     {
+        FinishPendingDeath(client);
         ClientHandoverState snapshot = ReplicationServerPatch.Export(client, members);
         snapshot.MirrorHeld = RemotePlayerMirrorService.HeldBy(client); // SE-1192
         AdminPlayerMarkers.Withdraw(client); // SE-1596
@@ -7070,6 +7052,69 @@ internal sealed partial class ClusterControlServer
     private static void WriteText(HttpListenerContext context, int status, string text)
     {
         Write(context, status, "text/plain", System.Text.Encoding.UTF8.GetBytes(text));
+    }
+
+    /// <summary>
+    /// Moves a character by position, the way /cluster/teleport and !lobby do; game thread. Returns the seat it left, 0
+    /// for none. T-0060: a seated character moved by position alone leaves the cockpit's m_pilot pointing at it. The
+    /// partitioner then splits the far-away character into its own partition and hands it to the destination's owner,
+    /// while the cockpit here keeps saving it as its Pilot - one character id seated in two grids on two nodes
+    /// (Pilot-029, w29), which the handover validator rejects (T-0051). Leave the seat the way the game does first.
+    /// </summary>
+    internal static long MoveCharacter(MyCharacter character, Vector3D position)
+    {
+        long unseatedFrom = 0;
+        if (character.UsingEntity is MyShipController seat)
+        {
+            unseatedFrom = seat.EntityId;
+            if (seat is MyCockpit cockpit)
+                cockpit.RemovePilot();
+            if (character.UsingEntity == seat)
+                character.UsingEntity = null;
+        }
+        if (character.IsOnLadder)
+            character.GetOffLadder();
+        character.PositionComp.SetPosition(position);
+        if (character.Physics != null)
+        {
+            character.Physics.LinearVelocity = Vector3.Zero;
+            character.Physics.AngularVelocity = Vector3.Zero;
+        }
+        return unseatedFrom;
+    }
+
+    /// <summary>
+    /// Partitioning.md §7.4: after a teleport the character travels to the destination's owner. Registers the
+    /// directed-move intent so the co-location resolving the jump moves the character side instead of pricing the
+    /// encounter. Best effort, off the game thread: without it the §7.5 chooser still co-locates, just possibly by
+    /// pulling the destination partition here.
+    /// </summary>
+    internal static void RegisterTeleportIntent(ulong client)
+    {
+        string intentGateway = Environment
+            .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
+            ?.TrimEnd('/');
+        if (string.IsNullOrEmpty(intentGateway))
+            return;
+        try
+        {
+            using System.Net.Http.HttpClient intentClient = ClusterHttp.Client(TimeSpan.FromSeconds(5));
+            ClusterRuntime.AuthorizeRegistryClient(intentClient);
+            intentClient
+                .PostAsync(intentGateway + "/registry/teleport-intents?client=" + client, null)
+                .GetAwaiter()
+                .GetResult()
+                .EnsureSuccessStatusCode();
+        }
+        catch (Exception intentError)
+        {
+            MyLog.Default?.WriteLineAndConsole(
+                "[ClusterPlugin] teleport intent registration failed client="
+                    + client
+                    + " error="
+                    + SecretRedactor.Redact(intentError.Message)
+            );
+        }
     }
 
     private static void Write(

@@ -9,7 +9,8 @@ internal static partial class SelfTest
     /// out of the table the nodes poll, and a row without them is listed as missing until a node fills it in from the Final,
     /// which only counts for the save the row is at. SE-2021: the grids' block-limit usage, summed per builder, is in the table
     /// the nodes poll, for the World Authority's PCU ledger; a row frozen before the offers carried it is missing until a node
-    /// reads the usage from the Final, which keeps the row's other facts.
+    /// reads the usage from the Final, which keeps the row's other facts. SE-2477: the same for the safe zones that were on, for
+    /// the World Authority's safe zone ledger.
     /// </summary>
     private static void TestOfflineGrids()
     {
@@ -23,9 +24,9 @@ internal static partial class SelfTest
         // The node's offline offer (OfflineGridRows.Rows: anonymous objects)
         const string offer =
             "{\"Partition\":7,\"X\":0,\"Y\":0,\"Z\":0,\"Radius\":10,\"Members\":[144115188075855873,5],\"Grids\":["
-            + "{\"id\":144115188075855873,\"n\":\"Base\",\"l\":true,\"s\":true,\"b\":12,\"x\":1.5,\"y\":2,\"z\":3,\"o\":[1000,2000],\"m\":2500.5,\"g\":5,\"f\":true,\"p\":false,\"t\":true,"
-            + "\"u\":[{\"i\":1000,\"p\":9000,\"b\":10,\"t\":{\"OmniArcTools\":2}},{\"i\":2000,\"p\":20,\"b\":2,\"t\":null}]},"
-            + "{\"id\":5,\"n\":\"Ship\",\"l\":false,\"s\":false,\"b\":3,\"x\":4,\"y\":5,\"z\":6,\"o\":[],\"u\":[{\"i\":1000,\"p\":300,\"b\":3,\"t\":{\"OmniArcTools\":1}}]}]}";
+            + "{\"id\":144115188075855873,\"n\":\"Base\",\"l\":true,\"s\":true,\"b\":12,\"x\":1.5,\"y\":2,\"z\":3,\"o\":[1000,2000],\"m\":2500.5,\"g\":5,\"mg\":144115188075855873,\"f\":true,\"p\":false,\"t\":true,"
+            + "\"u\":[{\"i\":1000,\"p\":9000,\"b\":10,\"t\":{\"OmniArcTools\":2}},{\"i\":2000,\"p\":20,\"b\":2,\"t\":null}],\"sz\":[{\"i\":44,\"o\":1000,\"b\":2000}]},"
+            + "{\"id\":5,\"n\":\"Ship\",\"l\":false,\"s\":false,\"b\":3,\"x\":4,\"y\":5,\"z\":6,\"o\":[],\"u\":[{\"i\":1000,\"p\":300,\"b\":3,\"t\":{\"OmniArcTools\":1}}],\"sz\":[]}]}";
         OfflineRequest request = JsonSerializer.Deserialize<OfflineRequest>(offer, nodeJson)!;
         Check(
             request.Grids
@@ -40,11 +41,19 @@ internal static partial class SelfTest
                         Owners: [1000, 2000],
                         MassKg: 2500.5,
                         Group: 5,
+                        Mechanical: 144115188075855873,
                         Functional: true,
                         Powered: false,
                         Station: true
                     },
-                    { Id: 5, Large: false, Owners: [], MassKg: null, Powered: null },
+                    {
+                        Id: 5,
+                        Large: false,
+                        Owners: [],
+                        MassKg: null,
+                        Powered: null,
+                        Mechanical: null
+                    },
                 ],
             "the offer's rows bind, the 64-bit entity id exactly"
         );
@@ -56,6 +65,11 @@ internal static partial class SelfTest
                 ]
                 && types["OmniArcTools"] == 2,
             "the offer's usage binds"
+        );
+        Check(
+            request.Grids[0].SafeZones is [{ Block: 44, Owner: 1000, Builder: 2000 }]
+                && request.Grids[1].SafeZones is [],
+            "the offer's safe zones bind"
         );
 
         string directory = Path.Combine(
@@ -125,8 +139,19 @@ internal static partial class SelfTest
 
                 OfflineGridsAnswer mine = registry.OfflineGrids(2000);
                 Check(
-                    mine is { Unknown: 1, Grids: [{ Partition: 7, Grid.Name: "Base" }] },
-                    "one owner's grid, and the row not known yet counted"
+                    mine
+                        is {
+                            Unknown: 1,
+                            Grids: [
+                                {
+                                    Partition: 7,
+                                    Grid:
+                                    { Name: "Base", Group: 5, Mechanical: 144115188075855873 },
+                                },
+                            ]
+                        }
+                        && JsonSerializer.Serialize(mine).Contains("\"mg\":144115188075855873"),
+                    "one owner's grid with its physical and mechanical group, and the row not known yet counted"
                 );
                 Check(
                     registry.OfflineGrids(null).Grids.Length == 2
@@ -153,6 +178,14 @@ internal static partial class SelfTest
                         && sum["OmniArcTools"] == 3,
                     "the table has each row's usage summed per builder, null while not known"
                 );
+                Check(
+                    registry.OfflinePartitions(0).Partitions
+                        is [
+                            { SafeZones: [{ Block: 44, Owner: 1000, Builder: 2000 }] },
+                            { SafeZones: null },
+                        ],
+                    "the table has each row's safe zones, null while not known"
+                );
 
                 Check(
                     registry.OfflineGridsMissing(0, 5) is [{ Partition: 8 }],
@@ -172,7 +205,8 @@ internal static partial class SelfTest
                     0,
                     0,
                     [2000],
-                    Usage: [new OfflineUsage(2000, 50, 1)]
+                    Usage: [new OfflineUsage(2000, 50, 1)],
+                    SafeZones: []
                 );
                 Check(
                     !registry.SetOfflineGrids(new OfflineGridsRequest(8, old, 2, [read])),
@@ -220,8 +254,14 @@ internal static partial class SelfTest
                         Sequence = 1,
                         Grids =
                         [
-                            .. request.Grids.Select(grid => grid with { Usage = null }),
-                            new OfflineGrid(77, "Gone", false, false, 1, 0, 0, 0, [], Usage: null),
+                            .. request.Grids.Select(grid =>
+                                grid with
+                                {
+                                    Usage = null,
+                                    SafeZones = null,
+                                }
+                            ),
+                            new OfflineGrid(77, "Gone", false, false, 1, 0, 0, 0, []),
                         ],
                     }
                 );
@@ -229,8 +269,8 @@ internal static partial class SelfTest
                 Check(
                     registry.OfflineGridsMissing(0, 5) is [{ Partition: 9 }]
                         && registry.OfflinePartitions(0).Partitions[^1]
-                            is { Partition: 9, Usage: null },
-                    "a row whose grids lack usage is missing"
+                            is { Partition: 9, Usage: null, SafeZones: null },
+                    "a row whose grids lack usage and safe zones is missing"
                 );
                 OfflineGrid[] final =
                 [
@@ -244,15 +284,22 @@ internal static partial class SelfTest
                         0,
                         0,
                         [1000],
-                        Usage: [new OfflineUsage(1000, 4000, 12)]
+                        Usage: [new OfflineUsage(1000, 4000, 12)],
+                        SafeZones: [new OfflineSafeZone(45, 1000, 1000)]
                     ),
-                    new(5, "Ship", false, false, 3, 0, 0, 0, [], Usage: []),
+                    new(5, "Ship", false, false, 3, 0, 0, 0, [], Usage: [], SafeZones: []),
                 ];
                 Check(
                     !registry.SetOfflineGrids(
                         new OfflineGridsRequest(9, older, 1, [final[0] with { Usage = null }])
                     ),
                     "a Final read without usage fills in nothing"
+                );
+                Check(
+                    !registry.SetOfflineGrids(
+                        new OfflineGridsRequest(9, older, 1, [final[0] with { SafeZones = null }])
+                    ),
+                    "a Final read without safe zones fills in nothing"
                 );
                 Check(
                     registry.SetOfflineGrids(new OfflineGridsRequest(9, older, 1, final)),
@@ -269,10 +316,10 @@ internal static partial class SelfTest
                                 Grid:
                                 { Name: "Base", MassKg: 2500.5, Station: true, Owners.Length: 2 }
                             },
-                            { Grid.Usage.Length: 0 },
-                            { Grid: { Id: 77, Usage.Length: 0 } },
+                            { Grid: { Usage.Length: 0, SafeZones.Length: 0 } },
+                            { Grid: { Id: 77, Usage.Length: 0, SafeZones.Length: 0 } },
                         ],
-                    "only the usage is filled in, the live facts stay, and a grid the Final lacks counts nothing"
+                    "only the usage and safe zones are filled in, the live facts stay, and a grid the Final lacks counts nothing"
                 );
                 Check(
                     registry.OfflinePartitions(revision)
@@ -280,12 +327,16 @@ internal static partial class SelfTest
                             Unchanged: false,
                             Partitions: [
                                 ..,
-                                { Partition: 9, Usage: [{ Builder: 1000, Pcu: 4000 }] },
+                                {
+                                    Partition: 9,
+                                    Usage: [{ Builder: 1000, Pcu: 4000 }],
+                                    SafeZones: [{ Block: 45, Owner: 1000 }],
+                                },
                             ]
                         }
                         && registry.OfflineGridsMissing(0, 5).Length == 0
                         && !registry.SetOfflineGrids(new OfflineGridsRequest(9, older, 1, final)),
-                    "the table changes with the usage, nothing is missing, and the first answer stays"
+                    "the table changes with the usage and safe zones, nothing is missing, and the first answer stays"
                 );
             }
             using (
@@ -298,15 +349,23 @@ internal static partial class SelfTest
             )
                 Check(
                     registry.OfflineGrids(2000) is { Unknown: 0, Grids.Length: 3 }
-                        && registry.OfflinePartitions(0).Partitions.All(row => row.Usage != null)
+                        && registry
+                            .OfflinePartitions(0)
+                            .Partitions.All(row => row.Usage != null && row.SafeZones != null)
                         && Directory
                             .GetFiles(directory, "*", SearchOption.AllDirectories)
                             .Select(File.ReadAllText)
                             .ToArray()
                             is { } stored
                         && stored.Any(text => text.Contains("\"u\""))
-                        && !stored.Any(text => text.Contains("\"Usage\"")),
-                    "the rows and their usage survive a registry reopen, the per-row sums aren't stored"
+                        && stored.Any(text => text.Contains("\"sz\""))
+                        && registry
+                            .OfflineGrids(1000)
+                            .Grids.Any(row => row.Grid.Mechanical == 144115188075855873)
+                        && !stored.Any(text =>
+                            text.Contains("\"Usage\"") || text.Contains("\"SafeZones\"")
+                        ),
+                    "the rows, their usage, mechanical groups and safe zones survive a registry reopen, the per-row sums aren't stored"
                 );
         }
         finally

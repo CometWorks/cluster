@@ -218,6 +218,8 @@ internal static partial class SelfTest
         ("managed-rotation", TestManagedRotation),
         ("managed-roll", TestManagedRoll),
         ("managed-standby", TestManagedStandby),
+        ("managed-roll-back", TestManagedRollBack),
+        ("managed-roll-gateway-only", TestManagedRollGatewayOnly),
         ("managed-removed-slots", TestManagedRemovedSlots),
         ("managed-configuration-drift", TestManagedConfigurationDrift),
         ("managed-restore", TestManagedRestore),
@@ -235,6 +237,7 @@ internal static partial class SelfTest
         ("global-route", TestGlobalRoute),
         ("wa-standby", TestStandby),
         ("gateway-swap", TestGatewaySwap),
+        ("thaw-disconnected-link", TestThawDisconnectedLink),
         ("client-placement", TestClientPlacement),
         ("plugin-persistence", TestPluginPersistence),
         ("admin-admission", TestAdminAdmission),
@@ -347,6 +350,7 @@ internal static partial class SelfTest
         ("voxel-reset", TestVoxelReset),
         ("voxel-compaction", TestVoxelCompaction),
         ("redeliver-policy", TestRedeliverPolicy),
+        ("standby-gives-up", TestStandbyGivesUp),
         ("save-sequence-after-rollback", TestSaveSequenceAfterRollback),
         ("save-sequence-collision", TestSaveSequenceCollision),
         ("global-save-stale", TestGlobalSaveStale),
@@ -7429,6 +7433,26 @@ internal static partial class SelfTest
                     && page.DroppedThrough == 2
                     && page.Entries[0].Order == 3
             );
+
+            // SE-2414: after a Gateway restart the WA appends its entries again and reports what it no longer held.
+            long next = 3 + GatewayRegistry.GlobalJournalCapacity;
+            AssertArgument(() =>
+                registry.AppendGlobalJournal(
+                    replacement.Node,
+                    replacement.Epoch,
+                    replacement.AuthorityGeneration,
+                    [Entry(next)],
+                    -1
+                )
+            );
+            registry.AppendGlobalJournal(
+                replacement.Node,
+                replacement.Epoch,
+                replacement.AuthorityGeneration,
+                [Entry(next)],
+                next - 1
+            );
+            Assert(registry.GlobalJournal(0).DroppedThrough == next - 1);
         }
         finally
         {

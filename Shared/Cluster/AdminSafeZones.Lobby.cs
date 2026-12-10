@@ -176,6 +176,10 @@ internal static partial class AdminSafeZones
             DeparturePolicyMessage,
             OnDeparturePolicy
         );
+        Sandbox.ModAPI.MyAPIUtilities.Static.RegisterMessageHandler(
+            LobbyRespawnMessage,
+            OnLobbyRespawn
+        );
     }
 
     private static void OnDeparturePolicy(object message) =>
@@ -305,6 +309,25 @@ internal static partial class AdminSafeZones
         }
     }
 
+    /// <summary>
+    /// The guest landing when this node serves the lobby station, for !lobby; null on any other node or when the
+    /// station has no working respawn block or free space near it. Game thread.
+    /// </summary>
+    internal static Vector3D? LocalLobbyLanding()
+    {
+        Lobby lobby;
+        lock (Gate)
+            lobby =
+                s_newest?.Generation == ClusterRuntime.AuthorityGeneration ? s_newest.Lobby : null;
+        return lobby != null
+            && TryZone(lobby, out var zone)
+            && s_spawnGrid is { IsStatic: true } grid
+            && grid.EntityId == lobby.Grid
+            && LobbySpawnPose(grid.EntityId) is { } spawn
+            ? LandingNear(spawn.Translation, zone)
+            : null;
+    }
+
     internal static bool InsideAccessLobby(MySafeZone zone, Vector3D current, Vector3D arrival) =>
         zone?.Contains(current) ?? Vector3D.DistanceSquared(current, arrival) < 4;
 
@@ -314,10 +337,15 @@ internal static partial class AdminSafeZones
         return free.HasValue && (zone == null || zone.Contains(free.Value)) ? free : null;
     }
 
-    private static void AcknowledgeTravel(Queued queued)
+    private static void AcknowledgeTravel(Queued queued, string response)
     {
         if (queued.Request.Op == "Travel" && s_travelDirectory != null)
             File.Delete(Path.Combine(s_travelDirectory, queued.OperationId + ".json"));
+        if (LobbyExits.TryGetValue(queued.Request.Player, out var exit) && exit.Travel == queued)
+            Sandbox.MySandboxGame.Static?.Invoke(
+                () => CompleteLobbyExit(exit, !string.IsNullOrEmpty(response)),
+                "Cluster lobby respawn departure"
+            );
     }
 
     private static void OnTeleportCompleted(object message)
@@ -341,23 +369,30 @@ internal static partial class AdminSafeZones
             bool toLobby = zone.Contains(destination.PositionComp.GetPosition());
             if (fromLobby == toLobby)
                 return;
-            var passage = new Passage(
-                ClusterRuntime.AuthorityGeneration,
-                ClusterRuntime.CatalogClusterMilliseconds(),
-                !toLobby
-            );
-            var queued = new Queued(
-                new Request("Travel", lobby.Grid, Player: trip.Item1, Trip: passage),
-                Guid.NewGuid()
-            );
-            if (s_travelDirectory != null)
-            {
-                string path = Path.Combine(s_travelDirectory, queued.OperationId + ".json");
-                File.WriteAllBytes(path + ".tmp", JsonSerializer.SerializeToUtf8Bytes(queued));
-                File.Move(path + ".tmp", path);
-            }
-            Outbox.Add(queued);
+            QueueLobbyTravel(lobby, trip.Item1, departed: !toLobby);
         }
+    }
+
+    // Caller holds Gate. A completed pad trip and a respawn departure use the same durable travel ledger.
+    private static Queued QueueLobbyTravel(Lobby lobby, ulong player, bool departed)
+    {
+        var passage = new Passage(
+            ClusterRuntime.AuthorityGeneration,
+            ClusterRuntime.CatalogClusterMilliseconds(),
+            departed
+        );
+        var queued = new Queued(
+            new Request("Travel", lobby.Grid, Player: player, Trip: passage),
+            Guid.NewGuid()
+        );
+        if (s_travelDirectory != null)
+        {
+            string path = Path.Combine(s_travelDirectory, queued.OperationId + ".json");
+            File.WriteAllBytes(path + ".tmp", JsonSerializer.SerializeToUtf8Bytes(queued));
+            File.Move(path + ".tmp", path);
+        }
+        Outbox.Add(queued);
+        return queued;
     }
 
     private static bool TryPad(long id, out MyCubeBlock block) =>
@@ -423,6 +458,7 @@ internal static partial class AdminSafeZones
                         queued.Request.Id == lobby.Grid
                         && queued.Request.Player == user
                         && queued.Request.Trip is { } local
+                        && queued != LobbyExits.GetValueOrDefault(user)?.Travel
                         && Newer(local, passage)
                     )
                         passage = local;

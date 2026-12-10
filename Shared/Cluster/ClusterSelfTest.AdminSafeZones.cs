@@ -17,6 +17,25 @@ internal static partial class ClusterSelfTest
         public override void InitComponents() => InitComponentsForTesting();
     }
 
+    // A planet entry from the medical screen carries the planet's id without NewIdentity; it must spawn locally rather
+    // than wait for a medical room with that id that never exists.
+    private static void PlanetRespawnLocal()
+    {
+        const long planet = 6261090881314925117, medical = 72057603735167665;
+        bool IsPlanet(long id) => id == planet;
+        bool Local(long entity, bool newIdentity) =>
+            RespawnRegistryService.SpawnsLocally(
+                new() { RespawnEntityId = entity, NewIdentity = newIdentity },
+                IsPlanet
+            );
+        if (!Local(planet, false) || !Local(planet, true))
+            throw new InvalidOperationException("Planet respawn was sent to arbitration");
+        if (Local(medical, false))
+            throw new InvalidOperationException("Medical room respawn skipped arbitration");
+        if (!Local(0, false) || !Local(medical, true))
+            throw new InvalidOperationException("Vanilla respawn was sent to arbitration");
+    }
+
     private static void LobbyEntry()
     {
         var lobby = new AdminSafeZones.Lobby(101, 202, []);
@@ -71,6 +90,96 @@ internal static partial class ClusterSelfTest
             throw new InvalidOperationException(
                 "Lobby return or replay after recovery changed admission"
             );
+    }
+
+    private static void LobbyRespawnDeparture()
+    {
+        var lobby = new AdminSafeZones.Lobby(101, 202, [], MoveRevision: 3);
+        var departure = new AdminSafeZones.Request(
+            "Travel",
+            lobby.Grid,
+            Player: 90011,
+            Trip: new(1, 100, true)
+        );
+        var unchanged = new AdminSafeZones.Set(1, 5, [], lobby);
+        if (AdminSafeZones.LobbyExitConfirmed(unchanged, 3, departure))
+            throw new InvalidOperationException(
+                "Respawn departure was confirmed before the trip was recorded"
+            );
+
+        if (!AdminSafeZones.ChangeLobbyAccess(ref lobby, departure))
+            throw new InvalidOperationException(
+                "The World Authority did not record the respawn departure"
+            );
+        var recorded = new AdminSafeZones.Set(1, 6, [], lobby);
+        string acknowledged = null;
+        var outbox = new List<AdminSafeZones.Queued> { new(departure, Guid.NewGuid()) };
+        if (
+            !AdminSafeZones.FlushOutbox(
+                outbox,
+                (_, _) => throw new TimeoutException(),
+                _ => { },
+                (_, result) => acknowledged = result
+            )
+            || acknowledged != null
+            || outbox.Count != 1
+        )
+            throw new InvalidOperationException("The departure was acknowledged after a timeout");
+        if (
+            AdminSafeZones.FlushOutbox(
+                outbox,
+                (_, _) => JsonSerializer.Serialize(recorded),
+                _ => { },
+                (_, result) => acknowledged = result
+            )
+            || acknowledged == null
+            || outbox.Count != 0
+            || !AdminSafeZones.LobbyExitConfirmed(
+                AdminSafeZones.ReadSet(acknowledged),
+                3,
+                departure
+            )
+            || AdminSafeZones.LobbyExitConfirmed(recorded, 4, departure)
+            || AdminSafeZones.LobbyExitConfirmed(recorded with { Generation = 2 }, 3, departure)
+            || AdminSafeZones.LobbyExitConfirmed(recorded, 3, departure with { Player = 90012 })
+        )
+            throw new InvalidOperationException("Incorrect respawn departure acknowledgement");
+    }
+
+    private static void TeleporterPadLinks()
+    {
+        var empty = AdminSafeZones.ReadSet("""{"Generation":1,"Version":5,"Zones":[]}""");
+        var links = empty.PadLinks ?? new Dictionary<long, long>();
+        var first = new AdminSafeZones.Request("LinkPads", 11, OtherPad: 22);
+        if (!AdminSafeZones.ChangePadLinks(links, first) || AdminSafeZones.ChangePadLinks(links, first))
+            throw new InvalidOperationException("Creating or retrying the link did not preserve the pair");
+
+        var restored = AdminSafeZones.ReadSet(JsonSerializer.Serialize(empty with { PadLinks = links })).PadLinks;
+        if (restored.Count != 2 || restored[11] != 22 || restored[22] != 11)
+            throw new InvalidOperationException("The saved link was not restored in both directions");
+
+        void CheckRefused(AdminSafeZones.Request request)
+        {
+            try
+            {
+                AdminSafeZones.ChangePadLinks(restored, request);
+            }
+            catch (InvalidOperationException)
+            {
+                return;
+            }
+            throw new InvalidOperationException("Conflicting link edit was accepted");
+        }
+
+        CheckRefused(first with { Id = 33 });
+        var unlink = first with { Op = "UnlinkPads", Id = 22, OtherPad = 11 };
+        if (!AdminSafeZones.ChangePadLinks(restored, unlink) || restored.Count != 0)
+            throw new InvalidOperationException("Unlinking the destination left a route behind");
+
+        AdminSafeZones.ChangePadLinks(restored, first with { OtherPad = 33 });
+        CheckRefused(unlink);
+        if (restored.Count != 2 || restored[11] != 33 || restored[33] != 11)
+            throw new InvalidOperationException("The stale unlink changed the newer pair");
     }
 
     /// <summary>
