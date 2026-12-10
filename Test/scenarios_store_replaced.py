@@ -16,6 +16,8 @@ node-1 is killed and stays down until the Registry has its epoch as Dead.
   on its data root. Its journal has the trade and replays the credit, so the World Authority charges the payer again
   and lets the credit through: payer 900, payee 100. Before, the credit was refused and the buyer kept the goods for
   free: payer 1,000, payee 0 (WaLedger model, MainLiveSameIdReconcile).
+
+Each row also runs as ``-BLOCKING`` with ``wa.asyncCommands=false`` from the cluster's start on.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from __future__ import annotations
 import json
 import time
 
+from scenarios_contract_replaced import with_blocking
 from scenarios_core import _lines
 from scenarios_wa_ops import _poll, _require, _store_accounts, _try, _wa_money
 
@@ -143,20 +146,22 @@ def p2_store_pay_restarted_late(bench) -> None:
     bench.exercised(after_restart=after, final_after_restart=final)
 
 
-SCENARIOS_STORE_REPLACED = {
-    "P2-STORE-PAY-REPLACED": (
-        p2_store_pay_replaced,
-        "SE-2499: an async store payment of a node that never comes back is finished by the WA",
-        "3",
-    ),
-    "P2-STORE-PAY-REPLACED-SYNC": (
-        p2_store_pay_replaced_sync,
-        "SE-2499: a blocking store reserve of a node that never comes back is refunded by the WA",
-        "3",
-    ),
-    "P2-STORE-PAY-RESTARTED-LATE": (
-        p2_store_pay_restarted_late,
-        "SE-2499: a node restarted on its data root after the WA refunded its blocking payment still gets its credit",
-        "3",
-    ),
-}
+SCENARIOS_STORE_REPLACED = with_blocking(
+    {
+        "P2-STORE-PAY-REPLACED": (
+            p2_store_pay_replaced,
+            "SE-2499: an async store payment of a node that never comes back is finished by the WA",
+            "3",
+        ),
+        "P2-STORE-PAY-REPLACED-SYNC": (
+            p2_store_pay_replaced_sync,
+            "SE-2499: a blocking store reserve of a node that never comes back is refunded by the WA",
+            "3",
+        ),
+        "P2-STORE-PAY-RESTARTED-LATE": (
+            p2_store_pay_restarted_late,
+            "SE-2499: a node restarted on its data root after the WA refunded its blocking payment still gets its credit",
+            "3",
+        ),
+    }
+)
