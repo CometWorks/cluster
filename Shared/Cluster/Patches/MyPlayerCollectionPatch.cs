@@ -97,7 +97,7 @@ public static class MyPlayerCollectionPatch
         MyPlayerCollectionSeams.ClusterLoadPlayer = LoadPlayerPrefix;
         MyPlayerCollectionSeams.ClusterCreatePlayer = CreateNewPlayerPrefix;
         MyPlayerCollectionSeams.ClusterRespawnRequestPrefix = RespawnRequestPrefix;
-        MySpaceRespawnComponentSeams.ClusterRespawnScreenRequest = GuestRespawnScreenRequest;
+        MySpaceRespawnComponentSeams.ClusterRespawnScreenRequest = RespawnScreenRequest;
         DirectTransportNodeLinkPatch.AttachBindingAccepted = AcceptAttachBinding;
         DirectTransportNodeLinkPatch.AttachBindingRemoved = RemoveAttachBinding;
         MyPlayerPatch.Install();
@@ -125,6 +125,10 @@ public static class MyPlayerCollectionPatch
     public static bool RespawnRequestPrefix(MyPlayerCollection.RespawnMsg msg) =>
         GuestRespawnScreenRequest(MyEventContext.Current.Sender.Value, msg.PlayerSerialId)
         && RespawnRegistryService.RouteExactRespawn(msg);
+
+    private static bool RespawnScreenRequest(ulong sender, int serialId) =>
+        GuestRespawnScreenRequest(sender, serialId)
+        && !AdminSafeZones.TryShowLobbyExitPicker(sender, serialId);
 
     // Both vanilla client paths request a respawn. Keep the request through player creation
     // and CLIENT_READY, even if they arrive in a different order. Only the lobby chooses the body.

@@ -54,11 +54,13 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   or at the least-loaded serving node). `/registry/partitions` rows carry `Offline`; `/registry/status`
   carries `offlinePartitions`.
 - **Offline grids** (SE-810): `GET /registry/partitions/offline/grids[?owner=<identityId>]` answers
-  `{unknown, grids: [{partition, offlineAt, grid: {id, n, l, s, b, x, y, z, o, m, g, mg, f, p, t, u}}]}`: every grid of the offline
+  `{unknown, grids: [{partition, offlineAt, grid: {id, n, l, s, b, x, y, z, o, m, g, mg, f, p, t, u, sz}}]}`: every grid of the offline
   partitions, or those with that big owner, as it was at the freeze (name, large, static, blocks, position, big owners,
   mass of its blocks in kg without cargo or tank fill, physical group (connectors and landing gear too) and mechanical group (rotors, pistons and hinges: one ship, SE-2492), each its smallest entity id, a functional terminal block, a working power source, a registered
-  station), without loading anything. A row read back from a Final has no m, g, mg, f, p or t: unknown, not false. `OfflineRequest.Grids` carries them in; they stay out of the proxy table. `unknown` counts the rows
-  whose grids aren't known yet: they went offline from a node that predates the field. The nodes fill those in from
+  station, the block-limit usage per builder (SE-2021) and the safe zone blocks whose zone was on, `{i, o, b}` = block, owner,
+  builder (SE-2477)), without loading anything. A row read back from a Final has no m, g, mg, f, p or t: unknown, not false. `OfflineRequest.Grids` carries them in; they stay out of the proxy table, which carries each row's usage summed per builder (`Usage`) and its zones (`SafeZones`) for the World Authority, null while any grid lacks them. `unknown` counts the rows
+  whose grids aren't known yet: they went offline from a node that predates the field. A row whose grids lack `u` or `sz`
+  is listed as missing too, and the Final fills in only those. The nodes fill those in from
   the Final, one row per node every `offline.gridBackfillSeconds`, with `GET .../grids/missing?after=&limit=` and `POST .../grids`.
   A row a load has claimed is listed until it drops, so prefer what the nodes report for the same id.
 - **Voxel reset occupancy** (SE-1595): `GET /registry/voxel-reset-occupancy` answers
@@ -120,7 +122,7 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
 - **Clients & world state**: `GET /registry/topology`, `GET /registry/client-routes`,
   `GET|POST /registry/character-homes`, `GET|POST /registry/pull-demands`,
   `POST /registry/pod-placement`, `POST /registry/respawns/switch`,
-  `GET|POST /registry/teleport-intents`, `GET|POST /registry/voxel-bases`,
+  `GET|POST /registry/teleport-intents`, `GET /registry/lobby-landing`, `GET|POST /registry/voxel-bases`,
   `GET|POST /registry/voxel-journals`, `GET|POST /registry/voxel-replicas`,
   `GET /registry/world-authority`
 - **Steam ownership** (SE-1158): `POST /registry/steam/skins` takes `{userId, data}`, the inventory blob a client sends its
