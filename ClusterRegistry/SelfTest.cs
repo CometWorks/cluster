@@ -13749,6 +13749,32 @@ internal static partial class SelfTest
                 && silent.Count == 1,
             "a node whose game thread does not answer inside the timeout is silent too"
         );
+        // SE-2512: the pass holds the rotation semaphore while it collects, so the reports are asked in parallel: two
+        // nodes that each take 1.5 s cost the pass 1.5 s, not 3 s (sequential collection measured 3.0 s here).
+        silent.Clear();
+        System.Diagnostics.Stopwatch parallel = System.Diagnostics.Stopwatch.StartNew();
+        (string Node, PartitionReport Report)[] slow = DirectGateway.CollectReports(
+            served,
+            node =>
+            {
+                if (node != "n1")
+                    Thread.Sleep(1500);
+                return Fetch(node);
+            },
+            silent
+        );
+        parallel.Stop();
+        Check(
+            parallel.Elapsed < TimeSpan.FromSeconds(2.5)
+                && slow.Select(x => x.Node).SequenceEqual(["n1", "n3"])
+                && silent.Count == 1,
+            $"slow nodes are asked in parallel: {parallel.Elapsed.TotalSeconds:F1} s for two 1.5 s answers, order kept"
+        );
+        Check(
+            DirectGateway.PartitionReportTimeout <= TimeSpan.FromSeconds(3)
+                && DirectGateway.PartitionReportTimeout > TimeSpan.Zero,
+            $"a partition report has {DirectGateway.PartitionReportTimeout.TotalSeconds:F1} s, not the 10 s node call timeout"
+        );
         bool malformed = false;
         try
         {
