@@ -19,6 +19,15 @@ public static class ClusterConfig
     private static readonly Dictionary<string, string> Defaults = new Dictionary<string, string>
     {
         ["tee.async"] = "false",
+        // SE-2192 (MultiRegion.md §10): the region link's round trip in ms that cross-host timeouts allow for (LinkRtt
+        // takes the larger of it and the measured one). 0 = the measured round trip alone. The Gateway copies the
+        // deployment's regionLink.rttMs here, and the value is cluster-wide: every node, main-host ones included, scales
+        // its timeouts by it and takes the async handover tee at 50 ms or more. A per-node value is a follow-up.
+        ["regionLink.rttMs"] = "0",
+        // SE-2192 (MultiRegion.md §9), read by the GATEWAY per handover: where the target gets the sector. direct = from
+        // the source node (capture-result); via-gateway = the gateway carries it, as before; auto = direct only when both
+        // nodes are on the same host and it is not the gateway's (DirectGateway.DirectFetch).
+        ["handover.fetch"] = "auto",
         ["import.entitiesPerFrame"] = "0",
         // §5 staged import: legacy = one game-thread frame as before; staged = deserialise and the
         // round-trip compare on the handler thread, entity Init on workers, one activate frame.
@@ -29,6 +38,12 @@ public static class ClusterConfig
         // writes statics that overlapping builds corrupt (SE-1230, SE-1231, SE-1313); N>1 overlaps them
         // as vanilla's parallel world load does (faster for big partitions, not safe for such code).
         ["import.stageWorkers"] = "1",
+        // SE-2331: how many staged builds of plain grids (only base-game code in their Init, see PlainBuild) may run
+        // at once, beside the one-at-a-time builds of everything else. Up to 1 = off: every build takes its turn.
+        ["import.stagePlainWorkers"] = "1",
+        // Harmony ids, comma separated, of plugins whose patches may run on several builders at once. Performance:
+        // its patch on MyCubeGrid.AddCubeBlock only invalidates a conveyor cache behind a reader-writer lock.
+        ["import.stagePlainTrusted"] = "Performance",
         // T-0392, staged only: 0 = activate every staged entity in ONE game-thread frame (as before);
         // N>0 = at most N per frame (whole physical groups: rotor/piston/connector/landing gear never
         // split, a larger group is one frame), then a final frame for partition adopt, the remaining
@@ -82,6 +97,10 @@ public static class ClusterConfig
         // SE-1525: a store trade finishes against the node's banking replica and settles with the World Authority in the
         // background. false: every trade waits on the game thread for the WA to approve its debit, as before.
         ["store.asyncPayments"] = "true",
+        // SE-2193: a regular node's banking, faction and identity changes are decided against its replicas and sent to the
+        // World Authority in the background, in order, so its game thread never waits a round trip for the WA (a node on
+        // a remote host pays 200 ms or more for each). false: the game thread waits for every such command, as before.
+        ["wa.asyncCommands"] = "true",
         // SE-1909: a player's contract reservation at the World Authority that its origin has neither confirmed nor
         // released this long no longer blocks the offer or counts against the contract limit. A later confirmation
         // still installs the contract if nobody else took the offer in the meantime.
@@ -498,6 +517,13 @@ public static class ClusterConfig
         // SE-2326: the same before the node serves (its startup catch-up): nothing plays on it yet, so larger slices
         // finish the replay sooner. A 27k-entry replay took 77 s of apply in 8 ms slices.
         ["voxel.applyCatchUpMs"] = "50",
+        // SE-2326: bytes per second on the wire (compressed) the voxel journal fetches of a REGION host may use in all,
+        // 0 = no cap; main host nodes fetch over loopback and are never capped. The host's nodes that are behind split it
+        // (the Registry counts them, RegionFetchShare), so one node starting alone uses all of it. 5 MiB/s is the
+        // journal total the multi-region rehearsal's start ran at with no loss (five nodes at 1 MiB/s, 6-10 MB/s on the
+        // tunnel in all); 12-27 MB/s lost 10-35%. A late-day live journal (3.4 GB, about 300 MB compressed) takes a lone
+        // starter about a minute. Read per fetch.
+        ["voxel.regionFetchBytesPerSecond"] = "5242880",
         // SE-2326: how long a node whose voxel replica is behind the World Authority (more than 64 entries, a storage not
         // drained yet, or an asteroid not loaded yet) holds back its recovery claims so a caught-up node takes them.
         // After this it claims anyway.
@@ -728,6 +754,7 @@ public static class ClusterConfig
     {
         ["import.mode"] = new[] { "legacy", "staged" },
         ["recovery.mode"] = new[] { "inline", "staged" },
+        ["handover.fetch"] = new[] { "auto", "direct", "via-gateway" },
         // T-0120. Without this entry Normalize() has no branch that accepts a word: the key is not a
         // list, not an enumeration, its default is not true/false, so every PUT falls through to the
         // integer branch and throws "expects a non-negative integer, got off". The knob would have
@@ -785,6 +812,14 @@ public static class ClusterConfig
         "bridge.removeFactions",
     };
 
+    // SE-2331: comma lists of Harmony ids (free text, they often hold dots); trimmed, blanks dropped, empty allowed.
+    // Without this set import.stagePlainTrusted fell through to the integer branch, its own default was refused and
+    // the node self-test and every read-back-and-PUT of a node's config failed.
+    private static readonly HashSet<string> HarmonyIds = new HashSet<string>
+    {
+        "import.stagePlainTrusted",
+    };
+
     internal static string Normalize(string key, string value)
     {
         string fallback = Defaults[key];
@@ -839,6 +874,14 @@ public static class ClusterConfig
             }
             return string.Join(",", tags);
         }
+        if (HarmonyIds.Contains(key))
+            return string.Join(
+                ",",
+                (value ?? string.Empty)
+                    .Split(',')
+                    .Select(id => id.Trim())
+                    .Where(id => id.Length > 0)
+            );
         if (Lists.TryGetValue(key, out string[] words))
         {
             List<string> items = new List<string>();
