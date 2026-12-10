@@ -30,7 +30,7 @@ Sources: the 0.3.63 release tree (6b8cef04, on main dcb85fbd: PR 326, PR 363), `
 | `Confirm` | `ManagedRoll.ConfirmRoll`: needs a Rolled round and the World Authority on the candidate; every plan names the candidate |
 | `GatewaySwapCand`, `ConfirmGateway` | SE-2104's swap onto a candidate that changes the Gateway alone; `ConfirmGatewaySwap` (`gatewayOnly`) |
 | `NodeCrash`, `NodeSpawn` | a regular node dies; Host starts its slot from the bundle the plan names |
-| `WaSwap` | `POST /admin/v1/wa/swap` (`SwapRefusal`). The promotion registers the standby, so a revision the Registry does not admit fails the swap |
+| `WaSwap` | `POST /admin/v1/wa/swap` (`SwapRefusal`). The promotion registers the standby, so a revision the Registry does not admit fails the swap. Since SE-2502 `SwapRefusal` also asks `StandbyRevisionRefusal`: the standby's `DeploymentRevision` (from its join) against `AssignedRevision` of its slot's plan |
 | `WaExit`, `WaSpawn` | the old World Authority exits after the swap; Host starts the slot as a standby from its plan's bundle |
 | `WaRestart` | `NodeActualizer`: a parked standby whose plan names another bundle is restarted (SE-2155) |
 
@@ -47,13 +47,13 @@ and after a Gateway-only confirm the revision before it.
 
 ## Switches
 
-| Constant | Code (dcb85fbd) | Other value |
+| Constant | Code | Other value |
 | --- | --- | --- |
 | `GwChange` | either | TRUE: the candidate changes the Gateway alone and no round runs |
 | `RollbackChecksWa` | TRUE | FALSE: rollback while the World Authority runs the candidate |
 | `ConfirmChecksWa` | TRUE | FALSE: confirm while the World Authority runs the old revision |
 | `GwOnlyAdmitsFrom` | TRUE | FALSE: a Gateway-only confirm stops admitting the revision the nodes still run |
-| `SwapChecksPlan` | FALSE | TRUE: proposed fix for SE-2502, a swap is refused onto a standby that does not run the revision its slot's plan names |
+| `SwapChecksPlan` | TRUE (SE-2502) | FALSE: a swap may promote a standby that does not run the revision its slot's plan names |
 
 ## Runs
 
@@ -75,7 +75,8 @@ and after a Gateway-only confirm the revision before it.
 Host restarts it, a World Authority swap promotes it: `SwapRefusal` does not look at the standby's revision, and the
 candidate is still admitted while the rollback runs. The round ends RolledBack, because it checks only the regular
 slots, and the World Authority runs a revision that is no longer admitted. The window is one Host poll. `Fixed.cfg`
-refuses such a swap (`SwapChecksPlan`).
+refuses such a swap (`SwapChecksPlan`), which the code does since SE-2502 (`StandbyRevisionRefusal`, self-test `managed-roll-back`).
+A standby of a build before SE-2502 sends no revision and is not judged, so the window stays open for those.
 
 After a confirm the same swap is onto the old revision, which is no longer admitted, so the promotion fails and the
 swap changes nothing.
