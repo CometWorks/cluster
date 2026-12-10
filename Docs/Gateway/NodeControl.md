@@ -316,8 +316,9 @@ with the reason (`host_floor: ...`, `launch refused: ...`, `no free port slot ..
 single-host launcher:
 
 - The first node on a host starts alone and the rest follow once it is Ready (or after
-  `CLUSTER_HOSTD_WARMUP_SECONDS`, default 300); a new node's hub snapshot comes from a warm node on the host,
-  else from `CLUSTER_PREWARM_SOURCES` (staged by bin/server-sync).
+  `CLUSTER_HOSTD_WARMUP_SECONDS`, default 300); a new node's hub snapshot comes from a warm node on the host
+  (one with a hub list, Sources/Hubs/*.bin), else from `CLUSTER_PREWARM_SOURCES` (staged by bin/server-sync).
+  With neither the launcher says so, and the node fetches the hub from GitHub itself (SE-2513).
 - Nothing is launched or killed on a plan older than 30 s (half the 60 s lease); a lost lease is acquired again;
   a second agent on the host is refused by `<runRoot>/launcher.lock` and by the registry ("Another executor
   session owns this host"); a refused credential (a newer start) makes the agent exit 3 and leave its nodes alone.
