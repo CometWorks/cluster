@@ -4544,9 +4544,30 @@ internal sealed partial class GatewayRegistry : IDisposable
                     || !old.Checksum.Equals(checksum, StringComparison.OrdinalIgnoreCase)
                     || old.Location != location
                 )
-                    throw new RegistryConflictException(
-                        $"Voxel base {storageName}/{baseVersion} is already registered differently"
-                    );
+                {
+                    // SE-2308: after a restore the catalog names a holder no running node is (an earlier World
+                    // Authority identity), so nodes on other hosts have nowhere to fetch the base from. Only the
+                    // current World Authority gets here, and it takes the base over with the same bytes from its
+                    // own root.
+                    bool takeover =
+                        old.Node != node
+                        && old.TailSequence == tailSequence
+                        && old.SizeBytes == sizeBytes
+                        && old.Checksum.Equals(checksum, StringComparison.OrdinalIgnoreCase);
+                    if (!takeover)
+                        throw new RegistryConflictException(
+                            $"Voxel base {storageName}/{baseVersion} is already registered differently"
+                        );
+                    old = old with
+                    {
+                        Node = node,
+                        Epoch = epoch,
+                        AuthorityGeneration = authorityGeneration,
+                        Location = location,
+                    };
+                    _state.VoxelBases[key] = old;
+                    Persist();
+                }
                 return old;
             }
             long latest = _state

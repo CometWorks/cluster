@@ -2290,14 +2290,8 @@ internal sealed partial class VoxelJournalService
     /// </summary>
     private string FetchBase(string storage, BaseState basis, bool canFallback)
     {
-        string map = Convert.ToHexString(
-            SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(storage))
-        );
-        string directory = Path.Combine(m_root, "base", map);
-        string local = Path.Combine(
-            directory,
-            "base-" + basis.BaseVersion.ToString("D20", CultureInfo.InvariantCulture) + ".vx2"
-        );
+        string local = LocalBasePath(storage, basis.BaseVersion);
+        string directory = Path.GetDirectoryName(local);
         try
         {
             if (File.Exists(local))
@@ -2412,6 +2406,14 @@ internal sealed partial class VoxelJournalService
         return null;
     }
 
+    private string LocalBasePath(string storage, long version) =>
+        Path.Combine(
+            m_root,
+            "base",
+            StorageMap(storage),
+            "base-" + version.ToString("D20", CultureInfo.InvariantCulture) + ".vx2"
+        );
+
     private void RegisterBase(
         string storage,
         long baseVersion,
@@ -2422,29 +2424,39 @@ internal sealed partial class VoxelJournalService
     )
     {
         using JsonDocument ignored = Post(
-            "/registry/voxel-bases?storage="
-                + Uri.EscapeDataString(storage)
-                + "&baseVersion="
-                + baseVersion.ToString(CultureInfo.InvariantCulture)
-                + "&tailSeq="
-                + tailSequence.ToString(CultureInfo.InvariantCulture)
-                + "&node="
-                + Uri.EscapeDataString(
-                    Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? string.Empty
-                )
-                + "&epoch="
-                + ClusterRuntime.RegistryNodeEpoch.ToString(CultureInfo.InvariantCulture)
-                + "&generation="
-                + ClusterRuntime.AuthorityGeneration.ToString(CultureInfo.InvariantCulture)
-                + "&size="
-                + size.ToString(CultureInfo.InvariantCulture)
-                + "&checksum="
-                + Uri.EscapeDataString(checksum)
-                + "&location="
-                + Uri.EscapeDataString(path)
+            BaseRegistrationQuery(storage, baseVersion, tailSequence, path, size, checksum)
         );
         ReportWatermark(storage, baseVersion, tailSequence);
     }
+
+    private static string BaseRegistrationQuery(
+        string storage,
+        long baseVersion,
+        long tailSequence,
+        string path,
+        long size,
+        string checksum
+    ) =>
+        "/registry/voxel-bases?storage="
+        + Uri.EscapeDataString(storage)
+        + "&baseVersion="
+        + baseVersion.ToString(CultureInfo.InvariantCulture)
+        + "&tailSeq="
+        + tailSequence.ToString(CultureInfo.InvariantCulture)
+        + "&node="
+        + Uri.EscapeDataString(
+            Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? string.Empty
+        )
+        + "&epoch="
+        + ClusterRuntime.RegistryNodeEpoch.ToString(CultureInfo.InvariantCulture)
+        + "&generation="
+        + ClusterRuntime.AuthorityGeneration.ToString(CultureInfo.InvariantCulture)
+        + "&size="
+        + size.ToString(CultureInfo.InvariantCulture)
+        + "&checksum="
+        + Uri.EscapeDataString(checksum)
+        + "&location="
+        + Uri.EscapeDataString(path);
 
     private void ReportWatermark(string storage)
     {
@@ -2484,8 +2496,14 @@ internal sealed partial class VoxelJournalService
 
     private void CatalogLoop()
     {
+        long adoptAfter = 0;
         while (true)
         {
+            if (!m_orphanBases.IsEmpty && Environment.TickCount64 >= adoptAfter)
+            {
+                AdoptOrphanBases();
+                adoptAfter = Environment.TickCount64 + 2000;
+            }
             foreach (string storage in m_pendingWatermarks.Keys)
             {
                 if (
@@ -3294,7 +3312,99 @@ internal sealed partial class VoxelJournalService
                 item.GetProperty("Checksum").GetString()
             );
             if (ClusterRuntime.IsWorldAuthority)
+            {
                 m_pendingWatermarks[storage] = 0;
+                if (item.GetProperty("Node").GetString() != m_node)
+                    m_orphanBases[storage] = 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// SE-2308, World Authority only: catalogued bases held by an earlier World Authority identity, as after a
+    /// restore. That holder no longer runs, so nodes on other hosts can't read the old path and have nowhere to
+    /// fetch the base from. The World Authority copies each one it can read into its own root and registers itself
+    /// as the holder.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte> m_orphanBases = new(StringComparer.Ordinal);
+
+    private void AdoptOrphanBases()
+    {
+        foreach (string storage in m_orphanBases.Keys)
+        {
+            if (!m_bases.TryGetValue(storage, out BaseState basis) || IsUnderRoot(basis.Path))
+            {
+                m_orphanBases.TryRemove(storage, out _);
+                continue;
+            }
+            try
+            {
+                byte[] bytes =
+                    Path.IsPathFullyQualified(basis.Path) && File.Exists(basis.Path)
+                        ? File.ReadAllBytes(basis.Path)
+                        : null;
+                if (
+                    bytes == null
+                    || bytes.LongLength != basis.SizeBytes
+                    || !Convert
+                        .ToHexString(SHA256.HashData(bytes))
+                        .Equals(basis.Checksum, StringComparison.OrdinalIgnoreCase)
+                )
+                {
+                    m_orphanBases.TryRemove(storage, out _);
+                    Console.WriteLine(
+                        string.Format(
+                            CultureInfo.InvariantCulture,
+                            "[ClusterPlugin] voxel_base adopt_skipped=true storage={0} version={1} path={2}",
+                            storage,
+                            basis.BaseVersion,
+                            basis.Path
+                        )
+                    );
+                    continue;
+                }
+                string local = LocalBasePath(storage, basis.BaseVersion);
+                Directory.CreateDirectory(Path.GetDirectoryName(local));
+                string manifest = Path.Combine(Path.GetDirectoryName(local), "storage-name.txt");
+                if (!File.Exists(manifest))
+                    File.WriteAllText(manifest, storage);
+                File.WriteAllBytes(local + ".tmp", bytes);
+                File.Move(local + ".tmp", local, overwrite: true);
+                using (
+                    JsonDocument ignored = Post(
+                        BaseRegistrationQuery(
+                            storage,
+                            basis.BaseVersion,
+                            basis.TailSequence,
+                            local,
+                            basis.SizeBytes,
+                            basis.Checksum
+                        )
+                    )
+                ) { }
+                m_bases.TryUpdate(storage, basis with { Path = local }, basis);
+                m_orphanBases.TryRemove(storage, out _);
+                Console.WriteLine(
+                    string.Format(
+                        CultureInfo.InvariantCulture,
+                        "[ClusterPlugin] voxel_base adopted=true storage={0} version={1} from={2}",
+                        storage,
+                        basis.BaseVersion,
+                        basis.Path
+                    )
+                );
+            }
+            catch (Exception exception)
+            {
+                // Left in m_orphanBases: retried on the next pass (the registry may not know this node yet).
+                Console.WriteLine(
+                    "[ClusterPlugin] voxel_base adopt_failed=true storage="
+                        + storage
+                        + " error="
+                        + SecretRedactor.Redact(exception.Message)
+                );
+                return;
+            }
         }
     }
 
