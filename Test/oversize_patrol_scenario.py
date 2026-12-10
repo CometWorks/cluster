@@ -9,12 +9,14 @@ also runs a membership pass) out to 4.6 km, past the oversize floor D + margin =
 times, and waits after each move until the node shows the change or 20 s pass. On a build without the fix every
 round is a split and a merge (12 topology commits); with it the drone is cut off once and never merged back.
 Last, the drone is moved to touch the base: touching grids merge over the cap on both builds.
+OVERSIZE_PATROL_PARTITION_WORLDS=true runs it with physics.partitionWorlds on, as live has it since cluster 0.3.64.
 Prints a pass/fail line per check and the commit counts.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -29,6 +31,8 @@ BASE_X = 400000.0  # far from the world's own content at the origin
 ROUNDS = 6
 OUT_M, IN_M, TOUCH_M = 4600.0, 2500.0, 3.0
 WAIT_S = 20.0
+# physics.partitionWorlds (SE-2533, on live): OVERSIZE_PATROL_PARTITION_WORLDS=true runs the patrol with it on.
+PARTITION_WORLDS = os.environ.get("OVERSIZE_PATROL_PARTITION_WORLDS", "false").lower()
 
 
 def node(bench, path: str, method: str = "GET", timeout: float = 40):
@@ -94,19 +98,20 @@ def run(bench) -> None:
         "POST /test-position" in routes and "POST /trash-test-spawn" in routes,
         f"{len(routes)} routes",
     )
-    bench.record(
-        "config", bench.cluster.handover_config({"partition.oversizeMembers": "3"})
-    )
+    config = {
+        "partition.oversizeMembers": "3",
+        "physics.partitionWorlds": PARTITION_WORLDS,
+    }
+    bench.record("config", bench.cluster.handover_config(config))
     require(
         bench,
-        "setup: the node runs with partition.oversizeMembers=3",
+        f"setup: the node runs with {config}",
         wait_until(
-            lambda: str(
-                (node(bench, "/cluster/config").get("values") or {}).get(
-                    "partition.oversizeMembers"
-                )
-            )
-            == "3",
+            lambda: all(
+                str((node(bench, "/cluster/config").get("values") or {}).get(key))
+                == value
+                for key, value in config.items()
+            ),
             30,
             "config",
             interval=1,
