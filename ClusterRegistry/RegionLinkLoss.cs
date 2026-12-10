@@ -23,6 +23,16 @@ internal sealed partial class GatewayRegistry
     /// <summary>§11: balancing resumes after this much quiet since the last return. A cut inside it continues the window.</summary>
     internal static readonly TimeSpan LinkLossQuiet = ClusterPlugin.LinkLossHold.Quiet;
 
+    /// <summary>
+    /// SE-2510: since when the region relay of a host has been disconnected from this Gateway (since the Gateway's start
+    /// if it has not connected yet), or null when it is connected or the host has no relay. Set by the Gateway.
+    /// </summary>
+    internal Func<string, DateTimeOffset?>? RegionRelayDownSince { get; set; }
+
+    private readonly Dictionary<string, DateTimeOffset> _linkLossLeakLogged = new(
+        StringComparer.OrdinalIgnoreCase
+    );
+
     /// <summary>SE-2367: persisted with the Registry state, so a Gateway restart during a cut keeps the window.</summary>
     private sealed class LinkLossWindow
     {
@@ -206,6 +216,34 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>
+    /// SE-2417: while a cut of <paramref name="host"/> would continue its last link-loss window: until when that is
+    /// (<c>Before</c>) and when the continued window ends (<c>Ends</c>). Null when a cut would open a fresh window. A
+    /// lapse within <see cref="LinkLossQuiet"/> of the window's return continues it from its first opening (see
+    /// <see cref="LinkLossHeld"/>), so it can run out early or at once. The region relay and the Gateway's hold of its
+    /// sessions must end by then, whatever their own hold says: their own hold may have ended before the return (its
+    /// players rejoined) or never started (the window opened for a host-side restart), and a fresh hold would keep
+    /// players on nodes the window has declared Dead. <paramref name="slack"/> widens the quiet: the relay notices a
+    /// cut by its IPC timeout, which can come after the lapse that decides the continuation.
+    /// </summary>
+    public (DateTimeOffset Before, DateTimeOffset Ends)? LinkLossContinuation(
+        string host,
+        TimeSpan slack
+    )
+    {
+        lock (_lock)
+        {
+            if (
+                !RegionLinkHosts.TryGetValue(host, out double hold)
+                || !_state.LinkLoss.TryGetValue(host, out LinkLossWindow? window)
+                || window.Resumed is not { } resumed
+                || _clock() - resumed >= LinkLossQuiet + slack
+            )
+                return null;
+            return (resumed + LinkLossQuiet + slack, window.Opened + TimeSpan.FromSeconds(hold));
+        }
+    }
+
+    /// <summary>
     /// A node's own heartbeat and its partition heartbeat are separate, so a cut lapses a region node's partition leases
     /// up to a heartbeat before the node's lease, while the window cannot open yet. Such a partition waits one more TTL
     /// for its node: lapsed by then, the window decides; still heartbeating, the partition expires as before. Caller
@@ -242,7 +280,12 @@ internal sealed partial class GatewayRegistry
             FlushState();
     }
 
-    /// <summary>A heartbeat of a node on a region host was accepted: its window, if open, closes. Caller holds _lock.</summary>
+    /// <summary>
+    /// A heartbeat of a node on a region host was accepted: its window, if open, closes. SE-2510: not while the Gateway
+    /// has the host's region relay disconnected. The heartbeat leaked through the cut and the link is not back; taken
+    /// as a return, the lapse a TTL later came past the quiet and opened a fresh window, so each leak added a TTL and a
+    /// window of play the main host could lose. The lease it renewed still counts. Caller holds _lock.
+    /// </summary>
     private void LinkLossHeard(NodeRegistration node, DateTimeOffset now)
     {
         if (
@@ -251,6 +294,18 @@ internal sealed partial class GatewayRegistry
             || window.Resumed != null
         )
             return;
+        if (RegionRelayDownSince?.Invoke(host) is { } down)
+        {
+            if (_linkLossLeakLogged.GetValueOrDefault(host) != window.Opened)
+            {
+                _linkLossLeakLogged[host] = window.Opened;
+                Console.WriteLine(
+                    $"link-loss: a heartbeat of {node.Node} on region host {host} got through while its region relay "
+                        + $"has been disconnected since {down:O}; the window holds on (SE-2510)"
+                );
+            }
+            return;
+        }
         window.Resumed = now;
         PersistLinkLoss();
         Console.WriteLine(

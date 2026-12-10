@@ -43,6 +43,10 @@ pub mod types {
     pub const HEARTBEAT: u16 = 2;
     pub const CONFIG: u16 = 3;
     pub const PAUSED: u16 = 5;
+    /// C# -> Rust, each second of the quiet after a link-loss window's return (SE-2417):
+    /// `{continueSeconds, holdLeftSeconds}`. A loss within `continueSeconds` continues the Registry's
+    /// window, so the hold then ends at most `holdLeftSeconds` after this message.
+    pub const LINK_LOSS_WINDOW: u16 = 6;
     pub const JOIN_REQUEST: u16 = 10;
     pub const JOIN_ANSWER: u16 = 11;
     pub const CLIENT_MESSAGE: u16 = 12;
@@ -393,6 +397,8 @@ pub enum Inbound {
     Lost { reason: String },
     Config(Box<Config>),
     Paused(bool),
+    /// SE-2417: a loss within `continue_seconds` from now ends the hold at most `hold_left_seconds` from now.
+    LinkLossWindow { continue_seconds: f64, hold_left_seconds: f64 },
     JoinAnswer { correlation: u32, answer: JoinAnswer },
     Disconnect(ClientRef),
     ForceReconnect(ClientRef),
@@ -437,6 +443,13 @@ struct PausedBody {
     paused: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkLossWindowBody {
+    continue_seconds: f64,
+    hold_left_seconds: f64,
+}
+
 /// Decodes one message from ClusterRegistry (not Hello/Heartbeat, which the client consumes).
 pub fn parse(ty: u16, correlation: u32, body: &[u8]) -> Result<Inbound, DecodeError> {
     use types::*;
@@ -446,6 +459,10 @@ pub fn parse(ty: u16, correlation: u32, body: &[u8]) -> Result<Inbound, DecodeEr
     Ok(match ty {
         CONFIG => Inbound::Config(Box::new(json(body)?)),
         PAUSED => Inbound::Paused(json::<PausedBody>(body)?.paused),
+        LINK_LOSS_WINDOW => {
+            let window = json::<LinkLossWindowBody>(body)?;
+            Inbound::LinkLossWindow { continue_seconds: window.continue_seconds, hold_left_seconds: window.hold_left_seconds }
+        }
         JOIN_ANSWER => Inbound::JoinAnswer { correlation, answer: json(body)? },
         DISCONNECT => Inbound::Disconnect(json(body)?),
         FORCE_RECONNECT => Inbound::ForceReconnect(json(body)?),
@@ -1044,6 +1061,10 @@ mod tests {
         );
         assert!(parse(types::CLIENT_SEND, 0, &send[..17]).is_err());
         assert!(matches!(parse(99, 0, b"{}"), Err(DecodeError::Unknown(99))));
+        assert_eq!(
+            parse(types::LINK_LOSS_WINDOW, 0, br#"{"continueSeconds":28.5,"holdLeftSeconds":0}"#).unwrap(),
+            Inbound::LinkLossWindow { continue_seconds: 28.5, hold_left_seconds: 0.0 }
+        );
     }
 
     #[test]

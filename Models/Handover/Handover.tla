@@ -15,9 +15,6 @@ CONSTANTS
     MaxNodeCrashes,     \* node process crashes in one behavior
     MaxGatewayCrashes,  \* Gateway (Registry) process crashes in one behavior
     MaxSpuriousFails,   \* reconciliation passes that fail for no visible reason (timeouts)
-    LateImportFence,    \* TRUE: the SE-2235 fix (cluster PR 263). FALSE: main.
-    RecoverReleases,    \* TRUE: the SE-2327 fix (cluster PR 308). FALSE: main.
-    CaptureFence,       \* TRUE: proposed fix, see README finding F2. FALSE: main.
     FlushFailure,       \* TRUE: the flush at registry.Commit (cluster PR 318) may fail once.
     FailClosed,         \* TRUE: the SE-2468 fix (cluster PR 342): after a persistence failure the
                         \* Gateway tells the handover's nodes nothing more. FALSE: before it.
@@ -26,8 +23,7 @@ CONSTANTS
 
 ASSUME /\ MaxTransfers \in Nat /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat
        /\ MaxSpuriousFails \in Nat
-       /\ LateImportFence \in BOOLEAN /\ RecoverReleases \in BOOLEAN
-       /\ CaptureFence \in BOOLEAN /\ MergedCalls \in BOOLEAN
+       /\ MergedCalls \in BOOLEAN
        /\ FlushFailure \in BOOLEAN /\ FailClosed \in BOOLEAN
 
 VARIABLES
@@ -58,7 +54,7 @@ NoNode == "no node"
 
 NoRec == [state |-> "None", src |-> NoNode, srcEpoch |-> 0, gen |-> 0, dst |-> NoNode,
           dstEpoch |-> 0, reconciled |-> FALSE, claimed |-> FALSE, fenced |-> FALSE]
-GwIdle == [phase |-> "Idle", t |-> 0, clean |-> TRUE]
+GwIdle == [phase |-> "Idle", t |-> 0, clean |-> TRUE, call |-> "thaw"]
 RcIdle == [act |-> "none", t |-> 0, todo |-> <<>>, sent |-> FALSE]
 
 RequestTypes == {"capture", "prepare", "import", "commit", "discard", "thaw", "release"}
@@ -117,18 +113,19 @@ Releasing(n) == \E t \in T : /\ reg.rec[t].state = "Committed" /\ ~reg.rec[t].re
 \* 30 s grace and the 300 s cap on the exemption are timing, which this model leaves out.
 DuplicateAlarm == Cardinality({n \in Nodes : Reports(n) /\ ~Releasing(n)}) >= 2
 
-\* ValidateGrant, as the Registry answers the target that presents a grant.
+\* ValidateGrant, as the Registry answers the target that presents a grant. A fenced or settled
+\* handover's grant is refused (SE-2235).
 GrantValid(t, kind, n) ==
     /\ <<t, kind>> \in grants
     /\ reg.rec[t].dst = n
     /\ NodeActive(n, epoch[n])
-    /\ LateImportFence => /\ ~reg.rec[t].fenced
-                          /\ reg.rec[t].state \in {"Begun", "Active"}
+    /\ ~reg.rec[t].fenced
+    /\ reg.rec[t].state \in {"Begun", "Active"}
 
-\* A valid grant is used up; with the fix its presentation claims the transfer for the target.
+\* A valid grant is used up, and its presentation claims the transfer for the target.
 UseGrant(t, kind) ==
     /\ grants' = grants \ {<<t, kind>>}
-    /\ IF LateImportFence /\ ~reg.rec[t].claimed
+    /\ IF ~reg.rec[t].claimed
           THEN SetReg(WithRec(t, [claimed |-> TRUE]))
           ELSE UNCHANGED reg
 
@@ -182,20 +179,20 @@ HCommit(m) ==
         /\ Reply(m, tgtT[n][t] \in {"imported", "committed"})
         /\ UNCHANGED <<reg, grants, srcT, thawedEver, pf>>
 
-\* A discard of an unknown transfer is a no-op on main and leaves a tombstone with the fix.
+\* A discard of an unknown transfer leaves a tombstone that refuses a later prepare or import.
 HDiscard(m) ==
     LET n == m.to
         t == m.t
     IN  /\ m.type = "discard"
         /\ tgtT' = IF \/ tgtT[n][t] \in {"prepared", "imported"}
-                      \/ tgtT[n][t] = "none" /\ LateImportFence
+                      \/ tgtT[n][t] = "none"
                       THEN [tgtT EXCEPT ![n][t] = "discarded"]
                       ELSE tgtT
         /\ Reply(m, tgtT[n][t] # "committed")
         /\ UNCHANGED <<reg, grants, live, srcT, thawedEver, pf>>
 
-\* Thaw answers without an error for an unknown, thawed or released transfer too. With
-\* CaptureFence a thaw of an unknown transfer leaves a tombstone that refuses a later capture.
+\* Thaw answers without an error for an unknown, thawed or released transfer too. A thaw of an
+\* unknown transfer leaves a tombstone that refuses a later capture (SE-2328).
 HThaw(m) ==
     LET n == m.to
         t == m.t
@@ -203,12 +200,15 @@ HThaw(m) ==
         /\ IF srcT[n][t] = "captured"
               THEN /\ srcT' = [srcT EXCEPT ![n][t] = "thawed"]
                    /\ thawedEver' = thawedEver \cup {t}
-              ELSE /\ srcT' = IF srcT[n][t] = "none" /\ CaptureFence
+              ELSE /\ srcT' = IF srcT[n][t] = "none"
                                  THEN [srcT EXCEPT ![n][t] = "tombstone"] ELSE srcT
                    /\ UNCHANGED thawedEver
         /\ Reply(m, TRUE)
         /\ UNCHANGED <<reg, grants, live, tgtT, pf>>
 
+\* An unknown transfer is answered 404, which the cleanup calls take as done (PostCleanup); the
+\* release of a finished handover (PostCommittedWithRetry) never meets one. Like the thaw, it leaves
+\* a tombstone that refuses a later capture (SE-2328).
 HRelease(m) ==
     LET n == m.to
         t == m.t
@@ -216,8 +216,10 @@ HRelease(m) ==
         /\ IF srcT[n][t] = "captured"
               THEN /\ srcT' = [srcT EXCEPT ![n][t] = "released"]
                    /\ live' = [live EXCEPT ![n] = 0]
-              ELSE UNCHANGED <<srcT, live, pf>>
-        /\ Reply(m, srcT[n][t] \in {"captured", "released"})
+              ELSE /\ srcT' = IF srcT[n][t] = "none"
+                                 THEN [srcT EXCEPT ![n][t] = "tombstone"] ELSE srcT
+                   /\ UNCHANGED <<live, pf>>
+        /\ Reply(m, srcT[n][t] \in {"captured", "released", "none"})
         /\ UNCHANGED <<reg, grants, tgtT, thawedEver, pf>>
 
 \* A request in flight reaches the incarnation it was sent to.
@@ -260,7 +262,7 @@ GwBegin(s, d) ==
                 [NoRec EXCEPT !.state = "Begun", !.src = s, !.srcEpoch = reg.owner.epoch,
                               !.gen = g, !.dst = d, !.dstEpoch = reg.node[d].epoch]])
         /\ nextT' = nextT + 1
-        /\ gw' = [phase |-> "Capture", t |-> t, clean |-> TRUE]
+        /\ gw' = [GwIdle EXCEPT !.phase = "Capture", !.t = t]
         /\ Send("capture", t, s, reg.owner.epoch, g)
         /\ UNCHANGED <<grants, committedEver, pf>>
         /\ GwUnchanged
@@ -385,6 +387,13 @@ GwGiveUpCommitted ==
     /\ UNCHANGED <<reg, grants, msgs, resps, nextT, committedEver, pf>>
     /\ GwUnchanged
 
+\* SourceCleanup: what the flow's cleanup sends the source. A thaw while the record is not
+\* committed and the row is still the source's at the handover's generation; once the Registry moved
+\* past that copy, a release that closes it (SE-2362). It reads the Registry's memory.
+SourceCleanup(t) ==
+    LET r == reg.rec[t]
+    IN  IF r.state # "Committed" /\ OwnedAt(r.src, r.srcEpoch, r.gen) THEN "thaw" ELSE "release"
+
 \* Any timeout, error answer or Registry refusal before the commit. The discard is sent only once
 \* the capture was answered ("prepared"); the thaw always ("captured" is set before the call).
 GwFail ==
@@ -392,8 +401,8 @@ GwFail ==
         r == reg.rec[t]
     IN  /\ gw.phase \in {"Capture", "Prepare", "Import", "Commit"}
         /\ IF gw.phase = "Capture"
-              THEN /\ Send("thaw", t, r.src, r.srcEpoch, r.gen)
-                   /\ gw' = [gw EXCEPT !.phase = "CleanThaw"]
+              THEN /\ Send(SourceCleanup(t), t, r.src, r.srcEpoch, r.gen)
+                   /\ gw' = [gw EXCEPT !.phase = "CleanThaw", !.call = SourceCleanup(t)]
               ELSE /\ Send("discard", t, r.dst, r.dstEpoch, r.gen)
                    /\ gw' = [gw EXCEPT !.phase = "CleanDiscard"]
         /\ UNCHANGED <<reg, grants, nextT, committedEver, pf>>
@@ -404,28 +413,25 @@ GwDiscardAcked ==
         r == reg.rec[t]
     IN  /\ gw.phase = "CleanDiscard"
         /\ Answered("discard", t, r.dst, TRUE)
-        \* SE-2362 (SourceCleanup, with PR 308): "thaw" while the record is not committed and the
-        \* row is still the source's at the handover's generation, "release" otherwise. It reads
-        \* the Registry's memory.
-        /\ Send(IF RecoverReleases /\ ~(r.state # "Committed" /\ OwnedAt(r.src, r.srcEpoch, r.gen))
-                   THEN "release" ELSE "thaw", t, r.src, r.srcEpoch, r.gen)
-        /\ gw' = [gw EXCEPT !.phase = "CleanThaw"]
+        /\ Send(SourceCleanup(t), t, r.src, r.srcEpoch, r.gen)
+        /\ gw' = [gw EXCEPT !.phase = "CleanThaw", !.call = SourceCleanup(t)]
         /\ UNCHANGED <<reg, grants, nextT, committedEver, pf>>
         /\ GwUnchanged
 
-\* The discard got no answer or an error. main thaws the source anyway. With the fix the Registry
-\* fences the target if it has not presented a grant yet (FenceTarget); otherwise the source stays
-\* frozen ("source-held") and reconciliation settles the handover.
+\* The discard got no answer or an error. The Registry fences the target if it has not presented a
+\* grant yet (FenceTarget) and the source is thawed; otherwise the source stays frozen
+\* ("source-held") and reconciliation settles the handover.
 GwDiscardFailed ==
     LET t == gw.t
         r == reg.rec[t]
         already == r.fenced \/ r.state = "Aborted"
         refused == r.claimed \/ r.state = "Committed"
     IN  /\ gw.phase = "CleanDiscard"
-        /\ IF ~LateImportFence \/ already \/ ~refused
-              THEN /\ Send("thaw", t, r.src, r.srcEpoch, r.gen)
-                   /\ gw' = [gw EXCEPT !.phase = "CleanThaw", !.clean = FALSE]
-                   /\ IF LateImportFence /\ ~already
+        /\ IF already \/ ~refused
+              THEN /\ Send(SourceCleanup(t), t, r.src, r.srcEpoch, r.gen)
+                   /\ gw' = [gw EXCEPT !.phase = "CleanThaw", !.clean = FALSE,
+                                        !.call = SourceCleanup(t)]
+                   /\ IF ~already
                          THEN SetReg(WithRec(t, [fenced |-> TRUE]))
                          ELSE UNCHANGED reg
               ELSE /\ gw' = GwIdle
@@ -438,7 +444,7 @@ GwThawAcked ==
     LET t == gw.t
         r == reg.rec[t]
     IN  /\ gw.phase = "CleanThaw"
-        /\ Answered("thaw", t, r.src, TRUE)
+        /\ Answered(gw.call, t, r.src, TRUE)
         /\ IF gw.clean /\ r.state \in {"Begun", "Active"} /\ OwnedAt(r.src, r.srcEpoch, r.gen)
               THEN SetReg(WithRec(t, [state |-> "Aborted"]))
               ELSE UNCHANGED reg
@@ -491,14 +497,16 @@ ReconcileStart(t, srcReach, tgtReach) ==
                   ELSE IF tgtReady THEN "complete"
                   ELSE "recover"
         discardOnAbort == tgtSt \in {"prepared", "imported", "committed"}
-                              \/ (LateImportFence /\ tgtSt = "none")
+                              \/ tgtSt = "none"
         discardOnRecover == tgtSt \in {"prepared", "imported"}
-                                \/ (LateImportFence /\ tgtSt = "none")
+                                \/ tgtSt = "none"
         discard == <<Call("discard", d, r.dstEpoch, r.gen)>>
-        thaw == IF srcSt = "captured" \/ (CaptureFence /\ srcSt = "none")
-                   THEN <<Call("thaw", s, r.srcEpoch, r.gen)>> ELSE <<>>
-        \* main thaws the frozen source of a committed handover whose target is lost (F1)
-        settleSource == IF /\ RecoverReleases /\ srcSt = "captured"
+        \* A source that does not know the transfer gets the call too: it leaves a tombstone that
+        \* refuses a capture still in flight (SE-2328).
+        settled == srcSt \in {"captured", "none"}
+        thaw == IF settled THEN <<Call("thaw", s, r.srcEpoch, r.gen)>> ELSE <<>>
+        \* A copy the Registry moved past is released, not thawed (SE-2327, SE-2362)
+        settleSource == IF /\ settled
                            /\ (r.state = "Committed" \/ ~genCurrent)
                            THEN <<Call("release", s, r.srcEpoch, r.gen)>> ELSE thaw
         todo == CASE act = "abort" ->

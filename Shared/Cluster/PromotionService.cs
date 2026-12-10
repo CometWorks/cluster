@@ -270,10 +270,11 @@ public static partial class PromotionService
 
     private static void ReceiveReport(string origin, string payload)
     {
-        MergeReport(Read(payload));
+        // An administrator's change through the Gateway is always a manual role; a node's report can be an echo.
+        MergeReport(Read(payload), explicitRole: origin == "$gateway");
     }
 
-    private static void MergeReport(PromotionReport report, bool defaultRole = false)
+    private static void MergeReport(PromotionReport report, bool defaultRole = false, bool explicitRole = false)
     {
         lock (SyncRoot)
         {
@@ -293,9 +294,17 @@ public static partial class PromotionService
                 int effective = entry.Level;
                 if (lease != null)
                 {
-                    Access[entry.SteamId] = lease with { Baseline = entry.Level };
-                    if (lease.ExpiresAt > DateTimeOffset.UtcNow)
-                        effective = Math.Max(effective, lease.Level);
+                    bool active = lease.ExpiresAt > DateTimeOffset.UtcNow;
+                    // A node reports the leased level back when the player loads on or moves to it: vanilla raises the
+                    // promotion event outside the replication pass. That is the lease's own effect, not a manual role.
+                    // Taking it as the baseline made revocation restore the leased level, so a player banned from
+                    // Discord or unlinked was never demoted.
+                    bool echo = active && !defaultRole && !explicitRole
+                        && entry.Level == Math.Max(lease.Baseline ?? 0, lease.Level);
+                    if (!echo)
+                        Access[entry.SteamId] = lease with { Baseline = entry.Level };
+                    if (active)
+                        effective = Math.Max(echo ? lease.Baseline ?? 0 : effective, lease.Level);
                 }
                 SetAccessLevel(entry.SteamId, effective);
             }

@@ -65,6 +65,7 @@ GW_STATES = {
     "discard-not-found",
     "source-thawed",
     "source-thaw-not-found",
+    "source-released-stale",
     "aborted",
     "source-held",
     "restart-abort",

@@ -7,15 +7,17 @@
 (*                                                                         *)
 (* The model has a clock. Every timer of the hold is a small counter that  *)
 (* Tick advances: the node lease, the Registry's link-loss window, the     *)
-(* region relay's IPC hold, the Gateway's hold of that relay's sessions,   *)
-(* its dead-session reaper and the cap on a held handover source. Tick     *)
+(* region relay's IPC hold, the Gateway's hold of that relay's sessions    *)
+(* and the cap on a held handover source. Tick                             *)
 (* waits for every step that is due (Urgent), so the timers fire in the    *)
 (* order of their lengths and ties are explored both ways.                 *)
 (*                                                                         *)
 (* README.md maps the state and the actions to Plan/MultiRegion.md and to  *)
 (* the code of the multi-region stack (se-2189-multi-region-integration at *)
-(* cedcd24, checked again at 22ce5e3). A switch is a fix in that code or a *)
-(* proposed one (see README.md); FALSE gives the code without that fix.   *)
+(* cedcd24, checked again at 22ce5e3) with the SE-2417 fix on top. A      *)
+(* switch is a fix in that code or a proposed one (see README.md); FALSE   *)
+(* gives the code without that fix. The fixes of SE-2235, SE-2330, SE-2362 *)
+(* and SE-2364 to SE-2367 have no switch: the model has them.              *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets, TLC
 
@@ -24,23 +26,12 @@ CONSTANTS
     Hold,           \* regionLink.holdSeconds: Registry window, relay hold, Gateway relay hold
     Quiet,          \* LinkLossQuiet: a cut this soon after a return continues the window
     Detect,         \* IPC and node link liveness: a cut is noticed after this many ticks
-    Reap,           \* DeadClientGrace of the Gateway's session reaper
     SaveEvery,      \* a save reaches the main host at least this often while it can
     PersistEvery,   \* PersistInterval: a Registry change reaches its state file within this
     MaxCuts,        \* link cuts in one behavior
     MaxTransfers,   \* handovers the Gateway may begin
     MaxCrashes,     \* crashes of the region node
     MaxGwRestarts,  \* Gateway restarts
-    LateImportFence,  \* SE-2235 (PR 263): a late import body is refused. FALSE: main.
-    ReaperSkipsHeld,  \* SE-2330 (PR 288): the session reaper leaves a held relay's sessions.
-    RegionReattach,   \* SE-2330 (PR 288): a kept client of a main-host node is attached again.
-    OneHoldClock,     \* SE-2364 (PR 306): a loss within Quiet of a return continues the hold.
-    CapFromWindow,    \* SE-2365 (PR 306): the held-source cap waits for the link-loss window.
-    AuthorityFence,   \* SE-2366 (PR 307): a Dead node's World Authority commands are refused.
-    WindowDurable,    \* SE-2367 (PR 309): the window is in the Registry's persisted state.
-    StaleSourceRelease, \* SE-2362 (PR 308): a frozen source the Registry moved past is released.
-    HoldFollowsWindow,  \* Proposed (finding F5), FALSE in the code: a loss within Quiet of the
-                        \* window's return counts the holds from the Registry's window.
     WindowCommitPoint,  \* Proposed (finding F6), FALSE in the code: opening, resuming and
                         \* expiring the window flush the Registry's state at once.
     VoxelFence,         \* Proposed (finding F7), FALSE in the code: a Dead epoch's voxel
@@ -67,20 +58,20 @@ CONSTANTS
                         \* 0.3.65): only the persistence heartbeat carries it.
     FrameLag,           \* after a return the frame heartbeat may come this many ticks after the
                         \* liveness one (its loop sat in a request timeout). 0: at once.
-    MaxLeaks            \* heartbeats of r (liveness or frame) that get through during a cut
+    MaxLeaks,           \* heartbeats of r (liveness or frame) that get through during a cut
+    RelayReturn         \* SE-2510: a heartbeat resumes the window only while the Gateway has the
+                        \* region relay connected: during a cut it leaked, the link is not back. FALSE:
+                        \* every heartbeat resumes it, and the lapse after a leak, past Quiet, opens a
+                        \* new window.
 
 ASSUME /\ TTL \in Nat \ {0} /\ Detect <= TTL /\ Hold \in Nat \ {0} /\ Quiet \in Nat /\ Detect \in Nat \ {0}
-       /\ Reap \in Nat \ {0} /\ SaveEvery \in Nat \ {0} /\ PersistEvery \in Nat \ {0}
+       /\ SaveEvery \in Nat \ {0} /\ PersistEvery \in Nat \ {0}
        /\ MaxCuts \in Nat /\ MaxTransfers \in Nat /\ MaxCrashes \in Nat /\ MaxGwRestarts \in Nat
-       /\ LateImportFence \in BOOLEAN /\ ReaperSkipsHeld \in BOOLEAN
-       /\ RegionReattach \in BOOLEAN /\ OneHoldClock \in BOOLEAN /\ CapFromWindow \in BOOLEAN
-       /\ AuthorityFence \in BOOLEAN /\ WindowDurable \in BOOLEAN
-       /\ StaleSourceRelease \in BOOLEAN /\ HoldFollowsWindow \in BOOLEAN
        /\ WindowCommitPoint \in BOOLEAN /\ VoxelFence \in BOOLEAN /\ StorageFence \in BOOLEAN
        /\ StorageGrace \in Nat /\ SnapshotByConnection \in BOOLEAN
        /\ StallKill \in Nat /\ (StallKill = 0 \/ StallKill > TTL) /\ StallFromHeard \in BOOLEAN
        /\ Skew \in Nat /\ SiblingWait \in BOOLEAN /\ FrameOnLiveness \in BOOLEAN
-       /\ FrameLag \in Nat /\ MaxLeaks \in Nat
+       /\ FrameLag \in Nat /\ MaxLeaks \in Nat /\ RelayReturn \in BOOLEAN
 
 VARIABLES
     link,       \* the link between the hosts is up
@@ -184,7 +175,7 @@ Zombie == up /\ (reg.rEp # ep \/ reg.rState = "Dead")
 \* SE-2446 (server.rs admit/ask): with no verdict from the Registry, the storage service goes by the
 \* connection's last one, if it said "member" and is younger than StorageGrace.
 StorageGraceOpen == st.down /\ st.age >= 0 /\ st.age < StorageGrace
-Refused(k) == CASE k = "wa" -> AuthorityFence /\ Zombie
+Refused(k) == CASE k = "wa" -> Zombie  \* SE-2366: RouteGlobalMessage, WaOutbox.Fence
                 [] k = "voxel" -> VoxelFence
                 [] OTHER -> StorageFence /\ Zombie /\ ~StorageGraceOpen
 
@@ -224,15 +215,13 @@ FenceDue == link /\ Zombie
 DetectDue == ~link /\ cutAge >= Detect /\ rhold.st = "none" /\ ~gwLost.on
 RelayEndDue == rhold.st = "hold" /\ rhold.age >= Hold
 GwEndDue == gwLost.on /\ gwLost.age >= Hold /\ \E c \in Clients : cl[c].via = "region" /\ gwHas[c]
-ReapDue == /\ gwLost.on /\ gwLost.age >= Reap /\ ~ReaperSkipsHeld
-           /\ \E c \in Clients : cl[c].via = "region" /\ gwHas[c]
 ReconnectDue == link /\ (rhold.st # "none" \/ gwLost.on)
 SnapshotDue == snap.pending
 MainBackDue == \E c \in Clients : /\ cl[c].via = "main" /\ cl[c].st = "held" /\ cl[c].at = R
                                   /\ (reg.rState = "Dead" \/ (link /\ up /\ reg.rEp = ep))
-\* With CapFromWindow the cap waits while the target's host is inside its window.
+\* The cap waits while the target's host is inside its window (SE-2365, LinkLossHolds).
 CapDue == /\ held.on /\ held.age >= Cap /\ gw = "Idle" /\ reg.rec.state = "Begun"
-          /\ CapFromWindow => ~Held
+          /\ ~Held
           /\ reg.rec.dst = R /\ reg.rec.claimed /\ ~reg.rec.fenced
           /\ ~Reach(R, reg.rec.dstEp) /\ NodeLive(R, reg.rec.dstEp)
 
@@ -251,7 +240,7 @@ StoragePingDue == StorageGrace > 0 /\ ~st.down /\ link /\ up /\ st.age # Storage
 FlushDue == winDisk # reg.win /\ flushAge >= PersistEvery
 Urgent == \/ StallDue \/ FrameUrgent
           \/ FlushDue \/ StoragePingDue \/ SweepDue \/ ReconcileDue \/ SaveDue \/ BeatDue \/ FenceDue \/ DetectDue \/ RelayEndDue \/ GwEndDue
-          \/ SnapshotDue \/ ReapDue \/ ReconnectDue \/ MainBackDue \/ CapDue
+          \/ SnapshotDue \/ ReconnectDue \/ MainBackDue \/ CapDue
 
 \* A hold the link came back from keeps counting from its start for Quiet; then it is forgotten.
 Aged(h) == IF h.back >= Quiet THEN h
@@ -355,6 +344,11 @@ Sweep ==
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
                    cutAge, rhold, gwLost, budget, outbox, st, snap>>
 
+\* What a heartbeat of r does to the window: it resumes an open one. SE-2510: not while the Gateway
+\* has lost the region relay (LinkLossHeard, relay.DownSinceTicks): the heartbeat leaked.
+Heard(w) == IF w.st = "open" /\ ~(RelayReturn /\ gwLost.on)
+               THEN [w EXCEPT !.st = "resumed", !.since = 0] ELSE w
+
 \* An accepted heartbeat renews the lease, lapsed or not, and closes an open window
 \* (LinkLossHeard). The node closes a copy the Registry no longer has as its own. This is the
 \* liveness heartbeat (RegistrationHeartbeat): before SE-2509 it carries no frame. With StallFromHeard
@@ -364,8 +358,7 @@ BeatBody ==
     /\ reg' = [reg EXCEPT !.lease = 0,
                           !.stall = IF FrameOnLiveness \/ (StallFromHeard /\ Forgiven) THEN 0 ELSE @,
                           !.heard = 0, !.fgv = Fgv,
-                          !.win = IF @.st = "open"
-                                     THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
+                          !.win = Heard(@)]
     /\ LET purge == live[R] > 0 /\ ~frozen[R] /\ ~OwnedAt(R, ep, live[R])
        IN  /\ live' = IF purge THEN [live EXCEPT ![R] = 0] ELSE live
            /\ cl' = IF purge THEN DropAt(R) ELSE cl
@@ -380,8 +373,7 @@ Beat == BeatDue /\ BeatBody /\ UNCHANGED budget
 \* and closes the window too.
 FrameBody ==
     /\ reg' = [reg EXCEPT !.lease = 0, !.stall = 0, !.heard = 0, !.fgv = Fgv,
-                          !.win = IF @.st = "open"
-                                     THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
+                          !.win = Heard(@)]
     /\ WindowWritten
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, gw, body, held, unsaved, lost, cl, gwHas,
                    cutAge, rhold, gwLost, outbox, hist, st, snap>>
@@ -483,8 +475,7 @@ Restart ==
     /\ ~up /\ link
     /\ reg' = [Dead(reg) EXCEPT !.rEp = reg.rEp + 1, !.rState = "Active", !.lease = 0, !.stall = 0,
                                 !.heard = 0, !.fgv = StallKill,
-                                !.win = IF @.st = "open"
-                                           THEN [@ EXCEPT !.st = "resumed", !.since = 0] ELSE @]
+                                !.win = Heard(@)]
     /\ ep' = reg.rEp + 1
     /\ up' = TRUE
     /\ WindowWritten
@@ -513,15 +504,15 @@ GwRestart(clean) ==
     /\ budget' = [budget EXCEPT !.restarts = @ + 1]
     \* NormalizeState starts the stall clocks again from the boot; no node has been heard yet.
     /\ reg' = [reg EXCEPT !.lease = 0, !.stall = 0, !.heard = TTL, !.fgv = StallKill,
-                          !.win = IF ~WindowDurable THEN NoWin
-                                  ELSE IF clean THEN reg.win ELSE winDisk]
+                          !.win = IF clean THEN reg.win ELSE winDisk]
     /\ winDisk' = reg'.win
     /\ flushAge' = 0
     /\ gw' = "Idle"
     /\ held' = [held EXCEPT !.age = 0]
     /\ cl' = [c \in Clients |-> IF cl[c].st = "gone" THEN cl[c] ELSE Gone(c)]
     /\ gwHas' = [c \in Clients |-> FALSE]
-    /\ gwLost' = NoLost
+    \* SE-2510: the new process has not seen the relay yet; across a cut it counts it as lost
+    /\ gwLost' = IF RelayReturn /\ ~link THEN [NoLost EXCEPT !.on = TRUE] ELSE NoLost
     \* The storage service asks the Registry over HTTP: it gets no verdict until StorageBack.
     /\ st' = IF StorageGrace > 0 THEN [st EXCEPT !.down = TRUE] ELSE st
     /\ UNCHANGED <<link, up, ep, live, frozen, staged, body, unsaved, lost, cutAge, rhold, outbox,
@@ -603,17 +594,17 @@ GwCaptured ==
         /\ HoUnchanged
 
 \* The body reaches the target, at any later time. The target has its grant validated by the
-\* Registry; with the fix that claims the transfer, and a fenced or settled transfer is refused.
+\* Registry, which claims the transfer; a fenced or settled transfer is refused (SE-2235).
 OnImport ==
     LET r == reg.rec
         d == r.dst
         valid == /\ NodeActive(d, r.dstEp) /\ staged[d] = "none"
-                 /\ LateImportFence => (~r.fenced /\ r.state = "Begun")
+                 /\ ~r.fenced /\ r.state = "Begun"
     IN  /\ body /\ d # None /\ Reach(d, r.dstEp)
         /\ body' = FALSE
         /\ IF valid
               THEN /\ staged' = [staged EXCEPT ![d] = "imported"]
-                   /\ reg' = IF LateImportFence THEN [reg EXCEPT !.rec.claimed = TRUE] ELSE reg
+                   /\ reg' = [reg EXCEPT !.rec.claimed = TRUE]
               ELSE UNCHANGED <<staged, reg, st, snap>>
         /\ UNCHANGED <<live, frozen, gw, held, cl, budget, hist, st, snap>>
         /\ HoUnchanged
@@ -671,16 +662,15 @@ GwFail ==
         d == r.dst
         sr == Reach(s, r.srcEp)
         dr == Reach(d, r.dstEp)
-        hold == LateImportFence /\ ~dr /\ r.claimed
+        hold == ~dr /\ r.claimed
         \* SourceCleanup: "release" once the row is no longer the source's at this generation.
-        stale == StaleSourceRelease /\ ~OwnedAt(s, r.srcEp, r.gen)
+        stale == ~OwnedAt(s, r.srcEp, r.gen)
     IN  /\ gw \in {"Capture", "Import"}
         /\ gw' = "Idle"
         /\ IF gw = "Capture"
               THEN /\ reg' = [reg EXCEPT !.rec.state = "Aborted"]
                    /\ UNCHANGED <<frozen, staged, held, hist, live, cl, st, snap>>
-              ELSE /\ staged' = IF dr /\ (staged[d] = "imported" \/ LateImportFence)
-                                   THEN [staged EXCEPT ![d] = "discarded"] ELSE staged
+              ELSE /\ staged' = IF dr THEN [staged EXCEPT ![d] = "discarded"] ELSE staged
                    /\ frozen' = IF sr /\ ~hold THEN Thawed(s) ELSE frozen
                    /\ live' = IF sr /\ ~hold /\ stale THEN [live EXCEPT ![s] = 0] ELSE live
                    /\ cl' = IF sr /\ ~hold /\ stale THEN DropAt(s) ELSE cl
@@ -688,7 +678,7 @@ GwFail ==
                    /\ held' = IF hold THEN [on |-> TRUE, age |-> 0] ELSE held
                    /\ reg' = [reg EXCEPT
                         !.rec.state = IF dr /\ sr THEN "Aborted" ELSE @,
-                        !.rec.fenced = IF LateImportFence /\ ~dr /\ ~r.claimed THEN TRUE ELSE @]
+                        !.rec.fenced = IF ~dr /\ ~r.claimed THEN TRUE ELSE @]
         /\ UNCHANGED <<body, budget, st, snap>>
         /\ HoUnchanged
 
@@ -714,12 +704,12 @@ Reconcile ==
                   ELSE IF srcViable THEN "abort"
                   ELSE IF tgtReady THEN "complete"
                   ELSE "recover"
-        discard == dr /\ (staged[d] = "imported" \/ (LateImportFence /\ staged[d] = "none"))
+        discard == dr /\ staged[d] \in {"imported", "none"}
         expected == IF r.state = "Committed" THEN Row(d, r.dstEp, r.gen + 1)
                     ELSE Row(s, r.srcEp, r.gen)
         \* SE-2362: the frozen copy thaws only while the row is still its own and nothing was
         \* committed; otherwise it is released (closed).
-        rel == /\ StaleSourceRelease /\ sr /\ frozen[s]
+        rel == /\ sr /\ frozen[s]
                /\ (r.state = "Committed" \/ ~genCurrent)
     IN  /\ ReconcileDue
         /\ held' = [on |-> FALSE, age |-> 0]
@@ -768,9 +758,11 @@ CapHeld ==
 SessUnchanged == UNCHANGED <<link, reg, up, ep, live, frozen, staged, gw, body, held, unsaved,
                              lost, cutAge, budget, diskVars, outbox, st>>
 
-\* Proposed: where a hold counts from when the Registry would continue its window. The window
-\* opened TTL - Detect after a hold of the same cut, so the hold ends that much before it.
-WindowHoldAge == IF HoldFollowsWindow /\ reg.win.st = "resumed" /\ reg.win.since < Quiet
+\* SE-2417: a loss within Quiet of the window's return continues the Registry's window, so the
+\* relay's hold and the Gateway's hold of its sessions end by that window's end, whatever their own
+\* hold says. The code ends them ContinuedHoldLead (5 s) before it; here TTL - Detect ticks.
+\* (LinkLossContinuation, PushLinkLossContinuation, hold_end in control.rs.)
+WindowHoldAge == IF reg.win.st = "resumed" /\ reg.win.since < Quiet
                     THEN Min(Hold, reg.win.age + (TTL - Detect)) ELSE 0
 
 \* The IPC of the region relay and the node links across the cut time out. The relay starts its
@@ -806,25 +798,18 @@ GwHoldEnd ==
     /\ UNCHANGED <<cl, rhold, gwLost, hist, st, snap>>
     /\ SessUnchanged
 
-\* ReapDeadClientSession: a session not connected for DeadClientGrace is removed.
-Reaper ==
-    /\ ReapDue
-    /\ DropRegionSessions
-    /\ UNCHANGED <<cl, rhold, gwLost, hist, st, snap>>
-    /\ SessUnchanged
-
 \* The IPC is back: SessionsSnapshot and OnSessionsSnapshot. A hold that had not run out is
 \* remembered for Quiet (back = 0); one that had run out is forgotten (hold_until is None at
 \* Ready, LostAtTicks was zeroed by the sweep). A session the Gateway no longer
 \* knows is ended on the relay; a session the relay lost is removed on the Gateway. A kept client
-\* of a main-host node is attached again only with the SE-2330 fix.
+\* of a main-host node is attached again (SE-2330: OnRegionLinkState clears its old attachment).
 Reconnect ==
     /\ ReconnectDue /\ ~snap.pending
     /\ snap' = [pending |-> TRUE, fresh |-> {},
                 inHold |-> rhold.st = "hold" /\ gwLost.age < Hold /\ ~hist.windowLost]
-    /\ rhold' = IF OneHoldClock /\ Quiet > 0 /\ rhold.st = "hold"
+    /\ rhold' = IF Quiet > 0 /\ rhold.st = "hold"
                    THEN [st |-> "none", age |-> rhold.age, back |-> 0] ELSE NoHold
-    /\ gwLost' = IF OneHoldClock /\ Quiet > 0 /\ gwLost.on /\ gwLost.age < Hold
+    /\ gwLost' = IF Quiet > 0 /\ gwLost.on /\ gwLost.age < Hold
                     THEN [on |-> FALSE, age |-> gwLost.age, back |-> 0] ELSE NoLost
     /\ UNCHANGED <<cl, gwHas, hist>>
     /\ SessUnchanged
@@ -839,7 +824,7 @@ Snapshot ==
        /\ cl' = [c \in Clients |->
                    IF cl[c].via # "region" \/ cl[c].st = "gone" \/ c \in skip THEN cl[c]
                    ELSE IF ~gwHas[c] \/ c \in snap.fresh THEN Gone(c)
-                   ELSE IF cl[c].st = "held" /\ RegionReattach THEN [cl[c] EXCEPT !.st = "play"]
+                   ELSE IF cl[c].st = "held" THEN [cl[c] EXCEPT !.st = "play"]
                    ELSE cl[c]]
        /\ gwHas' = [c \in Clients |->
                       gwHas[c] /\ ~(cl[c].via = "region" /\ cl[c].st = "gone")
@@ -915,7 +900,7 @@ Init ==
 Handover == \/ \E s, d \in Nodes : GwBegin(s, d)
             \/ GwCaptured \/ OnImport \/ GwCommit \/ GwTargetCommitted \/ GwReleased
             \/ GwGiveUp \/ GwFail \/ Reconcile
-Sessions == LinkTimeout \/ RelayHoldEnd \/ GwHoldEnd \/ Reaper \/ Reconnect \/ Snapshot \/ MainBack
+Sessions == LinkTimeout \/ RelayHoldEnd \/ GwHoldEnd \/ Reconnect \/ Snapshot \/ MainBack
 RejoinAny == \E c \in Clients, via \in {"main", "region"} : Rejoin(c, via)
 
 Zombies == \E k \in Writes : ZombieWork(k) \/ ZombieWrite(k)
@@ -934,7 +919,7 @@ Fairness ==
     /\ WF_vars(GwCaptured) /\ WF_vars(OnImport) /\ WF_vars(GwCommit)
     /\ WF_vars(GwTargetCommitted) /\ WF_vars(GwReleased) /\ WF_vars(GwFail \/ GwGiveUp)
     /\ SF_vars(Reconcile) /\ WF_vars(CapHeld)
-    /\ WF_vars(LinkTimeout) /\ WF_vars(RelayHoldEnd) /\ WF_vars(GwHoldEnd) /\ WF_vars(Reaper)
+    /\ WF_vars(LinkTimeout) /\ WF_vars(RelayHoldEnd) /\ WF_vars(GwHoldEnd)
     /\ WF_vars(Reconnect) /\ WF_vars(Snapshot) /\ WF_vars(MainBack) /\ SF_vars(RejoinAny)
 
 FairSpec == Spec /\ Fairness
@@ -1019,6 +1004,13 @@ NoDeathFromCut == ~hist.stallDead /\ ~hist.earlyDead /\ ~hist.deadInWindow
 RollbackBound == lost <= SaveEvery + TTL + Hold + budget.restarts * TTL
                          + budget.leaks * (TTL + Hold)
                          + (IF SiblingWait /\ Skew > 0 THEN Skew + TTL ELSE 0)
+
+\* S15 (SE-2510): the rollback does not grow with the number of leaked heartbeats. A leak does not
+\* resume the window while the relay is lost, so the window keeps its first opening. Only the last
+\* leak before the window runs out can keep r running, up to one more TTL.
+LeakFreeRollback == lost <= SaveEvery + TTL + Hold + budget.restarts * TTL
+                            + (IF MaxLeaks > 0 THEN TTL ELSE 0)
+                            + (IF SiblingWait /\ Skew > 0 THEN Skew + TTL ELSE 0)
 
 \* S9: the commit point is the Registry's alone: a target is live only at a committed generation.
 CommitNeedsRegistry == live[R] > 0 /\ ~Zombie => reg.owner.gen >= live[R]

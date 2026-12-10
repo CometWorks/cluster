@@ -74,7 +74,7 @@ stays.
 | Direction | Round trips on the critical path | netem, 220 ± 20 ms (median) |
 |---|---|---|
 | main → remote | import 2 (the call, the target's grant check with the Registry), commit 1 | 812 ms |
-| remote → main | capture 1 (the call; a remote source gzips its answer, about 4.5 KB, so it fits the first TCP window), the source's answer that its tee is durable 1 (the import on the main node runs meanwhile), source release 1 | 901 ms (before the gzip, when the capture took 2) |
+| remote → main | capture 1 (the call; a source in another region gzips its answer, about 4.5 KB, so it fits the first TCP window), the source's answer that its tee is durable 1 (the import on the main node runs meanwhile), source release 1 | 901 ms (before the gzip, when the capture took 2) |
 | remote ↔ remote | capture 1, import 2, commit 1 | 997.5 ms |
 
 remote ↔ remote pays one round trip more than main → remote, because the Gateway asks the remote
@@ -298,10 +298,13 @@ link-loss window for that host, `holdSeconds` long (180 s by default). During th
 - The region host's nodes keep their leases and partitions; nothing is recovered elsewhere.
 - No handover goes into or out of the region host, and balancing pauses cluster-wide with the
   reason `link-loss <host>`.
-- The region nodes keep simulating. World Authority commands (bank, factions) wait in their
+- The region nodes pause their simulation one lease TTL after their last answered heartbeat and
+  run on when the link is back ([SE-2340](https://tasks.cometworks.se/tasks/SE-2340)). A node
+  cannot tell a cut of its whole host, which the window covers, from a cut of its own, after which
+  the Registry gives its partitions away. World Authority commands (bank, factions) wait in their
   outboxes and go out when the link is back.
-- The region relay keeps forwarding for its players on region nodes, who keep playing. It refuses
-  new joins.
+- The region relay keeps the sessions of its players on region nodes, who freeze with the paused
+  nodes and continue when the link is back. It refuses new joins.
 - Players routed across the cut, either way, freeze. The relays keep their sessions; the Gateway
   holds them instead of reconnecting them.
 - The main host's own players are not affected.
@@ -317,7 +320,11 @@ its sessions, held clients are re-attached and frozen players continue. Balancin
 30 s of quiet. A cut within those 30 s continues the old window, so a flapping link cannot hold a
 host forever. The region relay, the Gateway's hold of the relay's sessions and the nodes' hold of
 their clients continue their earlier hold the same way, so no player stays on a node the continued
-window has declared dead ([SE-2364](https://tasks.cometworks.se/tasks/SE-2364)). Nothing is lost.
+window has declared dead ([SE-2364](https://tasks.cometworks.se/tasks/SE-2364)). Their own earlier
+hold may also have ended before the return, or never started when the window opened because the
+region's nodes restarted together, so while the link is up the Gateway tells the region relay when
+the window it would continue ends; a cut in the quiet ends the relay's hold 5 s before that
+([SE-2417](https://tasks.cometworks.se/tasks/SE-2417)). Nothing is lost.
 The window is kept with the Registry state, so a Gateway restart during a cut neither ends nor
 restarts it ([SE-2367](https://tasks.cometworks.se/tasks/SE-2367)). The Registry writes the window
 to disk at once when it opens, resumes or runs out, so this holds after a Gateway crash as well
