@@ -133,6 +133,7 @@ internal static class TestRoutes
         AdminSyncRoutes.Register(); // SE-1596 Alt-F10 trash settings and admin weather changes made on a node
         HelmetTestRoutes.Register(); // SE-1976 the server's copy of a client's helmet
         VoxelFenceRoutes.Register(); // SE-2263 a grid in a fresh pit under a planet surface across a handover
+        PartitionPlanetRoutes.Register(); // SE-2580 the partition world terrain gate around an edited planet
         DockHandoverRoutes.Register(); // SE-2432 docked, gear-locked and resting grids in a planet pit across a handover
         AddAsyncResultRoute(); // SE-2096 the outcome of a route started with async=1
     }

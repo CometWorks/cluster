@@ -24,6 +24,25 @@ def fake_magnetar(dll: Path, version: tuple[int, int, int, int]) -> None:
 
 
 class ManagedPreparationTest(unittest.TestCase):
+    def test_conversion_logs_beside_the_world_not_in_tmpdir(self):
+        # SE-2302: MagnetarWorld's game log defaults to TMPDIR, which is tmpfs on a region host.
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            source = base / "source"
+            source.mkdir()
+            (source / "Sandbox.sbc").write_text("<MyObjectBuilder_Checkpoint />")
+            seen = {}
+
+            def run(command, check, env):
+                seen.update(env)
+                output = Path(command[-1])
+                output.mkdir(parents=True)
+                (output / "Sandbox.sbc").write_text("<MyObjectBuilder_Checkpoint />")
+
+            with patch.object(managed, "installation"), patch.object(managed.subprocess, "run", run):
+                managed.convert(base / "root", source, base / "converted" / "world")
+            self.assertEqual(str(base / "converted" / "world.world-tool.log"), seen["MAGNETAR_WORLD_LOG"])
+
     def test_cli_import_does_not_modify_verified_package(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -517,6 +536,16 @@ class ManagedPreparationTest(unittest.TestCase):
                 managed.write_json(base / "shared-relative.json", shared_spec)
                 with self.assertRaisesRegex(ValueError, "sharedStorageRoot"):
                     managed.prepare(root, base / "shared-relative.json", managed.digest(base / "shared-relative.json"), "host-1", world, base / "shared-relative-config")
+                # SE-2302: with world exports the Gateway's world tool logs on disk under the run, not in TMPDIR
+                # (tmpfs on a region host).
+                self.assertNotIn("MAGNETAR_WORLD_LOG", gateway["environment"])
+                exports_spec = json.loads(json.dumps(spec))
+                exports_spec["exportDataRoots"] = [str(base / "exports-data")]
+                managed.write_json(base / "exports.json", exports_spec)
+                exports = managed.prepare(root, base / "exports.json", managed.digest(base / "exports.json"), "host-1", world, base / "exports-config")
+                gateway = managed.read_json(Path(exports["manifest"]))["gateway"]
+                self.assertIn("--export-data-roots", gateway["arguments"])
+                self.assertEqual(str(base / "host-1-run" / "gateway/world-tool.log"), gateway["environment"]["MAGNETAR_WORLD_LOG"])
                 # Node GC (#1246): Server GC with DATAS, unpinned, by default; "workstation" sets it off
                 # explicitly; the Gateway keeps the runtime default; anything else is refused.
                 nodes = managed.read_json(Path(results[0]["manifest"]))["nodes"]

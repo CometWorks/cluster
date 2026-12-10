@@ -212,6 +212,13 @@ ordinary partitions that share a Havok world, keeping the larger group's world. 
 experimental: grids of one partition can end up in overlapping worlds that never merge (no
 docking or contact between them), and members joining or leaving re-add whole worlds.
 
+A fast world needs clear space: no asteroid, nothing inside a planet's maximum radius, and no
+edited voxels in its box. Edits elsewhere on the planet don't matter, so a station far above an
+edited planet's surface still gets its departures their own worlds at once. When a fast partition
+can't have its own world, the node logs `partition_physics refused partition=<id> reason=<reason>`
+(`planet_radius`, `planet_edits`, `planet_editing`, `asteroid`, `external_constraints`,
+`group_unreadable`, ...), once per partition and reason, then every 10 s while it lasts.
+
 Queries such as raycasts still reach every local world. Groups that need shared voxel collision
 or constraints outside the group use native placement. Clients build their own physics worlds.
 Performance 1.20.0-1.20.2 have a `FixFastClusterMoves` option; keep it off on nodes using

@@ -146,7 +146,20 @@ def p2_store_pay_restarted_late(bench) -> None:
     bench.exercised(after_restart=after, final_after_restart=final)
 
 
-SCENARIOS_STORE_REPLACED = with_blocking(
+def p2_store_pay_report_game_thread(bench) -> None:
+    """SE-2647: a store payment report the World Authority takes on its game thread (a command queued while it
+    started) is answered there. Before the fix the game thread waited on itself and the WA hung."""
+    from scenarios_ext import assert_node_sections
+    assert_node_sections(bench, "a store payment report on the game thread is answered", "store-payment-report")
+
+
+SCENARIOS_STORE_REPLACED = {
+    "P2-STORE-PAY-REPORT-GAME-THREAD": (
+        p2_store_pay_report_game_thread,
+        "SE-2647: a store payment report taken on the World Authority's game thread is answered, not deadlocked",
+        "1",
+    ),
+} | with_blocking(
     {
         "P2-STORE-PAY-REPLACED": (
             p2_store_pay_replaced,
