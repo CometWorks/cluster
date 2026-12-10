@@ -7519,6 +7519,35 @@ internal static partial class SelfTest
                 registry.ExpireLeases();
             }
             Assert(registry.NewestGlobalSaveForRecovery()?.SaveId == unreplicated.SaveId);
+
+            // SE-2299: the served copy names no dead holder's endpoint, so a World Authority started on a restored
+            // registry does not call the backup's old hosts. Before, it carried wa-1's (red arm).
+            GatewayRegistry.HideDeadHolderEndpoints = false;
+            try
+            {
+                Assert(
+                    registry
+                        .NewestGlobalSaveForRecovery()!
+                        .HolderEndpoints.ContainsKey(authority.Node)
+                );
+            }
+            finally
+            {
+                GatewayRegistry.HideDeadHolderEndpoints = true;
+            }
+            Assert(registry.NewestGlobalSaveForRecovery()!.HolderEndpoints.Count == 0);
+            // node-1 comes back with the same id: its endpoint is refreshed and served again at once.
+            NodeRegistration back = registry.RegisterNode(
+                Join("node-1", "node-one", Guid.NewGuid()) with
+                {
+                    ControlEndpoint = "http://127.0.0.1:29427",
+                }
+            );
+            GlobalSaveRegistration served = registry.NewestGlobalSaveForRecovery()!;
+            Assert(
+                served.HolderEndpoints.GetValueOrDefault(back.Node) == "http://127.0.0.1:29427"
+                    && !served.HolderEndpoints.ContainsKey(authority.Node)
+            );
         }
         finally
         {
