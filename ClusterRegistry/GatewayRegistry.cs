@@ -1837,6 +1837,28 @@ internal sealed partial class GatewayRegistry : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// SE-2299: every location of every save is held by a node that reported its copy corrupt. Unlike a dead holder,
+    /// whose copy may come back with it, a live node read the file and found it bad, so no node will ever recover the
+    /// partition and the row only stays stranded. Live lost three partitions this way after a host crash: each had a
+    /// single unsynced Periodic save, catalogued with its size, and both copies were 0 bytes.
+    /// </summary>
+    private bool EveryCopyCorrupt(IReadOnlyList<SaveRegistration> saves) =>
+        saves.Count != 0
+        && saves.All(save =>
+            save.Locations.Count != 0
+            && save.Locations.All(location =>
+                save.CorruptHolders.Contains(
+                    save.LocationHolders.GetValueOrDefault(location, save.Node)
+                )
+            )
+        );
+
+    /// <summary>A client is routed to the partition or a character calls it home: not reaped. Caller holds _lock.</summary>
+    private bool Claimed(ulong partition) =>
+        _state.ClientPartitions.Values.Any(client => client.Partition == partition)
+        || _state.CharacterHomes.Values.Any(home => home.Partition == partition);
+
     /// <summary>The <see cref="ReapIfEmpty"/> test without the removal, so a caller enumerating the rows can
     /// collect and reap afterwards. Caller holds _lock.</summary>
     private bool EmptyAndUnclaimed(PartitionOwnership owner, out SaveRegistration? newest)
@@ -1970,6 +1992,21 @@ internal sealed partial class GatewayRegistry : IDisposable
                 if (saves.Any(Reachable))
                 {
                     _strandedReported.Remove(partition);
+                    continue;
+                }
+                if (EveryCopyCorrupt(saves) && !Claimed(partition))
+                {
+                    _state.Partitions.Remove(partition);
+                    _state.PartitionWeights.Remove(partition);
+                    _unownedSince.Remove(partition);
+                    _strandedReported.Remove(partition);
+                    EmitPartition("reaped", partition, null, 0, owner.Generation, "corrupt");
+                    Console.WriteLine(
+                        $"WARNING: reaped partition {partition}, its content is lost: every copy of all"
+                            + $" {saves.Count} catalogued save(s) was reported corrupt by the node that holds it"
+                            + $" ({string.Join(", ", saves.Select(save => save.Id))})"
+                    );
+                    reaped++;
                     continue;
                 }
                 if (_strandedReported.Add(partition))
