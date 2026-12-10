@@ -1,4 +1,5 @@
 """sources.xml round trips through the cluster CLI (SE-2573). Offline, no Magnetar."""
+
 from pathlib import Path
 import tempfile
 import unittest
@@ -39,8 +40,12 @@ class SourcesXmlRoundTripTest(unittest.TestCase):
         text = self.round_trip()
         self.assertEqual(text.count("xmlns:xsi="), 1, text)
         self.assertEqual(text.count("xmlns:xsd="), 1, text)
-        last_check = ET.parse(self.path).getroot().find("RemoteHubSources/RemoteHub/LastCheck")
-        self.assertEqual(last_check.get("{http://www.w3.org/2001/XMLSchema-instance}nil"), "true")
+        last_check = (
+            ET.parse(self.path).getroot().find("RemoteHubSources/RemoteHub/LastCheck")
+        )
+        self.assertEqual(
+            last_check.get("{http://www.w3.org/2001/XMLSchema-instance}nil"), "true"
+        )
         self.assertIn('<LastCheck xsi:nil="true" />', text)
 
     def test_new_file_keeps_both_declarations(self):
