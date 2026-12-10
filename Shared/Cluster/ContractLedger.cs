@@ -139,7 +139,10 @@ internal static partial class ContractLedger
         long[] Owners = null,
         bool ConditionFinished = false,
         Guid AcceptanceOperation = default,
-        long Granted = 0
+        long Granted = 0,
+        // SE-2499: a settlement's own operation and the asking node's Registry epoch, for the World Authority's replay.
+        Guid Operation = default,
+        long Epoch = 0
     );
 
     private sealed record Result(bool Success, string Reason = null);
@@ -148,7 +151,8 @@ internal static partial class ContractLedger
     private sealed record Snapshot(
         string Contracts,
         Settlement[] Settled,
-        Dictionary<long, long> Granted = null
+        Dictionary<long, long> Granted = null,
+        Orphan[] Orphans = null // SE-2499
     );
 
     private sealed record Reservation(
@@ -163,7 +167,8 @@ internal static partial class ContractLedger
     private sealed record Record(
         Acceptance[] Accepted,
         long[] Settled,
-        Reservation[] Reserved = null
+        Reservation[] Reserved = null,
+        Admitted[] AwaitingEnd = null // SE-2499
     );
 
     // Contract: the builder at the head of the transition (SE-2334), to run it again after a restart.
@@ -202,6 +207,7 @@ internal static partial class ContractLedger
         MyContractSeams.ClusterEntityContractUpdates = () =>
             !ClusterRuntime.IsClustered || !ClusterRuntime.IsWorldAuthority;
         GlobalStateChannel.RegisterCommandHandler(Subsystem, HandleCommand, durable: true);
+        GlobalCommandLedger.Pinned = PinnedResult;
         GlobalStateChannel.RegisterAuthorityHandler(Subsystem, HandleRequest);
         GlobalStateChannel.RegisterReplicaHandler(Subsystem, Apply);
         GlobalStateChannel.RegisterSnapshot(Subsystem, CurrentSnapshot, Apply);
@@ -473,12 +479,22 @@ internal static partial class ContractLedger
         // The same request again (the start block may have moved since), so the World Authority's ledger replays it.
         if (!again)
         {
+            Guid operation = Guid.NewGuid();
+            string builder = Serialize(new[] { contract.GetObjectBuilder() });
+            // SE-2499: the builder, operation and epoch let the World Authority have it replayed elsewhere if this
+            // node dies and does not come back on its data root.
+            request = request with
+            {
+                Contract = builder,
+                Operation = operation,
+                Epoch = ClusterRuntime.RegistryNodeEpoch,
+            };
             unanswered = new Unanswered(
                 kind,
-                Guid.NewGuid(),
+                operation,
                 JsonSerializer.Serialize(request),
                 punishOwner,
-                Serialize(new[] { contract.GetObjectBuilder() })
+                builder
             );
             // SE-2334: before the World Authority can admit it, so a crash of this node cannot lose an admitted one.
             StorePaymentJournal.OpenSettlement(
@@ -722,6 +738,7 @@ internal static partial class ContractLedger
             "Withdraw" => WithdrawHere(request.ContractId, request.AcceptanceOperation),
             "Update" => UpdateHere(origin, request),
             "Finish" or "Fail" => Settle(request, origin, ranHere: false),
+            "Ended" => Ended(request),
             "BlockGone" => BlockGoneHere(request.Block),
             _ => throw new InvalidOperationException(
                 "Invalid contract ledger request " + request.Kind
@@ -1006,9 +1023,13 @@ internal static partial class ContractLedger
         if (request.Kind == "Fail" && contract.IsPlayerMade && !request.BlockHere)
             RefundAway(contract, acceptance, request);
         long player = acceptance?.Player ?? request.FirstOwner;
-        // A transition that runs on a regular node finishes there; this ledger only lets go of the contract.
+        // A transition that runs on a regular node finishes there; this ledger only lets go of the contract, and keeps
+        // the settlement until the node reports the end (SE-2499).
         if (!ranHere)
+        {
             Forget(system, contract);
+            AwaitEnd(request, origin);
+        }
         else
             lock (Sync)
                 Accepted.Remove(id);
@@ -1141,6 +1162,7 @@ internal static partial class ContractLedger
         )
             return;
         double now = ClusterRuntime.LocalMilliseconds;
+        CheckOrphans(now);
         if (now < m_nextCheck)
             return;
         m_nextCheck = now + PublishCheckMilliseconds;
@@ -1155,8 +1177,10 @@ internal static partial class ContractLedger
             .ToArray();
         Settlement[] settled;
         Dictionary<long, long> granted;
+        Orphan[] orphans;
         lock (Sync)
         {
+            orphans = PublishedOrphans();
             // Accepted records of contracts vanilla removed on its own (a mod's RemoveContract) are no use any more.
             foreach (
                 long gone in Accepted
@@ -1183,7 +1207,9 @@ internal static partial class ContractLedger
             + "|"
             + settled.Length
             + ":"
-            + settled.LastOrDefault()?.Id;
+            + settled.LastOrDefault()?.Id
+            + "|"
+            + string.Join(",", orphans.Select(orphan => orphan.Operation + "@" + orphan.Replayer));
         if (
             signature == m_signature
             && (now < m_nextRefresh || !active.Any(contract => contract.IsTimeLimited))
@@ -1193,7 +1219,8 @@ internal static partial class ContractLedger
             new Snapshot(
                 Serialize(active.Select(contract => contract.GetObjectBuilder())),
                 settled,
-                granted
+                granted,
+                orphans.Length == 0 ? null : orphans
             )
         );
         lock (Sync)
@@ -1220,7 +1247,8 @@ internal static partial class ContractLedger
                 new Record(
                     Accepted.Values.OrderBy(acceptance => acceptance.Id).ToArray(),
                     SettledOrder.ToArray(),
-                    Reservations.Values.ToArray()
+                    Reservations.Values.ToArray(),
+                    AwaitingEnd.Values.ToArray()
                 )
             );
     }
@@ -1253,6 +1281,10 @@ internal static partial class ContractLedger
             SettledOrder.Clear();
             foreach (long id in restored?.Settled ?? Array.Empty<long>())
                 Remember(id);
+            AwaitingEnd.Clear();
+            foreach (Admitted entry in restored?.AwaitingEnd ?? Array.Empty<Admitted>())
+                AwaitingEnd[entry.Operation] = entry;
+            RefreshPins();
         }
     }
 
@@ -1310,7 +1342,7 @@ internal static partial class ContractLedger
             {
                 lock (Sync)
                     UnansweredSettlements.Remove(id);
-                StorePaymentJournal.Close(unanswered.Operation);
+                EndSettlement(unanswered.Operation, id);
                 continue;
             }
             Console.WriteLine(
@@ -1326,7 +1358,7 @@ internal static partial class ContractLedger
                     {
                         lock (Sync)
                             UnansweredSettlements.Remove(id);
-                        StorePaymentJournal.Close(unanswered.Operation);
+                        EndSettlement(unanswered.Operation, id);
                         Console.WriteLine(
                             "[ClusterPlugin] contract_settle_retry_dropped id="
                                 + id
@@ -1359,6 +1391,7 @@ internal static partial class ContractLedger
             JsonSerializer.Deserialize<Snapshot>(payload)
             ?? throw new InvalidDataException("Invalid contract ledger snapshot");
         m_granted = snapshot.Granted ?? new Dictionary<long, long>();
+        AdoptOrphans(snapshot.Orphans);
         foreach (Settlement settlement in snapshot.Settled ?? Array.Empty<Settlement>())
         {
             lock (Sync)

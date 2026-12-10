@@ -64,6 +64,7 @@ internal static class TestRoutes
         TrashRoutes.Register();
         ShipAntennaTestRoutes.Register();
         MovedRoutes.Register();
+        CommandFloodRoutes.Register();
         PbTestHarness.Register();
         GpsTestRoutes.Register(); // #1405 GPS requests and table digests per node
         DuplicateTestHarness.Register();
