@@ -417,6 +417,22 @@ class ActualizerTest(Fixture):
         self.instance.actualize_step()           # back above both floors
         self.assertEqual(self.started, ["node-7"])
 
+    def test_a_launch_counts_the_size_of_the_node_it_starts(self):
+        # SE-2590: 18 GB available over a 16 GB floor passed, and the new node took the host under once it
+        # loaded; a guard stopping the youngest node then freed room for the next start, round after round.
+        self.registry.routes[("GET", "/admin/v1/node-control")] = envelope(
+            {"hosts": [host_view(ram=16 * 1024, disk=50 * 1024)], "nodes": []})
+        self.plan = [slot("node-7")]
+        with patch.object(self.instance, "_memory_available_mb", lambda: 18 * 1024), \
+                patch.object(self.instance, "_node_rss_mb", lambda: 5 * 1024, create=True):
+            summary = self.instance.actualize_step()
+        self.assertEqual((self.started, summary["refused"]), ([], ["node-7"]))
+        self.assertIn("5120 MB for the new node", self.observations()[-1]["failure"])
+        with patch.object(self.instance, "_memory_available_mb", lambda: 22 * 1024), \
+                patch.object(self.instance, "_node_rss_mb", lambda: 5 * 1024, create=True):
+            self.instance.actualize_step()
+        self.assertEqual(self.started, ["node-7"])
+
     def test_spawn_false_starts_nothing_but_still_stops(self):
         self.running.add("node-5")
         self.plan = [slot("node-7"), slot("node-5", desired=2, incumbent=2)]

@@ -2590,13 +2590,32 @@ class Cluster:
         mb = lambda gb: None if gb is None else gb * 1024  # noqa: E731
         return mb(entry.get("ramFloorGb")), mb(entry.get("diskFloorGb"))
 
+    def _node_rss_mb(self) -> float:
+        """The largest resident size of this host's running nodes, in MB (0 with none running): what the
+        next node will take once it has loaded."""
+        largest = 0.0
+        for spec in self.config.nodes:
+            for pid in self._node_pids(spec.node_id):
+                try:
+                    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+                        if line.startswith("VmRSS:"):
+                            largest = max(largest, int(line.split()[1]) / 1024)
+                except (OSError, ValueError):
+                    continue
+        return largest
+
     def floor_problem(self, floors: tuple[float | None, float | None]) -> str | None:
-        """Why a launch now would take this host below its RAM or disk floor, or None."""
+        """Why a launch now would take this host below its RAM or disk floor, or None. SE-2590: the RAM check
+        counts the node being started, sized as the largest running one; MemAvailable alone let a node start
+        whenever a guard had just stopped another, and the host went under again once it loaded."""
         ram, disk = floors
         if ram is not None:
             available = self._memory_available_mb()
-            if available < ram:
-                return f"host_floor: MemAvailable {available:.0f} MB < RAM floor {ram:.0f} MB on {self.config.host}"
+            expected = self._node_rss_mb()
+            if available - expected < ram:
+                after = f" - {expected:.0f} MB for the new node" if expected else ""
+                return (f"host_floor: MemAvailable {available:.0f} MB{after} < RAM floor {ram:.0f} MB "
+                        f"on {self.config.host}")
         if disk is not None:
             free = self._disk_free_mb()
             if free < disk:
