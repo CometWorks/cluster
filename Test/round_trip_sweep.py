@@ -6,15 +6,15 @@ partition from a cluster backup) goes through an import dry run on a test node: 
 workers, their builders compared with the source by the handover gate (ImportRoundTrip), then discarded
 (ClusterControlServer.DryRun.cs). A residual here is one a real handover of that partition would be refused for.
 
-The test cluster is the package's own (Gateway, wa-1, node-1) on the example world, with the backup world's Workshop
-mods staged into each process's Mods folder, so modded blocks build as they do on live. The node gets
+The test cluster is the package's own (Gateway, wa-1, node-1) on the example world with the backup world's settings and
+Workshop mods (staged into each process's Mods folder), so blocks build and inventories clamp as they do on live. The node gets
 CLUSTER_ROUND_TRIP_SWEEP=1, which enables POST /cluster/round-trip.
 
 Output in --out: results.jsonl (one line per save), diffs/ (the source and target XML of the first save of each
 shape), summary.json and summary.md. Exit code 0 = PASS (no residuals and no errors), 1 = residuals or errors,
 2 = the rig failed.
 
-usage: round_trip_sweep.py --saves DIR --mods-config Sandbox_config.sbc --workshop DIR --out DIR
+usage: round_trip_sweep.py --saves DIR --world-config Sandbox_config.sbc --workshop DIR --out DIR
                            [--node-dll ClusterNode.dll] [--timeout SECONDS]
 """
 from __future__ import annotations
@@ -40,22 +40,26 @@ from cluster import Cluster, ClusterError, Config  # noqa: E402  (the package's 
 HOST = hostenv.HOST
 
 
-def world_with_mods(mods_config: Path, target: Path) -> list[str]:
-    """A copy of the package's example world whose Sandbox.sbc and Sandbox_config.sbc list the mods of
-    ``mods_config``. Returns the Workshop ids."""
+def world_like(world_config: Path, target: Path) -> list[str]:
+    """A copy of the package's example world whose Sandbox.sbc and Sandbox_config.sbc carry the <Settings> and <Mods> of
+    the backup world's ``world_config``: an import clamps inventories to the world's multipliers and loads the mods'
+    definitions, so both must be live's. Returns the Workshop ids."""
     source = HOST.package / "examples/Cluster-Simple"
     if target.exists():
         shutil.rmtree(target)
     shutil.copytree(source, target)
-    mods = re.search(r"<Mods>.*?</Mods>", mods_config.read_text(), re.S)
-    if mods is None:
-        raise SystemExit(f"no <Mods> in {mods_config}")
+    live = world_config.read_text()
+    mods = re.search(r"<Mods\b[^>]*>.*?</Mods>", live, re.S)
+    settings = re.search(r"<Settings\b[^>]*>.*?</Settings>", live, re.S)
+    if mods is None or settings is None:
+        raise SystemExit(f"no <Mods> or <Settings> in {world_config}")
     for name in ("Sandbox.sbc", "Sandbox_config.sbc"):
         path = target / name
         text = path.read_text()
-        text, n = re.subn(r"<Mods\s*/>|<Mods>.*?</Mods>", lambda _: mods.group(0), text, count=1, flags=re.S)
-        if n != 1:
-            raise SystemExit(f"{path}: no <Mods> element to replace")
+        for element, value in (("Mods", mods.group(0)), ("Settings", settings.group(0))):
+            text, n = re.subn(rf"<{element}\b[^>]*/>|<{element}\b[^>]*>.*?</{element}>", lambda _: value, text, count=1, flags=re.S)
+            if n != 1:
+                raise SystemExit(f"{path}: no <{element}> element to replace")
         path.write_text(text)
     return re.findall(r"<PublishedFileId>(\d+)</PublishedFileId>", mods.group(0))
 
@@ -134,7 +138,7 @@ def summarize(out: Path, label: str) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--saves", type=Path, required=True)
-    parser.add_argument("--mods-config", type=Path, required=True, help="the backup world's Sandbox_config.sbc")
+    parser.add_argument("--world-config", type=Path, required=True, help="the backup world's Sandbox_config.sbc")
     parser.add_argument("--workshop", type=Path, required=True, help="a Workshop content/244850 folder")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--node-dll", type=Path, help="a ClusterNode.dll to swap into node-1 (an A/B of the gate)")
@@ -145,7 +149,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     root = HOST.test_root / "round-trip-sweep"
     world = HOST.test_root / "round-trip-sweep-world"
-    ids = world_with_mods(args.mods_config, world)
+    ids = world_like(args.world_config, world)
     cluster = Cluster(Config(root=root, regular_nodes=1, world_template=world, steam_listen=None, node_control=False,
                              node_env={"CLUSTER_ROUND_TRIP_SWEEP": "1"}))
     started = time.time()
@@ -174,9 +178,10 @@ def main() -> int:
             if time.time() > deadline:
                 raise ClusterError(f"sweep not done within {args.timeout:.0f} s")
             status = control(node, "/round-trip")
-            if status.get("done") != last and status.get("done", 0) % 100 == 0:
+            bucket = status.get("done", 0) // 250
+            if bucket != last:
                 print("[sweep]", status, flush=True)
-                last = status.get("done")
+                last = bucket
             time.sleep(5)
         final = json.loads((out / "done.json").read_text())
         if final["state"] != "done":

@@ -1929,7 +1929,7 @@ internal static class ImportRoundTrip
     // The recursive comparison, collecting residual entries instead of answering a bare bool: the
     // abort log and the P3-HND scenarios both assert on the entries themselves. Capped - a structural
     // shift (one missing child) cascades positionally, and 32 entries diagnose anything the dumps can.
-    private const int ResidualCap = 32;
+    internal const int ResidualCap = 32;
 
     /// <summary>
     /// Every differing leaf between two builders' normalised documents, uncapped, as

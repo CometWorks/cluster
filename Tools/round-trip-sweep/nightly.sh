@@ -43,7 +43,7 @@ mkdir -p "$out"
 cp "$work/backup.json" "$work/partitions.tsv" "$out/"
 status=0
 uv run --project "$REPO/Test" python "$REPO/Test/round_trip_sweep.py" --saves "$work/saves" \
-    --mods-config "$work/Sandbox_config.sbc" --workshop "$SWEEP_WORKSHOP" --out "$out" \
+    --world-config "$work/Sandbox_config.sbc" --workshop "$SWEEP_WORKSHOP" --out "$out" \
     --label "$(python3 -c 'import json,sys; b=json.load(open(sys.argv[1])); print(b["createdAt"][:16] + "Z backup " + b["snapshotId"][:8])' "$work/backup.json")" \
     || status=$?
 rm -rf "$work" "$CLUSTER_TEST_ROOT/round-trip-sweep" "$CLUSTER_TEST_ROOT/round-trip-sweep-world" "$CLUSTER_TEST_ROOT/round-trip-sweep-plugins"

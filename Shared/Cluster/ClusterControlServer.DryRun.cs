@@ -39,6 +39,9 @@ internal sealed partial class ClusterControlServer
         public double CompareMs;
         public double WallMs;
 
+        /// <summary>The gate's list reached ImportRoundTrip.ResidualCap (with uncapped, Residuals is then the full walk).</summary>
+        public bool Capped;
+
         /// <summary>The compared builders, kept only when asked for (the sweep dumps the first pair of a shape).</summary>
         public MyObjectBuilder_EntityBase[] Source;
         public MyObjectBuilder_EntityBase[] Imported;
@@ -53,7 +56,8 @@ internal sealed partial class ClusterControlServer
         ulong partition,
         int workers,
         bool activate,
-        bool keepBuilders
+        bool keepBuilders,
+        bool uncapped = false
     )
     {
         Stopwatch wall = Stopwatch.StartNew();
@@ -166,6 +170,15 @@ internal sealed partial class ClusterControlServer
                         imported,
                         null
                     );
+            // The gate stops at ImportRoundTrip.ResidualCap: enough to refuse an import, but a sweep looking for every
+            // residual shape would see only the first entities' (SE-2611: the Moon's floating objects hid its block
+            // group). Past the cap, the same walk per entity pair, uncapped.
+            result.Capped = result.Residuals.Count >= ImportRoundTrip.ResidualCap;
+            if (result.Capped && uncapped)
+                result.Residuals = source
+                    .Zip(imported, (left, right) => ImportRoundTrip.DiffPaths(left, right))
+                    .SelectMany(paths => paths)
+                    .ToList();
             result.CompareMs = compare.Elapsed.TotalMilliseconds;
             result.Shape = ImportRoundTrip.ResidualShape(result.Residuals, out result.ShapeHash);
             if (keepBuilders)
@@ -289,10 +302,12 @@ internal sealed partial class ClusterControlServer
                         save.PartitionId,
                         workers,
                         activate: true,
-                        keepBuilders: true
+                        keepBuilders: true,
+                        uncapped: true
                     );
                     line["entities"] = result.Entities;
                     line["residuals"] = result.Residuals.Count;
+                    line["gateCapped"] = result.Capped;
                     line["shape"] = result.Residuals.Count == 0 ? "" : result.ShapeHash;
                     line["fields"] = result.Shape;
                     line["residualLines"] = result.Residuals.Take(200).ToList();
