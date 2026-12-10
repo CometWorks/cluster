@@ -1,5 +1,10 @@
 # Cluster scenario suite
 
+`dotnet run -c Release --project Test/PartitionPhysics/PartitionPhysicsChecks.csproj`
+checks predictive placement on overlapping native VRage worlds with stub activation handlers and
+no terrain. An unscoped prediction rebuilds the residents' world and reactivates all 120 bodies.
+With the shuttle's partition available to the prediction, both worlds keep their identity.
+
 Steam skin ownership can be checked without a game process or Steam login:
 `dotnet run -c Release --project Test/PlayerSkins/PlayerSkins.csproj` patches a stand-in game
 with the production Harmony patch and runs the production ownership service against a scripted HTTP
@@ -59,6 +64,11 @@ checks that a GPS table doesn't count an entity GPS's coordinate drift as a chan
 In a real cluster, `P2-GPS-BIND` sends 30 GPS tables to the node holding a drop and checks that its
 container's OnClose handlers don't grow.
 
+`dotnet run --project Test/VoxelRegions/VoxelRegions.csproj` checks the planet voxel region codec
+(SE-2534) against the vector OctahedronMod's BuildTests also check: hash, packed length, round trip,
+short runs refused, key and request layout. In a real cluster, `P2-VOX-REGIONS` runs the mod's scripts
+as a client mod.
+
 The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
 `dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on
 the SE-2456 Moon partition (`moon-153666.csv`, 224 members from a live report: the cut is the two parked drones
@@ -70,7 +80,14 @@ node) it prints the bridge of every partition over 150 members or 300k sim-us/s 
 grid, and it prints what the parent walk costs per update. `--self-test partition-cost-bridge` of the registry
 binds the report fields as the node writes them. In a real cluster, `python Test/partition_cost_scenario.py`
 (P2-PARTITION-COST) spawns five stations, two of them with busy PBs, and checks the `cost` rows, the
-`members` and `load` bridges and the two AppDomain slots.
+`members` and `load` bridges and the two AppDomain slots. The kind-aware cut (SE-2484: removable grids first, a
+player's only when it has to be) is in the same offline checks, on synthetic layouts and on the Moon partition with its
+owners (`moon-153666-kinds.csv`). `python Test/bridge_cleanup_scenario.py` (P2-BRIDGE-CLEANUP) runs the removal on a
+real node with seconds for the timers: a player's bridge grid is a move, a kept one is never cut, with
+`bridge.cleanup` off nothing goes, a person within 200 m holds it, then it goes, the BeforeBridgeRemove hook sees it
+first and the partition splits. It runs with the balancer's saturated-node shed off (`SaturatedNodeLoad=0`). Given a
+CometWorks/grid-backups checkout as its argument it loads Grid Backups, turns `bridge.needsBackup` on and checks a
+copy of each removed grid; without one it checks that `bridge.needsBackup` keeps the grid.
 
 The suite deploys a cluster from an unpacked **release package** (the `ClusterForLinux-<version>`
 that `Build/release.sh` produces), joins headless clients to it, and asserts against structured
@@ -110,6 +127,7 @@ Nothing here names a host, a user or a path outside the repository: everything h
 | `scenarios_recovery_frames.py` | SE-1892: an offline wake of a 10,203-block station partition is staged (builds off the game thread, Adds in short frames) and its longest frame is measured against `recovery.mode=inline`; a partition re-woken soon after going offline is held online, so repeated wakes reload it once (P2-REC-STAGED) |
 | `scenarios_voxel_catchup.py` | SE-1946: a fresh node replays a voxel journal of large range entries (40 passes over 27 cubes of a 128^3 asteroid) in frames under 100 ms, dormant and awake, and ends identical to the WA, which ends identical to node-1's last writes (SE-1950); the frames and the `voxel_journal catch_up` line are recorded (P2-VOX-CATCHUP). Before SE-1946 the replay was 64 entries per 250 ms, 160-630 ms frames |
 | `scenarios_voxel_fence.py` | SE-2263: node-1 cuts a pit under the Earth planet's surface while the World Authority holds every journal append for 4 s, spawns a ship in it and hands it to node-2 at once. With `voxel.fenceSeconds=0` node-2 thaws the ship in uncut rock; with the fence node-2 holds the pit when the handover commits and the ship stays in it (P2-VOX-FENCE, no client; on a build without the fence both legs behave like the first) |
+| `scenarios_voxel_regions.py` | SE-2534: a client running OctahedronMod's `VoxelRegions` (as a Pulsar client mod) gets the Earth planet without content and only the edited 16^3 regions within `voxelRegions.range` (200 m here). A vanilla client gets the full planet; the mod client fetches the regions of node-1's pit and of a later cut, fetches nothing again after a handover to node-2, restores the regions to the generated terrain 1.5 km up, and after a reconnect takes them all from its disk cache with 0 fetched |
 | `scenarios_dock_handover.py` | SE-2432: on a planet pit floor, a ship docked by connector, grids held by a landing gear and a magnetic plate, an unlocked ship resting on the base slab and a gear locked to the rock. P2-HND-DOCKED hands the partition node-1 -> node-2 and back with a seated client; P2-OFF-DOCKED takes it offline and wakes it in a staged recovery of one group per frame. Every lock holds at every sample, relative poses stay put, nothing moves or spins, and the client shows the true connector link. On a build without `recovery.freeze` the wake drops the rock gear's lock and the resting ship falls |
 | `scenarios_voxel_octant.py` | SE-1950: node-1 writes 32^3 cubes of uniform content into a WA-dispatched asteroid, all inside its storage; node-1 holds what it wrote and the WA holds what node-1 holds, voxel by voxel, with every journal entry recorded against both (P2-VOX-OCTANT). Before SE-1950 a 16^3 leaf left uniform at a value between 0 and 255 read back changed (114 as 121) and the WA's copy changed once more (124) |
 | `scenarios_voxel_compact.py` | SE-1893: the WA's scheduled voxel journal compaction (`voxel.compactEverySeconds`) waits for a fresh node that replays the journal, then cuts it, the node ends identical to the WA, and a later fresh node starts from the base with no replay (P2-VOX-COMPACT, with entries, bytes, save time and WA frames before and after); a voxel reset turns the entries it overwrote into stubs and a fresh node replays to the reset asteroid (P2-VOX-RESET-SUPERSEDE) |
