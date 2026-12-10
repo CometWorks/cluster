@@ -381,6 +381,7 @@ internal static partial class SelfTest
         ("diag-stopped-rows", TestDiagSkipsStoppedRows),
         ("handover-blocked", TestHandoverBlocked),
         ("handover-block-dissolved", TestHandoverBlockDissolved),
+        ("handover-block-carried", TestHandoverBlockCarried),
         ("provenance", TestProvenance),
         ("character-homes", TestCharacterHomes),
         ("character-home-writer-fence", TestCharacterHomeWriterFence),
@@ -13080,6 +13081,106 @@ internal static partial class SelfTest
                 3
             );
             Assert(!registry.HandoverScheduleBlocked(9)); // the residual's entity left: one prompt retry
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// SE-2606: a block whose residual entity a lineage hands to a NEW partition goes with it. SE-1185 cleared the block
+    /// of every retired input, so on octahedron-test 0.3.64 each trader ride off the Moon (a split or merge that retired
+    /// the Moon's partition id) let the balancer pin the same 195-grid import again: 12 failed attempts, 139 s of freeze
+    /// in 11 minutes, the same residual signature every time.
+    /// </summary>
+    private static void TestHandoverBlockCarried()
+    {
+        string directory = Path.Combine(
+            Path.GetTempPath(),
+            "cluster-gateway-self-test-" + Guid.NewGuid()
+        );
+        try
+        {
+            DateTimeOffset now = DateTimeOffset.UnixEpoch.AddDays(20000);
+            using var registry = new GatewayRegistry(
+                directory,
+                Admission,
+                () => now,
+                TimeSpan.FromHours(1)
+            );
+            NodeRegistration node = Register(registry, "n1", "127.0.0.1:27016", Guid.NewGuid());
+            HandoverBlockRecord BlockOf(ulong partition) =>
+                registry.HandoverBlocks().Single(x => x.Partition == partition);
+
+            // A split that retires the Moon's id: the output with the base's grid gets the block, the ride's does not.
+            PartitionOwnership moon = registry.ClaimPartition(30, node.Node, node.Epoch, 0);
+            registry.RecordValidationAbort(30, "18cc", "gate", [100]);
+            registry.RecordValidationAbort(30, "18cc", "gate", [100]);
+            registry.RecordValidationAbort(30, "18cc", "gate", [100]);
+            DateTimeOffset? backoff = BlockOf(30).BackoffUntil;
+            ulong[] split = registry.AllocatePartitionIds(node.Node, node.Epoch, 2);
+            LineageRecord rode = registry.ApplyLineage(
+                "trader-leaves",
+                LineageKind.Split,
+                node.Node,
+                node.Epoch,
+                [new(30, moon.Generation)],
+                [split[0], split[1]],
+                new() { [split[0]] = [101], [split[1]] = [100, 102] },
+                1
+            );
+            Assert(registry.HandoverBlocks().All(x => x.Partition != 30)); // the retired id is gone
+            Assert(!registry.HandoverScheduleBlocked(split[0])); // the trader's partition was never blocked
+            Assert(registry.HandoverScheduleBlocked(split[1])); // the base's partition keeps the backoff
+            HandoverBlockRecord carried = BlockOf(split[1]);
+            Assert(
+                carried.Attempts == 3
+                    && carried.Signature == "18cc"
+                    && carried.BackoffUntil == backoff
+                    && carried.Entities is [100]
+            );
+            registry.RecordValidationAbort(split[1], "18cc", "gate", [100]);
+            Assert(BlockOf(split[1]).Attempts == 4); // the episode goes on: the backoff doubles, not restarts
+
+            // A merge into a blocked survivor whose own episode is shorter: the longer one goes on, naming both residuals.
+            PartitionOwnership dock = registry.ClaimPartition(31, node.Node, node.Epoch, 0);
+            registry.RecordValidationAbort(31, "dddd", "gate", [200]);
+            registry.ApplyLineage(
+                "trader-docks",
+                LineageKind.Merge,
+                node.Node,
+                node.Epoch,
+                [new(31, dock.Generation), rode.Outputs.Single(x => x.Partition == split[1])],
+                [31],
+                null,
+                2
+            );
+            Assert(registry.HandoverBlocks().All(x => x.Partition != split[1]));
+            HandoverBlockRecord merged = BlockOf(31);
+            Assert(
+                merged.Attempts == 4
+                    && merged.Signature == "18cc"
+                    && merged.Entities!.Order().SequenceEqual([100L, 200L])
+                    && registry.HandoverScheduleBlocked(31)
+            );
+
+            // A retired block that names no entities (an older node) still ends with its partition (SE-1185).
+            PartitionOwnership old = registry.ClaimPartition(32, node.Node, node.Epoch, 0);
+            PartitionOwnership keep = registry.ClaimPartition(33, node.Node, node.Epoch, 0);
+            registry.RecordValidationAbort(32, "eeee", "gate");
+            registry.RecordValidationAbort(32, "eeee", "gate");
+            registry.ApplyLineage(
+                "absorb-old",
+                LineageKind.Merge,
+                node.Node,
+                node.Epoch,
+                [new(33, keep.Generation), new(32, old.Generation)],
+                [33],
+                null,
+                3
+            );
+            Assert(registry.HandoverBlocks().All(x => x.Partition is not 32 and not 33));
         }
         finally
         {
