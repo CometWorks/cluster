@@ -336,6 +336,7 @@ internal static partial class SelfTest
         ("rotation-forced-close", TestRotationForcedClose),
         ("colocation-blocked", TestColocationBlocked),
         ("balance-no-saturated-shed", TestNoSaturatedShed),
+        ("colocation-capacity", TestColocationCapacity),
         ("node-control-ids", TestNodeControlIds),
         ("node-control-states", TestNodeControlStates),
         ("node-control-policy", TestNodeControlPolicy),

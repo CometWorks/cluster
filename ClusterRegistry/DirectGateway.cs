@@ -1228,6 +1228,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     HashSet<ulong> voidedPins = [];
                     List<ulong[]> trains = [];
                     List<Move> blockedPass = [];
+                    SortedSet<ulong> capacityHeld = [];
                     bool moverHeld = false;
                     // SE-2311: a partition whose offline row still stands is mid-load (or mid-unload) on its node: the
                     // node reports its slices as they are adopted, before the load has set the generation the capture
@@ -1282,7 +1283,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 heavy,
                                 retiring.Contains(sourceNode),
                                 retiring.Contains(targetNode),
-                                blockedPass.Add
+                                blockedPass.Add,
+                                capacityHeld.UnionWith
                             )
                                 is { } candidate
                             && (decision is not { } current || candidate.Gap < current.Move.Gap)
@@ -1671,6 +1673,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     // Partitioning §6.10: both sides of a component are HandoverBlocked. Escalate as an operator-visible
                     // incident, an alarm when it keeps a client from its neighbours, and a faster retry (SE-2294).
                     WatchBlockedColocation(blockedPass);
+                    // SE-2459: say when the capacity guard starts or stops holding partitions, not every pass.
+                    string heldNow = string.Join(" ", capacityHeld);
+                    if (heldNow != _capacityHeldLogged)
+                    {
+                        Console.WriteLine(
+                            heldNow.Length != 0
+                                ? $"Co-location held by the load floor ({model.BalanceMinPeakLoad:F0} sim-us/s on the home node): partitions [{heldNow}]"
+                                : "Co-location no longer held by the load floor"
+                        );
+                        _capacityHeldLogged = heldNow;
+                    }
                     if (decision is { Move.Reason: "co-location-blocked" })
                     {
                         // Nothing to transfer this pass; WatchBlockedColocation logged it.
@@ -2732,7 +2745,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         IReadOnlySet<ulong>? heavy = null,
         bool sourceRetiring = false,
         bool targetRetiring = false,
-        Action<Move>? blockedComponent = null
+        Action<Move>? blockedComponent = null,
+        Action<ulong[]>? capacityHeld = null
     )
     {
         model ??= new CostModel();
@@ -2951,6 +2965,26 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             bool clientlessToMove =
                 migrating
                 && members.Any(m => m.OnSource == homeIsTarget && m.Partition.Clients.Length == 0);
+            // SE-2459, SE-1558: co-location does not fill its home node past the load floor. On live 2026-12-07 a balance
+            // migration put the Kosher base (153666, 266k sim-us/s) on local-node-4 at 174k, and co-location then pulled the
+            // four partitions homed with it after it within 30 s (raw gaps up to 5247 m): node-4 went to 1.05M and sim 0.85.
+            // When the home's load (the smoothed one or the latest report, whichever is higher) plus every member still to
+            // come over reaches BalanceMinPeakLoad, a member stays where it is while it is outside the sync distance. Inside
+            // it, it co-locates as always: that is the invariant. 0 or a PCU pass: no guard.
+            bool homeFull =
+                !migrating
+                && model.BalanceMinPeakLoad > 0
+                && source.SimLoadSupported
+                && target.SimLoadSupported
+                && Math.Max(
+                    homeIsTarget ? loadTarget : loadSource,
+                    EffectiveNodeLoad(homeIsTarget ? target : source, true)
+                )
+                    + members
+                        .Where(m => m.OnSource == homeIsTarget)
+                        .Sum(m => PartitionLoad(m.Partition, true))
+                    >= model.BalanceMinPeakLoad;
+            List<ulong> held = [];
             foreach ((PartitionInfo partition, bool onSource) in members)
             {
                 if (onSource != homeIsTarget)
@@ -2981,6 +3015,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     gap = envelope;
                     rawGap = envelope;
                 }
+                if (homeFull && gap >= source.SyncDistance)
+                {
+                    held.Add(partition.Id);
+                    continue;
+                }
                 if (best is { } current && current.Gap <= gap)
                     continue;
                 best = new Move(
@@ -2994,6 +3033,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     why
                 );
             }
+            if (held.Count != 0)
+                capacityHeld?.Invoke([.. held]);
         }
         return best ?? blockedIncident;
     }
@@ -4268,6 +4309,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>The members still to move of every pinned component the last pass saw (ChooseMove's <c>carried</c>).
     /// Written by the automatic loop, read under <c>_rotation</c> like every caller of OnMigrationProgress.</summary>
     private ulong[][] _migrationTrains = [];
+
+    /// <summary>SE-2459: the partitions co-location's capacity guard held in the last logged pass.</summary>
+    private string _capacityHeldLogged = "";
 
     /// <summary>A handover of this partition failed or was deferred and has not succeeded since; a record older
     /// than a pin's lifetime past its retry time is history (records are only cleared by a success).</summary>

@@ -256,3 +256,9 @@ Self-test sections: `region-want`, `region-tier`, `region-overload`, `player-reg
 `region-scenario` (real main and region gateway-rs, the Gateway's own region pass on a
 simulated clock, D 6 s and M 30 s), and `region-replay`, which replays the SE-2191 presence
 recording through the region tier when `REGION_REPLAY` names its `grid.json` files.
+
+## Co-location under the load floor ([SE-2459](https://tasks.cometworks.se/tasks/SE-2459), 2026-12-07)
+
+On live Octahedron (0.3.50) a balance migration moved the Kosher base (266k sim-us/s) onto local-node-4 at 174k. Co-location then pulled the four partitions that had been homed with it on local-node-6 after it within 30 s, at envelope gaps of 3300-3490 m. Node-4 went to 1.05M sim-us/s and its sim speed dropped to 0.85.
+
+Co-location now has a capacity guard ([SE-1558](https://tasks.cometworks.se/tasks/SE-1558)). When the home node's load plus every member of the component still to come over reaches `BalanceMinPeakLoad` (800k), a member stays on its node while its gap is at least the sync distance (3000 m). Inside the sync distance it co-locates as before, since that is the invariant. The home load is the higher of the smoothed load and the latest report, because the smoothed load lags an import. Nothing moves in place of a held member: the guard prefers leaving the group split across two nodes to moving more. The Gateway logs `Co-location held by the load floor` when the held set changes. `BalanceMinPeakLoad` 0 turns the guard off.
