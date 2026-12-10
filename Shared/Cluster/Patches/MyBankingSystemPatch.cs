@@ -81,6 +81,7 @@ public static class MyBankingSystemPatch
         MyBankingSystemSeams.ClusterChangeBalance = SeamChangeBalance;
         MyBankingSystemSeams.ClusterTransfer = SeamTransfer;
         GlobalStateChannel.RegisterCommandHandler(Subsystem, HandleCommand, journaled: true);
+        StorePaymentOrphans.Install(); // SE-2499: a restarted node's report of its open payments
         GlobalStateChannel.RegisterReplicaHandler(Subsystem, ApplySnapshot);
         GlobalStateChannel.RegisterSnapshot(Subsystem, CurrentSnapshot, ApplySnapshot);
     }
@@ -199,7 +200,12 @@ public static class MyBankingSystemPatch
                 GlobalStateChannel.SendCommand(
                     Subsystem,
                     BankingAuthorityCodec.WriteRequest(
-                        new BankingAuthorityRequest("Change", identifierId, amount)
+                        new BankingAuthorityRequest(
+                            "Change",
+                            identifierId,
+                            amount,
+                            Plan: StorePaymentJournal.CurrentPlan
+                        )
                     ),
                     operationId
                 )
@@ -344,7 +350,7 @@ public static class MyBankingSystemPatch
             );
     }
 
-    private static string HandleCommand(string origin, string payload)
+    internal static string HandleCommand(string origin, string payload)
     {
         BankingAuthorityRequest request = BankingAuthorityCodec.ReadRequest(payload);
         var completion = new TaskCompletionSource<string>(
@@ -371,6 +377,12 @@ public static class MyBankingSystemPatch
                 bool success;
                 long collected = 0,
                     debt = 0;
+                // SE-2499: the World Authority finished this payment itself; a late leg of it changes nothing.
+                if (StorePaymentOrphans.Refuses(origin, request))
+                {
+                    completion.SetResult(BankingAuthorityCodec.WriteResult(false, Version));
+                    return;
+                }
                 switch (request.Kind)
                 {
                     case "Create":
@@ -474,6 +486,7 @@ public static class MyBankingSystemPatch
                 }
                 if (success)
                     Interlocked.Increment(ref m_mutations);
+                StorePaymentOrphans.Observe(origin, request, success);
                 PublishSnapshot();
                 completion.SetResult(
                     BankingAuthorityCodec.WriteResult(success, Version, collected, debt)
