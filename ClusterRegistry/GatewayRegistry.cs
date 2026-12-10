@@ -4611,15 +4611,30 @@ internal sealed partial class GatewayRegistry : IDisposable
                 throw new ArgumentException(
                     "Voxel journal watermark requires a catalogued base and a valid tail"
                 );
+            bool known = _state.VoxelJournals.TryGetValue(
+                watermark.StorageName,
+                out VoxelJournalRegistration? old
+            );
             if (
-                _state.VoxelJournals.TryGetValue(
-                    watermark.StorageName,
-                    out VoxelJournalRegistration? old
-                ) && (watermark.BaseVersion < old.BaseVersion || watermark.TailSeq < old.TailSeq)
+                known
+                && (watermark.BaseVersion < old!.BaseVersion || watermark.TailSeq < old.TailSeq)
             )
-                throw new RegistryConflictException(
-                    $"Voxel journal watermark for {watermark.StorageName} cannot move backward"
+            {
+                // SE-2123: within one World Authority generation the watermark only moves forward. A newer
+                // generation reports what its journal holds after a restart, and that is the state the cluster
+                // runs on: a crash can lose the journal's last entries after the Registry catalogued them, and a
+                // backup restore brings back a journal older than the Registry's row. Refusing it kept the old
+                // generation's row for good, every keep-world stop then counted the storage as unsaved, and the
+                // World Authority could never catch up. The new generation takes the row; its base must still be
+                // catalogued and its tail at or above that base's (checked above).
+                if (authorityGeneration <= old.AuthorityGeneration)
+                    throw new RegistryConflictException(
+                        $"Voxel journal watermark for {watermark.StorageName} cannot move backward"
+                    );
+                Console.WriteLine(
+                    $"Voxel journal watermark for {watermark.StorageName} moves back from {old.BaseVersion}/{old.TailSeq} (World Authority generation {old.AuthorityGeneration}) to {watermark.BaseVersion}/{watermark.TailSeq} (generation {authorityGeneration})"
                 );
+            }
             if (
                 old is { AuthorityGeneration: var generation }
                 && generation == authorityGeneration
