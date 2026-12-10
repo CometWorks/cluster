@@ -20,8 +20,14 @@ public static class OnlinePlayersService
     private const string Subsystem = "online-players";
     private const int MaxPlayersPerReport = 4096;
 
-    /// <summary>Dead-node expiry, mirroring the PCU ledger: live nodes refresh every second.</summary>
-    private const double ReportExpiryMilliseconds = 30000;
+    /// <summary>Dead-node expiry for a node without a region hold (<see cref="OnlineReportExpiry"/>).</summary>
+    private const double ReportExpiryMilliseconds = OnlineReportExpiry.BaseMilliseconds;
+
+    /// <summary>
+    /// SE-2310: this node's region link-loss hold from the Registry's heartbeat (0 on the main host). The World
+    /// Authority keeps this node's players listed that long after its last report, as the Gateway keeps its relay's.
+    /// </summary>
+    public static double RegionHoldSeconds;
 
     /// <summary>
     /// How long after its FIRST report the World Authority keeps calling deltas seeding (T-0204).
@@ -39,7 +45,11 @@ public static class OnlinePlayersService
     private static readonly string Node =
         Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? string.Empty;
 
-    private sealed record StampedReport(double Received, OnlinePlayerEntry[] Players);
+    private sealed record StampedReport(
+        double Received,
+        OnlinePlayerEntry[] Players,
+        double HoldSeconds
+    );
 
     private static OnlinePlayerEntry[] m_cluster = Array.Empty<OnlinePlayerEntry>();
 
@@ -95,7 +105,12 @@ public static class OnlinePlayersService
         uint[] MissingDlcs = null
     );
 
-    public sealed record OnlineReport(string Origin, OnlinePlayerEntry[] Players);
+    /// <summary>SE-2310: <paramref name="HoldSeconds"/> is the origin's region link-loss hold; 0 from older nodes.</summary>
+    public sealed record OnlineReport(
+        string Origin,
+        OnlinePlayerEntry[] Players,
+        double HoldSeconds = 0
+    );
 
     public sealed record OnlineSnapshot(OnlinePlayerEntry[] Players);
 
@@ -196,7 +211,9 @@ public static class OnlinePlayersService
         )
             return;
         m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
-        string payload = JsonSerializer.Serialize(new OnlineReport(Node, CaptureLocal()));
+        string payload = JsonSerializer.Serialize(
+            new OnlineReport(Node, CaptureLocal(), RegionHoldSeconds)
+        );
         if (ClusterRuntime.IsWorldAuthority)
         {
             // The WA hosts no players of its own, but its (empty) report keeps its origin fresh and
@@ -266,13 +283,15 @@ public static class OnlinePlayersService
         lock (SyncRoot)
         {
             double now = ClusterRuntime.LocalMilliseconds;
-            Reports[origin] = new StampedReport(now, report.Players);
+            Reports[origin] = new StampedReport(now, report.Players, report.HoldSeconds);
             bool returned = Returning.Remove(origin);
             foreach (
-                string stale in Reports
-                    .Where(entry => now - entry.Value.Received >= ReportExpiryMilliseconds)
-                    .Select(entry => entry.Key)
-                    .ToArray()
+                string stale in OnlineReportExpiry.Expired(
+                    Reports.Select(entry =>
+                        (entry.Key, entry.Value.Received, entry.Value.HoldSeconds)
+                    ),
+                    now
+                )
             )
             {
                 Reports.Remove(stale);

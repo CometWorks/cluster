@@ -26,6 +26,22 @@ internal static partial class ClusterSelfTest
     public static readonly (string Name, Action Body)[] Sections = new (string, Action)[]
     {
         ("membership-determinism", MembershipDeterminism),
+        (
+            "node-link-hold",
+            () => NodeLinkHoldChecks.Run((ok, what) => Assert(ok, "node-link-hold: " + what))
+        ),
+        (
+            "voxel-journal-wire",
+            () =>
+                VoxelJournalWireChecks.Run((ok, what) => Assert(ok, "voxel-journal-wire: " + what))
+        ),
+        (
+            "online-report-expiry",
+            () =>
+                OnlineReportExpiryChecks.Run(
+                    (ok, what) => Assert(ok, "online-report-expiry: " + what)
+                )
+        ),
         ("offline-save-sections", OfflineSaveSections),
         ("offline-solar-pivots", OfflineSolarPivots),
         ("drain-clock-fallback", DrainClockFallback),
@@ -101,6 +117,7 @@ internal static partial class ClusterSelfTest
         ("activate-slices", ActivateSlices),
         ("import-activation-guard", ImportActivationGuardRules),
         ("activate-pacing", ActivatePacing),
+        ("plain-build", PlainBuildPatches),
         ("import-add-diag", ImportAddDiagRules),
         ("residual-shape", ResidualShapeRules),
         ("prepare-scope", PrepareScopeRules),
@@ -111,12 +128,14 @@ internal static partial class ClusterSelfTest
         ("teleporter-pad-links", TeleporterPadLinks),
         ("ship-storage-takes", ShipStorageTakes),
         ("ship-storage-retry", ShipStorageRetry),
+        ("ship-storage-frozen", ShipStorageFrozen), // SE-2466
         ("mod-channel-v1", ModChannelV1Rules),
         ("npc-census", NpcCensusRules),
         ("wreck-cleanup", WreckCleanupRules),
         ("meteor-lifetime", MeteorLifetimeRules),
         ("bot-ship-cleanup", BotShipCleanupRules),
         ("drop-cap", DropCapRules),
+        ("config-defaults", ConfigDefaultsRules),
         ("gps-name-cap", GpsNameCapRules), // SE-2000
         ("encounter-cap", EncounterCapRules),
         ("mod-message-to-server", ModMessageToServer),
@@ -125,9 +144,15 @@ internal static partial class ClusterSelfTest
         ("character-without-identity", CharacterWithoutIdentity),
         ("store-payment-settle", StorePaymentSettle),
         ("store-payment-async", StorePaymentAsync), // SE-1525
+        ("wa-outbox-stop", WaOutboxStop), // SE-2236
+        ("wa-outbox-fence", WaOutboxFence), // SE-2366
+        ("storage-fence", StorageFence), // SE-2446
+        ("voxel-outbox-fence", VoxelOutboxFence), // SE-2445
+        ("banking-unanswered", BankingUnanswered), // SE-2333
         ("admin-player-markers", AdminPlayerMarkerRules),
         ("admin-menu", AdminMenuRules),
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
+        ("crew-commit", CrewCommitRules), // SE-2237
     };
 
     /// <summary>
@@ -723,6 +748,16 @@ internal static partial class ClusterSelfTest
                 "default " + key + "=" + value + " normalizes to " + normalized
             );
         }
+        // SE-2331: a comma list of Harmony ids, trimmed, blanks dropped, empty allowed.
+        Assert(
+            ClusterConfig.Normalize("import.stagePlainTrusted", " Performance , ,com.example.Fix ")
+                == "Performance,com.example.Fix",
+            "import.stagePlainTrusted does not trim its Harmony ids"
+        );
+        Assert(
+            ClusterConfig.Normalize("import.stagePlainTrusted", "") == "",
+            "import.stagePlainTrusted refused an empty list"
+        );
         Assert(
             ClusterConfig.Normalize("fast.exitFraction", " 0.75 ") == "0.75",
             "decimal knob refused 0.75"
