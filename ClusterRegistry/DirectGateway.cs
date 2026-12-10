@@ -2107,6 +2107,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// set (live 2026-09-30 20:27:45-20:31:01: 44 passes in a row, "Connection refused"). A node that fails at the
     /// transport is listed in <paramref name="silent"/> and the pass goes on with the others; anything else (a
     /// malformed report) still fails the pass.
+    ///
+    /// SE-2512: the pass holds <see cref="_rotation"/> while it collects, so a forced handover, a pull demand or a
+    /// close waited behind a stalled node's 10 s (0.3.66/0.3.67 P2-HND-DIES-ROLLBACK: rotation_wait source=forced
+    /// ms=9851 and 9844, the body's 5 s countdown long over by the capture). The nodes are asked in parallel and
+    /// each answer has <see cref="PartitionReportTimeout"/>, so the semaphore is held for the slowest answer up to that
+    /// bound, not for the sum of every node's wait.
     /// </summary>
     internal static (T Node, PartitionReport Report)[] CollectReports<T>(
         IEnumerable<T> served,
@@ -2114,11 +2120,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         List<(T Node, string Error)> silent
     )
     {
+        T[] nodes = [.. served];
+        Task<PartitionReport>[] fetches = [.. nodes.Select(node => Task.Run(() => fetch(node)))];
         List<(T, PartitionReport)> reports = [];
-        foreach (T node in served)
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            T node = nodes[i];
             try
             {
-                reports.Add((node, fetch(node)));
+                reports.Add((node, fetches[i].GetAwaiter().GetResult()));
             }
             catch (Exception exception)
                 when (exception is HttpRequestException or OperationCanceledException or IOException
@@ -2126,6 +2136,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 silent.Add((node, SecretRedactor.Redact(exception.Message)));
             }
+        }
         return [.. reports];
     }
 
@@ -2162,10 +2173,48 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         return bearing;
     }
 
-    private PartitionReport GetPartitions(string endpoint) =>
-        JsonSerializer.Deserialize<PartitionReport>(
-            _http.GetStringAsync(ClusterUrl(endpoint, "partitions")).GetAwaiter().GetResult()
-        ) ?? throw new InvalidDataException("Empty partition report from " + endpoint);
+    /// <summary>
+    /// SE-2512: how long the automatic pass waits for one node's partition report before it counts the node as silent
+    /// for that pass (<see cref="CollectReports"/>). The node answers on its game thread, so this is a game-thread stall
+    /// bound, not a network one: a region node 300 ms away answers in well under a second. CLUSTER_PARTITION_REPORT_
+    /// TIMEOUT_SECONDS, default 3 s; at most 10 s, the HttpClient timeout (<see cref="NodeCallTimeout"/>, which is
+    /// declared further down and so not yet initialized here).
+    /// </summary>
+    internal static readonly TimeSpan PartitionReportTimeout = TimeSpan.FromSeconds(
+        Math.Min(
+            10,
+            double.TryParse(
+                Environment.GetEnvironmentVariable("CLUSTER_PARTITION_REPORT_TIMEOUT_SECONDS"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out double seconds
+            )
+            && seconds > 0
+                ? seconds
+                : 3
+        )
+    );
+
+    private PartitionReport GetPartitions(string endpoint)
+    {
+        using CancellationTokenSource timeout = new(PartitionReportTimeout);
+        string json;
+        try
+        {
+            json = _http
+                .GetStringAsync(ClusterUrl(endpoint, "partitions"), timeout.Token)
+                .GetAwaiter()
+                .GetResult();
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            throw new TaskCanceledException(
+                $"no partition report within {PartitionReportTimeout.TotalSeconds:0.#} s"
+            );
+        }
+        return JsonSerializer.Deserialize<PartitionReport>(json)
+            ?? throw new InvalidDataException("Empty partition report from " + endpoint);
+    }
 
     private static double SphereGap(PartitionSphere a, PartitionSphere b)
     {
@@ -11220,8 +11269,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             HandoverCapture handover = await FencedCapture(
                 ClusterUrl(source, "capture") + fence + "&clients=" + clientList + presyncQuery,
                 partition,
-                DirectFetch(source, target),
-                !OnGatewayHost(source)
+                DirectFetch(source, target)
             );
             // Every client must have come back with a view. A missing one would only surface at its
             // own adopt, after other clients are already on the target - too late to abort cleanly.
@@ -12000,18 +12048,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// claim of a layout it made a frame ago, a topology apply - and nothing is frozen yet (ClusterControlServer.Capture);
     /// that becomes a <see cref="RegistryApplyPendingRefusal"/>, which a requested move retries.
     /// </summary>
-    private async Task<HandoverCapture> FencedCapture(
-        string url,
-        ulong partition,
-        bool keep,
-        bool gzip = false
-    )
+    private async Task<HandoverCapture> FencedCapture(string url, ulong partition, bool keep)
     {
-        // SE-2237: a source on another host gzips its answer. Its network state is text, and raw the answer (27-30 KB
-        // on the delayed rig) outgrew the initial TCP window: the second half waited for the first ACKs, a round trip
-        // more across the region link (rig: 330 ms back instead of 110). A node without it answers plain.
-        if (gzip)
-            url += "&encoding=gzip";
+        // SE-2237: the source gzips its answer. Its network state is text, and raw the answer (27-30 KB on the delayed
+        // rig) outgrew the initial TCP window: the second half waited for the first ACKs, a round trip more across the
+        // region link (rig: 330 ms back instead of 110). SE-2577: asked of every source, its own host included; whether
+        // a source is across a link isn't known from its address (the one-host delay bench runs remote nodes on
+        // loopback), and gzip costs about a millisecond. A node without it answers plain.
+        url += "&encoding=gzip";
         // SE-2237: the send time, against the node's capture_request receivedAtMs (both UTC).
         long sentAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Stopwatch watch = Stopwatch.StartNew();
@@ -12318,8 +12362,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     + (allowRemoteUse ? "&allowRemoteUse=true" : "")
                     + presyncQuery,
                 partition,
-                DirectFetch(source, target),
-                !OnGatewayHost(source)
+                DirectFetch(source, target)
             );
             if (handover.ClientStates.Count != 0)
                 throw new InvalidDataException("Clientless capture included client state");

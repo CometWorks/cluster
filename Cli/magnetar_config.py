@@ -157,10 +157,20 @@ def _register(root: ET.Element, name: str, folder: str, file: str) -> None:
     ET.SubElement(entry, "Enabled").text = "true"
 
 
+XSI = "http://www.w3.org/2001/XMLSchema-instance"
+XSD = "http://www.w3.org/2001/XMLSchema"
+ET.register_namespace("xsi", XSI)
+ET.register_namespace("xsd", XSD)
+
+
 def _write_xml(root: ET.Element, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    root.set("xmlns:xsi", "http://www.w3.org/2001/XMLSchema-instance")
-    root.set("xmlns:xsd", "http://www.w3.org/2001/XMLSchema")
+    # ElementTree declares xmlns:xsi itself once any element carries an xsi: attribute, such as the
+    # <LastCheck xsi:nil="true" /> Magnetar writes when it never reached the hub. A second, literal
+    # declaration makes the file unparsable (SE-2573), so add it only when ElementTree will not.
+    if not any(key.startswith("{" + XSI + "}") for element in root.iter() for key in element.attrib):
+        root.set("xmlns:xsi", XSI)
+    root.set("xmlns:xsd", XSD)
     ET.indent(root)
     path.write_text('<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n")
 
