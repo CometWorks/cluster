@@ -1616,6 +1616,9 @@ public static class ClusterRuntime
             ControlEndpoint = AdvertisedControlEndpoint(),
             // SE-2094: the Gateway refuses a build it cannot run next to.
             Compatibility = ClusterProtocol.Compatibility.Own,
+            // SE-2502: the bundle this process runs, so a WA swap is not made onto a standby that Host is about to
+            // restart onto another one.
+            DeploymentRevision = NodeProcessIdentity.Revision,
         };
         using StringContent content = new StringContent(
             JsonSerializer.Serialize(request),

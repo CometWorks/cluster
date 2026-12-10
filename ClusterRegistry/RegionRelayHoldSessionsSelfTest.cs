@@ -153,10 +153,19 @@ internal static partial class SelfTest
                 gateway.SessionForSelfTest(client) is { DisconnectReason: null },
                 "4 s into the cut (grace 2 s, hold 6 s) the session is still there"
             );
+            Check(
+                gateway.RegionRelayDownSinceOf("us") is { } down
+                    && DateTimeOffset.UtcNow - down < TimeSpan.FromSeconds(10),
+                "SE-2510: the link-loss window sees the region relay disconnected"
+            );
 
             // The relay is back and still serves the client: the session is kept, nothing is ended on the relay.
             region = new ScriptedTcpRelay(ipcPort, RegionRelayId, "us", RegionToken);
             region.Read(RelayIpcType.Config);
+            Check(
+                gateway.RegionRelayDownSinceOf("us") == null,
+                "SE-2510: the region relay is connected again for the link-loss window"
+            );
             // SE-2478: a player joins through the relay as it comes back, and the join reaches the Gateway before the
             // snapshot gateway-rs took on reconnecting, which does not list it.
             region.Send(

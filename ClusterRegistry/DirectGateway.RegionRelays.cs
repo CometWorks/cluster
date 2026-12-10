@@ -38,6 +38,12 @@ internal sealed class RelayContext(
     /// until <see cref="RegionRelayOptions.HoldSeconds"/> after it (§4.5).</summary>
     public long LostAtTicks;
 
+    /// <summary>
+    /// SE-2510: since when the IPC connection has been down (UTC ticks), 0 while connected. Before the first connection
+    /// it is the Gateway's start: a Gateway restarted during a cut has not seen the relay come back.
+    /// </summary>
+    public long DownSinceTicks = DateTimeOffset.UtcNow.UtcTicks;
+
     /// <summary>SE-2364: UTC ticks the IPC last came back within its hold, and that hold's start. A loss soon after
     /// the return continues that hold (<see cref="ClusterPlugin.LinkLossHold"/>).</summary>
     public long BackAtTicks;
@@ -98,6 +104,18 @@ internal sealed partial class DirectGateway
     internal string? IngressRegionOf(ulong clientId) =>
         _clients.TryGetValue(clientId, out ClientSession? session) ? session.IngressRegion : null;
 
+    /// <summary>SE-2510: for the link-loss window, since when the region relay of <paramref name="host"/> is disconnected.</summary>
+    private DateTimeOffset? RegionRelayDownSince(string host) =>
+        Policy.HostRegions?.GetValueOrDefault(host) is { } region
+            ? RegionRelayDownSinceOf(region)
+            : null;
+
+    internal DateTimeOffset? RegionRelayDownSinceOf(string region) =>
+        _regionRelays.FirstOrDefault(relay => relay.Region == region) is { } relay
+        && Interlocked.Read(ref relay.DownSinceTicks) is var ticks and not 0
+            ? new DateTimeOffset(ticks, TimeSpan.Zero)
+            : null;
+
     private void StartRegionRelays()
     {
         _mainRelay = new RelayContext("", _options.Region, _relay!, null);
@@ -127,6 +145,8 @@ internal sealed partial class DirectGateway
                 $"Relay: region relay {relay.Id} ({relay.Region}) on tcp://{relay.Server.Address}; waiting for it to connect"
             );
         }
+        if (_registry != null)
+            _registry.RegionRelayDownSince = RegionRelayDownSince;
         // Its own timer: the routing refresh runs only with a registry, the hold must end without one too.
         _regionSweep = new Timer(
             _ =>
@@ -152,6 +172,7 @@ internal sealed partial class DirectGateway
         RegionRelayOptions options = relay.Options!;
         // On the IPC receive thread, before any message of this connection is dispatched.
         Interlocked.Increment(ref relay.Connection);
+        Interlocked.Exchange(ref relay.DownSinceTicks, 0);
         long heldSince = Interlocked.Exchange(ref relay.LostAtTicks, 0);
         bool wasHeld = heldSince != 0;
         if (wasHeld)
@@ -249,6 +270,7 @@ internal sealed partial class DirectGateway
         relay.HoldFollowsWindow = followsWindow;
         Interlocked.Exchange(ref relay.LostAtTicks, since);
         double left = Math.Max(0, TimeSpan.FromTicks(since + hold - now).TotalSeconds);
+        Interlocked.Exchange(ref relay.DownSinceTicks, now);
         Console.WriteLine(
             $"WARNING: region relay {relay.Id} ({relay.Region}) lost ({reason}); holding {held} session(s) for "
                 + (

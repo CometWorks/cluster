@@ -281,33 +281,36 @@ internal static class StorePaymentOrphans
         Sandbox.MySandboxGame game =
             Sandbox.MySandboxGame.Static
             ?? throw new InvalidOperationException("The World Authority game is unavailable");
-        game.Invoke(
-            () =>
+        void Apply()
+        {
+            try
             {
-                try
-                {
-                    Load();
-                    m_reports[origin] = report with { ReportedUtc = DateTime.UtcNow };
-                    foreach (Guid id in report.Open)
-                        Reopen(id, report.Epoch);
-                    Save();
-                    MyLog.Default?.WriteLineAndConsole(
-                        "[ClusterPlugin] store_payment_reconcile_report origin="
-                            + origin
-                            + " epoch="
-                            + report.Epoch
-                            + " open="
-                            + report.Open.Length
-                    );
-                    completion.SetResult("ok");
-                }
-                catch (Exception exception)
-                {
-                    completion.SetException(exception);
-                }
-            },
-            "ClusterPlugin store payment report"
-        );
+                Load();
+                m_reports[origin] = report with { ReportedUtc = DateTime.UtcNow };
+                foreach (Guid id in report.Open)
+                    Reopen(id, report.Epoch);
+                Save();
+                MyLog.Default?.WriteLineAndConsole(
+                    "[ClusterPlugin] store_payment_reconcile_report origin="
+                        + origin
+                        + " epoch="
+                        + report.Epoch
+                        + " open="
+                        + report.Open.Length
+                );
+                completion.SetResult("ok");
+            }
+            catch (Exception exception)
+            {
+                completion.SetException(exception);
+            }
+        }
+        // SE-2647: the report arrives through GlobalStateChannel.Update, on the game thread; queueing the work there and
+        // waiting for it blocked the World Authority for good.
+        if (System.Threading.Thread.CurrentThread == game.UpdateThread)
+            Apply();
+        else
+            game.Invoke(Apply, "ClusterPlugin store payment report");
         // The node sends no leg again before this answer, so none of them meets a payment the report reopens.
         return completion.Task.GetAwaiter().GetResult();
     }

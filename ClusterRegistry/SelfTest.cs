@@ -295,6 +295,7 @@ internal static partial class SelfTest
         ("balance-floor-clients", TestBalanceFloorClients),
         ("balance-peak-drop", TestBalancePeakDrop),
         ("balance-ratio-dip", TestBalanceRatioDip),
+        ("balance-client-lag-knee", TestBalanceClientLagKnee),
         ("balance-heavy-control", TestBalanceHeavyControl),
         ("balance-heavy-pin", TestBalanceHeavyPin),
         ("balance-heavy-split", TestBalanceHeavySplit),

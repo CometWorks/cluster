@@ -1032,7 +1032,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                     request.Instance,
                     request.Endpoint,
                     request.Compatibility,
-                    now
+                    now,
+                    request.DeploymentRevision
                 );
                 Emit("wa.standby", request.Node, new Dictionary<string, string>());
             }
@@ -1933,7 +1934,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             foreach (
                 ulong gone in _strandedReported.Where(id => !candidateIds.Contains(id)).ToArray()
             )
-                _strandedReported.Remove(gone);
+                StrandedCleared(gone, "it has an owner again");
         }
         foreach (PartitionOwnership owner in candidates)
         {
@@ -1941,7 +1942,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             if (owner.Node != null || owner.Recovering || IsRetired(partition))
             {
                 _unownedSince.Remove(partition);
-                _strandedReported.Remove(partition);
+                StrandedCleared(partition, "it has an owner again");
                 continue;
             }
             if (!_unownedSince.TryGetValue(partition, out DateTimeOffset since))
@@ -1969,9 +1970,14 @@ internal sealed partial class GatewayRegistry : IDisposable
                 // lineage walk, which is what this early-out exists to avoid.
                 if (saves.Any(Reachable))
                 {
-                    _strandedReported.Remove(partition);
+                    StrandedCleared(partition, "a holder of its saves is usable again");
                     continue;
                 }
+                // SE-2514: a copy on a region host whose link-loss window holds is not lost, only out of reach until
+                // the window closes: a return makes it usable again, a window that runs out declares its holder Dead
+                // and the next pass judges it as usual. Until then the partition stays pending, not stranded.
+                if (saves.Any(save => HeldByLinkLoss(save, now)))
+                    continue;
                 if (_strandedReported.Add(partition))
                 {
                     string[] holders = saves
@@ -8203,6 +8209,25 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// <summary>Whether this save can still be fetched from somewhere: the holder test Newest()
     /// applies, asked of one save. A save whose every holder is gone is a catalogue row and
     /// nothing more.</summary>
+    /// <summary>SE-2514: whether a holder of <paramref name="save"/> is a node of a region host whose link-loss window
+    /// holds right now. Caller holds _lock.</summary>
+    private bool HeldByLinkLoss(SaveRegistration save, DateTimeOffset now) =>
+        !save.PendingDelete
+        && save.Locations.Any(location =>
+            save.LocationHolders.TryGetValue(location, out string? holder)
+            && !save.CorruptHolders.Contains(holder)
+            && _state.Nodes.TryGetValue(holder, out NodeRegistration? node)
+            && node.State is NodeState.Active or NodeState.Closed
+            && LinkLossOpen(node.Host, now)
+        );
+
+    /// <summary>SE-2514: an alarm that clears says so, so an operator does not keep chasing it.</summary>
+    private void StrandedCleared(ulong partition, string why)
+    {
+        if (_strandedReported.Remove(partition))
+            Console.WriteLine($"partition {partition} is no longer stranded: {why}");
+    }
+
     private bool Reachable(SaveRegistration save) =>
         !save.PendingDelete
         && save.Locations.Any(location =>
@@ -10049,7 +10074,8 @@ internal sealed record WorldAuthorityStandby(
     Guid Instance,
     string Endpoint,
     string? Compatibility,
-    DateTimeOffset Seen
+    DateTimeOffset Seen,
+    string? Revision = null
 )
 {
     public DateTimeOffset Seen { get; set; } = Seen;
@@ -10597,7 +10623,10 @@ internal sealed record NodeJoinRequest(
     int? Pid = null,
     bool HostStore = false,
     // SE-2094: the build's compatibility contract (ClusterProtocol.Compatibility.Own).
-    string? Compatibility = null
+    string? Compatibility = null,
+    // SE-2502: the managed deployment revision the process runs (CLUSTER_DEPLOYMENT_REVISION). Null from a node that
+    // predates it, or outside a managed deployment.
+    string? DeploymentRevision = null
 );
 
 internal sealed class NodeAdmission

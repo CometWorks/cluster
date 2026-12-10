@@ -25,6 +25,7 @@ internal static partial class ClusterSelfTest
         HandoverResidualsSe2295();
         HandoverResidualsSe2248();
         HandoverResidualsSe2606();
+        HandoverResidualsSe2613();
     }
 
     /// <summary>
@@ -300,6 +301,42 @@ internal static partial class ClusterSelfTest
         Assert(
             residuals.Count == 1 && residuals[0].Contains("Slots"),
             "a toolbar's slot items must stay compared, got: " + DriftReport(residuals)
+        );
+    }
+
+    /// <summary>
+    /// SE-2613 (octahedron-test 2026-12-10, partition 201820): two floating objects came back without the
+    /// MyModStorageComponent that held their Octahedron floating cleanup age. MyModStorageComponent.Serialize writes only
+    /// the keys a MyModStorageComponentDefinition claims, and the target node had not claimed that key yet ("Not saving
+    /// ModStorageComponent GUID ..., not claimed"), so its save would have dropped the age too. A real loss, fixed in the
+    /// plugin that owns the key: the import must keep failing on it, and pass once both sides keep the storage.
+    /// </summary>
+    private static void HandoverResidualsSe2613()
+    {
+        static string Floating(bool storage) =>
+            DriftHead
+            + "<MyObjectBuilder_EntityBase xsi:type=\"MyObjectBuilder_FloatingObject\"><EntityId>72057624320912436</EntityId>"
+            + (
+                storage
+                    ? "<ComponentContainer><Components><ComponentData><TypeId>MyModStorageComponent</TypeId>"
+                        + "<Component xsi:type=\"MyObjectBuilder_ModStorageComponent\"><Storage><dictionary><item>"
+                        + "<Key>3c8e5a1f-2390-4f6b-9d2e-7a4c1b5e8f03</Key><Value>1809330,1889553</Value>"
+                        + "</item></dictionary></Storage></Component></ComponentData></Components></ComponentContainer>"
+                    : ""
+            )
+            + "<Item><Amount>2</Amount><PhysicalContent xsi:type=\"MyObjectBuilder_PhysicalGunObject\">"
+            + "<SubtypeName>HandDrillItem</SubtypeName></PhysicalContent></Item></MyObjectBuilder_EntityBase>"
+            + DriftTail;
+        List<string> residuals = ImportRoundTrip.ResidualsOfXml(Floating(true), Floating(false));
+        Assert(
+            residuals.Exists(entry => entry.Contains("ComponentContainer")),
+            "a floating object's LOST mod storage must stay a residual, got: "
+                + DriftReport(residuals)
+        );
+        residuals = ImportRoundTrip.ResidualsOfXml(Floating(true), Floating(true));
+        Assert(
+            residuals.Count == 0,
+            "a floating object's kept mod storage was reported: " + DriftReport(residuals)
         );
     }
 
