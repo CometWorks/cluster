@@ -732,11 +732,54 @@ def p2_off_docked(bench) -> None:
     )
 
 
+def p2_gear_cold_sector(bench) -> None:
+    """SE-2572: the thaw's relock of a gear locked to a planet sector the target node has closed.
+
+    A grid on a gear locked to the planet arrives where no Havok world is (its add creates one) and no physics sector
+    exists, and the thaw's relock runs at once. Before the fix the relock left the gear to vanilla's FindBody retry,
+    which unlocks it when the sector's rigid body comes later than four frames (1 of 4 P2-HND-DOCKED runs). Two spots,
+    so one lucky spot can't pass it.
+    """
+    planet_template(bench)
+    bench.start_cluster(nodes=["wa-1", "node-1"])
+    for name, direction in (("east", (1, 0, 0)), ("south", (0, 0, 1))):
+        dx, dy, dz = direction
+        result = _node(
+            bench,
+            "node-1",
+            f"/dock-handover-test-cold-relock?dx={dx}&dy={dy}&dz={dz}",
+            "POST",
+        )
+        bench.record(f"cold-relock-{name}", result)
+        detail = json.dumps(result)
+        bench.check(
+            f"{name}: the arrival is cold (no sector, a new Havok world, the gear waiting to relock)",
+            result.get("sectorBefore") is False
+            and result.get("clusterCreated") is True
+            and result.get("pending") is True,
+            detail,
+        )
+        bench.check(
+            f"{name}: the thaw relocks the gear to the planet sector in the grid's world",
+            result.get("relocked") == 1
+            and result.get("left") == 0
+            and result.get("constraint") is True
+            and result.get("sameWorld") is True
+            and result.get("lockMode") == "Locked",
+            detail,
+        )
+
+
 SCENARIOS_DOCK_HANDOVER = {
     "P2-HND-DOCKED": (
         p2_hnd_docked,
         "SE-2432: connector-docked, gear- and plate-locked and resting grids keep their locks and poses across a "
         "handover in gravity, on the node and on the client",
+        "2",
+    ),
+    "P2-GEAR-COLD-SECTOR": (
+        p2_gear_cold_sector,
+        "SE-2572: a gear locked to a planet sector the node has closed relocks in the thaw, in a new Havok world",
         "2",
     ),
     "P2-OFF-DOCKED": (

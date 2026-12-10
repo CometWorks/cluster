@@ -2,11 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Physics;
+using Sandbox.Engine.Voxels;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Voxels;
+using SpaceEngineers.Game.Entities.Blocks;
 using VRageMath;
 using IMyLandingGear = SpaceEngineers.Game.ModAPI.IMyLandingGear;
 using IMyShipConnector = Sandbox.ModAPI.IMyShipConnector;
@@ -42,6 +46,27 @@ internal static class DockHandoverRoutes
                     context,
                     200,
                     TestRoutes.OnGameThread(() => Spawn(spawn, isStatic))
+                );
+            }
+        );
+        // POST /dock-handover-test-cold-relock?dx=&dy=&dz= - SE-2572: a grid arrives with its gear locked to a planet
+        // sector that this node has not created (or closed again), in a spot no Havok world covers, and the thaw's
+        // relock runs at once, as in RestoreFrozen. The spot is the planet surface in the direction (dx,dy,dz) from
+        // the planet's center.
+        TestRoutes.Add(
+            "POST",
+            "/dock-handover-test-cold-relock",
+            context =>
+            {
+                var direction = new Vector3D(
+                    TestRoutes.Double(context, "dx"),
+                    TestRoutes.Double(context, "dy"),
+                    TestRoutes.Double(context, "dz")
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => ColdRelock(direction))
                 );
             }
         );
@@ -181,6 +206,85 @@ internal static class DockHandoverRoutes
             resting2 = resting2.Build().EntityId,
             voxelGear = voxelGear.Build().EntityId,
             voxelGear2 = voxelGear2.Build().EntityId,
+        };
+    }
+
+    private static object ColdRelock(Vector3D direction)
+    {
+        MyPlanet planet = MyEntities.GetEntities().OfType<MyPlanet>().FirstOrDefault();
+        if (planet == null)
+            return new { error = "no planet" };
+        Vector3D center = planet.PositionComp.GetPosition();
+        Vector3D surface = planet.GetClosestSurfacePointGlobal(
+            center + Vector3D.Normalize(direction) * planet.MaximumRadius
+        );
+        // The sector key and id as MyPlanet.CreateVoxelPhysics and MyVoxelPhysics.Init derive them.
+        Vector3D at = surface;
+        MyVoxelCoordSystems.WorldPositionToVoxelCoord(
+            planet.PositionLeftBottomCorner,
+            ref at,
+            out Vector3I voxel
+        );
+        Vector3I key = voxel / 1024;
+        Vector3I increment = planet.Storage.Size / (planet.m_numCells + 1);
+        Vector3I storageMin = key * increment;
+        long hash = storageMin.X;
+        hash = (hash * 397) ^ storageMin.Y;
+        hash = (hash * 397) ^ storageMin.Z;
+        hash = (hash * 397) ^ planet.EntityId;
+        long sectorId = MyEntityIdentifier.ConstructId(
+            MyEntityIdentifier.ID_OBJECT_TYPE.VOXEL_PHYSICS,
+            hash & 0xFFFFFFFFFFFFFFL
+        );
+        bool sectorBefore =
+            planet.m_physicsShapes?.ContainsKey(key) == true || MyEntities.EntityExists(sectorId);
+        int clustersBefore = MyPhysics.Clusters.m_clusters.Count;
+        Vector3D sectorCenter =
+            planet.PositionLeftBottomCorner + (Vector3D)storageMin + (Vector3D)increment / 2;
+
+        var builder = new RichTestHarness.GridBuilder(
+            "se2572-coldgear",
+            surface + Vector3D.Normalize(surface - center) * 3,
+            0
+        );
+        for (int z = 0; z <= 2; z++)
+            builder.Armor(0, 0, z);
+        var lockedGear = builder.Add<MyObjectBuilder_LandingGear>("LargeBlockLandingGear", 0, -2, 0);
+        lockedGear.AutoLock = false;
+        lockedGear.IsLocked = true;
+        lockedGear.LockMode = SpaceEngineers.Game.ModAPI.Ingame.LandingGearMode.Locked;
+        lockedGear.AttachedEntityId = sectorId;
+        lockedGear.GearPivotPosition = Vector3.Zero;
+        lockedGear.OtherPivot = new CompressedPositionOrientation(
+            Matrix.CreateTranslation((Vector3)(surface - sectorCenter))
+        );
+        var grid = (MyCubeGrid)builder.Build();
+        int clustersAfterAdd = MyPhysics.Clusters.m_clusters.Count;
+        var gear = grid.GetFatBlocks<MyLandingGear>().First();
+        bool pending = gear.m_needsToRetryLock && gear.m_constraint == null;
+
+        (int relocked, int left) = ClusterPlugin.LandingGearRelock.Relock(new MyEntity[] { grid });
+
+        bool constraint = gear.m_constraint != null;
+        MyEntities.TryGetEntityById(sectorId, out MyEntity sector);
+        bool sameWorld =
+            sector?.Physics is MyPhysicsBody body
+            && body.RigidBody != null
+            && body.HavokWorld == grid.Physics.HavokWorld;
+        string lockMode = gear.LockMode.ToString();
+        grid.Close();
+        return new
+        {
+            sectorId,
+            sectorBefore,
+            clusterCreated = clustersAfterAdd > clustersBefore,
+            pending,
+            relocked,
+            left,
+            constraint,
+            sectorExists = sector != null && !sector.MarkedForClose,
+            sameWorld,
+            lockMode,
         };
     }
 
