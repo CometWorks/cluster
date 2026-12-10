@@ -76,7 +76,7 @@ reduced to what a cut touches; their own models check them in full.
 | `Tick` | One tick on every timer; waits for every step that is due | | |
 | `Cut`, `Heal` | The link goes down and comes back | §11 | |
 | `Sweep` | A lapsed lease opens the window, continues the old one, or (window run out) makes r Dead and releases its partition | §11 | `GatewayRegistry.ExpireLeases`, `LeaseHeld`, `LinkLossHeld` |
-| `Beat` | An accepted heartbeat: lease renewed, an open window closed, a copy the Registry does not have as r's closed. It is the liveness heartbeat, with no frame; with `StallFromHeard` it forgives the silence before it | §11 | `GatewayRegistry.Heartbeat`, `LinkLossHeard`, `ForgiveFrozenSilence`; `ClusterRuntime.RegistrationHeartbeat` (the frame once the session is Ready, SE-2511); the node's fenced-orphan purge |
+| `Beat` | An accepted heartbeat: lease renewed, an open window closed (with `RelayReturn` not while the Gateway has the relay lost), a copy the Registry does not have as r's closed. It is the liveness heartbeat, with no frame; with `StallFromHeard` it forgives the silence before it | §11 | `GatewayRegistry.Heartbeat`, `LinkLossHeard`, `ForgiveFrozenSilence`; `ClusterRuntime.RegistrationHeartbeat` (the frame once the session is Ready, SE-2511); the node's fenced-orphan purge |
 | `Straggler` | Another node of r's host gets a heartbeat through after the cut started, up to `Skew` ticks into it (SE-2508) | | the rig's LINK-HOLD on 0.3.64: node-3 heard 11.5 s after node-2 |
 | `Leak` | One heartbeat of r, the liveness or the frame one, gets through during the cut, up to `MaxLeaks` (SE-2509). It renews the lease, resumes an open window and, with the rate limit, uses up r's forgiveness | | the rig's LINK-STALL on 0.3.65: node-3 heard 11 s into the cut |
 | `FrameBeat` | The persistence heartbeat: it carries the simulation frame, which moved, so the stall clock starts again; it renews the lease and closes the window too | | `PartitionPersistence` heartbeat (`SimulationFrame`), `Heartbeat` |
@@ -155,6 +155,7 @@ reduced to what a cut touches; their own models check them in full.
 | S12 | `NoStallFromCut` | A node is not declared Dead as stalled: r simulates whenever it runs, so its silence behind a cut is the link's (SE-2503) |
 | S13 | `NoDeadBeforeWindow` | r, up and cut off, is not declared Dead because another node of its host was heard shortly before: the window decides (SE-2508) |
 | S14 | `NoDeathFromCut` | The family in one: r, up all the time, is never declared Dead because of its host's link, whatever gets through in what order: not as stalled (S12), not for another node heard (S13), not inside its window (S7). Only a window that runs out may end it (SE-2509) |
+| S15 | `LeakFreeRollback` | `RollbackBound` without a term per leak: however many heartbeats get through, a takeover loses at most one `TTL` more than `SaveEvery + TTL + Hold`, plus one `TTL` per Gateway restart and the sibling wait (SE-2510) |
 | L1 | `WindowCloses` | Every window closes, by a return or by running out |
 | L2 | `BalancingResumes` | The balancing pause ends |
 | L3 | `SessionsSettle` | A held or disconnected client plays again |
@@ -218,7 +219,7 @@ Run on sirius (Linux), 2 workers and 4 GB heap each, three at a time, 2026-12-07
 | `IntegrationZombieVoxel.cfg` (ci) | 1, 0, 1, 0 | violates S4a `ZombieWriteInGrace` (F7) | 89,569 / 26,725 | 3 s |
 | `IntegrationZombieStorage.cfg` (ci) | 1, 0, 0, 0 | violates S4 `NoZombieWrite` (F8) | 2,374 / 819 | 1 s |
 | `IntegrationStorageGrace.cfg` (ci) | 2, 1, 1, 1 | violates S4 `NoZombieWrite`: the grace write is reachable | 22,941,647 / 5,848,876 | 97 s |
-| `Fixed.cfg` (ci) | 2, 1, 1, 0 | S1 to S3, S4a to S11 hold | 206,763,335 / 32,861,567 | 692 s |
+| `Fixed.cfg` (ci) | 2, 1, 1, 0 | S1 to S3, S4a to S11 hold | 230,861,947 / 36,252,177 | 385 s (sdx1, 5 workers) |
 | `FixedRestart.cfg` (ci) | 2, 0, 0, 1 | S1 to S3, S4a to S11 hold | 21,440,664 / 2,497,697 | 71 s |
 | `FixedLive.cfg` (ci) | 1, 1, 0, 0 | L1 to L6 hold | 495,365 / 76,729 | 61 s |
 | `IntegrationReturnStall.cfg` (ci) | 1, 0, 0, 0; `TTL = 2`, `StallKill = 3`, `Hold = 5`, `StallFromHeard` off | violates S12 `NoStallFromCut` (SE-2503, the return) | 933 / 351 | 1 s |
@@ -227,13 +228,16 @@ Run on sirius (Linux), 2 workers and 4 GB heap each, three at a time, 2026-12-07
 | `IntegrationSiblingLapse.cfg` (ci) | 1, 0, 0, 0; `TTL = 4`, `Hold = 6`, `Skew = 4`, `SiblingWait` off | violates S13 `NoDeadBeforeWindow` (SE-2508) | 576 / 316 | 1 s |
 | `FixedSiblingLapse.cfg` (ci) | 1, 0, 1, 0; `TTL = 4`, `Hold = 6`, `Skew = 4` | S1 to S3, S4a to S13 hold | 766,677 / 149,340 | 3 s |
 | `IntegrationLeak.cfg` (ci) | 1, 0, 0, 0; `TTL = 3`, `StallKill = 4`, `Hold = 6`, `FrameLag = 1`, `MaxLeaks = 1`, `FrameOnLiveness` off | violates S14 `NoDeathFromCut` (SE-2509) | 13,208 / 4,421 | 1 s |
-| `FixedLeak.cfg` (ci) | 1, 0, 1, 1; as above with `MaxLeaks = 2`, `Skew = 3` | S1 to S3, S4a to S14 hold | 80,259,798 / 10,566,541 | 106 s |
+| `IntegrationLeakWindow.cfg` (ci) | as `FixedLeak.cfg`, `RelayReturn` off | violates S15 `LeakFreeRollback` (F9) | 57,633,241 / 8,238,186 | 93 s (sdx1, 5 workers) |
+| `FixedLeak.cfg` (ci) | 1, 0, 1, 1; as above with `MaxLeaks = 2`, `Skew = 3`, `RelayReturn` | S1 to S3, S4a to S15 hold | 105,146,450 / 14,019,588 | 174 s (sdx1, 5 workers) |
 | `FixedLarge.cfg` (manual) | 2, 1, 1, 1 | S1 to S3, S4a to S11 hold | see SE-2441 |  |
 | `FixedLiveCrash.cfg` (manual) | 1, 1, 1, 0 | L1 to L6 hold | see SE-2441 |  |
 | `FixedLiveLarge.cfg` (manual) | 2, 1, 0, 0 | L1 to L6 hold | 11,179,558 / 1,724,676 | 566 s (sdx0, 8 workers) |
 
 Every other configuration has `StallKill = 0`: no stall clock, as before, `Skew = 0`: no second
-node of r's host, and `MaxLeaks = 0`, `FrameLag = 0`. `SiblingWait` and `FrameOnLiveness` follow
+node of r's host, and `MaxLeaks = 0`, `FrameLag = 0`. `RelayReturn` is on in the `Fixed*` configurations
+and off in the others; without a leak it changes only a return whose heartbeat comes before the
+relay's reconnect, which then resumes the window a little later. `SiblingWait` and `FrameOnLiveness` follow
 `StallFromHeard` in them; they change nothing without `Skew` or a stall clock. The three stall
 configurations were run on sirius, 4 workers, on 2026-12-07; the whole set again on sdx3 (see
 SE-2503).
@@ -283,6 +287,7 @@ hung-release rig (PR 328).
 | SE-2503 (0.3.63 live world): the lease sweep's stall branch (`SimulationStallKill`, 90 s) and the two node heartbeats, the liveness one without a frame | New constant `StallKill`, `reg.stall` and `reg.heard`, actions `FrameBeat` and `StallSweep`, switch `StallFromHeard` (off in `Stack*` and `Integration*`, the 0.3.63 code), S12 |
 | SE-2508 (LINK-HOLD on 0.3.64): the first node of a region host to lapse is declared Dead while another node of the host was heard in the last half TTL | New constant `Skew`, `reg.sib` and `reg.late`, action `Straggler`, switch `SiblingWait` (PR 372), S13 |
 | SE-2509 (LINK-STALL on 0.3.65): a heartbeat of r gets through the cut and uses up the once-per-90-s forgiveness; on the return the frame heartbeat comes late | New constants `MaxLeaks` and `FrameLag`, `reg.fgv` and `reg.upFor`, action `Leak`, switch `FrameOnLiveness` (PR 373), S14. `RollbackBound` gets one TTL and window per leak (F9) |
+| SE-2510 (F9): a heartbeat does not resume the window while the Gateway has the host's region relay disconnected (`LinkLossHeard`, `RegionRelayDownSince`, `RelayContext.DownSinceTicks`) | Switch `RelayReturn`, operator `Heard` (reads `gwLost.on`), S15 |
 | SE-2400: a region move confirmed early because `Preferred.Since` is not refreshed during a pause (the balance loop skips `RegionPass`) | Not modeled: balancing policy. A move the model's `GwBegin` can start any time it is not paused already covers an early move |
 | PR 287 / SE-2326: no serving and no recovery claim while the voxel replica is behind | Not modeled: both gates fail open after their timeouts by design |
 | The warm standby World Authority and the Gateway swap's freeze | Assumption above: the Authority runs on the main host; the swap's freeze is bounded |
@@ -443,7 +448,20 @@ are gone (see Runs).
 - **F9, [SE-2510](https://tasks.cometworks.se/tasks/SE-2510): a leaked heartbeat restarts the window.** It
   resumes the window as a return; the cut is seen again a lease TTL later, past `LinkLossQuiet` on the
   live config (30 s against 60 s), so a fresh window opens. Each leak can add a TTL and a window of
-  unsaved play before a window runs out. `RollbackBound` allows for it. Not fixed.
+  unsaved play before a window runs out. `RollbackBound` allows for it. Fixed by switch
+  `RelayReturn`: while the Gateway has the host's region relay disconnected, a heartbeat does not
+  resume the window. It still renews the lease, so r is not Dead for it, but the window keeps its
+  first opening and runs out on time; at most the last leak keeps r one TTL longer. A real return
+  reconnects the relay, and the next heartbeat resumes the window as before. A Gateway that
+  restarted during the cut counts the relay as disconnected until it connects (otherwise S15 fails
+  in `FixedLeak.cfg`: a leak after the restart resumed the window). A host without a relay keeps
+  the old rule. Rules tried first and rejected by the model: counting the quiet from
+  the cut instead of the lapse (S3 fails in `Fixed.cfg`: a cut just inside the quiet of a real
+  return continues the window, while the relay, which counts from its own detection, holds
+  afresh); treating a heartbeat as a leak when it is the only one since the resume (S15 fails in
+  `FixedLeak.cfg` with two leaks within a TTL); continuing the window while the relay has not
+  reconnected since it opened (S3 fails after a crash with the link up, where the relay was never
+  lost). `IntegrationLeakWindow.cfg` shows F9 against S15.
 - **Reproduced, SE-2235:** `MainLateImport.cfg`, 5 steps. The shortest trace needs a delayed body
   and no cut: the handover fails after the capture, the discard reaches a target that does not
   know the transfer, the source thaws, then the body arrives and is imported. A cut during a

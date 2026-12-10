@@ -295,6 +295,7 @@ internal static partial class SelfTest
         ("balance-floor-clients", TestBalanceFloorClients),
         ("balance-peak-drop", TestBalancePeakDrop),
         ("balance-ratio-dip", TestBalanceRatioDip),
+        ("balance-client-lag-knee", TestBalanceClientLagKnee),
         ("balance-heavy-control", TestBalanceHeavyControl),
         ("balance-heavy-pin", TestBalanceHeavyPin),
         ("balance-heavy-split", TestBalanceHeavySplit),
@@ -335,7 +336,8 @@ internal static partial class SelfTest
         ("retiring-loading-client", TestRetiringLoadingClient),
         ("rotation-forced-close", TestRotationForcedClose),
         ("colocation-blocked", TestColocationBlocked),
-        ("saturated-shed", TestSaturatedShed),
+        ("balance-no-saturated-shed", TestNoSaturatedShed),
+        ("colocation-capacity", TestColocationCapacity),
         ("node-control-ids", TestNodeControlIds),
         ("node-control-states", TestNodeControlStates),
         ("node-control-policy", TestNodeControlPolicy),
@@ -7127,6 +7129,53 @@ internal static partial class SelfTest
             // The persisted watermark row survives, but the node's lease does not span the restart, so the
             // safety-filtered view must hide it rather than let a dead node's progress justify a truncation.
             Assert(recovered.VoxelReplicas().Length == 0);
+            // SE-2308: a World Authority under a new identity (a restore) takes over the old holder's bases
+            // with the same bytes from its own root, so nodes on other hosts can fetch them again.
+            NodeRegistration restored = recovered.RegisterNode(
+                Join("wa-restored", "wa-restored", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                    ControlEndpoint = "http://127.0.0.1:29420",
+                }
+            );
+            AssertConflict(() =>
+                recovered.RegisterVoxelBase(
+                    "EarthLike",
+                    1,
+                    4,
+                    restored.Node,
+                    restored.Epoch,
+                    restored.AuthorityGeneration,
+                    10,
+                    "other",
+                    "wa-restored/base"
+                )
+            );
+            recovered.RegisterVoxelBase(
+                "EarthLike",
+                1,
+                4,
+                restored.Node,
+                restored.Epoch,
+                restored.AuthorityGeneration,
+                10,
+                "sum",
+                "wa-restored/base"
+            );
+            string held = System.Text.Json.JsonSerializer.Serialize(
+                recovered.VoxelBaseCatalog()[0]
+            );
+            if (
+                !(
+                    held.Contains("\"Node\":\"wa-restored\"")
+                    && held.Contains("\"Location\":\"wa-restored/base\"")
+                    && held.Contains("\"HolderEndpoint\":\"http://127.0.0.1:29420\"")
+                )
+            )
+                throw new InvalidOperationException(
+                    "SE-2308: the restored World Authority does not hold the old identity's base: "
+                        + held
+                );
         }
         finally
         {
@@ -7595,6 +7644,35 @@ internal static partial class SelfTest
                 registry.ExpireLeases();
             }
             Assert(registry.NewestGlobalSaveForRecovery()?.SaveId == unreplicated.SaveId);
+
+            // SE-2299: the served copy names no dead holder's endpoint, so a World Authority started on a restored
+            // registry does not call the backup's old hosts. Before, it carried wa-1's (red arm).
+            GatewayRegistry.HideDeadHolderEndpoints = false;
+            try
+            {
+                Assert(
+                    registry
+                        .NewestGlobalSaveForRecovery()!
+                        .HolderEndpoints.ContainsKey(authority.Node)
+                );
+            }
+            finally
+            {
+                GatewayRegistry.HideDeadHolderEndpoints = true;
+            }
+            Assert(registry.NewestGlobalSaveForRecovery()!.HolderEndpoints.Count == 0);
+            // node-1 comes back with the same id: its endpoint is refreshed and served again at once.
+            NodeRegistration back = registry.RegisterNode(
+                Join("node-1", "node-one", Guid.NewGuid()) with
+                {
+                    ControlEndpoint = "http://127.0.0.1:29427",
+                }
+            );
+            GlobalSaveRegistration served = registry.NewestGlobalSaveForRecovery()!;
+            Assert(
+                served.HolderEndpoints.GetValueOrDefault(back.Node) == "http://127.0.0.1:29427"
+                    && !served.HolderEndpoints.ContainsKey(authority.Node)
+            );
         }
         finally
         {

@@ -208,6 +208,15 @@ internal sealed record CostModel(
     // load, the pin log's gain=) is at least this much per second of its estimated migration lag (CostMs). Alpha's
     // move was gain 0.042 for a 15.2 s freeze of 3 clients. 0 = no such check (as before).
     double ClientMinGainPerLagSecond = 0,
+    // SE-2581 (2026-12-10, octahedron-test live 0.3.64): past this many seconds of estimated lag, the gain per lag second a
+    // paced client move must reach grows with the lag: it must gain ClientMinGainPerLagSecond x lag x max(1, lag / this)
+    // (ClientGainRequired). The Moon partition (~250 members, 2-10 clients, 50-70 s estimated, 9-17 s real freeze) was moved
+    // whole every 30-120 min for a gain of 0.85-1.9 x the mean node load, 0.016-0.033 per lag second, which clears the
+    // linear bar: its load is most of its node's, so the move carries the peak (and the sim-ratio slowness it causes) to
+    // the target, while every player aboard sits through the freeze and the target imports it at sim 0.02-0.2. Over the
+    // 422 client pins of 2026-12-07..10, 15 s refuses 53 of the 54 with 45 s or more of estimated lag and 15 of the 368
+    // others (ClientMinGainPerLagSecond 0.03 refused 48 and 236). 0 = linear, as before: every decision is bit-identical.
+    double ClientLagKneeSeconds = 0,
     // SE-2195 (clustering-plan Plan/MultiRegion.md §6, research §7): region affinity. With nodes in two regions or more, a
     // balance unit's want(r) = its players in region r (by ingress relay) + RegionOwnerWeight x the PCU share of its
     // owners whose home region is r. The region tier moves a unit to the region it wants most once that beats its
@@ -229,21 +238,18 @@ internal sealed record CostModel(
     long RegionKeepPlayersMaxLoad = 900_000,
     // Clients that weigh 0 for regions (bots run beside the main host and are not latency sensitive): the sebot range.
     ulong RegionIgnoreClientIdsFrom = 76561202000000000,
-    ulong RegionIgnoreClientIdsTo = 76561202999999999,
-    // SE-2388 (2026-12-05, octahedron-test live): a node at or above this load, in sim-us/s, is saturated - it is short of
-    // game-thread time (1e6 is one second per second) and every player on it lags. A drain put the AS2-BunkHouse base
-    // (190 grids, 1-2 pilots, ~300k sim-us/s) on local-node-0, which then ran at 1.03-1.14M (sim 0.5-0.9) for 9 minutes:
-    // a client-bearing component is never a load unit (T-0074, ClientBoundMaxMembers 0 since T-0391), so the balancer
-    // moved only 12-52k pebbles off it until the client split happened to tip. On a saturated node the client-bearing
-    // unit with the most load (below HeavyClients) is a load unit, but only toward a target that stays below the load
-    // floor (BalanceMinPeakLoad, or this value without a floor) with the unit's share of the node's slowness, and only if
-    // the load it takes off pays for its lag at ClientMinGainPerLagSecond, as a client move must; load moves
-    // off a saturated node rank by the load they take off, not by their lag. Co-location also leaves a neighbour off a
-    // saturated home node while the pair is still outside the sync distance. Heavy components keep their pin.
-    // 0 = off: every decision is bit-identical. Live-tunable through POST /balance/cost-model.
-    double SaturatedNodeLoad = 0
+    ulong RegionIgnoreClientIdsTo = 76561202999999999
 )
 {
+    /// <summary>SE-1134 and SE-2581: the gain (overload reduction over the mean node load, the pin log's gain=) a paced client
+    /// move of <paramref name="costMs"/> estimated lag must reach: <see cref="ClientMinGainPerLagSecond"/> per second of lag,
+    /// times lag / <see cref="ClientLagKneeSeconds"/> past the knee. 0 while ClientMinGainPerLagSecond is 0.</summary>
+    public double ClientGainRequired(double costMs) =>
+        ClientMinGainPerLagSecond
+        * costMs
+        / 1000
+        * (ClientLagKneeSeconds > 0 ? Math.Max(1, costMs / 1000 / ClientLagKneeSeconds) : 1);
+
     /// <summary>#1454: whether a component carrying <paramref name="clients"/> is heavy, given whether it was heavy on the
     /// previous pass (<paramref name="latched"/>): the hysteresis between <see cref="HeavyClients"/> and
     /// <see cref="HeavyReleaseClients"/>. Always false while HeavyClients is 0.</summary>
@@ -255,10 +261,6 @@ internal sealed record CostModel(
                     ? Math.Min(HeavyReleaseClients, HeavyClients)
                     : HeavyClients
             );
-
-    /// <summary>SE-2388: whether a node at <paramref name="load"/> sim-us/s is saturated (<see cref="SaturatedNodeLoad"/>).
-    /// Always false while SaturatedNodeLoad is 0.</summary>
-    public bool Saturated(double load) => SaturatedNodeLoad > 0 && load >= SaturatedNodeLoad;
 
     /// <summary>T-0393: the gate threshold while balancing is active (see <see cref="BalanceLowWater"/>). A method, not a
     /// property: a property would serialize into GET /balance/cost-model as a field an override silently cannot set.</summary>
@@ -369,14 +371,14 @@ internal sealed record CostModel(
             // load per second of its freeze.
             SimRatioSustainSeconds = 10,
             ClientMinGainPerLagSecond = 0.01,
+            // SE-2581 (2026-12-10): ... and past 15 s of estimated lag that rate grows with the lag.
+            ClientLagKneeSeconds = 15,
             // SE-2195: the rule the SE-2191 replay proposed (Plan/MultiRegion.md §7.5); inert with one region.
             RegionMsPerPlayer = 10_000,
             RegionOwnerWeight = 0.5,
             RegionHysteresis = 0.5,
             RegionConfirmSeconds = 120,
             RegionMinDwellSeconds = 600,
-            // SE-2388: a node short of game-thread time sheds its biggest client-bearing component first.
-            SaturatedNodeLoad = 1_000_000,
         };
 
     public static CostModel Load(string? path)

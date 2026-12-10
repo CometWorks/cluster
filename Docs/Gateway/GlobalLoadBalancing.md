@@ -171,6 +171,18 @@ from node to node.
   qualifies only if its gain (overload reduction over the mean node load, the pin log's
   `gain=`) is at least this much per second of its estimated migration lag. Counted with
   the min-gain skips.
+- **Long client moves** (`ClientLagKneeSeconds`, deployed 15; SE-2581). Past the knee the
+  rate above grows with the lag: a move of L seconds must gain
+  `ClientMinGainPerLagSecond` x L x max(1, L / knee) (`CostModel.ClientGainRequired`).
+  On octahedron-test 0.3.53-0.3.64 the balancer moved the whole Moon partition (~250
+  members, 2-10 clients, 50-70 s estimated lag, a 9-17 s freeze for everyone aboard) every
+  30-120 minutes for a gain of 0.85-1.9, which clears the linear bar: its load is most of its
+  node's, so the move carries the peak to the target, and co-location piles the next
+  neighbours onto it there. `--balance-replay --decisions` over the gateway logs of
+  2026-12-07 to 12-10 with the gateway's own loads (`--assume-sustained`): of the 54 client
+  pins with 45 s or more of lag, the knee refuses 53, and of the other 368 it refuses 15,
+  all of 17-45 s. `ClientMinGainPerLagSecond` 0.03 without the knee refused 48 and 236.
+  0 = the linear rule. Self-test: `balance-client-lag-knee`.
 - **HandoverBlocked backoff.** A node that aborts an import on a residual names the
   top-level entities the residual paths are in (`residual-entities=`), and the block keeps
   them. A split, merge or transfer that leaves one of them in the partition keeps the
@@ -184,7 +196,7 @@ from node to node.
   being offered to the next node. On 2026-11-15 one partition stopped seven nodes in
   five minutes this way.
 
-Both knobs are 0 in `new CostModel()` (every decision as before) and live-tunable through
+These knobs are 0 in `new CostModel()` (every decision as before) and live-tunable through
 `POST /balance/cost-model`. `--balance-replay --decisions LOG` re-decides a gateway log's
 pins under a model: the SE-1130 log's 36 pins in 23:10Z-00:15Z all fall under the floor
 with the sustain, and fix 2 alone refuses 5 of them, Alpha's among them.
@@ -257,42 +269,8 @@ Self-test sections: `region-want`, `region-tier`, `region-overload`, `player-reg
 simulated clock, D 6 s and M 30 s), and `region-replay`, which replays the SE-2191 presence
 recording through the region tier when `REGION_REPLAY` names its `grid.json` files.
 
-## Saturated nodes ([SE-2388](https://tasks.cometworks.se/tasks/SE-2388), 2026-12-06)
+## Co-location under the load floor ([SE-2459](https://tasks.cometworks.se/tasks/SE-2459), 2026-12-07)
 
-On live octahedron-test, 2026-12-05 22:26Z, a drain put the AS2-BunkHouse base (partition
-151387: about 190 grids, 1-2 pilots, 190-300k sim-us/s) on local-node-0. The node then read
-1.03M-1.14M sim-us/s (sim 0.5-0.9) for 9 minutes. The base carried pilots, so under the
-T-0074 client rule (`ClientBoundMaxMembers` 0 since T-0391) it was never a load unit. The
-balancer pinned five 12-52k sim-us/s components off the node, and co-location pulled seven
-small neighbours onto it because the base was the costlier side to move. The base left only
-at 22:35:24Z, when the client split tipped and it moved as a client plan (gain 0.938).
+On live Octahedron (0.3.50) a balance migration moved the Kosher base (266k sim-us/s) onto local-node-4 at 174k. Co-location then pulled the four partitions that had been homed with it on local-node-6 after it within 30 s, at envelope gaps of 3300-3490 m. Node-4 went to 1.05M sim-us/s and its sim speed dropped to 0.85.
 
-`SaturatedNodeLoad` (deployed 1e6 sim-us/s, one game-thread second per second; 0 = off,
-every decision as before) changes three things on a node at or above it:
-
-- **Shed.** The client-bearing unit with the most load on a saturated node is a load unit.
-  The pilots' own ships keep the T-0074 rule. The unit qualifies as a load move only if both
-  hold, and otherwise stays the client move (or client-bound unit) it was:
-  - the target stays below the load floor (`BalanceMinPeakLoad`, or `SaturatedNodeLoad`
-    without a floor) with the unit's load scaled by the source's effective over measured
-    load. A unit that is itself the slowness stays: alone on a node at sim 0.9 it reads 3.7x
-    its measured load and would carry the saturation along, as the DF-683 hub did;
-  - the load it takes off, over the mean node load, pays for its estimated lag at
-    `ClientMinGainPerLagSecond` (0.01 per second), the bar a client move clears. SE-1134's
-    Alpha Station (58k off a node reading 1.28M on 218k measured, a 15 s freeze for 3 pilots)
-    reads 0.008 and stays; the AS2-BunkHouse base read 0.018-0.027.
-- **Biggest first.** Load moves off a saturated node rank by the load they take off, not by
-  load per second of estimated lag, and before every other load move. At 22:34Z node-0 read
-  1.49M sim-us/s on 0.73M measured; the lag score picked a 33k unit there, the base was 277k.
-- **No pull onto it.** Co-location leaves a neighbour where it is while its home node is
-  saturated, the other node is not, and the pair is still outside the sync distance (the
-  3000 m invariant). A pair that closes inside it co-locates at once. A pulled neighbour also
-  kept the balancer from starting that pass (`RebalanceMayStart`).
-
-Heavy components (`HeavyClients`) keep their pin: the saturation never makes one a load
-unit. The other paces stay: one move per node per pass, the balance cooldown, the peak-drop
-guard and the move budget. Scenario test: `--self-test saturated-shed`. Over 9 passes on the
-SE-2386 shape the control leaves the base on the saturated node while it moves pebbles; the
-fix sheds it on the first pass, onto a node that stays under the floor, and it stays there.
-`--balance-replay` on the live node reports (post-commit lines) of 22:27:30Z, 22:29:30Z and
-22:34Z moves the base off node-0 in each; the 0.3.49 planner moved 16-33k units instead.
+Co-location now has a capacity guard ([SE-1558](https://tasks.cometworks.se/tasks/SE-1558)). When the home node's load plus every member of the component still to come over reaches `BalanceMinPeakLoad` (800k), a member stays on its node while its gap is at least the sync distance (3000 m). Inside the sync distance it co-locates as before, since that is the invariant. The home load is the higher of the smoothed load and the latest report, because the smoothed load lags an import. Nothing moves in place of a held member: the guard prefers leaving the group split across two nodes to moving more. The Gateway logs `Co-location held by the load floor` when the held set changes. `BalanceMinPeakLoad` 0 turns the guard off.
