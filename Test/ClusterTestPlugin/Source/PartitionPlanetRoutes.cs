@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net;
 using System.Runtime.CompilerServices;
 using ClusterPlugin;
+using Sandbox.Engine.Physics;
 using Sandbox.Engine.Voxels;
 using Sandbox.Game.Entities;
 using Sandbox.Game.World;
@@ -142,7 +143,7 @@ internal static class PartitionPlanetRoutes
                         foreach (long id in ids)
                             worlds[id.ToString(CultureInfo.InvariantCulture)] =
                                 MyEntities.TryGetEntityById(id, out MyEntity entity)
-                                && entity.Physics?.HavokWorld is { } world
+                                && entity.Physics is MyPhysicsBody { HavokWorld: { } world }
                                     ? RuntimeHelpers.GetHashCode(world)
                                     : 0;
                         return (object)worlds;
