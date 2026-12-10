@@ -737,19 +737,16 @@ def p2_gear_cold_sector(bench) -> None:
 
     A grid on a gear locked to the planet arrives where no Havok world is (its add creates one) and no physics sector
     exists, and the thaw's relock runs at once. Before the fix the relock left the gear to vanilla's FindBody retry,
-    which unlocks it when the sector's rigid body comes later than four frames (1 of 4 P2-HND-DOCKED runs). Two spots,
-    so one lucky spot can't pass it.
+    which unlocks it when the sector's rigid body comes later than four frames (1 of 4 P2-HND-DOCKED runs). The route
+    picks a spot that no Havok world reaches, so the arrival creates one.
     """
     planet_template(bench)
     bench.start_cluster(nodes=["wa-1", "node-1"])
-    for name, direction in (("east", (1, 0, 0)), ("south", (0, 0, 1))):
-        dx, dy, dz = direction
-        result = _node(
-            bench,
-            "node-1",
-            f"/dock-handover-test-cold-relock?dx={dx}&dy={dy}&dz={dz}",
-            "POST",
-        )
+    for name in ("spot",):
+        # The route picks a surface spot no Havok world reaches. One spot: the relock runs synchronously in the
+        # route, so there is no timing to be lucky with. (On the bench planet a second call found no cold spot left
+        # after the first, msi 2026-12-10.)
+        result = _node(bench, "node-1", "/dock-handover-test-cold-relock", "POST")
         bench.record(f"cold-relock-{name}", result)
         detail = json.dumps(result)
         bench.check(

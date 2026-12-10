@@ -48,26 +48,14 @@ internal static class DockHandoverRoutes
                 );
             }
         );
-        // POST /dock-handover-test-cold-relock?dx=&dy=&dz= - SE-2572: a grid arrives with its gear locked to a planet
-        // sector that this node has not created (or closed again), in a spot no Havok world covers, and the thaw's
-        // relock runs at once, as in RestoreFrozen. The spot is the planet surface in the direction (dx,dy,dz) from
-        // the planet's center.
+        // POST /dock-handover-test-cold-relock - SE-2572: a grid arrives with its gear locked to a planet sector that
+        // this node has not created (or closed again), in a spot no Havok world covers, and the thaw's relock runs at
+        // once, as in RestoreFrozen. The spot is the first planet surface point, over 26 directions from the planet's
+        // center, that no Havok world's creation box reaches, has no sector and was not used by an earlier call.
         TestRoutes.Add(
             "POST",
             "/dock-handover-test-cold-relock",
-            context =>
-            {
-                var direction = new Vector3D(
-                    TestRoutes.Double(context, "dx"),
-                    TestRoutes.Double(context, "dy"),
-                    TestRoutes.Double(context, "dz")
-                );
-                TestRoutes.Json(
-                    context,
-                    200,
-                    TestRoutes.OnGameThread(() => ColdRelock(direction))
-                );
-            }
+            context => TestRoutes.Json(context, 200, TestRoutes.OnGameThread(ColdRelock))
         );
         // GET /dock-handover-test-state?grids=a,b,..&base= - each grid's pose, motion, connectors and gears, and its
         // pose in the base grid's frame.
@@ -208,15 +196,42 @@ internal static class DockHandoverRoutes
         };
     }
 
-    private static object ColdRelock(Vector3D direction)
+    private static readonly HashSet<Vector3I> ColdRelockUsed = new HashSet<Vector3I>();
+
+    private static object ColdRelock()
     {
         MyPlanet planet = MyEntities.GetEntities().OfType<MyPlanet>().FirstOrDefault();
         if (planet == null)
             return new { error = "no planet" };
         Vector3D center = planet.PositionComp.GetPosition();
-        Vector3D surface = planet.GetClosestSurfacePointGlobal(
-            center + Vector3D.Normalize(direction) * planet.MaximumRadius
-        );
+        Vector3I direction = default;
+        Vector3D surface = default;
+        bool found = false;
+        var covering = new List<VRageMath.Spatial.MyClusterTree.MyCluster>();
+        foreach (Vector3I candidate in Directions())
+        {
+            if (ColdRelockUsed.Contains(candidate))
+                continue;
+            Vector3D point = planet.GetClosestSurfacePointGlobal(
+                center + Vector3D.Normalize((Vector3D)candidate) * planet.MaximumRadius
+            );
+            // MyClusterTree.AddObject creates a world for a body only when none overlaps this box around it.
+            var box = new BoundingBoxD(
+                point - VRageMath.Spatial.MyClusterTree.IdealClusterSize / 2,
+                point + VRageMath.Spatial.MyClusterTree.IdealClusterSize / 2
+            );
+            covering.Clear();
+            MyPhysics.Clusters.m_clusterTree.OverlapAllBoundingBox(ref box, covering);
+            if (covering.Count > 0)
+                continue;
+            direction = candidate;
+            surface = point;
+            found = true;
+            break;
+        }
+        if (!found)
+            return new { error = "no cold spot left" };
+        ColdRelockUsed.Add(direction);
         // The sector key and id as MyPlanet.CreateVoxelPhysics and MyVoxelPhysics.Init derive them.
         Vector3I key = Vector3I.Floor(surface - planet.PositionLeftBottomCorner) / 1024;
         Vector3I increment = planet.Storage.Size / (planet.m_numCells + 1);
@@ -267,6 +282,7 @@ internal static class DockHandoverRoutes
         grid.Close();
         return new
         {
+            direction = new[] { direction.X, direction.Y, direction.Z },
             sectorId,
             sectorBefore,
             clusterCreated = clustersAfterAdd > clustersBefore,
@@ -278,6 +294,15 @@ internal static class DockHandoverRoutes
             sameWorld,
             lockMode,
         };
+    }
+
+    private static IEnumerable<Vector3I> Directions()
+    {
+        for (int x = -1; x <= 1; x++)
+        for (int y = -1; y <= 1; y++)
+        for (int z = -1; z <= 1; z++)
+            if (x != 0 || y != 0 || z != 0)
+                yield return new Vector3I(x, y, z);
     }
 
     private static SerializableBlockOrientation Facing(Base6Directions.Direction forward) =>
