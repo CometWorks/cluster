@@ -151,7 +151,10 @@ def main() -> int:
     world = HOST.test_root / "round-trip-sweep-world"
     ids = world_like(args.world_config, world)
     cluster = Cluster(Config(root=root, regular_nodes=1, world_template=world, steam_listen=None, node_control=False,
-                             node_env={"CLUSTER_ROUND_TRIP_SWEEP": "1"}))
+                             node_env={"CLUSTER_ROUND_TRIP_SWEEP": "1"},
+                             # A big partition's dry run holds the game thread for seconds (the Moon: ~6 s on nas
+                             # with the live plugins); the 15 s test lease fenced node-1 mid-sweep.
+                             lease_ttl_seconds=600))
     started = time.time()
     try:
         cluster.kill()
