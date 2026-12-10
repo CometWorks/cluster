@@ -27,7 +27,7 @@ Every variable read by the node plugins, the Gateway, and the cluster CLI.
 | `CLUSTER_CONTROL_PORT` / `CLUSTER_CONTROL_BIND` | control server bind (default `127.0.0.1`); a LAN bind listens on `127.0.0.1:<port>` as well (T-0321, see NodeAPI.md "Authentication") |
 | `CLUSTER_NODE_HOST` | the host name the hosts file gives this node's host (default the machine name); reported at registration and used for the diag `transport` counters |
 | `CLUSTER_HOSTD_INTERVAL` / `CLUSTER_HOSTD_WARMUP_SECONDS` | cluster-hostd (T-0321): executor poll interval (2 s); how long the first node on a host starts alone before the rest follow (300 s) |
-| `CLUSTER_PREWARM_SOURCES` | hub snapshot (sources.xml + Hubs/) seeded into a new node on a host without a warm node (bin/server-sync's `~/cluster-server/prewarm/Sources`) |
+| `CLUSTER_PREWARM_SOURCES` | hub snapshot (sources.xml + Hubs/) seeded into a new node on a host without a warm node, and into the warm-up node when it has no hub list (bin/server-sync's `~/cluster-server/prewarm/Sources`). SE-2513: a node with no hub list fetches the hub from GitHub with a 5 s timeout and stops on a missing core plugin when that fails |
 | `CLUSTER_GATEWAY_REGISTRY` | Gateway registry base URL |
 | `CLUSTER_ID` / `CLUSTER_WORLD_ID` / `CLUSTER_CONFIG_HASH` | cluster/world identity fencing |
 | `CLUSTER_JOIN_TOKEN` | node join token |
