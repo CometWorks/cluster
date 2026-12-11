@@ -34,6 +34,7 @@
     <Compile Include="../Shared/Cluster/VoxelCarryPolicy.cs" Link="Protocol/VoxelCarryPolicy.cs" />
     <!-- SE-1595: the World Authority's voxel reset rules and edit ledger, run in the registry self-test. -->
     <Compile Include="../Shared/Cluster/VoxelResetPolicy.cs" Link="Protocol/VoxelResetPolicy.cs" />
+    <Compile Include="../Shared/Cluster/VoxelCatalogReportPolicy.cs" Link="Protocol/VoxelCatalogReportPolicy.cs" />
     <!-- SE-1893: the voxel journal compaction schedule, cut and supersede rules, run in the registry self-test. -->
     <Compile Include="../Shared/Cluster/VoxelCompactionPolicy.cs" Link="Protocol/VoxelCompactionPolicy.cs" />
     <!-- SE-2445: the World Authority's rule for voxel entries of a Dead epoch, run against the real node rows. -->
