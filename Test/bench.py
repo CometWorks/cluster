@@ -212,7 +212,7 @@ class Bench:
 
     def launch_client(self, client_id: int, remote_port: int = LEGACY_REMOTE_PORT, label: str | None = None,
                       render: bool | None = None, name: str | None = None, gateway: str | None = None,
-                      mods: tuple[int, ...] = ()) -> Client:
+                      mods: tuple[int, ...] = (), dev_plugins: tuple[Path, ...] = ()) -> Client:
         """Start a client process without waiting for anything. ``label`` keeps two processes that
         assert the SAME identity out of each other's data directory and log - the duplicate-join
         leg, and any rejoin after a kick. ``render=False`` runs it without a back-buffer. ``gateway`` is the
@@ -223,7 +223,7 @@ class Bench:
             previous.stop()
         client = Client(self.run_root, client_id, self.remote_port(remote_port),
                         gateway or multiregion.client_gateway() or self.cluster.config.gateway_listen, name=name, label=label, render=render,
-                        mods=mods)
+                        mods=mods, dev_plugins=dev_plugins)
         client.start()
         self.clients[key] = client
         return client
@@ -236,8 +236,10 @@ class Bench:
 
     def start_client(self, client_id: int, remote_port: int = LEGACY_REMOTE_PORT, timeout: float = 420,
                      label: str | None = None, render: bool | None = None, name: str | None = None,
-                     gateway: str | None = None, mods: tuple[int, ...] = ()) -> RemoteAPI:
-        self.launch_client(client_id, remote_port, label=label, render=render, name=name, gateway=gateway, mods=mods)
+                     gateway: str | None = None, mods: tuple[int, ...] = (),
+                     dev_plugins: tuple[Path, ...] = ()) -> RemoteAPI:
+        self.launch_client(client_id, remote_port, label=label, render=render, name=name, gateway=gateway, mods=mods,
+                           dev_plugins=dev_plugins)
         return self.attach_api(client_id, timeout, label=label)
 
     def attach_api(self, client_id: int, timeout: float = 420, label: str | None = None) -> RemoteAPI:

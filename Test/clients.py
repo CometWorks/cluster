@@ -209,8 +209,11 @@ class Client:
 
     def __init__(self, root: Path, client_id: int, remote_port: int, connect: str, name: str | None = None,
                  label: str | None = None, render: bool | None = None, max_fps: int = 15,
-                 resolution: str = "1280x720", host: Host = HOST, mods: tuple[int, ...] = ()) -> None:
+                 resolution: str = "1280x720", host: Host = HOST, mods: tuple[int, ...] = (),
+                 dev_plugins: tuple[Path, ...] = ()) -> None:
         self.host = host
+        # Client plugins loaded from a checkout as Pulsar dev folders, each named by its plugin XML (SE-2684)
+        self.dev_plugins = dev_plugins
         # Pulsar client mods (SE-2534): Workshop ids loaded on this client only, from the Steam library's
         # workshop/content/244850/<id> next to -bin64; never in the world's mod list
         self.mods = mods
@@ -291,6 +294,8 @@ class Client:
                     for tag, value in (("Name", f"BenchMod{mod}"), ("ID", str(mod)), ("Enabled", "true")):
                         ET.SubElement(entry, tag).text = value
             sources.write(sources_path, encoding="utf-8", xml_declaration=True)
+        for manifest in self.dev_plugins:
+            self.add_dev_plugin(manifest)
         live = Path.home() / ".config/SpaceEngineers"
         cfg = self.user_data / "SpaceEngineers.cfg"
         if not cfg.exists():
@@ -309,6 +314,30 @@ class Client:
             for entry in warm.iterdir():
                 if entry.is_file() and not (target / entry.name).exists():
                     shutil.copy2(entry, target / entry.name)
+
+    def add_dev_plugin(self, manifest: Path) -> None:
+        """Registers the plugin of ``manifest`` (its XML in a checkout) as a local source and enables its dev folder
+        in the current profile, over the template's copy."""
+        plugin_id = ET.parse(manifest).getroot().findtext("Id")
+        sources_path = self.pulsar_data / "Sources/sources.xml"
+        sources = ET.parse(sources_path)
+        local = sources.getroot().find("LocalPluginSources")
+        if local is None:
+            local = ET.SubElement(sources.getroot(), "LocalPluginSources")
+        entry = ET.SubElement(local, "LocalPlugin")
+        for tag, value in (("Name", manifest.stem), ("Folder", str(manifest.parent)), ("File", manifest.name),
+                           ("Enabled", "true")):
+            ET.SubElement(entry, tag).text = value
+        sources.write(sources_path, encoding="utf-8", xml_declaration=True)
+        current_path = self.pulsar_data / "Profiles/Current.xml"
+        current = ET.parse(current_path)
+        folders = current.getroot().find("DevFolder")
+        if folders is None:
+            folders = ET.SubElement(current.getroot(), "DevFolder")
+        config = ET.SubElement(folders, "LocalFolderConfig")
+        ET.SubElement(config, "Id").text = plugin_id
+        ET.SubElement(config, "DebugBuild").text = "false"
+        current.write(current_path, encoding="utf-8", xml_declaration=True)
 
     def argv(self) -> list[str]:
         argv = [str(self.host.pulsar_launcher),

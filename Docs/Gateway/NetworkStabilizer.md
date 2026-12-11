@@ -25,7 +25,9 @@ main relay and to every region relay.
   that is already running keeps going until its client leaves: the client wraps its packets for the
   whole connection, so dropping the link would lose the client's traffic.
 - The in-process relay (`--relay internal`) has no stabilizer. It keeps every client link plain and
-  says so at startup.
+  says so at startup. `cluster start` and a Quasar-managed deployment run gateway-rs by default, with or
+  without regions (SE-2684); `CLUSTER_RELAY=internal` or the specification's `gatewayRelay: "internal"`
+  ([ManagedDeployment.md](ManagedDeployment.md)) selects the in-process relay.
 
 The server's limits on the clients' settings are the plugin's defaults: every feature allowed, at
 most 1000 ms jitter buffer, 200% parity and 4 copies.
