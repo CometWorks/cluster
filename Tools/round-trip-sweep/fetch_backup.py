@@ -12,7 +12,7 @@ usage: fetch_backup.py [--host cluster@polaris] [--store PATH] [--backup ID] [--
   OUT/saves/P-<id>.mps   the saves, one per live partition
   OUT/Sandbox_config.sbc the world's config (its <Mods> list)
   OUT/cluster-config.json the cluster's runtime config document (`cluster config`), as the nodes ran with it
-  OUT/identities.xml     every identity the nodes' world saves know, and which of them are NPCs
+  OUT/world-state.xml    the world's identities (all the nodes' world saves know), NPC identities and factions
   OUT/partitions.tsv     partition, online|offline, size, path in the backup
   OUT/backup.json        the backup's manifest
   OUT/plugins/<id>/      with --runtime: the local plugins a live node runs on top of the cluster package, Quasar and
@@ -29,6 +29,7 @@ import shutil
 import sqlite3
 import struct
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_STORE = "quasar-1191/Backups/Clusters/17D9EEA4BCBDBED227C27E6278EF2B62B399E57CD966DAEB40A98F7B87F0623B"
@@ -222,25 +223,33 @@ def main() -> None:
         row = db.execute("select cast(v as text) from state where k='HandoverConfig'").fetchone()
     (out / "cluster-config.json").write_text(row[0] if row else "{}")
 
-    # The test world needs live's identities: a block keeps its owner only if the node knows the identity
-    # (MyCubeBlock.InitOwnership), and a grid stays NPC-spawned only if a block was built by an NPC identity
-    # (MyCubeGrid.Init). Each node's world save holds the ones it knows; the union is all of them.
+    # The test world needs live's identities and factions: a block keeps its owner only if the node knows the identity
+    # (MyCubeBlock.InitOwnership), a grid stays NPC-spawned only if an NPC identity built one of its blocks
+    # (MyCubeGrid.Init), and Octahedron keeps the owners of a station's computerless blocks only for the stations of the
+    # OCT faction (StationDeployment). Each node's world save holds the identities it knows; the union is all of them.
+    # The factions are the newest save's.
     worlds = [path for path in index if re.fullmatch(r"runtime/nodes/[^/]+/data/Saves/[^/]+/Sandbox\.sbc", path)]
     fetch([index[path][1] for path in worlds if index[path][1]])
     identities: dict[str, str] = {}
     npcs: set[str] = set()
+    factions = (datetime.min.replace(tzinfo=timezone.utc), "")
     for path in worlds:
         text = read(index[path][1], index[path][2]).decode("utf-8-sig")
         for element in re.findall(r"<MyObjectBuilder_Identity>.*?</MyObjectBuilder_Identity>", text, re.S):
             identities[re.search(r"<IdentityId>(-?\d+)</IdentityId>", element).group(1)] = element
         if listed := re.search(r"<NonPlayerIdentities>(.*?)</NonPlayerIdentities>", text, re.S):
             npcs.update(re.findall(r"<long>(-?\d+)</long>", listed.group(1)))
-    (out / "identities.xml").write_text(
+        saved = datetime.fromisoformat(re.search(r"<LastSaveTime>([^<]+)</LastSaveTime>", text).group(1))
+        if saved > factions[0] and (element := re.search(r"^  <Factions>.*?^  </Factions>", text, re.S | re.M)):
+            factions = (saved, element.group(0))
+    (out / "world-state.xml").write_text(
         "<World>\n<Identities>\n"
         + "\n".join(identities.values())
         + "\n</Identities>\n<NonPlayerIdentities>\n"
         + "".join(f"<long>{npc}</long>\n" for npc in sorted(npcs))
-        + "</NonPlayerIdentities>\n</World>\n"
+        + "</NonPlayerIdentities>\n"
+        + factions[1]
+        + "\n</World>\n"
     )
 
     saves = current_saves(work / "registry.db", index)
@@ -262,7 +271,9 @@ def main() -> None:
         print(f"[fetch] node plugins from {local}: {', '.join(sorted(p.name for p in (out / 'plugins').iterdir()))}")
     shutil.rmtree(work)
     online = sum(1 for row in saves if row[1] == "online")
-    print(f"[fetch] {len(identities)} identities ({len(npcs)} NPCs) from {len(worlds)} node world saves")
+    print(
+        f"[fetch] {len(identities)} identities ({len(npcs)} NPCs) from {len(worlds)} node world saves, factions of {factions[0]}"
+    )
     print(f"[fetch] {len(saves)} partition saves ({online} online, {len(saves) - online} offline) in {out / 'saves'}")
 
 

@@ -15,7 +15,7 @@ shape), summary.json and summary.md. Exit code 0 = PASS (no residuals and no err
 2 = the rig failed.
 
 usage: round_trip_sweep.py --saves DIR --world-config Sandbox_config.sbc --workshop DIR --out DIR
-                           [--cluster-config cluster-config.json] [--identities identities.xml]
+                           [--cluster-config cluster-config.json] [--world-state world-state.xml]
                            [--node-dll ClusterNode.dll] [--timeout SECONDS]
 
 The backup's cluster config (fetch_backup.py's cluster-config.json) goes to the test cluster before the sweep: what a
@@ -46,12 +46,13 @@ from cluster import Cluster, ClusterError, Config  # noqa: E402  (the package's 
 HOST = hostenv.HOST
 
 
-def world_like(world_config: Path, target: Path, identities: Path | None = None) -> list[str]:
+def world_like(world_config: Path, target: Path, world_state: Path | None = None) -> list[str]:
     """A copy of the package's example world whose Sandbox.sbc and Sandbox_config.sbc carry the <Settings> and <Mods> of
     the backup world's ``world_config``: an import clamps inventories to the world's multipliers and loads the mods'
-    definitions, so both must be live's. ``identities`` (fetch_backup.py's identities.xml) go into Sandbox.sbc next to
-    the example's own: a block whose owner the node does not know loses it (MyCubeBlock.InitOwnership). Returns the
-    Workshop ids."""
+    definitions, so both must be live's. ``world_state`` (fetch_backup.py's world-state.xml) adds live's identities and
+    NPC identities to Sandbox.sbc and replaces its factions: an import drops a block owner the node does not know
+    (MyCubeBlock.InitOwnership), clears IsNpcSpawnedGrid unless an NPC built a block (MyCubeGrid.Init), and Octahedron
+    keeps a station's computerless block owners only for the OCT faction's stations. Returns the Workshop ids."""
     source = HOST.package / "examples/Cluster-Simple"
     if target.exists():
         shutil.rmtree(target)
@@ -70,27 +71,36 @@ def world_like(world_config: Path, target: Path, identities: Path | None = None)
             )
             if n != 1:
                 raise SystemExit(f"{path}: no <{element}> element to replace")
-        if identities and name == "Sandbox.sbc":
-            live = identities.read_text()
-            known = set(re.findall(r"<IdentityId>(-?\d+)</IdentityId>", text))
-            added = [
-                element
-                for element in re.findall(r"<MyObjectBuilder_Identity>.*?</MyObjectBuilder_Identity>", live, re.S)
-                if re.search(r"<IdentityId>(-?\d+)</IdentityId>", element).group(1) not in known
-            ]
-            text = text.replace("</Identities>", "\n".join(added) + "\n</Identities>", 1)
-            listed = re.search(r"<NonPlayerIdentities>(.*?)</NonPlayerIdentities>", live, re.S)
-            npcs = re.findall(r"<long>-?\d+</long>", listed.group(1)) if listed else []
-            text = re.sub(
-                r"<NonPlayerIdentities\s*/>|</NonPlayerIdentities>",
-                lambda m: ("" if m.group(0).startswith("</") else "<NonPlayerIdentities>")
-                + "".join(npcs)
-                + "</NonPlayerIdentities>",
-                text,
-                count=1,
-            )
+        if world_state and name == "Sandbox.sbc":
+            text = with_world_state(text, world_state.read_text())
         path.write_text(text)
     return re.findall(r"<PublishedFileId>(\d+)</PublishedFileId>", mods.group(0))
+
+
+def with_world_state(text: str, state: str) -> str:
+    identity = r"<MyObjectBuilder_Identity>.*?</MyObjectBuilder_Identity>"
+    known = set(re.findall(r"<IdentityId>(-?\d+)</IdentityId>", text))
+    added = [
+        element
+        for element in re.findall(identity, state, re.S)
+        if re.search(r"<IdentityId>(-?\d+)</IdentityId>", element).group(1) not in known
+    ]
+    text = text.replace("</Identities>", "\n".join(added) + "\n</Identities>", 1)
+    listed = re.search(r"<NonPlayerIdentities>(.*?)</NonPlayerIdentities>", state, re.S)
+    npcs = "".join(re.findall(r"<long>-?\d+</long>", listed.group(1))) if listed else ""
+    text = re.sub(
+        r"<NonPlayerIdentities\s*/>|</NonPlayerIdentities>",
+        lambda m: ("" if m.group(0).startswith("</") else "<NonPlayerIdentities>") + npcs + "</NonPlayerIdentities>",
+        text,
+        count=1,
+    )
+    if factions := re.search(r"^  <Factions>.*?^  </Factions>", state, re.S | re.M):
+        text, n = re.subn(
+            r"^  <Factions>.*?^  </Factions>", lambda _: factions.group(0), text, count=1, flags=re.S | re.M
+        )
+        if n != 1:
+            raise SystemExit("the example world has no <Factions> to replace")
+    return text
 
 
 def stage_mods(cluster: Cluster, ids: list[str], workshop: Path) -> None:
@@ -216,7 +226,7 @@ def main() -> int:
     parser.add_argument("--world-config", type=Path, required=True, help="the backup world's Sandbox_config.sbc")
     parser.add_argument("--workshop", type=Path, required=True, help="a Workshop content/244850 folder")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--identities", type=Path, help="the backup's identities (identities.xml)")
+    parser.add_argument("--world-state", type=Path, help="the backup's identities and factions (world-state.xml)")
     parser.add_argument("--cluster-config", type=Path, help="the backup's cluster config document (JSON)")
     parser.add_argument("--node-dll", type=Path, help="a ClusterNode.dll to swap into node-1 (an A/B of the gate)")
     parser.add_argument("--label", default="")
@@ -226,7 +236,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     root = HOST.test_root / "round-trip-sweep"
     world = HOST.test_root / "round-trip-sweep-world"
-    ids = world_like(args.world_config, world, args.identities)
+    ids = world_like(args.world_config, world, args.world_state)
     cluster = Cluster(
         Config(
             root=root,
