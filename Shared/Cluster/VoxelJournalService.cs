@@ -2482,32 +2482,95 @@ internal sealed partial class VoxelJournalService
         return JsonDocument.Parse(response.Content.ReadAsStream());
     }
 
+    /// <summary>SE-2393: per storage, the failures in a row and when the report may be tried again.</summary>
+    private readonly Dictionary<string, (int Failures, long NextTick)> m_catalogRetry = new(
+        StringComparer.Ordinal
+    );
+
+    /// <summary>SE-2393: the watermark the Registry refused per storage; the same one is not sent again.</summary>
+    private readonly Dictionary<string, (long BaseVersion, long Tail)> m_catalogRefused = new(
+        StringComparer.Ordinal
+    );
+
     private void CatalogLoop()
     {
         while (true)
         {
             foreach (string storage in m_pendingWatermarks.Keys)
             {
+                long now = Environment.TickCount64;
                 if (
-                    !m_pendingWatermarks.TryRemove(storage, out _)
+                    m_catalogRetry.TryGetValue(storage, out var retry) && now < retry.NextTick
+                    || !m_pendingWatermarks.TryRemove(storage, out _)
                     || !m_bases.TryGetValue(storage, out BaseState basis)
+                )
+                    continue;
+                long tail = m_applied.GetValueOrDefault(storage);
+                long retained;
+                lock (m_lock)
+                    retained = m_entries.TryGetValue(
+                        storage,
+                        out SortedDictionary<long, VoxelJournalCodec.Entry> entries
+                    )
+                        ? entries.Keys.DefaultIfEmpty(0).Max()
+                        : 0;
+                if (!VoxelCatalogReportPolicy.Ready(tail, basis.TailSequence, retained))
+                {
+                    // SE-2123: still applying the base or its own journal; asked again on the next pass, without a request.
+                    m_pendingWatermarks.TryAdd(storage, 0);
+                    continue;
+                }
+                if (
+                    m_catalogRefused.TryGetValue(storage, out var refused)
+                    && refused == (basis.BaseVersion, tail)
                 )
                     continue;
                 try
                 {
-                    ReportWatermark(
-                        storage,
-                        basis.BaseVersion,
-                        m_applied.GetValueOrDefault(storage)
-                    );
+                    ReportWatermark(storage, basis.BaseVersion, tail);
+                    m_catalogRetry.Remove(storage);
+                    m_catalogRefused.Remove(storage);
                 }
                 catch (Exception exception)
                 {
-                    m_pendingWatermarks[storage] = 0;
-                    Console.WriteLine(
-                        "[ClusterPlugin] voxel_catalog report_failed=true error="
-                            + SecretRedactor.Redact(exception.Message)
-                    );
+                    int? status = (int?)(exception as HttpRequestException)?.StatusCode;
+                    string error = SecretRedactor.Redact(exception.Message);
+                    if (VoxelCatalogReportPolicy.Retries(status))
+                    {
+                        int failures = m_catalogRetry.GetValueOrDefault(storage).Failures + 1;
+                        m_catalogRetry[storage] = (
+                            failures,
+                            now + (long)VoxelCatalogReportPolicy.Backoff(failures).TotalMilliseconds
+                        );
+                        m_pendingWatermarks.TryAdd(storage, 0);
+                        if (failures == 1 || failures % 20 == 0)
+                            Console.WriteLine(
+                                "[ClusterPlugin] voxel_catalog report_failed=true retry=true storage="
+                                    + storage
+                                    + " failures="
+                                    + failures.ToString(CultureInfo.InvariantCulture)
+                                    + " error="
+                                    + error
+                            );
+                    }
+                    else
+                    {
+                        // SE-2393: the Registry answers the same until the watermark changes.
+                        m_catalogRetry.Remove(storage);
+                        m_catalogRefused[storage] = (basis.BaseVersion, tail);
+                        Console.WriteLine(
+                            "[ClusterPlugin] voxel_catalog report_refused=true storage="
+                                + storage
+                                + " base="
+                                + basis.BaseVersion.ToString(CultureInfo.InvariantCulture)
+                                + " tail="
+                                + tail.ToString(CultureInfo.InvariantCulture)
+                                + " status="
+                                + status?.ToString(CultureInfo.InvariantCulture)
+                                + " error="
+                                + error
+                        );
+                    }
                 }
             }
             Thread.Sleep(250);
