@@ -211,6 +211,9 @@ internal sealed partial class GatewayRegistry : IDisposable
     private readonly string _snapshotPath;
     private readonly string _walPath;
     private readonly Func<DateTimeOffset> _clock;
+
+    /// <summary>SE-2663: when this Registry loaded its state; a region host's start grace counts from here.</summary>
+    private readonly DateTimeOffset _loadedAt;
     private readonly TimeSpan _leaseTtl;
 
     /// <summary>The node lease time to live.</summary>
@@ -693,6 +696,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             Path.GetDirectoryName(Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar))
             ?? Path.GetFullPath(directory);
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _loadedAt = _clock();
         _checkpointWalBytes = checkpointWalBytes;
         _leaseTtl = leaseTtl ?? TimeSpan.FromSeconds(10);
         if (_leaseTtl <= TimeSpan.Zero)
@@ -8761,6 +8765,10 @@ internal sealed partial class GatewayRegistry : IDisposable
             reasons.Add("executorSilence");
         if (GlobalSpawnHalted())
             reasons.Add("globalSpawnFailure");
+        // SE-2663: serving without a region host whose nodes did not come up after a start (or left since).
+        if (_state.ManagedDeployment is { } managed && _state.Phase == ClusterPhase.Serving)
+            foreach (string host in MissingRegionHosts(managed))
+                reasons.Add("regionHostMissing:" + host);
         if (
             _state.NodePlan.Values.Any(x =>
                 x.Failures.Count(f => _clock() - f <= SpawnFailureWindow) >= 3

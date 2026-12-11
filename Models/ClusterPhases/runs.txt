@@ -12,6 +12,9 @@ UnmanagedLive.cfg ClusterPhases pass ci
 MainOpenHandover.cfg ClusterPhases violates:CleanMeansNoHandover ci
 UnmanagedKill.cfg ClusterPhases pass ci
 MainLiveRestart.cfg ClusterPhases pass ci
+MainRegion.cfg ClusterPhases pass ci
+MainRegionDown.cfg ClusterPhases pass ci
+MainRegionNoGrace.cfg ClusterPhases violates:StartReachesServing ci
 MainLarge.cfg ClusterPhases pass manual
 MainKillLarge.cfg ClusterPhases pass manual
 UnmanagedLarge.cfg ClusterPhases pass manual
