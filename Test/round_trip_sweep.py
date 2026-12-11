@@ -15,8 +15,14 @@ shape), summary.json and summary.md. Exit code 0 = PASS (no residuals and no err
 2 = the rig failed.
 
 usage: round_trip_sweep.py --saves DIR --world-config Sandbox_config.sbc --workshop DIR --out DIR
+                           [--cluster-config cluster-config.json] [--identities identities.xml]
                            [--node-dll ClusterNode.dll] [--timeout SECONDS]
+
+The backup's cluster config (fetch_backup.py's cluster-config.json) goes to the test cluster before the sweep: what a
+node writes into a builder can depend on it, like the bot ship stamp only cleanup.botShips=on keeps. Node plugins the
+live nodes run beyond the package's (Octahedron, ...) come from CLUSTER_EXTRA_PLUGINS, as for every scenario.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -40,10 +46,12 @@ from cluster import Cluster, ClusterError, Config  # noqa: E402  (the package's 
 HOST = hostenv.HOST
 
 
-def world_like(world_config: Path, target: Path) -> list[str]:
+def world_like(world_config: Path, target: Path, identities: Path | None = None) -> list[str]:
     """A copy of the package's example world whose Sandbox.sbc and Sandbox_config.sbc carry the <Settings> and <Mods> of
     the backup world's ``world_config``: an import clamps inventories to the world's multipliers and loads the mods'
-    definitions, so both must be live's. Returns the Workshop ids."""
+    definitions, so both must be live's. ``identities`` (fetch_backup.py's identities.xml) go into Sandbox.sbc next to
+    the example's own: a block whose owner the node does not know loses it (MyCubeBlock.InitOwnership). Returns the
+    Workshop ids."""
     source = HOST.package / "examples/Cluster-Simple"
     if target.exists():
         shutil.rmtree(target)
@@ -57,9 +65,30 @@ def world_like(world_config: Path, target: Path) -> list[str]:
         path = target / name
         text = path.read_text()
         for element, value in (("Mods", mods.group(0)), ("Settings", settings.group(0))):
-            text, n = re.subn(rf"<{element}\b[^>]*/>|<{element}\b[^>]*>.*?</{element}>", lambda _: value, text, count=1, flags=re.S)
+            text, n = re.subn(
+                rf"<{element}\b[^>]*/>|<{element}\b[^>]*>.*?</{element}>", lambda _: value, text, count=1, flags=re.S
+            )
             if n != 1:
                 raise SystemExit(f"{path}: no <{element}> element to replace")
+        if identities and name == "Sandbox.sbc":
+            live = identities.read_text()
+            known = set(re.findall(r"<IdentityId>(-?\d+)</IdentityId>", text))
+            added = [
+                element
+                for element in re.findall(r"<MyObjectBuilder_Identity>.*?</MyObjectBuilder_Identity>", live, re.S)
+                if re.search(r"<IdentityId>(-?\d+)</IdentityId>", element).group(1) not in known
+            ]
+            text = text.replace("</Identities>", "\n".join(added) + "\n</Identities>", 1)
+            listed = re.search(r"<NonPlayerIdentities>(.*?)</NonPlayerIdentities>", live, re.S)
+            npcs = re.findall(r"<long>-?\d+</long>", listed.group(1)) if listed else []
+            text = re.sub(
+                r"<NonPlayerIdentities\s*/>|</NonPlayerIdentities>",
+                lambda m: ("" if m.group(0).startswith("</") else "<NonPlayerIdentities>")
+                + "".join(npcs)
+                + "</NonPlayerIdentities>",
+                text,
+                count=1,
+            )
         path.write_text(text)
     return re.findall(r"<PublishedFileId>(\d+)</PublishedFileId>", mods.group(0))
 
@@ -79,9 +108,26 @@ def stage_mods(cluster: Cluster, ids: list[str], workshop: Path) -> None:
 
 
 def control(node, path: str, method: str = "GET") -> dict:
-    request = urllib.request.Request(f"http://{node.control}/cluster{path}", method=method, data=b"" if method == "POST" else None)
+    request = urllib.request.Request(
+        f"http://{node.control}/cluster{path}", method=method, data=b"" if method == "POST" else None
+    )
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.loads(response.read())
+
+
+def apply_config(cluster: Cluster, node, document: dict) -> None:
+    """The live config document, fanned out by the Gateway; waits until node-1 runs with it."""
+    cluster.handover_config(document)
+    deadline = time.time() + 60
+    while True:
+        running = control(node, "/config")
+        running = running.get("values", running)
+        if all(str(running.get(key)) == str(value) for key, value in document.items()):
+            return
+        if time.time() > deadline:
+            wrong = {key: running.get(key) for key, value in document.items() if str(running.get(key)) != str(value)}
+            raise ClusterError(f"node-1 did not take the cluster config: {wrong}")
+        time.sleep(1)
 
 
 def summarize(out: Path, label: str) -> dict:
@@ -94,8 +140,17 @@ def summarize(out: Path, label: str) -> dict:
             continue
         if not line.get("residuals"):
             continue
-        shape = shapes.setdefault(line["shape"], {"shape": line["shape"], "fields": line["fields"], "partitions": [],
-                                                  "residuals": 0, "entities": set(), "diff": None})
+        shape = shapes.setdefault(
+            line["shape"],
+            {
+                "shape": line["shape"],
+                "fields": line["fields"],
+                "partitions": [],
+                "residuals": 0,
+                "entities": set(),
+                "diff": None,
+            },
+        )
         shape["partitions"].append(line["partition"])
         shape["residuals"] += line["residuals"]
         shape["entities"].update(filter(None, line.get("entityIds", "").replace("residual-entities=", "").split(",")))
@@ -115,20 +170,40 @@ def summarize(out: Path, label: str) -> dict:
         "shapes": sorted(shapes.values(), key=lambda shape: -len(shape["partitions"])),
         "entities": sum(line.get("entities", 0) for line in lines),
         "wallMsTotal": round(sum(walls)),
-        "wallMsMax": biggest and {"partition": biggest["partition"], "entities": biggest["entities"],
-                                  "ms": biggest["wallMs"], "stageMs": biggest["stageMs"],
-                                  "collectMs": biggest["collectMs"], "compareMs": biggest["compareMs"]},
+        "wallMsMax": biggest
+        and {
+            "partition": biggest["partition"],
+            "entities": biggest["entities"],
+            "ms": biggest["wallMs"],
+            "stageMs": biggest["stageMs"],
+            "collectMs": biggest["collectMs"],
+            "compareMs": biggest["compareMs"],
+        },
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2, default=list))
-    md = [f"# Round-trip sweep {label}: {summary['verdict']}", "",
-          f"{summary['saves']} saves, {summary['entities']} entities: {summary['clean']} clean, "
-          f"{summary['red']} with residuals in {len(shapes)} shapes, {len(errors)} errors.", ""]
+    md = [
+        f"# Round-trip sweep {label}: {summary['verdict']}",
+        "",
+        f"{summary['saves']} saves, {summary['entities']} entities: {summary['clean']} clean, "
+        f"{summary['red']} with residuals in {len(shapes)} shapes, {len(errors)} errors.",
+        "",
+    ]
     for shape in summary["shapes"]:
-        md += [f"## shape {shape['shape']}: {len(shape['partitions'])} partitions, {shape['residuals']} residuals", "",
-               "fields: " + " | ".join(shape["fields"]),
-               "partitions: " + ", ".join(map(str, shape["partitions"][:20])) + (" ..." if len(shape["partitions"]) > 20 else ""),
-               "entities: " + ", ".join(shape["entities"][:20]) + (" ..." if len(shape["entities"]) > 20 else ""),
-               f"diff: diffs/{shape['diff']}-source.xml.gz, -target.xml.gz", "", "```", *shape["sample"], "```", ""]
+        md += [
+            f"## shape {shape['shape']}: {len(shape['partitions'])} partitions, {shape['residuals']} residuals",
+            "",
+            "fields: " + " | ".join(shape["fields"]),
+            "partitions: "
+            + ", ".join(map(str, shape["partitions"][:20]))
+            + (" ..." if len(shape["partitions"]) > 20 else ""),
+            "entities: " + ", ".join(shape["entities"][:20]) + (" ..." if len(shape["entities"]) > 20 else ""),
+            f"diff: diffs/{shape['diff']}-source.xml.gz, -target.xml.gz",
+            "",
+            "```",
+            *shape["sample"],
+            "```",
+            "",
+        ]
     for error in errors[:50]:
         md.append(f"- error in {error['file']} (partition {error['partition']}): {error['error']}")
     (out / "summary.md").write_text("\n".join(md) + "\n")
@@ -141,6 +216,8 @@ def main() -> int:
     parser.add_argument("--world-config", type=Path, required=True, help="the backup world's Sandbox_config.sbc")
     parser.add_argument("--workshop", type=Path, required=True, help="a Workshop content/244850 folder")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--identities", type=Path, help="the backup's identities (identities.xml)")
+    parser.add_argument("--cluster-config", type=Path, help="the backup's cluster config document (JSON)")
     parser.add_argument("--node-dll", type=Path, help="a ClusterNode.dll to swap into node-1 (an A/B of the gate)")
     parser.add_argument("--label", default="")
     parser.add_argument("--timeout", type=float, default=3600)
@@ -149,12 +226,20 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     root = HOST.test_root / "round-trip-sweep"
     world = HOST.test_root / "round-trip-sweep-world"
-    ids = world_like(args.world_config, world)
-    cluster = Cluster(Config(root=root, regular_nodes=1, world_template=world, steam_listen=None, node_control=False,
-                             node_env={"CLUSTER_ROUND_TRIP_SWEEP": "1"},
-                             # A big partition's dry run holds the game thread for seconds (the Moon: ~6 s on nas
-                             # with the live plugins); the 15 s test lease fenced node-1 mid-sweep.
-                             lease_ttl_seconds=600))
+    ids = world_like(args.world_config, world, args.identities)
+    cluster = Cluster(
+        Config(
+            root=root,
+            regular_nodes=1,
+            world_template=world,
+            steam_listen=None,
+            node_control=False,
+            node_env={"CLUSTER_ROUND_TRIP_SWEEP": "1"},
+            # A big partition's dry run holds the game thread for seconds (the Moon: ~6 s on nas
+            # with the live plugins); the 15 s test lease fenced node-1 mid-sweep.
+            lease_ttl_seconds=600,
+        )
+    )
     started = time.time()
     try:
         cluster.kill()
@@ -173,6 +258,8 @@ def main() -> int:
         cluster.wait_ready(timeout=900, nodes=["wa-1", "node-1"], serving=True)
         ready = time.time() - started
         node = next(n for n in cluster.config.nodes if n.node_id == "node-1")
+        if args.cluster_config:
+            apply_config(cluster, node, json.loads(args.cluster_config.read_text()))
         (out / "done.json").unlink(missing_ok=True)
         print("[sweep] start", control(node, f"/round-trip?dir={saves}&out={out}", "POST"))
         deadline = time.time() + args.timeout
@@ -201,8 +288,10 @@ def main() -> int:
     summary["readySeconds"] = round(ready)
     summary["sweepSeconds"] = final["seconds"]
     (out / "summary.json").write_text(json.dumps(summary, indent=2, default=list))
-    print(f"[sweep] {summary['verdict']}: {summary['saves']} saves, {summary['red']} red in {len(summary['shapes'])} "
-          f"shapes, {len(summary['errors'])} errors; ready {ready:.0f} s, sweep {final['seconds']:.0f} s")
+    print(
+        f"[sweep] {summary['verdict']}: {summary['saves']} saves, {summary['red']} red in {len(summary['shapes'])} "
+        f"shapes, {len(summary['errors'])} errors; ready {ready:.0f} s, sweep {final['seconds']:.0f} s"
+    )
     return 0 if summary["verdict"] == "PASS" else 1
 
 

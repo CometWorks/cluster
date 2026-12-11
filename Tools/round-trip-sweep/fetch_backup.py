@@ -8,17 +8,23 @@ the tar. This reads the skeleton and the registry.db from the backup, picks the 
 (owned by a node: its newest save of the current generation; offline: the save its OfflinePartitions row names) and
 copies only those objects. Nothing is written on the backup host.
 
-usage: fetch_backup.py [--host cluster@polaris] [--store PATH] [--backup ID] OUT
+usage: fetch_backup.py [--host cluster@polaris] [--store PATH] [--backup ID] [--runtime PATH] OUT
   OUT/saves/P-<id>.mps   the saves, one per live partition
   OUT/Sandbox_config.sbc the world's config (its <Mods> list)
+  OUT/cluster-config.json the cluster's runtime config document (`cluster config`), as the nodes ran with it
+  OUT/identities.xml     every identity the nodes' world saves know, and which of them are NPCs
   OUT/partitions.tsv     partition, online|offline, size, path in the backup
   OUT/backup.json        the backup's manifest
+  OUT/plugins/<id>/      with --runtime: the local plugins a live node runs on top of the cluster package, Quasar and
+                         the hub (Octahedron, Hangar, Impostors, ...), copied from its config/Local; backups hold none
 """
+
 from __future__ import annotations
 
 import argparse
 import gzip
 import json
+import re
 import shutil
 import sqlite3
 import struct
@@ -26,6 +32,21 @@ import subprocess
 from pathlib import Path
 
 DEFAULT_STORE = "quasar-1191/Backups/Clusters/17D9EEA4BCBDBED227C27E6278EF2B62B399E57CD966DAEB40A98F7B87F0623B"
+
+# A node's config/Local folders the test cluster gets elsewhere: the package (ClusterNode, Concealment, WorldAuthority),
+# the hub (the compat plugins, Bugfixes, Performance) or nothing because they only make sense under Quasar.
+NOT_COPIED = {
+    "ClusterNode",
+    "Concealment",
+    "WorldAuthority",
+    "DirectTransport",
+    "dotnet-compat",
+    "linux-compat",
+    "error-reporting",
+    "quasar-agent",
+    "bugfixes",
+    "454B0F55-C727-4DAB-B1A9-5AE6050A0932",
+}
 
 
 def segments(skeleton: Path):
@@ -129,7 +150,7 @@ def current_saves(registry: Path, index: dict[str, tuple]) -> list[tuple[int, st
             best[partition] = (save["Sequence"], row["Locations"])
     found, missing = [], []
     for partition in sorted(wanted):
-        paths = [loc[loc.index("runtime/"):] for loc in best.get(partition, (0, []))[1]]
+        paths = [loc[loc.index("runtime/") :] for loc in best.get(partition, (0, []))[1]]
         path = next((p for p in paths if p in index), None)
         if path is None:
             missing.append(partition)
@@ -144,8 +165,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path)
     parser.add_argument("--host", default="cluster@polaris")
-    parser.add_argument("--store", default=DEFAULT_STORE, help="the cluster's backup store, relative to the host's home")
+    parser.add_argument(
+        "--store", default=DEFAULT_STORE, help="the cluster's backup store, relative to the host's home"
+    )
     parser.add_argument("--backup", help="backup id (default: the newest)")
+    parser.add_argument(
+        "--runtime",
+        help="the live cluster's runtime folder, relative to the host's home; copies the "
+        "local plugins of its most recently updated node to OUT/plugins",
+    )
     args = parser.parse_args()
     out: Path = args.out.resolve()
     work = out / "work"
@@ -154,8 +182,9 @@ def main() -> None:
     (work / "store").mkdir(parents=True)
 
     def ssh(command: str) -> str:
-        return subprocess.run(["ssh", "-o", "BatchMode=yes", args.host, command], check=True,
-                              capture_output=True, text=True).stdout
+        return subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", args.host, command], check=True, capture_output=True, text=True
+        ).stdout
 
     backup = args.backup or ssh(f"cd {args.store} && ls -td */ | head -1").strip().rstrip("/")
     print(f"[fetch] backup {backup} on {args.host}")
@@ -165,8 +194,17 @@ def main() -> None:
     def fetch(shas: list[str]) -> None:
         listing = work / "objects.txt"
         listing.write_text("".join(f".objects/{s[:2]}/{s}\n.objects/{s[:2]}/{s}.gz\n" for s in shas))
-        subprocess.run(["rsync", "-a", "--ignore-missing-args", f"--files-from={listing}",
-                        f"{args.host}:{args.store}/", str(work / "store")], check=True)
+        subprocess.run(
+            [
+                "rsync",
+                "-a",
+                "--ignore-missing-args",
+                f"--files-from={listing}",
+                f"{args.host}:{args.store}/",
+                str(work / "store"),
+            ],
+            check=True,
+        )
 
     def read(sha: str | None, inline: bytes | None) -> bytes:
         if sha is None:
@@ -180,6 +218,30 @@ def main() -> None:
     fetch([index[p][1] for p in (registry, config) if index[p][1]])
     (work / "registry.db").write_bytes(read(index[registry][1], index[registry][2]))
     (out / "Sandbox_config.sbc").write_bytes(read(index[config][1], index[config][2]))
+    with sqlite3.connect(work / "registry.db") as db:
+        row = db.execute("select cast(v as text) from state where k='HandoverConfig'").fetchone()
+    (out / "cluster-config.json").write_text(row[0] if row else "{}")
+
+    # The test world needs live's identities: a block keeps its owner only if the node knows the identity
+    # (MyCubeBlock.InitOwnership), and a grid stays NPC-spawned only if a block was built by an NPC identity
+    # (MyCubeGrid.Init). Each node's world save holds the ones it knows; the union is all of them.
+    worlds = [path for path in index if re.fullmatch(r"runtime/nodes/[^/]+/data/Saves/[^/]+/Sandbox\.sbc", path)]
+    fetch([index[path][1] for path in worlds if index[path][1]])
+    identities: dict[str, str] = {}
+    npcs: set[str] = set()
+    for path in worlds:
+        text = read(index[path][1], index[path][2]).decode("utf-8-sig")
+        for element in re.findall(r"<MyObjectBuilder_Identity>.*?</MyObjectBuilder_Identity>", text, re.S):
+            identities[re.search(r"<IdentityId>(-?\d+)</IdentityId>", element).group(1)] = element
+        if listed := re.search(r"<NonPlayerIdentities>(.*?)</NonPlayerIdentities>", text, re.S):
+            npcs.update(re.findall(r"<long>(-?\d+)</long>", listed.group(1)))
+    (out / "identities.xml").write_text(
+        "<World>\n<Identities>\n"
+        + "\n".join(identities.values())
+        + "\n</Identities>\n<NonPlayerIdentities>\n"
+        + "".join(f"<long>{npc}</long>\n" for npc in sorted(npcs))
+        + "</NonPlayerIdentities>\n</World>\n"
+    )
 
     saves = current_saves(work / "registry.db", index)
     fetch([index[path][1] for _, _, path in saves if index[path][1]])
@@ -191,8 +253,16 @@ def main() -> None:
         rows.append(f"{partition}\t{kind}\t{size}\t{path}\n")
     (out / "partitions.tsv").write_text("".join(rows))
     shutil.copy2(work / "backup/backup.json", out / "backup.json")
+    if args.runtime:
+        local = ssh(f"ls -td {args.runtime}/nodes/*/config/Local | head -1").strip()
+        excludes = [f"--exclude=/{name}" for name in sorted(NOT_COPIED)]
+        subprocess.run(
+            ["rsync", "-a", "--exclude=/.*", *excludes, f"{args.host}:{local}/", str(out / "plugins")], check=True
+        )
+        print(f"[fetch] node plugins from {local}: {', '.join(sorted(p.name for p in (out / 'plugins').iterdir()))}")
     shutil.rmtree(work)
     online = sum(1 for row in saves if row[1] == "online")
+    print(f"[fetch] {len(identities)} identities ({len(npcs)} NPCs) from {len(worlds)} node world saves")
     print(f"[fetch] {len(saves)} partition saves ({online} online, {len(saves) - online} offline) in {out / 'saves'}")
 
 

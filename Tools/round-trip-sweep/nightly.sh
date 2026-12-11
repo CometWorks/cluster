@@ -11,6 +11,7 @@
 # Env (all optional):
 #   SWEEP_ROOT         where results go                        (default ~/round-trip-sweep)
 #   SWEEP_BACKUP_HOST  ssh target holding the backups          (default cluster@polaris)
+#   SWEEP_RUNTIME      the live cluster's runtime folder on it, for the node plugins (default the Octahedron cluster's)
 #   SWEEP_WORKSHOP     Workshop content/244850 with the world's mods (default the Steam library's)
 #   SWEEP_RAM_FLOOR_GIB  free RAM to keep; the sweep needs ~12 GB more   (default 16)
 #   SWEEP_KEEP         result folders to keep                  (default 14)
@@ -38,12 +39,17 @@ if (( available_gib < SWEEP_RAM_FLOOR_GIB + 12 )); then
     exit 3
 fi
 
-python3 "$REPO/Tools/round-trip-sweep/fetch_backup.py" --host "${SWEEP_BACKUP_HOST:-cluster@polaris}" "$work"
+python3 "$REPO/Tools/round-trip-sweep/fetch_backup.py" --host "${SWEEP_BACKUP_HOST:-cluster@polaris}" \
+    --runtime "${SWEEP_RUNTIME:-quasar-1191/LocalHost/state/conversions/3cf1761efcf34dc47a64315af50a2c65/runtime}" "$work"
+# The node runs the live node's plugins on top of the package's.
+CLUSTER_EXTRA_PLUGINS="$(for plugin in "$work"/plugins/*/; do printf 'node:%s,' "${plugin%/}"; done)"
+export CLUSTER_EXTRA_PLUGINS
 mkdir -p "$out"
-cp "$work/backup.json" "$work/partitions.tsv" "$out/"
+cp "$work/backup.json" "$work/partitions.tsv" "$work/cluster-config.json" "$out/"
 status=0
 uv run --project "$REPO/Test" python "$REPO/Test/round_trip_sweep.py" --saves "$work/saves" \
-    --world-config "$work/Sandbox_config.sbc" --workshop "$SWEEP_WORKSHOP" --out "$out" \
+    --world-config "$work/Sandbox_config.sbc" --cluster-config "$work/cluster-config.json" \
+    --identities "$work/identities.xml" --workshop "$SWEEP_WORKSHOP" --out "$out" \
     --label "$(python3 -c 'import json,sys; b=json.load(open(sys.argv[1])); print(b["createdAt"][:16] + "Z backup " + b["snapshotId"][:8])' "$work/backup.json")" \
     || status=$?
 rm -rf "$work" "$CLUSTER_TEST_ROOT/round-trip-sweep" "$CLUSTER_TEST_ROOT/round-trip-sweep-world" "$CLUSTER_TEST_ROOT/round-trip-sweep-plugins"
