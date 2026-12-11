@@ -124,7 +124,7 @@ mkdir -p "$STAGING/client/ClusterDiagnostics"
 cp "$REPO/ClientDiagnosticsPlugin/bin/$CONFIGURATION/net10.0/ClusterDiagnostics.dll" "$STAGING/client/ClusterDiagnostics/plugin.dll"
 sed "s|<Commit>[^<]*</Commit>|<Commit>$COMMIT</Commit>|" "$REPO/ClusterDiagnosticsClient.xml" > "$STAGING/client/ClusterDiagnostics/plugin.xml"
 
-cp -a "$REPO/Cli/cluster.py" "$REPO/Cli/gateway_supervisor.py" "$REPO/Cli/magnetar_config.py" "$REPO/Cli/cluster_hostd.py" "$REPO/Cli/managed_deployment.py" "$REPO/Cli/deployment-capabilities.json" "$REPO/Cli/cluster" "$REPO/Cli/cluster-status" "$REPO/Cli/gateway-admin" "$STAGING/cli/"
+cp -a "$REPO/Cli/cluster.py" "$REPO/Cli/gateway_supervisor.py" "$REPO/Cli/magnetar_config.py" "$REPO/Cli/cluster_hostd.py" "$REPO/Cli/managed_deployment.py" "$REPO/Cli/preflight_restore.py" "$REPO/Cli/deployment-capabilities.json" "$REPO/Cli/cluster" "$REPO/Cli/cluster-status" "$REPO/Cli/gateway-admin" "$STAGING/cli/"
 SDK_DIRECTORY="$(dotnet msbuild "$REPO/ClusterNodePlugin/ClusterNodePlugin.csproj" "${props[@]}" -getProperty:MagnetarBinDir)"
 GAME_DIRECTORY="$(dotnet msbuild "$REPO/ClusterNodePlugin/ClusterNodePlugin.csproj" "${props[@]}" -getProperty:Dedicated64)"
 dotnet build "$REPO/Test/PackagedPluginCheck/PackagedPluginCheck.csproj" -c "$CONFIGURATION" --nologo -v q
@@ -215,12 +215,12 @@ for required in gateway-rs/gateway-rs gateway-rs/cluster-storage gateway-rs/libs
         plugins/WorldAuthority/WorldAuthority.dll plugins/WorldAuthority/WorldAuthority.xml \
         plugins/Concealment/Concealment.dll plugins/Concealment/Concealment.xml plugins/Concealment/provenance.json plugins/Concealment/canonical-configuration.json \
         plugins/Concealment/licenses/concealment/LICENSE plugins/Concealment/licenses/accounting/NOTICE \
-        cli/cluster cli/cluster-status cli/cluster.py cli/gateway_supervisor.py cli/magnetar_config.py cli/cluster_hostd.py cli/managed_deployment.py cli/gateway-admin \
+        cli/cluster cli/cluster-status cli/cluster.py cli/gateway_supervisor.py cli/magnetar_config.py cli/cluster_hostd.py cli/managed_deployment.py cli/preflight_restore.py cli/gateway-admin \
         docs/ClusterCLI.md docs/AdminAPI.md docs/Lobby.md docs/GatewayAPI.md docs/NodeAPI.md docs/EnvVars.md docs/NodeControl.md \
         examples/Cluster-Simple/Sandbox.sbc README.md LICENSE LICENSE.MIT LICENSING.md EXCEPTION.md; do
     [[ -e "$STAGING/$required" ]] || { echo "missing from staging: $required" >&2; exit 1; }
 done
-python3 -m py_compile "$STAGING/cli/cluster.py" "$STAGING/cli/gateway_supervisor.py" "$STAGING/cli/magnetar_config.py" "$STAGING/cli/cluster_hostd.py" "$STAGING/cli/managed_deployment.py"
+python3 -m py_compile "$STAGING/cli/cluster.py" "$STAGING/cli/gateway_supervisor.py" "$STAGING/cli/magnetar_config.py" "$STAGING/cli/cluster_hostd.py" "$STAGING/cli/managed_deployment.py" "$STAGING/cli/preflight_restore.py"
 python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$STAGING/cli/cluster-status"
 find "$STAGING" -name __pycache__ -type d -exec rm -rf {} +
 # The self-tests need no game install: the Gateway's parser, registry and admin API sections,
