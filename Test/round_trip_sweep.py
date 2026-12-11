@@ -10,9 +10,9 @@ The test cluster is the package's own (Gateway, wa-1, node-1) on the example wor
 Workshop mods (staged into each process's Mods folder), so blocks build and inventories clamp as they do on live. The node gets
 CLUSTER_ROUND_TRIP_SWEEP=1, which enables POST /cluster/round-trip.
 
-Output in --out: results.jsonl (one line per save), diffs/ (the source and target XML of the first save of each
-shape), summary.json and summary.md. Exit code 0 = PASS (no residuals and no errors), 1 = residuals or errors,
-2 = the rig failed.
+Verdict: PASS = no residuals, KNOWN = only shapes whose every field an open ticket in --known covers, FAIL = a new
+shape or an error. Output in --out: results.jsonl (one line per save), diffs/ (the source and target XML of the first save of each
+shape), summary.json and summary.md. Exit code 0 = PASS or KNOWN, 1 = FAIL, 2 = the rig failed.
 
 usage: round_trip_sweep.py --saves DIR --world-config Sandbox_config.sbc --workshop DIR --out DIR
                            [--cluster-config cluster-config.json] [--world-state world-state.xml]
@@ -142,7 +142,16 @@ def apply_config(cluster: Cluster, node, document: dict) -> None:
         time.sleep(1)
 
 
-def summarize(out: Path, label: str) -> dict:
+def load_known(path: Path | None) -> list[tuple[str, re.Pattern]]:
+    """known-shapes.txt: `<ticket> <regex>` per line; a residual field (as ResidualShape normalizes it) that matches a
+    regex belongs to that open ticket."""
+    if path is None:
+        return []
+    rows = [line.split(None, 1) for line in path.read_text().splitlines() if line.strip() and not line.startswith("#")]
+    return [(ticket, re.compile(pattern)) for ticket, pattern in rows]
+
+
+def summarize(out: Path, label: str, known: list[tuple[str, re.Pattern]] | None = None) -> dict:
     lines = [json.loads(line) for line in (out / "results.jsonl").read_text().splitlines() if line.strip()]
     shapes: dict[str, dict] = {}
     errors = []
@@ -170,11 +179,19 @@ def summarize(out: Path, label: str) -> dict:
         shape.setdefault("sample", line["residualLines"][:5])
     for shape in shapes.values():
         shape["entities"] = sorted(shape["entities"])
+        # A shape is known when an open ticket covers every one of its fields.
+        tickets = [
+            next((ticket for ticket, regex in known or [] if regex.search(field)), None) for field in shape["fields"]
+        ]
+        shape["known"] = sorted(set(tickets)) if all(tickets) else None
+    new = [shape for shape in shapes.values() if not shape["known"]]
     walls = sorted(line.get("wallMs", 0) for line in lines if "wallMs" in line)
     biggest = max((line for line in lines if "wallMs" in line), key=lambda line: line["wallMs"], default=None)
     summary = {
         "label": label,
-        "verdict": "PASS" if not shapes and not errors else "FAIL",
+        # PASS: no residuals; KNOWN: residuals of open tickets only; FAIL: a new shape or an error.
+        "verdict": "FAIL" if new or errors else "KNOWN" if shapes else "PASS",
+        "newShapes": len(new),
         "saves": len(lines),
         "clean": sum(1 for line in lines if line.get("residuals") == 0 and not line.get("error")),
         "red": sum(len(shape["partitions"]) for shape in shapes.values()),
@@ -202,7 +219,8 @@ def summarize(out: Path, label: str) -> dict:
     ]
     for shape in summary["shapes"]:
         md += [
-            f"## shape {shape['shape']}: {len(shape['partitions'])} partitions, {shape['residuals']} residuals",
+            f"## shape {shape['shape']}: {len(shape['partitions'])} partitions, {shape['residuals']} residuals, "
+            + ("known: " + ", ".join(shape["known"]) if shape["known"] else "NEW"),
             "",
             "fields: " + " | ".join(shape["fields"]),
             "partitions: "
@@ -234,6 +252,9 @@ def main() -> int:
     parser.add_argument("--cluster-config", type=Path, help="the backup's cluster config document (JSON)")
     parser.add_argument("--node-dll", type=Path, help="a ClusterNode.dll to swap into node-1 (an A/B of the gate)")
     parser.add_argument("--label", default="")
+    parser.add_argument(
+        "--known", type=Path, help="open tickets' residual fields (known-shapes.txt); their shapes do not fail the run"
+    )
     parser.add_argument("--timeout", type=float, default=3600)
     args = parser.parse_args()
     saves, out = args.saves.resolve(), args.out.resolve()
@@ -298,15 +319,16 @@ def main() -> int:
         for log in ("node-1.log", "wa-1.log", "gateway.log"):
             if (root / log).exists():
                 shutil.copy2(root / log, out / log)
-    summary = summarize(out, args.label)
+    summary = summarize(out, args.label, load_known(args.known))
     summary["readySeconds"] = round(ready)
     summary["sweepSeconds"] = final["seconds"]
     (out / "summary.json").write_text(json.dumps(summary, indent=2, default=list))
     print(
         f"[sweep] {summary['verdict']}: {summary['saves']} saves, {summary['red']} red in {len(summary['shapes'])} "
-        f"shapes, {len(summary['errors'])} errors; ready {ready:.0f} s, sweep {final['seconds']:.0f} s"
+        f"shapes ({summary['newShapes']} new), {len(summary['errors'])} errors; ready {ready:.0f} s, "
+        f"sweep {final['seconds']:.0f} s"
     )
-    return 0 if summary["verdict"] == "PASS" else 1
+    return 1 if summary["verdict"] == "FAIL" else 0
 
 
 if __name__ == "__main__":

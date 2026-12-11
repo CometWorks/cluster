@@ -37,7 +37,8 @@ from pathlib import Path
 
 # The live cluster's backup store and runtime, relative to its Quasar folder.
 DEFAULT_STORE = "Backups/Clusters/17D9EEA4BCBDBED227C27E6278EF2B62B399E57CD966DAEB40A98F7B87F0623B"
-LIVE_RUNTIME = "LocalHost/state/conversions/3cf1761efcf34dc47a64315af50a2c65/runtime"
+# A keep-world deploy converts the runtime into a new folder; the node whose plugins changed last is the live one.
+LIVE_RUNTIME = "LocalHost/state/conversions/*/runtime"
 
 # A node's config/Local folders the test cluster gets elsewhere: the package (ClusterNode, Concealment, WorldAuthority),
 # the hub (the compat plugins, Bugfixes, Performance) or nothing because they only make sense under Quasar.

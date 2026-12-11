@@ -6,7 +6,7 @@
 #
 # Results: $SWEEP_ROOT/<UTC stamp>/ (summary.md, summary.json, results.jsonl, diffs/), and $SWEEP_ROOT/latest -> it.
 # The saves and the test cluster's run root are deleted afterwards; the last $SWEEP_KEEP result folders stay.
-# Exit code: 0 PASS, 1 residuals or errors, 2 the rig failed, 3 not enough free RAM, 4 skipped: the host stayed busy.
+# Exit code: 0 PASS or only known shapes, 1 a new shape or errors, 2 the rig failed, 3 not enough free RAM, 4 skipped: the host stayed busy.
 # One run takes ~15 min on nas (cluster ready ~3 min, 2235 saves ~11 min) and up to 28 GiB of RAM.
 #
 # It stays out of the way of other cluster tests: it waits (up to SWEEP_WAIT_MINUTES, then exits 4) while a cluster
@@ -24,6 +24,8 @@
 #   SWEEP_BACKUP_HOST  ssh destination holding the backups     (default cluster@polaris)
 #   SWEEP_BACKUP_ROOT  the Quasar folder there; empty for an rrsync jail rooted at it (default quasar-1191)
 #   SWEEP_WAIT_MINUTES how long to wait for other cluster tests to finish (default 180)
+#   SWEEP_KNOWN        open tickets' residual fields; only other shapes fail the run (default known-shapes.txt here)
+#   SWEEP_PLUGIN_OVERLAY  plugin folders (by id) that replace the live node's, e.g. the Octahedron build a deploy brings
 #   SWEEP_WORKSHOP     where the live node's world mods are mirrored between runs (default $SWEEP_ROOT/mods)
 #   SWEEP_RAM_FLOOR_GIB  free RAM to keep; the sweep needs 28 GiB more (27.6 GiB peak on nas, 2026-12-11)   (default 16)
 #   SWEEP_KEEP         result folders to keep                  (default 14)
@@ -68,7 +70,12 @@ fi
 
 python3 "$REPO/Tools/round-trip-sweep/fetch_backup.py" --host "${SWEEP_BACKUP_HOST:-cluster@polaris}" \
     --root "${SWEEP_BACKUP_ROOT-quasar-1191}" --plugins --mods "$SWEEP_WORKSHOP" "$work"
-# The node runs the live node's plugins on top of the package's.
+# The node runs the live node's plugins on top of the package's, with the overlay's in place of the same ids.
+for plugin in ${SWEEP_PLUGIN_OVERLAY:+"$SWEEP_PLUGIN_OVERLAY"/*/}; do
+    rm -rf "$work/plugins/$(basename "$plugin")"
+    cp -a "${plugin%/}" "$work/plugins/"
+    echo "plugin overlay: $(basename "$plugin")"
+done
 CLUSTER_EXTRA_PLUGINS="$(for plugin in "$work"/plugins/*/; do printf 'node:%s,' "${plugin%/}"; done)"
 export CLUSTER_EXTRA_PLUGINS
 mkdir -p "$out"
@@ -76,7 +83,8 @@ cp "$work/backup.json" "$work/partitions.tsv" "$work/cluster-config.json" "$out/
 status=0
 uv run --project "$REPO/Test" python "$REPO/Test/round_trip_sweep.py" --saves "$work/saves" \
     --world-config "$work/Sandbox_config.sbc" --cluster-config "$work/cluster-config.json" \
-    --world-state "$work/world-state.xml" --workshop "$SWEEP_WORKSHOP" --out "$out" \
+    --world-state "$work/world-state.xml" --known "${SWEEP_KNOWN:-$REPO/Tools/round-trip-sweep/known-shapes.txt}" \
+    --workshop "$SWEEP_WORKSHOP" --out "$out" \
     --label "$(python3 -c 'import json,sys; b=json.load(open(sys.argv[1])); print(b["createdAt"][:16] + "Z backup " + b["snapshotId"][:8])' "$work/backup.json")" \
     || status=$?
 rm -rf "$work" "$CLUSTER_TEST_ROOT/round-trip-sweep" "$CLUSTER_TEST_ROOT/round-trip-sweep-world" "$CLUSTER_TEST_ROOT/round-trip-sweep-plugins"
