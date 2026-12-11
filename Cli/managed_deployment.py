@@ -290,6 +290,25 @@ REGION_NOTICE_KEYS = frozenset({"enabled", "delaySeconds", "repeatSeconds", "awa
 REGION_NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")
 
 
+# <runRoot>/gateway-relay.sock, named relative to the working directories: Quasar.Host runs the Gateway in
+# <runRoot>/gateway and the main relay in <runRoot>/relay. A Unix socket path holds at most 107 bytes, and a
+# Quasar Host's runRoot (<state>/conversions/<32 hex>/runtime) alone can take 100.
+RELAY_SOCKET = "../gateway-relay.sock"
+
+
+def gateway_relay(spec: dict, layout: dict | None) -> str:
+    """SE-2684: the Gateway's main relay. "external" (the default) runs it as gateway-rs beside the Gateway, which
+    is the only relay with the Network Stabilizer (SE-2677); "internal" keeps it in the Gateway's process. The spec's
+    gatewayRelay picks it, else CLUSTER_RELAY in the preparing Host's environment, as for `cluster start`. Region
+    relays connect to gateway-rs, so a region layout needs the external relay."""
+    relay = spec.get("gatewayRelay") or os.environ.get("CLUSTER_RELAY") or "external"
+    if relay not in ("external", "internal"):
+        raise ValueError(f"gatewayRelay must be external or internal, not {relay!r}")
+    if layout and relay != "external":
+        raise ValueError("region relays need gatewayRelay external")
+    return relay
+
+
 def region_layout(spec: dict, hosts: dict, ports: dict) -> dict | None:
     """SE-2205: the multi-region keys Quasar writes (SE-2198): hosts[].region, regions, gateways and regionLink.
     None for a single-region specification. Quasar validates the layout; this re-checks what the bundle relies on
@@ -355,11 +374,7 @@ def region_layout(spec: dict, hosts: dict, ports: dict) -> dict | None:
         raise ValueError("gateways has no entry for the gateway host")
     if not relays:
         return None
-    # <runRoot>/gateway-relay.sock, named relative to the working directories: Quasar.Host runs the Gateway in
-    # <runRoot>/gateway and the main relay in <runRoot>/relay. A Unix socket path holds at most 107 bytes, and a
-    # Quasar Host's runRoot (<state>/conversions/<32 hex>/runtime) alone can take 100.
-    socket_path = "../gateway-relay.sock"
-    return {"home": home, "relays": relays, "deadSeconds": dead, "ipcPorts": ipc_ports, "socket": socket_path,
+    return {"home": home, "relays": relays, "deadSeconds": dead, "ipcPorts": ipc_ports,
             "linkMtu": mtu or 0,
             "file": {"regions": regions, "hostRegions": host_regions, "regionLink": {"rttMs": round(rtt)},
                      **({"regionNotice": notice} if notice is not None else {}), "relays": [
@@ -427,6 +442,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
             raise ValueError("gateway port collision")
         ports[spec["gatewayHost"]].add(port)
     layout = region_layout(spec, hosts, ports)
+    external = gateway_relay(spec, layout) == "external"
     node_gc = NODE_GC_ENVIRONMENT.get(spec.get("nodeGarbageCollector", "server"))
     if node_gc is None:
         raise ValueError("nodeGarbageCollector must be 'server' or 'workstation'")
@@ -621,13 +637,16 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                     "CLUSTER_BINARY_VERSION": spec["binaryVersion"], "CLUSTER_REPLICATION_TABLE_HASH": replication_hash},
                 "secretEnvironment": {"CLUSTER_JOIN_TOKEN_CURRENT": join_ref, "CLUSTER_ADMIN_TOKEN": admin_ref,
                     "CLUSTER_ADMIN_TOKENS": tokens_ref}}
+            if external:
+                # SE-2684: the Gateway runs its main relay as gateway-rs beside it (the "relay" entry below), which
+                # holds the client ports. SE-2205: with region relays it also takes their TCP connections on their
+                # ipcListen ports.
+                gateway["arguments"] += ["--relay", "external", "--relay-socket", RELAY_SOCKET]
+                gateway["reservedPorts"] = [endpoint(spec["gatewayControl"])]
             if layout:
-                # SE-2205: with region relays the Gateway runs its main relay as gateway-rs beside it (the "relay"
-                # entry below), and takes the region relays' TCP connections on their ipcListen ports.
                 write_json(staging / "region-relays.json", layout["file"])
-                gateway["arguments"] += ["--relay", "external", "--relay-socket", layout["socket"],
-                    "--region", layout["home"], "--region-relays", str(destination / "region-relays.json")]
-                gateway["reservedPorts"] = [endpoint(spec["gatewayControl"]), *layout["ipcPorts"]]
+                gateway["arguments"] += ["--region", layout["home"], "--region-relays", str(destination / "region-relays.json")]
+                gateway["reservedPorts"] += layout["ipcPorts"]
             export_roots = spec.get("exportDataRoots")
             if export_roots is None and len(hosts) == 1:
                 export_roots = [str(run / "nodes" / hashlib.sha256(n["slotKey"].encode()).hexdigest()[:24] / "data") for n in nodes]
@@ -639,9 +658,9 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                 # SE-2302: the exports' game log on disk beside the Gateway's registry, not in TMPDIR.
                 gateway["environment"]["MAGNETAR_WORLD_LOG"] = str(run / "gateway/world-tool.log")
         relay = None
-        if layout and host_id == spec["gatewayHost"]:
+        if external and host_id == spec["gatewayHost"]:
             relay = {"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",
-                "arguments": ["--socket", layout["socket"]], "environment": {},
+                "arguments": ["--socket", RELAY_SOCKET], "environment": {},
                 "reservedPorts": [endpoint(a) for a in (steam_listen, direct_listen) if a]}
         elif layout and (entry := layout["relays"].get(host_id)):
             relay = {"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",

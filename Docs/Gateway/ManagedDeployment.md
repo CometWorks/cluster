@@ -54,6 +54,13 @@ the Direct Transport frontend (`--direct --listen`), which admits every client a
 to a publicly reachable interface: use loopback or an address inside `internalNetworks`. A
 specification may omit `steamListen` when it names `directListen` (a test cluster on a host
 without `steamclient.so`, like the bench); it must name at least one of them.
+The Gateway runs its main relay as gateway-rs beside it (SE-2684): its arguments get `--relay external
+--relay-socket ../gateway-relay.sock`, and the Gateway host's bundle a `relay` entry (`Package/gateway-rs/gateway-rs
+--socket ../gateway-relay.sock`) that holds the client ports in its `reservedPorts`. The Host starts and supervises
+it like the Gateway. Only gateway-rs runs the [Network Stabilizer](NetworkStabilizer.md). The optional
+`gatewayRelay: "internal"`, or `CLUSTER_RELAY=internal` in the preparing Host's environment when the specification
+leaves it out, keeps the relay in the Gateway's process instead: no `relay` entry, and the client ports are the
+Gateway's. A region layout needs `external`, since the region relays connect to gateway-rs.
 Each host supplies `id`, absolute `runRoot`, and `executorTokenEnvironmentVariable`.
 Each node supplies `slotKey`, `nodeId`, `host`, `role` (`regular` or `WA`), `catalogSlot`,
 `backend`, and `control`. Use routable private addresses for different hosts. A regular node may also set

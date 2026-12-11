@@ -336,7 +336,41 @@ class ManagedPreparationTest(unittest.TestCase):
                 self.assertEqual([0], [r["linkMtu"] for r in managed.read_json(
                     base / "default-mtu-config/region-relays.json")["relays"]])
                 self.assertFalse(any("CLUSTER_LINK_MTU" in node["environment"] for node in default_bundle["nodes"]))
-                self.assertNotIn("relay", managed.read_json(Path(results[0]["manifest"])))
+                # SE-2684: without regions the Gateway also runs its main relay as gateway-rs, the only relay with the
+                # Network Stabilizer (SE-2677). gatewayRelay or CLUSTER_RELAY "internal" keeps it in the Gateway.
+                single = managed.read_json(Path(results[0]["manifest"]))
+                arguments = single["gateway"]["arguments"]
+                self.assertEqual(["--relay", "external", "--relay-socket", socket],
+                                 arguments[arguments.index("--relay"):arguments.index("--relay") + 4])
+                self.assertNotIn("--region", arguments)
+                self.assertEqual([29416], single["gateway"]["reservedPorts"])
+                self.assertEqual({"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",
+                                  "arguments": ["--socket", socket], "environment": {},
+                                  "reservedPorts": [27016]}, single["relay"])
+                self.assertNotIn("relay", managed.read_json(Path(results[1]["manifest"])))
+                internal_spec = json.loads(json.dumps(spec))
+                internal_spec["gatewayRelay"] = "internal"
+                internal_path = base / "internal-spec.json"
+                managed.write_json(internal_path, internal_spec)
+                with patch.dict(managed.os.environ, {"CLUSTER_RELAY": "external"}):  # the spec field wins
+                    internal = managed.read_json(Path(managed.prepare(root, internal_path, managed.digest(internal_path),
+                        "host-1", world, base / "internal-config")["manifest"]))
+                with patch.dict(managed.os.environ, {"CLUSTER_RELAY": "internal"}):
+                    from_env = managed.read_json(Path(managed.prepare(root, spec_path, managed.digest(spec_path),
+                        "host-1", world, base / "internal-env-config")["manifest"]))
+                for bundle in (internal, from_env):
+                    self.assertNotIn("relay", bundle)
+                    self.assertNotIn("--relay", bundle["gateway"]["arguments"])
+                    self.assertEqual([29416, 27016], bundle["gateway"]["reservedPorts"])
+                for value, error in (("inprocess", "gatewayRelay must be external or internal"),
+                                     ("internal", "region relays need gatewayRelay external")):
+                    refused = json.loads(json.dumps(region_spec if value == "internal" else spec))
+                    refused["gatewayRelay"] = value
+                    refused_path = base / f"refused-{value}.json"
+                    managed.write_json(refused_path, refused)
+                    with self.assertRaisesRegex(ValueError, error):
+                        managed.prepare(root, refused_path, managed.digest(refused_path), "host-1", world,
+                                        base / f"refused-{value}-config")
                 bad = json.loads(json.dumps(region_spec))
                 bad["gateways"][1]["ipcListen"] = "127.0.0.1:29416"
                 region_path.write_text(json.dumps(bad))
@@ -517,8 +551,10 @@ class ManagedPreparationTest(unittest.TestCase):
                     self.assertEqual(steam, "--steam" in gateway["arguments"])
                     index = gateway["arguments"].index("--direct")
                     self.assertEqual(["--listen", "127.0.0.1:27116"], gateway["arguments"][index + 1:index + 3])
-                    self.assertIn(27116, gateway["reservedPorts"])
-                    self.assertEqual(steam, 27016 in gateway["reservedPorts"])
+                    # gateway-rs holds the client ports (SE-2684).
+                    relay = managed.read_json(Path(direct["manifest"]))["relay"]
+                    self.assertEqual([29416], gateway["reservedPorts"])
+                    self.assertEqual([27016, 27116] if steam else [27116], relay["reservedPorts"])
                     self.assertEqual("true", gateway["environment"]["CLUSTER_DIRECT"])
                     self.assertEqual("true", gateway["environment"]["CLUSTER_ALLOW_TEST_ACCEPT_ALL"])
                 # Plugin shared storage (T-0256): no CLUSTER_SHARED_ROOT unless the spec names the shared
