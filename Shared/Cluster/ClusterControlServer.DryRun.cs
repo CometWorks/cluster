@@ -57,7 +57,8 @@ internal sealed partial class ClusterControlServer
         int workers,
         bool activate,
         bool keepBuilders,
-        bool uncapped = false
+        bool uncapped = false,
+        int stageTimeoutSeconds = 600
     )
     {
         Stopwatch wall = Stopwatch.StartNew();
@@ -88,10 +89,12 @@ internal sealed partial class ClusterControlServer
                 plan.Done.Set();
             else
                 StartBuilders(plan.Staged, plan);
-            if (!plan.Done.Wait(TimeSpan.FromSeconds(600)))
+            if (!plan.Done.Wait(TimeSpan.FromSeconds(stageTimeoutSeconds)))
             {
                 plan.Abandoned = true;
-                throw new TimeoutException("dry-run builders did not finish within 600 s");
+                throw new TimeoutException(
+                    "dry-run builders did not finish within " + stageTimeoutSeconds + " s"
+                );
             }
             result.StageMs = stage.Elapsed.TotalMilliseconds;
             StagedEntity failed = plan.Staged.FirstOrDefault(slot => slot.Error != null);

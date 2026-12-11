@@ -62,14 +62,16 @@ internal sealed partial class ClusterControlServer
             );
             PartitionSaveFile.Parsed save = PartitionSaveFile.Read(file);
             PartitionSaveFile.ValidateEnvelope(save, ulong.MaxValue, 1);
-            // SE-2611: the same dry run the round-trip sweep and the pre-flight use; one worker, as before.
+            // SE-2611: the same dry run the round-trip sweep uses; one worker and a 60 s limit on it, as before, so a
+            // stuck warm-up holds the serial update no longer than it did.
             DryRunResult result = DryRunImport(
                 save.Body,
                 save.EntityCount,
                 save.PartitionId,
                 1,
                 activate: false,
-                keepBuilders: false
+                keepBuilders: false,
+                stageTimeoutSeconds: 60
             );
             Log(
                 "import warm-up done deserializeMs="
