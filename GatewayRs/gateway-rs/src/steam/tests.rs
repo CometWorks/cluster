@@ -647,3 +647,74 @@ fn skins_reject_malformed_empty_and_oversized_requests_before_steam() {
         format!(r#"{{"clientId":{USER},"session":{session},"data":"AQID"}}"#).as_bytes()).unwrap();
     assert!(matches!(parsed, ipc::Inbound::SteamSkins { correlation: 98, request } if request.client_id == USER && request.session == session && request.data == "AQID"));
 }
+
+/// SE-2677: the client plugin's side of the protocol, sending into the fake Steam.
+struct PluginTx<'a> {
+    fake: &'a Fake,
+    game: &'a mut Vec<(u8, bool, Vec<u8>)>,
+}
+
+impl stabilizer::Transport for PluginTx<'_> {
+    fn send(&mut self, _peer: u64, data: &[u8], _reliable: bool, channel: u8) {
+        self.fake.with(|s| s.incoming.push_back((USER, channel, data.to_vec())));
+    }
+    fn deliver(&mut self, _peer: u64, data: &[u8], channel: u8, reliable: bool) {
+        self.game.push((channel, reliable, data.to_vec()));
+    }
+}
+
+/// SE-2677: a Steam client with the Network Stabilizer plugin. Its Hello is answered, its wrapped
+/// game packets reach the relay as they are, and what goes to it is wrapped; before the Hello it
+/// is sent nothing of ours, and a new join starts without the old link.
+#[test]
+fn network_stabilizer_on_the_steam_link() {
+    use stabilizer::wire::MAGIC;
+    let (registry, mut worker, mailbox, fake, shared) = setup("stabilizer");
+    shared.stabilizer.store(true, std::sync::atomic::Ordering::Relaxed);
+    let now = Instant::now();
+    let session = join(&registry, &mut worker, &mailbox, &fake, now);
+
+    // Plain until the client asks: a client without the plugin never sees our packets.
+    mailbox.send(WorkerCmd::ClientSend { client_id: USER, session, channel: 2, delivery: 4, payload: game(21, b"plain") });
+    worker.step(now);
+    assert_eq!(fake.with(|s| s.sent.pop()), Some((USER, 2, false, game(21, b"plain"))));
+
+    // The client plugin heard the server and offers a link.
+    let mut plugin = stabilizer::Engine::new(false);
+    plugin.server_peer = 1;
+    let mut game_got = Vec::new();
+    plugin.on_game_packet(1, 0.0);
+    plugin.tick(0.0, &mut PluginTx { fake: &fake, game: &mut game_got });
+    worker.step(now);
+    let answer: Vec<_> = fake.with(|s| std::mem::take(&mut s.sent));
+    assert_eq!(answer.len(), 1, "one HelloAck: {answer:?}");
+    let (_, channel, reliable, ack) = &answer[0];
+    assert_eq!((*channel, *reliable, ack[0], ack[1]), (2, true, MAGIC, stabilizer::wire::HELLO_ACK));
+    plugin.on_packet(1, ack, 2, 1.0, &mut PluginTx { fake: &fake, game: &mut game_got });
+    assert!(plugin.session(1).is_some_and(|s| s.confirmed && s.reliable_wrap()));
+
+    // Uplink: a wrapped CLIENT_READY reaches C# as the game packet.
+    assert!(plugin.try_send(1, &game(8, b"ready"), true, 2, 2.0, &mut PluginTx { fake: &fake, game: &mut game_got }));
+    assert_eq!(fake.with(|s| s.incoming.back().map(|(_, _, data)| data[0])), Some(MAGIC), "sent wrapped");
+    worker.step(now);
+    let (_, message) = registry.expect(types::CLIENT_MESSAGE).expect("the unwrapped CLIENT_READY reaches C#");
+    assert_eq!(message["messageId"], 8);
+
+    // Downlink: unreliable and reliable packets go wrapped, and the plugin hands them to the game.
+    mailbox.send(WorkerCmd::ClientSend { client_id: USER, session, channel: 2, delivery: 4, payload: game(21, b"state") });
+    mailbox.send(WorkerCmd::ClientSend { client_id: USER, session, channel: 2, delivery: 2, payload: game(22, b"event") });
+    worker.step(now);
+    let sent: Vec<_> = fake.with(|s| std::mem::take(&mut s.sent));
+    assert!(sent.iter().all(|(_, _, _, data)| data[0] == MAGIC), "every send to a stabilized client is wrapped: {sent:?}");
+    for (_, channel, _, data) in &sent {
+        plugin.on_packet(1, data, *channel, 3.0, &mut PluginTx { fake: &fake, game: &mut game_got });
+    }
+    assert_eq!(game_got, vec![(2, false, game(21, b"state")), (2, true, game(22, b"event"))]);
+    let status = worker.status_of(USER, worker.clients.get(&USER).unwrap(), now);
+    assert_eq!(status["stabilizer"]["reliableSent"], 1, "{status}");
+
+    // The client leaves; its link goes with it, so a rejoin is plain until it offers a new one.
+    mailbox.send(WorkerCmd::Disconnect { client_id: USER, session, reason: "gateway".into() });
+    worker.step(now);
+    assert!(worker.stabilizer.engine.session(USER).is_none());
+}

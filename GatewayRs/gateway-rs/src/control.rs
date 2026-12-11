@@ -126,24 +126,31 @@ pub fn run(shared: Arc<Shared>, inbound: Receiver<Inbound>, options: Options) {
                     shared.to_all_workers(|| WorkerCmd::IpcLost);
                 }
             }
-            Inbound::Config(config) => match &started {
-                None => match start(&shared, &config, &options) {
-                    Ok(()) => started = Some(*config),
-                    Err(error) => {
-                        eprintln!("ERROR: gateway-rs could not start its data plane: {error}");
-                        std::process::exit(2);
-                    }
-                },
-                Some(running) => {
-                    if running.direct != config.direct || running.steam != config.steam {
-                        eprintln!("WARNING: Config changes the listeners; gateway-rs keeps its sockets until it is restarted");
-                    }
-                    shared.to_node(NodeCmd::Config { join_token: config.join_token.clone(), channels: config.node_link_channels });
-                    let mut running = running.clone();
-                    running.hold_seconds = config.hold_seconds;
-                    started = Some(running);
+            Inbound::Config(config) => {
+                // SE-2677: any Config may switch the stabilizer; it applies to the client links that start after it.
+                let stabilizer = config.network_stabilizer;
+                if shared.stabilizer.swap(stabilizer, Ordering::AcqRel) != stabilizer || started.is_none() {
+                    eprintln!("Network Stabilizer {} for new client links", if stabilizer { "on" } else { "off" });
                 }
-            },
+                match &started {
+                    None => match start(&shared, &config, &options) {
+                        Ok(()) => started = Some(*config),
+                        Err(error) => {
+                            eprintln!("ERROR: gateway-rs could not start its data plane: {error}");
+                            std::process::exit(2);
+                        }
+                    },
+                    Some(running) => {
+                        if running.direct != config.direct || running.steam != config.steam {
+                            eprintln!("WARNING: Config changes the listeners; gateway-rs keeps its sockets until it is restarted");
+                        }
+                        shared.to_node(NodeCmd::Config { join_token: config.join_token.clone(), channels: config.node_link_channels });
+                        let mut running = running.clone();
+                        running.hold_seconds = config.hold_seconds;
+                        started = Some(running);
+                    }
+                }
+            }
             Inbound::LinkLossWindow { continue_seconds, hold_left_seconds } => {
                 let now = std::time::Instant::now();
                 window = Some((now + seconds(continue_seconds), now + seconds(hold_left_seconds)));

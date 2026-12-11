@@ -33,7 +33,8 @@ internal sealed record GatewayOptions(
     [property: JsonIgnore] string[]? ExtraAdminTokens = null,
     string Region = GatewayOptions.HomeRegion,
     RegionRelayOptions[]? RegionRelays = null,
-    RegionPolicy? RegionPolicy = null
+    RegionPolicy? RegionPolicy = null,
+    bool NetworkStabilizer = true
 )
 {
     private enum Arity
@@ -78,6 +79,9 @@ internal sealed record GatewayOptions(
         // the CLI writes from the hosts file's `gateways`).
         new("--region", Arity.Value, HomeRegion),
         new("--region-relays", Arity.Value),
+        // SE-2677: gateway-rs runs the Network Stabilizer's server side for the clients that ask
+        // for it (Docs/Gateway/NetworkStabilizer.md). The in-process relay stays plain.
+        new("--network-stabilizer", Arity.Value, "true"),
     ];
 
     /// <summary>The main relay's region when the hosts file names none.</summary>
@@ -155,6 +159,7 @@ internal sealed record GatewayOptions(
             null => false,
         };
         string? relaySocket = values["--relay-socket"];
+        bool networkStabilizer = Enabled(values["--network-stabilizer"], "--network-stabilizer");
         if (externalRelay && relaySocket == null && registryDirectory == null)
             throw new ArgumentException(
                 "--relay external needs --relay-socket or --registry (the socket defaults to <registry>/../gateway-relay.sock)"
@@ -322,7 +327,8 @@ internal sealed record GatewayOptions(
             null,
             region,
             regionRelays,
-            values["--region-relays"] is { } policyPath ? RegionPolicy.Load(policyPath) : null
+            values["--region-relays"] is { } policyPath ? RegionPolicy.Load(policyPath) : null,
+            networkStabilizer
         );
     }
 
@@ -378,7 +384,7 @@ internal sealed record GatewayOptions(
     }
 
     public const string Synopsis =
-        "Usage: ClusterRegistry [--steam [host:port]] [--eos [host:port]] [--direct] [--admission file] [--cost-model file] [--listen host:port] [--backend host:port] [--control host:port] [--registry directory] [--lease-ttl-seconds seconds] [--paused] [--relay internal|external] [--relay-socket path] [--source-control host:port --target-control host:port --target-backend host:port]";
+        "Usage: ClusterRegistry [--steam [host:port]] [--eos [host:port]] [--direct] [--admission file] [--cost-model file] [--listen host:port] [--backend host:port] [--control host:port] [--registry directory] [--lease-ttl-seconds seconds] [--paused] [--relay internal|external] [--relay-socket path] [--network-stabilizer true|false] [--source-control host:port --target-control host:port --target-backend host:port]";
 
     // The environment half is generated from the table, so help cannot drift from what Parse reads.
     public static string Usage =>

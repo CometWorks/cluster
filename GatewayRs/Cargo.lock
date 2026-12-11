@@ -93,6 +93,7 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2",
+ "stabilizer",
  "steamworks",
  "steamworks-sys",
 ]
@@ -245,6 +246,10 @@ dependencies = [
  "libc",
  "windows-sys",
 ]
+
+[[package]]
+name = "stabilizer"
+version = "0.1.0"
 
 [[package]]
 name = "steamworks"

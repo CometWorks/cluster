@@ -681,6 +681,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 Console.Error.WriteLine("Startup handover reconciliation failed: " + e.Message);
             }
         }
+        if (!_options.ExternalRelay && _options.NetworkStabilizer)
+            Console.WriteLine(
+                "Network Stabilizer: only gateway-rs (--relay external) runs it; the in-process relay keeps client links plain"
+            );
         if (_options.ExternalRelay)
             StartExternalRelay();
         else if (_options.DirectFrontend)

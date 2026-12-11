@@ -141,7 +141,7 @@ correlation.
 |---|---|---|
 | 1 | `Hello` (both, first message) | `{version:3, role:"relay"/"registry", pid, build}`; a region relay adds `gatewayId, region, token` |
 | 2 | `Heartbeat` (both, every 1 s) | `{seq, sessions?, load?}`. Three missed means the peer is down |
-| 3 | `Config` | `{direct:{enabled,bind,port,dualStack}, steam:{enabled,bind,port,version}, backlog:{clientBytes,clientAgeMs,serverBytes}, credit:{joinWindow,withholdAbove,releaseBelow}, timeouts:{clientDisconnectMs,nodeDisconnectMs}, joinHoldSeconds, joinToken, acceptAll, nodeLinkChannels, holdSeconds, nodeLinkMtu}`. `holdSeconds` (region relays only, else 0) is how long gateway-rs keeps forwarding after losing ClusterRegistry. `nodeLinkMtu` caps the relay's node-link datagrams at that many bytes, 0 for no cap: a region relay gets `linkMtu - 48` from its relays-file entry when its `linkMtu` is below 1072, the main relay the smallest such cap over the region relays The browser-row settings come in `SteamPublish` |
+| 3 | `Config` | `{direct:{enabled,bind,port,dualStack}, steam:{enabled,bind,port,version}, backlog:{clientBytes,clientAgeMs,serverBytes}, credit:{joinWindow,withholdAbove,releaseBelow}, timeouts:{clientDisconnectMs,nodeDisconnectMs}, joinHoldSeconds, joinToken, acceptAll, nodeLinkChannels, holdSeconds, nodeLinkMtu, networkStabilizer}`. `holdSeconds` (region relays only, else 0) is how long gateway-rs keeps forwarding after losing ClusterRegistry. `nodeLinkMtu` caps the relay's node-link datagrams at that many bytes, 0 for no cap: a region relay gets `linkMtu - 48` from its relays-file entry when its `linkMtu` is below 1072, the main relay the smallest such cap over the region relays. `networkStabilizer` (SE-2677) has gateway-rs answer the Network Stabilizer Hellos of new client links ([NetworkStabilizer.md](NetworkStabilizer.md)); an older ClusterRegistry leaves it out, which is off. The browser-row settings come in `SteamPublish` |
 | 5 | `Paused` | `{paused}`. Global relay pause: `/pause`, and `PersistenceFailed` |
 | 6 | `LinkLossWindow` | `{continueSeconds, holdLeftSeconds}`, region relays only, on connect and every second of the 30 s quiet after the Registry's link-loss window for the relay's host came back. A loss of ClusterRegistry within `continueSeconds` continues that window, so the hold ends at most `holdLeftSeconds` after this message (0: at once), however long `holdSeconds` is ([SE-2417](https://tasks.cometworks.se/tasks/SE-2417)). A relay that does not know the type logs it and holds as before |
 
@@ -224,7 +224,7 @@ only, and ignores a detach from another peer. Global and Plugin frames use the m
 
 | Type | Name | Body |
 |---|---|---|
-| 30 | `Status` (corr) | `{}`, answered with sessions (id, session, service, name, remote, link, attached, switching, backlog sizes, rtt, mtu, duplicateServerData, reliableBacklog, connectedAt, last activity), nodes (endpoint, connected, rtt) and counters |
+| 30 | `Status` (corr) | `{}`, answered with sessions (id, session, service, name, remote, link, attached, switching, backlog sizes, rtt, mtu, duplicateServerData, reliableBacklog, connectedAt, last activity, stabilizer), nodes (endpoint, connected, rtt) and counters |
 
 ## Loss of the peer
 

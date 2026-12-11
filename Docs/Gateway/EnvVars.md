@@ -137,6 +137,7 @@ Environment-only:
 | `CLUSTER_PLUGIN_SOURCE` | developer override: a cluster checkout Magnetar compiles as dev folders instead of the packaged binaries |
 | `DIRECT_TRANSPORT_SOURCE` | unset (the default) loads the MagnetarHub's pinned `direct-transport`; a path registers that checkout as a dev folder — the dev override |
 | `MAGNETAR_GATEWAY_DLL` / `MAGNETAR_WORLD_TOOL` | packaged binary locations (otherwise built from the checkout) |
+| `CLUSTER_NETWORK_STABILIZER` | SE-2677: `false` stops gateway-rs from answering new Network Stabilizer Hellos (`--network-stabilizer`, default `true`); running links continue until their clients leave. The in-process relay never stabilizes. [NetworkStabilizer.md](NetworkStabilizer.md) |
 | `CLUSTER_RELAY` | `external` (default since 2026-09-24) runs the Gateway with `--relay external` and starts gateway-rs beside it under a restart loop (T-0229, RelayIpc.md); `kill`/`stop` end both. `internal` keeps the packet path in the C# Gateway (the reference and fallback, to be removed later) |
 | `MAGNETAR_GATEWAY_RS` | the gateway-rs binary (default: the package's `gateway-rs/gateway-rs` beside `MAGNETAR_GATEWAY_DLL`, else the checkout's `GatewayRs/target/release/gateway-rs` from `Build/build-gateway-rs.sh`) |
 | `CLUSTER_STORAGE_SERVICE` | `on` (default) starts cluster-storage with the Gateway under a restart loop and sets `CLUSTER_STORAGE` for every node; `off` runs without it (one host keeps the plain shared directory, several hosts have none) |

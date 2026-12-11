@@ -194,6 +194,9 @@ pub struct Config {
     /// SE-2194: how long a lost IPC keeps the clients (forwarding on the last routing state) before
     /// they are force-reconnected. 0: at once, as the local relay always does.
     pub hold_seconds: f64,
+    /// SE-2677: run the Network Stabilizer's server side for the clients that ask for it. Absent
+    /// (an older ClusterRegistry): off.
+    pub network_stabilizer: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]

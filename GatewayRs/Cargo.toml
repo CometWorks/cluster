@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["lnl", "relay", "gateway-rs", "interop", "storage"]
+members = ["lnl", "relay", "stabilizer", "gateway-rs", "interop", "storage"]
 
 [workspace.package]
 edition = "2024"

@@ -25,6 +25,7 @@ use serde_json::json;
 use crate::ipc::{ClientEvent, JoinAnswer, JoinRequest, SteamAuth, SteamConfig, SteamEvent, SteamPublish, types};
 use crate::node::NodeCmd;
 use crate::shared::{Inbox, JoinAsks, Mailbox, Owner, Shared};
+use crate::stabilize::{self, Stabilizer};
 use crate::worker::{WorkerCmd, report};
 
 mod inventory;
@@ -47,6 +48,8 @@ const PENDING_BYTES: usize = 1024 * 1024;
 const UNANSWERED_JOIN: Duration = Duration::from_secs(15);
 const FORCE_RECONNECT_DELAY: Duration = Duration::from_millis(25);
 const SERVER_ID: u64 = 0xFF00_0000_0000_0001;
+/// SE-2677: the largest unreliable P2P datagram, which the stabilizer wraps into.
+const STABILIZER_DATAGRAM: usize = 1200;
 
 /// What a pass of the Steam callbacks produced, reduced to what the frontend acts on.
 #[derive(Debug, Clone, PartialEq)]
@@ -428,6 +431,31 @@ struct SteamIo<'a, A: SteamApi> {
     shared: &'a Shared,
     queued: &'a mut usize,
     counters: &'a mut Counters,
+    stabilizer: &'a mut Stabilizer,
+}
+
+/// SE-2677: the stabilizer's P2P sends, and what it hands on.
+struct SteamTx<'a, A: SteamApi> {
+    api: &'a mut A,
+    counters: &'a mut Counters,
+    /// The client's send queue when sending to one client, which reliable sends count up.
+    queued: Option<&'a mut usize>,
+    delivered: &'a mut Vec<(u64, u8, bool, Vec<u8>)>,
+}
+
+impl<A: SteamApi> stabilizer::Transport for SteamTx<'_, A> {
+    fn send(&mut self, user: u64, data: &[u8], reliable: bool, channel: u8) {
+        if self.api.send(user, channel, reliable, data) {
+            self.counters.sent += 1;
+            if reliable && let Some(queued) = self.queued.as_deref_mut() {
+                *queued += 1;
+            }
+        }
+    }
+
+    fn deliver(&mut self, user: u64, data: &[u8], channel: u8, reliable: bool) {
+        self.delivered.push((user, channel, reliable, data.to_vec()));
+    }
 }
 
 impl<A: SteamApi> relay::Io for SteamIo<'_, A> {
@@ -444,6 +472,14 @@ impl<A: SteamApi> relay::Io for SteamIo<'_, A> {
     }
 
     fn send_to_client(&mut self, client_id: u64, packet: Packet) -> Option<usize> {
+        if let Some(unreliable) = stabilize::wrap_kind(packet.delivery) {
+            let now = self.stabilizer.ms(Instant::now());
+            let Stabilizer { engine, delivered, .. } = &mut *self.stabilizer;
+            let mut tx = SteamTx { api: &mut *self.api, counters: &mut *self.counters, queued: Some(&mut *self.queued), delivered };
+            if engine.try_send(client_id, &packet.payload, unreliable, packet.channel, now, &mut tx) {
+                return Some(*self.queued);
+            }
+        }
         let reliable = packet.delivery != Delivery::Unreliable;
         if !self.api.send(client_id, packet.channel, reliable, &packet.payload) {
             return None;
@@ -498,6 +534,7 @@ pub struct SteamWorker<A: SteamApi> {
     callbacks: Vec<SteamCallback>,
     buffer: Vec<u8>,
     last_maintenance: Instant,
+    stabilizer: Stabilizer,
 }
 
 impl<A: SteamApi> SteamWorker<A> {
@@ -534,6 +571,7 @@ impl<A: SteamApi> SteamWorker<A> {
                 callbacks: Vec::new(),
                 buffer: vec![0; 64 * 1024],
                 last_maintenance: now,
+                stabilizer: Stabilizer::new(STABILIZER_DATAGRAM, "Steam"),
             },
             mailbox,
         ))
@@ -593,6 +631,7 @@ impl<A: SteamApi> SteamWorker<A> {
         while let Ok(command) = self.inbox.rx.try_recv() {
             self.command(command, now);
         }
+        self.stabilize(now);
         self.poll_skin_checks(now);
         if now.duration_since(self.last_maintenance) >= MAINTENANCE {
             self.last_maintenance = now;
@@ -607,7 +646,7 @@ impl<A: SteamApi> SteamWorker<A> {
 
     fn with_client<R>(&mut self, client_id: u64, f: impl FnOnce(&mut Session, &mut SteamIo<'_, A>) -> R) -> Option<R> {
         let client = self.clients.get_mut(&client_id)?;
-        let mut io = SteamIo { api: &mut self.api, shared: &self.shared, queued: &mut client.queued, counters: &mut self.counters };
+        let mut io = SteamIo { api: &mut self.api, shared: &self.shared, queued: &mut client.queued, counters: &mut self.counters, stabilizer: &mut self.stabilizer };
         Some(f(&mut client.session, &mut io))
     }
 
@@ -757,6 +796,9 @@ impl<A: SteamApi> SteamWorker<A> {
                 self.p2p.insert(user, None);
                 self.shared.owners.write().unwrap().insert(user, Owner { worker: self.index, session: pending.session });
                 let session = Session::new(user, pending.session, self.limits, now);
+                // A new join starts without a stabilizer link: the client offers a new one.
+                self.stabilizer.engine.close(user);
+                self.stabilizer.log_events();
                 self.clients.insert(user, Client { session, connected_at: now, queued: 0, route: None });
                 self.publish_dirty = true;
                 eprintln!("Accepted Steam P2P session with {user}");
@@ -842,6 +884,41 @@ impl<A: SteamApi> SteamWorker<A> {
         // Traffic means the peer is there: adopt the session whether it was detached or never
         // announced by a request (SteamFrontend.PumpLoop).
         self.p2p.insert(user, None);
+        let ms = self.stabilizer.ms(now);
+        if self.stabilizer.claims(user, &payload) {
+            let Stabilizer { engine, delivered, .. } = &mut self.stabilizer;
+            let mut tx = SteamTx { api: &mut self.api, counters: &mut self.counters, queued: None, delivered };
+            engine.on_packet(user, &payload, channel, ms, &mut tx);
+            self.stabilizer.log_events();
+            self.hand_on(now);
+            return;
+        }
+        self.stabilizer.engine.on_game_packet(user, ms);
+        self.route_client_packet(user, channel, payload, now);
+    }
+
+    /// SE-2677: the stabilizer's timers (hold, parity windows, copies, reports), every pass.
+    fn stabilize(&mut self, now: Instant) {
+        self.stabilizer.sync(&self.shared);
+        if self.stabilizer.engine.is_empty() {
+            return;
+        }
+        let ms = self.stabilizer.ms(now);
+        let Stabilizer { engine, delivered, .. } = &mut self.stabilizer;
+        let mut tx = SteamTx { api: &mut self.api, counters: &mut self.counters, queued: None, delivered };
+        engine.tick(ms, &mut tx);
+        self.stabilizer.log_events();
+        self.hand_on(now);
+    }
+
+    /// Routes what the stabilizer handed on as if it had arrived as it is.
+    fn hand_on(&mut self, now: Instant) {
+        for (user, channel, _, payload) in std::mem::take(&mut self.stabilizer.delivered) {
+            self.route_client_packet(user, channel, payload, now);
+        }
+    }
+
+    fn route_client_packet(&mut self, user: u64, channel: u8, payload: Vec<u8>, now: Instant) {
         // SteamFrontend delivers every P2P packet as ReliableOrdered.
         let packet = Packet { channel, delivery: Delivery::ReliableOrdered, payload };
         if self.clients.contains_key(&user) {
@@ -877,6 +954,8 @@ impl<A: SteamApi> SteamWorker<A> {
 
     /// Removes the relay session and tells C#.
     fn drop_client(&mut self, user: u64, detail: String) {
+        self.stabilizer.engine.close(user);
+        self.stabilizer.log_events();
         self.cancel_skin_check(user);
         self.force_disconnects.retain(|(_, pending, _)| *pending != user);
         let Some(client) = self.clients.remove(&user) else { return };
@@ -913,6 +992,8 @@ impl<A: SteamApi> SteamWorker<A> {
 
     /// Ends the session at Steam too; the browser player row goes with it.
     fn hard_close(&mut self, user: u64, reason: &str) {
+        self.stabilizer.engine.close(user);
+        self.stabilizer.log_events();
         self.api.end_auth(user);
         self.api.close(user);
         if self.p2p.remove(&user).is_some() {
@@ -930,9 +1011,8 @@ impl<A: SteamApi> SteamWorker<A> {
         let mut control = [0u8; 10];
         control[0..2].copy_from_slice(&1u16.to_le_bytes());
         control[2..10].copy_from_slice(&server_id.to_le_bytes());
-        if self.api.send(user, 0, true, &control) {
-            self.counters.sent += 1;
-        }
+        // Through the client's relay Io, so a stabilized link numbers it in turn with the rest.
+        self.with_client(user, |_, io| relay::Io::send_to_client(io, user, Packet { channel: 0, delivery: Delivery::ReliableOrdered, payload: control.to_vec() }));
         if !self.force_disconnects.iter().any(|(_, pending, _)| *pending == user) {
             self.force_disconnects.push((now + FORCE_RECONNECT_DELAY, user, session));
         }
@@ -1156,6 +1236,7 @@ impl<A: SteamApi> SteamWorker<A> {
             "duplicateServerData": status.duplicate_server_data,
             "connectedSeconds": now.duration_since(client.connected_at).as_secs(),
             "nodeIdleMs": status.node_idle_ms,
+            "stabilizer": self.stabilizer.status(client_id),
         })
     }
 
