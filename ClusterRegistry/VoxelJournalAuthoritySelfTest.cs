@@ -30,6 +30,14 @@ internal static partial class SelfTest
                 () => now,
                 TimeSpan.FromSeconds(10)
             );
+            var dropped = new List<string>();
+            registry.EventSink = (type, target, data) =>
+            {
+                if (type == "voxel.journal.dropped")
+                    dropped.Add(
+                        $"{target} {data!["from"]}>{data["to"]} {data["oldTail"]}>{data["newTail"]}"
+                    );
+            };
             NodeRegistration first = registry.RegisterNode(
                 Join("wa-1", "wa-one", Guid.NewGuid()) with
                 {
@@ -122,6 +130,31 @@ internal static partial class SelfTest
                     )
                     .TailSeq == 7,
                 "the new generation moves on from there"
+            );
+            Check(
+                !dropped.Any(),
+                "a restart of the same slot reports no dropped tail: " + string.Join(",", dropped)
+            );
+
+            // SE-2661: another World Authority slot serves next with its own, shorter journal. The Registry takes its
+            // watermark, as above, and says that the other slot's tail is dropped.
+            now += TimeSpan.FromSeconds(11);
+            registry.ExpireLeases();
+            NodeRegistration other = registry.RegisterNode(
+                Join("wa-2", "wa-two", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                }
+            );
+            registry.ReportVoxelJournal(
+                new("EarthLike", 1, 5),
+                other.Node,
+                other.Epoch,
+                other.AuthorityGeneration
+            );
+            Check(
+                dropped.SequenceEqual(["EarthLike wa-1>wa-2 7>5"]),
+                "the other slot's dropped tail is an event: " + string.Join(",", dropped)
             );
         }
         finally
