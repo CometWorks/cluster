@@ -222,6 +222,7 @@ internal sealed partial class DirectGateway
                 // SE-2220: this relay's node links to main-host nodes cross the region link.
                 nodeLinkMtu = ClusterPlugin.LinkMtu.Cap(options.LinkMtu),
                 holdSeconds = options.HoldSeconds,
+                networkStabilizer = _options.NetworkStabilizer,
             }
         );
         try

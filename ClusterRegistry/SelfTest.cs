@@ -11577,6 +11577,21 @@ internal static partial class SelfTest
         Assert(!GatewayOptions.Parse(["--steam"], Env(("CLUSTER_PAUSED", "0"))).Paused);
         // A typo in a boolean stops the start rather than quietly clearing the flag.
         AssertArgument(() => GatewayOptions.Parse(["--steam"], Env(("CLUSTER_PAUSED", "treu"))));
+        // SE-2677: the Network Stabilizer is on unless switched off, by flag or environment.
+        Assert(GatewayOptions.Parse(["--steam"], Env()).NetworkStabilizer);
+        Assert(
+            !GatewayOptions
+                .Parse(["--steam"], Env(("CLUSTER_NETWORK_STABILIZER", "false")))
+                .NetworkStabilizer
+        );
+        Assert(
+            !GatewayOptions
+                .Parse(["--steam", "--network-stabilizer", "no"], Env())
+                .NetworkStabilizer
+        );
+        AssertArgument(() =>
+            GatewayOptions.Parse(["--steam"], Env(("CLUSTER_NETWORK_STABILIZER", "of")))
+        );
 
         // A value out of the environment is validated exactly as the flag is: same refusals, same
         // fail-closed accept-all gate (Security.md §3.6). Only the source differs.

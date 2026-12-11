@@ -51,6 +51,7 @@ building, Magnetar registration, CLI controls, release packaging and debugging.
 - [Managed deployment preparation and executor leases](Docs/Gateway/ManagedDeployment.md)
 - [Multi-region clusters](Docs/MultiRegion.md) — region hosts, VPN, ports, hosts file, Steam, link loss
 - [Release packages and bench archives](Docs/Gateway/DeploymentArchive.md)
+- [Network Stabilizer on the Gateway](Docs/Gateway/NetworkStabilizer.md) — the server side of the plugin for players on bad connections
 - [Safe zones of safe zone blocks](Docs/SafeZones.md)
 - [Versioning](Docs/Versioning.md)
 - [Scenario suite](Test/README.md)

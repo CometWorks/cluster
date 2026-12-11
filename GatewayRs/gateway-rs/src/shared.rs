@@ -175,6 +175,8 @@ pub struct Shared {
     /// SE-2194: this relay's gateway id, sent in every node-link handshake; empty for the main relay
     /// (the node treats that link as the one for Global and Plugin frames).
     pub relay_id: String,
+    /// SE-2677: the workers answer Network Stabilizer Hellos (`Config.networkStabilizer`).
+    pub stabilizer: AtomicBool,
 }
 
 impl Shared {
@@ -182,6 +184,7 @@ impl Shared {
         Self {
             ipc,
             paused: AtomicBool::new(false),
+            stabilizer: AtomicBool::new(false),
             links: Links::default(),
             owners: RwLock::default(),
             pending_owners: RwLock::default(),

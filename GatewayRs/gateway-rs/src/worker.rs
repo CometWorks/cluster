@@ -18,6 +18,7 @@ use crate::ipc::{ClientEvent, ClientMessage, JoinAnswer, JoinRequest, types};
 use crate::node::NodeCmd;
 use crate::nodelink;
 use crate::shared::{Coalesce, Inbox, JoinAsks, Mailbox, Owner, Shared};
+use crate::stabilize::{self, Stabilizer};
 
 const V4: Token = Token(0);
 const V6: Token = Token(1);
@@ -33,6 +34,9 @@ const ABANDONED_REQUEST: Duration = Duration::from_secs(5);
 /// `MyControlMessageEnum.Disconnected` from the server id, then the disconnect 25 ms later.
 const FORCE_RECONNECT_DELAY: Duration = Duration::from_millis(25);
 const SERVER_ID: u64 = 0xFF00_0000_0000_0001;
+/// SE-2677: Direct Transport sends unreliable packets over 500 bytes reliably (the plugin's
+/// `StabilizingPeer2Peer.DatagramSize`), so the stabilizer wraps only what fits into 500.
+const STABILIZER_DATAGRAM: usize = 500;
 
 pub enum WorkerCmd {
     JoinAnswer { correlation: u32, answer: JoinAnswer },
@@ -119,6 +123,55 @@ struct ClientIo<'a> {
     shared: &'a Shared,
     peer: PeerId,
     scratch: &'a mut Vec<u8>,
+    stabilizer: &'a mut Stabilizer,
+}
+
+/// SE-2677: the stabilizer's sends to one client.
+struct PeerTx<'a> {
+    endpoint: &'a mut Endpoint,
+    peer: PeerId,
+    scratch: &'a mut Vec<u8>,
+}
+
+impl stabilizer::Transport for PeerTx<'_> {
+    fn send(&mut self, _client_id: u64, data: &[u8], reliable: bool, channel: u8) {
+        let _ = send_client(self.endpoint, self.peer, self.scratch, channel, stabilize::delivery_of(reliable), data);
+    }
+
+    fn deliver(&mut self, _client_id: u64, _data: &[u8], _channel: u8, _reliable: bool) {}
+}
+
+/// SE-2677: the stabilizer's sends to any client of the worker, and what it hands on.
+struct WorkerTx<'a> {
+    endpoint: &'a mut Endpoint,
+    clients: &'a HashMap<u64, Client>,
+    scratch: &'a mut Vec<u8>,
+    delivered: &'a mut Vec<(u64, u8, bool, Vec<u8>)>,
+}
+
+impl stabilizer::Transport for WorkerTx<'_> {
+    fn send(&mut self, client_id: u64, data: &[u8], reliable: bool, channel: u8) {
+        if let Some(client) = self.clients.get(&client_id) {
+            let _ = send_client(self.endpoint, client.peer, self.scratch, channel, stabilize::delivery_of(reliable), data);
+        }
+    }
+
+    fn deliver(&mut self, client_id: u64, data: &[u8], channel: u8, reliable: bool) {
+        self.delivered.push((client_id, channel, reliable, data.to_vec()));
+    }
+}
+
+/// Sends a packet to a client, wrapped when it has a stabilizer link.
+#[allow(clippy::too_many_arguments)]
+fn send_stabilized(stabilizer: &mut Stabilizer, endpoint: &mut Endpoint, peer: PeerId, scratch: &mut Vec<u8>, client_id: u64, channel: u8, delivery: Delivery, payload: &[u8]) -> Option<()> {
+    if let Some(unreliable) = stabilize::wrap_kind(delivery) {
+        let now = stabilizer.ms(Instant::now());
+        let mut tx = PeerTx { endpoint, peer, scratch };
+        if stabilizer.engine.try_send(client_id, payload, unreliable, channel, now, &mut tx) {
+            return Some(());
+        }
+    }
+    send_client(endpoint, peer, scratch, channel, delivery, payload)
 }
 
 fn method(delivery: Delivery) -> DeliveryMethod {
@@ -138,8 +191,8 @@ impl relay::Io for ClientIo<'_> {
         self.shared.to_node(NodeCmd::Relay { link, client_id, packet });
     }
 
-    fn send_to_client(&mut self, _client_id: u64, packet: Packet) -> Option<usize> {
-        send_client(self.endpoint, self.peer, self.scratch, packet.channel, packet.delivery, &packet.payload)?;
+    fn send_to_client(&mut self, client_id: u64, packet: Packet) -> Option<usize> {
+        send_stabilized(self.stabilizer, self.endpoint, self.peer, self.scratch, client_id, packet.channel, packet.delivery, &packet.payload)?;
         Some(self.endpoint.reliable_queue_len(self.peer, 0, true))
     }
 
@@ -200,6 +253,7 @@ pub struct Worker {
     last_maintenance: Instant,
     coalesce: Coalesce,
     invalid_client_frames: u64,
+    stabilizer: Stabilizer,
 }
 
 fn bind(addr: SocketAddr) -> io::Result<UdpSocket> {
@@ -258,6 +312,7 @@ impl Worker {
                 last_maintenance: now,
                 coalesce: Coalesce::new(TICK, now),
                 invalid_client_frames: 0,
+                stabilizer: Stabilizer::new(STABILIZER_DATAGRAM, "Direct"),
             },
             mailbox,
         ))
@@ -282,6 +337,7 @@ impl Worker {
                 self.coalesce.touch();
                 self.command(command, Instant::now());
             }
+            self.stabilize(Instant::now());
             let now = Instant::now();
             if now.duration_since(self.last_maintenance) >= MAINTENANCE {
                 self.last_maintenance = now;
@@ -291,6 +347,31 @@ impl Worker {
             if self.coalesce.due(now) {
                 self.flush(now);
                 self.coalesce.flushed(now);
+            }
+        }
+    }
+
+    /// SE-2677: the stabilizer's timers (hold, parity windows, copies, reports), every pass.
+    fn stabilize(&mut self, now: Instant) {
+        self.stabilizer.sync(&self.shared);
+        if self.stabilizer.engine.is_empty() {
+            return;
+        }
+        let ms = self.stabilizer.ms(now);
+        let Stabilizer { engine, delivered, .. } = &mut self.stabilizer;
+        let mut tx = WorkerTx { endpoint: &mut self.endpoint, clients: &self.clients, scratch: &mut self.scratch, delivered };
+        engine.tick(ms, &mut tx);
+        self.stabilizer.log_events();
+        self.hand_on(now);
+        self.coalesce.touch();
+    }
+
+    /// Feeds what the stabilizer handed on into the clients' relay sessions.
+    fn hand_on(&mut self, now: Instant) {
+        for (client_id, channel, reliable, payload) in std::mem::take(&mut self.stabilizer.delivered) {
+            let packet = Packet { channel, delivery: stabilize::delivery_of(reliable), payload };
+            if self.with_client(client_id, |session, io| session.on_client_packet(packet, now, io).is_err()) == Some(true) {
+                self.invalid_client_frames += 1;
             }
         }
     }
@@ -341,6 +422,16 @@ impl Worker {
                 let decoded = packet.data().split_first().map(|(&channel, payload)| (channel, payload.to_vec()));
                 self.endpoint.recycle(packet);
                 let (Some(client_id), Some((channel, payload))) = (client_id, decoded) else { return };
+                let ms = self.stabilizer.ms(now);
+                if self.stabilizer.claims(client_id, &payload) {
+                    let Stabilizer { engine, delivered, .. } = &mut self.stabilizer;
+                    let mut tx = WorkerTx { endpoint: &mut self.endpoint, clients: &self.clients, scratch: &mut self.scratch, delivered };
+                    engine.on_packet(client_id, &payload, channel, ms, &mut tx);
+                    self.stabilizer.log_events();
+                    self.hand_on(now);
+                    return;
+                }
+                self.stabilizer.engine.on_game_packet(client_id, ms);
                 let delivery = Delivery::from_byte(method as u8).unwrap_or(Delivery::ReliableOrdered);
                 let invalid = self.with_client(client_id, |session, io| {
                     session.on_client_packet(Packet { channel, delivery, payload }, now, io).is_err()
@@ -356,6 +447,8 @@ impl Worker {
                 self.force_disconnects.retain(|(_, pending)| *pending != peer);
                 let Some(client_id) = self.by_peer.remove(&peer) else { return };
                 let Some(client) = self.clients.remove(&client_id) else { return };
+                self.stabilizer.engine.close(client_id);
+                self.stabilizer.log_events();
                 let session = client.session.session;
                 {
                     let mut owners = self.shared.owners.write().unwrap();
@@ -378,7 +471,7 @@ impl Worker {
     /// Runs `f` on a client's relay session with an `Io` bound to it; `None` if there is no such client.
     fn with_client<R>(&mut self, client_id: u64, f: impl FnOnce(&mut Session, &mut ClientIo<'_>) -> R) -> Option<R> {
         let client = self.clients.get_mut(&client_id)?;
-        let mut io = ClientIo { endpoint: &mut self.endpoint, shared: &self.shared, peer: client.peer, scratch: &mut self.scratch };
+        let mut io = ClientIo { endpoint: &mut self.endpoint, shared: &self.shared, peer: client.peer, scratch: &mut self.scratch, stabilizer: &mut self.stabilizer };
         Some(f(&mut client.session, &mut io))
     }
 
@@ -455,6 +548,9 @@ impl Worker {
                     return;
                 };
                 let session = Session::new(pending.client_id, pending.session, self.config.limits, now);
+                // A new connection starts without a stabilizer link: the client offers a new one.
+                self.stabilizer.engine.close(pending.client_id);
+                self.stabilizer.log_events();
                 self.shared
                     .owners
                     .write()
@@ -529,7 +625,7 @@ impl Worker {
             WorkerCmd::ClientSend { client_id, session, channel, delivery, payload } => {
                 if let Some(client) = self.clients.get(&client_id).filter(|c| c.session.session == session) {
                     let delivery = Delivery::from_byte(delivery).unwrap_or(Delivery::ReliableOrdered);
-                    send_client(&mut self.endpoint, client.peer, &mut self.scratch, channel, delivery, &payload);
+                    send_stabilized(&mut self.stabilizer, &mut self.endpoint, client.peer, &mut self.scratch, client_id, channel, delivery, &payload);
                 }
             }
             WorkerCmd::FromNode { client_id, link, channel, delivery, payload } => {
@@ -571,7 +667,7 @@ impl Worker {
         let mut control = [0u8; 10];
         control[0..2].copy_from_slice(&1u16.to_le_bytes());
         control[2..10].copy_from_slice(&SERVER_ID.to_le_bytes());
-        send_client(&mut self.endpoint, peer, &mut self.scratch, 0, Delivery::ReliableOrdered, &control);
+        send_stabilized(&mut self.stabilizer, &mut self.endpoint, peer, &mut self.scratch, client_id, 0, Delivery::ReliableOrdered, &control);
         if !self.force_disconnects.iter().any(|(_, pending)| *pending == peer) {
             self.force_disconnects.push((now + FORCE_RECONNECT_DELAY, peer));
         }
@@ -606,6 +702,7 @@ impl Worker {
             "latencyMs": client.latency_ms,
             "connectedSeconds": now.duration_since(client.connected_at).as_secs(),
             "nodeIdleMs": status.node_idle_ms,
+            "stabilizer": self.stabilizer.status(client_id),
         })
     }
 

@@ -98,6 +98,11 @@ fn game_frame(message_id: u8, tail: &[u8]) -> Vec<u8> {
 
 /// gateway-rs connected to a scripted registry that has said hello and sent the Config.
 fn spawn_gateway(test: &str, join_hold_seconds: u32) -> (Kill, Registry, u16) {
+    spawn_gateway_with(test, join_hold_seconds, false)
+}
+
+/// `stabilizer`: the Config's `networkStabilizer` switch (SE-2677).
+fn spawn_gateway_with(test: &str, join_hold_seconds: u32, stabilizer: bool) -> (Kill, Registry, u16) {
     let dir = std::env::temp_dir().join(format!("gateway-rs-{test}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("gateway-relay.sock");
@@ -129,7 +134,8 @@ fn spawn_gateway(test: &str, join_hold_seconds: u32) -> (Kill, Registry, u16) {
             "direct": {"enabled": true, "bind": "127.0.0.1", "port": port, "dualStack": false},
             "steam": {"enabled": false},
             "timeouts": {"clientDisconnectMs": 5000, "nodeDisconnectMs": 5000},
-            "joinHoldSeconds": join_hold_seconds, "joinToken": "tok", "acceptAll": true, "nodeLinkChannels": 16
+            "joinHoldSeconds": join_hold_seconds, "joinToken": "tok", "acceptAll": true, "nodeLinkChannels": 16,
+            "networkStabilizer": stabilizer
         }),
     );
     // T-0408: CONFIG starts the front workers, which bind the port one after the other (SO_REUSEPORT). A client
@@ -376,4 +382,372 @@ fn a_late_accept_after_the_join_was_refused_releases_the_registry_session() {
 
     let (_, event) = registry.expect_json(types::CLIENT_EVENT, &mut []);
     assert_eq!((event["event"].as_str(), event["clientId"].as_u64(), event["session"].as_u64()), (Some("disconnected"), Some(89), Some(session)));
+}
+
+// ------------------------------------------------------------------ SE-2677: Network Stabilizer
+
+/// The client's id for the server it joined; any nonzero value.
+const SERVER: u64 = 1;
+/// Uplink and downlink game messages, unreliable and reliable; none the relay acts on.
+const DOWN: u8 = 21;
+const UP: u8 = 22;
+const DOWN_RELIABLE: u8 = 23;
+const UP_RELIABLE: u8 = 24;
+
+/// Loss, duplicates and an exponential extra delay (which reorders), on both ways of a UDP hop.
+#[derive(Clone, Copy)]
+struct Impair {
+    loss: f64,
+    duplicate: f64,
+    base_ms: f64,
+    jitter_ms: f64,
+}
+
+/// An impairing proxy between one client and the gateway's Direct port.
+struct Proxy {
+    addr: SocketAddr,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn start_proxy(target: SocketAddr, impair: Impair, seed: u64) -> Proxy {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let front = StdUdp::bind("127.0.0.1:0").unwrap();
+    let back = StdUdp::bind("127.0.0.1:0").unwrap();
+    front.set_nonblocking(true).unwrap();
+    back.set_nonblocking(true).unwrap();
+    let addr = front.local_addr().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = stop.clone();
+    let thread = std::thread::spawn(move || {
+        let mut rng = seed | 1;
+        let mut uniform = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut client: Option<SocketAddr> = None;
+        // (due, order, toward the gateway, datagram)
+        type Due = Reverse<(Instant, u64, bool, Vec<u8>)>;
+        let mut queue: BinaryHeap<Due> = BinaryHeap::new();
+        let mut order = 0u64;
+        let mut buffer = vec![0u8; 64 * 1024];
+        while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut busy = false;
+            for to_gateway in [true, false] {
+                let socket = if to_gateway { &front } else { &back };
+                while let Ok((length, from)) = socket.recv_from(&mut buffer) {
+                    busy = true;
+                    if to_gateway {
+                        client = Some(from);
+                    }
+                    if uniform() < impair.loss {
+                        continue;
+                    }
+                    let copies = if uniform() < impair.duplicate { 2 } else { 1 };
+                    for _ in 0..copies {
+                        let delay = impair.base_ms - impair.jitter_ms * (1.0 - uniform()).ln();
+                        order += 1;
+                        queue.push(Reverse((Instant::now() + Duration::from_secs_f64(delay / 1000.0), order, to_gateway, buffer[..length].to_vec())));
+                    }
+                }
+            }
+            let now = Instant::now();
+            while queue.peek().is_some_and(|Reverse((at, ..))| *at <= now) {
+                let Reverse((_, _, to_gateway, data)) = queue.pop().unwrap();
+                busy = true;
+                let _ = match (to_gateway, client) {
+                    (true, _) => back.send_to(&data, target),
+                    (false, Some(client)) => front.send_to(&data, client),
+                    (false, None) => continue,
+                };
+            }
+            if !busy {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
+    });
+    Proxy { addr, stop, thread: Some(thread) }
+}
+
+/// The stabilizer's sends from the test client, and what it hands to the "game".
+struct ClientTx<'a> {
+    endpoint: &'a mut lnl::Endpoint,
+    peer: PeerId,
+    game: &'a mut Vec<Vec<u8>>,
+}
+
+impl stabilizer::Transport for ClientTx<'_> {
+    fn send(&mut self, _peer: u64, data: &[u8], reliable: bool, channel: u8) {
+        let method = if reliable { DeliveryMethod::ReliableOrdered } else { DeliveryMethod::Unreliable };
+        let _ = self.endpoint.send(self.peer, &[&[channel][..], data].concat(), 0, method);
+    }
+
+    fn deliver(&mut self, _peer: u64, data: &[u8], _channel: u8, _reliable: bool) {
+        self.game.push(data.to_vec());
+    }
+}
+
+/// A Direct Transport client like the game's, with the client plugin's side of the protocol when
+/// `engine` is set, as `StabilizingPeer2Peer` sits under the game.
+struct GameClient {
+    udp: UdpEndpoint,
+    peer: PeerId,
+    engine: Option<stabilizer::Engine>,
+    epoch: Instant,
+    /// Game packets the game got, in order.
+    game: Vec<Vec<u8>>,
+    /// Stabilizer packets that reached a client without the plugin.
+    foreign: usize,
+}
+
+impl GameClient {
+    fn ms(&self) -> f64 {
+        self.epoch.elapsed().as_secs_f64() * 1000.0
+    }
+
+    fn send(&mut self, frame: &[u8], reliable: bool) {
+        let ms = self.ms();
+        let Self { udp, peer, engine, game, .. } = self;
+        udp.with(|endpoint, _| {
+            let mut tx = ClientTx { endpoint, peer: *peer, game };
+            if !engine.as_mut().is_some_and(|engine| engine.try_send(SERVER, frame, !reliable, 2, ms, &mut tx)) {
+                let method = if reliable { DeliveryMethod::ReliableOrdered } else { DeliveryMethod::Unreliable };
+                endpoint.send(*peer, &[&[2u8][..], frame].concat(), 0, method).unwrap();
+            }
+        });
+    }
+
+    fn pump(&mut self) {
+        self.udp.pump().unwrap();
+        while let Some(event) = self.udp.next_event() {
+            let Event::Receive { packet, .. } = event else { continue };
+            let data = packet.data().to_vec();
+            self.udp.recycle(packet);
+            let ms = self.ms();
+            let Self { udp, peer, engine, game, foreign, .. } = self;
+            let Some((&channel, payload)) = data.split_first() else { continue };
+            match engine {
+                Some(engine) if payload.first() == Some(&stabilizer::wire::MAGIC) => {
+                    udp.with(|endpoint, _| engine.on_packet(SERVER, payload, channel, ms, &mut ClientTx { endpoint, peer: *peer, game }));
+                }
+                _ if payload.first() == Some(&stabilizer::wire::MAGIC) => *foreign += 1,
+                _ => {
+                    if let Some(engine) = engine {
+                        engine.on_game_packet(SERVER, ms);
+                    }
+                    game.push(payload.to_vec());
+                }
+            }
+        }
+        let ms = self.ms();
+        let Self { udp, peer, engine, game, .. } = self;
+        if let Some(engine) = engine {
+            udp.with(|endpoint, _| engine.tick(ms, &mut ClientTx { endpoint, peer: *peer, game }));
+        }
+    }
+
+    fn confirmed(&self) -> bool {
+        self.engine.as_ref().and_then(|e| e.session(SERVER)).is_some_and(|s| s.confirmed)
+    }
+}
+
+/// `game_frame(id, [counter:4])`: (message id, counter) of such a frame.
+fn counted(frame: &[u8]) -> Option<(u8, u32)> {
+    (frame.len() >= 14).then(|| (frame[8], u32::from_le_bytes(frame[10..14].try_into().unwrap())))
+}
+
+/// What arrived of the unreliable messages `id` numbered 0..sent, counting from `from`.
+struct Arrival {
+    delivered: f64,
+    duplicates: usize,
+    out_of_order: usize,
+}
+
+fn arrival(got: &[(u8, u32)], id: u8, from: u32, sent: u32) -> Arrival {
+    let mut seen = std::collections::HashSet::new();
+    let (mut duplicates, mut out_of_order, mut last) = (0, 0, None);
+    for &(_, counter) in got.iter().filter(|(i, c)| *i == id && *c >= from && *c < sent) {
+        if !seen.insert(counter) {
+            duplicates += 1;
+            continue;
+        }
+        if last.is_some_and(|last| counter < last) {
+            out_of_order += 1;
+        }
+        last = Some(last.map_or(counter, |l: u32| l.max(counter)));
+    }
+    Arrival { delivered: seen.len() as f64 / (sent - from) as f64, duplicates, out_of_order }
+}
+
+/// Reliable messages `id`: each once and in order, all of the `sent`.
+fn reliable_intact(got: &[(u8, u32)], id: u8, sent: u32) -> bool {
+    let counters: Vec<u32> = got.iter().filter(|(i, _)| *i == id).map(|&(_, c)| c).collect();
+    counters == (0..sent).collect::<Vec<_>>()
+}
+
+struct LinkRun {
+    up: Arrival,
+    down: Arrival,
+    reliable_intact: bool,
+    confirmed: bool,
+    foreign: usize,
+    status: Value,
+}
+
+/// A client joins through `impair`, is attached to a scripted node, and both sides send 60 game
+/// packets a second and a reliable one every 250 ms for `seconds`.
+fn run_link(test: &str, gateway_stabilizer: bool, client_plugin: bool, impair: Impair, seconds: f64) -> LinkRun {
+    let (_child, registry, port) = spawn_gateway_with(test, 5, gateway_stabilizer);
+    let mut node = UdpEndpoint::bind("127.0.0.1:0".parse().unwrap(), lnl_config()).unwrap();
+    let node_addr = node.local_addr().unwrap().to_string();
+    registry.send(types::ENSURE_LINK, 0, &json!({"endpoint": node_addr}));
+    let Event::ConnectionRequest { request, .. } = wait_event(&mut node, &mut [], "node-link request", |e| matches!(e, Event::ConnectionRequest { .. })) else {
+        unreachable!()
+    };
+    let now = Instant::now();
+    let gateway_peer = node.with(|endpoint, out| endpoint.accept(now, request, out)).unwrap();
+    registry.expect_json(types::LINK_STATE, &mut [&mut node]);
+
+    let proxy = start_proxy(format!("127.0.0.1:{port}").parse().unwrap(), impair, 0x5EED_2677);
+    let mut udp = UdpEndpoint::bind("127.0.0.1:0".parse().unwrap(), lnl_config()).unwrap();
+    let now = Instant::now();
+    udp.with(|endpoint, out| endpoint.connect(now, proxy.addr, &client_handshake(1234, "pilot"), out)).unwrap();
+    let (correlation, join) = registry.expect_json(types::JOIN_REQUEST, &mut [&mut udp, &mut node]);
+    let session = join["session"].as_u64().unwrap();
+    registry.send(types::JOIN_ANSWER, correlation, &json!({"decision": "accept"}));
+    let Event::Connected { peer, .. } = wait_event(&mut udp, &mut [&mut node], "client connected", |e| matches!(e, Event::Connected { .. })) else { unreachable!() };
+    let update = json!({"clientId": 1234, "session": session, "link": node_addr, "attached": true, "routable": true,
+                        "switching": false, "bufferServer": false, "suppressJoin": false, "validationLink": null});
+    registry.send(types::NODE_FRAME, 0, &json!({"endpoint": node_addr, "kind": "attach", "clientId": 1234, "body": "e30="}));
+    wait_event(&mut node, &mut [&mut udp], "attach frame", |e| matches!(e, Event::Receive { .. }));
+    let ack = nodelink::encode(&Envelope::AttachAck { client_id: 1234 }).unwrap();
+    node.with(|endpoint, _| endpoint.send(gateway_peer, &ack, 2, DeliveryMethod::ReliableOrdered)).unwrap();
+    registry.expect_json(types::NODE_CONTROL, &mut [&mut udp, &mut node]);
+    // Answered once the worker routes the client to the node: the node's packets before that are dropped.
+    registry.send(types::SESSION_UPDATE, 9, &update);
+    let (_, applied) = registry.expect_json(types::SESSION_UPDATE, &mut [&mut udp, &mut node]);
+    assert_eq!(applied["ok"], true);
+
+    let mut engine = None;
+    if client_plugin {
+        let mut client_engine = stabilizer::Engine::new(false);
+        client_engine.server_peer = SERVER;
+        client_engine.max_payload = 500 - stabilizer::wire::OVERHEAD;
+        engine = Some(client_engine);
+    }
+    let mut client = GameClient { udp, peer, engine, epoch: Instant::now(), game: Vec::new(), foreign: 0 };
+    let mut at_node: Vec<(u8, u32)> = Vec::new();
+    let node_send = |node: &mut UdpEndpoint, id: u8, counter: u32, method: DeliveryMethod| {
+        let frame = game_frame(id, &counter.to_le_bytes());
+        let envelope = nodelink::encode(&Envelope::Relay { client_id: 1234, channel: 2, payload: &frame }).unwrap();
+        node.with(|endpoint, _| endpoint.send(gateway_peer, &envelope, 2, method)).unwrap();
+    };
+
+    let start = Instant::now();
+    let frames = (seconds * 60.0) as u32;
+    let events = (seconds * 4.0) as u32;
+    let (mut frame, mut event) = (0u32, 0u32);
+    // The traffic, then a second for the last packets to land.
+    while start.elapsed().as_secs_f64() < seconds + 1.0 {
+        let elapsed = start.elapsed().as_secs_f64();
+        while frame < frames && elapsed >= frame as f64 / 60.0 {
+            client.send(&game_frame(UP, &frame.to_le_bytes()), false);
+            node_send(&mut node, DOWN, frame, DeliveryMethod::Unreliable);
+            frame += 1;
+        }
+        while event < events && elapsed >= event as f64 / 4.0 {
+            client.send(&game_frame(UP_RELIABLE, &event.to_le_bytes()), true);
+            node_send(&mut node, DOWN_RELIABLE, event, DeliveryMethod::ReliableOrdered);
+            event += 1;
+        }
+        client.pump();
+        node.pump().unwrap();
+        while let Some(event) = node.next_event() {
+            if let Event::Receive { packet, .. } = event {
+                if let Ok(Envelope::Relay { payload, .. }) = nodelink::decode(packet.data()) {
+                    at_node.extend(counted(payload));
+                }
+                node.recycle(packet);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    registry.send(types::STATUS, 5, &json!({}));
+    let (_, status) = registry.expect_json(types::STATUS, &mut [&mut client.udp, &mut node]);
+    let at_client: Vec<(u8, u32)> = client.game.iter().filter_map(|frame| counted(frame)).collect();
+    // The first half is the measuring: the loss estimate starts from a perfect link and takes a few
+    // seconds to settle.
+    let from = frames / 2;
+    LinkRun {
+        up: arrival(&at_node, UP, from, frames),
+        down: arrival(&at_client, DOWN, from, frames),
+        reliable_intact: reliable_intact(&at_node, UP_RELIABLE, events) && reliable_intact(&at_client, DOWN_RELIABLE, events),
+        confirmed: client.confirmed(),
+        foreign: client.foreign,
+        status: status["sessions"][0].clone(),
+    }
+}
+
+const LOSSY: Impair = Impair { loss: 0.1, duplicate: 0.05, base_ms: 15.0, jitter_ms: 8.0 };
+
+/// SE-2677: a client with the plugin over a lossy, reordering, jittery link gets nearly all of its
+/// packets through, in order and once, both ways; the node sees plain game packets.
+#[test]
+fn a_stabilized_client_over_a_lossy_link() {
+    let run = run_link("stab-lossy", true, true, LOSSY, 10.0);
+    eprintln!(
+        "stabilized: up {:.3} ooo {} dup {}, down {:.3} ooo {} dup {}; status {}",
+        run.up.delivered, run.up.out_of_order, run.up.duplicates, run.down.delivered, run.down.out_of_order, run.down.duplicates, run.status["stabilizer"]
+    );
+    assert!(run.confirmed, "the gateway answered the Hello");
+    let stabilizer = &run.status["stabilizer"];
+    assert!(stabilizer.is_object(), "the status shows the link: {}", run.status);
+    assert!(stabilizer["fromClient"]["rebuilt"].as_i64() > Some(0), "parity rebuilt lost uplink packets: {stabilizer}");
+    assert!(stabilizer["toClient"]["parity"].as_i64() > Some(0), "the gateway sends parity on a lossy downlink: {stabilizer}");
+    for (way, arrival) in [("up", &run.up), ("down", &run.down)] {
+        // With the default 20 ms hold a packet rebuilt after its group closes is sometimes too late
+        // for the game (the plugin's README); half the loss is what the defaults reliably remove here.
+        assert!(arrival.delivered >= 0.95, "{way}: {:.3} delivered at 10% loss", arrival.delivered);
+        assert_eq!((arrival.out_of_order, arrival.duplicates), (0, 0), "{way}: reordered or duplicated");
+    }
+    assert!(run.reliable_intact, "reliable packets once each and in order, both ways");
+}
+
+/// SE-2677: a client without the plugin through a stabilizing gateway: plain traffic both ways,
+/// with the link's loss, and never a stabilizer packet.
+#[test]
+fn a_client_without_the_plugin_stays_plain() {
+    let run = run_link("stab-plain", true, false, LOSSY, 6.0);
+    eprintln!("plain: up {:.3} ooo {} dup {}, down {:.3} ooo {} dup {}", run.up.delivered, run.up.out_of_order, run.up.duplicates, run.down.delivered, run.down.out_of_order, run.down.duplicates);
+    assert_eq!(run.foreign, 0, "the gateway sent the client a stabilizer packet");
+    assert!(run.status["stabilizer"].is_null(), "no link without a Hello: {}", run.status);
+    for (way, arrival) in [("up", &run.up), ("down", &run.down)] {
+        assert!((0.8..0.97).contains(&arrival.delivered), "{way}: {:.3} delivered: the plain path has the link's loss", arrival.delivered);
+    }
+    assert!(run.down.duplicates + run.down.out_of_order > 0, "the plain downlink shows the link's duplicates and reordering");
+    assert!(run.reliable_intact);
+}
+
+/// SE-2677: with the switch off the gateway leaves the Hello unanswered, so the client never wraps
+/// and its traffic is plain.
+#[test]
+fn a_gateway_with_the_switch_off_stays_plain() {
+    let clean = Impair { loss: 0.0, duplicate: 0.0, base_ms: 5.0, jitter_ms: 0.0 };
+    let run = run_link("stab-off", false, true, clean, 3.0);
+    assert!(!run.confirmed, "a gateway with the switch off answered a Hello");
+    assert!(run.status["stabilizer"].is_null());
+    assert_eq!((run.up.delivered, run.down.delivered), (1.0, 1.0));
+    assert!(run.reliable_intact);
 }

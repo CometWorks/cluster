@@ -347,6 +347,7 @@ internal sealed partial class DirectGateway
                 nodeLinkChannels = NodeLinkChannels,
                 // SE-2220: the main relay's node links to region nodes cross the region link.
                 nodeLinkMtu = MainRelayLinkMtu(_options.RegionRelays),
+                networkStabilizer = _options.NetworkStabilizer,
             }
         );
         PushPaused(force: true);

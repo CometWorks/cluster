@@ -20,6 +20,7 @@ Other defaults:
 
 - `--backend 127.0.0.1:27016` - Direct Transport link to the node
 - `--control 127.0.0.1:28016` - admin/handover control plane, off unless passed
+- `--network-stabilizer true` - gateway-rs runs the Network Stabilizer's server side for the clients that ask for it ([NetworkStabilizer.md](../Docs/Gateway/NetworkStabilizer.md))
 
 Every option is also settable in the environment as `CLUSTER_<OPTION>` - `--lease-ttl-seconds` as `CLUSTER_LEASE_TTL_SECONDS`, `--direct` as `CLUSTER_DIRECT=true`, and so on. The command line wins over the environment, which wins over the default above; an empty value counts as unset, and a flag takes `true`/`1`/`yes` or `false`/`0`/`no` - anything else is refused rather than read as off. A value is validated identically whichever layer it came from, so `--direct` still demands `CLUSTER_ALLOW_TEST_ACCEPT_ALL=true` and still refuses a publicly reachable bind. `--help` lists the variables. The secrets and the cluster identity (`CLUSTER_ADMIN_TOKEN`, `CLUSTER_JOIN_TOKEN*`, `CLUSTER_INTERNAL_NETWORKS`, and the `--registry` admission set) have no flag and stay environment-only.
 
