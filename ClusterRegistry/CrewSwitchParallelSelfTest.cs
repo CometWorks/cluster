@@ -18,6 +18,10 @@ internal static partial class SelfTest
                 throw new InvalidOperationException("handover-crew-switch-parallel: " + what);
         }
         const int AckDelayMs = 240;
+        // A 2- or 4-core CI runner starts with as few pool threads as cores, and the scripted clients block on their acks,
+        // so the pool, not the handover, serialized the 7 switches there (SE-2687). Give it enough threads up front.
+        ThreadPool.GetMinThreads(out int workers, out int io);
+        ThreadPool.SetMinThreads(Math.Max(workers, 32), io);
         TimeSpan Timed(int crew)
         {
             using var scripted = new ScriptedHandover(
