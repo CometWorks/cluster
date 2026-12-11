@@ -8119,8 +8119,13 @@ internal sealed partial class PartitionPersistence
                     Stopwatch write = Stopwatch.StartNew();
                     path = SavePath(save.PartitionId, save.Generation, save.Sequence);
                     // T-0345: a Periodic save is not fsynced (PartitionSaveFile.FsyncEverySave); the kinds a node hands
-                    // ownership over with are.
-                    bool durable = save.Kind != "Periodic" || PartitionSaveFile.FsyncEverySave;
+                    // ownership over with are. SE-2299: so is a generation's first save, which has nothing older
+                    // to fall back to. Live lost three partitions to a host crash: each had only a sequence-1
+                    // Periodic save, catalogued with its size, and both copies were 0 bytes after the restart.
+                    bool durable =
+                        save.Kind != "Periodic"
+                        || save.Sequence == 1
+                        || PartitionSaveFile.FsyncEverySave;
                     PartitionSaveFile.WriteFile(
                         path,
                         save.File,

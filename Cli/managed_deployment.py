@@ -268,8 +268,11 @@ def convert(root: Path, source: Path, destination: Path) -> dict:
         output = staging / "world"
         ds = root / "Dependencies/payload/DedicatedServer/DedicatedServer64"
         tool = root / "Package/tools/MagnetarWorld/MagnetarWorld.dll"
+        # SE-2302: the tool's game log beside the converted world (kept when it fails), not in TMPDIR (tmpfs on a
+        # region host).
         subprocess.run(["dotnet", str(tool), "to-split", str(source), str(output)], check=True,
-                       env={**os.environ, "SPACE_ENGINEERS_BIN64": str(ds), "SPACE_ENGINEERS_ROOT": str(ds.parent)})
+                       env={**os.environ, "SPACE_ENGINEERS_BIN64": str(ds), "SPACE_ENGINEERS_ROOT": str(ds.parent),
+                            "MAGNETAR_WORLD_LOG": str(destination.parent / f"{destination.name}.world-tool.log")})
         if inventory(source) != before:
             raise ValueError("conversion changed the source world")
         pins = inventory(output)
@@ -633,6 +636,8 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                     raise ValueError("exportDataRoots must contain absolute Gateway-visible paths")
                 gateway["arguments"] += ["--world", str(run / "world"), "--export-data-roots", ",".join(export_roots)]
                 gateway["environment"]["MAGNETAR_WORLD_TOOL"] = str(root / "Package/tools/MagnetarWorld/MagnetarWorld.dll")
+                # SE-2302: the exports' game log on disk beside the Gateway's registry, not in TMPDIR.
+                gateway["environment"]["MAGNETAR_WORLD_LOG"] = str(run / "gateway/world-tool.log")
         relay = None
         if layout and host_id == spec["gatewayHost"]:
             relay = {"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",

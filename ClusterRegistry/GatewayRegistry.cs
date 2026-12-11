@@ -211,6 +211,9 @@ internal sealed partial class GatewayRegistry : IDisposable
     private readonly string _snapshotPath;
     private readonly string _walPath;
     private readonly Func<DateTimeOffset> _clock;
+
+    /// <summary>SE-2663: when this Registry loaded its state; a region host's start grace counts from here.</summary>
+    private readonly DateTimeOffset _loadedAt;
     private readonly TimeSpan _leaseTtl;
 
     /// <summary>The node lease time to live.</summary>
@@ -693,6 +696,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             Path.GetDirectoryName(Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar))
             ?? Path.GetFullPath(directory);
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _loadedAt = _clock();
         _checkpointWalBytes = checkpointWalBytes;
         _leaseTtl = leaseTtl ?? TimeSpan.FromSeconds(10);
         if (_leaseTtl <= TimeSpan.Zero)
@@ -1032,7 +1036,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                     request.Instance,
                     request.Endpoint,
                     request.Compatibility,
-                    now
+                    now,
+                    request.DeploymentRevision
                 );
                 Emit("wa.standby", request.Node, new Dictionary<string, string>());
             }
@@ -1837,6 +1842,28 @@ internal sealed partial class GatewayRegistry : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// SE-2299: every location of every save is held by a node that reported its copy corrupt. Unlike a dead holder,
+    /// whose copy may come back with it, a live node read the file and found it bad, so no node will ever recover the
+    /// partition and the row only stays stranded. Live lost three partitions this way after a host crash: each had a
+    /// single unsynced Periodic save, catalogued with its size, and both copies were 0 bytes.
+    /// </summary>
+    private bool EveryCopyCorrupt(IReadOnlyList<SaveRegistration> saves) =>
+        saves.Count != 0
+        && saves.All(save =>
+            save.Locations.Count != 0
+            && save.Locations.All(location =>
+                save.CorruptHolders.Contains(
+                    save.LocationHolders.GetValueOrDefault(location, save.Node)
+                )
+            )
+        );
+
+    /// <summary>A client is routed to the partition or a character calls it home: not reaped. Caller holds _lock.</summary>
+    private bool Claimed(ulong partition) =>
+        _state.ClientPartitions.Values.Any(client => client.Partition == partition)
+        || _state.CharacterHomes.Values.Any(home => home.Partition == partition);
+
     /// <summary>The <see cref="ReapIfEmpty"/> test without the removal, so a caller enumerating the rows can
     /// collect and reap afterwards. Caller holds _lock.</summary>
     private bool EmptyAndUnclaimed(PartitionOwnership owner, out SaveRegistration? newest)
@@ -1933,7 +1960,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             foreach (
                 ulong gone in _strandedReported.Where(id => !candidateIds.Contains(id)).ToArray()
             )
-                _strandedReported.Remove(gone);
+                StrandedCleared(gone, "it has an owner again");
         }
         foreach (PartitionOwnership owner in candidates)
         {
@@ -1941,7 +1968,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             if (owner.Node != null || owner.Recovering || IsRetired(partition))
             {
                 _unownedSince.Remove(partition);
-                _strandedReported.Remove(partition);
+                StrandedCleared(partition, "it has an owner again");
                 continue;
             }
             if (!_unownedSince.TryGetValue(partition, out DateTimeOffset since))
@@ -1969,7 +1996,27 @@ internal sealed partial class GatewayRegistry : IDisposable
                 // lineage walk, which is what this early-out exists to avoid.
                 if (saves.Any(Reachable))
                 {
+                    StrandedCleared(partition, "a holder of its saves is usable again");
+                    continue;
+                }
+                // SE-2514: a copy on a region host whose link-loss window holds is not lost, only out of reach until
+                // the window closes: a return makes it usable again, a window that runs out declares its holder Dead
+                // and the next pass judges it as usual. Until then the partition stays pending, not stranded.
+                if (saves.Any(save => HeldByLinkLoss(save, now)))
+                    continue;
+                if (EveryCopyCorrupt(saves) && !Claimed(partition))
+                {
+                    _state.Partitions.Remove(partition);
+                    _state.PartitionWeights.Remove(partition);
+                    _unownedSince.Remove(partition);
                     _strandedReported.Remove(partition);
+                    EmitPartition("reaped", partition, null, 0, owner.Generation, "corrupt");
+                    Console.WriteLine(
+                        $"WARNING: reaped partition {partition}, its content is lost: every copy of all"
+                            + $" {saves.Count} catalogued save(s) was reported corrupt by the node that holds it"
+                            + $" ({string.Join(", ", saves.Select(save => save.Id))})"
+                    );
+                    reaped++;
                     continue;
                 }
                 if (_strandedReported.Add(partition))
@@ -4544,9 +4591,30 @@ internal sealed partial class GatewayRegistry : IDisposable
                     || !old.Checksum.Equals(checksum, StringComparison.OrdinalIgnoreCase)
                     || old.Location != location
                 )
-                    throw new RegistryConflictException(
-                        $"Voxel base {storageName}/{baseVersion} is already registered differently"
-                    );
+                {
+                    // SE-2308: after a restore the catalog names a holder no running node is (an earlier World
+                    // Authority identity), so nodes on other hosts have nowhere to fetch the base from. Only the
+                    // current World Authority gets here, and it takes the base over with the same bytes from its
+                    // own root.
+                    bool takeover =
+                        old.Node != node
+                        && old.TailSequence == tailSequence
+                        && old.SizeBytes == sizeBytes
+                        && old.Checksum.Equals(checksum, StringComparison.OrdinalIgnoreCase);
+                    if (!takeover)
+                        throw new RegistryConflictException(
+                            $"Voxel base {storageName}/{baseVersion} is already registered differently"
+                        );
+                    old = old with
+                    {
+                        Node = node,
+                        Epoch = epoch,
+                        AuthorityGeneration = authorityGeneration,
+                        Location = location,
+                    };
+                    _state.VoxelBases[key] = old;
+                    Persist();
+                }
                 return old;
             }
             long latest = _state
@@ -8218,6 +8286,25 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// <summary>Whether this save can still be fetched from somewhere: the holder test Newest()
     /// applies, asked of one save. A save whose every holder is gone is a catalogue row and
     /// nothing more.</summary>
+    /// <summary>SE-2514: whether a holder of <paramref name="save"/> is a node of a region host whose link-loss window
+    /// holds right now. Caller holds _lock.</summary>
+    private bool HeldByLinkLoss(SaveRegistration save, DateTimeOffset now) =>
+        !save.PendingDelete
+        && save.Locations.Any(location =>
+            save.LocationHolders.TryGetValue(location, out string? holder)
+            && !save.CorruptHolders.Contains(holder)
+            && _state.Nodes.TryGetValue(holder, out NodeRegistration? node)
+            && node.State is NodeState.Active or NodeState.Closed
+            && LinkLossOpen(node.Host, now)
+        );
+
+    /// <summary>SE-2514: an alarm that clears says so, so an operator does not keep chasing it.</summary>
+    private void StrandedCleared(ulong partition, string why)
+    {
+        if (_strandedReported.Remove(partition))
+            Console.WriteLine($"partition {partition} is no longer stranded: {why}");
+    }
+
     private bool Reachable(SaveRegistration save) =>
         !save.PendingDelete
         && save.Locations.Any(location =>
@@ -8678,6 +8765,10 @@ internal sealed partial class GatewayRegistry : IDisposable
             reasons.Add("executorSilence");
         if (GlobalSpawnHalted())
             reasons.Add("globalSpawnFailure");
+        // SE-2663: serving without a region host whose nodes did not come up after a start (or left since).
+        if (_state.ManagedDeployment is { } managed && _state.Phase == ClusterPhase.Serving)
+            foreach (string host in MissingRegionHosts(managed))
+                reasons.Add("regionHostMissing:" + host);
         if (
             _state.NodePlan.Values.Any(x =>
                 x.Failures.Count(f => _clock() - f <= SpawnFailureWindow) >= 3
@@ -10064,7 +10155,8 @@ internal sealed record WorldAuthorityStandby(
     Guid Instance,
     string Endpoint,
     string? Compatibility,
-    DateTimeOffset Seen
+    DateTimeOffset Seen,
+    string? Revision = null
 )
 {
     public DateTimeOffset Seen { get; set; } = Seen;
@@ -10612,7 +10704,10 @@ internal sealed record NodeJoinRequest(
     int? Pid = null,
     bool HostStore = false,
     // SE-2094: the build's compatibility contract (ClusterProtocol.Compatibility.Own).
-    string? Compatibility = null
+    string? Compatibility = null,
+    // SE-2502: the managed deployment revision the process runs (CLUSTER_DEPLOYMENT_REVISION). Null from a node that
+    // predates it, or outside a managed deployment.
+    string? DeploymentRevision = null
 );
 
 internal sealed class NodeAdmission

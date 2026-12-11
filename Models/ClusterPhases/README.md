@@ -29,7 +29,8 @@ heartbeat after a restart and repeats a warm start that no node registered after
   `CompleteShutdown`, `CompleteStrandedShutdown`, `ShutdownDirtyState`, `ShutdownSave`,
   `IsWarmShutdown`, `AdmissionOpen`, `Persist`, `Flush`, `FlushAndHold`, `FlushState`
 - `ClusterRegistry/ManagedDeployment.cs`: `InitializeManagedDeployment`, `FenceManagedIncarnations`,
-  `AdvanceManagedReadiness`, `ManagedSlotsServe`, `AuthorizeGatewayRevision`
+  `AdvanceManagedReadiness`, `ManagedSlotsServe`, `ManagedStartServes` and `MissingRegionHosts` (SE-2663),
+  `AuthorizeGatewayRevision`
 - `ClusterRegistry/GatewaySwap.cs`: `GatewaySwapRefusal`, `RunGatewaySwap`, `ResumeGatewaySwap`
 - `ClusterRegistry/DirectGateway.cs`: `ShutdownCluster`, the SIGTERM handler, the heartbeat route
   (`PartitionsOwnedBy` in the reply), `ReconcileHandovers`, `DecideReconciliation`
@@ -90,7 +91,7 @@ ahead of the catalogue was destroyed.
 | Action | Meaning | Code |
 | --- | --- | --- |
 | `NodeStart`, `NodeRegister` | The executor spawns a wanted node; it registers with the next epoch, a commit point (#318). A plain Gateway turns Serving here | `NodePlan`, `RegisterNode` |
-| `ManagedServing` | Every regular slot's node (and the World Authority, not modeled) is registered, Active and heard: Serving | `AdvanceManagedReadiness`, `ManagedSlotsServe` |
+| `ManagedServing` | Every regular slot's node (and the World Authority, not modeled) is registered, Active and heard: Serving. With `RegionGrace` (SE-2663) the nodes in `Region` may be missing, as once their start grace has passed; one node outside `Region` must serve. The grace is time, which the model does not have, so it may have passed at any step | `AdvanceManagedReadiness`, `ManagedStartServes` (the grace is `RegionLinkHosts`, the region's link-loss hold, counted from the Registry's load) |
 | `Heartbeat` | Fenced (other epoch, or Dead): the node discards everything and exits. Else it closes the partitions the reply does not list. A plain Gateway that is Bootstrapping turns Serving at the heartbeat of an Active node | `Heartbeat`, `PartitionsOwnedBy`, `RegistryLoop` |
 | `Claim` | A node claims an unowned row, or one whose owner is gone, at generation + 1 and loads the newest catalogued save. A commit point | `ClaimPartition`, `ClaimRecoveries` |
 | `Simulate`, `Save` | Progress; a periodic save of the owner | `RegisterSave` |
@@ -151,6 +152,9 @@ ahead of the catalogue was destroyed.
 | --- | --- | --- |
 | `Managed` | both exist | `TRUE`: managed deployment (Quasar). `FALSE`: plain Gateway, as the rigs and `cluster` CLI start it |
 | `SwapFailRestores` | `TRUE` | `FALSE`: the code before SE-2418 (PR 348), where a failed swap left the candidate authorized |
+| `Region` | `{}` | The nodes of a region host (SE-2197). `{}` stands for a cluster on one host |
+| `RegionDown` | `FALSE` | `TRUE`: the region host never starts its nodes (down, unreachable, or its Host state broken): `NodeStart` is disabled for them |
+| `RegionGrace` | `TRUE` | `FALSE`: the code before SE-2663, where a managed start served only once every slot on every host served |
 | `DirtyCheck` | `TRUE` | `FALSE`: a marker with dirty entries counts as clean, the cluster-side form of SE-209 |
 | `RespawnKeepsState` | `TRUE` | `FALSE`: a respawn on the same start generation consumes the marker, the cluster-side form of SE-208 |
 
@@ -215,6 +219,9 @@ violation vary from run to run.
 | `MainOpenHandover.cfg` (CI) | managed | 0, 1, 1, 1, 1, 1, 0 | CleanMeansNoHandover | violated, as expected | 53,211, 21,375 | 4 s |
 | `UnmanagedKill.cfg` (CI) | plain | 1, 0, 0, 1, 1, 1, 0 | 7 properties | pass | 1,710,854, 468,392 | 16 s |
 | `MainLiveRestart.cfg` (CI) | managed | 0, 0, 0, 1, 1, 0, 0 | 4 properties | pass | 14,050, 5,772 | 6 s |
+| `MainRegion.cfg` (CI) | managed, `Region = {n2}` | 0, 1, 0, 1, 1, 1, 0 | 11 properties | pass | 2,106,337, 693,930 | 9 s (sdx4) |
+| `MainRegionDown.cfg` (CI) | managed, `Region = {n2}`, `RegionDown` | 0, 1, 0, 1, 0, 0, 0 | 4 properties | pass | 7,633, 2,768 | 2 s (sdx4) |
+| `MainRegionNoGrace.cfg` (CI) | managed, `Region = {n2}`, `RegionDown`, `RegionGrace` off | 0, 1, 0, 1, 0, 0, 0 | StartReachesServing | violated, as expected | 5,162, 2,114 | 1 s (sdx4) |
 | `MainLarge.cfg` | managed | 0, 1, 1, 1, 1, 1, 0 | 11 properties | pass | 15,055,455, 4,846,030 | 86 s |
 | `MainKillLarge.cfg` | managed | 1, 1, 1, 1, 1, 1, 0 | 9 properties | pass | 150,292,944, 45,701,665 | 1108 s |
 | `UnmanagedLarge.cfg` | plain | 0, 1, 1, 1, 1, 1, 0 | 9 properties | pass | 43,223,081, 12,345,674 | 244 s |
@@ -232,6 +239,9 @@ The runs that list a number of properties check these:
 - `MainKill.cfg`, `MainKillLarge.cfg`: the same without S8 and S8b (see Findings).
 - `Unmanaged.cfg`, `UnmanagedLarge.cfg`: S1 to S6, S8, S8b, S9. `UnmanagedKill.cfg`: S1 to S6, S9.
 - `MainLive.cfg`, `MainLiveLarge.cfg`, `MainLiveRestart.cfg`, `MainKillLive.cfg`: L1 to L4.
+- `MainRegion.cfg`: the safety properties with a region node that may be missing at the start and register later
+  (SE-2663). `MainRegionDown.cfg`: L1 to L4 with a region host that never starts its nodes; `MainRegionNoGrace.cfg`
+  shows the code before SE-2663 never reaching Serving then.
 - `MainSwap.cfg`: S1 to S12 with S8b, without S4b. `MainSwapNoLoss.cfg`: the same with S13.
 - `MainSwapKill.cfg`: S1 to S7, S9 to S12. `UnmanagedSwap.cfg`: S1 to S6, S8, S8b, S9, S12.
 - `MainSwapLive.cfg`: L1 to L5. `UnmanagedLive.cfg`: L2, L4 and L5, with a kill and a swap.

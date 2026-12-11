@@ -258,6 +258,8 @@ internal static partial class SelfTest
         ("multi-region-external", TestMultiRegionExternal),
         ("region-link-loss", TestRegionLinkLoss),
         ("region-link-loss-gateway", TestRegionLinkLossGateway),
+        ("region-start-grace", TestRegionStartGrace), // SE-2663
+        ("region-late-host-fenced", TestRegionLateHostFenced), // SE-2663
         ("region-relay-rejoin", TestRegionRelayRejoin),
         ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
         ("region-link-continuation", TestRegionLinkContinuation),
@@ -471,6 +473,7 @@ internal static partial class SelfTest
         ("relay-ipc-stale-answer", TestRelayIpcStaleAnswer),
         ("relay-ipc-dispose-mid-send", TestRelayIpcDisposeMidSend),
         ("stranded-partition", TestStrandedPartition),
+        ("corrupt-partition", TestCorruptPartition),
         ("failed-recovery-backoff", TestFailedRecoveryBackoff),
         ("invariant-audit", TestInvariantAudit),
         ("invariant-audit-releasing", TestInvariantAuditReleasingSource),
@@ -4353,6 +4356,82 @@ internal static partial class SelfTest
     /// off it. The row must still be kept (an operator may yet bring the data back) and the sweep
     /// must SAY so, once, naming the partition and the nodes that last held it.
     /// </summary>
+    /// <summary>
+    /// SE-2299: a partition whose only save a live holder read and reported corrupt is reaped after the grace, with a
+    /// warning that its content is lost. Before, it stayed stranded for good: live had three such partitions after a
+    /// host crash left their only Periodic saves as 0-byte files, and a restore of that data kept them unowned.
+    /// A partition whose copy is fine is kept.
+    /// </summary>
+    private static void TestCorruptPartition()
+    {
+        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        TextWriter console = Console.Out;
+        var log = new StringWriter();
+        try
+        {
+            Console.SetOut(log);
+            DateTimeOffset now = DateTimeOffset.UnixEpoch;
+            using var registry = new GatewayRegistry(
+                directory,
+                Admission,
+                () => now,
+                TimeSpan.FromSeconds(10)
+            );
+            NodeRegistration one = Register(registry, "one", "ep-one", Guid.NewGuid());
+            foreach (ulong partition in new ulong[] { 7, 8 })
+            {
+                PartitionOwnership owner = registry.ClaimPartition(
+                    partition,
+                    one.Node,
+                    one.Epoch,
+                    0
+                );
+                registry.RegisterSave(
+                    new SaveId(partition, owner.Generation, 1),
+                    one.Node,
+                    one.Epoch,
+                    SaveKind.Periodic,
+                    18589,
+                    "hash",
+                    1,
+                    $"one/save-{partition}",
+                    "http://one/control"
+                );
+                registry.ReleasePartition(partition, one.Node, one.Epoch, owner.Generation);
+            }
+            // "one" reads 7's file on a recovery and finds it empty: it is alive and reports its own copy.
+            registry.ReportCorruption(
+                new SaveId(7, registry.GetPartitionOwner(7).Generation - 1, 1),
+                one.Node,
+                one.Node,
+                one.Epoch
+            );
+            for (int minute = 0; minute < 7; minute++)
+            {
+                Elapse(
+                    ref now,
+                    TimeSpan.FromMinutes(1),
+                    () => registry.Heartbeat(one.Node, one.Epoch, [])
+                );
+                registry.ExpireLeases();
+            }
+            string said = log.ToString();
+            if (registry.Partitions().Any(row => row.Partition == 7))
+                throw new InvalidOperationException(
+                    "corrupt-partition: partition 7, whose only copy is corrupt, is kept: " + said
+                );
+            Assert(said.Contains("reaped partition 7, its content is lost"));
+            Assert(!said.Contains("partition 7 is stranded"));
+            Assert(registry.Partitions().Any(row => row.Partition == 8 && row.Node == null));
+            Assert(!said.Contains("partition 8"));
+        }
+        finally
+        {
+            Console.SetOut(console);
+            Directory.Delete(directory, true);
+        }
+    }
+
     private static void TestStrandedPartition()
     {
         string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
@@ -7054,6 +7133,53 @@ internal static partial class SelfTest
             // The persisted watermark row survives, but the node's lease does not span the restart, so the
             // safety-filtered view must hide it rather than let a dead node's progress justify a truncation.
             Assert(recovered.VoxelReplicas().Length == 0);
+            // SE-2308: a World Authority under a new identity (a restore) takes over the old holder's bases
+            // with the same bytes from its own root, so nodes on other hosts can fetch them again.
+            NodeRegistration restored = recovered.RegisterNode(
+                Join("wa-restored", "wa-restored", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                    ControlEndpoint = "http://127.0.0.1:29420",
+                }
+            );
+            AssertConflict(() =>
+                recovered.RegisterVoxelBase(
+                    "EarthLike",
+                    1,
+                    4,
+                    restored.Node,
+                    restored.Epoch,
+                    restored.AuthorityGeneration,
+                    10,
+                    "other",
+                    "wa-restored/base"
+                )
+            );
+            recovered.RegisterVoxelBase(
+                "EarthLike",
+                1,
+                4,
+                restored.Node,
+                restored.Epoch,
+                restored.AuthorityGeneration,
+                10,
+                "sum",
+                "wa-restored/base"
+            );
+            string held = System.Text.Json.JsonSerializer.Serialize(
+                recovered.VoxelBaseCatalog()[0]
+            );
+            if (
+                !(
+                    held.Contains("\"Node\":\"wa-restored\"")
+                    && held.Contains("\"Location\":\"wa-restored/base\"")
+                    && held.Contains("\"HolderEndpoint\":\"http://127.0.0.1:29420\"")
+                )
+            )
+                throw new InvalidOperationException(
+                    "SE-2308: the restored World Authority does not hold the old identity's base: "
+                        + held
+                );
         }
         finally
         {
@@ -7522,6 +7648,35 @@ internal static partial class SelfTest
                 registry.ExpireLeases();
             }
             Assert(registry.NewestGlobalSaveForRecovery()?.SaveId == unreplicated.SaveId);
+
+            // SE-2299: the served copy names no dead holder's endpoint, so a World Authority started on a restored
+            // registry does not call the backup's old hosts. Before, it carried wa-1's (red arm).
+            GatewayRegistry.HideDeadHolderEndpoints = false;
+            try
+            {
+                Assert(
+                    registry
+                        .NewestGlobalSaveForRecovery()!
+                        .HolderEndpoints.ContainsKey(authority.Node)
+                );
+            }
+            finally
+            {
+                GatewayRegistry.HideDeadHolderEndpoints = true;
+            }
+            Assert(registry.NewestGlobalSaveForRecovery()!.HolderEndpoints.Count == 0);
+            // node-1 comes back with the same id: its endpoint is refreshed and served again at once.
+            NodeRegistration back = registry.RegisterNode(
+                Join("node-1", "node-one", Guid.NewGuid()) with
+                {
+                    ControlEndpoint = "http://127.0.0.1:29427",
+                }
+            );
+            GlobalSaveRegistration served = registry.NewestGlobalSaveForRecovery()!;
+            Assert(
+                served.HolderEndpoints.GetValueOrDefault(back.Node) == "http://127.0.0.1:29427"
+                    && !served.HolderEndpoints.ContainsKey(authority.Node)
+            );
         }
         finally
         {

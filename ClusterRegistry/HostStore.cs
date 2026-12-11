@@ -636,6 +636,8 @@ internal sealed partial class GatewayRegistry
     private GlobalSaveRegistration ServedGlobal(GlobalSaveRegistration global)
     {
         GlobalSaveRegistration copy = Snapshot(global);
+        foreach (string holder in copy.HolderEndpoints.Keys.ToArray())
+            DropDeadEndpoint(copy.HolderEndpoints, holder);
         if (_hostStore)
             foreach (HolderSource source in HostGlobalSources(global))
                 copy.HolderEndpoints[source.Holder] = source.Endpoint;

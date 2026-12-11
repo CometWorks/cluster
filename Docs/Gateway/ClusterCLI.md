@@ -273,6 +273,17 @@ rotation column needs `CLUSTER_NODE_LIFETIME` (seconds) or `CLUSTER_NODE_LIFETIM
 the rotator publishes: `configuredLifetime`, `rotatorPid`, `nodes.<id>.lifetime`); without either
 the column is omitted.
 
+## preflight_restore.py
+
+Checks one host's managed run root before a keep-world deploy or a restore (SE-2299). Run it on each host:
+`python3 <package>/cli/preflight_restore.py --run-root <runRoot> [--world <folder>]`. It needs only Python, prints one
+`PASS`, `FAIL` or `SKIP` line per check and exits 1 if any check failed.
+
+- `world-mods`: every mod in the world's `Sandbox.sbc` is in each node slot's `data/Mods/<id>.sbm`. Nodes never
+  download world mods, so a missing folder fails the node's load.
+- `empty-saves`: no partition save under a slot's `data/cluster/saves` is shorter than a valid save (116 bytes).
+  After a restore, no node can recover a partition whose only save is such a file.
+
 ## Tests
 
 The scenario suite in `Test/` drives a release package through this CLI (see `Test/README.md`).
