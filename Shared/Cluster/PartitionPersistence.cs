@@ -5598,12 +5598,18 @@ internal sealed partial class PartitionPersistence
                 string holder = source.GetProperty("Holder").GetString();
                 try
                 {
+                    // SE-2660: a parked World Authority slot on this host serves nothing; the Registry names its
+                    // catalogued file instead, which this node reads from disk.
                     string path = DownloadGlobal(
                         source.GetProperty("Endpoint").GetString(),
                         generation,
                         sequence,
                         size,
-                        checksum
+                        checksum,
+                        source.TryGetProperty("Location", out JsonElement local)
+                        && local.ValueKind == JsonValueKind.String
+                            ? local.GetString()
+                            : null
                     );
                     // T-0377: the node closed during the download; the registry refuses a holder on an Empty node.
                     if (m_closed || m_exitRequested)
@@ -6129,7 +6135,8 @@ internal sealed partial class PartitionPersistence
         uint generation,
         uint sequence,
         long size,
-        string checksum
+        string checksum,
+        string location = null
     )
     {
         string final = ClusterProtocol.HostSaveStore.GlobalSave(m_saveRoot, generation, sequence);
@@ -6151,17 +6158,21 @@ internal sealed partial class PartitionPersistence
             if (!m_hostStore)
                 File.Delete(final);
         }
-        using HttpClient direct = ClusterHttp.Client(TimeSpan.FromSeconds(30));
-        ClusterRuntime.AuthorizeRegistryClient(direct);
-        byte[] bytes = FetchExact(
-            direct,
-            endpoint.TrimEnd('/')
-                + "/cluster/global-save-file?generation="
-                + generation.ToString(CultureInfo.InvariantCulture)
-                + "&sequence="
-                + sequence.ToString(CultureInfo.InvariantCulture),
-            size
-        );
+        byte[] bytes = location != null ? ReadLocalGlobal(location, size) : null;
+        if (bytes == null)
+        {
+            using HttpClient direct = ClusterHttp.Client(TimeSpan.FromSeconds(30));
+            ClusterRuntime.AuthorizeRegistryClient(direct);
+            bytes = FetchExact(
+                direct,
+                endpoint.TrimEnd('/')
+                    + "/cluster/global-save-file?generation="
+                    + generation.ToString(CultureInfo.InvariantCulture)
+                    + "&sequence="
+                    + sequence.ToString(CultureInfo.InvariantCulture),
+                size
+            );
+        }
         // T-0397: replica.globalFsync=false leaves the write to the kernel's writeback instead of an fsync per copy. A copy
         // torn by a power loss fails the header/body checksum wherever it is read (StoredIs, ReadHeader) and the reader
         // takes the next holder; every global has at least two.
@@ -6174,6 +6185,24 @@ internal sealed partial class PartitionPersistence
             ClusterConfig.GetBool("replica.globalFsync")
         );
         return final;
+    }
+
+    /// <summary>SE-2660: a global save file on this host, read whole; the caller verifies it as a download.</summary>
+    private static byte[] ReadLocalGlobal(string location, long size)
+    {
+        if (size <= 0 || size > int.MaxValue)
+            throw new InvalidDataException("Global save size " + size + " is out of range");
+        byte[] bytes = File.ReadAllBytes(location);
+        if (bytes.LongLength != size)
+            throw new InvalidDataException(
+                "Global save "
+                    + location
+                    + " is "
+                    + bytes.LongLength
+                    + " bytes, the catalog says "
+                    + size
+            );
+        return bytes;
     }
 
     /// <summary>
