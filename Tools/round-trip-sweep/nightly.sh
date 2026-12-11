@@ -6,18 +6,24 @@
 #
 # Results: $SWEEP_ROOT/<UTC stamp>/ (summary.md, summary.json, results.jsonl, diffs/), and $SWEEP_ROOT/latest -> it.
 # The saves and the test cluster's run root are deleted afterwards; the last $SWEEP_KEEP result folders stay.
-# Exit code: 0 PASS, 1 residuals or errors, 2 the rig failed, 3 not enough free RAM.
+# Exit code: 0 PASS, 1 residuals or errors, 2 the rig failed, 3 not enough free RAM, 4 skipped: the host stayed busy.
 # One run takes ~15 min on nas (cluster ready ~3 min, 2235 saves ~11 min) and up to 28 GiB of RAM.
 #
-# The host needs a read-only ssh login to SWEEP_BACKUP_HOST and a CLUSTER_PACKAGE that has POST /cluster/round-trip.
-# A crontab line, after the cluster's hourly backup:
+# It stays out of the way of other cluster tests: it waits (up to SWEEP_WAIT_MINUTES, then exits 4) while a cluster
+# Test bench or the multi-region rig runs here, seen by its rig.py or by a listener on their ports (port bases 0 to 100:
+# 28416-28532, 29416-29532), and its own port base, 3000, keeps it clear of those ranges.
+#
+# The host needs a read-only rsync login to the backup host (fetch_backup.py runs nothing but rsync there) and a
+# CLUSTER_PACKAGE that has POST /cluster/round-trip. A crontab line, after the cluster's hourly backup:
 #   15 3 * * * CLUSTER_PACKAGE=$HOME/round-trip-sweep/pkg MAGNETAR_HOME=$HOME/round-trip-sweep/magnetar \
+#              SWEEP_BACKUP_HOST=polaris-backups SWEEP_BACKUP_ROOT= \
 #              $HOME/round-trip-sweep/cluster/Tools/round-trip-sweep/nightly.sh >> $HOME/round-trip-sweep/nightly.log 2>&1
 #
 # Env (all optional):
 #   SWEEP_ROOT         where results go                        (default ~/round-trip-sweep)
-#   SWEEP_BACKUP_HOST  ssh target holding the backups          (default cluster@polaris)
-#   SWEEP_RUNTIME      the live cluster's runtime folder on it, for the node plugins (default the Octahedron cluster's)
+#   SWEEP_BACKUP_HOST  ssh destination holding the backups     (default cluster@polaris)
+#   SWEEP_BACKUP_ROOT  the Quasar folder there; empty for an rrsync jail rooted at it (default quasar-1191)
+#   SWEEP_WAIT_MINUTES how long to wait for other cluster tests to finish (default 180)
 #   SWEEP_WORKSHOP     Workshop content/244850 with the world's mods (default the Steam library's)
 #   SWEEP_RAM_FLOOR_GIB  free RAM to keep; the sweep needs 28 GiB more (27.6 GiB peak on nas, 2026-12-11)   (default 16)
 #   SWEEP_KEEP         result folders to keep                  (default 14)
@@ -39,6 +45,21 @@ mkdir -p "$SWEEP_ROOT"
 exec 9>"$SWEEP_ROOT/.lock"
 flock -n 9 || { echo "another sweep is running" >&2; exit 2; }
 
+busy() {
+    pgrep -f 'multiregion/rig\.py|Test/run_suite\.py|netns-bed' >/dev/null && return 0
+    ss -Hlntu | awk '{n = split($5, a, ":"); p = a[n] + 0; if ((p >= 28416 && p <= 28532) || (p >= 29416 && p <= 29532)) found = 1}
+                     END {exit !found}'
+}
+waited=0
+while busy; do
+    if (( waited >= ${SWEEP_WAIT_MINUTES:-180} )); then
+        echo "$(date -u +%FT%TZ) skipped: another cluster test kept running for ${waited} min" >&2
+        exit 4
+    fi
+    sleep 300
+    waited=$((waited + 5))
+done
+
 available_gib=$(( $(awk '/MemAvailable/ {print $2}' /proc/meminfo) / 1048576 ))
 if (( available_gib < SWEEP_RAM_FLOOR_GIB + 28 )); then
     echo "only ${available_gib} GiB available, the sweep needs $((SWEEP_RAM_FLOOR_GIB + 28))" >&2
@@ -46,7 +67,7 @@ if (( available_gib < SWEEP_RAM_FLOOR_GIB + 28 )); then
 fi
 
 python3 "$REPO/Tools/round-trip-sweep/fetch_backup.py" --host "${SWEEP_BACKUP_HOST:-cluster@polaris}" \
-    --runtime "${SWEEP_RUNTIME:-quasar-1191/LocalHost/state/conversions/3cf1761efcf34dc47a64315af50a2c65/runtime}" "$work"
+    --root "${SWEEP_BACKUP_ROOT-quasar-1191}" --plugins "$work"
 # The node runs the live node's plugins on top of the package's.
 CLUSTER_EXTRA_PLUGINS="$(for plugin in "$work"/plugins/*/; do printf 'node:%s,' "${plugin%/}"; done)"
 export CLUSTER_EXTRA_PLUGINS

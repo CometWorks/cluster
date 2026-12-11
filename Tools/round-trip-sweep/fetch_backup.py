@@ -6,16 +6,17 @@ is a gzip stream of records: kind 1 = raw bytes (int64 length + data), kind 2 = 
 length) whose bytes are <store>/.objects/<sha[:2]>/<sha>, or <sha>.gz when stored compressed. Concatenated they are
 the tar. This reads the skeleton and the registry.db from the backup, picks the current save of each live partition
 (owned by a node: its newest save of the current generation; offline: the save its OfflinePartitions row names) and
-copies only those objects. Nothing is written on the backup host.
+copies only those objects. Nothing is written on the backup host, and rsync is all it runs there, so the login can be
+a read-only rsync jail (`command="rrsync -ro <root>"` in authorized_keys, with --root "").
 
-usage: fetch_backup.py [--host cluster@polaris] [--store PATH] [--backup ID] [--runtime PATH] OUT
+usage: fetch_backup.py [--host cluster@polaris] [--root quasar-1191] [--store PATH] [--backup ID] [--plugins [--runtime PATH]] OUT
   OUT/saves/P-<id>.mps   the saves, one per live partition
   OUT/Sandbox_config.sbc the world's config (its <Mods> list)
   OUT/cluster-config.json the cluster's runtime config document (`cluster config`), as the nodes ran with it
   OUT/world-state.xml    the world's identities (all the nodes' world saves know), NPC identities and factions
   OUT/partitions.tsv     partition, online|offline, size, path in the backup
   OUT/backup.json        the backup's manifest
-  OUT/plugins/<id>/      with --runtime: the local plugins a live node runs on top of the cluster package, Quasar and
+  OUT/plugins/<id>/      with --plugins: the local plugins a live node runs on top of the cluster package, Quasar and
                          the hub (Octahedron, Hangar, Impostors, ...), copied from its config/Local; backups hold none
 """
 
@@ -32,7 +33,9 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
-DEFAULT_STORE = "quasar-1191/Backups/Clusters/17D9EEA4BCBDBED227C27E6278EF2B62B399E57CD966DAEB40A98F7B87F0623B"
+# The live cluster's backup store and runtime, relative to its Quasar folder.
+DEFAULT_STORE = "Backups/Clusters/17D9EEA4BCBDBED227C27E6278EF2B62B399E57CD966DAEB40A98F7B87F0623B"
+LIVE_RUNTIME = "LocalHost/state/conversions/3cf1761efcf34dc47a64315af50a2c65/runtime"
 
 # A node's config/Local folders the test cluster gets elsewhere: the package (ClusterNode, Concealment, WorldAuthority),
 # the hub (the compat plugins, Bugfixes, Performance) or nothing because they only make sense under Quasar.
@@ -165,16 +168,16 @@ def current_saves(registry: Path, index: dict[str, tuple]) -> list[tuple[int, st
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--host", default="cluster@polaris")
+    parser.add_argument("--host", default="cluster@polaris", help="ssh destination (user@host or a Host alias)")
     parser.add_argument(
-        "--store", default=DEFAULT_STORE, help="the cluster's backup store, relative to the host's home"
+        "--root", default="quasar-1191", help='the Quasar folder on the host; "" when the login is an rrsync jail there'
     )
-    parser.add_argument("--backup", help="backup id (default: the newest)")
+    parser.add_argument("--store", default=DEFAULT_STORE, help="the cluster's backup store, relative to --root")
+    parser.add_argument("--backup", help="backup id (default: the newest finished one)")
     parser.add_argument(
-        "--runtime",
-        help="the live cluster's runtime folder, relative to the host's home; copies the "
-        "local plugins of its most recently updated node to OUT/plugins",
+        "--plugins", action="store_true", help="copy the local plugins of the live node updated last to OUT/plugins"
     )
+    parser.add_argument("--runtime", default=LIVE_RUNTIME, help="the live cluster's runtime folder, relative to --root")
     args = parser.parse_args()
     out: Path = args.out.resolve()
     work = out / "work"
@@ -182,14 +185,26 @@ def main() -> None:
         shutil.rmtree(out)
     (work / "store").mkdir(parents=True)
 
-    def ssh(command: str) -> str:
-        return subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", args.host, command], check=True, capture_output=True, text=True
-        ).stdout
+    def remote(path: str) -> str:
+        return f"{args.host}:" + (f"{args.root}/{path}" if args.root else path)
 
-    backup = args.backup or ssh(f"cd {args.store} && ls -td */ | head -1").strip().rstrip("/")
+    def newest(pattern: str, directories: bool = False) -> str:
+        """The path (relative to --root) of the most recently modified match of a glob, by rsync's listing."""
+        listed = subprocess.run(
+            ["rsync", "--list-only", "-R", *(["-d"] if directories else []), remote(pattern)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        rows = [line.split(None, 4) for line in listed.splitlines()]
+        stem = pattern.rsplit("/", 1)[-1]
+        path = max((row[2] + " " + row[3], row[4]) for row in rows if len(row) == 5 and row[4].endswith(stem))[1]
+        return path[len(args.root) + 1 :] if args.root else path
+
+    # backup.json is written when a backup is complete, so the newest one names the newest finished backup.
+    backup = args.backup or newest(f"{args.store}/*/backup.json").split("/")[-2]
     print(f"[fetch] backup {backup} on {args.host}")
-    subprocess.run(["rsync", "-a", f"{args.host}:{args.store}/{backup}/", str(work / "backup")], check=True)
+    subprocess.run(["rsync", "-a", remote(f"{args.store}/{backup}/"), str(work / "backup")], check=True)
     skeleton = next((work / "backup").glob("*.tar.skeleton"))
 
     def fetch(shas: list[str]) -> None:
@@ -201,7 +216,7 @@ def main() -> None:
                 "-a",
                 "--ignore-missing-args",
                 f"--files-from={listing}",
-                f"{args.host}:{args.store}/",
+                remote(f"{args.store}/"),
                 str(work / "store"),
             ],
             check=True,
@@ -262,11 +277,11 @@ def main() -> None:
         rows.append(f"{partition}\t{kind}\t{size}\t{path}\n")
     (out / "partitions.tsv").write_text("".join(rows))
     shutil.copy2(work / "backup/backup.json", out / "backup.json")
-    if args.runtime:
-        local = ssh(f"ls -td {args.runtime}/nodes/*/config/Local | head -1").strip()
+    if args.plugins:
+        local = newest(f"{args.runtime}/nodes/*/config/Local", directories=True)
         excludes = [f"--exclude=/{name}" for name in sorted(NOT_COPIED)]
         subprocess.run(
-            ["rsync", "-a", "--exclude=/.*", *excludes, f"{args.host}:{local}/", str(out / "plugins")], check=True
+            ["rsync", "-a", "--exclude=/.*", *excludes, remote(f"{local}/"), str(out / "plugins")], check=True
         )
         print(f"[fetch] node plugins from {local}: {', '.join(sorted(p.name for p in (out / 'plugins').iterdir()))}")
     shutil.rmtree(work)
