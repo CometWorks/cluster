@@ -218,8 +218,6 @@ internal static partial class SelfTest
         ("managed-rotation", TestManagedRotation),
         ("managed-roll", TestManagedRoll),
         ("managed-standby", TestManagedStandby),
-        ("region-start-grace", TestRegionStartGrace),
-        ("region-late-host-fenced", TestRegionLateHostFenced),
         ("managed-roll-back", TestManagedRollBack),
         ("managed-roll-gateway-only", TestManagedRollGatewayOnly),
         ("managed-removed-slots", TestManagedRemovedSlots),
@@ -260,6 +258,8 @@ internal static partial class SelfTest
         ("multi-region-external", TestMultiRegionExternal),
         ("region-link-loss", TestRegionLinkLoss),
         ("region-link-loss-gateway", TestRegionLinkLossGateway),
+        ("region-start-grace", TestRegionStartGrace), // SE-2663
+        ("region-late-host-fenced", TestRegionLateHostFenced), // SE-2663
         ("region-relay-rejoin", TestRegionRelayRejoin),
         ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
         ("region-link-continuation", TestRegionLinkContinuation),
