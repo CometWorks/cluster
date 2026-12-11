@@ -24,7 +24,7 @@
 #   SWEEP_BACKUP_HOST  ssh destination holding the backups     (default cluster@polaris)
 #   SWEEP_BACKUP_ROOT  the Quasar folder there; empty for an rrsync jail rooted at it (default quasar-1191)
 #   SWEEP_WAIT_MINUTES how long to wait for other cluster tests to finish (default 180)
-#   SWEEP_WORKSHOP     Workshop content/244850 with the world's mods (default the Steam library's)
+#   SWEEP_WORKSHOP     where the live node's world mods are mirrored between runs (default $SWEEP_ROOT/mods)
 #   SWEEP_RAM_FLOOR_GIB  free RAM to keep; the sweep needs 28 GiB more (27.6 GiB peak on nas, 2026-12-11)   (default 16)
 #   SWEEP_KEEP         result folders to keep                  (default 14)
 #   CLUSTER_PACKAGE, CLUSTER_TEST_PORT_BASE (default 3000), MAGNETAR_HOME: as for the scenario bench (Test/host.env)
@@ -34,7 +34,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SWEEP_ROOT="${SWEEP_ROOT:-$HOME/round-trip-sweep}"
 SWEEP_KEEP="${SWEEP_KEEP:-14}"
 SWEEP_RAM_FLOOR_GIB="${SWEEP_RAM_FLOOR_GIB:-16}"
-SWEEP_WORKSHOP="${SWEEP_WORKSHOP:-$HOME/.steam/steam/steamapps/workshop/content/244850}"
+SWEEP_WORKSHOP="${SWEEP_WORKSHOP:-$SWEEP_ROOT/mods}"
 export CLUSTER_TEST_PORT_BASE="${CLUSTER_TEST_PORT_BASE:-3000}"
 export CLUSTER_TEST_ROOT="${CLUSTER_TEST_ROOT:-$SWEEP_ROOT/run}"
 
@@ -67,7 +67,7 @@ if (( available_gib < SWEEP_RAM_FLOOR_GIB + 28 )); then
 fi
 
 python3 "$REPO/Tools/round-trip-sweep/fetch_backup.py" --host "${SWEEP_BACKUP_HOST:-cluster@polaris}" \
-    --root "${SWEEP_BACKUP_ROOT-quasar-1191}" --plugins "$work"
+    --root "${SWEEP_BACKUP_ROOT-quasar-1191}" --plugins --mods "$SWEEP_WORKSHOP" "$work"
 # The node runs the live node's plugins on top of the package's.
 CLUSTER_EXTRA_PLUGINS="$(for plugin in "$work"/plugins/*/; do printf 'node:%s,' "${plugin%/}"; done)"
 export CLUSTER_EXTRA_PLUGINS

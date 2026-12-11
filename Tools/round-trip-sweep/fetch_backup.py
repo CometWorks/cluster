@@ -9,7 +9,7 @@ the tar. This reads the skeleton and the registry.db from the backup, picks the 
 copies only those objects. Nothing is written on the backup host, and rsync is all it runs there, so the login can be
 a read-only rsync jail (`command="rrsync -ro <root>"` in authorized_keys, with --root "").
 
-usage: fetch_backup.py [--host cluster@polaris] [--root quasar-1191] [--store PATH] [--backup ID] [--plugins [--runtime PATH]] OUT
+usage: fetch_backup.py [--host cluster@polaris] [--root quasar-1191] [--store PATH] [--backup ID] [--plugins] [--mods DIR] [--runtime PATH] OUT
   OUT/saves/P-<id>.mps   the saves, one per live partition
   OUT/Sandbox_config.sbc the world's config (its <Mods> list)
   OUT/cluster-config.json the cluster's runtime config document (`cluster config`), as the nodes ran with it
@@ -18,6 +18,8 @@ usage: fetch_backup.py [--host cluster@polaris] [--root quasar-1191] [--store PA
   OUT/backup.json        the backup's manifest
   OUT/plugins/<id>/      with --plugins: the local plugins a live node runs on top of the cluster package, Quasar and
                          the hub (Octahedron, Hangar, Impostors, ...), copied from its config/Local; backups hold none
+  DIR/<id>.sbm           with --mods: a mirror of that node's world mods (data/Mods), kept between runs so only
+                         updated mods are copied again
 """
 
 from __future__ import annotations
@@ -177,6 +179,7 @@ def main() -> None:
     parser.add_argument(
         "--plugins", action="store_true", help="copy the local plugins of the live node updated last to OUT/plugins"
     )
+    parser.add_argument("--mods", type=Path, help="mirror the live node's world mods (data/Mods) into this folder")
     parser.add_argument("--runtime", default=LIVE_RUNTIME, help="the live cluster's runtime folder, relative to --root")
     args = parser.parse_args()
     out: Path = args.out.resolve()
@@ -277,13 +280,17 @@ def main() -> None:
         rows.append(f"{partition}\t{kind}\t{size}\t{path}\n")
     (out / "partitions.tsv").write_text("".join(rows))
     shutil.copy2(work / "backup/backup.json", out / "backup.json")
+    local = newest(f"{args.runtime}/nodes/*/config/Local", directories=True) if args.plugins or args.mods else None
     if args.plugins:
-        local = newest(f"{args.runtime}/nodes/*/config/Local", directories=True)
         excludes = [f"--exclude=/{name}" for name in sorted(NOT_COPIED)]
         subprocess.run(
             ["rsync", "-a", "--exclude=/.*", *excludes, remote(f"{local}/"), str(out / "plugins")], check=True
         )
         print(f"[fetch] node plugins from {local}: {', '.join(sorted(p.name for p in (out / 'plugins').iterdir()))}")
+    if args.mods:
+        node = local[: -len("/config/Local")]
+        subprocess.run(["rsync", "-a", "--delete", remote(f"{node}/data/Mods/"), str(args.mods)], check=True)
+        print(f"[fetch] {len(list(args.mods.glob('*.sbm')))} world mods mirrored from {node}/data/Mods")
     shutil.rmtree(work)
     online = sum(1 for row in saves if row[1] == "online")
     print(

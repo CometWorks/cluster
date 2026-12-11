@@ -104,8 +104,10 @@ def with_world_state(text: str, state: str) -> str:
 
 
 def stage_mods(cluster: Cluster, ids: list[str], workshop: Path) -> None:
-    """LocalWorldModsPatch loads each world mod from <data>/Mods/<id>.sbm and never downloads (T-0290)."""
-    missing = [mod for mod in ids if not (workshop / mod).is_dir()]
+    """LocalWorldModsPatch loads each world mod from <data>/Mods/<id>.sbm and never downloads (T-0290). ``workshop`` is
+    a Workshop content/244850 folder (<id>/) or a node's Mods folder (<id>.sbm/, fetch_backup.py --mods)."""
+    sources = {mod: next((f for f in (workshop / f"{mod}.sbm", workshop / mod) if f.is_dir()), None) for mod in ids}
+    missing = [mod for mod, source in sources.items() if source is None]
     if missing:
         raise SystemExit(f"Workshop items missing in {workshop}: {', '.join(missing)}")
     for node in cluster.config.nodes:
@@ -114,7 +116,7 @@ def stage_mods(cluster: Cluster, ids: list[str], workshop: Path) -> None:
         for mod in ids:
             link = folder / f"{mod}.sbm"
             if not link.exists():
-                link.symlink_to(workshop / mod)
+                link.symlink_to(sources[mod])
 
 
 def control(node, path: str, method: str = "GET") -> dict:
@@ -224,7 +226,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--saves", type=Path, required=True)
     parser.add_argument("--world-config", type=Path, required=True, help="the backup world's Sandbox_config.sbc")
-    parser.add_argument("--workshop", type=Path, required=True, help="a Workshop content/244850 folder")
+    parser.add_argument(
+        "--workshop", type=Path, required=True, help="a Workshop content/244850 or a node's Mods folder"
+    )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--world-state", type=Path, help="the backup's identities and factions (world-state.xml)")
     parser.add_argument("--cluster-config", type=Path, help="the backup's cluster config document (JSON)")
