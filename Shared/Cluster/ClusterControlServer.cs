@@ -641,6 +641,45 @@ internal sealed partial class ClusterControlServer
                 Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
                 return;
             }
+            // SE-2611: the offline round-trip sweep over a folder of partition saves. Test nodes only: it reads and
+            // writes the paths it is given, so it answers 404 unless CLUSTER_ROUND_TRIP_SWEEP=1.
+            if (
+                path.EndsWith("/round-trip", StringComparison.OrdinalIgnoreCase)
+                && Environment.GetEnvironmentVariable("CLUSTER_ROUND_TRIP_SWEEP") == "1"
+            )
+            {
+                if (context.Request.HttpMethod == "POST")
+                {
+                    string directory =
+                        context.Request.QueryString["dir"]
+                        ?? throw new ArgumentException("Missing dir query parameter");
+                    string output =
+                        context.Request.QueryString["out"]
+                        ?? throw new ArgumentException("Missing out query parameter");
+                    int workers = int.Parse(
+                        context.Request.QueryString["workers"]
+                            ?? ClusterConfig
+                                .GetInt("import.stageWorkers")
+                                .ToString(CultureInfo.InvariantCulture),
+                        CultureInfo.InvariantCulture
+                    );
+                    bool started = StartRoundTripSweep(directory, output, workers);
+                    Write(
+                        context,
+                        started ? 202 : 409,
+                        "application/json",
+                        Encoding.UTF8.GetBytes(RoundTripSweepStatus())
+                    );
+                    return;
+                }
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(RoundTripSweepStatus())
+                );
+                return;
+            }
             if (
                 context.Request.HttpMethod == "GET"
                 && path.EndsWith("/self-test", StringComparison.OrdinalIgnoreCase)
