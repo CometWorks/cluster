@@ -153,6 +153,15 @@ def wait_for(what: str, test, seconds: float = 180):
         time.sleep(2)
 
 
+def logged_stop(logs: Logs, name: str) -> dict[str, str]:
+    """The node logs since the mark, once they show the PB's stop (the node writes its log a little later)"""
+    return wait_for(
+        f"the stop of {name} logged",
+        lambda: (lambda t: t if any(s[0] == name for s in stops(t)) else None)(logs.since()),
+        60,
+    )
+
+
 def state_pb(bench, name: str) -> tuple[str, dict]:
     for node in NODES:
         for pb in bench.cluster.node(node, "/pb-test-state", timeout=120)["pbs"]:
@@ -202,7 +211,7 @@ def run(bench) -> None:
             state_pb(bench, steady)
         ),
     )
-    texts = logs.since()
+    texts = logged_stop(logs, steady)
     steady_graces = [r for found in grace_runs(texts).values() for r in found if r[0] == steady]
     steady_stops = [s for s in stops(texts) if s[0] == steady]
     print(f"[steady] {node} {pb.get('termination')} grace runs {len(steady_graces)} stops {steady_stops}", flush=True)
@@ -238,7 +247,7 @@ def run(bench) -> None:
         ),
         120,
     )
-    texts = logs.since()
+    texts = logged_stop(logs, setup)
     recompile_stops = [s for s in stops(texts) if s[0] == setup]
     recompile_graces = [r for found in grace_runs(texts).values() for r in found if r[0] == setup]
     print(f"[recompile] {node} {pb.get('termination')} stops {recompile_stops} graces {recompile_graces}", flush=True)
