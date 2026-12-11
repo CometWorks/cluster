@@ -24,8 +24,12 @@ CONSTANTS
     MaxSwaps,           \* Gateway swaps (SE-2104): the Gateway process is replaced while the nodes run
     DirtyCheck,         \* TRUE: main. FALSE: a marker with dirty entries counts as clean (SE-209's defect)
     RespawnKeepsState,  \* TRUE: main. FALSE: a respawn on the same start generation clears the marker (SE-208's kind)
-    SwapFailRestores    \* TRUE: main since SE-2418 (PR 348): a swap that fails after authorizing the
+    SwapFailRestores,   \* TRUE: main since SE-2418 (PR 348): a swap that fails after authorizing the
                         \* candidate puts the previous authorization back. FALSE: before it.
+    Region,             \* the nodes of a region host (SE-2197), a subset of Nodes; {} for one host
+    RegionDown,         \* TRUE: the region host never starts its nodes (down, unreachable, broken)
+    RegionGrace         \* TRUE: main since SE-2663: a managed start serves without the region host's
+                        \* nodes once its start grace has passed. FALSE: before it, every slot had to serve.
 
 VARIABLES
     reg,        \* Registry state in the Gateway's memory
@@ -124,6 +128,7 @@ Drop(n, P) ==
 \* The executor spawns a wanted node. GatewayRegistry.NodePlan: slots are Wanted until a stop.
 NodeStart(n) ==
     /\ gwUp /\ ~up[n] /\ goal = "on" /\ reg.phase \in {"Boot", "Serving"}
+    /\ ~(RegionDown /\ n \in Region)
     /\ up' = [up EXCEPT ![n] = TRUE]
     /\ UNCHANGED <<reg, disk, gwUp, flow, hb, nep, hung, live, ver, frozen, goal, sw, hostGen,
                    hostRecover, cnt, hist>>
@@ -141,9 +146,13 @@ NodeRegister(n) ==
     /\ UNCHANGED <<gwUp, flow, up, hung, live, ver, frozen, goal, sw, hostGen, hostRecover, cnt, hist>>
 
 \* GatewayRegistry.AdvanceManagedReadiness: every slot's node is registered, Active and proven ready.
+\* SE-2663 (ManagedStartServes): a region host's nodes only until its start grace has passed. The grace is
+\* time, which the model does not have, so it may have passed at any step; one node that serves is still needed.
+Ready(n) == Registered(n) /\ reg.node[n].st = "Active" /\ n \in hb
 ManagedServing ==
     /\ gwUp /\ Managed /\ reg.phase = "Boot"
-    /\ \A n \in Nodes : Registered(n) /\ reg.node[n].st = "Active" /\ n \in hb
+    /\ \A n \in Nodes : Ready(n) \/ (RegionGrace /\ n \in Region)
+    /\ \E n \in Nodes \ Region : Ready(n)
     /\ Persist([reg EXCEPT !.phase = "Serving"])
     /\ UNCHANGED <<gwUp, flow, hb, nodeVars, goal, sw, hostGen, hostRecover, cnt, hist>>
 

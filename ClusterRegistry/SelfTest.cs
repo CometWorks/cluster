@@ -258,6 +258,8 @@ internal static partial class SelfTest
         ("multi-region-external", TestMultiRegionExternal),
         ("region-link-loss", TestRegionLinkLoss),
         ("region-link-loss-gateway", TestRegionLinkLossGateway),
+        ("region-start-grace", TestRegionStartGrace), // SE-2663
+        ("region-late-host-fenced", TestRegionLateHostFenced), // SE-2663
         ("region-relay-rejoin", TestRegionRelayRejoin),
         ("region-relay-hold-sessions", TestRegionRelayHoldSessions),
         ("region-link-continuation", TestRegionLinkContinuation),
