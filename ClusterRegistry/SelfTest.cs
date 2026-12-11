@@ -443,6 +443,8 @@ internal static partial class SelfTest
         ("global-retention", TestGlobalRetention),
         ("copy-trim", TestCopyTrim),
         ("voxel-catalog", TestVoxelCatalog),
+        ("voxel-journal-new-authority", TestVoxelJournalNewAuthority), // SE-2123
+        ("voxel-catalog-report", TestVoxelCatalogReport), // SE-2123, SE-2393
         ("world-authority-shutdown", TestWorldAuthorityShutdown),
         ("global-save-stands-without-authority", TestGlobalSaveStandsWithoutAuthority),
         ("simulation-stall", TestSimulationStall),
