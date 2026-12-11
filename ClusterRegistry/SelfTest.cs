@@ -500,6 +500,7 @@ internal static partial class SelfTest
         ("offline-directed-while-behind", TestOfflineDirectedWhileBehind),
         ("remote-use", TestRemoteUse),
         ("npc-census", TestNpcCensus),
+        ("partition-at", TestPartitionAt),
         ("partition-cost-bridge", TestPartitionCostBridge),
         ("offline-grids", TestOfflineGrids),
         ("drain-offline", TestDrainOffline),

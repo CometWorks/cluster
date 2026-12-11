@@ -355,6 +355,46 @@ internal static partial class SelfTest
                     .GetProperty("offline")
                     .GetBoolean()
             );
+            // partitionAt=v1: query scope; 400 on a bad coordinate, 503 before a complete report pass, then row 17.
+            Assert(
+                Request("/capabilities")
+                    .Json.GetProperty("data")
+                    .GetProperty("features")
+                    .GetProperty("partitionAt")
+                    .GetString() == "v1"
+            );
+            foreach (
+                string invalid in new[]
+                {
+                    "x=0&y=0",
+                    "x=0&y=NaN&z=0",
+                    "x=1e999&y=0&z=0",
+                    "x=1e200&y=0&z=0",
+                }
+            )
+                Assert(Request("/partitions/at?" + invalid).Status == 400);
+            Assert(Request("/partitions/at?x=0&y=0&z=0").Status == 503);
+            typeof(DirectGateway)
+                .GetProperty("_lastPartitionReports", flags)!
+                .SetValue(gateway, (DateTime.UtcNow, Array.Empty<(string, PartitionReport)>()));
+            var at = Request("/partitions/at?x=0.5&y=0&z=0");
+            Assert(
+                at.Status == 200
+                    && at.Json.GetProperty("data").GetProperty("partition").GetUInt64() == 17
+                    && at.Json.GetProperty("data").GetProperty("covered").GetBoolean()
+                    && at.Json.GetProperty("data").GetProperty("offline").GetBoolean()
+                    // Partition 18 is live and was never in a pass: no known position.
+                    && !at.Json.GetProperty("data").GetProperty("complete").GetBoolean()
+            );
+            typeof(DirectGateway)
+                .GetField("_missingReports", flags)!
+                .SetValue(gateway, "no partition report from two");
+            Assert(
+                Request("/partitions/at?x=0&y=0&z=0")
+                    .Json.GetProperty("data")
+                    .GetProperty("partial")
+                    .GetString() == "no partition report from two"
+            );
             var before = JsonSerializer.Serialize(registry.OfflineRow(17));
             Assert(Request("/offline/details?node=one&partition=17").Status == 200);
             Assert(

@@ -48,3 +48,8 @@ the primary one with `[lobby-spawn]` in its Custom Data. See `Docs/Gateway/Lobby
 Package `0.18.0` adds `RollState.RolledBack` and `RollState.Confirmed`, `RollStatus.Back` and `RollStatus.From`, and
 capability `rollBack=v1`: `POST /admin/v1/roll/rollback` rolls a recorded round back, `POST /admin/v1/roll/confirm`
 makes the rolled candidate the deployment's revision (SE-2097).
+
+Package `0.19.0` adds capability `partitionAt=v1`: `PartitionAtPosition` for `GET /admin/v1/partitions/at?x=&y=&z=`,
+the partition (online or offline) whose envelope holds a world position, or the nearest one, with its
+node, the distance to the envelope, whether the occupancy it searched is complete, and why the newest report pass was
+partial. See `Docs/Gateway/AdminAPI.md` "Partition at a position".
