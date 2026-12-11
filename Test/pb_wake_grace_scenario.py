@@ -41,7 +41,7 @@ import bench as bench_module  # noqa: E402
 from cluster import ClusterError  # noqa: E402
 from pb_offline_scenario import set_offline  # noqa: E402
 from scenarios_ai import _post_json  # noqa: E402
-from scenarios_pb_worker import NODES, log_text, partition_of  # noqa: E402
+from scenarios_pb_worker import NODES, partition_of  # noqa: E402
 from scenarios_wa import _founder  # noqa: E402
 
 pbq.CONFIG = pbq.CONFIG.replace(
@@ -116,17 +116,29 @@ class GraceRig(pbq.Rig):
 
 
 class Logs:
-    """What the nodes logged since the last mark"""
+    """What the nodes logged since the last mark, file by file (the files log_text reads)"""
 
     def __init__(self, bench):
         self.bench = bench
         self.mark()
 
+    def files(self, node: str) -> list[Path]:
+        root = self.bench.run_root
+        return [*(root / f"{node}-data").glob("SpaceEngineersDedicated_*.log"), root / f"{node}.log"]
+
     def mark(self) -> None:
-        self.start = {node: len(log_text(self.bench, node)) for node in NODES}
+        self.start = {path: path.stat().st_size for node in NODES for path in self.files(node) if path.is_file()}
 
     def since(self) -> dict[str, str]:
-        return {node: log_text(self.bench, node)[self.start[node] :] for node in NODES}
+        texts = {}
+        for node in NODES:
+            texts[node] = ""
+            for path in self.files(node):
+                if path.is_file():
+                    with open(path, "rb") as f:
+                        f.seek(self.start.get(path, 0))
+                        texts[node] += f.read().decode(errors="replace")
+        return texts
 
 
 def grace_runs(texts: dict[str, str]) -> dict[str, list[tuple[str, float, int]]]:
