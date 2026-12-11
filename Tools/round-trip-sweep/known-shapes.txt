@@ -3,3 +3,5 @@
 # when its fix ships, so a regression shows as NEW again.
 SE-2654 ^EntityBase/CubeBlocks/CubeBlock/Capacity: N != N$
 SE-2655 /ProjectedGrids/.*: -N != external$
+SE-2685 ^EntityBase/CubeBlocks/CubeBlock/ComponentContainer/Components/ComponentData\[\d+\]/Component/Items/InventoryItem\[\d+\]/Amount: N != N$
+SE-2686 ^EntityBase/CubeBlocks/CubeBlock/IsCountingDown: true != false$
