@@ -3657,10 +3657,10 @@ def p1_wa_heap_forced(bench) -> None:
     forced = re.compile(r"heap watch: managed heap (\d+) MB counted, (\d+) MB live after a full collection \((\d+) ms\)")
 
     def leg(name: str, recent: str) -> dict:
+        start = len(log.read_text(errors="replace").splitlines())  # before the switch: the old rule acts at once
         bench.record(f"config-{name}", bench.cluster.handover_config(
             {"wa.heapDumpMb": "1024", "wa.heapLimitMb": "0", "wa.heapRecentSeconds": recent}))
         time.sleep(3)  # the WA pulls the change within a second
-        start = len(log.read_text(errors="replace").splitlines())
         counted, ends = [], time.time() + leg_seconds
         while time.time() < ends:
             answer = _try(bench, "wa-1", "/test-heap-churn?mb=200&slots=2", method="POST", timeout=60) or {}
