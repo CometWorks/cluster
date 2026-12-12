@@ -414,16 +414,21 @@ def p2_vox_compact_catchup(bench) -> None:
     bench.check("on: the missed run starts within seconds and cuts the asteroid's journal", emptied and bool(runs),
                 json.dumps({"runs": runs, "tail": on_lines[-10:]})[:1500])
 
+    old = _log(bench, "wa-1")
     bench.cluster.restart_node("wa-1")
     bench.cluster.wait_ready(nodes=["wa-1"])
-    mark = len(_log(bench, "wa-1"))
     time.sleep(45)
-    restart_lines = _log(bench, "wa-1")[mark:]
+    # The restarted WA writes its log anew; were it appended, only the lines after the restart count.
+    restart_lines = _log(bench, "wa-1")
+    if restart_lines[: len(old)] == old:
+        restart_lines = restart_lines[len(old):]
     nexts = [line for line in restart_lines if "voxel_compact next=" in line]
     again = [line for line in restart_lines if "voxel_compact start=true" in line]
     bench.record("restart", {"next": nexts, "runs": again})
-    kept = any("last=-" not in line for line in nexts)
-    bench.check("restart: the WA read the last run's time back (last= in its schedule line)", kept, "\n".join(nexts))
+    kept = bool(nexts) and all("last=-" not in line and "next=" + datetime.now(timezone.utc).strftime("%Y-%m-%d") not in line
+                               for line in nexts)
+    bench.check("restart: the WA read the last run's time back (last= in its schedule line) and schedules the next day",
+                kept, "\n".join(nexts))
     bench.check("restart: the WA did not run the compaction again after its restart", not again, "\n".join(again))
     bench.exercised(entriesBefore=before["entries"], bytesBefore=before["retainedBytes"], missedAt=passed,
                     runs=len(runs))

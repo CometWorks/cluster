@@ -11,6 +11,8 @@ internal static class HeapHoldRoutes
 {
     private const int ChunkMb = 256;
     private static readonly List<byte[]> Held = new();
+    private static readonly List<byte[]>[] Ring = new List<byte[]>[8];
+    private static long RingNext;
 
     public static void Register()
     {
@@ -31,24 +33,33 @@ internal static class HeapHoldRoutes
                 TestRoutes.Json(context, 200, new { heldMb = mb, heapMb });
             }
         );
-        // POST /test-heap-garbage?mb= - SE-2726: allocate `mb` MB in 64 MB arrays and drop them at once, so the counted heap
-        // passes a mark while the live heap stays under it; answers the counted heap after it.
+
+        // POST /test-heap-churn?mb=&slots= - SE-2726: allocate `mb` MB in 64 KB arrays into the next of `slots` ring
+        // slots, dropping what that slot held. Each batch lives through a few collections, so it is promoted and dies
+        // in gen2, where only a full collection frees it: the counted heap runs far above the live heap, as on the
+        // World Authority. mb=0 drops every slot. Answers the counted heap after it.
         TestRoutes.Add(
             "POST",
-            "/test-heap-garbage",
+            "/test-heap-churn",
             context =>
             {
                 long mb = TestRoutes.Long(context, "mb");
-                if (mb is <= 0 or > 65536)
+                long slots = TestRoutes.Long(context, "slots");
+                if (mb is < 0 or > 4096 || slots is < 1 or > 8)
                     throw new ArgumentOutOfRangeException("mb");
-                long kept = 0;
-                for (long left = mb; left > 0; left -= 64)
-                    kept += new byte[(int)Math.Min(left, 64) << 20].Length;
-                TestRoutes.Json(
-                    context,
-                    200,
-                    new { garbageMb = kept >> 20, heapMb = GC.GetTotalMemory(false) >> 20 }
-                );
+                lock (Ring)
+                {
+                    if (mb == 0)
+                        Array.Clear(Ring, 0, Ring.Length);
+                    else
+                    {
+                        var batch = new List<byte[]>((int)(mb * 16));
+                        for (long i = 0; i < mb * 16; i++)
+                            batch.Add(new byte[64 << 10]);
+                        Ring[RingNext++ % slots] = batch;
+                    }
+                }
+                TestRoutes.Json(context, 200, new { heapMb = GC.GetTotalMemory(false) >> 20 });
             }
         );
     }

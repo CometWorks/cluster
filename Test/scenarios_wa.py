@@ -3641,7 +3641,8 @@ def p1_wa_heap_limit(bench) -> None:
 def p1_wa_heap_forced(bench) -> None:
     """SE-2726: the live Octahedron WA held 9.8 GB, counted 12.3-13.5 GB, and its heap watch forced a 0.5-1.3 s compacting
     collection every 30 s that always ended under wa.heapDumpMb. Here the WA's counted heap is pushed past a 1024 MB mark
-    with garbage (``/test-heap-garbage`` every 2 s) while its live heap stays far under it, for
+    with gen2 garbage (``/test-heap-churn``: 200 MB every 2 s in two ring slots, so at most 400 MB of it is live) while
+    its live heap stays under it, for
     ``SE2726_LEG_SECONDS`` (default 150) per leg. Leg ``before``: wa.heapRecentSeconds 0, the old rule. Leg ``after``:
     the default 300, where a recent full collection answers. Counted: the forced collections the WA logged and their
     pauses. Neither leg may write a dump, since the live heap never reaches the mark."""
@@ -3661,7 +3662,7 @@ def p1_wa_heap_forced(bench) -> None:
         start = len(log.read_text(errors="replace").splitlines())
         counted, ends = [], time.time() + leg_seconds
         while time.time() < ends:
-            answer = _try(bench, "wa-1", "/test-heap-garbage?mb=1536", method="POST", timeout=60) or {}
+            answer = _try(bench, "wa-1", "/test-heap-churn?mb=200&slots=2", method="POST", timeout=60) or {}
             counted.append(answer.get("heapMb"))
             time.sleep(2)
         lines = log.read_text(errors="replace").splitlines()[start:]
@@ -3677,6 +3678,7 @@ def p1_wa_heap_forced(bench) -> None:
 
     before = leg("before", "0")
     after = leg("after", "300")
+    _try(bench, "wa-1", "/test-heap-churn?mb=0&slots=1", method="POST")
     bench.check(f"[INFO] before (wa.heapRecentSeconds 0): {before['forced']} forced collections in {leg_seconds} s, "
                 f"pauses {before['forcedPauseMs']} ms; after (300): {after['forced']}, pauses {after['forcedPauseMs']} ms",
                 True, json.dumps({"before": before, "after": after}))
