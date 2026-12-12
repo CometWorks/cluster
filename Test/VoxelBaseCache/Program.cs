@@ -34,3 +34,73 @@ finally
 {
     root.Delete(true);
 }
+
+var downloads = new VoxelBaseDownloads();
+int active = 0;
+using var ready = new CountdownEvent(VoxelBaseDownloads.Limit);
+using var resume = new ManualResetEventSlim();
+bool Hold()
+{
+    if (Interlocked.Increment(ref active) > VoxelBaseDownloads.Limit)
+        throw new Exception("More than four downloads in flight");
+    if (!ready.IsSet)
+        ready.Signal();
+    if (!resume.Wait(TimeSpan.FromSeconds(10)))
+        throw new TimeoutException("Download held too long");
+    Interlocked.Decrement(ref active);
+    return true;
+}
+
+var transfers = Enumerable
+    .Range(0, 12)
+    .Select(i =>
+        Task.Factory.StartNew(
+            () => downloads.Install($"map-{i}", "hash", Hold),
+            TaskCreationOptions.LongRunning
+        )
+    )
+    .ToArray();
+if (!ready.Wait(TimeSpan.FromSeconds(10)))
+    throw new Exception("The first four downloads could not run together");
+resume.Set();
+Task.WaitAll(transfers);
+
+using var started = new ManualResetEventSlim();
+resume.Reset();
+var first = Task.Run(() =>
+    downloads.Install(
+        "moon-1",
+        "hash",
+        () =>
+        {
+            started.Set();
+            return resume.Wait(TimeSpan.FromSeconds(10));
+        }
+    )
+);
+if (!started.Wait(TimeSpan.FromSeconds(10)))
+    throw new Exception("The prefetch never started");
+bool joined = false;
+var load = new Thread(() => joined = downloads.Install("moon-1", "hash", () => false));
+load.Start();
+if (
+    !SpinWait.SpinUntil(
+        () => load.ThreadState.HasFlag(ThreadState.WaitSleepJoin),
+        TimeSpan.FromSeconds(5)
+    )
+)
+    throw new Exception("World loading did not join the prefetch");
+if (downloads.Install("moon-1", "other", () => false))
+    throw new Exception("Joined a different checksum");
+resume.Set();
+load.Join();
+if (!first.Result || !joined || downloads.Install("moon-1", "hash", () => false))
+    throw new Exception("Incorrect shared download result");
+try
+{
+    downloads.Install("moon-1", "hash", () => throw new IOException());
+}
+catch (IOException) { }
+if (!downloads.Install("moon-1", "hash", () => true))
+    throw new Exception("A failed prefetch prevented a retry");
+Console.WriteLine("PASS bounded downloads, shared install, changed checksum and retry");

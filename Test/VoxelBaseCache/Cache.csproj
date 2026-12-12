@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Shared/Cluster/VoxelBaseCache.cs" />
+    <Compile Include="../../Shared/Cluster/VoxelBaseDownloads.cs" />
   </ItemGroup>
 </Project>
