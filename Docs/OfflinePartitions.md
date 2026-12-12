@@ -131,6 +131,13 @@ fingerprint before evaluating a profile. Definitions, mod bytes, game version, u
 rates, session multipliers and relevant environment inputs fence the model. A mismatch skips
 compensation with an explicit diagnostic. Source files are immutable.
 
+Before loading a claim, the node waits for a new World Authority journal snapshot for the tracked
+voxel storages around the saved bounds. The snapshot must have no pending append for those storages,
+and the node must have applied the reported tail. The claim stays in the queue while the game thread
+applies edits. An operator restore or quarantine repair waits on the control thread instead. After
+`voxel.fenceSeconds` (default 5), the load proceeds and logs `voxel_recovery_fence` with `met=False`.
+Zero disables the wait. An edit still in the dead node's outbox is beyond this fence.
+
 The model runs on detached profile state. Builder writes are prepared and validated as a transaction
 per group, including inventory stock identity, mass/volume bounds and retained item metadata/IDs. An
 apply failure leaves that group's builders untouched. A crash before the new-generation save reloads
