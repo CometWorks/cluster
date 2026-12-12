@@ -1529,7 +1529,9 @@ internal sealed class PartitionManager
             if (steamId == 0)
                 continue;
             pcu ??= new Dictionary<ulong, long>();
-            pcu[steamId] = pcu.TryGetValue(steamId, out long sum) ? sum + grid.BlocksPCU : grid.BlocksPCU;
+            pcu[steamId] = pcu.TryGetValue(steamId, out long sum)
+                ? sum + grid.BlocksPCU
+                : grid.BlocksPCU;
         }
         string json =
             pcu == null
@@ -1539,7 +1541,9 @@ internal sealed class PartitionManager
                     pcu.OrderByDescending(x => x.Value)
                         .ThenBy(x => x.Key)
                         .Take(4)
-                        .Select(x => string.Format(CultureInfo.InvariantCulture, "[{0},{1}]", x.Key, x.Value))
+                        .Select(x =>
+                            string.Format(CultureInfo.InvariantCulture, "[{0},{1}]", x.Key, x.Value)
+                        )
                 );
         m_owners[partition.Id] = (now, json);
         return json;
@@ -1641,10 +1645,11 @@ internal sealed class PartitionManager
             Vector3 velocity = partition.Fast
                 ? Vector3.Zero
                 : entity.Physics?.LinearVelocity ?? Vector3.Zero;
+            // SE-2728: the ninth value is 1 for a loose member (see IsLoose), which keeps no voxel from its reset.
             rows.Add(
                 string.Format(
                     CultureInfo.InvariantCulture,
-                    "[{0:R},{1:R},{2:R},{3:R},{4:R},{5:R},{6:R},{7:R}]",
+                    "[{0:R},{1:R},{2:R},{3:R},{4:R},{5:R},{6:R},{7:R},{8}]",
                     sphere.Center.X,
                     sphere.Center.Y,
                     sphere.Center.Z,
@@ -1652,7 +1657,8 @@ internal sealed class PartitionManager
                     velocity.Length(),
                     velocity.X,
                     velocity.Y,
-                    velocity.Z
+                    velocity.Z,
+                    IsLoose(entity) ? 1 : 0
                 )
             );
         }
@@ -1952,6 +1958,14 @@ internal sealed class PartitionManager
     // Local fallback only (the registry allocator installed by SetAllocator is primary): the node's
     // current EntityId range index is unique cluster-wide, so ids minted under it cannot collide.
     private ulong NewId() => ((ulong)m_rangeIndex() << EntityIdAllocator.RangeBits) | m_nextId++;
+
+    /// <summary>
+    /// SE-2728: a member the voxel reset neither waits for nor keeps: loose ore, stone, components and items
+    /// (floating objects), which the reset removes, and meteors and missiles, which are gone in seconds. A
+    /// character's dropped inventory bag is not loose: it holds what a dead player comes back for.
+    /// </summary>
+    internal static bool IsLoose(MyEntity entity) =>
+        entity is MyFloatingObject or MyMeteor or MyMissile;
 
     private static bool IsMember(MyEntity entity) =>
         entity.Save

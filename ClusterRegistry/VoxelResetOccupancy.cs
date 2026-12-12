@@ -76,6 +76,12 @@ internal sealed record VoxelResetOccupancy(
             ];
     }
 
+    /// <summary>SE-2728: the rows that keep a voxel from its reset. A loose member (a node's ninth value 1: loose ore,
+    /// stone or items, a meteor, a missile) does not; the node that holds it removes the floating ones when the reset
+    /// reaches it. Occupants keep every row: partitionAt places loose members too.</summary>
+    internal static IEnumerable<double[]> Blocking(double[][] rows) =>
+        rows.Where(x => x.Length < 9 || x[8] == 0);
+
     internal static VoxelResetOccupancy Build(
         DateTime now,
         (DateTime At, (string Node, PartitionReport Report)[] Reports)? pass,
@@ -106,7 +112,7 @@ internal sealed record VoxelResetOccupancy(
         {
             known.Add(partition.Id);
             double[][] rows = Rows(partition);
-            spheres.AddRange(rows);
+            spheres.AddRange(Blocking(rows));
             occupants.Add(
                 new(
                     partition.Id,
@@ -131,7 +137,7 @@ internal sealed record VoxelResetOccupancy(
                     [
                         [row.X, row.Y, row.Z, row.Radius],
                     ];
-            spheres.AddRange(rows);
+            spheres.AddRange(Blocking(rows));
             if (unlisted)
                 occupants.Add(new(row.Partition, null, true, rows, null, false));
             memory.LastSpheres[row.Partition] = rows;
@@ -149,7 +155,7 @@ internal sealed record VoxelResetOccupancy(
                 continue;
             if (memory.LastSpheres.TryGetValue(live.Id, out double[][]? last))
             {
-                spheres.AddRange(last);
+                spheres.AddRange(Blocking(last));
                 occupants.Add(
                     new(
                         live.Id,

@@ -2468,7 +2468,18 @@ internal sealed partial class VoxelJournalService
                 {
                     DeleteEdits(voxel, entry.Min, entry.Max);
                     if (!replaying && !ClusterRuntime.IsWorldAuthority)
+                    {
                         voxel.ClusterBroadcastReset(entry.Min, entry.Max);
+                        int size = VoxelResetPolicy.CubeSize;
+                        VoxelResetService.RemoveLoose(
+                            voxel,
+                            VoxelResetPolicy.CubeKey(
+                                entry.Min.X / size,
+                                entry.Min.Y / size,
+                                entry.Min.Z / size
+                            )
+                        );
+                    }
                 }
                 else
                 {
