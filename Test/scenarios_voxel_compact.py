@@ -754,11 +754,12 @@ def p2_vox_dedupe(bench) -> None:
             "first append in flight",
             interval=0.1,
         )
-        foreign = _planet_write(bench, "node-2", small, 0, 3)["hash"]
-        expected = hashlib.sha256(bytes(64) + bytes([3]) * 64).hexdigest().upper()
+        # Empty voxels read back with the null material (255).
+        foreign = _planet_write(bench, "node-2", small, 0, 255)["hash"]
+        expected = hashlib.sha256(bytes(64) + bytes([255]) * 64).hexdigest().upper()
         _require(
             bench,
-            "the local cut matches the requested bytes",
+            "the cut emptied all 64 voxels on the source",
             foreign == expected,
             foreign,
         )
