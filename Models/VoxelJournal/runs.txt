@@ -8,3 +8,5 @@ FixedCrash.cfg VoxelJournal.tla pass ci
 DirtyCaptureBase.cfg DirtyCapture.tla violates:CutRetained ci
 DirtyCaptureFixed.cfg DirtyCapture.tla pass ci
 DirtyCaptureEcho.cfg DirtyCapture.tla violates:CutRetained ci
+DirtyMergeBase.cfg DirtyMerge.tla violates:ForeignRetained ci
+DirtyMergeFixed.cfg DirtyMerge.tla pass ci
