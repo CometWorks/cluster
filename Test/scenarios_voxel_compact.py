@@ -457,7 +457,15 @@ def p2_vox_compact_catchup(bench) -> None:
                     runs=len(runs))
 
 
+def p2_vox_regenerate(bench):
+    """Regenerate an asteroid after the WA has compacted and truncated all of its edits."""
+    from bench_t0367 import check
+
+    check(bench, compact=True)
+
+
 SCENARIOS_VOXEL_COMPACT = {
+    "P2-VOX-REGENERATE": (p2_vox_regenerate, "Reinstall the catalogued base when a mined asteroid regenerates", "2"),
     "P2-VOX-COMPACT": (p2_vox_compact, "SE-1893: the scheduled compaction waits for a replaying node, cuts the journal and a fresh node starts from the base", "2"),
     "P2-VOX-COMPACT-PLANET": (p2_vox_compact_planet, "SE-1893: the WA compacts an edited EarthLike and a fresh node loads the planet from the base", "2"),
     "P2-VOX-COMPACT-CATCHUP": (p2_vox_compact_catchup, "SE-2726: a daily compaction the WA missed starts once it is "
