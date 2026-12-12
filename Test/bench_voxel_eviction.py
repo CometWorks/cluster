@@ -3,14 +3,19 @@
 Default: rely on the cluster to replicate and reinstall the edit. With the journal
 disabled, CLUSTER_EVICTION_RESTORE=manual instead tests the engine alone. The rig
 copies the writer's uniform cut into each pristine replica in that mode.
+CLUSTER_EVICTION_RESTORE=pair uses a local holder and a partition_terrain.py
+peer on CLUSTER_TERRAIN_SOCKET. Use a fresh output directory and peer database
+with CLUSTER_TEST_TERRAIN_FORMAT=partition-v1 for that run.
 CLUSTER_EVICTION_CLIENT=1 adds one headless client and uses Octahedron's distances.
 """
 
 import base64
 import hashlib
 import os
+import socket
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import quote
 
@@ -31,7 +36,10 @@ from bench_t0367 import (
     require,
     track,
 )
+from partition_terrain import Holder, Pair, Peer, encode
+from scenarios_core import _nodes
 from scenarios_ext import _procedural_template
+from scenarios_planet import _query
 
 SIDE = 8
 CHANNELS = ("content", "material")
@@ -59,8 +67,20 @@ def cut_box(pristine):
 
 def check(bench):
     mode = os.environ.get("CLUSTER_EVICTION_RESTORE", "auto")
-    if mode not in ("auto", "manual"):
-        raise ValueError("Expected auto or manual")
+    if mode in ("auto", "manual"):
+        return scenario(bench, mode)
+    if mode != "pair":
+        raise ValueError("Expected auto, manual or pair")
+    if os.environ.get("CLUSTER_TEST_TERRAIN_FORMAT") != "partition-v1":
+        raise ValueError("The pair needs a disposable partition-v1 world")
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(30)
+        sock.connect(os.environ["CLUSTER_TERRAIN_SOCKET"])
+        with sock.makefile("rwb") as stream:
+            scenario(bench, mode, Peer(stream))
+
+
+def scenario(bench, mode, peer=None):
     bench.exercised(restore=mode)
     bench.cluster.config.world_template = _procedural_template(bench)
     client = os.environ.get("CLUSTER_EVICTION_CLIENT") == "1"
@@ -70,6 +90,16 @@ def check(bench):
         set_distances(bench.cluster.config.world_template)
     bench.start_cluster(nodes=[WRITER, REPLICA, "wa-1"])
     bench.cluster.post("/automatic/pause")
+    if peer:
+        roles = {
+            n: node(bench, n, "/test-terrain-mode") for n in (WRITER, REPLICA, "wa-1")
+        }
+        bench.record("terrain-mode", roles)
+        require(
+            bench,
+            "all three roles have the journal off",
+            all(not r["journal"] for r in roles.values()),
+        )
     track(bench, WRITER, POINT, SEARCH_RADIUS, "track-writer")
     found = poll(
         lambda: [
@@ -130,6 +160,9 @@ def check(bench):
         raw = node(bench, role, f"/voxel-test-dump?storage={name}&{box}")
         return {key: base64.b64decode(raw[key], validate=True) for key in CHANNELS}
 
+    def planes(data):
+        return data["content"] + data["material"]
+
     pristine = sample(WRITER)
     edited = cut_box(pristine)
     bench.record(
@@ -141,14 +174,46 @@ def check(bench):
         all(edited[k] != pristine[k] for k in CHANNELS),
     )
     require(bench, "the reader agrees before the cut", sample(REPLICA) == pristine)
-    node(bench, WRITER, write + "&content=0&material=255", "POST")
-    captured = sample(WRITER)
-    require(
-        bench,
-        "the writer cleared only the intended samples",
-        captured == edited,
-        str(digest(captured)),
-    )
+    corner = [v - 1 for v in low]
+    side = SIDE + 2
+
+    def cut():
+        node(bench, WRITER, write + "&content=0&material=255", "POST")
+        captured = sample(WRITER)
+        require(
+            bench,
+            "the writer cleared only the intended samples",
+            captured == edited,
+            str(digest(captured)),
+        )
+        return captured
+
+    if peer:
+        # The fixture has no ships. Name the simulated partition explicitly.
+        owner = ["synthetic-rock", WRITER]
+        template = bench.cluster.config.world_template
+        world = hashlib.sha256(
+            b"".join(
+                (template / file).read_bytes()
+                for file in ("Sandbox.sbc", "Sandbox_config.sbc")
+            )
+        ).hexdigest()
+        local = Holder(bench.dir / "holder.db")
+        with closing(local.db):
+            pair = Pair(local, peer)
+            pair.claim(world, storage, corner, side, owner, planes(pristine))
+            pair.install(owner, planes(pristine), lambda _: planes(sample(WRITER)))
+            cut_start = time.monotonic()
+            captured = cut()
+            committed = pair.change(
+                owner, "edit", source=planes(pristine), edited=planes(captured)
+            )
+            bench.exercised(
+                editToCommitMs=(time.monotonic() - cut_start) * 1000, manifest=committed
+            )
+            bench.record("terrain-manifest", pair.current)
+    else:
+        captured = cut()
 
     def moved():
         hit = surface(WRITER, origin)
@@ -162,7 +227,39 @@ def check(bench):
     require(bench, "the first collision moved at least a meter into the cut", after)
     bench.record("cut-surface", after)
 
+    def restore(stage):
+        source = sample(REPLICA)
+        require(bench, f"{stage} starts pristine", source == pristine)
+        local_copy = Holder(bench.dir / "holder.db")
+        with closing(local_copy.db):
+            # Prefer the other host on the second visit. Both heads must still agree.
+            reader = (
+                Pair(local_copy, peer)
+                if stage == "replicated"
+                else Pair(peer, local_copy)
+            )
+
+            def install(data):
+                if hashlib.sha256(encode(reader.current)).hexdigest() != committed:
+                    raise ValueError("Reader recovered a different revision")
+                count = side**3
+                body = {
+                    key: base64.b64encode(data[i * count : (i + 1) * count]).decode()
+                    for i, key in enumerate(CHANNELS)
+                }
+                bench.cluster.post(
+                    "/cluster/test-terrain-install?" + _query(storage, *corner, side),
+                    base=_nodes(bench)[REPLICA].control,
+                    body=body,
+                )
+                return planes(sample(REPLICA))
+
+            reader.install(REPLICA, planes(source), install)
+
     def verify_reader(stage):
+        if peer:
+            restore(stage)
+
         if mode == "manual":
             require(bench, f"{stage} starts pristine", sample(REPLICA) == pristine)
             # cut_box verified every sample inside the cube is the same pair.
@@ -228,6 +325,8 @@ def check(bench):
     )
     generation_ms = (time.monotonic() - started) * 1000
     ready_ms = verify_reader("restored")
+    if peer:
+        bench.exercised(peerTx=peer.sent, peerRx=peer.received)
     bench.check("the writer still holds the edit", sample(WRITER) == captured)
     bench.exercised(
         asteroid=storage,
@@ -241,10 +340,8 @@ def check(bench):
     if client:
         from voxel_client_range import check_client
 
-        probe = ",".join([storage, *[str(v - 1) for v in low], str(SIDE + 2)])
-        expected = hashlib.sha256(
-            captured["content"] + captured["material"]
-        ).hexdigest()
+        probe = ",".join([storage, *map(str, corner), str(side)])
+        expected = hashlib.sha256(planes(captured)).hexdigest()
         check_client(bench, rock, probe, expected.upper())
 
 
