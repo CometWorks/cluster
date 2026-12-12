@@ -2387,22 +2387,42 @@ internal sealed partial class VoxelJournalService
     {
         string local = LocalBasePath(storage, basis.BaseVersion);
         string directory = Path.GetDirectoryName(local);
-        try
+        if (VoxelBaseCache.Read(local, basis.SizeBytes, basis.Checksum) != null)
+            return local;
+        string shared = VoxelBaseCache.FileName(
+            Environment.GetEnvironmentVariable("CLUSTER_VOXEL_BASE_CACHE"),
+            StorageMap(storage),
+            basis.BaseVersion,
+            basis.Checksum
+        );
+        void Install(byte[] bytes)
         {
-            if (File.Exists(local))
-            {
-                byte[] cached = File.ReadAllBytes(local);
-                if (
-                    cached.LongLength == basis.SizeBytes
-                    && Convert
-                        .ToHexString(SHA256.HashData(cached))
-                        .Equals(basis.Checksum, StringComparison.OrdinalIgnoreCase)
+            Directory.CreateDirectory(directory);
+            string manifest = Path.Combine(directory, "storage-name.txt");
+            if (!File.Exists(manifest))
+                File.WriteAllText(manifest, storage);
+            string temporary = local + "." + Guid.NewGuid().ToString("N");
+            using (
+                FileStream stream = new(
+                    temporary,
+                    FileMode.Create,
+                    FileAccess.Write,
+                    FileShare.None
                 )
-                    return local;
-                File.Delete(local);
+            )
+            {
+                stream.Write(bytes);
+                stream.Flush(true);
             }
+            File.Move(temporary, local, overwrite: true);
         }
-        catch (Exception) { }
+        byte[] hit = VoxelBaseCache.Read(shared, basis.SizeBytes, basis.Checksum);
+        if (hit != null)
+        {
+            Install(hit);
+            Console.WriteLine("[ClusterPlugin] voxel_base cache_hit=true storage=" + storage);
+            return local;
+        }
         using HttpClient direct = ClusterHttp.Client(TimeSpan.FromSeconds(120));
         ClusterRuntime.AuthorizeRegistryClient(direct);
         DateTime deadline = DateTime.UtcNow.AddSeconds(45);
@@ -2458,24 +2478,8 @@ internal sealed partial class VoxelJournalService
                         throw new InvalidDataException(
                             "Fetched voxel base does not match the catalog"
                         );
-                    Directory.CreateDirectory(directory);
-                    string manifest = Path.Combine(directory, "storage-name.txt");
-                    if (!File.Exists(manifest))
-                        File.WriteAllText(manifest, storage);
-                    string temporary = local + ".tmp";
-                    using (
-                        FileStream stream = new(
-                            temporary,
-                            FileMode.Create,
-                            FileAccess.Write,
-                            FileShare.None
-                        )
-                    )
-                    {
-                        stream.Write(bytes);
-                        stream.Flush(true);
-                    }
-                    File.Move(temporary, local, overwrite: true);
+                    Install(bytes);
+                    VoxelBaseCache.Store(shared, bytes);
                     Console.WriteLine(
                         string.Format(
                             CultureInfo.InvariantCulture,

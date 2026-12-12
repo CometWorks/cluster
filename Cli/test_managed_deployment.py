@@ -560,6 +560,10 @@ class ManagedPreparationTest(unittest.TestCase):
                 # Plugin shared storage (T-0256): no CLUSTER_SHARED_ROOT unless the spec names the shared
                 # mount; a relative path is refused.
                 nodes = managed.read_json(Path(results[0]["manifest"]))["nodes"]
+                self.assertEqual(
+                    {str(base / "host-1-run/voxel-base-cache")},
+                    {n["environment"]["CLUSTER_VOXEL_BASE_CACHE"] for n in nodes},
+                )
                 self.assertTrue(all("CLUSTER_SHARED_ROOT" not in n["environment"] for n in nodes))
                 shared_spec = json.loads(json.dumps(spec))
                 shared_spec["sharedStorageRoot"] = str(base / "shared-mount")

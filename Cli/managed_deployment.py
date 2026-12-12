@@ -604,6 +604,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                 "environment": {**environment, **node_gc, "SE_DIRECT_TRANSPORT": "1", "CLUSTER_NODE_ENDPOINT": node["backend"],
                     "CLUSTER_CONTROL_BIND": node["control"].rpartition(":")[0].strip("[]"),
                     "CLUSTER_CONTROL_PORT": str(endpoint(node["control"])), "CLUSTER_NODE_EPOCH": str(node["catalogSlot"]),
+                    "CLUSTER_VOXEL_BASE_CACHE": str(run / "voxel-base-cache"),
                     "CLUSTER_DATA_ROOT": str(slot_dir / "data"), "CLUSTER_PLUGIN_CONFIGURATION": str(destination / config_relative / "canonical.json"),
                     "CLUSTER_PLUGIN_CONFIGURATION_SHA256": digest(canonical),
                     # SE-2155: with two World Authority slots both start as the warm standby; the first one to ask
