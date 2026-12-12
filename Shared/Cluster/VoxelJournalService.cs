@@ -634,6 +634,10 @@ internal sealed partial class VoxelJournalService
                 Convert.ToHexString(SHA256.HashData(content))
                 + Convert.ToHexString(SHA256.HashData(material));
             bool settled = expected != null && hash == expected;
+            // The capture is published after the foreign write. Merged, it keeps both cuts instead of undoing
+            // the foreign one across the whole range.
+            if (overwrite != null)
+                VoxelJournalCoverage.KeepBothCuts(min, max, content, material, overwrite);
             // SE-2263: a handover capture publishes the ranges under the leaving grids now, settled or not.
             bool due =
                 settled

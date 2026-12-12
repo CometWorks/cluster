@@ -147,3 +147,52 @@ if (
 )
     throw new Exception("A stub without a later cover, or a real entry, must not hold the replica");
 Console.WriteLine("PASS stub carries its covering sequence");
+
+// node-1 cut x=0 of its unpublished range 0..3; node-2's write over 1..4 cut x=2 and holds pristine rock elsewhere.
+byte[] localContent = [2, 9, 9, 9];
+byte[] localMaterial = [1, 1, 1, 1];
+var foreignCut = first with
+{
+    Min = new Vector3I(1, 0, 0),
+    Max = new Vector3I(4, 0, 0),
+    Content = [9, 1, 9, 9],
+    Material = [3, 4, 3, 3],
+};
+int taken = VoxelJournalCoverage.KeepBothCuts(
+    Vector3I.Zero,
+    new Vector3I(3, 0, 0),
+    localContent,
+    localMaterial,
+    foreignCut
+);
+if (
+    taken != 1
+    || !localContent.SequenceEqual(new byte[] { 2, 9, 1, 9 })
+    || !localMaterial.SequenceEqual(new byte[] { 1, 1, 4, 1 })
+)
+    throw new Exception("The capture must keep the local cut and the foreign one");
+if (
+    VoxelJournalCoverage.KeepBothCuts(
+        Vector3I.Zero,
+        new Vector3I(3, 0, 0),
+        localContent,
+        localMaterial,
+        marker with
+        {
+            Min = Vector3I.Zero,
+        }
+    ) != 0
+)
+    throw new Exception("A reset marker carries no content to merge");
+var box = first with
+{
+    Min = new Vector3I(1, 1, 1),
+    Max = new Vector3I(2, 2, 2),
+    Content = [9, 9, 9, 9, 9, 9, 9, 0],
+    Material = new byte[8],
+};
+byte[] cube = Enumerable.Repeat((byte)9, 27).ToArray();
+VoxelJournalCoverage.KeepBothCuts(Vector3I.Zero, new Vector3I(2), cube, new byte[27], box);
+if (cube[26] != 0 || cube.Count(value => value == 0) != 1)
+    throw new Exception("The merge must index both boxes in x, y, z order");
+Console.WriteLine("PASS dirty capture keeps the local and the foreign cut");
