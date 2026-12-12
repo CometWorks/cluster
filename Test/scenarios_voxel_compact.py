@@ -35,7 +35,7 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from cluster import wait_until
 from scenarios_planet import _earthlike, planet_template
@@ -374,8 +374,74 @@ def p2_vox_compact_planet(bench) -> None:
                     waMaxFrameMs=measure["waMaxFrameMs"])
 
 
+def p2_vox_compact_catchup(bench) -> None:
+    """SE-2726: Octahedron's daily restart took the WA down from 03:56 to 04:03 CET, so the 04:00 compaction did not run
+    on four of five days and the WA kept 8 GB of voxel journal in memory. The daily time is set two minutes into the
+    past, as if the WA had been down then. ``off`` (voxel.compactCatchUpSeconds 0, the old rule): no run, the journal
+    stays. ``on`` (5 s): the missed run starts and cuts the journal. ``restart``: the WA restarted on its data root keeps
+    the run's time (last-compaction) and does not run again."""
+    bench.start_cluster(nodes=STARTED)
+    bench.cluster.post("/automatic/pause")
+    bench.record("config", _config(bench, COMPACT_OFF))
+    storage, _, _ = _build_journal(bench)
+    before = _journal(bench, storage)
+    bench.record("journal-before", before)
+    _require(bench, "setup: the WA holds journal entries of the asteroid", before["entries"] > 0, json.dumps(before))
+    passed = (datetime.now(timezone.utc) - timedelta(minutes=2)).strftime("%H:%M")
+    daily = {"voxel.compactAt": passed, "voxel.compactTimeZone": "UTC", "voxel.compactEverySeconds": "0",
+             "voxel.compactRetrySeconds": "5"}
+
+    mark = len(_log(bench, "wa-1"))
+    bench.record("config-off", _config(bench, {**daily, "voxel.compactCatchUpSeconds": "0"}))
+    time.sleep(30)
+    off_lines = _log(bench, "wa-1")[mark:]
+    off_runs = [line for line in off_lines if "voxel_compact start=true" in line]
+    off = _journal(bench, storage)
+    bench.record("off", {"runs": off_runs, "journal": off,
+                         "next": [line for line in off_lines if "voxel_compact next=" in line]})
+    bench.check(f"off: with no catch-up the run missed at {passed} UTC waits for the next day (no run in 30 s)",
+                not off_runs and off["entries"] == before["entries"], json.dumps(off))
+
+    mark = len(_log(bench, "wa-1"))
+    bench.record("config-on", _config(bench, {**daily, "voxel.compactCatchUpSeconds": "5"}))
+
+    def cut():
+        rows = _try(lambda: _node(bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=60))
+        return rows is not None and len(rows) == 0
+
+    started = time.time()
+    emptied = bool(_try(lambda: wait_until(cut, 600, "the missed run cuts the journal", interval=3), False))
+    on_lines = _log(bench, "wa-1")[mark:]
+    runs = [_fields(match.group(1)) for line in on_lines if (match := DONE.search(line))]
+    bench.record("on", {"emptiedS": round(time.time() - started, 1), "runs": runs,
+                        "next": [line for line in on_lines if "voxel_compact next=" in line]})
+    bench.check("on: the missed run starts within seconds and cuts the asteroid's journal", emptied and bool(runs),
+                json.dumps({"runs": runs, "tail": on_lines[-10:]})[:1500])
+
+    old = _log(bench, "wa-1")
+    bench.cluster.restart_node("wa-1")
+    bench.cluster.wait_ready(nodes=["wa-1"])
+    time.sleep(45)
+    # The restarted WA writes its log anew; were it appended, only the lines after the restart count.
+    restart_lines = _log(bench, "wa-1")
+    if restart_lines[: len(old)] == old:
+        restart_lines = restart_lines[len(old):]
+    nexts = [line for line in restart_lines if "voxel_compact next=" in line]
+    again = [line for line in restart_lines if "voxel_compact start=true" in line]
+    bench.record("restart", {"next": nexts, "runs": again})
+    kept = bool(nexts) and all("last=-" not in line and "next=" + datetime.now(timezone.utc).strftime("%Y-%m-%d") not in line
+                               for line in nexts)
+    bench.check("restart: the WA read the last run's time back (last= in its schedule line) and schedules the next day",
+                kept, "\n".join(nexts))
+    bench.check("restart: the WA did not run the compaction again after its restart", not again, "\n".join(again))
+    bench.exercised(entriesBefore=before["entries"], bytesBefore=before["retainedBytes"], missedAt=passed,
+                    runs=len(runs))
+
+
 SCENARIOS_VOXEL_COMPACT = {
     "P2-VOX-COMPACT": (p2_vox_compact, "SE-1893: the scheduled compaction waits for a replaying node, cuts the journal and a fresh node starts from the base", "2"),
     "P2-VOX-COMPACT-PLANET": (p2_vox_compact_planet, "SE-1893: the WA compacts an edited EarthLike and a fresh node loads the planet from the base", "2"),
+    "P2-VOX-COMPACT-CATCHUP": (p2_vox_compact_catchup, "SE-2726: a daily compaction the WA missed starts once it is "
+                               "back, and a restart keeps the last run's time", "2"),
     "P2-VOX-RESET-SUPERSEDE": (p2_vox_reset_supersede, "SE-1893: a voxel reset turns the entries it overwrites into stubs; a fresh node replays to the reset content", "2"),
 }
