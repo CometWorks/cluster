@@ -532,6 +532,8 @@ internal sealed partial class VoxelJournalService
                 Vector3I mergedMax = Vector3I.Max(candidate.Max, max);
                 if (Volume(mergedMin, mergedMax) > MaxDirtyVoxels)
                     continue;
+                if (candidate.Min != mergedMin || candidate.Max != mergedMax)
+                    candidate.PublishedHash = null;
                 candidate.Min = mergedMin;
                 candidate.Max = mergedMax;
                 candidate.Flags |= flags;
@@ -580,7 +582,8 @@ internal sealed partial class VoxelJournalService
             Vector3I min,
                 max;
             MyStorageDataTypeFlags flags;
-            string expected;
+            string expected,
+                published;
             int ticks;
             // The notification can arrive on a worker thread, so read the range's identity under the lock and
             // verify it is still the same afterwards: a union that lands mid-read must not be retired away.
@@ -590,6 +593,7 @@ internal sealed partial class VoxelJournalService
                 max = dirty.Max;
                 flags = dirty.Flags;
                 expected = dirty.Hash;
+                published = dirty.PublishedHash;
                 ticks = dirty.Ticks;
             }
             voxel.Storage.ClampVoxelCoord(ref min);
@@ -605,11 +609,31 @@ internal sealed partial class VoxelJournalService
                 + Convert.ToHexString(SHA256.HashData(material));
             bool settled = expected != null && hash == expected;
             // SE-2263: a handover capture publishes the ranges under the leaving grids now, settled or not.
-            bool publish =
+            bool due =
                 settled
                 || ticks >= MaxDirtyTicks
                 || count >= MaxDirtyVoxels
                 || force?.Contains(storage) == true;
+            // A forced snapshot may already have won a sequence. Repeating it under
+            // another id could overwrite a later edit from a different node.
+            if (due && hash != published)
+            {
+                var entry = new VoxelJournalCodec.Entry(
+                    Guid.NewGuid(),
+                    ClusterRuntime.AuthorityGeneration,
+                    0,
+                    storage,
+                    min,
+                    max,
+                    flags,
+                    content,
+                    material
+                );
+                if (ClusterRuntime.IsWorldAuthority)
+                    Append(entry, apply: false);
+                else
+                    EnqueueLive(entry, "planet edit");
+            }
             lock (m_dirty)
             {
                 bool tracked =
@@ -617,16 +641,17 @@ internal sealed partial class VoxelJournalService
                     && ranges.Contains(dirty);
                 bool intact =
                     tracked && dirty.Min == min && dirty.Max == max && dirty.Hash == expected;
-                if (publish && settled && intact)
+                if (settled && intact)
                 {
                     ranges.Remove(dirty);
                     if (ranges.Count == 0)
                         m_dirty.Remove(storage);
                 }
-                // Published early, or dirtied again mid-read: keep the range and let it settle before it retires.
-                else if (publish)
+                // Published early: keep the range and let it settle before it retires.
+                else if (due && intact)
                 {
                     dirty.Hash = hash;
+                    dirty.PublishedHash = hash;
                     dirty.Ticks = 0;
                 }
                 else if (intact)
@@ -635,23 +660,6 @@ internal sealed partial class VoxelJournalService
                     dirty.Ticks = ticks + 1;
                 }
             }
-            if (!publish)
-                continue;
-            var entry = new VoxelJournalCodec.Entry(
-                Guid.NewGuid(),
-                ClusterRuntime.AuthorityGeneration,
-                0,
-                storage,
-                min,
-                max,
-                flags,
-                content,
-                material
-            );
-            if (ClusterRuntime.IsWorldAuthority)
-                Append(entry, apply: false);
-            else
-                EnqueueLive(entry, "planet edit");
         }
     }
 
@@ -661,6 +669,7 @@ internal sealed partial class VoxelJournalService
         public Vector3I Max;
         public MyStorageDataTypeFlags Flags;
         public string Hash;
+        public string PublishedHash;
         public int Ticks;
     }
 
