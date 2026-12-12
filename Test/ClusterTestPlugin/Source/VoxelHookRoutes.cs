@@ -7,17 +7,25 @@ using System.Net;
 using System.Threading;
 using HarmonyLib;
 using Sandbox;
+using Sandbox.Common.ObjectBuilders;
 using Sandbox.Engine.Voxels;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
+using Sandbox.Game.GameSystems;
+using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
+using VRage;
+using VRage.Game;
 using VRage.ModAPI;
+using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
 using VRage.Voxels;
 using VRageMath;
 
 namespace ClusterTestPlugin;
 
 /// <summary>Trace drill dispatch, the worker write, notification and completion independently.
-/// Only the test sphere can be held or vetoed. No player receives a synthetic cut or ore.</summary>
+/// Only the test sphere or drill can be held or vetoed. No player receives a synthetic cut or ore.</summary>
 internal static class VoxelHookRoutes
 {
     private static readonly Queue<object> Events = new();
@@ -25,11 +33,11 @@ internal static class VoxelHookRoutes
     private static bool installed;
     private static volatile bool on;
     private static Action held;
-    private static volatile MyShapeSphere probe;
+    private static volatile object probe;
     private static string mode;
 
     [ThreadStatic]
-    private static MyShape cutting;
+    private static object cutting;
 
     public static void Register()
     {
@@ -51,6 +59,8 @@ internal static class VoxelHookRoutes
                     throw new InvalidOperationException("Drill callback pending");
                 on = false;
                 held = null;
+                if (probe is MyShipDrill drill)
+                    drill.CubeGrid.Close();
                 probe = null;
                 if (TestRoutes.Query(context, "on") == "1")
                 {
@@ -98,7 +108,7 @@ internal static class VoxelHookRoutes
         uint storage,
         Vector3I? min = null,
         Vector3I? max = null,
-        int amount = 0
+        double amount = 0
     )
     {
         if (!on)
@@ -131,7 +141,7 @@ internal static class VoxelHookRoutes
         var map =
             MySession.Static.VoxelMaps.TryGetVoxelMapByName(TestRoutes.Query(context, "storage"))
             ?? throw new ArgumentException("Unknown storage");
-        if (Sandbox.Game.Multiplayer.Sync.Players?.GetOnlinePlayers()?.Count > 0)
+        if (MySession.Static.Players.GetOnlinePlayerCount() != 0)
             throw new InvalidOperationException("Run the cut without players");
         int Axis(string key) =>
             int.Parse(TestRoutes.Query(context, key), CultureInfo.InvariantCulture);
@@ -144,13 +154,24 @@ internal static class VoxelHookRoutes
         mode = TestRoutes.Query(context, "mode", "run");
         if (mode is not ("run" or "hold" or "veto"))
             throw new ArgumentException("Expected run, hold or veto");
-        probe = new MyShapeSphere(position, 2f);
+        bool ship = TestRoutes.Query(context, "tool", "hand") == "ship";
+        probe = ship ? MakeDrill(position) : new MyShapeSphere(position, 2f);
         void Dispatch()
         {
             try
             {
                 if (map.MarkedForClose || map.Storage == null)
                     throw new InvalidOperationException("Storage unloaded");
+                if (probe is MyShipDrill drill)
+                {
+                    drill.TryDrillVoxel(
+                        map,
+                        position,
+                        collectOre: true,
+                        applyDamagedMaterial: false
+                    );
+                    return;
+                }
                 map.CutOutShapeWithPropertiesAsync(
                     (_, _, materials) =>
                     {
@@ -161,11 +182,13 @@ internal static class VoxelHookRoutes
                         );
                         probe = null;
                     },
-                    probe
+                    (MyShapeSphere)probe
                 );
             }
             catch
             {
+                if (probe is MyShipDrill drill)
+                    drill.CubeGrid.Close();
                 probe = null;
                 throw;
             }
@@ -174,6 +197,44 @@ internal static class VoxelHookRoutes
         if (mode == "hold" && probe != null)
             held = Dispatch;
         return Snapshot();
+    }
+
+    // A disabled one-block grid makes exactly one server request. Place the drill head
+    // at the requested sample, independent of the block's local pivot and tool offset.
+    private static MyShipDrill MakeDrill(Vector3D position)
+    {
+        var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
+        builder.GridSizeEnum = MyCubeSize.Large;
+        builder.IsStatic = true;
+        builder.CreatePhysics = true;
+        builder.PersistentFlags = MyPersistentEntityFlags2.InScene;
+        builder.PositionAndOrientation = new MyPositionAndOrientation(
+            position,
+            Vector3D.Forward,
+            Vector3D.Up
+        );
+        builder.DisplayName = "voxel-hook-probe";
+        var block = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_Drill>(
+            "LargeBlockDrill"
+        );
+        block.Enabled = false;
+        block.UseConveyorSystem = false;
+        builder.CubeBlocks.Add(block);
+        var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false);
+        try
+        {
+            var drill = grid.GetFatBlocks<MyShipDrill>().Single();
+            var head = drill.GetDrillingSphere().Center;
+            grid.PositionComp.SetPosition(
+                position - Vector3D.TransformNormal(head, grid.WorldMatrix)
+            );
+            return drill;
+        }
+        catch
+        {
+            grid.Close();
+            throw;
+        }
     }
 
     private static void Install()
@@ -203,24 +264,83 @@ internal static class VoxelHookRoutes
             AccessTools.Method(typeof(MyStorageBase), "OnRangeChanged"),
             prefix: Patch(nameof(Notify))
         );
+        harmony.Patch(
+            AccessTools.Method(typeof(MyShipMiningSystem), "RequestCutOut"),
+            prefix: Patch(nameof(RequestShip))
+        );
+        harmony.Patch(
+            AccessTools.Method(typeof(MyShipMiningSystem.ClusterCutOut), "DoWork"),
+            prefix: Patch(nameof(BeginShip)),
+            finalizer: Patch(nameof(End))
+        );
+        harmony.Patch(
+            AccessTools.Method(typeof(MyShipMiningSystem.ClusterCutOut), "Finish"),
+            prefix: Patch(nameof(FinishShip)),
+            postfix: Patch(nameof(Inventory))
+        );
         installed = true;
     }
 
     private static bool DispatchPrefix(MyVoxelBase __instance, MyShape shape)
     {
-        bool hold = on && shape != null && shape == probe && mode == "hold";
-        Trace(hold ? "held" : "dispatch", __instance.Storage?.StorageId ?? 0);
+        return Dispatch(shape, __instance);
+    }
+
+    private static bool RequestShip(MyShipDrill drill, MyVoxelBase voxel) => Dispatch(drill, voxel);
+
+    private static bool Dispatch(object tool, MyVoxelBase map)
+    {
+        bool hold = on && tool != null && tool == probe && mode == "hold";
+        Trace(hold ? "held" : "dispatch", map.Storage?.StorageId ?? 0);
         return !hold;
     }
 
-    private static void Begin(MyVoxelBase voxelMap, MyShape shape, out MyShape __state)
+    private static MyShipDrill Drill(MyShipMiningSystem.ClusterCutOut job) =>
+        on && !job.IsClient && job.m_cutOuts.Length > 0 ? job.m_cutOuts[0].Drill : null;
+
+    private static void BeginShip(MyShipMiningSystem.ClusterCutOut __instance, out object __state)
+    {
+        __state = cutting;
+        cutting = Drill(__instance);
+        Trace("worker", __instance.m_storage.StorageId);
+    }
+
+    // Finish returns the job's arrays to a pool. Keep only the test drill across the call.
+    private static void FinishShip(
+        MyShipMiningSystem.ClusterCutOut __instance,
+        out MyShipDrill __state
+    )
+    {
+        __state = Drill(__instance);
+        if (__state != null && __state == probe)
+            Trace(
+                "shipYield",
+                __instance.m_storage.StorageId,
+                amount: __instance.m_cutOuts[0].CutOutMaterials.Sum()
+            );
+    }
+
+    private static void Inventory(MyShipDrill __state)
+    {
+        if (__state == null || __state != probe)
+            return;
+        Trace(
+            "result",
+            0,
+            amount: __state.GetInventory().GetItems().Sum(item => (double)item.Amount)
+        );
+        __state.CubeGrid.Close();
+        probe = null;
+    }
+
+    private static void Begin(MyVoxelBase voxelMap, MyShape shape, out object __state)
     {
         __state = cutting;
         cutting = shape;
         Trace("worker", voxelMap?.Storage?.StorageId ?? 0);
     }
 
-    private static void End(MyShape __state) => cutting = __state;
+    private static void End(object __state) => cutting = __state;
 
     private static bool Write(
         MyStorageBase __instance,

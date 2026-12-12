@@ -1,4 +1,4 @@
-"""Probe the engine's hand-drill path on a client-free node, in solid terrain."""
+"""Probe the engine's drill paths on a client-free node, in solid terrain."""
 
 from cluster import ClusterError, wait_until
 from scenarios_planet import _node, _query
@@ -6,8 +6,17 @@ from scenarios_planet import _node, _query
 
 def check(bench, storage, center, node="node-1"):
     """Return hashes and thread traces. A successful control leaves a 2 m radius cut."""
+    return _check(bench, storage, center, node, "hand")
+
+
+def check_ship(bench, storage, center, node="node-1"):
+    """Read the actual inventory of each one-block test drill before closing its grid."""
+    return _check(bench, storage, center, node, "ship")
+
+
+def _check(bench, storage, center, node, tool):
     path = "/test-voxel-hooks"
-    cut = "-cut?" + _query(storage, *center, 1)
+    cut = f"-cut?tool={tool}&" + _query(storage, *center, 1)
     box = _query(storage, *(v - 5 for v in center), 11)
 
     def post(suffix):
@@ -23,7 +32,7 @@ def check(bench, storage, center, node="node-1"):
     def trace():
         return wait_until(completed, 5, "drill callback", interval=0.1)
 
-    data = {"node": node, "box": box, "before": terrain()}
+    data = {"tool": tool, "node": node, "box": box, "before": terrain()}
 
     def require(ok, message):
         if not ok:
@@ -70,6 +79,19 @@ def check(bench, storage, center, node="node-1"):
             and any(e["phase"] == "result" and e["amount"] > 0 for e in released),
             "Released drill failed to cut",
         )
+        if tool == "ship":
+
+            def inventory(events):
+                return next(e["amount"] for e in events if e["phase"] == "result")
+
+            require(
+                inventory(veto) == inventory(released)
+                and all(
+                    any(e["phase"] == "shipYield" and e["amount"] > 0 for e in events)
+                    for events in [veto, released]
+                ),
+                "Veto and positive control must collect equal amounts from the same rock",
+            )
         return data
     finally:
         post("?on=0")
