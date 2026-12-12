@@ -31,5 +31,25 @@ internal static class HeapHoldRoutes
                 TestRoutes.Json(context, 200, new { heldMb = mb, heapMb });
             }
         );
+        // POST /test-heap-garbage?mb= - SE-2726: allocate `mb` MB in 64 MB arrays and drop them at once, so the counted heap
+        // passes a mark while the live heap stays under it; answers the counted heap after it.
+        TestRoutes.Add(
+            "POST",
+            "/test-heap-garbage",
+            context =>
+            {
+                long mb = TestRoutes.Long(context, "mb");
+                if (mb is <= 0 or > 65536)
+                    throw new ArgumentOutOfRangeException("mb");
+                long kept = 0;
+                for (long left = mb; left > 0; left -= 64)
+                    kept += new byte[(int)Math.Min(left, 64) << 20].Length;
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new { garbageMb = kept >> 20, heapMb = GC.GetTotalMemory(false) >> 20 }
+                );
+            }
+        );
     }
 }

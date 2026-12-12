@@ -1278,6 +1278,7 @@ internal sealed partial class VoxelJournalService
             throw new InvalidOperationException("This node is not the World Authority");
         if (m_compaction != null)
             throw new InvalidOperationException("A scheduled voxel compaction is running");
+        NoteRun(DateTimeOffset.UtcNow);
         List<(Snapshot Snapshot, BaseState Basis)> persisted = MySession
             .Static.VoxelMaps.Instances.Where(IsCompactable)
             .GroupBy(voxel => voxel.StorageName, StringComparer.Ordinal)
@@ -1592,28 +1593,44 @@ internal sealed partial class VoxelJournalService
         string at = ClusterConfig.Get("voxel.compactAt");
         string zone = ClusterConfig.Get("voxel.compactTimeZone");
         int every = ClusterConfig.GetInt("voxel.compactEverySeconds");
-        string config = at + "|" + zone + "|" + every.ToString(CultureInfo.InvariantCulture);
+        int catchUp = ClusterConfig.GetInt("voxel.compactCatchUpSeconds");
+        string config =
+            at
+            + "|"
+            + zone
+            + "|"
+            + every.ToString(CultureInfo.InvariantCulture)
+            + "|"
+            + catchUp.ToString(CultureInfo.InvariantCulture);
         if (config != m_compactionConfig)
         {
             m_compactionConfig = config;
-            m_nextCompaction = NextCompaction(now, at, zone, every);
+            m_nextCompaction = NextCompaction(now, at, zone, every, catchUp);
         }
         if (m_compaction == null)
         {
             if (now < m_nextCompaction)
                 return;
             m_lastCompactionStart = now;
-            m_nextCompaction = NextCompaction(now, at, zone, every);
+            NoteRun(now);
+            m_nextCompaction = NextCompaction(now, at, zone, every, catchUp);
             StartCompaction();
             return;
         }
         SaveNextStorage();
     }
 
-    private DateTimeOffset NextCompaction(DateTimeOffset now, string at, string zone, int every)
+    private DateTimeOffset NextCompaction(
+        DateTimeOffset now,
+        string at,
+        string zone,
+        int every,
+        int catchUp
+    )
     {
         try
         {
+            DateTimeOffset? last = LastRun();
             DateTimeOffset next =
                 every > 0
                     ? (
@@ -1622,7 +1639,13 @@ internal sealed partial class VoxelJournalService
                             : m_lastCompactionStart
                     ).AddSeconds(every)
                 : VoxelCompactionPolicy.ParseTimeOfDay(at) is TimeSpan time
-                    ? VoxelCompactionPolicy.NextDaily(now, time, VoxelCompactionPolicy.Zone(zone))
+                    ? VoxelCompactionPolicy.NextDailyOrMissed(
+                        now,
+                        time,
+                        VoxelCompactionPolicy.Zone(zone),
+                        last,
+                        catchUp > 0 ? TimeSpan.FromSeconds(catchUp) : null
+                    )
                 : DateTimeOffset.MaxValue;
             Console.WriteLine(
                 "[ClusterPlugin] voxel_compact next="
@@ -1637,6 +1660,10 @@ internal sealed partial class VoxelJournalService
                     + zone
                     + " every_s="
                     + every.ToString(CultureInfo.InvariantCulture)
+                    + " last="
+                    + (last?.ToString("O", CultureInfo.InvariantCulture) ?? "-")
+                    + " catch_up_s="
+                    + catchUp.ToString(CultureInfo.InvariantCulture)
             );
             return next;
         }
@@ -1651,6 +1678,59 @@ internal sealed partial class VoxelJournalService
                     + exception.Message
             );
             return DateTimeOffset.MaxValue;
+        }
+    }
+
+    /// <summary>SE-2726: when the last compaction started, kept over restarts so a run missed while the WA was down is caught up.</summary>
+    private string LastRunPath => Path.Combine(m_root, "last-compaction");
+
+    private DateTimeOffset? m_lastRun;
+    private bool m_lastRunRead;
+
+    private DateTimeOffset? LastRun()
+    {
+        if (!m_lastRunRead)
+        {
+            m_lastRunRead = true;
+            try
+            {
+                if (
+                    File.Exists(LastRunPath)
+                    && DateTimeOffset.TryParse(
+                        File.ReadAllText(LastRunPath).Trim(),
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.AssumeUniversal,
+                        out DateTimeOffset read
+                    )
+                )
+                    m_lastRun = read;
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine(
+                    "[ClusterPlugin] voxel_compact last_read_failed=true error="
+                        + SecretRedactor.Redact(exception.Message)
+                );
+            }
+        }
+        return m_lastRun;
+    }
+
+    private void NoteRun(DateTimeOffset now)
+    {
+        m_lastRun = now;
+        m_lastRunRead = true;
+        try
+        {
+            Directory.CreateDirectory(m_root);
+            File.WriteAllText(LastRunPath, now.ToString("O", CultureInfo.InvariantCulture));
+        }
+        catch (Exception exception)
+        {
+            Console.WriteLine(
+                "[ClusterPlugin] voxel_compact last_write_failed=true error="
+                    + SecretRedactor.Redact(exception.Message)
+            );
         }
     }
 
