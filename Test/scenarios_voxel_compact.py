@@ -26,6 +26,12 @@ P2-VOX-COMPACT-PLANET: node-1 writes 32^3 cubes deep inside EarthLike (``SE1893_
 ``SE1893_PLANET_PASSES`` passes, default 10), the WA compacts the planet (its save time and frames recorded), and a
 fresh node-1 loads EarthLike from the base and matches the WA.
 
+P2-VOX-COMPACT-BUSY: node-1 edits EarthLike one cube at a time while the WA compacts it by size every few
+seconds. The WA holds each base for ``SE2728_REGISTER_DELAY_MS`` (default 1500) between writing and registering
+it, and the edits are slow enough for the WA to catch up between them. Before the fix the WA reported the newer
+journal tail to the Registry in that window, the Registry refused the older base, and the next size check saved the
+planet again a second later. No base may fail, and a fresh node must match the WA.
+
 P2-VOX-RESET-SUPERSEDE: with compaction off, the voxel reset (``voxelReset.ageSeconds`` 5) puts the edited asteroid
 back. Every entry before the reset becomes a stub, so the WA retains only stubs and reset markers, and a
 fresh node-1 that replays the journal from sequence 0 ends identical to the WA's reset asteroid.
@@ -619,6 +625,70 @@ def p2_vox_compact_planet(bench) -> None:
                     waMaxFrameMs=measure["waMaxFrameMs"])
 
 
+def p2_vox_compact_busy(bench) -> None:
+    """Size compaction of a planet that node-1 keeps editing: no base is refused, and a fresh node matches the WA."""
+    planet_template(bench)
+    bench.start_cluster(nodes=STARTED)
+    bench.cluster.post("/automatic/pause")
+    bench.record("config", _config(bench, COMPACT_OFF))
+    storage, _, size = _earthlike(bench)
+    base = (size // 2 // 64) * 64
+    cubes = [(base + x * STEP, base + y * STEP, base + z * STEP) for x in range(4) for y in range(4) for z in range(2)]
+    seconds = float(os.environ.get("SE2728_BUSY_SECONDS", "90"))
+    delay = int(os.environ.get("SE2728_REGISTER_DELAY_MS", "1500"))
+    wa_lines_before = len(_log(bench, "wa-1"))
+    _config(bench, {**COMPACT_OFF, "voxel.compactBytes": "1", "voxel.compactRetrySeconds": "2"})
+    _node(bench, "wa-1", f"/voxel-test-register-delay?ms={delay}", "POST")
+    writes = 0
+    deadline = time.monotonic() + seconds
+    try:
+        while time.monotonic() < deadline:
+            cube = cubes[writes % len(cubes)]
+            _planet_write(bench, NODE, _planet_query(storage, *cube, CUBE), 40 + (writes * 37) % 200, 1 + writes % 5)
+            writes += 1
+            time.sleep(0.4)
+    finally:
+        _node(bench, "wa-1", "/voxel-test-register-delay?ms=0", "POST")
+        _config(bench, COMPACT_OFF)
+
+    def settled():
+        status = _status(bench, NODE)
+        if status.get("outboundQueued") != 0 or status.get("dirtyRanges") != 0:
+            return None
+        first = {cube: _planet_hash(bench, "wa-1", _planet_query(storage, *cube, CUBE)) for cube in cubes}
+        time.sleep(5)
+        second = {cube: _planet_hash(bench, "wa-1", _planet_query(storage, *cube, CUBE)) for cube in cubes}
+        return second if first == second and None not in second.values() else None
+
+    want = _try(lambda: wait_until(settled, 300, "the WA's copy of the planet settles", interval=5))
+    _require(bench, "node-1's planet writes reached the WA and its copy is stable", want)
+    lines = _log(bench, "wa-1")[wa_lines_before:]
+    failed = [line for line in lines if "voxel_compact storage_failed=true" in line and storage in line]
+    planet_saves = [line for line in lines if "voxel_compact storage=" + storage in line]
+    runs = [_fields(match.group(1)) for line in lines if (match := DONE.search(line))]
+    measure = {"writes": writes, "seconds": seconds, "registerDelayMs": delay, "runs": len(runs),
+               "planetSaves": len(planet_saves), "failed": len(failed), "firstFailures": failed[:3],
+               "lastRuns": runs[-3:]}
+    bench.record("measure", measure)
+    bench.check(f"busy planet: {len(planet_saves)} saves of EarthLike in {len(runs)} size runs during {writes} writes",
+                len(planet_saves) >= 3, json.dumps(measure)[:1500])
+    bench.check(f"busy planet: the Registry accepted every EarthLike base ({len(failed)} refused)", not failed,
+                "\n".join(failed[:3]))
+
+    bench.cluster.restart_node(NODE, fresh=True)
+    bench.cluster.wait_ready(nodes=[NODE], serving=True)
+    seen = {}
+
+    def same():
+        seen.update({cube: _planet_hash(bench, NODE, _planet_query(storage, *cube, CUBE))
+                     for cube in cubes if seen.get(cube) != want[cube]})
+        return all(seen[cube] == want[cube] for cube in cubes)
+
+    ok = bool(_try(lambda: wait_until(same, 180, "fresh node-1 matches the planet", interval=2), False))
+    bench.check("busy planet: a fresh node matches the WA on every edited cube", ok,
+                json.dumps([list(c) for c in cubes if seen.get(c) != want[c]][:10]))
+    bench.exercised(writes=writes, planetSaves=len(planet_saves), failed=len(failed))
+
 def p2_vox_compact_catchup(bench) -> None:
     """SE-2726: Octahedron's daily restart took the WA down from 03:56 to 04:03 CET, so the 04:00 compaction did not run
     on four of five days and the WA kept 8 GB of voxel journal in memory. The daily time is set two minutes into the
@@ -849,6 +919,8 @@ SCENARIOS_VOXEL_COMPACT = {
         "2",
     ),
     "P2-VOX-COMPACT": (p2_vox_compact, "SE-1893: the scheduled compaction waits for a replaying node, cuts the journal and a fresh node starts from the base", "2"),
+    "P2-VOX-COMPACT-BUSY": (p2_vox_compact_busy, "SE-2728: the WA compacts a planet by size while a node keeps "
+                            "editing it, and the Registry accepts every base", "2"),
     "P2-VOX-COMPACT-PLANET": (p2_vox_compact_planet, "SE-1893: the WA compacts an edited EarthLike and a fresh node loads the planet from the base", "2"),
     "P2-VOX-COMPACT-CATCHUP": (p2_vox_compact_catchup, "SE-2726: a daily compaction the WA missed starts once it is "
                                "back, and a restart keeps the last run's time", "2"),

@@ -153,38 +153,14 @@ internal sealed partial class VoxelJournalService
     private readonly ConcurrentQueue<VoxelJournalCodec.Entry> m_stubWrites = new();
     private int m_stubWriting;
 
-    /// <summary>
-    /// SE-1893: a superseded entry keeps its sequence and operation id but no content, so a replica's journal stays
-    /// contiguous and its gap check holds. It is a cutout relay far from any voxel: a node of this build applies it
-    /// as nothing, and an older one relays a 1 m carve at 1,000,000 km on each axis to its clients, which touches no voxel.
-    /// </summary>
-    private const string SupersededOrigin = "~superseded";
-    private static readonly Vector3D SupersededCenter = new(1e9, 1e9, 1e9);
-
     private static bool IsSuperseded(VoxelJournalCodec.Entry entry) =>
-        entry.Kind == VoxelJournalCodec.EntryKind.CutoutSphere
-        && entry.OriginNode == SupersededOrigin;
+        VoxelJournalCoverage.IsSuperseded(entry);
 
-    private static VoxelJournalCodec.Entry Stub(VoxelJournalCodec.Entry entry)
-    {
-        VoxelJournalCodec.Entry stub = new(
-            entry.OperationId,
-            entry.AuthorityGeneration,
-            entry.Sequence,
-            entry.StorageName,
-            default,
-            default,
-            default,
-            Array.Empty<byte>(),
-            Array.Empty<byte>(),
-            VoxelJournalCodec.EntryKind.CutoutSphere,
-            SupersededOrigin,
-            SupersededCenter,
-            1f
-        );
-        int length = VoxelJournalCodec.Write(stub).Length;
-        return stub.Index(length, length);
-    }
+    private static long CoverOf(VoxelJournalCodec.Entry entry) =>
+        VoxelJournalCoverage.CoverOf(entry);
+
+    private static VoxelJournalCodec.Entry Stub(VoxelJournalCodec.Entry entry, long cover = 0) =>
+        VoxelJournalCoverage.Stub(entry, cover);
 
     private static long PayloadBytes(VoxelJournalCodec.Entry entry) =>
         entry.StoredBytes > 0
@@ -1294,6 +1270,24 @@ internal sealed partial class VoxelJournalService
     private static int m_testHeldCount;
 
     /// <summary>
+    /// Test knob, World Authority: waits between writing a compacted base and registering it, so a test can land
+    /// journal reports inside that window. 0 turns it off.
+    /// </summary>
+    public static object ConfigureTestRegisterDelay(int milliseconds)
+    {
+        if (!ClusterRuntime.IsWorldAuthority)
+            throw new InvalidOperationException(
+                "The voxel base register delay is a World Authority chaos knob"
+            );
+        if (milliseconds is < 0 or > 10000)
+            throw new ArgumentOutOfRangeException(nameof(milliseconds));
+        Interlocked.Exchange(ref m_testRegisterDelayMilliseconds, milliseconds);
+        return new { delayMs = milliseconds };
+    }
+
+    private static int m_testRegisterDelayMilliseconds;
+
+    /// <summary>
     /// WA-5 total-order evidence: every retained journal entry for a storage, in sequence order.
     /// Works on any role - a replica's retained window must list the shared operation ids in the
     /// SAME sequence order the WA assigned, which is what makes the order total.
@@ -1616,6 +1610,9 @@ internal sealed partial class VoxelJournalService
         }
         File.Move(temporary, path, overwrite: true);
         string checksum = Convert.ToHexString(SHA256.HashData(bytes));
+        int registerDelay = Volatile.Read(ref m_testRegisterDelayMilliseconds);
+        if (registerDelay > 0)
+            Thread.Sleep(registerDelay);
         RegisterBase(storage, sequence, sequence, path, bytes.Length, checksum);
         BaseState basis = new(sequence, sequence, path, bytes.Length, checksum);
         m_bases[storage] = basis;
@@ -1805,6 +1802,15 @@ internal sealed partial class VoxelJournalService
     private long m_nextSizeCheck;
     private readonly ConcurrentDictionary<string, long> m_retry = new(StringComparer.Ordinal);
     private int m_retrying;
+
+    // From the save until RegisterBase returns. The Registry refuses a base whose tail is behind the journal tail
+    // the catalog already reported, so the catalog holds a storage's report until its new base is registered.
+    private readonly ConcurrentDictionary<string, byte> m_persisting = new(StringComparer.Ordinal);
+
+    // A storage whose base failed to persist waits voxel.compactRetrySeconds before the next size run saves it.
+    private readonly ConcurrentDictionary<string, long> m_persistBackoff = new(
+        StringComparer.Ordinal
+    );
     private DateTimeOffset m_nextCompaction = DateTimeOffset.MaxValue;
     private string m_compactionConfig;
     private DateTimeOffset m_lastCompactionStart = DateTimeOffset.MinValue;
@@ -1885,7 +1891,12 @@ internal sealed partial class VoxelJournalService
         {
             foreach (var (name, journal) in m_entries)
             {
-                if (journal.Count == 0 || !CanSnapshot(name))
+                if (
+                    journal.Count == 0
+                    || !CanSnapshot(name)
+                    || m_persistBackoff.TryGetValue(name, out long until)
+                        && Environment.TickCount64 < until
+                )
                     continue;
                 // A slow replica can hold a cut indefinitely. Count only new entries past
                 // that base or the same blocked planet would be saved every second.
@@ -2129,7 +2140,17 @@ internal sealed partial class VoxelJournalService
         if (voxel == null || !IsCompactable(voxel) || voxel.Storage == null)
             return;
         long start = Stopwatch.GetTimestamp();
-        Snapshot snapshot = TakeSnapshot(voxel);
+        m_persisting[storage] = 0;
+        Snapshot snapshot;
+        try
+        {
+            snapshot = TakeSnapshot(voxel);
+        }
+        catch
+        {
+            m_persisting.TryRemove(storage, out _);
+            throw;
+        }
         HitchRecorder.Add(HitchRecorder.Bucket.VoxelCompact, start);
         if (voxel is MyPlanet)
             Console.WriteLine(
@@ -2159,16 +2180,26 @@ internal sealed partial class VoxelJournalService
                 if (snapshot.Reused == null)
                     run.Bases++;
                 persisted.Add((snapshot.Storage, basis.TailSequence));
+                m_persistBackoff.TryRemove(snapshot.Storage, out _);
             }
             catch (Exception exception)
             {
                 run.Failed++;
+                // Without a pause the next size check saves the same storage a second later, a multi-second
+                // game thread hitch each time on a planet, for as long as the cause lasts.
+                m_persistBackoff[snapshot.Storage] =
+                    Environment.TickCount64
+                    + 1000L * Math.Max(1, ClusterConfig.GetInt("voxel.compactRetrySeconds"));
                 Console.WriteLine(
                     "[ClusterPlugin] voxel_compact storage_failed=true storage="
                         + snapshot.Storage
                         + " error="
                         + SecretRedactor.Redact(exception.Message)
                 );
+            }
+            finally
+            {
+                m_persisting.TryRemove(snapshot.Storage, out _);
             }
         }
         // Read the watermarks only once every base of the run is catalogued. A node registers before it reads the
@@ -3024,7 +3055,8 @@ internal sealed partial class VoxelJournalService
                         ? entries.Keys.DefaultIfEmpty(0).Max()
                         : 0;
                 if (
-                    m_skippedStorages.ContainsKey(storage)
+                    m_persisting.ContainsKey(storage)
+                    || m_skippedStorages.ContainsKey(storage)
                     || m_replaying.ContainsKey(storage)
                     || !VoxelCatalogReportPolicy.Ready(tail, basis.TailSequence, retained)
                 )
@@ -3097,6 +3129,13 @@ internal sealed partial class VoxelJournalService
         && batch.Generation == ClusterRuntime.AuthorityGeneration
         && applied < batch.End;
 
+    private void HoldUntil(string storage, long generation, long end) =>
+        m_coalescedThrough.AddOrUpdate(
+            storage,
+            (generation, end),
+            (_, held) => held.Generation == generation && held.End >= end ? held : (generation, end)
+        );
+
     private void PrepareBatch(
         List<VoxelJournalCodec.Entry> entries,
         string storage,
@@ -3104,6 +3143,7 @@ internal sealed partial class VoxelJournalService
         long cursor
     )
     {
+        long cover = 0;
         foreach (var entry in entries)
         {
             if (
@@ -3112,7 +3152,12 @@ internal sealed partial class VoxelJournalService
                 || entry.Sequence != ++cursor
             )
                 throw new InvalidDataException("Stale or noncontiguous voxel journal batch");
+            cover = Math.Max(cover, CoverOf(entry));
         }
+        // A stub the WA made is applied as nothing. Its content arrives with the covering write, which can be in a
+        // later batch: hold fences and reports until that write is applied, as for a stub made here.
+        if (cover > 0)
+            HoldUntil(storage, generation, cover);
         // Only a new replica has no live drill edits to reconcile. In particular
         // a returning self edit can depend on an earlier foreign write.
         if (
@@ -3132,7 +3177,7 @@ internal sealed partial class VoxelJournalService
         }
         if (skipped > 0)
         {
-            m_coalescedThrough[storage] = (generation, cursor);
+            HoldUntil(storage, generation, cursor);
             Interlocked.Add(ref m_coalesced, skipped);
         }
     }
@@ -3795,7 +3840,7 @@ internal sealed partial class VoxelJournalService
                 )
             )
                 continue;
-            stubs.Add(Stub(entry));
+            stubs.Add(Stub(entry, sequence));
         }
         ReplaceWithStubs(entries, stubs);
         return stubs.Count;
@@ -3815,7 +3860,7 @@ internal sealed partial class VoxelJournalService
             if (!entries.TryGetValue(i, out var earlier))
                 break;
             if (VoxelJournalCoverage.CoveredBy(earlier, later))
-                (stubs ??= new()).Add(Stub(earlier));
+                (stubs ??= new()).Add(Stub(earlier, later.Sequence));
         }
         if (stubs != null)
             ReplaceWithStubs(entries, stubs);
