@@ -77,8 +77,13 @@ def check(bench):
     rock = found[0]
     bench.record("asteroid", rock)
     entity, storage, center = int(rock["entityId"]), rock["storage"], rock["center"]
-    origin = [center[0] + rock["halfExtent"] + 50, *center[1:]]
-    route = f"/voxel-test-surface?entity={entity}&{point(origin)}"
+    reach = rock["halfExtent"] + 50
+    origins = []
+    for sign in (1, -1):
+        for axis in range(3):
+            start = list(center)
+            start[axis] += sign * reach
+            origins.append(start)
     track(bench, REPLICA, center, TRACK_RADIUS, "track-reader")
 
     def loaded():
@@ -86,13 +91,27 @@ def check(bench):
             "storage"
         ) == storage
 
-    def surface(name):
+    def surface(name, start):
+        route = f"/voxel-test-surface?entity={entity}&{point(start)}"
         return node(bench, name, route, "POST")
 
     require(bench, "the reader generated the same asteroid", poll(loaded, 60))
-    before = surface(WRITER)
+    probes = []
+
+    def find_surface():
+        for start in origins:
+            hit = surface(WRITER, start)
+            probes.append({"origin": start, **hit})
+            if hit.get("voxel"):
+                return start, hit
+            if not hit["rigidBody"]:
+                break
+
+    selected = poll(find_surface, 5, interval=0.1)
+    bench.record("pristine-rays", probes)
+    require(bench, "Havok hit the pristine asteroid", selected, str(probes[-1]))
+    origin, before = selected
     bench.record("pristine-surface", before)
-    require(bench, "Havok hit the pristine asteroid", before.get("voxel"), str(before))
     low = [
         max(1, min(x - SIDE // 2, before["size"] - SIDE - 1)) for x in before["voxel"]
     ]
@@ -126,7 +145,7 @@ def check(bench):
     )
 
     def moved():
-        hit = surface(WRITER)
+        hit = surface(WRITER, origin)
         return (
             hit
             if hit["distance"] is not None and hit["distance"] > before["distance"] + 1
@@ -153,7 +172,7 @@ def check(bench):
 
         def ready():
             pair = sample(REPLICA)
-            hit = surface(REPLICA)
+            hit = surface(REPLICA, origin)
             samples.append(
                 {
                     "elapsedMs": (time.monotonic() - started) * 1000,
