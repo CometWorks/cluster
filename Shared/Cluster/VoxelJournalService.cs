@@ -10,6 +10,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using Sandbox;
 using Sandbox.Engine.Voxels;
 using Sandbox.Engine.Voxels.Planet;
@@ -188,7 +189,9 @@ internal sealed partial class VoxelJournalService
     > m_subscribed = new();
 
     /// <summary>Applied watermarks this node has successfully reported to the registry. Sync loop only.</summary>
-    private readonly Dictionary<string, long> m_reportedApplied = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, long> m_reportedApplied = new(
+        StringComparer.Ordinal
+    );
 
     /// <summary>
     /// Highest sequence fetched into <see cref="m_inbound"/> per storage, so a drain pass keeps fetching
@@ -196,7 +199,7 @@ internal sealed partial class VoxelJournalService
     /// whenever the queue is empty, which keeps the old self-healing property: an entry the apply
     /// rejected is fetched again rather than skipped past.
     /// </summary>
-    private readonly Dictionary<string, long> m_fetched = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, long> m_fetched = new(StringComparer.Ordinal);
 
     /// <summary>#1404: the World Authority's last tails table, its endpoint, generation and version. Sync loop only.</summary>
     private Dictionary<string, long> m_tails;
@@ -222,6 +225,12 @@ internal sealed partial class VoxelJournalService
     /// (re)started 1-2 min earlier, against a 6-9% base rate.
     /// </summary>
     private const int MaxFetchPerPass = 512;
+
+    /// <summary>
+    /// SE-2727: storages a sync pass fetches from, and reports to, the World Authority at once. Each storage stays on one
+    /// worker, so its entries keep their order.
+    /// </summary>
+    private const int SyncParallelism = 8;
 
     /// <summary>SE-2326: journal fetches of this node, on the wire and inflated, and the time the byte rate held them.</summary>
     private long m_fetchResponses,
@@ -298,7 +307,7 @@ internal sealed partial class VoxelJournalService
     /// Set once the gateway has rejected a voxel-replica report because this node's epoch is closed.
     /// Permanent for the process: the epoch is assigned at registration and never reopens. See T-0028.
     /// </summary>
-    private bool m_replicaEpochClosed;
+    private int m_replicaEpochClosed;
 
     /// <summary>Update has enumerated the voxel maps of a Ready session at least once; see CaughtUp.</summary>
     private bool m_sweptReadySession;
@@ -2842,90 +2851,14 @@ internal sealed partial class VoxelJournalService
                             )
                             .Sum()
                     );
-                foreach (string storage in m_storages.Keys)
-                {
-                    // Drain: keep fetching until the World Authority answers 204 (caught up) or the queue
-                    // is full. With the queue empty the fetch cursor restarts at the applied watermark.
-                    long applied = m_applied.GetValueOrDefault(storage);
-                    if (
-                        m_inbound.IsEmpty
-                        || !m_fetched.TryGetValue(storage, out long cursor)
-                        || cursor < applied
-                    )
-                        m_fetched[storage] = cursor = applied;
-                    // #1404: the tails table already says the World Authority holds nothing past the cursor - the
-                    // 204 a GET would get - so only storages with something new cost a request.
-                    if (
-                        tails != null
-                        && (!tails.TryGetValue(storage, out long tail) || tail <= cursor)
-                    )
-                    {
-                        NoteDrained(storage, cursor);
-                        continue;
-                    }
-                    int fetched = 0;
-                    while (fetched < MaxFetchPerPass && m_inbound.Count < MaxInboundQueue)
-                    {
-                        // SE-1946: many entries per request; an older World Authority ignores max and sends one.
-                        int max = Math.Min(
-                            MaxFetchPerPass - fetched,
-                            MaxInboundQueue - m_inbound.Count
-                        );
-                        using HttpResponseMessage response = m_http
-                            .GetAsync(
-                                endpoint
-                                    + "/cluster/voxel-journal?storage="
-                                    + Uri.EscapeDataString(storage)
-                                    + "&after="
-                                    + cursor.ToString(CultureInfo.InvariantCulture)
-                                    + "&max="
-                                    + max.ToString(CultureInfo.InvariantCulture)
-                                    + "&z=1&vjr=3"
-                            )
-                            .GetAwaiter()
-                            .GetResult();
-                        if (response.StatusCode == HttpStatusCode.NoContent)
-                        {
-                            NoteDrained(storage, cursor);
-                            break;
-                        }
-                        response.EnsureSuccessStatusCode();
-                        byte[] wire = response
-                            .Content.ReadAsByteArrayAsync()
-                            .GetAwaiter()
-                            .GetResult();
-                        byte[] raw = VoxelJournalWire.Inflate(wire);
-                        Interlocked.Increment(ref m_fetchResponses);
-                        Interlocked.Add(ref m_fetchWireBytes, wire.Length);
-                        List<VoxelJournalCodec.Entry> entries = ReadFetched(raw);
-                        Interlocked.Add(
-                            ref m_fetchRawBytes,
-                            raw.Length + entries.Sum(e => (long)e.SavedBytes)
-                        );
-                        // SE-2326: a catch-up across a region link stays under the node's journal byte rate.
-                        int wait = m_fetchPacer.Spend(
-                            wire.Length,
-                            RegionHostHoldSeconds <= 0
-                                ? 0
-                                : ClusterConfig.GetInt("voxel.regionFetchBytesPerSecond")
-                                    / Math.Max(1, Volatile.Read(ref RegionFetchShare))
-                        );
-                        if (wait > 0)
-                        {
-                            Interlocked.Add(ref m_fetchPacedMs, wait);
-                            Thread.Sleep(wait);
-                        }
-                        foreach (VoxelJournalCodec.Entry entry in entries)
-                        {
-                            if (entry.AuthorityGeneration != generation)
-                                throw new InvalidDataException("Stale voxel journal generation");
-                            m_inbound.Enqueue(entry);
-                            m_fetched[storage] = cursor = entry.Sequence;
-                            fetched++;
-                            Interlocked.Increment(ref m_fetchedSinceStart);
-                        }
-                    }
-                }
+                // SE-2727: the storages in parallel, each one in sequence order on one worker. One request per storage after
+                // the other costs a round trip each: the first pass of a fresh US region node (200 storages behind, 150-190
+                // ms RTT) took about 100 s.
+                Parallel.ForEach(
+                    m_storages.Keys,
+                    new ParallelOptions { MaxDegreeOfParallelism = SyncParallelism },
+                    storage => FetchStorage(endpoint, generation, tails, storage)
+                );
                 // Report how far this node has applied each journal. The WA truncates only below the slowest
                 // live replica's report, so a failed report never risks anything - it just delays truncation.
                 //
@@ -2939,64 +2872,72 @@ internal sealed partial class VoxelJournalService
                 // over 5m22s (node-5, 06:50), together 97% of every control-request failure the gateway
                 // logged that day. Dropping the report is safe for exactly the reason stated above - it only
                 // delays truncation, and a node whose epoch is closed is not a live replica holding it back.
-                if (!m_replicaEpochClosed)
+                if (Volatile.Read(ref m_replicaEpochClosed) == 0)
                 {
-                    foreach (KeyValuePair<string, long> watermark in m_applied)
-                    {
-                        if (
-                            m_reportedApplied.TryGetValue(watermark.Key, out long reported)
-                            && reported >= watermark.Value
-                        )
-                            continue;
-                        // T-0364: a skipped entry is not an applied one - a watermark that advanced by skipping must
-                        // not let the World Authority truncate entries this node may still have to replay.
-                        if (
-                            m_skippedStorages.ContainsKey(watermark.Key)
-                            || m_replaying.ContainsKey(watermark.Key)
-                        )
-                            continue;
-                        try
+                    // SE-2727: in parallel too. A fresh node reports every storage once (2006 on live), one round trip each.
+                    Parallel.ForEach(
+                        m_applied.ToArray(),
+                        new ParallelOptions { MaxDegreeOfParallelism = SyncParallelism },
+                        watermark =>
                         {
-                            using JsonDocument ignored = Post(
-                                "/registry/voxel-replicas?storage="
-                                    + Uri.EscapeDataString(watermark.Key)
-                                    + "&node="
-                                    + Uri.EscapeDataString(m_node)
-                                    + "&epoch="
-                                    + ClusterRuntime.RegistryNodeEpoch.ToString(
-                                        CultureInfo.InvariantCulture
-                                    )
-                                    + "&applied="
-                                    + watermark.Value.ToString(CultureInfo.InvariantCulture)
-                            );
-                            m_reportedApplied[watermark.Key] = watermark.Value;
+                            if (Volatile.Read(ref m_replicaEpochClosed) == 1)
+                                return;
+                            if (
+                                m_reportedApplied.TryGetValue(watermark.Key, out long reported)
+                                && reported >= watermark.Value
+                            )
+                                return;
+                            // T-0364: a skipped entry is not an applied one - a watermark that advanced by skipping must
+                            // not let the World Authority truncate entries this node may still have to replay.
+                            if (
+                                m_skippedStorages.ContainsKey(watermark.Key)
+                                || m_replaying.ContainsKey(watermark.Key)
+                            )
+                                return;
+                            try
+                            {
+                                using JsonDocument ignored = Post(
+                                    "/registry/voxel-replicas?storage="
+                                        + Uri.EscapeDataString(watermark.Key)
+                                        + "&node="
+                                        + Uri.EscapeDataString(m_node)
+                                        + "&epoch="
+                                        + ClusterRuntime.RegistryNodeEpoch.ToString(
+                                            CultureInfo.InvariantCulture
+                                        )
+                                        + "&applied="
+                                        + watermark.Value.ToString(CultureInfo.InvariantCulture)
+                                );
+                                m_reportedApplied[watermark.Key] = watermark.Value;
+                            }
+                            catch (HttpRequestException exception)
+                                when (exception.StatusCode == HttpStatusCode.Conflict)
+                            {
+                                // Log ONCE, not four times a second: the whole point of the storm was that the
+                                // node kept saying the same thing. Everything else still retries as before.
+                                if (Interlocked.Exchange(ref m_replicaEpochClosed, 1) == 1)
+                                    return;
+                                Console.WriteLine(
+                                    "[ClusterPlugin] voxel_replica reporting_stopped=true reason=epoch_closed"
+                                        + " node="
+                                        + m_node
+                                        + " epoch="
+                                        + ClusterRuntime.RegistryNodeEpoch.ToString(
+                                            CultureInfo.InvariantCulture
+                                        )
+                                        + " error="
+                                        + SecretRedactor.Redact(exception.Message)
+                                );
+                            }
+                            catch (Exception exception)
+                            {
+                                Console.WriteLine(
+                                    "[ClusterPlugin] voxel_replica report_failed=true error="
+                                        + SecretRedactor.Redact(exception.Message)
+                                );
+                            }
                         }
-                        catch (HttpRequestException exception)
-                            when (exception.StatusCode == HttpStatusCode.Conflict)
-                        {
-                            // Log ONCE, not four times a second: the whole point of the storm was that the
-                            // node kept saying the same thing. Everything else still retries as before.
-                            m_replicaEpochClosed = true;
-                            Console.WriteLine(
-                                "[ClusterPlugin] voxel_replica reporting_stopped=true reason=epoch_closed"
-                                    + " node="
-                                    + m_node
-                                    + " epoch="
-                                    + ClusterRuntime.RegistryNodeEpoch.ToString(
-                                        CultureInfo.InvariantCulture
-                                    )
-                                    + " error="
-                                    + SecretRedactor.Redact(exception.Message)
-                            );
-                        }
-                        catch (Exception exception)
-                        {
-                            Console.WriteLine(
-                                "[ClusterPlugin] voxel_replica report_failed=true error="
-                                    + SecretRedactor.Redact(exception.Message)
-                            );
-                        }
-                    }
+                    );
                 }
             }
             catch (Exception exception)
@@ -3007,6 +2948,89 @@ internal sealed partial class VoxelJournalService
                 );
             }
             WaitForNextPass();
+        }
+    }
+
+    /// <summary>One storage's share of a sync pass (any thread): drain it from the World Authority into the queue.</summary>
+    private void FetchStorage(
+        string endpoint,
+        long generation,
+        Dictionary<string, long> tails,
+        string storage
+    )
+    {
+        // Drain: keep fetching until the World Authority answers 204 (caught up) or the queue
+        // is full. With the queue empty the fetch cursor restarts at the applied watermark.
+        long applied = m_applied.GetValueOrDefault(storage);
+        if (
+            m_inbound.IsEmpty
+            || !m_fetched.TryGetValue(storage, out long cursor)
+            || cursor < applied
+        )
+            m_fetched[storage] = cursor = applied;
+        // #1404: the tails table already says the World Authority holds nothing past the cursor - the
+        // 204 a GET would get - so only storages with something new cost a request.
+        if (tails != null && (!tails.TryGetValue(storage, out long tail) || tail <= cursor))
+        {
+            NoteDrained(storage, cursor);
+            return;
+        }
+        int fetched = 0;
+        while (fetched < MaxFetchPerPass && m_inbound.Count < MaxInboundQueue)
+        {
+            // SE-1946: many entries per request; an older World Authority ignores max and sends one.
+            int max = Math.Min(MaxFetchPerPass - fetched, MaxInboundQueue - m_inbound.Count);
+            if (max <= 0)
+                break; // the other storages' workers filled the queue meanwhile
+            using HttpResponseMessage response = m_http
+                .GetAsync(
+                    endpoint
+                        + "/cluster/voxel-journal?storage="
+                        + Uri.EscapeDataString(storage)
+                        + "&after="
+                        + cursor.ToString(CultureInfo.InvariantCulture)
+                        + "&max="
+                        + max.ToString(CultureInfo.InvariantCulture)
+                        + "&z=1&vjr=3"
+                )
+                .GetAwaiter()
+                .GetResult();
+            if (response.StatusCode == HttpStatusCode.NoContent)
+            {
+                NoteDrained(storage, cursor);
+                break;
+            }
+            response.EnsureSuccessStatusCode();
+            byte[] wire = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            byte[] raw = VoxelJournalWire.Inflate(wire);
+            Interlocked.Increment(ref m_fetchResponses);
+            Interlocked.Add(ref m_fetchWireBytes, wire.Length);
+            List<VoxelJournalCodec.Entry> entries = ReadFetched(raw);
+            Interlocked.Add(ref m_fetchRawBytes, raw.Length + entries.Sum(e => (long)e.SavedBytes));
+            // SE-2326: a catch-up across a region link stays under the node's journal byte rate.
+            int wait;
+            lock (m_fetchPacer)
+                wait = m_fetchPacer.Spend(
+                    wire.Length,
+                    RegionHostHoldSeconds <= 0
+                        ? 0
+                        : ClusterConfig.GetInt("voxel.regionFetchBytesPerSecond")
+                            / Math.Max(1, Volatile.Read(ref RegionFetchShare))
+                );
+            if (wait > 0)
+            {
+                Interlocked.Add(ref m_fetchPacedMs, wait);
+                Thread.Sleep(wait);
+            }
+            foreach (VoxelJournalCodec.Entry entry in entries)
+            {
+                if (entry.AuthorityGeneration != generation)
+                    throw new InvalidDataException("Stale voxel journal generation");
+                m_inbound.Enqueue(entry);
+                m_fetched[storage] = cursor = entry.Sequence;
+                fetched++;
+                Interlocked.Increment(ref m_fetchedSinceStart);
+            }
         }
     }
 
