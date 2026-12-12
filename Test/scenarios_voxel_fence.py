@@ -207,8 +207,10 @@ def p2_vox_recovery(bench) -> None:
     """Kill a source with an append in flight. Its saved grid must reappear with the cut."""
     from scenarios_core import _wait_line
     from scenarios_planet import _write
+    from voxel_append_hold import AppendHold
 
     planet_template(bench)
+    hold = AppendHold(bench, peers=("node-2",))
     bench.cluster.config.lease_ttl_seconds = 3
     bench.start_cluster(nodes=["wa-1", *NODES])
     bench.cluster.post("/automatic/pause")
@@ -225,19 +227,31 @@ def p2_vox_recovery(bench) -> None:
     _node(bench, "node-1", f"/save-capture?partition={partition}", "POST")
     _wait_line(bench, "node-2", rf"replicated save {partition}/\d+/\d+ from node-1", 45)
     delay = "/voxel-test-append-delay"
-    held = _node(bench, "wa-1", f"{delay}?ms=9000", "POST")["held"]
+    _node(bench, "wa-1", f"{delay}?ms=9000", "POST")
     try:
         _write(bench, "node-1", query, 0, 0)
         cut = _hash(bench, "node-1", query)
         _require(bench, "the source cut the pit", cut is not None and cut != before)
-        wait_until(lambda: _node(bench, "wa-1", delay)["held"] > held, 10, "append in flight", interval=0.1)
+        wait_until(lambda: hold.pending(storage), 10, "the WA is holding the cut before append", interval=0.1)
         bench.cluster.kill(slot="node-1")
 
-        def recovered():
+        def reading():
             bench.cluster.post("/registry/leases/expire")
-            return _grid(bench, "node-2", grid).get("exists")
+            return _lines(bench, "node-2", rf"recovery read save {partition}/")
 
-        wait_until(recovered, 40, "node-2 recovered the grid", interval=0.2)
+        wait_until(reading, 15, "node-2 opened the replicated save", interval=0.1)
+        _require(bench, "the cut is still pending when recovery begins", hold.pending(storage))
+        _require(
+            bench,
+            "the recovering node still holds the uncut rock",
+            _hash(bench, "node-2", query) == before,
+        )
+        wait_until(
+            lambda: _grid(bench, "node-2", grid).get("exists"),
+            40,
+            "node-2 recovered the grid",
+            interval=0.2,
+        )
         actual = _hash(bench, "node-2", query)
     finally:
         _try(lambda: _node(bench, "wa-1", f"{delay}?ms=0", "POST"))
