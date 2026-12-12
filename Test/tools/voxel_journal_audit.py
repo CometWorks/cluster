@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import hashlib
 import json
+import math
 import struct
 import time
 import zlib
@@ -29,21 +30,55 @@ def string(data, pos):
     raise ValueError("invalid string length")
 
 
+MAX_BODY = 64 * 1024 * 1024
+RANGE_HEADER = struct.Struct("<6iBi")
+
+
+def checksum(body):
+    return struct.pack("<Q", xxh(body, len(body)))
+
+
 def read(data):
     body = data[:-8]
-    if xxh(body, len(body)) != int.from_bytes(data[-8:], "little"):
-        raise ValueError("bad xxHash3 checksum")
+    if len(body) > MAX_BODY or checksum(body) != data[-8:]:
+        raise ValueError("invalid length or bad xxHash3 checksum")
     name, pos = string(body, 36)
+    if (
+        not name.strip()
+        or not any(body[4:20])
+        or struct.unpack_from("<q", body, 28)[0] < 0
+    ):
+        raise ValueError("invalid journal identity")
     if body[:4] == b"VJR2":
-        origin, _ = string(body, pos)
+        origin, pos = string(body, pos)
+        x, y, z, radius, _, _ = struct.unpack("<3df??", body[pos:])
+        if (
+            not origin.strip()
+            or radius <= 0
+            or not all(map(math.isfinite, (x, y, z, radius)))
+        ):
+            raise ValueError("invalid cutout")
         return name, "stubs" if origin == "~superseded" else "cutouts", None, b""
     if body[:4] not in (b"VJR1", b"VJR3"):
         raise ValueError("unknown journal format")
-    *box, flags, count = struct.unpack_from("<6iBi", body, pos)
-    payload = body[pos + 29 :]
+    *box, flags, count = RANGE_HEADER.unpack_from(body, pos)
+    pos += RANGE_HEADER.size
+    sides = [box[i + 3] - box[i] + 1 for i in range(3)]
+    if min(sides) <= 0 or (
+        count != math.prod(sides) and not (count == 0 and flags & 128)
+    ):
+        raise ValueError("invalid range dimensions")
+    if pos + count * 2 > MAX_BODY:
+        raise ValueError("oversized journal range")
+    payload = body[pos:]
     if body[:4] == b"VJR3":
-        payload = zlib.decompress(payload, -15)
-    if len(payload) != 2 * count or (not count and not flags & 128):
+        if not 0 < len(payload) < count * 2:
+            raise ValueError("invalid compressed range length")
+        stream = zlib.decompressobj(-15)
+        payload = stream.decompress(payload, count * 2 + 1)
+        if not stream.eof or stream.unused_data:
+            raise ValueError("truncated or trailing DEFLATE data")
+    if len(payload) != 2 * count:
         raise ValueError("bad range length")
     return name, "resets" if flags & 128 else "ranges", tuple(box), payload
 
