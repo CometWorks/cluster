@@ -130,3 +130,20 @@ if (
 )
     throw new Exception("Only dirty ranges touching the incoming write need capture");
 Console.WriteLine("PASS inclusive dirty capture overlap");
+
+var covered = first with { Sequence = 7 };
+foreach (long cover in new[] { 12L, 1L << 40 })
+{
+    var stub = VoxelJournalCodec.Read(
+        VoxelJournalCodec.Write(VoxelJournalCoverage.Stub(covered, cover))
+    );
+    if (!VoxelJournalCoverage.IsSuperseded(stub) || VoxelJournalCoverage.CoverOf(stub) != cover)
+        throw new Exception("A stub must carry the sequence of the write that covers it");
+}
+if (
+    VoxelJournalCoverage.CoverOf(VoxelJournalCoverage.Stub(covered)) != 0
+    || VoxelJournalCoverage.CoverOf(VoxelJournalCoverage.Stub(covered, 5)) != 0
+    || VoxelJournalCoverage.CoverOf(covered) != 0
+)
+    throw new Exception("A stub without a later cover, or a real entry, must not hold the replica");
+Console.WriteLine("PASS stub carries its covering sequence");
