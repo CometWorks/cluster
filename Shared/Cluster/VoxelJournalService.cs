@@ -344,8 +344,10 @@ internal sealed partial class VoxelJournalService
         if (ClusterRuntime.IsWorldAuthority)
         {
             Directory.CreateDirectory(m_root);
+            m_lastSuccessful = ReadRun(LastSuccessfulPath)?.ToUnixTimeSeconds() ?? 0;
             Ledger = VoxelResetService.LoadLedger(m_root);
             Load();
+            m_startupEntries = m_inbound.Count;
             m_operationLog = LoadOperationLog(Path.Combine(m_root, "operations.oplog"));
             LoadCatalogBases();
             new Thread(CatalogLoop) { IsBackground = true, Name = "ClusterVoxelCatalog" }.Start();
@@ -1039,6 +1041,7 @@ internal sealed partial class VoxelJournalService
                 retainedEntries,
                 retainedBytes,
                 retainedDiskBytes,
+                lastCompactionAgeSeconds = LastCompactionAge(),
                 retainedStubs,
                 supersededEntries = Interlocked.Read(ref m_supersededEntries),
                 rangeWrites = Interlocked.Read(ref m_rangeWrites),
@@ -1356,7 +1359,7 @@ internal sealed partial class VoxelJournalService
             .ToList();
         // After every base is catalogued: see FinishCompaction.
         Watermarks watermarks = FetchWatermarks();
-        return JsonSerializer.Serialize(
+        string result = JsonSerializer.Serialize(
             persisted.Select(item => new
             {
                 storage = item.Snapshot.Storage,
@@ -1372,12 +1375,22 @@ internal sealed partial class VoxelJournalService
                 ).Removed,
             })
         );
+        if (watermarks != null)
+            NoteSuccess();
+        return result;
     }
 
-    private static bool IsCompactable(MyVoxelBase voxel) =>
+    private bool IsCompactable(MyVoxelBase voxel) =>
         (voxel is MyPlanet || voxel is MyVoxelMap)
         && voxel == voxel.RootVoxel
-        && !string.IsNullOrWhiteSpace(voxel.StorageName);
+        && !string.IsNullOrWhiteSpace(voxel.StorageName)
+        && CanSnapshot(voxel.StorageName);
+
+    private bool CanSnapshot(string name) =>
+        VoxelCompactionPolicy.CanSnapshot(
+            m_skippedStorages.ContainsKey(name),
+            m_replaying.ContainsKey(name)
+        );
 
     /// <summary>A storage's tail on the World Authority and its saved content at that tail, or the base that already holds it.</summary>
     private sealed record Snapshot(
@@ -1605,6 +1618,7 @@ internal sealed partial class VoxelJournalService
         public readonly DateTimeOffset Started = DateTimeOffset.UtcNow;
         public readonly Queue<string> Pending;
         public readonly int Storages;
+        public bool BySize;
         public readonly int EntriesBefore;
         public readonly long BytesBefore;
         public readonly BlockingCollection<Snapshot> Saved = new();
@@ -1627,11 +1641,13 @@ internal sealed partial class VoxelJournalService
         }
     }
 
-    /// <summary>The run being saved on the game thread; null between runs. Game thread only.</summary>
-    private CompactionRun m_compaction;
-
-    /// <summary>Storages left above their cut by the last run, to cut again; compaction thread only.</summary>
-    private Dictionary<string, long> m_retry = new(StringComparer.Ordinal);
+    // Keep the run until the worker has registered the bases. A size check must not
+    // start a second save while the first one is still writing the same base.
+    private volatile CompactionRun m_compaction;
+    private readonly int m_startupEntries;
+    private long m_nextSizeCheck;
+    private readonly ConcurrentDictionary<string, long> m_retry = new(StringComparer.Ordinal);
+    private int m_retrying;
     private DateTimeOffset m_nextCompaction = DateTimeOffset.MaxValue;
     private string m_compactionConfig;
     private DateTimeOffset m_lastCompactionStart = DateTimeOffset.MinValue;
@@ -1647,7 +1663,7 @@ internal sealed partial class VoxelJournalService
                 next = m_nextCompaction == DateTimeOffset.MaxValue
                     ? null
                     : m_nextCompaction.ToString("O", CultureInfo.InvariantCulture),
-                retrying = Volatile.Read(ref m_retry).Count,
+                retrying = m_retry.Count,
                 last = m_lastCompaction,
             }
             : null;
@@ -1676,17 +1692,67 @@ internal sealed partial class VoxelJournalService
             m_compactionConfig = config;
             m_nextCompaction = NextCompaction(now, at, zone, every, catchUp);
         }
-        if (m_compaction == null)
+        // The size limit can already be exceeded on disk at startup. Wait for the loaded
+        // prefix or replay alone could trigger repeated partial saves of the same planet.
+        if (Interlocked.Read(ref m_appliedSinceStart) < m_startupEntries)
+            return;
+        CompactionRun run = m_compaction;
+        if (run != null)
         {
-            if (now < m_nextCompaction)
-                return;
+            if (!run.Saved.IsAddingCompleted)
+                SaveNextStorage(run);
+            return;
+        }
+        if (now >= m_nextCompaction)
+        {
             m_lastCompactionStart = now;
             NoteRun(now);
             m_nextCompaction = NextCompaction(now, at, zone, every, catchUp);
             StartCompaction();
-            return;
         }
-        SaveNextStorage();
+        else if (Environment.TickCount64 >= m_nextSizeCheck)
+        {
+            m_nextSizeCheck = Environment.TickCount64 + 1000;
+            CheckJournalSize();
+        }
+    }
+
+    private void CheckJournalSize()
+    {
+        int maxBytes = ClusterConfig.GetInt("voxel.compactBytes");
+        int maxEntries = ClusterConfig.GetInt("voxel.compactEntries");
+        if (maxBytes == 0 && maxEntries == 0)
+            return;
+        HashSet<string> due = new(StringComparer.Ordinal);
+        lock (m_lock)
+        {
+            foreach (var (name, journal) in m_entries)
+            {
+                if (journal.Count == 0 || !CanSnapshot(name))
+                    continue;
+                // A slow replica can hold a cut indefinitely. Count only new entries past
+                // that base or the same blocked planet would be saved every second.
+                long held = m_retry.GetValueOrDefault(name);
+                long applied = m_applied.GetValueOrDefault(name);
+                int count = 0;
+                long bytes = 0;
+                foreach (var entry in journal.Values)
+                {
+                    if (entry.Sequence > applied)
+                        break;
+                    if (entry.Sequence <= held)
+                        continue;
+                    bytes += entry.StoredBytes;
+                    if (VoxelCompactionPolicy.DueBySize(bytes, ++count, maxBytes, maxEntries))
+                    {
+                        due.Add(name);
+                        break;
+                    }
+                }
+            }
+        }
+        if (due.Count > 0)
+            StartCompaction(due);
     }
 
     private DateTimeOffset NextCompaction(
@@ -1761,38 +1827,75 @@ internal sealed partial class VoxelJournalService
         if (!m_lastRunRead)
         {
             m_lastRunRead = true;
-            try
-            {
-                if (
-                    File.Exists(LastRunPath)
-                    && DateTimeOffset.TryParse(
-                        File.ReadAllText(LastRunPath).Trim(),
-                        CultureInfo.InvariantCulture,
-                        DateTimeStyles.AssumeUniversal,
-                        out DateTimeOffset read
-                    )
-                )
-                    m_lastRun = read;
-            }
-            catch (Exception exception)
-            {
-                Console.WriteLine(
-                    "[ClusterPlugin] voxel_compact last_read_failed=true error="
-                        + SecretRedactor.Redact(exception.Message)
-                );
-            }
+            m_lastRun = ReadRun(LastRunPath);
         }
         return m_lastRun;
+    }
+
+    private static DateTimeOffset? ReadRun(string path)
+    {
+        try
+        {
+            if (
+                File.Exists(path)
+                && DateTimeOffset.TryParse(
+                    File.ReadAllText(path).Trim(),
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal,
+                    out DateTimeOffset read
+                )
+            )
+                return read;
+        }
+        catch (Exception exception)
+        {
+            Console.WriteLine(
+                "[ClusterPlugin] voxel_compact last_read_failed=true error="
+                    + SecretRedactor.Redact(exception.Message)
+            );
+        }
+        return null;
+    }
+
+    private long m_lastSuccessful;
+    private string LastSuccessfulPath => Path.Combine(m_root, "last-successful-compaction");
+
+    private long? LastCompactionAge()
+    {
+        long last = Interlocked.Read(ref m_lastSuccessful);
+        return last == 0 ? null : Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeSeconds() - last);
+    }
+
+    private void NoteSuccess()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (WriteRun(LastSuccessfulPath, now))
+            Interlocked.Exchange(ref m_lastSuccessful, now.ToUnixTimeSeconds());
     }
 
     private void NoteRun(DateTimeOffset now)
     {
         m_lastRun = now;
         m_lastRunRead = true;
+        WriteRun(LastRunPath, now);
+    }
+
+    private static bool WriteRun(string path, DateTimeOffset now)
+    {
         try
         {
-            Directory.CreateDirectory(m_root);
-            File.WriteAllText(LastRunPath, now.ToString("O", CultureInfo.InvariantCulture));
+            string temp = path + ".tmp";
+            using (FileStream stream = new(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(
+                    System.Text.Encoding.UTF8.GetBytes(
+                        now.ToString("O", CultureInfo.InvariantCulture)
+                    )
+                );
+                stream.Flush(true);
+            }
+            File.Move(temp, path, overwrite: true);
+            return true;
         }
         catch (Exception exception)
         {
@@ -1800,11 +1903,12 @@ internal sealed partial class VoxelJournalService
                 "[ClusterPlugin] voxel_compact last_write_failed=true error="
                     + SecretRedactor.Redact(exception.Message)
             );
+            return false;
         }
     }
 
     /// <summary>Game thread: queues every storage of the session that has journal entries, and starts its compaction thread.</summary>
-    private void StartCompaction()
+    private void StartCompaction(HashSet<string> due = null)
     {
         HashSet<string> held = new(
             MySession
@@ -1823,21 +1927,28 @@ internal sealed partial class VoxelJournalService
                 > storage in m_entries.OrderBy(item => item.Key, StringComparer.Ordinal)
             )
             {
-                if (storage.Value.Count == 0 || !held.Contains(storage.Key))
+                if (
+                    storage.Value.Count == 0
+                    || !held.Contains(storage.Key)
+                    || (due != null && !due.Contains(storage.Key))
+                )
                     continue;
                 pending.Enqueue(storage.Key);
                 entries += storage.Value.Count;
                 bytes += storage.Value.Values.Sum(PayloadBytes);
             }
-        CompactionRun run = new(pending, entries, bytes);
+        if (due != null && pending.Count == 0)
+            return;
+        CompactionRun run = new(pending, entries, bytes) { BySize = due != null };
         Interlocked.Increment(ref m_compactionRuns);
         Console.WriteLine(
             string.Format(
                 CultureInfo.InvariantCulture,
-                "[ClusterPlugin] voxel_compact start=true storages={0} entries={1} bytes={2}",
+                "[ClusterPlugin] voxel_compact start=true storages={0} entries={1} bytes={2} trigger={3}",
                 run.Storages,
                 entries,
-                bytes
+                bytes,
+                run.BySize ? "size" : "schedule"
             )
         );
         m_compaction = run;
@@ -1849,13 +1960,11 @@ internal sealed partial class VoxelJournalService
     }
 
     /// <summary>Game thread: saves the next queued storage, one per frame, and hands it to the compaction thread.</summary>
-    private void SaveNextStorage()
+    private void SaveNextStorage(CompactionRun run)
     {
-        CompactionRun run = m_compaction;
         if (run.Pending.Count == 0)
         {
             run.Saved.CompleteAdding();
-            m_compaction = null;
             return;
         }
         string storage = run.Pending.Dequeue();
@@ -1865,6 +1974,12 @@ internal sealed partial class VoxelJournalService
         long start = Stopwatch.GetTimestamp();
         Snapshot snapshot = TakeSnapshot(voxel);
         HitchRecorder.Add(HitchRecorder.Bucket.VoxelCompact, start);
+        if (voxel is MyPlanet)
+            Console.WriteLine(
+                FormattableString.Invariant(
+                    $"[ClusterPlugin] voxel_compact storage={storage} save_ms={snapshot.SaveMs:F1} reused={snapshot.Reused != null}"
+                )
+            );
         run.SaveMs += snapshot.SaveMs;
         if (snapshot.SaveMs > run.MaxSaveMs)
             (run.MaxSaveMs, run.MaxSaveStorage) = (snapshot.SaveMs, storage);
@@ -1878,7 +1993,6 @@ internal sealed partial class VoxelJournalService
     /// </summary>
     private void FinishCompaction(CompactionRun run)
     {
-        Volatile.Write(ref m_retry, new Dictionary<string, long>(StringComparer.Ordinal));
         List<(string Storage, long Tail)> persisted = new();
         foreach (Snapshot snapshot in run.Saved.GetConsumingEnumerable())
         {
@@ -1905,7 +2019,6 @@ internal sealed partial class VoxelJournalService
         // Watermarks read before a base was catalogued could cut entries that a node registering in between still
         // needs, as it would start from the older base.
         Watermarks watermarks = FetchWatermarks();
-        Dictionary<string, long> retry = new(StringComparer.Ordinal);
         foreach ((string storage, long tail) in persisted)
         {
             (int removed, long bytes, long cut, string[] blockers) = TruncateJournal(
@@ -1916,8 +2029,11 @@ internal sealed partial class VoxelJournalService
             run.Truncated += removed;
             run.TruncatedBytes += bytes;
             if (cut >= tail)
+            {
+                m_retry.TryRemove(storage, out _);
                 continue;
-            retry[storage] = tail;
+            }
+            m_retry[storage] = tail;
             run.Blocked[storage] = cut;
             foreach (string blocker in blockers)
                 run.Blockers[blocker.Split(':')[0]] =
@@ -1957,27 +2073,33 @@ internal sealed partial class VoxelJournalService
             run.Started.ToString("O", CultureInfo.InvariantCulture)
         );
         Console.WriteLine("[ClusterPlugin] voxel_compact done=true " + m_lastCompaction);
-        Volatile.Write(ref m_retry, retry);
-        RetryTruncation(retry);
+        if (!run.BySize && persisted.Count == run.Storages && watermarks != null)
+            NoteSuccess();
+        m_compaction = null;
+        // A later size run can add blocked storages while this thread waits. Keep
+        // their retry deadlines independent of new compactions on other storages.
+        while (!m_retry.IsEmpty && Interlocked.Exchange(ref m_retrying, 1) == 0)
+        {
+            RetryTruncation();
+            Volatile.Write(ref m_retrying, 0);
+        }
     }
 
-    /// <summary>Compaction thread: cuts the held-back storages again until each reaches its base or a new run takes over.</summary>
-    private void RetryTruncation(Dictionary<string, long> retry)
+    /// <summary>Compaction thread: cuts the held-back storages again until each reaches its base.</summary>
+    private void RetryTruncation()
     {
-        while (retry.Count > 0 && ReferenceEquals(Volatile.Read(ref m_retry), retry))
+        while (!m_retry.IsEmpty)
         {
             Thread.Sleep(1000 * Math.Max(1, ClusterConfig.GetInt("voxel.compactRetrySeconds")));
-            if (!ReferenceEquals(Volatile.Read(ref m_retry), retry))
-                return;
+            // Snapshot the targets before polling. A newer base registered during the poll
+            // may have new consumers that these watermarks know nothing about.
+            var targets = m_retry.ToArray();
             Watermarks watermarks = FetchWatermarks();
             int truncated = 0;
             Dictionary<string, int> blockers = new(StringComparer.Ordinal);
-            foreach (KeyValuePair<string, long> storage in retry.ToArray())
+            foreach (KeyValuePair<string, long> storage in targets)
             {
-                // A newer base (an admin compaction meanwhile) moves the target; the cut never passes the catalogued base.
-                long tail = m_bases.TryGetValue(storage.Key, out BaseState basis)
-                    ? basis.TailSequence
-                    : storage.Value;
+                long tail = storage.Value;
                 (int removed, _, long cut, string[] held) = TruncateJournal(
                     storage.Key,
                     tail,
@@ -1985,7 +2107,7 @@ internal sealed partial class VoxelJournalService
                 );
                 truncated += removed;
                 if (watermarks != null && cut >= tail)
-                    retry.Remove(storage.Key);
+                    m_retry.TryRemove(storage);
                 foreach (string blocker in held)
                     blockers[blocker.Split(':')[0]] =
                         blockers.GetValueOrDefault(blocker.Split(':')[0]) + 1;
@@ -1995,7 +2117,7 @@ internal sealed partial class VoxelJournalService
                     CultureInfo.InvariantCulture,
                     "[ClusterPlugin] voxel_compact retry=true truncated={0} still_blocked={1} blockers={2}",
                     truncated,
-                    retry.Count,
+                    m_retry.Count,
                     blockers.Count == 0
                         ? "-"
                         : string.Join(",", blockers.Select(item => item.Key + ":" + item.Value))

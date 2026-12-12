@@ -545,7 +545,10 @@ public static class ClusterConfig
         // compactEverySeconds > 0 runs it that often instead, for tests. A storage an active node holds back (it has not
         // reported applying the entries yet, for example while it catches up after a restart) is cut again every
         // compactRetrySeconds until its journal is down to the base or the next run starts. Read every second.
-        ["voxel.compactAt"] = "04:00",
+        ["voxel.compactAt"] = "04:30",
+        // The size limits are per storage. Zero disables either limit independently.
+        ["voxel.compactBytes"] = "67108864",
+        ["voxel.compactEntries"] = "5000",
         ["voxel.compactTimeZone"] = "Europe/Stockholm",
         ["voxel.compactEverySeconds"] = "0",
         ["voxel.compactRetrySeconds"] = "600",
