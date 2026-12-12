@@ -1290,6 +1290,24 @@ internal sealed partial class VoxelJournalService
     private static int m_testHeldCount;
 
     /// <summary>
+    /// Test knob, World Authority: waits between writing a compacted base and registering it, so a test can land
+    /// journal reports inside that window. 0 turns it off.
+    /// </summary>
+    public static object ConfigureTestRegisterDelay(int milliseconds)
+    {
+        if (!ClusterRuntime.IsWorldAuthority)
+            throw new InvalidOperationException(
+                "The voxel base register delay is a World Authority chaos knob"
+            );
+        if (milliseconds is < 0 or > 10000)
+            throw new ArgumentOutOfRangeException(nameof(milliseconds));
+        Interlocked.Exchange(ref m_testRegisterDelayMilliseconds, milliseconds);
+        return new { delayMs = milliseconds };
+    }
+
+    private static int m_testRegisterDelayMilliseconds;
+
+    /// <summary>
     /// WA-5 total-order evidence: every retained journal entry for a storage, in sequence order.
     /// Works on any role - a replica's retained window must list the shared operation ids in the
     /// SAME sequence order the WA assigned, which is what makes the order total.
@@ -1612,6 +1630,9 @@ internal sealed partial class VoxelJournalService
         }
         File.Move(temporary, path, overwrite: true);
         string checksum = Convert.ToHexString(SHA256.HashData(bytes));
+        int registerDelay = Volatile.Read(ref m_testRegisterDelayMilliseconds);
+        if (registerDelay > 0)
+            Thread.Sleep(registerDelay);
         RegisterBase(storage, sequence, sequence, path, bytes.Length, checksum);
         BaseState basis = new(sequence, sequence, path, bytes.Length, checksum);
         m_bases[storage] = basis;
