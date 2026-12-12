@@ -2,7 +2,7 @@
 
 Live Octahedron, 2026-11-26: the WA held 179,397 journal entries (4.77 GB) in 246 storages and had never compacted
 one, so every new node replayed all of them (SE-1941, SE-1946). The WA now compacts every night at
-``voxel.compactAt`` in ``voxel.compactTimeZone`` (04:00 Europe/Stockholm); these scenarios set
+``voxel.compactAt`` in ``voxel.compactTimeZone`` (04:30 Europe/Stockholm); these scenarios set
 ``voxel.compactEverySeconds`` to run it every few seconds.
 
 WA + one regular node, Cluster-Simple, no client. The WA dispatches an asteroid and node-1 writes 32^3 cubes into it
@@ -38,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from cluster import wait_until
-from scenarios_planet import _earthlike, planet_template
+from scenarios_planet import _earthlike, _outbox_clear, planet_template
 from scenarios_planet import _hash as _planet_hash
 from scenarios_planet import _query as _planet_query
 from scenarios_planet import _write as _planet_write
@@ -51,7 +51,12 @@ RADIUS = int(os.environ.get("SE1893_RADIUS", "100"))
 PASSES = int(os.environ.get("SE1893_PASSES", "40"))
 WRITERS = 4
 HITCHES = {"hitch.thresholdMs": "20", "hitch.logThresholdMs": "20"}
-COMPACT_OFF = {"voxel.compactAt": "", "voxel.compactEverySeconds": "0"}
+COMPACT_OFF = {
+    "voxel.compactAt": "",
+    "voxel.compactEverySeconds": "0",
+    "voxel.compactBytes": "0",
+    "voxel.compactEntries": "0",
+}
 DONE = re.compile(r"voxel_compact done=true (.*)$")
 
 
@@ -141,7 +146,11 @@ def _converged(bench, storage: str, cubes: list, want: dict, label: str, timeout
     return ok, [list(cube) for cube in cubes if seen.get(cube) != want[cube]][:10]
 
 
-def p2_vox_compact(bench) -> None:
+def p2_vox_compact_size(bench) -> None:
+    p2_vox_compact(bench, by_size=True)
+
+
+def p2_vox_compact(bench, *, by_size=False) -> None:
     bench.start_cluster(nodes=STARTED)
     bench.cluster.post("/automatic/pause")
     bench.record("config", _config(bench, COMPACT_OFF))
@@ -152,11 +161,21 @@ def p2_vox_compact(bench) -> None:
     bench.check(f"[INFO] setup: {before['entries']} journal entries (tail {before['tail']}), "
                 f"{(before['retainedBytes'] or 0) / 1e6:.1f} MB of payload on the WA", True, json.dumps(before))
 
-    # blocked: a fresh node-1 replays from sequence 0 while the compaction runs every 10 s.
+    # The size test leaves both scheduled triggers off throughout the run.
+    trigger = {"voxel.compactEverySeconds": "10"}
+    if by_size:
+        status = _status(bench, "wa-1")
+        disk = status.get("retainedDiskBytes", 0)
+        _require(
+            bench, "the WA reports journal file bytes", disk > 0, json.dumps(status)
+        )
+        trigger = {"voxel.compactBytes": "1"}
     bench.cluster.restart_node(NODE, fresh=True)
     wa_lines_before = len(_log(bench, "wa-1"))
-    bench.record("config-blocked", _config(bench, {"voxel.compactAt": "", "voxel.compactEverySeconds": "10",
-                                                   "voxel.compactRetrySeconds": "5"}))
+    bench.record(
+        "config-blocked",
+        _config(bench, {**COMPACT_OFF, "voxel.compactRetrySeconds": "5", **trigger}),
+    )
 
     def cut():
         rows = _try(lambda: _node(bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=60))
@@ -174,6 +193,18 @@ def p2_vox_compact(bench) -> None:
     _require(bench, "blocked: the WA's journal of the asteroid ends empty", emptied,
              json.dumps({"runs": runs[-3:], "retries": retries[-3:]}))
     held = "node-1" in first.get("blockers", "")
+    if by_size:
+        starts = [line for line in lines if "voxel_compact start=true" in line]
+        bench.check(
+            "the byte limit triggers one run and a blocked cut waits for retry",
+            len(starts) == 1 and "trigger=size" in starts[0],
+            json.dumps(starts),
+        )
+        bench.check(
+            "a size run leaves the full sweep timestamp alone",
+            _status(bench, "wa-1").get("lastCompactionAgeSeconds") is None,
+            json.dumps(first),
+        )
     bench.check(f"[INFO] blocked: the first run, while node-1 replayed, was held back by node-1: {held} "
                 f"(blocked={first.get('blocked')} blockers={first.get('blockers')})", True, json.dumps(first))
     ok, diverged = _converged(bench, storage, cubes, want, "blocked: node-1 converged")
@@ -273,7 +304,7 @@ def p2_vox_reset_supersede(bench) -> None:
         "reset: every entry before the reset became a stub",
         ranges == resets
         and stubs == before["entries"]
-        and superseded == before["entries"],
+        and superseded + before["kinds"].get("CutoutSphere", 0) == before["entries"],
         json.dumps(
             {
                 "ranges": ranges,
@@ -315,6 +346,88 @@ def p2_vox_reset_supersede(bench) -> None:
     )
     bench.exercised(entriesBefore=before["entries"], bytesBefore=before["retainedBytes"], resets=resets,
                     stubs=stubs, bytesAfter=after["retainedBytes"], radius=RADIUS, passes=PASSES)
+
+
+def p2_vox_supersede(bench) -> None:
+    """A growing box covers all earlier writes. An overlapping corner does not."""
+    bench.start_cluster(nodes=STARTED)
+    bench.cluster.post("/automatic/pause")
+    _config(bench, {**COMPACT_OFF, "voxelReset.enabled": "false"})
+    storage = _node(
+        bench,
+        "wa-1",
+        f"/voxel-test-spawn-asteroid?x={ORIGIN}&y={ORIGIN}&z={ORIGIN}&radius=100&seed=23",
+        "POST",
+    )["name"]
+    sample = _planet_query(storage, 24, 24, 24, 64)
+    wait_until(lambda: _planet_hash(bench, NODE, sample), 90, "dispatched asteroid")
+    path = f"/voxel-journal-entries?storage={storage}"
+
+    def entries():
+        return _node(bench, "wa-1", path)
+
+    # Wait for each capture before writing again, so the dirty range merger
+    # cannot collapse several passes into a single publication.
+    start = len(entries())
+    for i in range(40):
+        _planet_write(
+            bench, NODE, _planet_query(storage, 32, 32, 32, 10 + i), 110 + i, 1
+        )
+        wait_until(
+            lambda: len(entries()) >= start + i + 1,
+            15,
+            f"capture {i + 1}",
+            interval=0.1,
+        )
+    _planet_write(bench, NODE, _planet_query(storage, 76, 76, 76, 8), 0, 3)
+    wait_until(lambda: len(entries()) >= start + 41, 15, "overlapping corner")
+    rows = entries()[start:]
+    bench.record("retained", rows)
+    _require(
+        bench,
+        "39 stubs followed by two partially overlapping writes",
+        len(rows) == 41
+        and all(row["kind"] == "CutoutSphere" for row in rows[:-2])
+        and all(row["kind"] == "Range" for row in rows[-2:])
+        and len({row["operationId"] for row in rows}) == 41
+        and [row["sequence"] for row in rows]
+        == list(range(rows[0]["sequence"], rows[0]["sequence"] + 41)),
+        json.dumps(rows[-3:]),
+    )
+    tail = rows[-1]["sequence"]
+
+    def current(node):
+        return _status(bench, node).get("applied", {}).get(storage, 0) >= tail
+
+    wait_until(
+        lambda: current(NODE) and current("wa-1"),
+        60,
+        "the running replicas reached the tail",
+    )
+    expected = _planet_hash(bench, "wa-1", sample)
+    _require(
+        bench,
+        "the origin agrees with the WA",
+        expected and _planet_hash(bench, NODE, sample) == expected,
+    )
+    bench.cluster.restart_node(NODE, fresh=True)
+    bench.cluster.wait_ready(nodes=[NODE], serving=True)
+    wait_until(lambda: current(NODE), 60, "a fresh replica reached the tail")
+    status = _status(bench, NODE)
+    _require(
+        bench,
+        "the fresh replica agrees on the entire edited volume",
+        _planet_hash(bench, NODE, sample) == expected,
+    )
+    _require(
+        bench,
+        "a fresh replica applied the two exposed ranges",
+        status.get("rangeWrites") == 2,
+        json.dumps(status),
+    )
+    bench.exercised(
+        entries=len(rows), stubs=39, writes=status["rangeWrites"], hash=expected
+    )
 
 
 def p2_vox_compact_planet(bench) -> None:
@@ -448,6 +561,12 @@ def p2_vox_compact_catchup(bench) -> None:
     nexts = [line for line in restart_lines if "voxel_compact next=" in line]
     again = [line for line in restart_lines if "voxel_compact start=true" in line]
     bench.record("restart", {"next": nexts, "runs": again})
+    age = _status(bench, "wa-1").get("lastCompactionAgeSeconds")
+    bench.check(
+        "the restarted WA remembers the last successful full sweep",
+        isinstance(age, int) and age >= 0,
+        str(age),
+    )
     kept = bool(nexts) and all("last=-" not in line and "next=" + datetime.now(timezone.utc).strftime("%Y-%m-%d") not in line
                                for line in nexts)
     bench.check("restart: the WA read the last run's time back (last= in its schedule line) and schedules the next day",
@@ -455,6 +574,114 @@ def p2_vox_compact_catchup(bench) -> None:
     bench.check("restart: the WA did not run the compaction again after its restart", not again, "\n".join(again))
     bench.exercised(entriesBefore=before["entries"], bytesBefore=before["retainedBytes"], missedAt=passed,
                     runs=len(runs))
+
+
+def p2_vox_dedupe(bench) -> None:
+    """Publish large boxes once and preserve intervening edits from another node."""
+    nodes = ["wa-1", "node-1", "node-2"]
+    bench.start_cluster(nodes=nodes)
+    bench.cluster.post("/automatic/pause")
+    _config(bench, {**COMPACT_OFF, "voxelReset.enabled": "false"})
+    storage = _node(
+        bench,
+        "wa-1",
+        f"/voxel-test-spawn-asteroid?x={ORIGIN}&y={ORIGIN}&z={ORIGIN}&radius=100&seed=23",
+        "POST",
+    )["name"]
+    large = _planet_query(storage, 24, 24, 24, 64)
+    small = _planet_query(storage, 40, 40, 40, 4)
+    wait_until(
+        lambda: all(_planet_hash(bench, node, large) for node in nodes),
+        90,
+        "asteroid on all nodes",
+    )
+
+    def entries():
+        return _node(bench, "wa-1", f"/voxel-journal-entries?storage={storage}")
+
+    def drained():
+        for node in nodes[1:]:
+            status = _status(bench, node)
+            if (
+                not _outbox_clear(status)
+                or status.get("dirtyRanges") != 0
+                or status.get("liveSelfPending") != 0
+            ):
+                return False
+        return True
+
+    def converged(query, expected):
+        return all(_planet_hash(bench, node, query) == expected for node in nodes)
+
+    start = len(entries())
+    original = _planet_write(bench, "node-1", large, 150, 1)["hash"]
+    wait_until(
+        lambda: drained() and converged(large, original),
+        60,
+        "first snapshot and settled read",
+    )
+    first = entries()[start:]
+    bench.record("forced", first)
+    bench.check("one 64³ write publishes one snapshot", len(first) == 1, str(first))
+
+    # Hold the first append while node-2 starts an overlapping write. Both sleep
+    # for the same interval. A duplicate waits in node-1's outbox behind the
+    # original, so the WA receives it last and overwrites the foreign edit.
+    delay = "/voxel-test-append-delay"
+    held = _node(bench, "wa-1", delay + "?ms=2500", "POST")["held"]
+    start += len(first)
+    try:
+        _planet_write(bench, "node-1", large, 180, 2)
+        wait_until(
+            lambda: _node(bench, "wa-1", delay)["held"] > held,
+            10,
+            "first append in flight",
+            interval=0.1,
+        )
+        foreign = _planet_write(bench, "node-2", small, 0, 3)["hash"]
+        wait_until(
+            lambda: _node(bench, "wa-1", delay)["held"] >= held + 2,
+            10,
+            "overlapping append in flight",
+            interval=0.1,
+        )
+        wait_until(drained, 60, "all live writes acknowledged and replayed")
+    finally:
+        _node(bench, "wa-1", delay + "?ms=0", "POST")
+    second = entries()[start:]
+    bench.record("interleaved", second)
+    tail = second[-1]["sequence"]
+    wait_until(
+        lambda: all(
+            _status(bench, node).get("applied", {}).get(storage, 0) >= tail
+            for node in nodes
+        ),
+        30,
+        "both replicas and the WA applied the last write",
+    )
+    bench.check(
+        "the large snapshot precedes the small foreign cut and is never repeated",
+        len(second) == 2 and second[0]["min"][0] < second[1]["min"][0],
+        str(second),
+    )
+    _require(
+        bench,
+        "all replicas retain the foreign cut",
+        converged(small, foreign),
+        str(second),
+    )
+    expected = _planet_hash(bench, "wa-1", large)
+    _require(
+        bench, "the entire edited box agrees", expected and converged(large, expected)
+    )
+    bench.cluster.restart_node("node-2", fresh=True)
+    bench.cluster.wait_ready(nodes=["node-2"], serving=True)
+    _require(
+        bench,
+        "a fresh node retains both edits",
+        converged(large, expected) and converged(small, foreign),
+    )
+    bench.exercised(first=len(first), interleaved=len(second), hash=expected)
 
 
 def p2_vox_regenerate(bench):
@@ -466,9 +693,20 @@ def p2_vox_regenerate(bench):
 
 SCENARIOS_VOXEL_COMPACT = {
     "P2-VOX-REGENERATE": (p2_vox_regenerate, "Reinstall the catalogued base when a mined asteroid regenerates", "2"),
+    "P2-VOX-DEDUPE": (
+        p2_vox_dedupe,
+        "A forced range publishes once and a later overlapping cut survives",
+        "2",
+    ),
+    "P2-VOX-COMPACT-SIZE": (
+        p2_vox_compact_size,
+        "An asteroid reaches the byte limit and a fresh node matches the compacted base",
+        "2",
+    ),
     "P2-VOX-COMPACT": (p2_vox_compact, "SE-1893: the scheduled compaction waits for a replaying node, cuts the journal and a fresh node starts from the base", "2"),
     "P2-VOX-COMPACT-PLANET": (p2_vox_compact_planet, "SE-1893: the WA compacts an edited EarthLike and a fresh node loads the planet from the base", "2"),
     "P2-VOX-COMPACT-CATCHUP": (p2_vox_compact_catchup, "SE-2726: a daily compaction the WA missed starts once it is "
                                "back, and a restart keeps the last run's time", "2"),
+    "P2-VOX-SUPERSEDE": (p2_vox_supersede, "A fresh replica skips covered ranges and preserves partial overlaps", "2"),
     "P2-VOX-RESET-SUPERSEDE": (p2_vox_reset_supersede, "SE-1893: a voxel reset turns the entries it overwrites into stubs; a fresh node replays to the reset content", "2"),
 }
