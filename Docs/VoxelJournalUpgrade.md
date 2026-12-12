@@ -15,3 +15,11 @@ Each `.vjr` contains one checksummed entry. VJR3 keeps the VJR1 header through t
 The World Authority validates each checksum at startup and keeps the entry's identity, box and byte counts in memory. In `/voxel-journal-status`, `retainedBytes` counts the uncompressed payload and `retainedDiskBytes` counts the indexed files, including headers and checksums. A pending stub replacement counts at its new size.
 
 A node sends `vjr=3` with its batch request to accept compressed ranges. The World Authority can then copy VJR3 entries into the reply and update the authority generation without expanding the payload. The 8 MiB batch limit still applies to the expanded entries, except for a single larger entry.
+
+## Compaction
+
+The daily sweep starts at 04:30 Europe/Stockholm by default. A storage also gets a new base once its applied journal reaches `voxel.compactBytes` (64 MiB on disk) or `voxel.compactEntries` (5,000 entries). Set either limit to zero to disable it. Emptying `voxel.compactAt` disables the daily sweep only.
+
+If a node has yet to report its watermark, the World Authority retries the cut. Only edits after the blocked base count toward the next size trigger. A size run leaves the daily schedule alone.
+
+`lastCompactionAgeSeconds` measures time since a full sweep persisted every selected base and read the replica watermarks. A slow replica can still block a cut. Check `compaction.retrying` and the `blockers` field in the log. The World Authority records the UTC completion time in `cluster/voxel/last-successful-compaction`. The age is null before the first recorded success.

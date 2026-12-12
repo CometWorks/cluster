@@ -12,6 +12,13 @@ namespace ClusterPlugin;
 /// </summary>
 internal static class VoxelCompactionPolicy
 {
+    // A regenerated map can carry a watermark from the missing instance. Saving it
+    // before replay finishes would make the pristine terrain authoritative.
+    public static bool CanSnapshot(bool skipped, bool replaying) => !skipped && !replaying;
+
+    public static bool DueBySize(long bytes, int entries, int maxBytes, int maxEntries) =>
+        (maxBytes > 0 && bytes >= maxBytes) || (maxEntries > 0 && entries >= maxEntries);
+
     /// <summary>"HH:mm" as a time of day, null for an empty value (no daily run).</summary>
     public static TimeSpan? ParseTimeOfDay(string value)
     {
