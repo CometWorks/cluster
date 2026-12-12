@@ -80,6 +80,9 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   cube of each voxel storage (an asteroid resets whole, a planet by 64 m cubes). The World Authority posts the same
   shape from its ledger (`POST`, merged by the newest value) after its resets and every `voxelReset.statusSeconds`, so
   a restarted Gateway is refilled within that time. The NPC miners read it to go back to an asteroid that grew back.
+  The World Authority and nodes remove content and material edits so the generator supplies the terrain and ore.
+  When the World Authority loads a version 1 `voxel/reset/ledger.json`, it queues previously reset cubes for one
+  more pass under the same age and proximity rules. Version 2 keeps any unfinished work in `edits` across restarts.
 - **NPC census** (#1354): `GET /registry/npc-census` answers `{ageSeconds, online, offline, grids: [{id, x, y, z, u}]}`:
   the NPC grids (a mechanical-hierarchy root grid whose big owners are all NPC identities) of the last complete
   report pass (each partition row's `npc`) plus those an offline partition's row kept from its offer (`OfflineRequest.Npc`),

@@ -24,8 +24,7 @@ fresh node-1 loads EarthLike from the base and matches the WA.
 
 P2-VOX-RESET-SUPERSEDE: with compaction off, the voxel reset (``voxelReset.ageSeconds`` 5) puts the edited asteroid
 back. Every entry before the reset becomes a stub, so the WA's retained payload is the reset entries alone, and a
-fresh node-1 that replays the journal from sequence 0 ends identical to the WA's reset asteroid. (Whether the reset
-content equals the asteroid as spawned is recorded as information; that is the reset's own matter, SE-1595.)
+fresh node-1 that replays the journal from sequence 0 ends identical to the WA's reset asteroid.
 
 Knobs (environment): ``SE1893_RADIUS`` (asteroid radius, m, default 100), ``SE1893_PASSES`` (default 40).
 """
@@ -246,8 +245,11 @@ def p2_vox_reset_supersede(bench) -> None:
 
     wa = wait_until(stable, 120, "the WA's reset asteroid is stable", interval=3)
     back = sum(1 for cube in cubes if wa[cube] == pristine[cube])
-    bench.check(f"[INFO] reset: {back} of {len(cubes)} cubes on the WA match the hash taken when the asteroid was spawned",
-                True, json.dumps([list(c) for c in cubes if wa[c] != pristine[c]][:20]))
+    bench.check(
+        f"reset: {back} of {len(cubes)} cubes on the WA match the hash taken when the asteroid was spawned",
+        back == len(cubes),
+        json.dumps([list(c) for c in cubes if wa[c] != pristine[c]][:20]),
+    )
     time.sleep(3)  # the stub files are written off the game thread
     after = _journal(bench, storage)
     lines = [line for line in _log(bench, "wa-1") if "voxel_reset storage=" + storage in line]
@@ -265,8 +267,7 @@ def p2_vox_reset_supersede(bench) -> None:
                             "before": before["entries"]}))
 
     # The running node-1 applied the full entries it made; a fresh node-1 gets their stubs. Both then apply the same
-    # reset entries, so they must end identical: the stubs lost nothing. Each is also compared with the WA, as
-    # information: in octant (0..127)^3 of an asteroid the WA's own copy can differ from what it journals (SE-1950).
+    # reset entries. The running node, fresh node and WA must all match the unmodified asteroid.
     def node_hashes():
         first = {cube: _hash(bench, NODE, storage, cube) for cube in cubes}
         time.sleep(3)
@@ -288,8 +289,11 @@ def p2_vox_reset_supersede(bench) -> None:
                 "ends identical to the node that applied the full entries", ok and applied >= after["tail"],
                 json.dumps(diverged))
     wa_differs = [list(cube) for cube in cubes if live[cube] != wa[cube]]
-    bench.check(f"[INFO] reset: {len(wa_differs)} of {len(cubes)} cubes on the nodes differ from the WA's own copy "
-                "(SE-1950, the same with or without stubs)", True, json.dumps(wa_differs[:30]))
+    bench.check(
+        f"reset: {len(wa_differs)} of {len(cubes)} cubes differ between node and WA",
+        not wa_differs,
+        json.dumps(wa_differs[:30]),
+    )
     bench.exercised(entriesBefore=before["entries"], bytesBefore=before["retainedBytes"], resets=resets,
                     stubs=stubs, bytesAfter=after["retainedBytes"], radius=RADIUS, passes=PASSES)
 

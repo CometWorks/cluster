@@ -1045,6 +1045,8 @@ internal sealed partial class VoxelJournalService
         if (!ClusterRuntime.IsWorldAuthority)
             throw new InvalidOperationException("This node is not the World Authority");
         VoxelJournalCodec.Entry entry = VoxelJournalCodec.Read(bytes);
+        if (entry.IsReset)
+            throw new InvalidDataException("Only the World Authority may reset voxels");
         if (!ClusterRuntime.AcceptAuthorityMessage(entry.AuthorityGeneration))
             throw new InvalidOperationException("Voxel journal authority generation is fenced");
         // SE-2445: an entry of an epoch the Registry has as Dead belongs to a timeline the takeover rolled back.
@@ -2058,13 +2060,26 @@ internal sealed partial class VoxelJournalService
                 !(self = m_liveSelfEdits.TryRemove(entry.OperationId, out captured)) || replaying
             )
             {
-                MyStorageData data = new(entry.Max - entry.Min + 1, entry.Content, entry.Material);
-                voxel.Storage.WriteRange(
-                    data,
-                    MyStorageDataTypeFlags.ContentAndMaterial,
-                    entry.Min,
-                    entry.Max
-                );
+                if (entry.IsReset)
+                {
+                    DeleteEdits(voxel, entry.Min, entry.Max);
+                    if (!replaying && !ClusterRuntime.IsWorldAuthority)
+                        voxel.ClusterBroadcastReset(entry.Min, entry.Max);
+                }
+                else
+                {
+                    MyStorageData data = new(
+                        entry.Max - entry.Min + 1,
+                        entry.Content,
+                        entry.Material
+                    );
+                    voxel.Storage.WriteRange(
+                        data,
+                        MyStorageDataTypeFlags.ContentAndMaterial,
+                        entry.Min,
+                        entry.Max
+                    );
+                }
                 ReplicationClientViewPatch.MarkVoxelStale(voxel);
                 lock (m_lock)
                 {
@@ -3159,9 +3174,26 @@ internal sealed partial class VoxelJournalService
             Ledger.Touch(entry.StorageName, min.X, min.Y, min.Z, max.X, max.Y, max.Z, unix);
     }
 
+    private static void DeleteEdits(MyVoxelBase voxel, Vector3I min, Vector3I max)
+    {
+        var storage = (MyStorageBase)voxel.Storage;
+        if (!storage.DeleteSupported)
+            throw new InvalidDataException("No voxel generator for " + voxel.StorageName);
+
+        // DeleteRangeOps compares 16-voxel leaf coordinates with an exclusive upper
+        // bound. The cache includes that bound, so flush writes already pending
+        // in the neighboring chunk. The flush and delete are separate operations.
+        Vector3I end = max + 1;
+        BoundingBoxI box = new(min, end);
+        storage.FlushCache(ref box, 0);
+        const MyStorageDataTypeFlags channels = MyStorageDataTypeFlags.ContentAndMaterial;
+        storage.DeleteRange(channels, min, end, notify: false);
+        storage.NotifyChanged(min, max, channels);
+    }
+
     /// <summary>
     /// SE-1595, World Authority, game thread: puts one 64-voxel cube of <paramref name="voxel"/> back to its
-    /// generated shape and ore, and journals that content so every node writes the same. Under the append lock,
+    /// generated shape and ore, and journals the reset for every replica. Under the append lock,
     /// so no node edit can be accepted for the cube in between: <paramref name="stillDue"/> sees every edit the
     /// journal has taken. Returns false, changing nothing, when the cube was edited since the plan or this
     /// World Authority has not applied every accepted entry of the storage yet (the reset's sequence would
@@ -3190,12 +3222,7 @@ internal sealed partial class VoxelJournalService
             m_applying = true;
             try
             {
-                ((MyStorageBase)voxel.Storage).DeleteRange(
-                    MyStorageDataTypeFlags.ContentAndMaterial,
-                    min,
-                    max,
-                    notify: true
-                );
+                DeleteEdits(voxel, min, max);
             }
             finally
             {
@@ -3205,6 +3232,7 @@ internal sealed partial class VoxelJournalService
             data.Resize(min, max);
             voxel.Storage.ReadRange(data, MyStorageDataTypeFlags.ContentAndMaterial, 0, min, max);
             int count = data.Size3D.Size;
+            var flags = MyStorageDataTypeFlags.ContentAndMaterial | VoxelJournalCodec.Reset;
             VoxelJournalCodec.Entry reset = Append(
                 new VoxelJournalCodec.Entry(
                     Guid.NewGuid(),
@@ -3213,7 +3241,7 @@ internal sealed partial class VoxelJournalService
                     storage,
                     min,
                     max,
-                    MyStorageDataTypeFlags.ContentAndMaterial,
+                    flags,
                     data[MyStorageDataTypeEnum.Content].AsSpan(0, count).ToArray(),
                     data[MyStorageDataTypeEnum.Material].AsSpan(0, count).ToArray()
                 ),

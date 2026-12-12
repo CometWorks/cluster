@@ -240,7 +240,7 @@ internal static class VoxelRegionService
             client.Requests.Enqueue((planet, VoxelRegionCodec.GetLong(data, 11 + 8 * i)));
     }
 
-    /// <summary>The planet's edited regions: the octree leaves that hold data, then every change after.</summary>
+    /// <summary>Index the planet's stored edits, then track changes as they arrive.</summary>
     private static PlanetIndex Index(long entityId)
     {
         if (Planets.TryGetValue(entityId, out PlanetIndex index))
@@ -255,6 +255,8 @@ internal static class VoxelRegionService
         {
             AddLeaves(index, storage.m_contentLeaves);
             AddLeaves(index, storage.m_materialLeaves);
+            AddUniformRegions(index, storage.m_contentNodes);
+            AddUniformRegions(index, storage.m_materialNodes);
         }
         planet.RangeChanged += OnRangeChanged;
         Planets[entityId] = index;
@@ -275,10 +277,30 @@ internal static class VoxelRegionService
             // A stored leaf covers 2^lod regions per axis; written leaves are LOD 0
             int span = 1 << Math.Min(cell.Lod, 4);
             Vector3I min = cell.CoordInLod << cell.Lod;
-            for (int x = 0; x < span; x++)
-            for (int y = 0; y < span; y++)
-            for (int z = 0; z < span; z++)
-                Add(index, VoxelRegionCodec.Key(min.X + x, min.Y + y, min.Z + z));
+            AddRegions(index, min, min + span - 1);
+        }
+    }
+
+    // A completely mined region has no leaf. The parent stores its uniform value
+    // directly, with the child bit clear. Skipping it leaves generated rock on
+    // a joining client. The same collapse can happen again at higher levels.
+    private static void AddUniformRegions(PlanetIndex index, Dictionary<ulong, MyOctreeNode> nodes)
+    {
+        foreach ((ulong packed, MyOctreeNode node) in nodes)
+        {
+            if (node.ChildMask == byte.MaxValue)
+                continue;
+            MyCellCoord cell = default;
+            cell.SetUnpack(packed);
+            // Node LOD 0 has eight 16 m children, LOD 1 has eight 32 m children, etc.
+            for (int i = 0; i < 8; i++)
+            {
+                if (node.HasChild(i))
+                    continue;
+                Vector3I offset = new(i & 1, (i >> 1) & 1, i >> 2);
+                Vector3I min = ((cell.CoordInLod << 1) + offset) << cell.Lod;
+                AddRegions(index, min, min + (1 << cell.Lod) - 1);
+            }
         }
     }
 
@@ -311,13 +333,11 @@ internal static class VoxelRegionService
     {
         while (Changes.TryDequeue(out (long Planet, Vector3I Min, Vector3I Max) change))
             if (Planets.TryGetValue(change.Planet, out PlanetIndex index))
-                MarkEdited(index, change.Min, change.Max);
+                AddRegions(index, change.Min >> 4, change.Max >> 4);
     }
 
-    private static void MarkEdited(PlanetIndex index, Vector3I min, Vector3I max)
+    private static void AddRegions(PlanetIndex index, Vector3I from, Vector3I to)
     {
-        Vector3I from = min >> 4;
-        Vector3I to = max >> 4;
         for (int x = from.X; x <= to.X; x++)
         for (int y = from.Y; y <= to.Y; y++)
         for (int z = from.Z; z <= to.Z; z++)

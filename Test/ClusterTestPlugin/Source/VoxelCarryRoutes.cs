@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using ClusterPlugin;
+using Sandbox.Definitions;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Replication;
@@ -26,6 +28,95 @@ internal static class VoxelCarryRoutes
 
     public static void Register()
     {
+        // Stop an asteroid reset after one cube without racing the WA update loop.
+        TestRoutes.Add(
+            "POST",
+            "/voxel-test-reset-cube",
+            context =>
+            {
+                string name = TestRoutes.Query(context, "storage");
+                int corner = int.Parse(
+                    TestRoutes.Query(context, "corner"),
+                    CultureInfo.InvariantCulture
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var voxel = MySession.Static.VoxelMaps.TryGetVoxelMapByName(name);
+                        if (
+                            !ClusterRuntime.IsWorldAuthority
+                            || voxel is not MyVoxelMap
+                            || !name.StartsWith("ClusterAsteroid-", StringComparison.Ordinal)
+                        )
+                            throw new ArgumentException(
+                                "Expected a test asteroid on the World Authority"
+                            );
+                        var journal = VoxelJournalService.Instance;
+                        long cube = VoxelResetPolicy.CubeKey(corner, corner, corner);
+                        return new
+                        {
+                            reset = journal.ResetCube(
+                                voxel,
+                                cube,
+                                () => journal.Ledger.LastEdit(name, cube) >= 0,
+                                out _
+                            ),
+                        };
+                    })
+                );
+            }
+        );
+        // Find a solid ore voxel in a generated 64 m test asteroid before replacing it with stone.
+        TestRoutes.Add(
+            "GET",
+            "/voxel-test-ore",
+            context =>
+            {
+                string name = TestRoutes.Query(context, "storage");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var voxel = MySession.Static.VoxelMaps.TryGetVoxelMapByName(name);
+                        if (voxel is not MyVoxelMap || voxel.Storage.Size != new Vector3I(64))
+                            throw new ArgumentException("Expected a 64 m asteroid");
+                        const MyStorageDataTypeFlags channels =
+                            MyStorageDataTypeFlags.ContentAndMaterial;
+                        MyStorageData data = new(channels);
+                        data.Resize(Vector3I.Zero, new Vector3I(63));
+                        voxel.Storage.ReadRange(data, channels, 0, Vector3I.Zero, new Vector3I(63));
+                        var materials = MyDefinitionManager
+                            .Static.GetVoxelMaterialDefinitions()
+                            .Where(m => m.IsRare && m.MinedOre != "Stone")
+                            .ToDictionary(m => m.Index, m => m.MinedOre);
+                        for (int i = 0; i < data.Size3D.Size; i++)
+                        {
+                            if (
+                                data[MyStorageDataTypeEnum.Content][i] > 127
+                                && materials.TryGetValue(
+                                    data[MyStorageDataTypeEnum.Material][i],
+                                    out string ore
+                                )
+                            )
+                                return (object)
+                                    new
+                                    {
+                                        ore,
+                                        position = new[] { i % 64, i / 64 % 64, i / 4096 },
+                                        stone = MyDefinitionManager
+                                            .Static.GetVoxelMaterialDefinitions()
+                                            .First(m => m.MinedOre == "Stone")
+                                            .Index,
+                                    };
+                        }
+                        throw new InvalidOperationException("No solid ore in " + name);
+                    })
+                );
+            }
+        );
         // GET /voxel-test-asteroids?x=&y=&z=&radius= - the asteroids (not planets) loaded on this node within
         // radius of the point, nearest first, each with the replication facts the bench asserts on: the network id
         // this node addresses the replicable by, and which clients hold it (pending / streaming).
