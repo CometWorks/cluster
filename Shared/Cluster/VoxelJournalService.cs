@@ -76,7 +76,17 @@ internal sealed partial class VoxelJournalService
     /// <summary>Storages being replayed from the World Authority after they appeared or were regenerated here.</summary>
     private readonly ConcurrentDictionary<string, byte> m_replaying = new(StringComparer.Ordinal);
     private long m_storageReplays;
-    private int m_replayScanTick;
+
+    // A replacement may need a cursor rewind even while other storages keep the
+    // inbound queue full. Only its fetch worker consumes the rewind.
+    private const byte Rewind = 1;
+
+    // Only the game thread owns these tasks. The sync thread sees a storage as replaying
+    // from discovery until its first drain after installation.
+    private readonly ConcurrentDictionary<
+        string,
+        Task<(BaseState Basis, MyStorageBase Loaded)>
+    > m_installing = new(StringComparer.Ordinal);
 
     /// <summary>True while the head outbox entry is failing to POST; it retries in place to preserve order.</summary>
     private volatile bool m_headRetrying;
@@ -489,11 +499,13 @@ internal sealed partial class VoxelJournalService
         return bytes;
     }
 
-    public void CommitBase(string storageName, long tailSequence)
+    public void CommitBase(string storageName, long tailSequence, MyVoxelMap asteroid = null)
     {
         if (tailSequence < 0)
             return;
         m_applied[storageName] = tailSequence;
+        if (asteroid != null)
+            m_appliedInstance[storageName] = new WeakReference<MyVoxelBase>(asteroid);
         BaseState basis = m_bases[storageName];
         Console.WriteLine(
             string.Format(
@@ -822,22 +834,23 @@ internal sealed partial class VoxelJournalService
             {
                 m_subscribed.Add(voxel, null);
                 voxel.RangeChanged += AsteroidRangeChanged;
+                if (!ClusterRuntime.IsWorldAuthority && NeedsReplay(voxel))
+                {
+                    m_installing.TryAdd(voxel.StorageName, null);
+                    m_replaying[voxel.StorageName] = Rewind;
+                }
                 m_storages.TryAdd(voxel.StorageName, 0);
             }
         }
         Volatile.Write(ref m_sweptReadySession, true);
         MaterializeCataloguedAsteroids();
+        ReplayAppearedStorages();
         // A queued slice is already due next frame; one slice per frame.
         if (!m_applyQueued)
             ApplySlice();
         LogCatchUp();
         // After the inbound applies, so a captured snapshot reflects the newest local state.
         FlushDirty();
-        if (++m_replayScanTick >= 60)
-        {
-            m_replayScanTick = 0;
-            ReplayAppearedStorages();
-        }
         if (ClusterRuntime.IsWorldAuthority)
         {
             VoxelResetService.Update(this, m_root);
@@ -947,59 +960,148 @@ internal sealed partial class VoxelJournalService
         );
     }
 
-    /// <summary>
-    /// T-0364, game thread. A storage this node skipped entries for has been generated here, or the storage a
-    /// watermark was applied to has been replaced by a new voxel entity: its content is the pristine shape, so the
-    /// watermark goes back to the catalogued base tail (zero without a base) and the sync loop fetches the journal
-    /// again. Entries of such a storage that are still queued with a later sequence are dropped in Apply and
-    /// fetched again in order.
-    /// </summary>
+    private bool NeedsReplay(MyVoxelBase voxel)
+    {
+        string storage = voxel.StorageName;
+        bool? same = m_appliedInstance.TryGetValue(storage, out var reference)
+            ? reference.TryGetTarget(out var applied) && ReferenceEquals(applied, voxel)
+            : null;
+        return VoxelReplayPolicy.NeedsReplay(m_skippedStorages.ContainsKey(storage), same)
+            || (
+                same == null
+                && m_bases.TryGetValue(storage, out var basis)
+                && basis.TailSequence > 0
+            );
+    }
+
+    private BaseState LatestBase(string storage)
+    {
+        using JsonDocument catalog = ClusterRuntime.Get(
+            m_http,
+            m_gateway + "/registry/voxel-bases"
+        );
+        return catalog
+            .RootElement.EnumerateArray()
+            .Where(item => item.GetProperty("StorageName").GetString() == storage)
+            .Select(ParseBase)
+            .OrderByDescending(b => b.BaseVersion)
+            .FirstOrDefault();
+    }
+
+    // Compaction can advance the catalog after startup. Fetch and verify off the game thread.
+    private (BaseState, MyStorageBase) PrepareReplay(string storage)
+    {
+        BaseState basis = LatestBase(storage);
+        if (
+            m_bases.TryGetValue(storage, out var known)
+            && (basis == null || basis.BaseVersion < known.BaseVersion)
+        )
+            throw new InvalidDataException("Catalog lost a known asteroid base");
+        if (basis == null || basis.TailSequence == 0)
+            return (basis, null);
+        string local =
+            FetchBase(storage, basis, canFallback: false)
+            ?? throw new InvalidDataException("Asteroid base unavailable");
+        var loaded =
+            LoadBase(storage, basis with { Path = local })
+            ?? throw new InvalidDataException("Invalid asteroid base");
+        try
+        {
+            if (LatestBase(storage) != basis)
+                throw new InvalidDataException("Asteroid base changed during load");
+            return (basis with { Path = local }, loaded);
+        }
+        catch
+        {
+            loaded.Close();
+            throw;
+        }
+    }
+
     private void ReplayAppearedStorages()
     {
-        if (ClusterRuntime.IsWorldAuthority || m_outbox == null)
+        if (m_installing.IsEmpty)
             return;
-        foreach (
-            string storage in m_skippedStorages
-                .Keys.Concat(m_appliedInstance.Keys)
-                .Distinct(StringComparer.Ordinal)
-                .ToArray()
-        )
+        foreach (var (storage, task) in m_installing.ToArray())
         {
-            MyVoxelBase voxel = MySession.Static.VoxelMaps.TryGetVoxelMapByName(storage);
-            if (voxel?.Storage == null || voxel is MyPlanet)
-                continue;
-            bool skipped = m_skippedStorages.ContainsKey(storage);
-            bool? sameInstance = m_appliedInstance.TryGetValue(
-                storage,
-                out WeakReference<MyVoxelBase> reference
-            )
-                ? reference.TryGetTarget(out MyVoxelBase appliedTo)
-                    && ReferenceEquals(appliedTo, voxel)
-                : null;
-            if (!VoxelReplayPolicy.NeedsReplay(skipped, sameInstance))
-                continue;
-            long from = VoxelReplayPolicy.ReplayFrom(
-                m_bases.TryGetValue(storage, out BaseState basis) ? basis.TailSequence : null
-            );
-            long was = m_applied.GetValueOrDefault(storage);
-            m_skippedStorages.TryRemove(storage, out byte _);
-            m_appliedInstance[storage] = new WeakReference<MyVoxelBase>(voxel);
-            if (was <= from)
-                continue;
-            m_replaying[storage] = 0;
-            m_applied[storage] = from;
-            m_storages.TryAdd(storage, 0);
-            Interlocked.Increment(ref m_storageReplays);
-            Console.WriteLine(
-                string.Format(
-                    CultureInfo.InvariantCulture,
-                    "[ClusterPlugin] voxel_journal storage_replay=true storage={0} reason={1} from={2} was={3}",
-                    storage,
-                    skipped ? "generated_after_skip" : "regenerated",
-                    from,
-                    was
+            if (task == null)
+            {
+                if (MySession.Static.VoxelMaps.TryGetVoxelMapByName(storage)?.Storage == null)
+                {
+                    m_installing.TryRemove(storage, out _);
+                    m_replaying.TryRemove(storage, out _);
+                    continue;
+                }
+                if (
+                    !m_baseFetchFailed.TryGetValue(storage, out long failed)
+                    || Environment.TickCount64 - failed >= 10_000
                 )
-            );
+                    m_installing[storage] = Task.Run(() => PrepareReplay(storage));
+                continue;
+            }
+            if (!task.IsCompleted)
+                continue;
+            var voxel = MySession.Static.VoxelMaps.TryGetVoxelMapByName(storage) as MyVoxelMap;
+            MyStorageBase loaded = null;
+            try
+            {
+                var result = task.GetAwaiter().GetResult();
+                loaded = result.Loaded;
+                if (voxel?.Storage == null || !NeedsReplay(voxel))
+                {
+                    m_installing.TryRemove(storage, out _);
+                    m_replaying.TryRemove(storage, out _);
+                    continue;
+                }
+                if (loaded != null)
+                {
+                    IMyStorage previous = voxel.Storage;
+                    if (previous.Size != loaded.Size)
+                        throw new InvalidDataException(
+                            "Regenerated asteroid and base have different sizes"
+                        );
+                    m_applying = true;
+                    try
+                    {
+                        voxel.Storage = loaded;
+                        loaded = null;
+                        voxel.ContentChanged = true;
+                        ReplicationClientViewPatch.MarkVoxelStale(voxel);
+                    }
+                    finally
+                    {
+                        m_applying = false;
+                    }
+                    if (!previous.Shared)
+                        previous.Close();
+                    m_bases[storage] = result.Basis;
+                }
+                long from = VoxelReplayPolicy.ReplayFrom(result.Basis?.TailSequence);
+                long was = m_applied.GetValueOrDefault(storage);
+                bool skipped = m_skippedStorages.TryRemove(storage, out _);
+                m_appliedInstance[storage] = new WeakReference<MyVoxelBase>(voxel);
+                m_applied[storage] = from;
+                m_replaying[storage] = Rewind;
+                m_installing.TryRemove(storage, out _);
+                m_syncWake.Set();
+                Interlocked.Increment(ref m_storageReplays);
+                string reason = skipped ? "generated_after_skip" : "regenerated";
+                Console.WriteLine(
+                    $"[ClusterPlugin] voxel_journal storage_replay=true storage={storage} reason={reason} from={from} was={was}"
+                );
+            }
+            catch (Exception exception)
+            {
+                m_installing[storage] = null;
+                m_baseFetchFailed[storage] = Environment.TickCount64;
+                Console.WriteLine(
+                    $"[ClusterPlugin] voxel_journal replay_failed=true storage={storage} error={SecretRedactor.Redact(exception.Message)}"
+                );
+            }
+            finally
+            {
+                loaded?.Close();
+            }
         }
     }
 
@@ -2186,6 +2288,8 @@ internal sealed partial class VoxelJournalService
             && !ClusterRuntime.AcceptAuthorityMessage(entry.AuthorityGeneration)
         )
             return;
+        if (m_installing.ContainsKey(entry.StorageName))
+            return;
         long expected = m_applied.GetValueOrDefault(entry.StorageName) + 1;
         if (entry.Sequence < expected)
             return;
@@ -2212,6 +2316,14 @@ internal sealed partial class VoxelJournalService
             m_skippedStorages[entry.StorageName] = 0;
             m_applied[entry.StorageName] = entry.Sequence;
             NoteAppliedOperation(entry.OperationId);
+            return;
+        }
+        // A queued slice can run before Update subscribes to this replacement. Do not let
+        // applying one newer entry turn it into the instance that supposedly holds the base.
+        if (!ClusterRuntime.IsWorldAuthority && voxel is MyVoxelMap && NeedsReplay(voxel))
+        {
+            m_installing.TryAdd(entry.StorageName, null);
+            m_replaying[entry.StorageName] = Rewind;
             return;
         }
         // Replay queues the index only. Ranges already in the installed base never need a second disk read.
@@ -2482,7 +2594,8 @@ internal sealed partial class VoxelJournalService
             VRageMath.Vector3D corner =
                 spec.Value.Position
                 - new VRageMath.Vector3D(loaded.Size.X, loaded.Size.Y, loaded.Size.Z) * 0.5;
-            Sandbox.Game.World.MyWorldGenerator.AddVoxelMap(pair.Key, loaded, corner);
+            var map = Sandbox.Game.World.MyWorldGenerator.AddVoxelMap(pair.Key, loaded, corner);
+            m_appliedInstance.TryAdd(pair.Key, new WeakReference<MyVoxelBase>(map));
             m_applied[pair.Key] = basis.TailSequence;
             Console.WriteLine(
                 string.Format(
@@ -3167,9 +3280,15 @@ internal sealed partial class VoxelJournalService
     {
         // Drain: keep fetching until the World Authority answers 204 (caught up) or the queue
         // is full. With the queue empty the fetch cursor restarts at the applied watermark.
+        if (m_installing.ContainsKey(storage))
+            return;
+        bool rewind =
+            m_replaying.GetValueOrDefault(storage) == Rewind
+            && m_replaying.TryUpdate(storage, 0, Rewind);
         long applied = m_applied.GetValueOrDefault(storage);
         if (
-            m_inbound.IsEmpty
+            rewind
+            || m_inbound.IsEmpty
             || !m_fetched.TryGetValue(storage, out long cursor)
             || cursor < applied
         )
@@ -3298,9 +3417,11 @@ internal sealed partial class VoxelJournalService
     /// <summary>The World Authority has no entry beyond <paramref name="tail"/> for this storage: this replica is at the tail.</summary>
     private void NoteDrained(string storage, long tail)
     {
+        if (m_installing.ContainsKey(storage))
+            return;
         // T-0364: a replay ends when the applied watermark has reached the World Authority's tail.
         if (m_replaying.ContainsKey(storage) && m_applied.GetValueOrDefault(storage) >= tail)
-            m_replaying.TryRemove(storage, out byte _);
+            m_replaying.TryRemove(new KeyValuePair<string, byte>(storage, 0));
         if (!m_drained.TryAdd(storage, 0))
             return;
         // A summary at most once a minute, not a line per storage: a busy node catches up on thousands
@@ -3346,6 +3467,7 @@ internal sealed partial class VoxelJournalService
                 return true;
             if (
                 !m_inbound.IsEmpty
+                || !m_replaying.IsEmpty
                 || m_coalescedThrough.Keys.Any(storage =>
                     Coalescing(storage, m_applied.GetValueOrDefault(storage))
                 )
@@ -3778,6 +3900,15 @@ internal sealed partial class VoxelJournalService
             m_inbound.Enqueue(entry);
     }
 
+    private static BaseState ParseBase(JsonElement item) =>
+        new(
+            item.GetProperty("BaseVersion").GetInt64(),
+            item.GetProperty("TailSequence").GetInt64(),
+            item.GetProperty("Location").GetString(),
+            item.GetProperty("SizeBytes").GetInt64(),
+            item.GetProperty("Checksum").GetString()
+        );
+
     private void LoadCatalogBases()
     {
         using JsonDocument catalog = ClusterRuntime.Get(
@@ -3799,13 +3930,7 @@ internal sealed partial class VoxelJournalService
         )
         {
             string storage = item.GetProperty("StorageName").GetString();
-            m_bases[storage] = new BaseState(
-                item.GetProperty("BaseVersion").GetInt64(),
-                item.GetProperty("TailSequence").GetInt64(),
-                item.GetProperty("Location").GetString(),
-                item.GetProperty("SizeBytes").GetInt64(),
-                item.GetProperty("Checksum").GetString()
-            );
+            m_bases[storage] = ParseBase(item);
             if (ClusterRuntime.IsWorldAuthority)
             {
                 m_pendingWatermarks[storage] = 0;

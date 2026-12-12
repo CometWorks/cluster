@@ -684,7 +684,15 @@ def p2_vox_dedupe(bench) -> None:
     bench.exercised(first=len(first), interleaved=len(second), hash=expected)
 
 
+def p2_vox_regenerate(bench):
+    """Regenerate an asteroid after the WA has compacted and truncated all of its edits."""
+    from bench_t0367 import check
+
+    check(bench, compact=True)
+
+
 SCENARIOS_VOXEL_COMPACT = {
+    "P2-VOX-REGENERATE": (p2_vox_regenerate, "Reinstall the catalogued base when a mined asteroid regenerates", "2"),
     "P2-VOX-DEDUPE": (
         p2_vox_dedupe,
         "A forced range publishes once and a later overlapping cut survives",
