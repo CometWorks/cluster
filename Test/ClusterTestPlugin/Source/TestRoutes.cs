@@ -62,6 +62,7 @@ internal static class TestRoutes
                 )
         );
         TrashRoutes.Register();
+        LooseRoutes.Register();
         ShipAntennaTestRoutes.Register();
         MovedRoutes.Register();
         CommandFloodRoutes.Register();
