@@ -7615,8 +7615,7 @@ internal sealed partial class ClusterControlServer
         var wait = Invoke(() =>
             VoxelJournalService.Instance?.BeginRecoveryFence(partition, new[] { save.Sphere })
         );
-        while (wait?.Ready() == false)
-            Thread.Sleep(10);
+        VoxelJournalService.Instance?.AwaitRecoveryFence(wait);
     }
 
     private static T Invoke<T>(Func<T> action)

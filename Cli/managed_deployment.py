@@ -622,7 +622,9 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                     # is promoted because no World Authority serves yet, the other one waits for a swap or failover.
                     **({"CLUSTER_WA_STANDBY": "1"} if role == "wa" and authorities == 2 else {})},
                 "secretEnvironment": {"CLUSTER_JOIN_TOKEN": join_ref, "CLUSTER_ADMIN_TOKEN": admin_ref},
-                "reservedPorts": [endpoint(node["backend"]), endpoint(node["control"])], "readyTimeoutSeconds": NODE_READY_TIMEOUT_SECONDS})
+                "reservedPorts": [endpoint(node["backend"]), endpoint(node["control"])],
+                # Only a regular node waits for the voxel catch-up; a World Authority that hangs must die as before.
+                "readyTimeoutSeconds": NODE_START_SECONDS if role == "wa" else NODE_READY_TIMEOUT_SECONDS})
         gateway = None
         if host_id == spec["gatewayHost"]:
             write_json(staging / "managed.json", {"revision": revision, "slots": [

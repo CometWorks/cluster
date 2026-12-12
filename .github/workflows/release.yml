@@ -415,10 +415,15 @@ jobs:
           test -f "dist/ClusterForLinux-${VERSION}.tar.gz"
           ls -l dist
 
-      - name: Test client diagnostics contract, voxel region codec and Manager publication bridge
+      - name: Test client diagnostics contract, voxel region codec, voxel journal codec and base cache, and Manager publication bridge
+        env:
+          DEDICATED64: ${{ github.workspace }}/ds64
         run: |
           dotnet run --project Test/ClientDiagnostics/ClientDiagnostics.csproj -c Release
           dotnet run --project Test/VoxelRegions/VoxelRegions.csproj -c Release
+          dotnet run --project Test/VoxelJournalCodec/VoxelJournalCodec.csproj -c Release -p:Dedicated64="$DEDICATED64"
+          dotnet run --project Test/VoxelBaseCache/Cache.csproj -c Release
+          python3 -m unittest discover -s Test/tools -p 'test_*.py'
           (cd Cli && python3 -m unittest test_client_diagnostics)
 
       - name: Upload package

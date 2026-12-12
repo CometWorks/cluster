@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 
 namespace ClusterPlugin;
@@ -50,6 +52,7 @@ internal static class VoxelBaseCache
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             File.WriteAllBytes(temporary, verified);
             File.Move(temporary, path, overwrite: true);
+            Prune(Path.GetDirectoryName(path));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -60,5 +63,31 @@ internal static class VoxelBaseCache
             catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
             { }
         }
+    }
+
+    /// <summary>
+    /// Keeps the <paramref name="keep"/> newest base versions of one storage, as the World Authority does with its
+    /// own bases. Every compaction makes new versions, and nothing else removes old ones from the host.
+    /// </summary>
+    internal static void Prune(string directory, int keep = 2)
+    {
+        try
+        {
+            var files = new List<(long Version, string Path)>();
+            foreach (string file in Directory.EnumerateFiles(directory, "*.vx2"))
+            {
+                string name = Path.GetFileNameWithoutExtension(file);
+                int dash = name.IndexOf('-');
+                if (dash > 0 && long.TryParse(name.AsSpan(0, dash), out long version))
+                    files.Add((version, file));
+            }
+            var newest = new HashSet<long>(
+                files.Select(file => file.Version).Distinct().OrderDescending().Take(keep)
+            );
+            foreach (var (version, file) in files)
+                if (!newest.Contains(version))
+                    File.Delete(file);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 }

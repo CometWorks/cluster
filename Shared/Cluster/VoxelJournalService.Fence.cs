@@ -217,6 +217,30 @@ internal sealed partial class VoxelJournalService
         return wait;
     }
 
+    /// <summary>
+    /// Control thread: an operator restore or repair waits for its recovery fence the way a transfer waits for its
+    /// fence, with the sync loop on its short interval and a dormant node kept awake to apply.
+    /// </summary>
+    internal void AwaitRecoveryFence(RecoveryFence wait)
+    {
+        if (wait == null)
+            return;
+        Interlocked.Increment(ref m_fenceWaiters);
+        try
+        {
+            m_syncWake.Set();
+            while (!wait.Ready())
+            {
+                ClusterRuntime.Wake(5);
+                Thread.Sleep(10);
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref m_fenceWaiters);
+        }
+    }
+
     internal sealed class RecoveryFence(
         VoxelJournalService service,
         ulong partition,
