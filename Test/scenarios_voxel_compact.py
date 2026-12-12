@@ -273,7 +273,7 @@ def p2_vox_reset_supersede(bench) -> None:
         "reset: every entry before the reset became a stub",
         ranges == resets
         and stubs == before["entries"]
-        and superseded == before["entries"],
+        and superseded + before["kinds"].get("CutoutSphere", 0) == before["entries"],
         json.dumps(
             {
                 "ranges": ranges,
@@ -315,6 +315,88 @@ def p2_vox_reset_supersede(bench) -> None:
     )
     bench.exercised(entriesBefore=before["entries"], bytesBefore=before["retainedBytes"], resets=resets,
                     stubs=stubs, bytesAfter=after["retainedBytes"], radius=RADIUS, passes=PASSES)
+
+
+def p2_vox_supersede(bench) -> None:
+    """A growing box covers all earlier writes. An overlapping corner does not."""
+    bench.start_cluster(nodes=STARTED)
+    bench.cluster.post("/automatic/pause")
+    _config(bench, {**COMPACT_OFF, "voxelReset.enabled": "false"})
+    storage = _node(
+        bench,
+        "wa-1",
+        f"/voxel-test-spawn-asteroid?x={ORIGIN}&y={ORIGIN}&z={ORIGIN}&radius=100&seed=23",
+        "POST",
+    )["name"]
+    sample = _planet_query(storage, 24, 24, 24, 64)
+    wait_until(lambda: _planet_hash(bench, NODE, sample), 90, "dispatched asteroid")
+    path = f"/voxel-journal-entries?storage={storage}"
+
+    def entries():
+        return _node(bench, "wa-1", path)
+
+    # Wait for each capture before writing again, so the dirty range merger
+    # cannot collapse several passes into a single publication.
+    start = len(entries())
+    for i in range(40):
+        _planet_write(
+            bench, NODE, _planet_query(storage, 32, 32, 32, 10 + i), 110 + i, 1
+        )
+        wait_until(
+            lambda: len(entries()) >= start + i + 1,
+            15,
+            f"capture {i + 1}",
+            interval=0.1,
+        )
+    _planet_write(bench, NODE, _planet_query(storage, 76, 76, 76, 8), 0, 3)
+    wait_until(lambda: len(entries()) >= start + 41, 15, "overlapping corner")
+    rows = entries()[start:]
+    bench.record("retained", rows)
+    _require(
+        bench,
+        "39 stubs followed by two partially overlapping writes",
+        len(rows) == 41
+        and all(row["kind"] == "CutoutSphere" for row in rows[:-2])
+        and all(row["kind"] == "Range" for row in rows[-2:])
+        and len({row["operationId"] for row in rows}) == 41
+        and [row["sequence"] for row in rows]
+        == list(range(rows[0]["sequence"], rows[0]["sequence"] + 41)),
+        json.dumps(rows[-3:]),
+    )
+    tail = rows[-1]["sequence"]
+
+    def current(node):
+        return _status(bench, node).get("applied", {}).get(storage, 0) >= tail
+
+    wait_until(
+        lambda: current(NODE) and current("wa-1"),
+        60,
+        "the running replicas reached the tail",
+    )
+    expected = _planet_hash(bench, "wa-1", sample)
+    _require(
+        bench,
+        "the origin agrees with the WA",
+        expected and _planet_hash(bench, NODE, sample) == expected,
+    )
+    bench.cluster.restart_node(NODE, fresh=True)
+    bench.cluster.wait_ready(nodes=[NODE], serving=True)
+    wait_until(lambda: current(NODE), 60, "a fresh replica reached the tail")
+    status = _status(bench, NODE)
+    _require(
+        bench,
+        "the fresh replica agrees on the entire edited volume",
+        _planet_hash(bench, NODE, sample) == expected,
+    )
+    _require(
+        bench,
+        "a fresh replica applied the two exposed ranges",
+        status.get("rangeWrites") == 2,
+        json.dumps(status),
+    )
+    bench.exercised(
+        entries=len(rows), stubs=39, writes=status["rangeWrites"], hash=expected
+    )
 
 
 def p2_vox_compact_planet(bench) -> None:
@@ -462,5 +544,6 @@ SCENARIOS_VOXEL_COMPACT = {
     "P2-VOX-COMPACT-PLANET": (p2_vox_compact_planet, "SE-1893: the WA compacts an edited EarthLike and a fresh node loads the planet from the base", "2"),
     "P2-VOX-COMPACT-CATCHUP": (p2_vox_compact_catchup, "SE-2726: a daily compaction the WA missed starts once it is "
                                "back, and a restart keeps the last run's time", "2"),
+    "P2-VOX-SUPERSEDE": (p2_vox_supersede, "A fresh replica skips covered ranges and preserves partial overlaps", "2"),
     "P2-VOX-RESET-SUPERSEDE": (p2_vox_reset_supersede, "SE-1893: a voxel reset turns the entries it overwrites into stubs; a fresh node replays to the reset content", "2"),
 }

@@ -275,6 +275,7 @@ internal sealed partial class VoxelJournalService
             .Where(item =>
                 m_applied.GetValueOrDefault(item.Key) < item.Value.Sequence
                 || item.Value.Operation != Guid.Empty && !HasApplied(item.Value.Operation)
+                || Coalescing(item.Key, m_applied.GetValueOrDefault(item.Key))
             )
             .Select(item => item.Key)
             .ToArray();

@@ -135,6 +135,10 @@ internal sealed partial class VoxelJournalService
         StringComparer.Ordinal
     );
     private long m_supersededEntries;
+    private long m_rangeWrites;
+    private long m_coalesced;
+    private readonly ConcurrentDictionary<string, (long Generation, long End)> m_coalescedThrough =
+        new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<VoxelJournalCodec.Entry> m_stubWrites = new();
     private int m_stubWriting;
 
@@ -1010,6 +1014,8 @@ internal sealed partial class VoxelJournalService
                 retainedBytes,
                 retainedStubs,
                 supersededEntries = Interlocked.Read(ref m_supersededEntries),
+                rangeWrites = Interlocked.Read(ref m_rangeWrites),
+                coalesced = Interlocked.Read(ref m_coalesced),
                 compaction = CompactionStatus(),
                 retainedCutouts,
                 // A lane asserting convergence needs to tell "not replicated yet" from "never will be": anything but
@@ -1979,6 +1985,8 @@ internal sealed partial class VoxelJournalService
             m_operationLog.Flush();
             if (trackEdit)
                 TrackEdit(entry, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), seeding: false);
+            if (entry.Kind == VoxelJournalCodec.EntryKind.Range && !entry.IsReset)
+                SupersedeCovered(entries, entry);
         }
         if (apply)
             m_inbound.Enqueue(entry);
@@ -2020,8 +2028,8 @@ internal sealed partial class VoxelJournalService
                     + " sequence="
                     + entry.Sequence.ToString(CultureInfo.InvariantCulture)
             );
-            m_applied[entry.StorageName] = entry.Sequence;
             m_skippedStorages[entry.StorageName] = 0;
+            m_applied[entry.StorageName] = entry.Sequence;
             NoteAppliedOperation(entry.OperationId);
             return;
         }
@@ -2081,6 +2089,7 @@ internal sealed partial class VoxelJournalService
                         entry.Min,
                         entry.Max
                     );
+                    Interlocked.Increment(ref m_rangeWrites);
                 }
                 ReplicationClientViewPatch.MarkVoxelStale(voxel);
                 lock (m_lock)
@@ -2145,6 +2154,7 @@ internal sealed partial class VoxelJournalService
                         entry.Min,
                         entry.Max
                     );
+                    Interlocked.Increment(ref m_rangeWrites);
                     ReplicationClientViewPatch.MarkVoxelStale(voxel);
                 }
             }
@@ -2692,6 +2702,53 @@ internal sealed partial class VoxelJournalService
         }
     }
 
+    // The game thread may split a batch across frames. No fence or replica
+    // report can rely on a skipped write before its replacement is applied.
+    private bool Coalescing(string storage, long applied) =>
+        m_coalescedThrough.TryGetValue(storage, out var batch)
+        && batch.Generation == ClusterRuntime.AuthorityGeneration
+        && applied < batch.End;
+
+    private void PrepareBatch(
+        List<VoxelJournalCodec.Entry> entries,
+        string storage,
+        long generation,
+        long cursor
+    )
+    {
+        foreach (var entry in entries)
+        {
+            if (
+                entry.AuthorityGeneration != generation
+                || entry.StorageName != storage
+                || entry.Sequence != ++cursor
+            )
+                throw new InvalidDataException("Stale or noncontiguous voxel journal batch");
+        }
+        // Only a new replica has no live drill edits to reconcile. In particular
+        // a returning self edit can depend on an earlier foreign write.
+        if (
+            entries.Count < 2
+            || ClusterRuntime.IsServing
+            || m_drained.ContainsKey(storage)
+            || m_replaying.ContainsKey(storage)
+            || m_skippedStorages.ContainsKey(storage)
+            || !m_liveSelfEdits.IsEmpty
+        )
+            return;
+        int skipped = 0;
+        foreach (int i in VoxelJournalCoverage.CoveredOffsets(entries))
+        {
+            entries[i] = Stub(entries[i]);
+            skipped++;
+        }
+        if (skipped > 0)
+        {
+            m_coalescedThrough[storage] = (generation, cursor);
+            Interlocked.Add(ref m_coalesced, skipped);
+        }
+    }
+
     private void SyncLoop()
     {
         while (true)
@@ -2870,10 +2927,9 @@ internal sealed partial class VoxelJournalService
                             Interlocked.Add(ref m_fetchPacedMs, wait);
                             Thread.Sleep(wait);
                         }
+                        PrepareBatch(entries, storage, generation, cursor);
                         foreach (VoxelJournalCodec.Entry entry in entries)
                         {
-                            if (entry.AuthorityGeneration != generation)
-                                throw new InvalidDataException("Stale voxel journal generation");
                             m_inbound.Enqueue(entry);
                             m_fetched[storage] = cursor = entry.Sequence;
                             fetched++;
@@ -2908,6 +2964,7 @@ internal sealed partial class VoxelJournalService
                         if (
                             m_skippedStorages.ContainsKey(watermark.Key)
                             || m_replaying.ContainsKey(watermark.Key)
+                            || Coalescing(watermark.Key, watermark.Value)
                         )
                             continue;
                         try
@@ -3067,7 +3124,12 @@ internal sealed partial class VoxelJournalService
         {
             if (ClusterRuntime.IsWorldAuthority)
                 return true;
-            if (!m_inbound.IsEmpty)
+            if (
+                !m_inbound.IsEmpty
+                || m_coalescedThrough.Keys.Any(storage =>
+                    Coalescing(storage, m_applied.GetValueOrDefault(storage))
+                )
+            )
                 return false;
             // SE-2326: a storage the cluster has but this session has not loaded yet (a dispatched asteroid, a
             // catalogued base still being installed) is behind too. Without this a node on an empty data root saw no
@@ -3303,6 +3365,35 @@ internal sealed partial class VoxelJournalService
                 continue;
             stubs.Add(Stub(entry));
         }
+        ReplaceWithStubs(entries, stubs);
+        return stubs.Count;
+    }
+
+    // Append holds m_lock and has already persisted the covering write. A
+    // bounded lookback avoids rescanning a planet's entire journal per edit.
+    private void SupersedeCovered(
+        SortedDictionary<long, VoxelJournalCodec.Entry> entries,
+        VoxelJournalCodec.Entry later
+    )
+    {
+        List<VoxelJournalCodec.Entry> stubs = null;
+        long first = Math.Max(1, later.Sequence - 256);
+        for (long i = later.Sequence - 1; i >= first; i--)
+        {
+            if (!entries.TryGetValue(i, out var earlier))
+                break;
+            if (VoxelJournalCoverage.CoveredBy(earlier, later))
+                (stubs ??= new()).Add(Stub(earlier));
+        }
+        if (stubs != null)
+            ReplaceWithStubs(entries, stubs);
+    }
+
+    private void ReplaceWithStubs(
+        SortedDictionary<long, VoxelJournalCodec.Entry> entries,
+        List<VoxelJournalCodec.Entry> stubs
+    )
+    {
         foreach (VoxelJournalCodec.Entry stub in stubs)
         {
             entries[stub.Sequence] = stub;
@@ -3315,7 +3406,6 @@ internal sealed partial class VoxelJournalService
             if (Interlocked.Exchange(ref m_stubWriting, 1) == 0)
                 ThreadPool.QueueUserWorkItem(_ => WriteStubs());
         }
-        return stubs.Count;
     }
 
     /// <summary>
