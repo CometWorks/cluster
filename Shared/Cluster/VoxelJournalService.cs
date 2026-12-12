@@ -1055,15 +1055,28 @@ internal sealed partial class VoxelJournalService
             Interlocked.Increment(ref m_epochFenced);
             throw new VoxelEpochFencedException(node, epoch);
         }
-        // Chaos-test knob: hold the append in flight BEFORE the durable write so a lane can kill the
-        // WA mid-mutation deterministically. Zero in production traffic.
-        int testDelay = Volatile.Read(ref m_testDelayMilliseconds);
-        if (testDelay > 0)
+        // A recovery tail sampled while this append is outstanding must wait for its result.
+        lock (m_lock)
+            m_pendingAppends[entry.StorageName] =
+                m_pendingAppends.GetValueOrDefault(entry.StorageName) + 1;
+        try
         {
-            Interlocked.Increment(ref m_testHeldCount);
-            Thread.Sleep(testDelay);
+            // Chaos-test knob: hold the append in flight BEFORE the durable write so a lane can kill the
+            // WA mid-mutation deterministically. Zero in production traffic.
+            int testDelay = Volatile.Read(ref m_testDelayMilliseconds);
+            if (testDelay > 0)
+            {
+                Interlocked.Increment(ref m_testHeldCount);
+                Thread.Sleep(testDelay);
+            }
+            return Append(entry, apply: true);
         }
-        return Append(entry, apply: true);
+        finally
+        {
+            lock (m_lock)
+                if (--m_pendingAppends[entry.StorageName] == 0)
+                    m_pendingAppends.Remove(entry.StorageName);
+        }
     }
 
     public static object ConfigureTestDelay(int milliseconds)
@@ -1250,12 +1263,13 @@ internal sealed partial class VoxelJournalService
                 + generation.ToString(CultureInfo.InvariantCulture)
                 + "."
                 + m_tailsVersion.ToString(CultureInfo.InvariantCulture);
-            if (current == version)
+            if (current == version && m_pendingAppends.Count == 0)
                 return null;
             return JsonSerializer.Serialize(
                 new
                 {
                     version = current,
+                    pending = m_pendingAppends.Keys,
                     generation,
                     tails = m_entries
                         .Where(item => item.Value.Count > 0)
@@ -2786,7 +2800,15 @@ internal sealed partial class VoxelJournalService
                     m_headRetrying = false;
                 }
                 m_headRetrying = false;
+                long pass = Interlocked.Increment(ref m_syncPass);
                 Dictionary<string, long> tails = Tails(endpoint, generation);
+                if (tails != null)
+                    m_recoverySnapshot = new RecoverySnapshot(
+                        pass,
+                        generation,
+                        tails,
+                        m_pendingAtRead
+                    );
                 if (tails != null)
                     Interlocked.Exchange(
                         ref m_lagEntries,
@@ -2985,6 +3007,7 @@ internal sealed partial class VoxelJournalService
             )
             .GetAwaiter()
             .GetResult();
+        m_pendingAtRead = Array.Empty<string>();
         if (known && response.StatusCode == HttpStatusCode.NotModified)
             return m_tails;
         m_tails = null;
@@ -3010,6 +3033,8 @@ internal sealed partial class VoxelJournalService
         Dictionary<string, long> tails = new(StringComparer.Ordinal);
         foreach (JsonProperty item in root.GetProperty("tails").EnumerateObject())
             tails[item.Name] = item.Value.GetInt64();
+        if (root.TryGetProperty("pending", out JsonElement pending))
+            m_pendingAtRead = pending.EnumerateArray().Select(v => v.GetString()).ToArray();
         m_tailsGeneration = generation;
         m_tailsVersionSeen = root.GetProperty("version").GetString();
         m_tailsRetryTick = 0;
