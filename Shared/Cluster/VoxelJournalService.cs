@@ -73,13 +73,13 @@ internal sealed partial class VoxelJournalService
     private readonly ConcurrentDictionary<string, WeakReference<MyVoxelBase>> m_appliedInstance =
         new(StringComparer.Ordinal);
 
-    /// <summary>Storages being replayed from the World Authority after they appeared or were regenerated here.</summary>
-    private readonly ConcurrentDictionary<string, byte> m_replaying = new(StringComparer.Ordinal);
+    /// <summary>Storages awaiting replay. On the World Authority the value is the last sequence queued for replay.</summary>
+    private readonly ConcurrentDictionary<string, long> m_replaying = new(StringComparer.Ordinal);
     private long m_storageReplays;
 
     // A replacement may need a cursor rewind even while other storages keep the
     // inbound queue full. Only its fetch worker consumes the rewind.
-    private const byte Rewind = 1;
+    private const long Rewind = -1;
 
     // Only the game thread owns these tasks. The sync thread sees a storage as replaying
     // from discovery until its first drain after installation.
@@ -612,6 +612,8 @@ internal sealed partial class VoxelJournalService
             MyVoxelBase voxel = MySession.Static?.VoxelMaps.TryGetVoxelMapByName(storage);
             if (voxel?.Storage == null)
                 continue;
+            if (ClusterRuntime.IsWorldAuthority && voxel is MyVoxelMap && !IsCompactable(voxel))
+                continue;
             Vector3I min,
                 max;
             MyStorageDataTypeFlags flags;
@@ -663,7 +665,11 @@ internal sealed partial class VoxelJournalService
                     material
                 );
                 if (ClusterRuntime.IsWorldAuthority)
+                {
                     Append(entry, apply: false);
+                    if (voxel is MyVoxelMap)
+                        m_appliedInstance[storage] = new WeakReference<MyVoxelBase>(voxel);
+                }
                 else
                     EnqueueLive(entry, "planet edit");
             }
@@ -834,7 +840,7 @@ internal sealed partial class VoxelJournalService
             {
                 m_subscribed.Add(voxel, null);
                 voxel.RangeChanged += AsteroidRangeChanged;
-                if (!ClusterRuntime.IsWorldAuthority && NeedsReplay(voxel))
+                if (NeedsReplay(voxel))
                 {
                     m_installing.TryAdd(voxel.StorageName, null);
                     m_replaying[voxel.StorageName] = Rewind;
@@ -1018,6 +1024,24 @@ internal sealed partial class VoxelJournalService
         }
     }
 
+    // A replica refetches from the new watermark. The authority owns the durable
+    // journal, so put its retained suffix back through the normal frame budget.
+    private long QueueAuthorityReplay(string storage, long from, long was)
+    {
+        lock (m_lock)
+        {
+            m_entries.TryGetValue(storage, out var journal);
+            var suffix = VoxelReplayPolicy.Retained(
+                from,
+                was,
+                journal?.Values.AsEnumerable() ?? []
+            );
+            foreach (var entry in suffix)
+                m_inbound.Enqueue(entry);
+            return suffix.Length == 0 ? from : suffix[^1].Sequence;
+        }
+    }
+
     private void ReplayAppearedStorages()
     {
         if (m_installing.IsEmpty)
@@ -1053,6 +1077,10 @@ internal sealed partial class VoxelJournalService
                     m_replaying.TryRemove(storage, out _);
                     continue;
                 }
+                long from = VoxelReplayPolicy.ReplayFrom(result.Basis?.TailSequence);
+                long was = m_applied.GetValueOrDefault(storage);
+                if (m_bases.TryGetValue(storage, out var current) && current.TailSequence > from)
+                    throw new InvalidDataException("Asteroid base changed during install");
                 if (loaded != null)
                 {
                     IMyStorage previous = voxel.Storage;
@@ -1076,14 +1104,18 @@ internal sealed partial class VoxelJournalService
                         previous.Close();
                     m_bases[storage] = result.Basis;
                 }
-                long from = VoxelReplayPolicy.ReplayFrom(result.Basis?.TailSequence);
-                long was = m_applied.GetValueOrDefault(storage);
+                if (ClusterRuntime.IsWorldAuthority)
+                    m_replaying[storage] = QueueAuthorityReplay(storage, from, was);
                 bool skipped = m_skippedStorages.TryRemove(storage, out _);
                 m_appliedInstance[storage] = new WeakReference<MyVoxelBase>(voxel);
                 m_applied[storage] = from;
-                m_replaying[storage] = Rewind;
+                if (!ClusterRuntime.IsWorldAuthority)
+                    m_replaying[storage] = Rewind;
                 m_installing.TryRemove(storage, out _);
-                m_syncWake.Set();
+                if (!ClusterRuntime.IsWorldAuthority)
+                    m_syncWake.Set();
+                else if (m_replaying[storage] == from)
+                    m_replaying.TryRemove(storage, out _);
                 Interlocked.Increment(ref m_storageReplays);
                 string reason = skipped ? "generated_after_skip" : "regenerated";
                 Console.WriteLine(
@@ -1486,6 +1518,7 @@ internal sealed partial class VoxelJournalService
         (voxel is MyPlanet || voxel is MyVoxelMap)
         && voxel == voxel.RootVoxel
         && !string.IsNullOrWhiteSpace(voxel.StorageName)
+        && (voxel is not MyVoxelMap || !NeedsReplay(voxel))
         && CanSnapshot(voxel.StorageName);
 
     private bool CanSnapshot(string name) =>
@@ -2254,7 +2287,11 @@ internal sealed partial class VoxelJournalService
                 m_entries[proposed.StorageName] = entries = new();
             long sequence = VoxelJournalCodec.NextSequence(
                 entries.Keys.DefaultIfEmpty(0).Max(),
-                m_applied.GetValueOrDefault(proposed.StorageName)
+                // A compacted procedural asteroid may still be absent on this authority.
+                Math.Max(
+                    m_applied.GetValueOrDefault(proposed.StorageName),
+                    m_bases.GetValueOrDefault(proposed.StorageName)?.TailSequence ?? 0
+                )
             );
             entry = proposed with
             {
@@ -2288,24 +2325,39 @@ internal sealed partial class VoxelJournalService
             && !ClusterRuntime.AcceptAuthorityMessage(entry.AuthorityGeneration)
         )
             return;
-        if (m_installing.ContainsKey(entry.StorageName))
+        bool installing = m_installing.ContainsKey(entry.StorageName);
+        if (installing && !ClusterRuntime.IsWorldAuthority)
             return;
-        long expected = m_applied.GetValueOrDefault(entry.StorageName) + 1;
+        long previous = m_applied.GetValueOrDefault(entry.StorageName);
+        if (
+            ClusterRuntime.IsWorldAuthority && m_bases.TryGetValue(entry.StorageName, out var basis)
+        )
+            previous = Math.Max(previous, basis.TailSequence);
+        long expected = previous + 1;
         if (entry.Sequence < expected)
             return;
         // T-0364: fetched before the replay reset the watermark; the sync loop fetches it again in order.
         if (entry.Sequence != expected && m_replaying.ContainsKey(entry.StorageName))
             return;
+        MyVoxelBase voxel = MySession.Static.VoxelMaps.TryGetVoxelMapByName(entry.StorageName);
+        // An apply slice can see a new map before Update subscribes to it.
+        if (!installing && voxel is MyVoxelMap && voxel.Storage != null && NeedsReplay(voxel))
+        {
+            m_installing.TryAdd(entry.StorageName, null);
+            m_replaying[entry.StorageName] = Rewind;
+            if (!ClusterRuntime.IsWorldAuthority)
+                return;
+            installing = true;
+        }
         if (entry.Sequence != expected)
             throw new InvalidDataException(
                 $"Voxel journal gap for {entry.StorageName}: expected {expected}, got {entry.Sequence}"
             );
-        MyVoxelBase voxel = MySession.Static.VoxelMaps.TryGetVoxelMapByName(entry.StorageName);
-        if (voxel?.Storage == null)
+        if (installing || voxel?.Storage == null)
         {
             // A storage this node never loaded (a runtime asteroid materialized elsewhere) must not
             // kill the sync loop; the skip is counted so divergence stays visible, and the applied
-            // watermark still advances - the entry can never apply here.
+            // watermark still advances. Late generation will verify and replay the entire suffix.
             Interlocked.Increment(ref m_unknownStorageSkips);
             Console.WriteLine(
                 "[ClusterPlugin] voxel_journal unknown_storage_skipped=true storage="
@@ -2315,15 +2367,9 @@ internal sealed partial class VoxelJournalService
             );
             m_skippedStorages[entry.StorageName] = 0;
             m_applied[entry.StorageName] = entry.Sequence;
+            if (ClusterRuntime.IsWorldAuthority && !installing)
+                m_replaying.TryRemove(entry.StorageName, out _);
             NoteAppliedOperation(entry.OperationId);
-            return;
-        }
-        // A queued slice can run before Update subscribes to this replacement. Do not let
-        // applying one newer entry turn it into the instance that supposedly holds the base.
-        if (!ClusterRuntime.IsWorldAuthority && voxel is MyVoxelMap && NeedsReplay(voxel))
-        {
-            m_installing.TryAdd(entry.StorageName, null);
-            m_replaying[entry.StorageName] = Rewind;
             return;
         }
         // Replay queues the index only. Ranges already in the installed base never need a second disk read.
@@ -2460,6 +2506,12 @@ internal sealed partial class VoxelJournalService
         }
         m_applied[entry.StorageName] = entry.Sequence;
         NoteAppliedOperation(entry.OperationId);
+        if (
+            ClusterRuntime.IsWorldAuthority
+            && m_replaying.TryGetValue(entry.StorageName, out long target)
+            && entry.Sequence >= target
+        )
+            m_replaying.TryRemove(entry.StorageName, out _);
         if (
             !m_appliedInstance.TryGetValue(entry.StorageName, out WeakReference<MyVoxelBase> known)
             || !known.TryGetTarget(out MyVoxelBase knownVoxel)
@@ -2939,7 +2991,11 @@ internal sealed partial class VoxelJournalService
                     )
                         ? entries.Keys.DefaultIfEmpty(0).Max()
                         : 0;
-                if (!VoxelCatalogReportPolicy.Ready(tail, basis.TailSequence, retained))
+                if (
+                    m_skippedStorages.ContainsKey(storage)
+                    || m_replaying.ContainsKey(storage)
+                    || !VoxelCatalogReportPolicy.Ready(tail, basis.TailSequence, retained)
+                )
                 {
                     // SE-2123: still applying the base or its own journal; asked again on the next pass, without a request.
                     m_pendingWatermarks.TryAdd(storage, 0);
@@ -3421,7 +3477,7 @@ internal sealed partial class VoxelJournalService
             return;
         // T-0364: a replay ends when the applied watermark has reached the World Authority's tail.
         if (m_replaying.ContainsKey(storage) && m_applied.GetValueOrDefault(storage) >= tail)
-            m_replaying.TryRemove(new KeyValuePair<string, byte>(storage, 0));
+            m_replaying.TryRemove(new KeyValuePair<string, long>(storage, 0));
         if (!m_drained.TryAdd(storage, 0))
             return;
         // A summary at most once a minute, not a line per storage: a busy node catches up on thousands
@@ -3617,7 +3673,7 @@ internal sealed partial class VoxelJournalService
             )
                 ? entries.Keys.DefaultIfEmpty(0).Max()
                 : 0;
-            if (tail > m_applied.GetValueOrDefault(storage) || !stillDue())
+            if (!IsCompactable(voxel) || tail > m_applied.GetValueOrDefault(storage) || !stillDue())
                 return false;
             (int cx, int cy, int cz) = VoxelResetPolicy.CubeOf(cube);
             int size = VoxelResetPolicy.CubeSize;
@@ -3650,6 +3706,8 @@ internal sealed partial class VoxelJournalService
                 apply: false,
                 trackEdit: false
             );
+            if (voxel is MyVoxelMap)
+                m_appliedInstance[storage] = new WeakReference<MyVoxelBase>(voxel);
             Ledger.MarkReset(storage, cube, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             superseded = Supersede(storage, cube, reset.Sequence);
             return true;

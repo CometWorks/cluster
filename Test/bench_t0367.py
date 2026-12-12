@@ -167,9 +167,6 @@ def check(bench, compact=False):
     entity, storage, center = int(rock["entityId"]), rock["storage"], rock["center"]
     require(bench, f"A1: {REPLICA} does not hold the asteroid before it tracks it", absent(bench, REPLICA, center, entity),
             json.dumps(asteroids(bench, REPLICA, center, 2000))[:400])
-    if compact:
-        track(bench, "wa-1", center, TRACK_RADIUS, "track-authority")
-        require(bench, "the WA generated the same asteroid", poll(lambda: asteroid(bench, "wa-1", center, entity), 60))
     track(bench, REPLICA, center, TRACK_RADIUS, "02-track-replica-1")
     twin = poll(lambda: asteroid(bench, REPLICA, center, entity), 90, interval=2)
     bench.record("03-asteroid", {WRITER: asteroid(bench, WRITER, center, entity), REPLICA: twin})
@@ -259,6 +256,35 @@ def check(bench, compact=False):
                 (state.get("status") or {}).get("unknownStorageSkips") == skips, f"{skips} -> {(state.get('status') or {}).get('unknownStorageSkips')}")
 
     if compact:
+
+        require(
+            bench,
+            "the WA skipped the cut while the asteroid was absent",
+            absent(bench, "wa-1", center, entity)
+            and journal(bench, "wa-1")["unknownStorageSkips"]
+            > before["wa-1"]["unknownStorageSkips"],
+        )
+        track(bench, "wa-1", center, TRACK_RADIUS, "track-authority")
+        require(
+            bench,
+            "the WA generated the same asteroid",
+            poll(lambda: asteroid(bench, "wa-1", center, entity), 60),
+        )
+
+        def authority_replayed():
+            status = journal(bench, "wa-1")
+            return (
+                status.get("storageReplays", 0) > before["wa-1"]["storageReplays"]
+                and status.get("replaying") == 0
+                and applied(status, storage) == sequence_1
+                and range_hash(bench, "wa-1", query_1) == cut_hash
+            )
+
+        require(
+            bench,
+            "the WA replayed the skipped cut before compaction",
+            poll(authority_replayed, 60),
+        )
 
         def reported():
             rows = bench.cluster.get("/registry/voxel-replicas")

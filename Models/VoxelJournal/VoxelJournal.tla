@@ -1,7 +1,7 @@
 ----------------------------- MODULE VoxelJournal -----------------------------
 EXTENDS Integers, Sequences
 
-CONSTANTS Dedup, InstallBase, Coalesce, Crash, Limit
+CONSTANTS Dedup, InstallBase, RestoreWa, Coalesce, Crash, Limit
 Nodes == 1..2
 Cells == 1..3
 Pristine == [c \in Cells |-> 0]
@@ -61,8 +61,19 @@ Persist ==
     /\ UNCHANGED <<history, outbox, base, cut, wa, gen, row, replica,
                     reported, serving, regenerated, fence, imported>>
 
+\* A missing WA storage may have queued journal writes, but it has no
+\* usable watermark for compaction. A generated replacement starts pristine.
+UnloadWa ==
+    /\ wa.at >= 0 /\ wa' = [at |-> -1, data |-> Pristine]
+    /\ UNCHANGED <<history, outbox, stubs, durable, base, cut, gen, row,
+                    replica, reported, serving, regenerated, fence, imported>>
+AppearWa ==
+    /\ wa.at = -1
+    /\ wa' = IF RestoreWa THEN base ELSE [at |-> LastSeq, data |-> Pristine]
+    /\ UNCHANGED <<history, outbox, stubs, durable, base, cut, gen, row,
+                    replica, reported, serving, regenerated, fence, imported>>
 ApplyWa ==
-    /\ wa.at < LastSeq /\ wa' = Apply(wa, LastSeq, FALSE)
+    /\ wa.at >= 0 /\ wa.at < LastSeq /\ wa' = Apply(wa, LastSeq, FALSE)
     /\ UNCHANGED <<history, outbox, stubs, durable, base, cut, gen, row,
                     replica, reported, serving, regenerated, fence, imported>>
 Report ==
@@ -122,7 +133,7 @@ Next ==
     \/ \E n \in Nodes : (\E i \in {n,5} : Publish(n,i)) \/ Fetch(n) \/ Ack(n)
                          \/ Restart(n,FALSE) \/ (n=1 /\ Restart(n,TRUE))
     \/ \E i \in 1..5 : Accept(i)
-    \/ Persist \/ ApplyWa \/ Report \/ Compact \/ Truncate \/ RestartWa
+    \/ Persist \/ UnloadWa \/ AppearWa \/ ApplyWa \/ Report \/ Compact \/ Truncate \/ RestartWa
     \/ Request \/ Import(FALSE) \/ Import(TRUE)
 Spec == Init /\ [][Next]_vars
 

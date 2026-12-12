@@ -121,3 +121,4 @@ var outside = partial with { Max = partial.Max + new Vector3I(1, 0, 0) };
 if (!VoxelJournalCoverage.CoveredOffsets([first, outside, reset]).SequenceEqual([0]))
     throw new Exception("Coalescing must look past a partial overlap and keep the exposed edge");
 Console.WriteLine("PASS coverage, reset, overlap and batch order");
+ReplayTests.Check(marker);
