@@ -14,6 +14,15 @@ internal static partial class SelfTest
                 throw new InvalidOperationException("voxel-compaction: " + what);
         }
 
+        Check(
+            !VoxelCompactionPolicy.CanSnapshot(true, false),
+            "a skipped storage cannot become the base"
+        );
+        Check(
+            !VoxelCompactionPolicy.CanSnapshot(false, true),
+            "replay in progress still holds the base"
+        );
+        Check(VoxelCompactionPolicy.CanSnapshot(false, false), "replay finished, safe to snapshot");
         Check(!VoxelCompactionPolicy.DueBySize(long.MaxValue, 5000, 0, 0), "both limits disabled");
         Check(!VoxelCompactionPolicy.DueBySize(1023, 4, 1024, 5), "below both limits");
         Check(VoxelCompactionPolicy.DueBySize(1024, 1, 1024, 5), "storage reached its byte limit");

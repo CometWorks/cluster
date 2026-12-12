@@ -1351,10 +1351,17 @@ internal sealed partial class VoxelJournalService
         return result;
     }
 
-    private static bool IsCompactable(MyVoxelBase voxel) =>
+    private bool IsCompactable(MyVoxelBase voxel) =>
         (voxel is MyPlanet || voxel is MyVoxelMap)
         && voxel == voxel.RootVoxel
-        && !string.IsNullOrWhiteSpace(voxel.StorageName);
+        && !string.IsNullOrWhiteSpace(voxel.StorageName)
+        && CanSnapshot(voxel.StorageName);
+
+    private bool CanSnapshot(string name) =>
+        VoxelCompactionPolicy.CanSnapshot(
+            m_skippedStorages.ContainsKey(name),
+            m_replaying.ContainsKey(name)
+        );
 
     /// <summary>A storage's tail on the World Authority and its saved content at that tail, or the base that already holds it.</summary>
     private sealed record Snapshot(
@@ -1692,7 +1699,7 @@ internal sealed partial class VoxelJournalService
         {
             foreach (var (name, journal) in m_entries)
             {
-                if (journal.Count == 0 || m_skippedStorages.ContainsKey(name))
+                if (journal.Count == 0 || !CanSnapshot(name))
                     continue;
                 // A slow replica can hold a cut indefinitely. Count only new entries past
                 // that base or the same blocked planet would be saved every second.
