@@ -91,6 +91,15 @@ exactly that process, with no grace, and reports `Gone`. The event is `node.kill
 The kill counts as a spawn failure (`lastFailure` is `node_dead:<node>`), so the slot respawns after the usual backoff
 (5 s, doubling to 600 s) and a slot that hangs on every start shows up in `spawnFailureAlert`. A process that has not
 published its ready receipt has no epoch the host can name, so Host's ready timeout covers that one instead.
+`prepare` sets that timeout (`readyTimeoutSeconds`) to a 600 s start budget plus the 1200 s voxel catch-up wait it
+gives every node (`CLUSTER_VOXEL_CATCHUP_MAX_SECONDS`), 1800 s, Host's maximum: a node reports ready only once it
+serves, and it serves only after that wait ([SE-2727](https://tasks.cometworks.se/tasks/SE-2727)).
+
+Regular nodes on one host share the deployment's `voxel-base-cache` directory through
+`CLUSTER_VOXEL_BASE_CACHE`. A new node verifies the size and SHA-256 checksum against
+the Registry before using a cached file. A missing or corrupt file triggers a fresh
+download. It is safe to remove this cache while the deployment is stopped. Keep the
+World Authority's own bases and journal intact.
 
 A hung game thread on a node that owns no partition never gets that far. At 15 s without a frame the registry closes
 the node, its heartbeat thread drains to Empty, and with no game thread to act on that the exit watchdog ends the
@@ -109,6 +118,13 @@ restarts it, before it can take the host's memory and every node on the host wit
 100-trader soak. After the dump and before the exit it logs `heap watch: facts: ...`: the collector's heap, generation and
 large-object sizes, collection counts, the working set and the node link's send queue depths; before the exit also
 `live=`, the heap left after a full collection (SE-1561).
+
+The marks apply to the live heap after a full collection ([SE-2392](https://tasks.cometworks.se/tasks/SE-2392)), never to the heap the runtime counts, which still
+holds garbage. A full collection the runtime ran in the last 5 minutes (`wa.heapRecentSeconds`), or one the watch
+forced, gives that figure.
+Only when none is that recent, the recent one is past a mark, or the count is past `wa.heapLimitMb` does the watch
+force a blocking, compacting collection, at most once per 30 s ([SE-2726](https://tasks.cometworks.se/tasks/SE-2726)). Before [SE-2726](https://tasks.cometworks.se/tasks/SE-2726) it forced one every 30 s whenever the count was past `wa.heapDumpMb`,
+which on the live WA (9.8 GB live, 12-13.5 GB counted) paused it for 0.5-1.3 s every 30 s.
 
 ### Hot spares
 

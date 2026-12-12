@@ -2915,6 +2915,29 @@ internal static class MovedRoutes
             }
         );
         TestRoutes.Add(
+            "POST",
+            "/voxel-test-register-delay",
+            (context, path) =>
+            {
+                int registerDelayMs = int.Parse(
+                    context.Request.QueryString["ms"]
+                        ?? throw new ArgumentException("Missing ms query parameter"),
+                    CultureInfo.InvariantCulture
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize(
+                            VoxelJournalService.ConfigureTestRegisterDelay(registerDelayMs)
+                        )
+                    )
+                );
+                return;
+            }
+        );
+        TestRoutes.Add(
             "GET",
             "/voxel-test-append-delay",
             (context, path) =>

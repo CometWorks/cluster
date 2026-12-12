@@ -40,6 +40,16 @@ NODE_GC_ENVIRONMENT = {
 PERFORMANCE_ID = "454B0F55-C727-4DAB-B1A9-5AE6050A0932"
 HAVOK_WORKERS = (2, 4)
 
+# SE-2727: the Host kills a node that has not reported ready (Serving) within readyTimeoutSeconds. A regular node
+# serves only after its voxel replica caught up, a wait it ends by itself after VOXEL_CATCHUP_MAX_SECONDS. So the
+# deadline is the start (world load, registration) plus that wait, and the node gets the same wait in its
+# environment, so the two cannot drift. A fixed 600 s killed every US region node of the 2026-12-12 deploy during
+# its catch-up, every 10 minutes. Quasar.Host accepts at most 1800 s.
+NODE_START_SECONDS = 600
+VOXEL_CATCHUP_MAX_SECONDS = 1200
+NODE_READY_TIMEOUT_SECONDS = NODE_START_SECONDS + VOXEL_CATCHUP_MAX_SECONDS
+assert NODE_READY_TIMEOUT_SECONDS <= 1800
+
 
 def physical_cores() -> int:
     """Hyper-threading sibling groups, the count the Performance plugin's Auto mode starts from."""
@@ -604,13 +614,17 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                 "environment": {**environment, **node_gc, "SE_DIRECT_TRANSPORT": "1", "CLUSTER_NODE_ENDPOINT": node["backend"],
                     "CLUSTER_CONTROL_BIND": node["control"].rpartition(":")[0].strip("[]"),
                     "CLUSTER_CONTROL_PORT": str(endpoint(node["control"])), "CLUSTER_NODE_EPOCH": str(node["catalogSlot"]),
+                    "CLUSTER_VOXEL_BASE_CACHE": str(run / "voxel-base-cache"),
                     "CLUSTER_DATA_ROOT": str(slot_dir / "data"), "CLUSTER_PLUGIN_CONFIGURATION": str(destination / config_relative / "canonical.json"),
                     "CLUSTER_PLUGIN_CONFIGURATION_SHA256": digest(canonical),
+                    "CLUSTER_VOXEL_CATCHUP_MAX_SECONDS": str(VOXEL_CATCHUP_MAX_SECONDS),
                     # SE-2155: with two World Authority slots both start as the warm standby; the first one to ask
                     # is promoted because no World Authority serves yet, the other one waits for a swap or failover.
                     **({"CLUSTER_WA_STANDBY": "1"} if role == "wa" and authorities == 2 else {})},
                 "secretEnvironment": {"CLUSTER_JOIN_TOKEN": join_ref, "CLUSTER_ADMIN_TOKEN": admin_ref},
-                "reservedPorts": [endpoint(node["backend"]), endpoint(node["control"])], "readyTimeoutSeconds": 600})
+                "reservedPorts": [endpoint(node["backend"]), endpoint(node["control"])],
+                # Only a regular node waits for the voxel catch-up; a World Authority that hangs must die as before.
+                "readyTimeoutSeconds": NODE_START_SECONDS if role == "wa" else NODE_READY_TIMEOUT_SECONDS})
         gateway = None
         if host_id == spec["gatewayHost"]:
             write_json(staging / "managed.json", {"revision": revision, "slots": [

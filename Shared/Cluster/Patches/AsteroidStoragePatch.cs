@@ -27,7 +27,11 @@ internal static class AsteroidStoragePatch
             __instance.Init(builder, storage);
             // The base carries edits, so the map is changed content whatever the world's builder said.
             __instance.ContentChanged = true;
-            VoxelJournalService.Instance.CommitBase(__instance.StorageName, tailSequence);
+            VoxelJournalService.Instance.CommitBase(
+                __instance.StorageName,
+                tailSequence,
+                __instance
+            );
             return false;
         }
         catch

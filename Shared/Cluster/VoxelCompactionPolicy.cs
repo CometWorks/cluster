@@ -12,6 +12,13 @@ namespace ClusterPlugin;
 /// </summary>
 internal static class VoxelCompactionPolicy
 {
+    // A regenerated map can carry a watermark from the missing instance. Saving it
+    // before replay finishes would make the pristine terrain authoritative.
+    public static bool CanSnapshot(bool skipped, bool replaying) => !skipped && !replaying;
+
+    public static bool DueBySize(long bytes, int entries, int maxBytes, int maxEntries) =>
+        (maxBytes > 0 && bytes >= maxBytes) || (maxEntries > 0 && entries >= maxEntries);
+
     /// <summary>"HH:mm" as a time of day, null for an empty value (no daily run).</summary>
     public static TimeSpan? ParseTimeOfDay(string value)
     {
@@ -84,6 +91,37 @@ internal static class VoxelCompactionPolicy
                 return utc;
         }
         throw new InvalidOperationException("No next compaction time found");
+    }
+
+    /// <summary>
+    /// SE-2726: the next daily run, or a missed one. Octahedron's daily restart took the World Authority down from 03:56
+    /// to 04:03, so the 04:00 run did not happen on four of five days and the voxel journal it should have cut (5.4 GB of
+    /// voxel reset entries) stayed in the WA's memory. When the last daily time before <paramref name="nowUtc"/> came
+    /// after <paramref name="lastRunUtc"/> (null: no run known), that run starts <paramref name="catchUp"/> from now,
+    /// unless the next daily run comes first. A null <paramref name="catchUp"/> only waits for the next daily run.
+    /// </summary>
+    public static DateTimeOffset NextDailyOrMissed(
+        DateTimeOffset nowUtc,
+        TimeSpan timeOfDay,
+        TimeZoneInfo zone,
+        DateTimeOffset? lastRunUtc,
+        TimeSpan? catchUp
+    )
+    {
+        DateTimeOffset next = NextDaily(nowUtc, timeOfDay, zone);
+        if (catchUp is not TimeSpan delay)
+            return next;
+        DateTimeOffset due = NextDaily(nowUtc.AddDays(-2), timeOfDay, zone);
+        for (
+            DateTimeOffset after = NextDaily(due, timeOfDay, zone);
+            after <= nowUtc;
+            after = NextDaily(after, timeOfDay, zone)
+        )
+            due = after;
+        if (due > nowUtc || lastRunUtc >= due)
+            return next;
+        DateTimeOffset soon = nowUtc + delay;
+        return soon < next ? soon : next;
     }
 
     private static DateTimeOffset ToUtc(DateTime local, TimeZoneInfo zone)

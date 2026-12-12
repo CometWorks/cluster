@@ -51,9 +51,6 @@ from scenarios_core import _lines
 from scenarios_ext import _procedural_template
 
 # The helpers below are copies of bench_t0368's: that module runs its scenario at import, so it cannot be imported.
-LABEL = sys.argv[1] if len(sys.argv) > 1 else "run"
-OUT = Path(os.environ.get("T0367_OUT", "/home/factory/cluster-runs/regression/tools/t0367")) / f"bench-{LABEL}"
-OUT.mkdir(parents=True, exist_ok=True)
 # Far from the origin: no grid or character tracker of the world reaches the asteroid's cell, so releasing the
 # stand-in is what unloads it. Asteroids are generated everywhere (MyInfiniteDensityFunction), WorldSizeKm is 0.
 POINT = [float(value) for value in os.environ.get("T0367_POINT", "40000,40000,40000").split(",")]
@@ -154,7 +151,7 @@ def replayed(bench, storage: str, query: str, want_hash: str, sequence: int, rep
             and applied(state["status"], storage) == sequence and state["hash"] == want_hash)
 
 
-def check(bench):
+def check(bench, compact=False):
     bench.cluster.config.world_template = _procedural_template(bench)
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
     bench.cluster.post("/automatic/pause")  # nothing moves a partition during the run
@@ -258,6 +255,55 @@ def check(bench):
     bench.check(f"A3: the replay skipped nothing on {REPLICA}",
                 (state.get("status") or {}).get("unknownStorageSkips") == skips, f"{skips} -> {(state.get('status') or {}).get('unknownStorageSkips')}")
 
+    if compact:
+
+        require(
+            bench,
+            "the WA skipped the cut while the asteroid was absent",
+            absent(bench, "wa-1", center, entity)
+            and journal(bench, "wa-1")["unknownStorageSkips"]
+            > before["wa-1"]["unknownStorageSkips"],
+        )
+        track(bench, "wa-1", center, TRACK_RADIUS, "track-authority")
+        require(
+            bench,
+            "the WA generated the same asteroid",
+            poll(lambda: asteroid(bench, "wa-1", center, entity), 60),
+        )
+
+        def authority_replayed():
+            status = journal(bench, "wa-1")
+            return (
+                status.get("storageReplays", 0) > before["wa-1"]["storageReplays"]
+                and status.get("replaying") == 0
+                and applied(status, storage) == sequence_1
+                and range_hash(bench, "wa-1", query_1) == cut_hash
+            )
+
+        require(
+            bench,
+            "the WA replayed the skipped cut before compaction",
+            poll(authority_replayed, 60),
+        )
+
+        def reported():
+            rows = bench.cluster.get("/registry/voxel-replicas")
+            return {
+                row["Node"] for row in rows if row["StorageName"] == storage and row["Applied"] >= sequence_1
+            } >= set(NODES)
+
+        require(bench, "both nodes acknowledged the tail", poll(reported, 30))
+        require(bench, "the WA has the cut", range_hash(bench, "wa-1", query_1) == cut_hash)
+        rows = node(bench, "wa-1", "/voxel-compact", "POST")
+        basis = next((row for row in rows if row["storage"] == storage), {})
+        bench.record("compacted-base", basis)
+        require(
+            bench,
+            "the base covers the cut, with no tail left to replay",
+            basis.get("tailSequence") == sequence_1 and basis.get("truncated") == sequence_1,
+            json.dumps(basis),
+        )
+
     # ---- B1: unload the instance the watermark was applied to ----
     row = asteroid(bench, REPLICA, center, entity) or {}
     print(f"  [INFO] B1: after the replay the asteroid on {REPLICA} has save={row.get('save')} (the journal's write marks it modified)")
@@ -293,8 +339,11 @@ def check(bench):
     bench.record("41-replay-regenerated", {**state, "asteroid": asteroid(bench, REPLICA, center, entity)})
     lines = replay_lines(bench, REPLICA, storage)
     bench.record("42-replay-lines.txt", "\n".join(lines))
-    bench.check(f"B2: {REPLICA} logged a second storage_replay for the asteroid, reason=regenerated",
-                len(lines) == 2 and "reason=regenerated from=0 " in lines[1], "; ".join(lines)[-400:] or "no line")
+    bench.check(
+        f"B2: {REPLICA} logged a second storage_replay for the asteroid, reason=regenerated",
+        len(lines) == 2 and f"reason=regenerated from={sequence_1 if compact else 0} " in lines[1],
+        "; ".join(lines)[-400:] or "no line",
+    )
     bench.check(f"B2: {REPLICA} counts two replays, none running, no new skip",
                 (state.get("status") or {}).get("storageReplays") == 2 and state["status"].get("replaying") == 0
                 and state["status"].get("unknownStorageSkips") == skips,
@@ -333,7 +382,17 @@ def check(bench):
                     regeneratedBy="voxel-test-revert-settings" if forced else "vanilla unload", replayLines=lines)
 
 
-check.regular_nodes = 2
-result = run_scenario(check, "T0367-voxel-replay", "voxel journal replay after a skip and after a regenerated asteroid instance", "3", OUT)
-(OUT / "verdict.json").write_text(json.dumps(vars(result), default=lambda x: vars(x), indent=2))
-raise SystemExit(0 if result.passed else 1)
+if __name__ == "__main__":
+    LABEL = sys.argv[1] if len(sys.argv) > 1 else "run"
+    OUT = Path(os.environ.get("T0367_OUT", "/home/factory/cluster-runs/regression/tools/t0367")) / f"bench-{LABEL}"
+    OUT.mkdir(parents=True, exist_ok=True)
+    check.regular_nodes = 2
+    result = run_scenario(
+        check,
+        "T0367-voxel-replay",
+        "voxel journal replay after a skip and after a regenerated asteroid instance",
+        "3",
+        OUT,
+    )
+    (OUT / "verdict.json").write_text(json.dumps(vars(result), default=lambda x: vars(x), indent=2))
+    raise SystemExit(0 if result.passed else 1)

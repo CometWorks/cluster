@@ -7122,7 +7122,27 @@ internal static partial class SelfTest
                     registry.ReportVoxelReplica("EarthLike", regular.Node, regular.Epoch, 2)
                 );
                 registry.ReportVoxelReplica("EarthLike", regular.Node, regular.Epoch, 6);
+                AssertConflict(() =>
+                    registry.ReportVoxelReplicas(
+                        regular.Node,
+                        regular.Epoch,
+                        new() { ["Moon"] = 2, ["EarthLike"] = 5 }
+                    )
+                );
                 Assert(registry.VoxelReplicas().Single() is { Node: "node", Applied: 6 });
+                AssertArgument(() =>
+                    registry.ReportVoxelReplicas(
+                        regular.Node,
+                        regular.Epoch,
+                        new() { ["Moon"] = -1 }
+                    )
+                );
+                registry.ReportVoxelReplicas(
+                    regular.Node,
+                    regular.Epoch,
+                    new() { ["Moon"] = 2, ["EarthLike"] = 6 }
+                );
+                Assert(registry.VoxelReplicas().Length == 2);
             }
             now += TimeSpan.FromHours(1);
             using var recovered = new GatewayRegistry(directory, Admission, () => now);

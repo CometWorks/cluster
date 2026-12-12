@@ -14,6 +14,21 @@ internal static partial class SelfTest
                 throw new InvalidOperationException("voxel-compaction: " + what);
         }
 
+        Check(
+            !VoxelCompactionPolicy.CanSnapshot(true, false),
+            "a skipped storage cannot become the base"
+        );
+        Check(
+            !VoxelCompactionPolicy.CanSnapshot(false, true),
+            "replay in progress still holds the base"
+        );
+        Check(VoxelCompactionPolicy.CanSnapshot(false, false), "replay finished, safe to snapshot");
+        Check(!VoxelCompactionPolicy.DueBySize(long.MaxValue, 5000, 0, 0), "both limits disabled");
+        Check(!VoxelCompactionPolicy.DueBySize(1023, 4, 1024, 5), "below both limits");
+        Check(VoxelCompactionPolicy.DueBySize(1024, 1, 1024, 5), "storage reached its byte limit");
+        Check(VoxelCompactionPolicy.DueBySize(1, 5, 0, 5), "entry limit works without byte limit");
+        Check(VoxelCompactionPolicy.DueBySize(1L << 33, 1, 1024, 0), "large legacy journal");
+
         // Schedule: 04:00 Stockholm is 03:00 UTC in winter (CET) and 02:00 UTC in summer (CEST).
         TimeZoneInfo stockholm = VoxelCompactionPolicy.Zone("Europe/Stockholm");
         TimeSpan four = VoxelCompactionPolicy.ParseTimeOfDay("04:00")!.Value;
@@ -81,6 +96,52 @@ internal static partial class SelfTest
                 VoxelCompactionPolicy.Zone("UTC")
             ) == DateTimeOffset.Parse("2026-11-27T04:00:00Z"),
             "UTC zone"
+        );
+        // SE-2726: the daily restart took the WA down from 03:56 to 04:03 CET, so the 04:00 run never happened. A run due
+        // since the last one starts catchUp after the WA is back; one already run, or no catch-up, waits for the next day.
+        TimeSpan tenMinutes = TimeSpan.FromMinutes(10);
+        DateTimeOffset Missed(string nowUtc, string? lastUtc, TimeSpan? catchUp) =>
+            VoxelCompactionPolicy.NextDailyOrMissed(
+                DateTimeOffset.Parse(nowUtc),
+                four,
+                stockholm,
+                lastUtc == null ? null : DateTimeOffset.Parse(lastUtc),
+                catchUp
+            );
+        Check(
+            Missed("2026-12-12T03:02:50Z", "2026-12-10T03:00:00Z", tenMinutes)
+                == DateTimeOffset.Parse("2026-12-12T03:12:50Z"),
+            "a run missed in the daily restart starts 10 min after the WA is back"
+        );
+        Check(
+            Missed("2026-12-12T03:02:50Z", "2026-12-10T03:00:00Z", null)
+                == DateTimeOffset.Parse("2026-12-13T03:00:00Z"),
+            "without catch-up the missed run waits for the next day (the old behavior)"
+        );
+        Check(
+            Missed("2026-12-12T03:02:50Z", "2026-12-12T03:00:00Z", tenMinutes)
+                == DateTimeOffset.Parse("2026-12-13T03:00:00Z"),
+            "a run that happened is not repeated"
+        );
+        Check(
+            Missed("2026-12-12T02:30:00Z", "2026-12-11T03:00:00Z", tenMinutes)
+                == DateTimeOffset.Parse("2026-12-12T03:00:00Z"),
+            "before the daily time: the run of today, nothing missed"
+        );
+        Check(
+            Missed("2026-12-12T02:55:00Z", "2026-12-10T03:00:00Z", tenMinutes)
+                == DateTimeOffset.Parse("2026-12-12T03:00:00Z"),
+            "a missed run does not start after the next daily one"
+        );
+        Check(
+            Missed("2026-12-12T05:00:00Z", null, tenMinutes)
+                == DateTimeOffset.Parse("2026-12-12T05:10:00Z"),
+            "no run known: catch up"
+        );
+        Check(
+            Missed("2026-03-29T02:05:00Z", "2026-03-28T03:00:00Z", tenMinutes)
+                == DateTimeOffset.Parse("2026-03-29T02:15:00Z"),
+            "a run missed on the spring forward day"
         );
         Check(VoxelCompactionPolicy.ParseTimeOfDay("") == null, "an empty time is no daily run");
         bool rejected = false;
