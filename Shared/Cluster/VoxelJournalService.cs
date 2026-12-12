@@ -153,38 +153,14 @@ internal sealed partial class VoxelJournalService
     private readonly ConcurrentQueue<VoxelJournalCodec.Entry> m_stubWrites = new();
     private int m_stubWriting;
 
-    /// <summary>
-    /// SE-1893: a superseded entry keeps its sequence and operation id but no content, so a replica's journal stays
-    /// contiguous and its gap check holds. It is a cutout relay far from any voxel: a node of this build applies it
-    /// as nothing, and an older one relays a 1 m carve at 1,000,000 km on each axis to its clients, which touches no voxel.
-    /// </summary>
-    private const string SupersededOrigin = "~superseded";
-    private static readonly Vector3D SupersededCenter = new(1e9, 1e9, 1e9);
-
     private static bool IsSuperseded(VoxelJournalCodec.Entry entry) =>
-        entry.Kind == VoxelJournalCodec.EntryKind.CutoutSphere
-        && entry.OriginNode == SupersededOrigin;
+        VoxelJournalCoverage.IsSuperseded(entry);
 
-    private static VoxelJournalCodec.Entry Stub(VoxelJournalCodec.Entry entry)
-    {
-        VoxelJournalCodec.Entry stub = new(
-            entry.OperationId,
-            entry.AuthorityGeneration,
-            entry.Sequence,
-            entry.StorageName,
-            default,
-            default,
-            default,
-            Array.Empty<byte>(),
-            Array.Empty<byte>(),
-            VoxelJournalCodec.EntryKind.CutoutSphere,
-            SupersededOrigin,
-            SupersededCenter,
-            1f
-        );
-        int length = VoxelJournalCodec.Write(stub).Length;
-        return stub.Index(length, length);
-    }
+    private static long CoverOf(VoxelJournalCodec.Entry entry) =>
+        VoxelJournalCoverage.CoverOf(entry);
+
+    private static VoxelJournalCodec.Entry Stub(VoxelJournalCodec.Entry entry, long cover = 0) =>
+        VoxelJournalCoverage.Stub(entry, cover);
 
     private static long PayloadBytes(VoxelJournalCodec.Entry entry) =>
         entry.StoredBytes > 0
@@ -3149,6 +3125,13 @@ internal sealed partial class VoxelJournalService
         && batch.Generation == ClusterRuntime.AuthorityGeneration
         && applied < batch.End;
 
+    private void HoldUntil(string storage, long generation, long end) =>
+        m_coalescedThrough.AddOrUpdate(
+            storage,
+            (generation, end),
+            (_, held) => held.Generation == generation && held.End >= end ? held : (generation, end)
+        );
+
     private void PrepareBatch(
         List<VoxelJournalCodec.Entry> entries,
         string storage,
@@ -3156,6 +3139,7 @@ internal sealed partial class VoxelJournalService
         long cursor
     )
     {
+        long cover = 0;
         foreach (var entry in entries)
         {
             if (
@@ -3164,7 +3148,12 @@ internal sealed partial class VoxelJournalService
                 || entry.Sequence != ++cursor
             )
                 throw new InvalidDataException("Stale or noncontiguous voxel journal batch");
+            cover = Math.Max(cover, CoverOf(entry));
         }
+        // A stub the WA made is applied as nothing. Its content arrives with the covering write, which can be in a
+        // later batch: hold fences and reports until that write is applied, as for a stub made here.
+        if (cover > 0)
+            HoldUntil(storage, generation, cover);
         // Only a new replica has no live drill edits to reconcile. In particular
         // a returning self edit can depend on an earlier foreign write.
         if (
@@ -3184,7 +3173,7 @@ internal sealed partial class VoxelJournalService
         }
         if (skipped > 0)
         {
-            m_coalescedThrough[storage] = (generation, cursor);
+            HoldUntil(storage, generation, cursor);
             Interlocked.Add(ref m_coalesced, skipped);
         }
     }
@@ -3847,7 +3836,7 @@ internal sealed partial class VoxelJournalService
                 )
             )
                 continue;
-            stubs.Add(Stub(entry));
+            stubs.Add(Stub(entry, sequence));
         }
         ReplaceWithStubs(entries, stubs);
         return stubs.Count;
@@ -3867,7 +3856,7 @@ internal sealed partial class VoxelJournalService
             if (!entries.TryGetValue(i, out var earlier))
                 break;
             if (VoxelJournalCoverage.CoveredBy(earlier, later))
-                (stubs ??= new()).Add(Stub(earlier));
+                (stubs ??= new()).Add(Stub(earlier, later.Sequence));
         }
         if (stubs != null)
             ReplaceWithStubs(entries, stubs);
