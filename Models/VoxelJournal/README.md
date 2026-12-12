@@ -4,6 +4,8 @@ One storage has three cells, two regular nodes and one World Authority. Each cel
 
 The protocol and regression cases come from [SE-2728](https://tasks.cometworks.se/tasks/SE-2728), sections 3 and 6 of the attached plan v2. Run `Models/check.sh VoxelJournal --all` on an SDX host.
 
+A build with `TERRAIN_EXPERIMENT` and `CLUSTER_TEST_TERRAIN_FORMAT=partition-v1` skips `VoxelJournalService.Start` before it constructs the service. In that mode none of the journal actions below run. [Terrain ownership](../TerrainOwnership/README.md) describes the separate test protocol.
+
 ## State and actions
 
 Paths below are relative to `Shared/Cluster` except for the Registry.

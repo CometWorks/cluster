@@ -8,7 +8,7 @@ using VRageMath;
 
 namespace ClusterTestPlugin;
 
-/// <summary>Disposable single-contact worlds only. Keep the release DLLs identical on both legs.</summary>
+/// <summary>Report the active format and install a verified contact area on a test node.</summary>
 internal static class TerrainHarness
 {
     internal static void Install()
