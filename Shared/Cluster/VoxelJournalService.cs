@@ -1822,6 +1822,15 @@ internal sealed partial class VoxelJournalService
     private long m_nextSizeCheck;
     private readonly ConcurrentDictionary<string, long> m_retry = new(StringComparer.Ordinal);
     private int m_retrying;
+
+    // From the save until RegisterBase returns. The Registry refuses a base whose tail is behind the journal tail
+    // the catalog already reported, so the catalog holds a storage's report until its new base is registered.
+    private readonly ConcurrentDictionary<string, byte> m_persisting = new(StringComparer.Ordinal);
+
+    // A storage whose base failed to persist waits voxel.compactRetrySeconds before the next size run saves it.
+    private readonly ConcurrentDictionary<string, long> m_persistBackoff = new(
+        StringComparer.Ordinal
+    );
     private DateTimeOffset m_nextCompaction = DateTimeOffset.MaxValue;
     private string m_compactionConfig;
     private DateTimeOffset m_lastCompactionStart = DateTimeOffset.MinValue;
@@ -1902,7 +1911,12 @@ internal sealed partial class VoxelJournalService
         {
             foreach (var (name, journal) in m_entries)
             {
-                if (journal.Count == 0 || !CanSnapshot(name))
+                if (
+                    journal.Count == 0
+                    || !CanSnapshot(name)
+                    || m_persistBackoff.TryGetValue(name, out long until)
+                        && Environment.TickCount64 < until
+                )
                     continue;
                 // A slow replica can hold a cut indefinitely. Count only new entries past
                 // that base or the same blocked planet would be saved every second.
@@ -2146,7 +2160,17 @@ internal sealed partial class VoxelJournalService
         if (voxel == null || !IsCompactable(voxel) || voxel.Storage == null)
             return;
         long start = Stopwatch.GetTimestamp();
-        Snapshot snapshot = TakeSnapshot(voxel);
+        m_persisting[storage] = 0;
+        Snapshot snapshot;
+        try
+        {
+            snapshot = TakeSnapshot(voxel);
+        }
+        catch
+        {
+            m_persisting.TryRemove(storage, out _);
+            throw;
+        }
         HitchRecorder.Add(HitchRecorder.Bucket.VoxelCompact, start);
         if (voxel is MyPlanet)
             Console.WriteLine(
@@ -2176,16 +2200,26 @@ internal sealed partial class VoxelJournalService
                 if (snapshot.Reused == null)
                     run.Bases++;
                 persisted.Add((snapshot.Storage, basis.TailSequence));
+                m_persistBackoff.TryRemove(snapshot.Storage, out _);
             }
             catch (Exception exception)
             {
                 run.Failed++;
+                // Without a pause the next size check saves the same storage a second later, a multi-second
+                // game thread hitch each time on a planet, for as long as the cause lasts.
+                m_persistBackoff[snapshot.Storage] =
+                    Environment.TickCount64
+                    + 1000L * Math.Max(1, ClusterConfig.GetInt("voxel.compactRetrySeconds"));
                 Console.WriteLine(
                     "[ClusterPlugin] voxel_compact storage_failed=true storage="
                         + snapshot.Storage
                         + " error="
                         + SecretRedactor.Redact(exception.Message)
                 );
+            }
+            finally
+            {
+                m_persisting.TryRemove(snapshot.Storage, out _);
             }
         }
         // Read the watermarks only once every base of the run is catalogued. A node registers before it reads the
@@ -3041,7 +3075,8 @@ internal sealed partial class VoxelJournalService
                         ? entries.Keys.DefaultIfEmpty(0).Max()
                         : 0;
                 if (
-                    m_skippedStorages.ContainsKey(storage)
+                    m_persisting.ContainsKey(storage)
+                    || m_skippedStorages.ContainsKey(storage)
                     || m_replaying.ContainsKey(storage)
                     || !VoxelCatalogReportPolicy.Ready(tail, basis.TailSequence, retained)
                 )
