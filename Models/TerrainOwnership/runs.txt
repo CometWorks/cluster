@@ -10,3 +10,4 @@ Pair.cfg Pair pass ci
 PairStale.cfg Pair violates:NeverRewind ci
 PairPartial.cfg Pair violates:Durable ci
 PairSplit.cfg Pair violates:ConsistentRead ci
+PairFork.cfg Pair violates:NoFork ci

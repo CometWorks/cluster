@@ -1,12 +1,13 @@
 -------------------------------- MODULE Pair --------------------------------
 EXTENDS Naturals
 
-CONSTANTS MaxCrashes, CompareHead, RequireBoth, MatchRecovery
+CONSTANTS MaxCrashes, CompareHead, RequireBoth, MatchRecovery, Preflight
 Holders == 1..2
 Workers == 0..2  \* Coordinator and the two holders.
 Steps == 1..4    \* Cut, transfer, reset, pin. Each has one immutable manifest hash.
 Heads == 0..4
 Unread == 5
+Sibling == 6  \* A different hash for the same parent as the outstanding request.
 VARIABLES disk, sent, ack, visible, up, crashes
 vars == <<disk, sent, ack, visible, up, crashes>>
 
@@ -24,6 +25,15 @@ Begin ==
 Commit(h,i) ==
     /\ h \in up /\ i \in sent /\ (disk[h]=i-1 \/ ~CompareHead)
     /\ disk'=[disk EXCEPT ![h]=i]
+    /\ UNCHANGED <<sent, ack, visible, up, crashes>>
+
+\* After a partial commit the retry comes to the lagging holder first. Its own
+\* parent check passes, even if the request differs from the one its peer stored.
+ConflictingRetry(h) ==
+    /\ up=Workers /\ ack+1 \in sent /\ disk[h]=ack
+    /\ \E k \in Holders : disk[k]=ack+1
+    /\ (~Preflight \/ (\A k \in Holders : disk[k] \in {ack,Sibling}))
+    /\ disk'=[disk EXCEPT ![h]=Sibling]
     /\ UNCHANGED <<sent, ack, visible, up, crashes>>
 
 Confirm ==
@@ -52,6 +62,7 @@ Restart(n) ==
 Next ==
     \/ Begin \/ Confirm \/ Recover
     \/ \E n \in Workers : Crash(n) \/ Restart(n)
+    \/ \E h \in Holders : ConflictingRetry(h)
     \/ \E h \in Holders : \E i \in Steps : Commit(h,i)
 Spec == Init /\ [][Next]_vars
 FairSpec ==
@@ -60,9 +71,10 @@ FairSpec ==
     /\ \A h \in Holders : \A i \in Steps : WF_vars(Commit(h,i))
 
 TypeOK ==
-    /\ disk \in [Holders -> Heads] /\ sent \subseteq Steps
+    /\ disk \in [Holders -> Heads \cup {Sibling}] /\ sent \subseteq Steps
     /\ ack \in Heads /\ visible \in Heads \cup {Unread}
     /\ up \subseteq Workers /\ crashes \in 0..MaxCrashes
+NoFork == \A h \in Holders : disk[h] # Sibling
 Durable == \A h \in Holders : disk[h]>=ack
 ConsistentRead ==
     [][visible'=Unread \/ visible'=visible \/ (\A h \in Holders : disk'[h]=visible')]_vars
