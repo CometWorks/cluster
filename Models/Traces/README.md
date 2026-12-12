@@ -178,13 +178,19 @@ loses an answer becomes a late request, which is what a rig can do.
 
 ## Samples
 
-`samples/` holds the handover lines of three runs, cut down to what the converter reads:
+`samples/` holds the handover lines of three runs in four samples, cut down to what the converter reads:
 
 | Folder | From | Verdict |
 | --- | --- | --- |
-| `accepted` | rig scenario P3-HND-DRIFT, two aborted handovers | accepted |
+| `accepted` | P3-HND-DRIFT, discard followed by thaw | accepted |
+| `missing-source` | P3-HND-DRIFT, capture followed by a missing source at thaw | REJECTED at `source-thaw-not-found` |
 | `rejected` | written by hand: `released` before `committed` | REJECTED at `released` |
-| `late-thaw` | rig scenario P2-REGION-DEAD-HANDOVER, 2026-12-04 | UNSAFE, see Results |
+| `late-thaw` | rig scenario P2-REGION-DEAD-HANDOVER, 2026-12-04 | REJECTED at stale thaw |
+
+At failure budget zero a successful capture leaves a frozen source. Its thaw cannot report
+an absent record. After a lease expires, the current cleanup releases a stale source. The
+historical late thaw therefore has no matching behavior. The validator uses fail-closed
+persistence. HandoverTrace has no event for a failed commit flush, so that fault remains disabled.
 
 ## Results
 

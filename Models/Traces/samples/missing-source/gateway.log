@@ -1,0 +1,3 @@
+10:01:55 handover transferId=d13b0af8-e1ee-473c-9e86-f85e2fe9c55e partition=4 state=begun atMs=0
+10:01:55 handover transferId=d13b0af8-e1ee-473c-9e86-f85e2fe9c55e partition=4 state=source-thaw-not-found atMs=42
+10:01:55 handover transferId=d13b0af8-e1ee-473c-9e86-f85e2fe9c55e partition=4 state=aborted atMs=42
