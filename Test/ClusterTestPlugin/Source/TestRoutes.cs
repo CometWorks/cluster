@@ -87,6 +87,7 @@ internal static class TestRoutes
         LagCargoRoutes.Register(); // SE-2010 a far client's acknowledgements still on their way at a handover
         InventoryDupeRoutes.Register(); // SE-2052 any inventory by item id, and the node's record of the client's items
         VoxelCarryRoutes.Register(); // T-0368 asteroid carried across a handover
+        VoxelEvictionRoutes.Register();
         StreamHoldRoutes.Register(); // T-0396 a grid held mid-stream to one client
         BroadcastChatRoutes.Register(); // SE-943 broadcast controller chat and the chat a node relays; SE-1261 chat events
         PanelTestRoutes.Register(); // SE-1133 maintenance panels open across a handover
