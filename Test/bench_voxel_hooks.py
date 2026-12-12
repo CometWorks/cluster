@@ -1,7 +1,17 @@
-"""Probe the engine's drill paths on a client-free node, in solid terrain."""
+"""Run python bench_voxel_hooks.py OUTPUT_DIR on a client-free Earth bench.
+
+A pass reproduces the unsafe storage veto and verifies the pre-dispatch hold.
+Both real cuts cross the corner shared by eight 64-cube terrain cells.
+"""
+
+import base64
+import sys
+from pathlib import Path
+
+from bench import run_scenario
 
 from cluster import ClusterError, wait_until
-from scenarios_planet import _node, _query
+from scenarios_planet import _earthlike, _node, _query, planet_template
 
 
 def check(bench, storage, center, node="node-1"):
@@ -95,3 +105,46 @@ def _check(bench, storage, center, node, tool):
         return data
     finally:
         post("?on=0")
+
+
+def run(bench):
+    planet_template(bench)
+    bench.start_cluster()
+    bench.cluster.post("/automatic/pause")
+    storage, _, _ = _earthlike(bench)
+    site = _node(
+        bench, "node-1", f"/voxel-fence-test-site?storage={storage}&depth=160&size=16"
+    )
+    x, y, z = (round(v / 64) * 64 for v in site["min"])
+    for tool, probe, center in (
+        ("hand", check, (x, y, z)),
+        ("ship", check_ship, (x + 64, y, z)),
+    ):
+        box = _query(storage, *(v - 1 for v in center), 2)
+        box += "&" + "&".join(f"m{k}={v}" for k, v in zip("xyz", center))
+
+        def samples():
+            raw = _node(bench, "node-1", "/voxel-test-dump?" + box)
+            return list(base64.b64decode(raw["content"], validate=True))
+
+        before = samples()
+        result = probe(bench, storage, center)
+        after = samples()
+        bench.record(tool, dict(result, pristineCorner=before, cutCorner=after))
+        bench.check(
+            f"{tool} yields material despite a veto and cuts only after release", True
+        )
+        bench.check(
+            f"{tool} cut crosses all eight cells",
+            len(before) == len(after) == 8
+            and all(a > b for a, b in zip(before, after)),
+            f"{before} to {after}",
+        )
+    bench.exercised(storage=storage, handCenter=[x, y, z], shipCenter=[x + 64, y, z])
+
+
+if __name__ == "__main__":
+    result = run_scenario(
+        run, "P2-VOX-HOOKS", "Drill dispatch and storage veto", "2", Path(sys.argv[1])
+    )
+    raise SystemExit(0 if result.passed else 1)
