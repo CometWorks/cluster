@@ -92,6 +92,20 @@ internal static partial class SelfTest
             "per-storage newest edit and the count"
         );
 
+        var legacy = VoxelEditLedger.Deserialize(
+            """{"v":1,"edits":{"Moon":{"0":301}},"resets":{"Moon":{"0":200,"1":210}}}"""
+        );
+        Check(legacy.Dirty && legacy.LastEdit("Moon", 0) == 301, "keep a newer live edit");
+        Check(
+            legacy.LastEdit("Moon", 1) == 210 && legacy.EditedCubes() == 2,
+            "retry the old reset"
+        );
+        var pending = VoxelEditLedger.Deserialize(legacy.Serialize());
+        Check(pending.LastEdit("Moon", 1) == 210, "pending cleanup survives a restart");
+        pending.MarkReset("Moon", 1, 400);
+        var cleaned = VoxelEditLedger.Deserialize(pending.Serialize());
+        Check(cleaned.LastEdit("Moon", 1) == -1 && cleaned.EditedCubes() == 1, "retry only once");
+
         // SE-1706: the newest reset per storage, for GET /registry/voxel-resets.
         restarted.MarkReset("Rock", VoxelResetPolicy.CubeKey(1, 0, 0), 300);
         restarted.MarkReset("Rock", VoxelResetPolicy.CubeKey(2, 0, 0), 250);

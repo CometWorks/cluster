@@ -1,12 +1,15 @@
 """SE-1595: the World Authority's voxel reset (Shared/Cluster/VoxelResetService.cs).
 
-P2-VOX-RESET edits three spots deep inside the EarthLike planet from node-1, 640 m apart:
+P2-VOX-RESET replaces asteroid ore with stone and cuts three spots deep in EarthLike from node-1, 640 m apart:
   A with nothing near,
   B with a static grid 100 m away that stays online,
   C with a static grid 100 m away whose partition then goes offline.
 With voxelReset.ageSeconds at 5 the WA must put A back to the generated content on every node (node-1, node-2
 and itself) and leave B and C alone, also once both grids sit in offline partitions. Lowering
 voxelReset.gridMeters to 50 must then reset B and C too, which shows the grids were what held them.
+A client checks A and both asteroids. On a second asteroid the WA resets opposite corners separately
+while a third cube stays edited. All three servers must match the original cubes after the automatic
+reset finishes, the saved partition beside B loads and the other node takes it over.
 
 P2-VOX-RESET-MEMBERLESS (SE-1706) is the live Octahedron state: a partition whose only grid was closed the way trash
 or MES closes one keeps its registry row and lease on its node until the node drains, but the node no longer reports
@@ -19,10 +22,12 @@ WA resets A and the whole asteroid on every node and keeps B until voxelReset.gr
 from __future__ import annotations
 
 import json
+import re
 import time
+from pathlib import Path
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _lines
+from scenarios_core import CLIENT_ID, _handover_url, _lines
 from scenarios_grid_delete import _capture, _newest_entities
 from scenarios_planet import _earthlike, _hash, _node, _query, _write, planet_template
 
@@ -45,26 +50,140 @@ def _offline_members(bench) -> set[int]:
             for x in row.get("Members") or []}
 
 
+def _ore_site(bench):
+    rock = _node(
+        bench,
+        "wa-1",
+        "/voxel-test-spawn-asteroid?x=1500&y=70000&z=0&radius=60&seed=7",
+        "POST",
+    )["name"]
+    cube = _query(rock, 0, 0, 0, CUBE)
+    wait_until(lambda: all(_hashes(bench, cube).values()), 90, "asteroid on all roles")
+    site = _node(bench, "wa-1", f"/voxel-test-ore?storage={rock}")
+    bench.record("ore", dict(site, storage=rock))
+    # Fill an 8 m box containing a known ore voxel, even if it lies on the edge.
+    origin = [max(0, min(CUBE - 8, p - 4)) for p in site["position"]]
+    return cube, _query(rock, *origin, 8), site["ore"], site["stone"]
+
+
+def _client_hash(bench, cube):
+    log = bench.clients[CLIENT_ID].log.read_text(errors="replace")
+    matches = re.findall(rf"voxel_reset_probe {cube} hash=([0-9A-F]{{64}})", log)
+    return matches[-1] if matches else None
+
+
 def p2_vox_reset(bench) -> None:
     planet_template(bench)
     bench.start_cluster(nodes=NODES)
     bench.record("config-setup", bench.cluster.handover_config({"offline.enabled": "false", "voxelReset.enabled": "false"}))
     storage, center, size = _earthlike(bench)
     corner = [c - size / 2 for c in center]
-    # Inside one 64-voxel cube (the edit's 1-voxel padding stays in it too), deep in the planet's rock.
-    base = (size // 2 // CUBE) * CUBE + 30
-    spots = {"A": (base, base, base), "B": (base + SPACING, base, base), "C": (base - SPACING, base, base)}
-    queries = {k: _query(storage, x, y, z, 4) for k, (x, y, z) in spots.items()}
+    # Cut the last 16 m leaf along every axis, with the padded journal box still
+    # inside the cube. Compare all 64^3 content and material bytes, including air.
+    base = size // 2
+    spots = {
+        "A": (base, base, base),
+        "B": (base + SPACING, base, base),
+        "C": (base - SPACING, base, base),
+    }
+    queries = {k: _query(storage, *xyz, CUBE) for k, xyz in spots.items()}
+    cuts = {
+        k: _query(storage, x + 55, y + 55, z + 55, 4) for k, (x, y, z) in spots.items()
+    }
+    queries["rock"], fill, ore, stone = _ore_site(bench)
+    partial = _node(
+        bench,
+        "wa-1",
+        "/voxel-test-spawn-asteroid?x=0&y=70000&z=1500&radius=100&seed=23",
+        "POST",
+    )["name"]
+    # Leave a third edit in place while resetting the lowest and highest leaves.
+    corners = {"low": (0, 0, 0), "high": (64, 64, 64), "held": (64, 0, 0)}
+    for key, xyz in corners.items():
+        queries[key] = _query(partial, *xyz, CUBE)
+    wait_until(
+        lambda: all(_hashes(bench, queries["low"]).values()),
+        90,
+        "second asteroid on all roles",
+    )
     pristine = {k: _hashes(bench, q) for k, q in queries.items()}
     bench.record("pristine", pristine)
-    _require(bench, "setup: every node reads the same untouched voxels",
-             all(len(set(h.values())) == 1 and None not in h.values() for h in pristine.values()), json.dumps(pristine))
-    edited = {k: _write(bench, "node-1", q, 0, 1)["hash"] for k, q in queries.items()}
+    _require(
+        bench,
+        "setup: every node reads the same untouched voxels",
+        all(
+            len(set(h.values())) == 1 and None not in h.values()
+            for h in pristine.values()
+        ),
+        json.dumps(pristine),
+    )
+    for q in cuts.values():
+        _write(bench, "node-1", q, 0, 1)
+    _write(bench, "node-1", fill, 255, stone)
+    for xyz in ((3, 3, 3), (119, 119, 119), (72, 24, 24)):
+        _write(bench, "node-1", _query(partial, *xyz, 4), 255, stone)
+    edited = {k: _hash(bench, "node-1", q) for k, q in queries.items()}
+    _require(
+        bench,
+        f"setup: all cubes changed, including stone over {ore}",
+        all(h and h != pristine[k]["node-1"] for k, h in edited.items()),
+        json.dumps(edited),
+    )
 
     def converged():
-        return all(set(_hashes(bench, queries[k]).values()) == {edited[k]} for k in spots)
+        return all(
+            set(_hashes(bench, queries[k]).values()) == {edited[k]} for k in queries
+        )
 
-    _require(bench, "setup: the three edits reached node-2 and the WA", wait_until(converged, 120, "edits converged"))
+    _require(
+        bench,
+        "setup: all edits reached node-2 and the WA",
+        wait_until(converged, 120, "edits converged"),
+    )
+    probe = Path(__file__).resolve().parent / "VoxelResetProbe/VoxelResetProbe.xml"
+    bench.start_client(CLIENT_ID, render=False, dev_plugins=(probe,))
+    bench.wait_spawned(CLIENT_ID)
+    # Keep both bodies in view but outside the 1 km reset exclusion.
+    bench.apis[CLIENT_ID].character_teleport(0, 70000, 0)
+
+    def check_client(label, expected):
+        for cube in ("A", "rock", *corners):
+            _require(
+                bench,
+                f"the connected client sees {label} {cube}",
+                wait_until(
+                    lambda: _client_hash(bench, cube) == expected[cube],
+                    60,
+                    f"client saw {label} {cube}",
+                ),
+            )
+
+    check_client("edited", edited)
+
+    expected = edited.copy()
+
+    def partial_matches():
+        return all(
+            _client_hash(bench, k) == expected[k]
+            and set(_hashes(bench, queries[k]).values()) == {expected[k]}
+            for k in corners
+        )
+
+    for index, key in enumerate(("low", "high")):
+        result = _node(
+            bench,
+            "wa-1",
+            f"/voxel-test-reset-cube?storage={partial}&corner={index}",
+            "POST",
+        )
+        _require(bench, f"the WA reset just the {key} cube", result["reset"])
+        expected[key] = pristine[key]["wa-1"]
+
+        _require(
+            bench,
+            f"client and servers agree after {key} resets and keep the other edits",
+            wait_until(partial_matches, 40, f"partial reset {key}"),
+        )
 
     # Static grids 100 m past the +x face of B's and C's cubes.
     grids = {}
@@ -87,14 +206,29 @@ def p2_vox_reset(bench) -> None:
         "voxelReset.scanSeconds": "2", "voxelReset.gridMeters": "300", "voxelReset.playerMeters": "1000"}))
     started = time.time()
     try:
-        wait_until(lambda: set(_hashes(bench, queries["A"]).values()) == {pristine["A"]["node-1"]}, 90, "A reset")
+        wait_until(
+            lambda: all(
+                _hashes(bench, queries[k]) == pristine[k] for k in ("A", "rock", "held")
+            ),
+            90,
+            "A and asteroid reset",
+        )
         a_reset = time.time() - started
     except ClusterError:
         a_reset = None
     after_a = {k: _hashes(bench, q) for k, q in queries.items()}
     bench.record("after-a", {"seconds": a_reset, "hashes": after_a})
-    bench.check("A (nothing near) is back to the generated voxels on node-1, node-2 and the WA", a_reset is not None,
-                json.dumps(after_a["A"]))
+    bench.check(
+        "A (nothing near) is back to the generated voxels on node-1, node-2 and the WA",
+        after_a["A"] == pristine["A"],
+        json.dumps(after_a["A"]),
+    )
+    bench.check(
+        f"the full asteroid matches its original content and {ore} material",
+        after_a["rock"] == pristine["rock"],
+        json.dumps(after_a["rock"]),
+    )
+    check_client("restored", {k: v["node-1"] for k, v in pristine.items()})
     # A few more scans: B and C must stay edited while their grids are online.
     time.sleep(10)
     held = {k: _hashes(bench, queries[k]) for k in ("B", "C")}
@@ -131,7 +265,45 @@ def p2_vox_reset(bench) -> None:
     lines = _lines(bench, "wa-1", r"voxel_reset ")
     bench.record("wa-voxel-reset-lines", lines[-20:])
     bench.check("the WA logged each reset", len([x for x in lines if "storage=" in x]) >= 3, "\n".join(lines[-5:]))
-    bench.exercised(storage=storage, a_reset_seconds=a_reset)
+    # Load the saved partition beside B, then hand it to the other node.
+    partition = next(
+        int(row["Partition"])
+        for row in bench.cluster.get("/registry/partitions/offline")["Partitions"]
+        if grids["B"] in row["Members"]
+    )
+    bench.cluster.handover_config({"offline.minOnlineSeconds": "120"})
+    bench.record(
+        "wake",
+        bench.cluster.post(
+            f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=remote"
+        ),
+    )
+
+    def check_grid(node):
+        wait_until(
+            lambda: grids["B"] in _node_partitions(bench, node).get(partition, []),
+            90,
+            f"B grid on {node}",
+        )
+        actual = {k: _hashes(bench, q) for k, q in queries.items()}
+        bench.check(
+            f"all reset cubes match the originals with B on {node}",
+            actual == pristine,
+            json.dumps(actual),
+        )
+
+    check_grid("node-1")
+    bench.cluster.post("/automatic/pause")
+    bench.record(
+        "handover",
+        bench.cluster.post(
+            _handover_url(bench, partition, clientless=True), timeout=120
+        ),
+    )
+    check_grid("node-2")
+    bench.exercised(
+        storage=storage, a_reset_seconds=a_reset, ore=ore, partition=partition
+    )
 
 
 def _registry_rows(bench) -> dict[int, dict]:
@@ -277,7 +449,7 @@ def p2_vox_reset_memberless(bench) -> None:
 
 
 SCENARIOS_VOXEL_RESET = {
-    "P2-VOX-RESET": (p2_vox_reset, "SE-1595 voxel reset: unblocked, near online and offline grids", "3"),
+    "P2-VOX-RESET": (p2_vox_reset, "Voxel reset: ore, connected client, offline reload and handover", "3"),
     "P2-VOX-RESET-MEMBERLESS": (p2_vox_reset_memberless,
                                 "SE-1706 voxel reset past a memberless partition row, planet cube and asteroid", "3"),
 }

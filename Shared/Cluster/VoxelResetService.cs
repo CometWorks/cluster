@@ -18,8 +18,8 @@ namespace ClusterPlugin;
 /// SE-1595, World Authority: voxel reset of mined voxels. A planet's 64-voxel cube, or a whole asteroid, that nobody
 /// has edited for <c>voxelReset.ageSeconds</c> goes back to its generated shape and ore, unless a partition member
 /// (grid or character, on any node or in an offline partition) is within <c>voxelReset.gridMeters</c> or an online
-/// player within <c>voxelReset.playerMeters</c>. The World Authority writes the pristine content into its own
-/// storage and journals it, so every node converges on the same voxels.
+/// player within <c>voxelReset.playerMeters</c>. The World Authority deletes the edits and journals the reset
+/// so each node can remove its own edits in the same order.
 /// <para>
 /// Vanilla's voxel revert stays off in a cluster (MySessionComponentTrashPatch): it runs per node on that node's
 /// own entities and clock, so it can't see grids on other nodes or in offline partitions.

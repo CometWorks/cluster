@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<PluginData xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="GitHubPlugin">
+  <Id>c6463768-e566-4246-96d2-90479882c606</Id>
+  <RepoId>CometWorks/cluster</RepoId>
+  <FriendlyName>Voxel reset test probe</FriendlyName>
+  <Author>CometWorks</Author>
+  <SourceDirectories><Directory>Source</Directory></SourceDirectories>
+  <Commit>TODO</Commit>
+  <Runtimes>CoreCLR</Runtimes>
+</PluginData>
