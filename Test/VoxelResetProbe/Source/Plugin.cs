@@ -11,6 +11,9 @@ namespace VoxelResetProbe;
 // API cannot read voxels and the bench needs to check an already joined client.
 public sealed class Plugin : IPlugin
 {
+    private readonly string[] sample = Environment
+        .GetEnvironmentVariable("CLUSTER_EVICTION_SAMPLE")
+        ?.Split(',');
     private int frames;
     private string planetHash;
     private string rockHash;
@@ -26,6 +29,18 @@ public sealed class Plugin : IPlugin
     {
         if (++frames % 60 != 0 || MySession.Static?.Ready != true)
             return;
+        if (sample != null)
+        {
+            // Each position in the range test needs a fresh sample, even if it matches the last.
+            var corner = new Vector3I(
+                int.Parse(sample[1]),
+                int.Parse(sample[2]),
+                int.Parse(sample[3])
+            );
+            string hash = null;
+            Check("range", sample[0], corner, ref hash, int.Parse(sample[4]));
+            return;
+        }
         Check("A", "EarthLike", null, ref planetHash);
         Check("rock", "ClusterAsteroid-7-60-", Vector3I.Zero, ref rockHash);
         const string prefix = "ClusterAsteroid-23-100-";
@@ -34,13 +49,24 @@ public sealed class Plugin : IPlugin
         Check("held", prefix, new Vector3I(64, 0, 0), ref heldHash);
     }
 
-    private static void Check(string cube, string prefix, Vector3I? corner, ref string previous)
+    private static void Check(
+        string cube,
+        string prefix,
+        Vector3I? corner,
+        ref string previous,
+        int size = 64
+    )
     {
-        var storage = MySession.Static.VoxelMaps.TryGetVoxelMapByNameStart(prefix)?.Storage;
+        var maps = MySession.Static.VoxelMaps;
+        var storage = (
+            cube == "range"
+                ? maps.TryGetVoxelMapByName(prefix)
+                : maps.TryGetVoxelMapByNameStart(prefix)
+        )?.Storage;
         if (storage == null)
             return;
         Vector3I min = corner ?? storage.Size / 2;
-        Vector3I max = min + 63;
+        Vector3I max = min + size - 1;
         const MyStorageDataTypeFlags channels = MyStorageDataTypeFlags.ContentAndMaterial;
         MyStorageData data = new(channels);
         data.Resize(min, max);

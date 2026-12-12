@@ -3,6 +3,7 @@
 Default: rely on the cluster to replicate and reinstall the edit. With the journal
 disabled, CLUSTER_EVICTION_RESTORE=manual instead tests the engine alone. The rig
 copies the writer's uniform cut into each pristine replica in that mode.
+CLUSTER_EVICTION_CLIENT=1 adds one headless client and uses Octahedron's distances.
 """
 
 import base64
@@ -62,6 +63,11 @@ def check(bench):
         raise ValueError("Expected auto or manual")
     bench.exercised(restore=mode)
     bench.cluster.config.world_template = _procedural_template(bench)
+    client = os.environ.get("CLUSTER_EVICTION_CLIENT") == "1"
+    if client:
+        from voxel_client_range import set_distances
+
+        set_distances(bench.cluster.config.world_template)
     bench.start_cluster(nodes=[WRITER, REPLICA, "wa-1"])
     bench.cluster.post("/automatic/pause")
     track(bench, WRITER, POINT, SEARCH_RADIUS, "track-writer")
@@ -232,6 +238,14 @@ def check(bench):
         editedDistance=after["distance"],
         **digest(captured),
     )
+    if client:
+        from voxel_client_range import check_client
+
+        probe = ",".join([storage, *[str(v - 1) for v in low], str(SIDE + 2)])
+        expected = hashlib.sha256(
+            captured["content"] + captured["material"]
+        ).hexdigest()
+        check_client(bench, rock, probe, expected.upper())
 
 
 if __name__ == "__main__":
