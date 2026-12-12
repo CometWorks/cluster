@@ -20,6 +20,7 @@ public class Plugin : IPlugin
     public void Init(object gameInstance)
     {
         TestRoutes.RegisterAll();
+        TerrainHarness.Install();
         SlowLoadHarness.Install(); // SE-2511 a world load longer than the stall kill
         ClusterControlServer.AddRouteExtension(TestRoutes.Dispatch);
         // The mod-side harness has to register where a mod would: at session init, not here - it needs
