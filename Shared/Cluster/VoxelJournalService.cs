@@ -231,10 +231,10 @@ internal sealed partial class VoxelJournalService
     private const int MaxFetchPerPass = 512;
 
     /// <summary>
-    /// SE-2727: storages a sync pass fetches from, and reports to, the World Authority at once. Each storage stays on one
+    /// SE-2727: storages a sync pass fetches from the World Authority at once. Each storage stays on one
     /// worker, so its entries keep their order.
     /// </summary>
-    private const int SyncParallelism = 8;
+    private const int SyncParallelism = 4;
 
     /// <summary>SE-2326: journal fetches of this node, on the wire and inflated, and the time the byte rate held them.</summary>
     private long m_fetchResponses,
@@ -2931,71 +2931,75 @@ internal sealed partial class VoxelJournalService
                 // delays truncation, and a node whose epoch is closed is not a live replica holding it back.
                 if (Volatile.Read(ref m_replicaEpochClosed) == 0)
                 {
-                    // SE-2727: in parallel too. A fresh node reports every storage once (2006 on live), one round trip each.
-                    Parallel.ForEach(
-                        m_applied.ToArray(),
-                        new ParallelOptions { MaxDegreeOfParallelism = SyncParallelism },
-                        watermark =>
+                    var changes = new Dictionary<string, long>(StringComparer.Ordinal);
+                    foreach (var (name, value) in m_applied)
+                    {
+                        if (
+                            m_reportedApplied.TryGetValue(name, out long reported)
+                            && reported >= value
+                        )
+                            continue;
+                        // Neither a skipped write nor a replay can authorize truncation.
+                        if (
+                            !m_skippedStorages.ContainsKey(name)
+                            && !m_replaying.ContainsKey(name)
+                            && !Coalescing(name, value)
+                        )
+                            changes.Add(name, value);
+                    }
+                    if (changes.Count > 0)
+                    {
+                        try
                         {
-                            if (Volatile.Read(ref m_replicaEpochClosed) == 1)
-                                return;
-                            if (
-                                m_reportedApplied.TryGetValue(watermark.Key, out long reported)
-                                && reported >= watermark.Value
-                            )
-                                return;
-                            // T-0364: a skipped entry is not an applied one - a watermark that advanced by skipping must
-                            // not let the World Authority truncate entries this node may still have to replay.
-                            if (
-                                m_skippedStorages.ContainsKey(watermark.Key)
-                                || m_replaying.ContainsKey(watermark.Key)
-                                || Coalescing(watermark.Key, watermark.Value)
-                            )
-                                return;
-                            try
-                            {
-                                using JsonDocument ignored = Post(
-                                    "/registry/voxel-replicas?storage="
-                                        + Uri.EscapeDataString(watermark.Key)
-                                        + "&node="
+                            using var body = new StringContent(
+                                JsonSerializer.Serialize(changes),
+                                System.Text.Encoding.UTF8,
+                                "application/json"
+                            );
+                            using var response = m_http
+                                .PostAsync(
+                                    m_gateway
+                                        + "/registry/voxel-replicas?node="
                                         + Uri.EscapeDataString(m_node)
                                         + "&epoch="
                                         + ClusterRuntime.RegistryNodeEpoch.ToString(
                                             CultureInfo.InvariantCulture
-                                        )
-                                        + "&applied="
-                                        + watermark.Value.ToString(CultureInfo.InvariantCulture)
-                                );
-                                m_reportedApplied[watermark.Key] = watermark.Value;
-                            }
-                            catch (HttpRequestException exception)
-                                when (exception.StatusCode == HttpStatusCode.Conflict)
-                            {
-                                // Log ONCE, not four times a second: the whole point of the storm was that the
-                                // node kept saying the same thing. Everything else still retries as before.
-                                if (Interlocked.Exchange(ref m_replicaEpochClosed, 1) == 1)
-                                    return;
-                                Console.WriteLine(
-                                    "[ClusterPlugin] voxel_replica reporting_stopped=true reason=epoch_closed"
-                                        + " node="
-                                        + m_node
-                                        + " epoch="
-                                        + ClusterRuntime.RegistryNodeEpoch.ToString(
-                                            CultureInfo.InvariantCulture
-                                        )
-                                        + " error="
-                                        + SecretRedactor.Redact(exception.Message)
-                                );
-                            }
-                            catch (Exception exception)
-                            {
-                                Console.WriteLine(
-                                    "[ClusterPlugin] voxel_replica report_failed=true error="
-                                        + SecretRedactor.Redact(exception.Message)
-                                );
-                            }
+                                        ),
+                                    body
+                                )
+                                .GetAwaiter()
+                                .GetResult();
+                            response.EnsureSuccessStatusCode();
+                            foreach (var (name, value) in changes)
+                                m_reportedApplied[name] = value;
                         }
-                    );
+                        catch (HttpRequestException exception)
+                            when (exception.StatusCode == HttpStatusCode.Conflict)
+                        {
+                            // Log ONCE, not four times a second: the whole point of the storm was that the
+                            // node kept saying the same thing. Everything else still retries as before.
+                            if (Interlocked.Exchange(ref m_replicaEpochClosed, 1) == 1)
+                                return;
+                            Console.WriteLine(
+                                "[ClusterPlugin] voxel_replica reporting_stopped=true reason=epoch_closed"
+                                    + " node="
+                                    + m_node
+                                    + " epoch="
+                                    + ClusterRuntime.RegistryNodeEpoch.ToString(
+                                        CultureInfo.InvariantCulture
+                                    )
+                                    + " error="
+                                    + SecretRedactor.Redact(exception.Message)
+                            );
+                        }
+                        catch (Exception exception)
+                        {
+                            Console.WriteLine(
+                                "[ClusterPlugin] voxel_replica report_failed=true error="
+                                    + SecretRedactor.Redact(exception.Message)
+                            );
+                        }
+                    }
                 }
             }
             catch (Exception exception)
