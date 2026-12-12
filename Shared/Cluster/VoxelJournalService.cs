@@ -334,6 +334,7 @@ internal sealed partial class VoxelJournalService
             m_lastSuccessful = ReadRun(LastSuccessfulPath)?.ToUnixTimeSeconds() ?? 0;
             Ledger = VoxelResetService.LoadLedger(m_root);
             Load();
+            m_startupEntries = m_inbound.Count;
             m_operationLog = LoadOperationLog(Path.Combine(m_root, "operations.oplog"));
             LoadCatalogBases();
             new Thread(CatalogLoop) { IsBackground = true, Name = "ClusterVoxelCatalog" }.Start();
@@ -1607,6 +1608,7 @@ internal sealed partial class VoxelJournalService
     // Keep the run until the worker has registered the bases. A size check must not
     // start a second save while the first one is still writing the same base.
     private volatile CompactionRun m_compaction;
+    private readonly int m_startupEntries;
     private long m_nextSizeCheck;
     private readonly ConcurrentDictionary<string, long> m_retry = new(StringComparer.Ordinal);
     private int m_retrying;
@@ -1654,6 +1656,10 @@ internal sealed partial class VoxelJournalService
             m_compactionConfig = config;
             m_nextCompaction = NextCompaction(now, at, zone, every, catchUp);
         }
+        // The size limit can already be exceeded on disk at startup. Wait for the loaded
+        // prefix or replay alone could trigger repeated partial saves of the same planet.
+        if (Interlocked.Read(ref m_appliedSinceStart) < m_startupEntries)
+            return;
         CompactionRun run = m_compaction;
         if (run != null)
         {
