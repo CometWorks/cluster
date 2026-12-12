@@ -1,0 +1,64 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+
+namespace ClusterPlugin;
+
+/// <summary>Verified base files shared by replacement nodes on one host. The catalog owns the checksum.</summary>
+internal static class VoxelBaseCache
+{
+    internal static string FileName(string root, string map, long version, string checksum)
+    {
+        if (
+            string.IsNullOrEmpty(root)
+            || !Path.IsPathFullyQualified(root)
+            || checksum?.Length != 64
+            || !Array.TrueForAll(checksum.ToCharArray(), Uri.IsHexDigit)
+        )
+            return null;
+        return Path.Combine(root, map, $"{version}-{checksum.ToUpperInvariant()}.vx2");
+    }
+
+    internal static byte[] Read(string path, long size, string checksum)
+    {
+        if (path == null)
+            return null;
+        try
+        {
+            if (new FileInfo(path).Length != size)
+                return null;
+            byte[] data = File.ReadAllBytes(path);
+            if (
+                data.LongLength == size
+                && Convert
+                    .ToHexString(SHA256.HashData(data))
+                    .Equals(checksum, StringComparison.OrdinalIgnoreCase)
+            )
+                return data;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return null;
+    }
+
+    internal static void Store(string path, byte[] verified)
+    {
+        if (path == null)
+            return;
+        string temporary = path + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllBytes(temporary, verified);
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            try
+            {
+                File.Delete(temporary);
+            }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+            { }
+        }
+    }
+}

@@ -219,6 +219,11 @@ class ManagedPreparationTest(unittest.TestCase):
                         self.assertEqual(str(base / "host-1-run/world"), bundle["gateway"]["environment"]["CLUSTER_WORLD"])
                     self.assertFalse((base / (host + "-run")).exists())
                     self.assertIn("-noupdate", bundle["nodes"][0]["arguments"])
+                    # SE-2727: the Host's ready deadline outlasts the start plus the catch-up wait the node is given.
+                    node = bundle["nodes"][0]
+                    catchup = int(node["environment"]["CLUSTER_VOXEL_CATCHUP_MAX_SECONDS"])
+                    self.assertGreaterEqual(node["readyTimeoutSeconds"], catchup + managed.NODE_START_SECONDS)
+                    self.assertLessEqual(node["readyTimeoutSeconds"], 1800)
                     # Vanilla reads Administrators as [XmlArrayItem("unsignedLong")] and skips any other item (#1212).
                     cfg = ET.parse(manifest.parent / f"seed/{bundle['nodes'][0]['slotKey']}/SpaceEngineers-Dedicated.cfg")
                     self.assertEqual([("unsignedLong", "76561199500000001"), ("unsignedLong", "76561199500000002")],
@@ -560,6 +565,10 @@ class ManagedPreparationTest(unittest.TestCase):
                 # Plugin shared storage (T-0256): no CLUSTER_SHARED_ROOT unless the spec names the shared
                 # mount; a relative path is refused.
                 nodes = managed.read_json(Path(results[0]["manifest"]))["nodes"]
+                self.assertEqual(
+                    {str(base / "host-1-run/voxel-base-cache")},
+                    {n["environment"]["CLUSTER_VOXEL_BASE_CACHE"] for n in nodes},
+                )
                 self.assertTrue(all("CLUSTER_SHARED_ROOT" not in n["environment"] for n in nodes))
                 shared_spec = json.loads(json.dumps(spec))
                 shared_spec["sharedStorageRoot"] = str(base / "shared-mount")
