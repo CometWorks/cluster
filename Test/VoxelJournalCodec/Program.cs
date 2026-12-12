@@ -1,0 +1,98 @@
+using System.IO.Hashing;
+using ClusterPlugin;
+using VRage.Voxels;
+using VRageMath;
+
+const int volume = 64 * 64 * 64;
+var full = new VoxelJournalCodec.Entry(
+    Guid.NewGuid(),
+    3,
+    5,
+    "Moon-1353915701d19000",
+    new Vector3I(64),
+    new Vector3I(127),
+    MyStorageDataTypeFlags.ContentAndMaterial | VoxelJournalCodec.Reset,
+    new byte[volume],
+    new byte[volume]
+);
+full.Material[^1] = 9;
+byte[] legacy = VoxelJournalCodec.Write(full);
+var decoded = VoxelJournalCodec.Read(legacy);
+if (!decoded.IsReset || decoded.Material.Length != volume || decoded.Material[^1] != 9)
+    throw new Exception("Lost the legacy reset payload");
+
+var marker = full with { Content = [], Material = [] };
+byte[] encoded = VoxelJournalCodec.Write(marker);
+decoded = VoxelJournalCodec.Read(encoded);
+if (
+    !decoded.IsReset
+    || decoded.Min != marker.Min
+    || decoded.Max != marker.Max
+    || decoded.Sequence != marker.Sequence
+    || decoded.OperationId != marker.OperationId
+    || decoded.Content.Length != 0
+    || decoded.Material.Length != 0
+)
+    throw new Exception("Reset marker did not round-trip");
+long total = 0;
+for (int i = 1; i <= 10405; i++)
+    total += VoxelJournalCodec
+        .Write(marker with { OperationId = Guid.NewGuid(), Sequence = i })
+        .Length;
+if (encoded.Length >= 1024 || total >= 10_000_000)
+    throw new Exception("Reset markers exceeded the journal budget");
+
+// Remove the reset bit and repair the checksum. An empty normal write is invalid.
+encoded[^13] &= 0x7f;
+BitConverter.TryWriteBytes(encoded.AsSpan(^8), XxHash3.HashToUInt64(encoded.AsSpan(..^8)));
+try
+{
+    VoxelJournalCodec.Read(encoded);
+    throw new Exception("Accepted a range without its payload");
+}
+catch (InvalidDataException) { }
+Console.WriteLine($"PASS legacy={legacy.Length} marker={encoded.Length} markers10405={total}");
+var range = full with { Flags = MyStorageDataTypeFlags.ContentAndMaterial };
+var compressed = VoxelJournalCodec.Write(range, true, out int plainLength);
+if (plainLength != legacy.Length || compressed.Length >= plainLength / 5)
+    throw new Exception("Uniform ranges should shrink on disk");
+var written = range.Index(compressed.Length, plainLength);
+if (written.Content.Length + written.Material.Length != 0 || written.PayloadBytes != volume * 2)
+    throw new Exception("The append index retained the payload or lost its size");
+foreach (byte[] bytes in new[] { legacy, compressed })
+{
+    var index = VoxelJournalCodec.Read(bytes, indexOnly: true);
+    if (
+        index.StoredBytes != bytes.Length
+        || index.SavedBytes + index.StoredBytes != plainLength
+        || index.Content.Length + index.Material.Length != 0
+        || index.PayloadBytes != volume * 2
+        || index.Min != full.Min
+        || index.Max != full.Max
+        || index.OperationId != full.OperationId
+        || index.Sequence != full.Sequence
+    )
+        throw new Exception("Mixed journal reload lost metadata or retained arrays");
+    byte[] original = bytes.ToArray();
+    VoxelJournalCodec.StampGeneration(bytes, 22);
+    var replay = VoxelJournalCodec.Read(bytes);
+    if (
+        replay.AuthorityGeneration != 22
+        || !replay.Content.SequenceEqual(range.Content)
+        || !replay.Material.SequenceEqual(range.Material)
+        || !bytes
+            .AsSpan(28, bytes.Length - 36)
+            .SequenceEqual(original.AsSpan(28, bytes.Length - 36))
+    )
+        throw new Exception("Generation change altered the stored payload");
+    bytes[^10] ^= 1;
+    try
+    {
+        VoxelJournalCodec.StampGeneration(bytes, 23);
+        throw new Exception("Restamped a corrupt disk entry");
+    }
+    catch (InvalidDataException) { }
+}
+Console.WriteLine(
+    $"PASS mixed journal plain={plainLength} compressed={compressed.Length} retainedPayload=0"
+);
