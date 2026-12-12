@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Text.Json;
 using ClusterPlugin;
-using HarmonyLib;
 using Sandbox.Game.World;
 using VRage.Voxels;
 using VRageMath;
@@ -31,10 +30,8 @@ internal static class TerrainHarness
         );
         if (Environment.GetEnvironmentVariable("CLUSTER_TEST_TERRAIN_FORMAT") != "partition-v1")
             return;
-        new Harmony("ClusterTestPlugin.PartitionTerrain").Patch(
-            AccessTools.Method(typeof(VoxelJournalService), nameof(VoxelJournalService.Start)),
-            prefix: new HarmonyMethod(typeof(TerrainHarness), nameof(SkipJournal))
-        );
+        if (VoxelJournalService.Instance != null)
+            throw new InvalidOperationException("The cluster package still runs the voxel journal");
         if (Environment.GetEnvironmentVariable("CLUSTER_NODE_ROLE") == "WA")
             return;
         TestRoutes.Add(
@@ -74,11 +71,5 @@ internal static class TerrainHarness
                 TestRoutes.Json(context, 200, new { samples = content.Length });
             }
         );
-    }
-
-    private static bool SkipJournal()
-    {
-        Plugin.Log("partition-v1 test world, skipping voxel journal startup");
-        return false;
     }
 }

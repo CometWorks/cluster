@@ -351,6 +351,24 @@ internal sealed partial class VoxelJournalService
 
     public static void Start()
     {
+#if TERRAIN_EXPERIMENT
+        // The preloader starts the journal before the test plugin can register its routes.
+        string root = Path.Combine(
+            Environment.GetEnvironmentVariable("CLUSTER_DATA_ROOT"),
+            "cluster"
+        );
+        string marker = Path.Combine(root, "partition-v1");
+        if (Environment.GetEnvironmentVariable("CLUSTER_TEST_TERRAIN_FORMAT") == "partition-v1")
+        {
+            if (Directory.Exists(Path.Combine(root, "voxel")))
+                throw new InvalidDataException("A journal world cannot run the terrain experiment");
+            Directory.CreateDirectory(root);
+            File.WriteAllText(marker, "Test world only");
+            return;
+        }
+        if (File.Exists(marker))
+            throw new InvalidDataException("Cannot start the journal on a partition test world");
+#endif
         Instance = new VoxelJournalService();
         MyPlanetSeams.ClusterStorageInit = PlanetStoragePatch.InitPrefix;
         MyVoxelMapSeams.ClusterStorageInit = AsteroidStoragePatch.InitPrefix;
