@@ -41,9 +41,14 @@ internal static class HeapWatch
     /// count alone ended healthy starts. A count past a mark only triggers a full collection (<paramref name="liveMb"/>,
     /// at most once per <see cref="CollectEvery"/>); the live heap after it decides. <paramref name="heapMb"/> is the
     /// figure that decided.
+    /// SE-2726: the live Octahedron World Authority held 9.8 GB, counted 12.3-13.5 GB, and so took a forced compacting
+    /// collection of 0.5-1.3 s every 30 s that always ended under the marks. <paramref name="recentLiveMb"/> is the live
+    /// heap after the last full collection, the runtime's own or a forced one, if it ran within wa.heapRecentSeconds;
+    /// when it is under both marks no collection is forced.
     /// </summary>
     internal static Step Check(
         long countedMb,
+        long? recentLiveMb,
         Func<long> liveMb,
         int dumpMb,
         int limitMb,
@@ -54,11 +59,60 @@ internal static class HeapWatch
     )
     {
         heapMb = countedMb;
-        if (Decide(countedMb, dumpMb, limitMb, dumped) == Step.None || now < nextCollect)
+        if (Decide(countedMb, dumpMb, limitMb, dumped) == Step.None)
+            return Step.None;
+        // SE-2726: a full collection of the last few minutes that left the live heap under both marks answers too. Only a
+        // figure past a mark, none that recent, or a count past the exit limit takes a forced collection to confirm, so
+        // a heap that grew since that collection still exits on time.
+        if (
+            recentLiveMb is long recent
+            && (limitMb <= 0 || countedMb < limitMb)
+            && Decide(recent, dumpMb, limitMb, dumped) == Step.None
+        )
+        {
+            heapMb = recent;
+            return Step.None;
+        }
+        if (now < nextCollect)
             return Step.None;
         nextCollect = now + CollectEvery;
         heapMb = liveMb();
         return Decide(heapMb, dumpMb, limitMb, dumped);
+    }
+
+    /// <summary>
+    /// SE-2726: the live heap after the last full collection while it is younger than <paramref name="recentFor"/>
+    /// (wa.heapRecentSeconds), else null. <paramref name="index"/> and <paramref name="liveMb"/> describe the newest full collection the runtime
+    /// reports; it counts from when the watch first sees its index, and one already there at the first look does not count.
+    /// </summary>
+    internal static long? Recent(
+        long index,
+        long liveMb,
+        DateTime now,
+        TimeSpan recentFor,
+        ref long seenIndex,
+        ref DateTime seenAt
+    )
+    {
+        if (index != seenIndex)
+        {
+            seenAt = seenIndex < 0 ? DateTime.MinValue : now;
+            seenIndex = index;
+        }
+        return recentFor > TimeSpan.Zero && index > 0 && now - seenAt <= recentFor ? liveMb : null;
+    }
+
+    /// <summary>The newest full (gen2) collection, background or blocking: its index and the heap after it, less fragmentation.</summary>
+    private static (long Index, long LiveMb) LastFullCollection()
+    {
+#if NET5_0_OR_GREATER
+        GCMemoryInfo blocking = GC.GetGCMemoryInfo(GCKind.FullBlocking),
+            background = GC.GetGCMemoryInfo(GCKind.Background);
+        GCMemoryInfo last = background.Index > blocking.Index ? background : blocking;
+        return (last.Index, (last.HeapSizeBytes - last.FragmentedBytes) / MB);
+#else
+        return (0, 0);
+#endif
     }
 
     /// <summary>A blocking full collection that also compacts the large object heap; the heap size after it, in MB.</summary>
@@ -97,19 +151,31 @@ internal static class HeapWatch
     {
         bool dumped = false;
         DateTime nextCollect = DateTime.MinValue;
+        long seenIndex = -1;
+        DateTime seenAt = DateTime.MinValue;
         while (true)
         {
             Thread.Sleep(2000);
             if (!ClusterRuntime.IsWorldAuthority)
                 continue;
+            DateTime now = DateTime.UtcNow;
+            (long index, long lastLiveMb) = LastFullCollection();
             switch (
                 Check(
                     GC.GetTotalMemory(false) / MB,
+                    Recent(
+                        index,
+                        lastLiveMb,
+                        now,
+                        TimeSpan.FromSeconds(ClusterConfig.GetInt("wa.heapRecentSeconds")),
+                        ref seenIndex,
+                        ref seenAt
+                    ),
                     CollectLive,
                     ClusterConfig.GetInt("wa.heapDumpMb"),
                     ClusterConfig.GetInt("wa.heapLimitMb"),
                     dumped,
-                    DateTime.UtcNow,
+                    now,
                     ref nextCollect,
                     out long heapMb
                 )

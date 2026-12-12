@@ -17,6 +17,12 @@ it. Before the fix the Gateway's occupancy stayed incomplete over that row and t
 edits spot A deep in EarthLike, spot B 1280 m from it, and a WA-spawned asteroid far out; grid E sits 100 m past B and
 is then closed. With the fix the occupancy is complete, judges E's row by the sphere E was last reported with, and the
 WA resets A and the whole asteroid on every node and keeps B until voxelReset.gridMeters drops to 50.
+
+P2-VOX-RESET-LOOSE (SE-2728) is a player's hand drill hole on live: the loose ore it dropped kept the hole from its
+reset. The test cuts an 8 m hole at spot A deep in EarthLike and a WA-spawned asteroid, then drops loose iron ore from node-1 into A's
+hole, 250 m from the asteroid and 2 km from it. Loose ore must hold neither reset back: A and the asteroid go back to
+the generated voxels on every node, node-1 removes the ore in A's hole and the ore 250 m from the asteroid (within
+voxelReset.gridMeters), and the ore 2 km out stays.
 """
 
 from __future__ import annotations
@@ -448,8 +454,84 @@ def p2_vox_reset_memberless(bench) -> None:
     bench.exercised(storage=storage, asteroid=asteroid, memberless_partition=home, reset_seconds=reset)
 
 
+def p2_vox_reset_loose(bench) -> None:
+    planet_template(bench)
+    bench.start_cluster(nodes=NODES)
+    bench.record("config-setup", bench.cluster.handover_config({"offline.enabled": "false", "voxelReset.enabled": "false"}))
+    storage, center, size = _earthlike(bench)
+    corner = [c - size / 2 for c in center]
+    base = (size // 2 // CUBE) * CUBE + 30
+    # An 8 m hole, so the ore dropped into it sits in the open and not inside rock.
+    queries = {"A": _query(storage, base, base, base, 8)}
+    rock_at = (2000000, 2000000, 2000000)
+    spawn = _node(bench, "wa-1", "/voxel-test-spawn-asteroid?x={}&y={}&z={}&radius=60&seed=7".format(*rock_at), "POST")
+    bench.record("asteroid", spawn)
+    asteroid = spawn.get("name")
+    _require(bench, "setup: the asteroid spawn dispatch succeeded", asteroid, json.dumps(spawn))
+    queries["rock"] = _query(asteroid, 40, 40, 40, 4)
+    _require(bench, "setup: the asteroid materialized identically on every role",
+             wait_until(lambda: (lambda h: None not in h.values() and len(set(h.values())) == 1)(_hashes(bench, queries["rock"])),
+                        120, "asteroid everywhere"), json.dumps(_hashes(bench, queries["rock"])))
+    pristine = {k: _hashes(bench, q) for k, q in queries.items()}
+    edited = {k: _write(bench, "node-1", q, 0, 1)["hash"] for k, q in queries.items()}
+    _require(bench, "setup: the edits reached node-2 and the WA",
+             wait_until(lambda: all(set(_hashes(bench, queries[k]).values()) == {edited[k]} for k in queries), 120,
+                        "edits converged"))
+
+    # Loose iron ore: in A's 4 m hole, 250 m from the asteroid (inside gridMeters), and 2 km out (outside it).
+    spots = {"hole": [corner[i] + base + 4 for i in range(3)],
+             "near-rock": [rock_at[0] + 250, rock_at[1], rock_at[2]],
+             "far": [rock_at[0] + 2000, rock_at[1], rock_at[2]]}
+
+    def floating(name):
+        x, y, z = spots[name]
+        return _node(bench, "node-1", f"/test-floating?x={x}&y={y}&z={z}&radius=20")["floating"]
+
+    for name, (x, y, z) in spots.items():
+        bench.record(f"spawn-{name}", _node(bench, "node-1", f"/test-spawn-floating?x={x}&y={y}&z={z}", "POST"))
+    ids = {name: wait_until(lambda n=name: floating(n) or None, 60, f"ore {name}") for name in spots}
+    bench.record("ore", ids)
+    every = {i for v in ids.values() for i in v}
+    _require(bench, "setup: node-1 holds every piece of ore in a partition",
+             wait_until(lambda: every <= {m for members in _node_partitions(bench, "node-1").values() for m in members} or None,
+                        120, "ore in partitions"), json.dumps(ids))
+
+    bench.record("config-reset", bench.cluster.handover_config({
+        "offline.enabled": "false", "voxelReset.enabled": "true", "voxelReset.ageSeconds": "5",
+        "voxelReset.scanSeconds": "2", "voxelReset.gridMeters": "300", "voxelReset.playerMeters": "1000",
+        "voxelReset.statusSeconds": "5"}))
+    started = time.time()
+    try:
+        wait_until(lambda: all(set(_hashes(bench, queries[k]).values()) == {pristine[k]["node-1"]} for k in queries),
+                   120, "A and the asteroid reset")
+        reset = round(time.time() - started, 1)
+    except ClusterError:
+        reset = None
+    after = {k: _hashes(bench, q) for k, q in queries.items()}
+    bench.record("after-reset", {"seconds": reset, "hashes": after})
+    bench.check("A, with loose ore in its hole, is back to the generated voxels on node-1, node-2 and the WA",
+                set(after["A"].values()) == {pristine["A"]["node-1"]}, json.dumps(after["A"]))
+    bench.check("the asteroid, with loose ore 250 m away, is back to the generated voxels everywhere",
+                set(after["rock"].values()) == {pristine["rock"]["node-1"]}, json.dumps(after["rock"]))
+    try:
+        wait_until(lambda: not floating("hole") and not floating("near-rock") or None, 30, "the ore near them removed")
+    except ClusterError:
+        pass
+    left = {name: floating(name) for name in spots}
+    bench.record("ore-after", left)
+    bench.check("node-1 removed the ore in A's hole", not left["hole"], json.dumps(left))
+    bench.check("node-1 removed the ore 250 m from the asteroid", not left["near-rock"], json.dumps(left))
+    bench.check("the ore 2 km out, past voxelReset.gridMeters, stays", set(left["far"]) == set(ids["far"]), json.dumps(left))
+    lines = _lines(bench, "node-1", r"voxel_reset_loose ")
+    bench.record("node-1-loose-lines", lines[-10:])
+    bench.check("node-1 logged the removals", sum(int(re.search(r"removed=(\d+)", x)[1]) for x in lines) >= 2,
+                "\n".join(lines[-5:]))
+    bench.exercised(storage=storage, asteroid=asteroid, reset_seconds=reset, ore=ids)
+
+
 SCENARIOS_VOXEL_RESET = {
     "P2-VOX-RESET": (p2_vox_reset, "Voxel reset: ore, connected client, offline reload and handover", "3"),
     "P2-VOX-RESET-MEMBERLESS": (p2_vox_reset_memberless,
                                 "SE-1706 voxel reset past a memberless partition row, planet cube and asteroid", "3"),
+    "P2-VOX-RESET-LOOSE": (p2_vox_reset_loose, "SE-2728 voxel reset past loose ore, which it removes", "3"),
 }

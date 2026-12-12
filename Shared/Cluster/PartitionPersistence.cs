@@ -561,7 +561,8 @@ internal sealed partial class PartitionPersistence
                 continue;
             }
             if (
-                recovery.WaitForOfflineReadiness && !OfflineLoadReady
+                recovery.VoxelWait?.Ready() == false
+                || recovery.WaitForOfflineReadiness && !OfflineLoadReady
                 || recovery.OfflineWake != null
                     && !OfflineCompensation.WakeReady(recovery.OfflineWake)
             )
@@ -1805,33 +1806,6 @@ internal sealed partial class PartitionPersistence
                 .ToArray();
     }
 
-    /// <summary>Cross-host repair: adopts an UPLOADED replacement save. The repair path variant requires a
-    /// node-local file, which an operator on another host does not have.</summary>
-    public object RepairQuarantinedFromUpload(ulong partitionId, byte[] bytes)
-    {
-        if (bytes == null || bytes.Length == 0)
-            throw new ArgumentException("An uploaded save is required", nameof(bytes));
-        string staging = Path.Combine(
-            m_root ?? Path.GetTempPath(),
-            "quarantine-repair-" + partitionId + ".mps"
-        );
-        File.WriteAllBytes(staging, bytes);
-        try
-        {
-            return RepairQuarantined(partitionId, staging);
-        }
-        finally
-        {
-            try
-            {
-                File.Delete(staging);
-            }
-            catch
-            { /* staging copy only */
-            }
-        }
-    }
-
     /// <summary>
     /// Phase 1 of the in-place operator restore: close the partition's current live incarnations
     /// (with their hierarchy) so the next-frame import of the replacement save does not collide with
@@ -2073,7 +2047,7 @@ internal sealed partial class PartitionPersistence
     /// for the same partition; its generation/sequence become the partition's current state, so the
     /// next capture continues the lineage from the repaired save.
     /// </summary>
-    public object RepairQuarantined(ulong partitionId, string replacementPath)
+    public object RepairQuarantined(ulong partitionId, byte[] bytes, string replacementPath)
     {
         QuarantinedPartition entry;
         lock (m_quarantined)
@@ -2082,7 +2056,7 @@ internal sealed partial class PartitionPersistence
                 ?? throw new KeyNotFoundException(
                     "Partition " + partitionId + " is not quarantined"
                 );
-        PartitionSaveFile.Parsed save = PartitionSaveFile.ReadFile(replacementPath);
+        PartitionSaveFile.Parsed save = PartitionSaveFile.Read(bytes);
         if (save.PartitionId != partitionId)
             throw new InvalidDataException(
                 "Replacement save belongs to partition " + save.PartitionId
@@ -2144,7 +2118,7 @@ internal sealed partial class PartitionPersistence
             "[ClusterPlugin] repaired quarantined partition "
                 + partitionId
                 + " from "
-                + replacementPath
+                + (replacementPath ?? "uploaded save")
                 + " generation "
                 + generation
                 + " source sequence "
@@ -6689,6 +6663,20 @@ internal sealed partial class PartitionPersistence
             );
             return DeferredLoad;
         }
+        // Keep renewing ownership while the regular sync loop fetches the latest cuts.
+        // The queue checks the wait before reading the files again. Never block Apply here.
+        if (
+            recovery.VoxelWait == null
+            && VoxelJournalService.Instance?.BeginRecoveryFence(
+                recovery.Partition,
+                saves.Select(x => x.Save.Sphere)
+            )
+                is { } wait
+        )
+        {
+            m_recoveries.Enqueue(recovery with { VoxelWait = wait });
+            return DeferredLoad;
+        }
         foreach (var (file, save) in saves)
         {
             var selected = Deserialize(save)
@@ -9175,6 +9163,7 @@ internal sealed partial class PartitionPersistence
     )
     {
         public bool WaitForOfflineReadiness { get; init; }
+        public VoxelJournalService.RecoveryFence VoxelWait { get; init; }
 
         /// <summary>SE-1096: this claim's offline compensation wake, running or ready (Concealment's handle).</summary>
         public object OfflineWake { get; init; }

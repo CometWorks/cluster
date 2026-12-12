@@ -127,6 +127,12 @@ sed "s|<Commit>[^<]*</Commit>|<Commit>$COMMIT</Commit>|" "$REPO/ClusterDiagnosti
 cp -a "$REPO/Cli/cluster.py" "$REPO/Cli/gateway_supervisor.py" "$REPO/Cli/magnetar_config.py" "$REPO/Cli/cluster_hostd.py" "$REPO/Cli/managed_deployment.py" "$REPO/Cli/preflight_restore.py" "$REPO/Cli/deployment-capabilities.json" "$REPO/Cli/cluster" "$REPO/Cli/cluster-status" "$REPO/Cli/gateway-admin" "$STAGING/cli/"
 SDK_DIRECTORY="$(dotnet msbuild "$REPO/ClusterNodePlugin/ClusterNodePlugin.csproj" "${props[@]}" -getProperty:MagnetarBinDir)"
 GAME_DIRECTORY="$(dotnet msbuild "$REPO/ClusterNodePlugin/ClusterNodePlugin.csproj" "${props[@]}" -getProperty:Dedicated64)"
+# The PR SDK builds only PluginSdk.dll. Supply Magnetar's Harmony dependency
+# for discovery from the same package the plugins compile against.
+if [[ -n "${MAGNETAR_SDK:-}" && -f "$MAGNETAR_SDK/VERSION" ]] &&
+    grep -Fxq "source:$(cat "$REPO/Build/pr-magnetar-sdk-revision.txt")" "$MAGNETAR_SDK/VERSION"; then
+    cp "$NODE_OUT/0Harmony.dll" "$SDK_DIRECTORY"
+fi
 dotnet build "$REPO/Test/PackagedPluginCheck/PackagedPluginCheck.csproj" -c "$CONFIGURATION" --nologo -v q
 for plugin in ClusterNode WorldAuthority; do
     # Separate processes ensure one role cannot accidentally supply another role's dependencies.

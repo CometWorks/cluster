@@ -135,6 +135,18 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   node (base64), and answers `{skins}`, the armor and block skins Steam says are in it. Only for a player the Steam
   frontend admitted; 503 without a Steam frontend, 422 when Steam refuses the blob.
 
+### Reporting voxel progress
+
+A regular node sends one `POST /registry/voxel-replicas?node=NODE&epoch=EPOCH` per pass
+with changes. The JSON body maps each storage name to its last applied sequence.
+The response gives the number of rows in `Count`. An empty batch, a negative sequence,
+a stale epoch or a row moving backward within the epoch rejects the entire report.
+
+A node leaves a storage out while replaying it or waiting for the write that supersedes
+a skipped range. The World Authority uses each active replica's reported sequence as a
+limit on how far it can truncate the journal. Older nodes can still send one row with
+`storage` and `applied` in the query string and an empty body.
+
 ## Self test
 
 `ClusterRegistry --self-test [section]` runs the built-in self-test (sections include

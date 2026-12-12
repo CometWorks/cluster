@@ -203,7 +203,74 @@ def p2_vox_fence(bench) -> None:
     )
 
 
+def p2_vox_recovery(bench) -> None:
+    """Kill a source with an append in flight. Its saved grid must reappear with the cut."""
+    from scenarios_core import _wait_line
+    from scenarios_planet import _write
+    from voxel_append_hold import AppendHold
+
+    planet_template(bench)
+    hold = AppendHold(bench, peers=("node-2",))
+    bench.cluster.config.lease_ttl_seconds = 3
+    bench.start_cluster(nodes=["wa-1", *NODES])
+    bench.cluster.post("/automatic/pause")
+    for node in NODES:
+        _put_config(bench, node, {"offline.enabled": "false", "voxel.fenceSeconds": "10"})
+    storage, _, _ = _earthlike(bench)
+    site = _node(bench, "node-1", f"/voxel-fence-test-site?storage={storage}&depth={DEPTH}&size={PIT}")
+    query = _query(storage, *site["min"], PIT)
+    before = _hash(bench, "node-2", query)
+    _require(bench, "both nodes start with the same rock", before and before == _hash(bench, "node-1", query))
+    x, y, z = site["surface"]
+    grid = int(_node(bench, "node-1", f"/trash-test-spawn?x={x}&y={y}&z={z}&blocks=8&static=true", "POST")["grid"])
+    partition = wait_until(lambda: _partition_of(bench, "node-1", grid), 15, "the grid partition")
+    _node(bench, "node-1", f"/save-capture?partition={partition}", "POST")
+    _wait_line(bench, "node-2", rf"replicated save {partition}/\d+/\d+ from node-1", 45)
+    delay = "/voxel-test-append-delay"
+    _node(bench, "wa-1", f"{delay}?ms=9000", "POST")
+    try:
+        _write(bench, "node-1", query, 0, 0)
+        cut = _hash(bench, "node-1", query)
+        _require(bench, "the source cut the pit", cut is not None and cut != before)
+        wait_until(lambda: hold.pending(storage), 10, "the WA is holding the cut before append", interval=0.1)
+        bench.cluster.kill(slot="node-1")
+
+        def reading():
+            bench.cluster.post("/registry/leases/expire")
+            return _lines(bench, "node-2", rf"recovery read save {partition}/")
+
+        wait_until(reading, 15, "node-2 opened the replicated save", interval=0.1)
+        _require(bench, "the cut is still pending when recovery begins", hold.pending(storage))
+        _require(
+            bench,
+            "the recovering node still holds the uncut rock",
+            _hash(bench, "node-2", query) == before,
+        )
+        wait_until(
+            lambda: _grid(bench, "node-2", grid).get("exists"),
+            40,
+            "node-2 recovered the grid",
+            interval=0.2,
+        )
+        actual = _hash(bench, "node-2", query)
+    finally:
+        _try(lambda: _node(bench, "wa-1", f"{delay}?ms=0", "POST"))
+    lines = _lines(bench, "node-2", rf"voxel_recovery_fence partition={partition} .*met=True")
+    bench.check(
+        "the recovery fence saw the append in flight",
+        any(int(match.group(1)) > 500 for line in lines if (match := re.search(r"waited_ms=(\d+)", line))),
+        str(lines[-1:]),
+    )
+    bench.check("the cut was applied before the grid returned", actual == cut, f"{actual} vs {cut}")
+    bench.exercised(partition=partition, cut=cut, atRecovery=actual, fence=lines[-1:])
+
+
 SCENARIOS_VOXEL_FENCE = {
+    "P2-VOX-RECOVERY": (
+        p2_vox_recovery,
+        "Hold a recovered grid until the replica applies the dead node's last cut at the World Authority",
+        "2",
+    ),
     "P2-VOX-FENCE": (
         p2_vox_fence,
         "SE-2263: a grid handed over right after its node cut the planet around it is thawed on the target only once the target holds the cut",

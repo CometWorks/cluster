@@ -4790,32 +4790,48 @@ internal sealed partial class GatewayRegistry : IDisposable
         long applied
     )
     {
+        return ReportVoxelReplicas(
+                node,
+                epoch,
+                new Dictionary<string, long> { [storageName] = applied }
+            )
+            .Single();
+    }
+
+    public VoxelReplicaRegistration[] ReportVoxelReplicas(
+        string node,
+        long epoch,
+        Dictionary<string, long> applied
+    )
+    {
         lock (_lock)
         {
             RequireRegularActiveNode(node, epoch);
-            if (string.IsNullOrWhiteSpace(storageName) || applied < 0)
-                throw new ArgumentException(
-                    "Voxel replica watermark requires a storage and a non-negative applied sequence"
-                );
-            string key = storageName + "|" + node;
-            if (
-                _state.VoxelReplicas.TryGetValue(key, out VoxelReplicaRegistration? old)
-                && old.Epoch == epoch
-                && applied < old.Applied
-            )
-                throw new RegistryConflictException(
-                    $"Voxel replica watermark for {storageName} on {node} cannot move backward within epoch {epoch}"
-                );
-            var registration = new VoxelReplicaRegistration(
-                storageName,
-                node,
-                epoch,
-                applied,
-                _clock()
-            );
-            _state.VoxelReplicas[key] = registration;
+            if (applied.Count == 0)
+                throw new ArgumentException("Empty voxel replica report");
+            var rows = new List<VoxelReplicaRegistration>(applied.Count);
+            var now = _clock();
+            // Validate every row before advancing any cut. A rejected batch must be safe to retry.
+            foreach (var (storage, sequence) in applied)
+            {
+                if (string.IsNullOrWhiteSpace(storage) || sequence < 0)
+                    throw new ArgumentException(
+                        "Voxel replica watermark requires a storage and a non-negative applied sequence"
+                    );
+                if (
+                    _state.VoxelReplicas.TryGetValue(storage + "|" + node, out var old)
+                    && old.Epoch == epoch
+                    && sequence < old.Applied
+                )
+                    throw new RegistryConflictException(
+                        $"Voxel replica watermark for {storage} on {node} cannot move backward within epoch {epoch}"
+                    );
+                rows.Add(new VoxelReplicaRegistration(storage, node, epoch, sequence, now));
+            }
+            foreach (var row in rows)
+                _state.VoxelReplicas[row.StorageName + "|" + node] = row;
             Persist();
-            return registration;
+            return rows.ToArray();
         }
     }
 

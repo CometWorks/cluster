@@ -2066,16 +2066,18 @@ internal sealed partial class ClusterControlServer
                 );
                 // SE-1946: a node that sends max gets a batch; one from before it still gets one entry.
                 string max = context.Request.QueryString["max"];
+                bool compressedRanges = max != null && context.Request.QueryString["vjr"] == "3";
                 byte[] body =
                     max == null
                         ? VoxelJournalService.Instance.Next(storage, after)
                         : VoxelJournalService.Instance.NextBatch(
                             storage,
                             after,
-                            int.Parse(max, CultureInfo.InvariantCulture)
+                            int.Parse(max, CultureInfo.InvariantCulture),
+                            compressedRanges
                         );
                 // SE-2326: a node that asks gets the batch compressed (3-13% of its size).
-                if (body != null && context.Request.QueryString["z"] == "1")
+                if (!compressedRanges && body != null && context.Request.QueryString["z"] == "1")
                     body = VoxelJournalWire.Deflate(body);
                 Write(
                     context,
@@ -2838,14 +2840,11 @@ internal sealed partial class ClusterControlServer
                             "Missing path query parameter or uploaded save body"
                         );
                 }
+                repairBytes ??= File.ReadAllBytes(repairPath);
+                WaitForRecoveryFence(repairPartition, repairBytes);
                 string result = Invoke(() =>
                     JsonSerializer.Serialize(
-                        repairPath != null
-                            ? m_persistence.RepairQuarantined(repairPartition, repairPath)
-                            : m_persistence.RepairQuarantinedFromUpload(
-                                repairPartition,
-                                repairBytes
-                            )
+                        m_persistence.RepairQuarantined(repairPartition, repairBytes, repairPath)
                     )
                 );
                 Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
@@ -2884,6 +2883,7 @@ internal sealed partial class ClusterControlServer
                 byte[] restoreBytes = ClusterProtocol.HttpListenerBodyRead.ReadAll(context);
                 if (restoreBytes.Length == 0)
                     throw new ArgumentException("Missing uploaded save body");
+                WaitForRecoveryFence(restorePartition, restoreBytes);
                 // collisions=strip imports without the sub-entities whose ids are already live. Absent, a
                 // collision refuses the restore rather than letting the engine drop them silently.
                 bool stripCollisions = string.Equals(
@@ -7602,6 +7602,20 @@ internal sealed partial class ClusterControlServer
                 throw;
             }
         });
+    }
+
+    // Operator restores and repairs wait on the control thread, leaving Update free to apply edits.
+    private static void WaitForRecoveryFence(ulong partition, byte[] bytes)
+    {
+        var save = PartitionSaveFile.ReadHeader(bytes);
+        if (save.PartitionId != partition)
+            throw new InvalidDataException(
+                "Replacement save belongs to partition " + save.PartitionId
+            );
+        var wait = Invoke(() =>
+            VoxelJournalService.Instance?.BeginRecoveryFence(partition, new[] { save.Sphere })
+        );
+        VoxelJournalService.Instance?.AwaitRecoveryFence(wait);
     }
 
     private static T Invoke<T>(Func<T> action)

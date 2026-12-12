@@ -3638,11 +3638,73 @@ def p1_wa_heap_limit(bench) -> None:
     bench.exercised(heldMb=[15360, 2048])
 
 
+def p1_wa_heap_forced(bench) -> None:
+    """SE-2726: the live Octahedron WA held 9.8 GB, counted 12.3-13.5 GB, and its heap watch forced a 0.5-1.3 s compacting
+    collection every 30 s that always ended under wa.heapDumpMb. Here the WA's counted heap is pushed past a 1024 MB mark
+    with gen2 garbage (``/test-heap-churn``: 200 MB every 2 s in two ring slots, so at most 400 MB of it is live) while
+    its live heap stays under it, for
+    ``SE2726_LEG_SECONDS`` (default 150) per leg. Leg ``after`` runs first: the default wa.heapRecentSeconds 300, where a
+    recent full collection answers. Leg ``before``: 0, the old rule. Counted: the forced collections the WA logged and their
+    pauses. Neither leg may write a dump, since the live heap never reaches the mark. On the live WA the old rule forced
+    one every 30-40 s (65 in 40 minutes, 2026-12-12)."""
+    leg_seconds = int(os.environ.get("SE2726_LEG_SECONDS", "150"))
+    bench.start_cluster(nodes=["node-1", "wa-1"])
+    values = (_node(bench, "wa-1", "/config") or {}).get("values") or {}
+    bench.record("wa-config", values)
+    bench.check("the World Authority reports wa.heapRecentSeconds 300", values.get("wa.heapRecentSeconds") == "300",
+                f"wa.heapRecentSeconds={values.get('wa.heapRecentSeconds')}")
+    log = next(log for log in bench.run_root.rglob("SpaceEngineersDedicated_*.log") if "wa-1" in str(log))
+    forced = re.compile(r"heap watch: managed heap (\d+) MB counted, (\d+) MB live after a full collection \((\d+) ms\)")
+
+    def leg(name: str, recent: str) -> dict:
+        start = len(log.read_text(errors="replace").splitlines())  # before the switch: the old rule acts at once
+        bench.record(f"config-{name}", bench.cluster.handover_config(
+            {"wa.heapDumpMb": "1024", "wa.heapLimitMb": "0", "wa.heapRecentSeconds": recent}))
+        time.sleep(3)  # the WA pulls the change within a second
+        counted, ends = [], time.time() + leg_seconds
+        while time.time() < ends:
+            answer = _try(bench, "wa-1", "/test-heap-churn?mb=200&slots=2", method="POST", timeout=60) or {}
+            counted.append(answer.get("heapMb"))
+            time.sleep(2)
+        lines = log.read_text(errors="replace").splitlines()[start:]
+        collections = [tuple(int(x) for x in m.groups()) for line in lines if (m := forced.search(line))]
+        result = {"recentSeconds": recent, "seconds": leg_seconds, "garbageCalls": len(counted),
+                  "countedPastMark": sum(1 for mb in counted if mb and mb >= 1024),
+                  "maxCountedMb": max((mb for mb in counted if mb), default=0),
+                  "forced": len(collections), "forcedPauseMs": [c[2] for c in collections],
+                  "liveMb": [c[1] for c in collections],
+                  "dumps": sum(1 for line in lines if "passed wa.heapDumpMb" in line)}
+        bench.record(f"leg-{name}", result)
+        return result
+
+    # The new rule first: a forced compacting collection makes the runtime collect sooner for a while after it.
+    after = leg("after", "300")
+    before = leg("before", "0")
+    _try(bench, "wa-1", "/test-heap-churn?mb=0&slots=1", method="POST")
+    bench.check(f"[INFO] before (wa.heapRecentSeconds 0): {before['forced']} forced collections in {leg_seconds} s, "
+                f"pauses {before['forcedPauseMs']} ms; after (300): {after['forced']}, pauses {after['forcedPauseMs']} ms",
+                True, json.dumps({"before": before, "after": after}))
+    bench.check("setup: the garbage pushed the counted heap past the 1024 MB mark in both legs",
+                before["countedPastMark"] > 0 and after["countedPastMark"] > 0, json.dumps([before, after]))
+    bench.check("before: the old rule forces a collection once the count passes the mark", before["forced"] >= 1,
+                json.dumps(before))
+    bench.check("after: the count passed the mark at least 10 times, and a recent full collection under the mark "
+                "answered: at most one forced collection", after["countedPastMark"] >= 10 and after["forced"] <= 1,
+                json.dumps(after))
+    bench.check("no leg wrote a heap dump (the live heap stayed under the mark)",
+                before["dumps"] == 0 and after["dumps"] == 0, json.dumps([before, after]))
+    selftest = _try(bench, "wa-1", "/self-test?section=heap-watch") or {}
+    bench.check("WA self-test heap-watch passes", selftest.get("ok") is True, json.dumps(selftest)[:600])
+    bench.exercised(before=before["forced"], after=after["forced"], legSeconds=leg_seconds)
+
+
 SCENARIOS_WA = {
     "P1-WA-CMD-INFLIGHT": (p1_wa_cmd_inflight, "SE-1561: the game thread does not wait for a command another thread "
                            "is still running (the World Authority hang)", "1"),
     "P1-WA-HEAP-LIMIT": (p1_wa_heap_limit, "SE-1615: the World Authority holds 15 GB of heap and exits 6 past its "
                          "16 GB safety limit", "1"),
+    "P1-WA-HEAP-FORCED": (p1_wa_heap_forced, "SE-2726: a counted heap past wa.heapDumpMb with the live heap under it "
+                          "forces no collection every 30 s while a recent full collection answers", "1"),
     "P1-WA-RESYNC-BACKLOG": (p1_wa_resync_backlog, "SE-1577: repeated snapshot requests from a node queue one snapshot, "
                              "not one per request (the World Authority heap runaway)", "1"),
     "P2-WA-00": (p2_wa_00, "World Authority role, clock and replacement", "3"),

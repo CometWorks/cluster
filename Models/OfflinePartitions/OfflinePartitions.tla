@@ -379,12 +379,20 @@ WakeBegin(n) ==
     /\ UNCHANGED <<reg, req, regUp, inc, alive, copy, off, offer, hb, committed, authGen, wa, now,
                    nextSave, used, doubleEver, lateRefusedEver, owed>>
 
+\* A fresh voxel sync pass reports the replica caught up, or the bounded wait expires.
+\* A claim remains pending and can be lost throughout this wait.
+VoxelFence(n) ==
+    /\ alive[n] /\ wake[n].phase = "Ready"
+    /\ \E result \in {"Drained", "Timeout"} : wake' = [wake EXCEPT ![n].phase = result]
+    /\ UNCHANGED <<reg, req, regUp, inc, alive, copy, off, offer, ask, hb, committed, authGen,
+                   wa, now, nextSave, used, doubleEver, lateRefusedEver, owed>>
+
 \* The commit on the game thread: the profile is settled from its freeze frame to the wake
 \* frame, and the entities are created. A staged load adopts them over several frames; this step
 \* is its last slice and CompleteRecovery. Until then the node reports the claim at zero members
 \* (SE-2311), which is why RegHeartbeat needs a copy.
 WakeCommit(n) ==
-    /\ alive[n] /\ wake[n].phase = "Ready"
+    /\ alive[n] /\ wake[n].phase \in {"Drained", "Timeout"}
     /\ LET s == wake[n].save
            paid == IF s.profile = NoProfile THEN {} ELSE Settled(s.profile, wake[n].w)
        IN  /\ copy' = [copy EXCEPT ![n] = [gen |-> wake[n].gen, content |-> s.content \cup paid,
@@ -530,7 +538,7 @@ NodeStep(n) ==
     \/ HbSend(n) \/ HbArrive(n) \/ WaAnswer(n)
     \/ BeginOffline(n) \/ AskReturns(n) \/ FreezeNow(n) \/ AskTimeout(n)
     \/ SaveCatalogued(n) \/ RegHandleOffer(n) \/ OfferReturns(n) \/ OfferLost(n)
-    \/ Demand(n, TRUE) \/ Demand(n, FALSE) \/ Claim(n) \/ WakeBegin(n) \/ WakeCommit(n)
+    \/ Demand(n, TRUE) \/ Demand(n, FALSE) \/ Claim(n) \/ WakeBegin(n) \/ VoxelFence(n) \/ WakeCommit(n)
     \/ NodeSave(n) \/ RegHeartbeat(n) \/ NodePurge(n) \/ ReleaseFailed(n)
     \/ NodeCrash(n) \/ RegNodeLost(n) \/ NodeRestart(n)
 
@@ -550,9 +558,13 @@ FairSpec ==
         /\ WF_vars(HbSend(n)) /\ WF_vars(HbArrive(n)) /\ WF_vars(WaAnswer(n))
         /\ WF_vars(AskReturns(n)) /\ WF_vars(FreezeNow(n))
         /\ WF_vars(SaveCatalogued(n)) /\ WF_vars(RegHandleOffer(n)) /\ WF_vars(OfferReturns(n))
-        /\ WF_vars(Claim(n)) /\ WF_vars(WakeBegin(n)) /\ WF_vars(WakeCommit(n))
+        /\ WF_vars(Claim(n)) /\ WF_vars(WakeBegin(n)) /\ WF_vars(VoxelFence(n)) /\ WF_vars(WakeCommit(n))
         /\ WF_vars(RegHeartbeat(n)) /\ WF_vars(NodePurge(n)) /\ WF_vars(ReleaseFailed(n))
         /\ WF_vars(RegNodeLost(n)) /\ WF_vars(NodeRestart(n))
+
+\* No newly loaded copy before the voxel wait ends, even for directed loads.
+ImportFenced == [][\A n \in Nodes :
+    copy[n].st = "none" /\ copy'[n].st = "live" => wake[n].phase \in {"Drained","Timeout"}]_vars
 
 NodeSymmetry == Permutations(Nodes)
 
@@ -574,7 +586,7 @@ TypeOK ==
                           final : Saves]]
     /\ offer \in [Nodes -> [st : {"none", "sent", "answered"}, inc : Nat, gen : Nat, save : Nat,
                             ok : BOOLEAN, lost : BOOLEAN]]
-    /\ wake \in [Nodes -> [phase : {"None", "Claimed", "Asking", "Ready"}, gen : Nat,
+    /\ wake \in [Nodes -> [phase : {"None", "Claimed", "Asking", "Ready", "Drained", "Timeout"}, gen : Nat,
                            save : Saves, w : Frames]]
     /\ ask \in [Nodes -> [st : {"none", "sent", "replied"}, frame : Frames,
                           gen : 0..(MaxWaRestarts + 1)]]
@@ -607,7 +619,7 @@ OfflineStateIsFinal == Offline /\ reg.owner = NoNode => reg.newest.id = reg.row.
 
 \* S6. A settled interval never runs backward.
 WakeNotBeforeFreeze == \A n \in Nodes :
-    wake[n].phase = "Ready" /\ wake[n].save.profile # NoProfile
+    wake[n].phase \in {"Ready", "Drained", "Timeout"} /\ wake[n].save.profile # NoProfile
         => wake[n].save.profile <= wake[n].w
 
 \* S7. The clock a node holds is durable, and durable frames exist on the World Authority.

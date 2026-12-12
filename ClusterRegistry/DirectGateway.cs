@@ -9174,6 +9174,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/voxel-replicas", StringComparison.OrdinalIgnoreCase)
             )
             {
+                if (context.Request.HasEntityBody)
+                {
+                    var recorded = _registry.ReportVoxelReplicas(
+                        Required(context, "node"),
+                        long.Parse(Required(context, "epoch")),
+                        ReadJson<Dictionary<string, long>>(context)
+                    );
+                    WriteJson(context, 200, new { Count = recorded.Length });
+                    return;
+                }
                 WriteJson(
                     context,
                     200,

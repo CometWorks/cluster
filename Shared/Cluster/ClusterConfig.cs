@@ -86,6 +86,10 @@ public static class ClusterConfig
         // 1.2-1.7 GB in a 100-trader soak; the one that grew to 67 GB froze the host. 0 = off.
         ["wa.heapDumpMb"] = "12288",
         ["wa.heapLimitMb"] = "16384",
+        // SE-2726: a full collection of the last this many seconds, the runtime's own or one the watch forced, gives the
+        // live heap the marks are checked against; only without one, or with one past a mark, is a collection forced
+        // (at most every 30 s). 0 = force one every 30 s while the counted heap is past a mark, as before.
+        ["wa.heapRecentSeconds"] = "300",
         // HandoverDelta.md: the gateway presyncs the partition onto the target before the freeze and
         // the capture carries a field-level patch. presync.enabled is read by the GATEWAY (same
         // document); the nodes read ttlSeconds (baseline / dormant-copy lifetime) and the applier
@@ -541,10 +545,17 @@ public static class ClusterConfig
         // compactEverySeconds > 0 runs it that often instead, for tests. A storage an active node holds back (it has not
         // reported applying the entries yet, for example while it catches up after a restart) is cut again every
         // compactRetrySeconds until its journal is down to the base or the next run starts. Read every second.
-        ["voxel.compactAt"] = "04:00",
+        ["voxel.compactAt"] = "04:30",
+        // The size limits are per storage. Zero disables either limit independently.
+        ["voxel.compactBytes"] = "67108864",
+        ["voxel.compactEntries"] = "5000",
         ["voxel.compactTimeZone"] = "Europe/Stockholm",
         ["voxel.compactEverySeconds"] = "0",
         ["voxel.compactRetrySeconds"] = "600",
+        // SE-2726, WORLD AUTHORITY: a daily run the WA missed (it was down at compactAt, as in the daily restart) starts
+        // this many seconds after the WA starts again. The time of the last run is kept in the WA's voxel folder
+        // (last-compaction). 0 = no catch-up, the missed run waits for the next day.
+        ["voxel.compactCatchUpSeconds"] = "600",
         ["voxelReset.enabled"] = "false",
         ["voxelReset.ageSeconds"] = "172800",
         ["voxelReset.gridMeters"] = "300",

@@ -189,6 +189,38 @@ internal static partial class SelfTest
             "partitionAt=v1: one occupant per partition, never on the World Authority's wire"
         );
 
+        // SE-2728: a loose member (ninth value 1: loose ore, stone, items) keeps no voxel; a grid or character (0) and
+        // a row from a node without the ninth value do. partitionAt still places all of them.
+        PartitionInfo loose = new(
+            4,
+            1,
+            false,
+            new PartitionSphere(0, 0, 0, 500),
+            0,
+            [],
+            MemberSpheres:
+            [
+                [1, 1, 1, 0.3, 0, 0, 0, 0, 1],
+                [2, 2, 2, 5, 0, 0, 0, 0, 0],
+                [3, 3, 3, 5, 0, 0, 0, 0],
+            ]
+        );
+        VoxelResetOccupancy withLoose = VoxelResetOccupancy.Build(
+            at,
+            (at, new[] { ("n1", Report(loose)) }),
+            [],
+            [Live(4)],
+            new VoxelResetOccupancy.Memory()
+        );
+        Check(
+            withLoose.Spheres.Length == 2 && withLoose.Spheres.All(x => x[0] != 1),
+            "a loose member keeps no voxel, the others do, got " + withLoose.Spheres.Length
+        );
+        Check(
+            withLoose.Occupants.Single().Spheres.Length == 3,
+            "partitionAt places loose members too"
+        );
+
         // SE-1706: unknown positions wait; an unlisted row of a reporting owner is memberless after a minute; a row
         // seen before is judged where it was last seen.
         foreach (
