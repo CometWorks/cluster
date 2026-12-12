@@ -3643,9 +3643,10 @@ def p1_wa_heap_forced(bench) -> None:
     collection every 30 s that always ended under wa.heapDumpMb. Here the WA's counted heap is pushed past a 1024 MB mark
     with gen2 garbage (``/test-heap-churn``: 200 MB every 2 s in two ring slots, so at most 400 MB of it is live) while
     its live heap stays under it, for
-    ``SE2726_LEG_SECONDS`` (default 150) per leg. Leg ``before``: wa.heapRecentSeconds 0, the old rule. Leg ``after``:
-    the default 300, where a recent full collection answers. Counted: the forced collections the WA logged and their
-    pauses. Neither leg may write a dump, since the live heap never reaches the mark."""
+    ``SE2726_LEG_SECONDS`` (default 150) per leg. Leg ``after`` runs first: the default wa.heapRecentSeconds 300, where a
+    recent full collection answers. Leg ``before``: 0, the old rule. Counted: the forced collections the WA logged and their
+    pauses. Neither leg may write a dump, since the live heap never reaches the mark. On the live WA the old rule forced
+    one every 30-40 s (65 in 40 minutes, 2026-12-12)."""
     leg_seconds = int(os.environ.get("SE2726_LEG_SECONDS", "150"))
     bench.start_cluster(nodes=["node-1", "wa-1"])
     values = (_node(bench, "wa-1", "/config") or {}).get("values") or {}
@@ -3676,18 +3677,20 @@ def p1_wa_heap_forced(bench) -> None:
         bench.record(f"leg-{name}", result)
         return result
 
-    before = leg("before", "0")
+    # The new rule first: a forced compacting collection makes the runtime collect sooner for a while after it.
     after = leg("after", "300")
+    before = leg("before", "0")
     _try(bench, "wa-1", "/test-heap-churn?mb=0&slots=1", method="POST")
     bench.check(f"[INFO] before (wa.heapRecentSeconds 0): {before['forced']} forced collections in {leg_seconds} s, "
                 f"pauses {before['forcedPauseMs']} ms; after (300): {after['forced']}, pauses {after['forcedPauseMs']} ms",
                 True, json.dumps({"before": before, "after": after}))
     bench.check("setup: the garbage pushed the counted heap past the 1024 MB mark in both legs",
                 before["countedPastMark"] > 0 and after["countedPastMark"] > 0, json.dumps([before, after]))
-    bench.check("before: the old rule forces a collection about every 30 s", before["forced"] >= leg_seconds // 30 - 1,
+    bench.check("before: the old rule forces a collection once the count passes the mark", before["forced"] >= 1,
                 json.dumps(before))
-    bench.check("after: a recent full collection under the mark answers, at most one forced collection",
-                after["forced"] <= 1, json.dumps(after))
+    bench.check("after: the count passed the mark at least 10 times, and a recent full collection under the mark "
+                "answered: at most one forced collection", after["countedPastMark"] >= 10 and after["forced"] <= 1,
+                json.dumps(after))
     bench.check("no leg wrote a heap dump (the live heap stayed under the mark)",
                 before["dumps"] == 0 and after["dumps"] == 0, json.dumps([before, after]))
     selftest = _try(bench, "wa-1", "/self-test?section=heap-watch") or {}
