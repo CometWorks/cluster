@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 
 from bench import run_scenario
-
 from cluster import ClusterError, wait_until
 from scenarios_planet import _earthlike, _node, _query, planet_template
 
@@ -37,7 +36,9 @@ def _check(bench, storage, center, node, tool):
 
     def completed():
         state = _node(bench, node, path)
-        return state["events"] if not state["busy"] else None
+        events = state["events"]
+        if not state["busy"] and any(e["phase"] == "notify" for e in events):
+            return events
 
     def trace():
         return wait_until(completed, 5, "drill callback", interval=0.1)
@@ -89,18 +90,33 @@ def _check(bench, storage, center, node, tool):
             and any(e["phase"] == "result" and e["amount"] > 0 for e in released),
             "Released drill failed to cut",
         )
+
+        def amount(events):
+            return next(e["amount"] for e in events if e["phase"] == "result")
+
+        require(
+            amount(veto) == amount(released),
+            "Veto and positive control must report equal amounts from the same rock",
+        )
         if tool == "ship":
-
-            def inventory(events):
-                return next(e["amount"] for e in events if e["phase"] == "result")
-
             require(
-                inventory(veto) == inventory(released)
-                and all(
+                all(
                     any(e["phase"] == "shipYield" and e["amount"] > 0 for e in events)
                     for events in [veto, released]
                 ),
-                "Veto and positive control must collect equal amounts from the same rock",
+                "Missing material counts before ship inventory collection",
+            )
+        else:
+            write = next(e for e in released if e["phase"] == "write")
+            require(
+                any(
+                    e["phase"] == "notify"
+                    and e["storage"] == write["storage"]
+                    and e["min"] == [v + 1 for v in write["min"]]
+                    and e["max"] == [v - 1 for v in write["max"]]
+                    for e in released
+                ),
+                "Expected a one-sample shell outside the notification",
             )
         return data
     finally:
