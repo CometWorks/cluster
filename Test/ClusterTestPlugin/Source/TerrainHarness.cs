@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using ClusterPlugin;
@@ -17,6 +18,8 @@ internal static class TerrainHarness
             "GET",
             "/test-terrain-mode",
             context =>
+            {
+                using var process = Process.GetCurrentProcess();
                 TestRoutes.Json(
                     context,
                     200,
@@ -25,8 +28,11 @@ internal static class TerrainHarness
                         journal = VoxelJournalService.Instance != null,
                         heap = GC.GetTotalMemory(false),
                         rss = Environment.WorkingSet,
+                        cpuMs = process.TotalProcessorTime.TotalMilliseconds,
+                        timestampMs = Environment.TickCount64,
                     }
-                )
+                );
+            }
         );
         if (Environment.GetEnvironmentVariable("CLUSTER_TEST_TERRAIN_FORMAT") != "partition-v1")
             return;

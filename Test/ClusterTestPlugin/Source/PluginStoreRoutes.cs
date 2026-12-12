@@ -40,7 +40,7 @@ internal static class PluginStoreRoutes
 
     public static void Register()
     {
-        // GET /test-frames[?reset=true] - the frames since the last reset: count, the longest and the 99th percentile
+        // GET /test-frames[?reset=true] - the frames since the last reset: percentiles, threshold counts and the maximum
         // in ms. A game thread that waited for storage shows as one long frame.
         TestRoutes.Add(
             "GET",
@@ -54,16 +54,23 @@ internal static class PluginStoreRoutes
                     if (context.Request.QueryString["reset"] == "true")
                         Frames.Clear();
                 }
+                double Percentile(double p) =>
+                    frames.Length == 0 ? 0 : Math.Round(frames[(int)(frames.Length * p)], 1);
                 TestRoutes.Json(
                     context,
                     200,
                     new
                     {
                         frames = frames.Length,
-                        maxMs = frames.Length == 0 ? 0 : Math.Round(frames[frames.Length - 1], 1),
-                        p99Ms = frames.Length == 0
-                            ? 0
-                            : Math.Round(frames[(int)(frames.Length * 0.99)], 1),
+                        maxMs = frames.Length == 0 ? 0 : Math.Round(frames[^1], 1),
+                        p50Ms = Percentile(0.5),
+                        p95Ms = Percentile(0.95),
+                        p99Ms = Percentile(0.99),
+                        p999Ms = Percentile(0.999),
+                        over16_7 = frames.Count(ms => ms > 16.7),
+                        over33 = frames.Count(ms => ms > 33),
+                        over50 = frames.Count(ms => ms > 50),
+                        over100 = frames.Count(ms => ms > 100),
                     }
                 );
             }
