@@ -1,3 +1,7 @@
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
 namespace ClusterPlugin;
 
 /// <summary>T-0364: when a node has to replay a storage's voxel journal from the World Authority.</summary>
@@ -13,4 +17,22 @@ internal static class VoxelReplayPolicy
 
     /// <summary>A catalogued base already contains every entry up to its tail; without one the replay starts at the first entry.</summary>
     public static long ReplayFrom(long? baseTail) => baseTail ?? 0;
+
+    /// <summary>The World Authority must still hold the suffix after the installed base,
+    /// including every skipped write and any new appends during the load.</summary>
+    internal static VoxelJournalCodec.Entry[] Retained(
+        long from,
+        long skippedThrough,
+        IEnumerable<VoxelJournalCodec.Entry> journal
+    )
+    {
+        var suffix = journal.Where(entry => entry.Sequence > from).ToArray();
+        long tail = from;
+        foreach (var entry in suffix)
+            if (entry.Sequence != ++tail)
+                throw new InvalidDataException("Gap in retained voxel journal");
+        if (tail < skippedThrough)
+            throw new InvalidDataException("Missing end of retained voxel journal");
+        return suffix;
+    }
 }

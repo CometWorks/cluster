@@ -14,6 +14,7 @@ Paths below are relative to `Shared/Cluster` except for the Registry.
 | `history`, `Seen`, `Accept` | `VoxelJournalService.Accept`, `Append`, `m_operations` | Assign each operation id one sequence. The model keeps even truncated ids and retains their values for the reference replay. An already accepted id has no effect. |
 | `durable`, `stubs`, `Persist`, `Covered` | `WriteFile`, `Supersede`, `SupersedeCovered`, `VoxelJournalCoverage.CoveredBy`, `ReplaceWithStubs`, `VoxelCompactionPolicy.Superseded` | A later durable reset covers an older range. With `Coalesce`, a later absolute write can cover it too. Stubs retain the original sequence. Keeping the original payload also exercises coalescing a batch from a legacy journal. |
 | `wa`, `ApplyWa`, `Apply`, `Replay` | `VoxelJournalService.Apply`, `m_applied` | Apply a contiguous prefix. A reset restores generated cells (zero), regardless of whether a legacy payload is present. |
+| `UnloadWa`, `AppearWa` | `ReplayAppearedStorages`, `QueueAuthorityReplay`, `VoxelReplayPolicy.Retained`, `Apply`, `IsCompactable`, `CanSnapshot` | While the World Authority has no local map, its replay position is unavailable (−1). It can still receive edits. On appearance it installs the latest base and replays the tail before snapshotting. |
 | `gen`, `RestartWa` | `ClusterRuntime.AuthorityGeneration`, `VoxelJournalService.Load`, `VoxelJournalCodec.Read`, `Hydrate` | Reading compressed and legacy ranges yields the same history. One restart can lose a suffix while the Registry retains the old row. The World Authority reinstalls the base. |
 | `row`, `Report` | `VoxelCatalogReportPolicy.Ready`, `ClusterRegistry/GatewayRegistry.ReportVoxelJournal` | Wait for local replay. Only a new generation may rewind a row. |
 | `base`, `cut`, `Compact`, `Truncate` | `VoxelJournalService.Compact`, `CompactionTick`, `CheckJournalSize`, `VoxelCompactionPolicy.CanSnapshot`, `TruncateJournal`, `VoxelCompactionPolicy.Cut` | Snapshot the applied tail. Size and clock triggers both select the same action. Startup replay and missing or replaying maps cannot supply a new base. Delete at most through the lowest active replica report. |
@@ -32,6 +33,7 @@ The crash case permits the Registry to see a volatile suffix to exercise the los
 | Main | 2 | Shared safety checks only |
 | MainDuplicate | 3 | `NoLostCut` fails if a foreign write intervenes before the unchanged read publishes again ([SE-2329](https://tasks.cometworks.se/tasks/SE-2329)) |
 | MainRegenerate | 2 | `RegeneratedConverges` fails when a pristine storage starts from the base tail ([SE-1954](https://tasks.cometworks.se/tasks/SE-1954)) |
+| MainAppearWa | 2 | `Converges` fails if the World Authority keeps the skipped watermark on a newly generated map |
 | Fixed | 2 | All checks pass with deduplication and base installation |
 | FixedCoalesce | 2 | All checks pass with containment and batch coalescing |
 | FixedCrash | 2 | All checks pass with containment and a possible restart |

@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="../../Shared/Cluster/VoxelJournalCodec.cs" />
     <Compile Include="../../Shared/Cluster/VoxelJournalCoverage.cs" />
+    <Compile Include="../../Shared/Cluster/VoxelReplayPolicy.cs" />
     <Reference Include="VRage"><HintPath>$(Dedicated64Dir)VRage.dll</HintPath></Reference>
     <Reference Include="VRage.Game"><HintPath>$(Dedicated64Dir)VRage.Game.dll</HintPath></Reference>
     <Reference Include="VRage.Library"><HintPath>$(Dedicated64Dir)VRage.Library.dll</HintPath></Reference>

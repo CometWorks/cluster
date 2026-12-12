@@ -1,6 +1,7 @@
 Main.cfg VoxelJournal.tla pass ci
 MainDuplicate.cfg VoxelJournal.tla violates:NoLostCut ci
 MainRegenerate.cfg VoxelJournal.tla violates:RegeneratedConverges ci
+MainAppearWa.cfg VoxelJournal.tla violates:Converges ci
 Fixed.cfg VoxelJournal.tla pass ci
 FixedCoalesce.cfg VoxelJournal.tla pass ci
 FixedCrash.cfg VoxelJournal.tla pass ci
