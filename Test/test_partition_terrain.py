@@ -1,10 +1,13 @@
+import io
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from partition_terrain import Pair, Holder, pack, unpack, cells, digest, encode
+from partition_terrain import Pair, Holder, Peer, pack, unpack, cells, digest, encode
 
 
 class TerrainTest(unittest.TestCase):
@@ -86,6 +89,62 @@ class TerrainTest(unittest.TestCase):
         self.assertEqual(
             self.b.db.execute("select count(*) from manifests").fetchone()[0], 2
         )
+
+    def test_holder_process_stops_at_publication_boundaries(self):
+        # The holder exits without unwinding SQLite's connection or replying.
+        program = """
+import os, sys
+from partition_terrain import Holder, serve
+write = Holder.commit
+def interrupt(self, manifest, block):
+    if sys.argv[2] == "after":
+        write(self, manifest, block)
+    os._exit(77)
+Holder.commit = interrupt
+serve(sys.argv[1])
+"""
+        self.install()
+        command = dict(
+            self.a.head(),
+            op="edit",
+            parent=digest(encode(self.a.head())),
+            revision=1,
+            samples=digest(self.cut),
+            block=digest(pack(self.source, self.cut)),
+        )
+        payload = pack(self.source, self.cut)
+        for index, edge in ((0, "before"), (0, "after"), (1, "before"), (1, "after")):
+            with self.subTest(index=index, edge=edge):
+                with subprocess.Popen(
+                    [sys.executable, "-c", program, str(self.paths[index]), edge],
+                    cwd=Path(__file__).parent,
+                    stdin=subprocess.PIPE,
+                    bufsize=0,
+                    stdout=subprocess.PIPE,
+                ) as proc:
+                    with io.BufferedRWPair(proc.stdout, proc.stdin) as pipe:
+                        holders = [self.a, self.b]
+                        holders[index] = Peer(pipe)
+                        interrupted = Pair(*holders)
+                        with self.assertRaises(ConnectionError):
+                            interrupted.publish(command, payload)
+                        self.assertIsNone(interrupted.current)
+                        self.assertEqual(proc.wait(timeout=5), 77)
+                self.a.db.close()
+                self.b.db.close()
+                self.open_pair()
+                if index == 0 and edge == "before":
+                    self.assertEqual(self.install(), self.source)
+                elif index == 1 and edge == "after":
+                    self.assertEqual(self.install(), self.cut)
+                else:
+                    with self.assertRaisesRegex(ValueError, "disagree"):
+                        self.install()
+        self.pair.publish(command, payload)
+        for holder in self.pair.holders:
+            self.assertEqual(
+                holder.db.execute("select count(*) from manifests").fetchone()[0], 2
+            )
 
     def test_conflicting_retry_cannot_fork_lagging_holder(self):
         self.install()
