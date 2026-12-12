@@ -67,7 +67,9 @@ container's OnClose handlers don't grow.
 `dotnet run --project Test/VoxelRegions/VoxelRegions.csproj` checks the planet voxel region codec
 (SE-2534) against the vector OctahedronMod's BuildTests also check: hash, packed length, round trip,
 short runs refused, key and request layout. In a real cluster, `P2-VOX-REGIONS` runs the mod's scripts
-as a client mod.
+as a client mod. Set `SE2534_MOD_DIR` to the `octahedron/octahedron-mod` folder in the worlds checkout.
+The client must receive every edited 16 m region of a 64 m pit, including the empty interior
+that the octree stores in parent nodes.
 
 The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
 `dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on
