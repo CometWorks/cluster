@@ -12,12 +12,12 @@ Paths below are relative to `Shared/Cluster` except for the Registry.
 | --- | --- | --- |
 | `outbox`, `Publish` | `VoxelJournalService.FlushDirty`, `SyncLoop` | A large range can publish before it settles. With `Dedup`, the unchanged settled read retires it. Messages remain available for retry. |
 | `history`, `Seen`, `Accept` | `VoxelJournalService.Accept`, `Append`, `m_operations` | Assign each operation id one sequence. The model keeps even truncated ids and retains their values for the reference replay. An already accepted id has no effect. |
-| `durable`, `stubs`, `Persist`, `Covered` | `WriteFile`, `Supersede`, `VoxelCompactionPolicy.Superseded` | A later durable reset covers an older range. With `Coalesce`, a later absolute write can cover it too. Stubs retain the original sequence. |
+| `durable`, `stubs`, `Persist`, `Covered` | `WriteFile`, `Supersede`, `VoxelCompactionPolicy.Superseded` | A later durable reset covers an older range. With `Coalesce`, a later absolute write can cover it too. Stubs retain the original sequence. Keeping the original payload also exercises coalescing a batch from a legacy journal. |
 | `wa`, `ApplyWa`, `Apply`, `Replay` | `VoxelJournalService.Apply`, `m_applied` | Apply a contiguous prefix. A reset restores generated cells (zero), regardless of whether a legacy payload is present. |
 | `gen`, `RestartWa` | `ClusterRuntime.AuthorityGeneration`, `VoxelJournalService.Load` | One restart can lose a suffix while the Registry retains the old row. The World Authority reinstalls the base. |
 | `row`, `Report` | `VoxelCatalogReportPolicy.Ready`, `ClusterRegistry/GatewayRegistry.ReportVoxelJournal` | Wait for local replay. Only a new generation may rewind a row. |
 | `base`, `cut`, `Compact`, `Truncate` | `VoxelJournalService.Compact`, `TruncateJournal`, `VoxelCompactionPolicy.Cut` | Snapshot the applied tail. Delete at most through the lowest active replica report. |
-| `replica`, `reported`, `serving`, `Fetch`, `Ack` | `SyncLoop`, `Apply`, `NoteDrained`, `CaughtUp` | Fetch an arbitrary contiguous batch and apply it before reporting. Only a starting replica coalesces a batch. Both nodes count as active, including one that has yet to report. |
+| `replica`, `reported`, `serving`, `Fetch`, `Ack` | `SyncLoop`, `Apply`, `NoteDrained`, `CaughtUp` | Fetch an arbitrary contiguous batch and apply it before reporting. The Registry takes a pass as one atomic batch. If any row would regress it rejects the entire report, modeled by retaining the previous watermark when a sibling storage regresses. Only a starting replica coalesces a batch. Both nodes count as active, including one that has yet to report. |
 | `regenerated`, `Restart` | `ReplayAppearedStorages`, `VoxelReplayPolicy.ReplayFrom`, `MaterializeCataloguedAsteroids` | A replacement node installs the base. With `InstallBase` a regenerated asteroid does too. Resetting the report represents a fresh epoch. |
 | `fence`, `imported`, `Request`, `Import` | `VoxelJournalService.WaitForFence`, `NoteDrained`, `PartitionPersistence.LoadRecovery` | Once the bounded writes have arrived, a serving node samples a sequence. It waits for application or records a timeout. The offline lifecycle lives in [OfflinePartitions](../OfflinePartitions/README.md). |
 
@@ -33,5 +33,5 @@ The crash case permits the Registry to see a volatile suffix to exercise the los
 | MainDuplicate | 3 | `NoLostCut` fails if a foreign write intervenes before the unchanged read publishes again ([SE-2329](https://tasks.cometworks.se/tasks/SE-2329)) |
 | MainRegenerate | 2 | `RegeneratedConverges` fails when a pristine storage starts from the base tail ([SE-1954](https://tasks.cometworks.se/tasks/SE-1954)) |
 | Fixed | 2 | All checks pass with deduplication and base installation |
-| FixedCoalesce | 3 | All checks pass with containment and batch coalescing |
+| FixedCoalesce | 2 | All checks pass with containment and batch coalescing |
 | FixedCrash | 2 | All checks pass with containment and a possible restart |

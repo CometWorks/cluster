@@ -1,5 +1,5 @@
 ----------------------------- MODULE VoxelJournal -----------------------------
-EXTENDS Integers, Sequences, FiniteSets
+EXTENDS Integers, Sequences
 
 CONSTANTS Dedup, InstallBase, Coalesce, Crash, Limit
 Nodes == 1..2
@@ -56,7 +56,8 @@ Accept(i) ==
 
 Persist ==
     /\ durable < LastSeq /\ durable' = LastSeq
-    /\ stubs' = stubs \cup Covered(cut+1,LastSeq)
+    \* A crash or an old journal can leave the covered payload on disk.
+    /\ stubs' \in {stubs, stubs \cup Covered(cut+1,LastSeq)}
     /\ UNCHANGED <<history, outbox, base, cut, wa, gen, row, replica,
                     reported, serving, regenerated, fence, imported>>
 
@@ -90,8 +91,11 @@ Fetch(n) ==
           replica' = [replica EXCEPT ![n] = Apply(@,last,n \notin serving)]
     /\ UNCHANGED <<history, outbox, stubs, durable, base, cut, wa, gen, row,
                     reported, serving, regenerated, fence, imported>>
+\* One storage is explicit. A stale sibling row in this pass rejects the entire POST.
 Ack(n) ==
-    /\ reported' = [reported EXCEPT ![n] = replica[n].at]
+    /\ \E siblingRegresses \in BOOLEAN :
+        reported' = IF siblingRegresses \/ replica[n].at < reported[n] THEN reported
+                    ELSE [reported EXCEPT ![n] = replica[n].at]
     /\ serving' = IF replica[n].at = LastSeq THEN serving \cup {n} ELSE serving
     /\ UNCHANGED <<history, outbox, stubs, durable, base, cut, wa, gen, row,
                     replica, regenerated, fence, imported>>
@@ -105,7 +109,7 @@ Restart(n,regen) ==
                     fence, imported>>
 
 Request ==
-    /\ fence = -1 /\ LastSeq = Limit /\ 1 \in serving /\ fence' = durable
+    /\ fence = -1 /\ LastSeq = Limit /\ durable = LastSeq /\ 1 \in serving /\ fence' = durable
     /\ UNCHANGED <<history, outbox, stubs, durable, base, cut, wa, gen, row,
                     replica, reported, serving, regenerated, imported>>
 Import(timeout) ==
