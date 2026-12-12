@@ -4,6 +4,7 @@ A pass reproduces the unsafe storage veto and verifies the pre-dispatch hold.
 Both real cuts cross the corner shared by eight 64-cube terrain cells.
 """
 
+import os
 import base64
 import sys
 from pathlib import Path
@@ -123,6 +124,55 @@ def _check(bench, storage, center, node, tool):
         post("?on=0")
 
 
+def check_live(bench, storage, center):
+    """Compare a single changed sample with a disjoint, normally notified write."""
+    path = "/test-voxel-hooks"
+    box = _query(storage, *center, 1)
+    control = _query(storage, center[0] + 128, *center[1:], 2)
+
+    def read(node, query):
+        return _node(bench, node, "/voxel-range-hash?" + query)["hash"]
+
+    first, second = "node-1", "node-2"
+    before = read(first, box)
+    _node(bench, first, path + "?on=1", "POST")
+    try:
+        sample = _node(bench, first, path + "-sample?" + box, "POST")
+        events = _node(bench, first, path)["events"]
+    finally:
+        _node(bench, first, path + "?on=0", "POST")
+    after = read(first, box)
+    old = read(second, control)
+    changed = _node(
+        bench, first, "/voxel-test-write?" + control + "&content=0&material=255", "POST"
+    )["hash"]
+    wait_until(
+        lambda: read(second, control) == changed,
+        20,
+        "notified control on reader",
+        interval=0.1,
+    )
+    reader = read(second, box)
+    bench.record(
+        "operator",
+        dict(
+            before=before,
+            after=after,
+            reader=reader,
+            events=events,
+            controlBefore=old,
+            controlAfter=changed,
+        ),
+    )
+    bench.check(
+        "the custom operator changed only the writer's sample while a notified write reached both nodes",
+        before != after
+        and before == reader
+        and old != changed
+        and not any(e["storage"] == sample["storage"] for e in events),
+    )
+
+
 def run(bench):
     planet_template(bench)
     bench.start_cluster()
@@ -132,6 +182,8 @@ def run(bench):
         bench, "node-1", f"/voxel-fence-test-site?storage={storage}&depth=160&size=16"
     )
     x, y, z = (round(v / 64) * 64 for v in site["min"])
+    if not os.environ.get("CLUSTER_TEST_TERRAIN_FORMAT"):
+        check_live(bench, storage, (x + 256, y, z))
     for tool, probe, center in (
         ("hand", check, (x, y, z)),
         ("ship", check_ship, (x + 64, y, z)),

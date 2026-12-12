@@ -89,6 +89,7 @@ internal static class VoxelHookRoutes
             }
         );
         Route("POST", "-silent", _ => SilentWrite());
+        Route("POST", "-sample", Sample);
     }
 
     private static object Snapshot()
@@ -365,14 +366,35 @@ internal static class VoxelHookRoutes
         Vector3I voxelRangeMax
     ) => Trace("notify", __instance.StorageId, voxelRangeMin, voxelRangeMax);
 
-    // Mods can supply their own operator type and suppress RangeChanged. Keep this
-    // unreported edit on a disposable octree, away from the session's terrain.
-    private readonly struct Fill : IVoxelOperator
+    // A mod can change a sample without requesting a range notification.
+    private static object Sample(HttpListenerContext context)
+    {
+        if (!on || MySession.Static.Players.GetOnlinePlayerCount() != 0)
+            throw new InvalidOperationException("Run the probe without players");
+        var map =
+            MySession.Static.VoxelMaps.TryGetVoxelMapByName(TestRoutes.Query(context, "storage"))
+            ?? throw new ArgumentException("Missing test map");
+        Vector3I min = ClusterPlugin.ClusterControlServer.QueryVector(context);
+        ClusterPlugin.ClusterControlServer.RequireInsideStorage(map, min, min);
+        Vector3I max = min;
+        VRage.ModAPI.IMyStorage storage = (VRage.ModAPI.IMyStorage)map.Storage;
+        Fill op = new(0);
+        storage.ExecuteOperationFast(
+            ref op,
+            MyStorageDataTypeFlags.Content,
+            ref min,
+            ref max,
+            false
+        );
+        return new { storage = map.Storage.StorageId };
+    }
+
+    private readonly struct Fill(byte value) : IVoxelOperator
     {
         public VoxelOperatorFlags Flags => VoxelOperatorFlags.WriteAll;
 
         public void Op(ref Vector3I position, MyStorageDataTypeEnum dataType, ref byte content) =>
-            content = 255;
+            content = value;
     }
 
     private static object SilentWrite()
@@ -395,7 +417,7 @@ internal static class VoxelHookRoutes
                 return data.Content(0);
             }
             byte before = Read();
-            Fill op = new();
+            Fill op = new(255);
             storage.ExecuteOperationFast(
                 ref op,
                 MyStorageDataTypeFlags.Content,
