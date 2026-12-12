@@ -204,6 +204,7 @@ class ManagedPreparationTest(unittest.TestCase):
                            for host in ("host-1", "host-2")]
                 self.assertIn("--check-plugin-sdk", check.call_args.args[0])
                 self.assertEqual(results[0]["revision"], results[1]["revision"])
+                roles = set()
                 for host, result in zip(("host-1", "host-2"), results):
                     manifest = Path(result["manifest"])
                     bundle = managed.read_json(manifest)
@@ -222,8 +223,13 @@ class ManagedPreparationTest(unittest.TestCase):
                     # SE-2727: the Host's ready deadline outlasts the start plus the catch-up wait the node is given.
                     node = bundle["nodes"][0]
                     catchup = int(node["environment"]["CLUSTER_VOXEL_CATCHUP_MAX_SECONDS"])
-                    self.assertGreaterEqual(node["readyTimeoutSeconds"], catchup + managed.NODE_START_SECONDS)
-                    self.assertLessEqual(node["readyTimeoutSeconds"], 1800)
+                    roles.add(node["role"])
+                    if node["role"] == "WorldAuthority":
+                        # The World Authority does not wait for a catch-up and keeps the old deadline.
+                        self.assertEqual(managed.NODE_START_SECONDS, node["readyTimeoutSeconds"])
+                    else:
+                        self.assertGreaterEqual(node["readyTimeoutSeconds"], catchup + managed.NODE_START_SECONDS)
+                        self.assertLessEqual(node["readyTimeoutSeconds"], 1800)
                     # Vanilla reads Administrators as [XmlArrayItem("unsignedLong")] and skips any other item (#1212).
                     cfg = ET.parse(manifest.parent / f"seed/{bundle['nodes'][0]['slotKey']}/SpaceEngineers-Dedicated.cfg")
                     self.assertEqual([("unsignedLong", "76561199500000001"), ("unsignedLong", "76561199500000002")],
@@ -234,6 +240,7 @@ class ManagedPreparationTest(unittest.TestCase):
                     # Quasar seeds mod configs into Saves/<worldId>: the save folder must not follow the name (SE-788).
                     self.assertEqual("world-1", bundle["nodes"][0]["environment"]["CLUSTER_SAVE_FOLDER"])
                     self.assertEqual(result, managed.prepare(root, spec_path, sha, host, world, manifest.parent))
+                self.assertEqual({"WorldAuthority", "Regular"}, roles)
                 shared_spec = json.loads(json.dumps(spec))
                 shared_spec["nodes"].append({"slotKey": "node-2", "nodeId": "node-2", "host": "host-1",
                     "role": "regular", "catalogSlot": 3, "backend": "127.0.0.1:28419",

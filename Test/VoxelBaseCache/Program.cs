@@ -29,6 +29,20 @@ try
     Console.WriteLine(
         "PASS cold, concurrent fill, warm, version, storage, length, corruption and recovery"
     );
+    string other = VoxelBaseCache.FileName(root.FullName, "earth", 1, hash);
+    VoxelBaseCache.Store(other, bytes);
+    foreach (long version in new long[] { 13, 9, 14 })
+        VoxelBaseCache.Store(VoxelBaseCache.FileName(root.FullName, "moon", version, hash), bytes);
+    var kept = Directory
+        .GetFiles(Path.GetDirectoryName(path))
+        .Select(Path.GetFileName)
+        .Order()
+        .ToArray();
+    if (!kept.SequenceEqual([$"13-{hash}.vx2", $"14-{hash}.vx2"]) || !File.Exists(other))
+        throw new Exception(
+            "The cache must keep only the two newest bases of a storage: " + string.Join(",", kept)
+        );
+    Console.WriteLine("PASS prune keeps the two newest versions per storage");
 }
 finally
 {
