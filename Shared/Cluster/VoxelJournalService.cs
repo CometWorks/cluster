@@ -1984,11 +1984,7 @@ internal sealed partial class VoxelJournalService
                 {
                     DeleteEdits(voxel, entry.Min, entry.Max);
                     if (!replaying && !ClusterRuntime.IsWorldAuthority)
-                        voxel.ClusterBroadcastReset(
-                            entry.Min,
-                            entry.Max,
-                            (entry.Flags & VoxelJournalCodec.LastAsteroidCube) != 0
-                        );
+                        voxel.ClusterBroadcastReset(entry.Min, entry.Max);
                 }
                 else
                 {
@@ -3105,8 +3101,8 @@ internal sealed partial class VoxelJournalService
             throw new InvalidDataException("No voxel generator for " + voxel.StorageName);
 
         // DeleteRangeOps compares 16-voxel leaf coordinates with an exclusive upper
-        // bound. Its write cache treats that same bound as inclusive. Flush first so
-        // invalidating a neighboring cache chunk cannot discard a pending edit.
+        // bound. The cache includes that bound, so flush writes already pending
+        // in the neighboring chunk. The flush and delete are separate operations.
         Vector3I end = max + 1;
         BoundingBoxI box = new(min, end);
         storage.FlushCache(ref box, 0);
@@ -3157,8 +3153,6 @@ internal sealed partial class VoxelJournalService
             voxel.Storage.ReadRange(data, MyStorageDataTypeFlags.ContentAndMaterial, 0, min, max);
             int count = data.Size3D.Size;
             var flags = MyStorageDataTypeFlags.ContentAndMaterial | VoxelJournalCodec.Reset;
-            if (voxel is not MyPlanet && Ledger.LastCube(storage))
-                flags |= VoxelJournalCodec.LastAsteroidCube;
             VoxelJournalCodec.Entry reset = Append(
                 new VoxelJournalCodec.Entry(
                     Guid.NewGuid(),

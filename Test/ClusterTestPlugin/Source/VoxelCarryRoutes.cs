@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using ClusterPlugin;
 using Sandbox.Definitions;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
@@ -27,6 +28,46 @@ internal static class VoxelCarryRoutes
 
     public static void Register()
     {
+        // Stop an asteroid reset after one cube without racing the WA update loop.
+        TestRoutes.Add(
+            "POST",
+            "/voxel-test-reset-cube",
+            context =>
+            {
+                string name = TestRoutes.Query(context, "storage");
+                int corner = int.Parse(
+                    TestRoutes.Query(context, "corner"),
+                    CultureInfo.InvariantCulture
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var voxel = MySession.Static.VoxelMaps.TryGetVoxelMapByName(name);
+                        if (
+                            !ClusterRuntime.IsWorldAuthority
+                            || voxel is not MyVoxelMap
+                            || !name.StartsWith("ClusterAsteroid-", StringComparison.Ordinal)
+                        )
+                            throw new ArgumentException(
+                                "Expected a test asteroid on the World Authority"
+                            );
+                        var journal = VoxelJournalService.Instance;
+                        long cube = VoxelResetPolicy.CubeKey(corner, corner, corner);
+                        return new
+                        {
+                            reset = journal.ResetCube(
+                                voxel,
+                                cube,
+                                () => journal.Ledger.LastEdit(name, cube) >= 0,
+                                out _
+                            ),
+                        };
+                    })
+                );
+            }
+        );
         // Find a solid ore voxel in a generated 64 m test asteroid before replacing it with stone.
         TestRoutes.Add(
             "GET",

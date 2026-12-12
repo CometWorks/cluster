@@ -1,6 +1,7 @@
 using System;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Replication;
 using VRage.Network;
 using VRage.Voxels;
 using VRageMath;
@@ -52,30 +53,53 @@ public static class MyVoxelBaseSeams
     }
 
     // Storage changes alone never reach an already streamed vanilla client.
-    public static void ClusterBroadcastReset(
-        this MyVoxelBase voxel,
-        Vector3I min,
-        Vector3I max,
-        bool lastAsteroidCube
-    )
+    public static void ClusterBroadcastReset(this MyVoxelBase voxel, Vector3I min, Vector3I max)
     {
-        if (voxel is not MyPlanet && voxel.Storage.Size.X <= 1024)
+        Vector3I size = voxel.Storage.Size;
+        if (min == Vector3I.Zero && max + 1 == size && size.X <= 1024)
         {
-            // Vanilla tracks one access cell for this whole asteroid. Wait for the
-            // last cube so a reset interrupted by a new edit stays local to the server.
-            if (lastAsteroidCube)
-                MyMultiplayer.RaiseEvent(
-                    voxel,
-                    (MyVoxelBase x) => x.RevertVoxelAccess,
-                    Vector3I.Zero,
-                    MyStorageDataTypeFlags.ContentAndMaterial,
-                    new EndpointId(ulong.MaxValue)
-                );
+            // Only revert the whole asteroid if this cube covers it. The last
+            // tracked cube can have neighbors edited only in a compacted base.
+            MyMultiplayer.RaiseEvent(
+                voxel,
+                (MyVoxelBase x) => x.RevertVoxelAccess,
+                Vector3I.Zero,
+                MyStorageDataTypeFlags.ContentAndMaterial,
+                new EndpointId(ulong.MaxValue)
+            );
             return;
         }
 
-        // Planet access cells span 1024 m. Revert only this cube. RevertShape
-        // subtracts one from ceil(max) before passing it to DeleteRange.
+        // RevertShape clamps the upper corner to Size - 1 before subtracting
+        // one. At an asteroid's outer face that would leave the last 16 m
+        // leaf edited. A rotated map also cannot use a world-axis box safely.
+        // Let clients in range stream the current asteroid again.
+        if (
+            voxel is MyVoxelMap
+            && (
+                max.X == size.X - 1
+                || max.Y == size.Y - 1
+                || max.Z == size.Z - 1
+                || voxel.WorldMatrix.GetOrientation() != MatrixD.Identity
+            )
+        )
+        {
+            var server = MyMultiplayer.GetReplicationServer();
+            if (
+                server != null
+                && MyExternalReplicable.FindByObject(voxel) is MyVoxelReplicable replica
+            )
+            {
+                // Include streams in flight. Vanilla invalidates a client's
+                // cached data only after it stops holding the replica.
+                server.RemoveForClients(replica, client => client.HasReplicable(replica), true);
+                server.InvalidateClientCache(replica, voxel.StorageName);
+            }
+            return;
+        }
+
+        // RevertShape uses floor(min) and ceil(max) - 1. Its lower clamp
+        // from 0 to 1 still selects leaf zero because DeleteRange shifts by 4.
         Vector3D origin = voxel.PositionLeftBottomCorner;
         var box = new BoundingBoxD(origin + min + 0.5, origin + max + 1.5);
         MyMultiplayer.RaiseEvent(

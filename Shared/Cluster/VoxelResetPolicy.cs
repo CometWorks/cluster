@@ -241,12 +241,6 @@ internal sealed class VoxelEditLedger
                 .ToDictionary(x => x.Key, x => x.Value.Values.Max(), StringComparer.Ordinal);
     }
 
-    public bool LastCube(string storage)
-    {
-        lock (m_lock)
-            return m_edits.TryGetValue(storage, out var edits) && edits.Count == 1;
-    }
-
     public int EditedCubes()
     {
         lock (m_lock)

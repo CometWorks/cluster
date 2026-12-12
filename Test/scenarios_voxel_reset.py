@@ -7,8 +7,9 @@ P2-VOX-RESET replaces asteroid ore with stone and cuts three spots deep in Earth
 With voxelReset.ageSeconds at 5 the WA must put A back to the generated content on every node (node-1, node-2
 and itself) and leave B and C alone, also once both grids sit in offline partitions. Lowering
 voxelReset.gridMeters to 50 must then reset B and C too, which shows the grids were what held them.
-A client checks A and the asteroid before and after the reset. All three servers
-must still match the original cubes after loading the saved partition beside B and handing it over.
+A client checks A and both asteroids. On a second asteroid the WA resets opposite corners separately
+while a third cube stays edited. All three servers must match the original cubes after the automatic
+reset finishes, the saved partition beside B loads and the other node takes it over.
 
 P2-VOX-RESET-MEMBERLESS (SE-1706) is the live Octahedron state: a partition whose only grid was closed the way trash
 or MES closes one keeps its registry row and lease on its node until the node drains, but the node no longer reports
@@ -90,6 +91,21 @@ def p2_vox_reset(bench) -> None:
         k: _query(storage, x + 55, y + 55, z + 55, 4) for k, (x, y, z) in spots.items()
     }
     queries["rock"], fill, ore, stone = _ore_site(bench)
+    partial = _node(
+        bench,
+        "wa-1",
+        "/voxel-test-spawn-asteroid?x=0&y=70000&z=1500&radius=100&seed=23",
+        "POST",
+    )["name"]
+    # Leave a third edit in place while resetting the lowest and highest leaves.
+    corners = {"low": (0, 0, 0), "high": (64, 64, 64), "held": (64, 0, 0)}
+    for key, xyz in corners.items():
+        queries[key] = _query(partial, *xyz, CUBE)
+    wait_until(
+        lambda: all(_hashes(bench, queries["low"]).values()),
+        90,
+        "second asteroid on all roles",
+    )
     pristine = {k: _hashes(bench, q) for k, q in queries.items()}
     bench.record("pristine", pristine)
     _require(
@@ -104,6 +120,8 @@ def p2_vox_reset(bench) -> None:
     for q in cuts.values():
         _write(bench, "node-1", q, 0, 1)
     _write(bench, "node-1", fill, 255, stone)
+    for xyz in ((3, 3, 3), (119, 119, 119), (72, 24, 24)):
+        _write(bench, "node-1", _query(partial, *xyz, 4), 255, stone)
     edited = {k: _hash(bench, "node-1", q) for k, q in queries.items()}
     _require(
         bench,
@@ -129,7 +147,7 @@ def p2_vox_reset(bench) -> None:
     bench.apis[CLIENT_ID].character_teleport(0, 70000, 0)
 
     def check_client(label, expected):
-        for cube in ("A", "rock"):
+        for cube in ("A", "rock", *corners):
             _require(
                 bench,
                 f"the connected client sees {label} {cube}",
@@ -141,6 +159,31 @@ def p2_vox_reset(bench) -> None:
             )
 
     check_client("edited", edited)
+
+    expected = edited.copy()
+
+    def partial_matches():
+        return all(
+            _client_hash(bench, k) == expected[k]
+            and set(_hashes(bench, queries[k]).values()) == {expected[k]}
+            for k in corners
+        )
+
+    for index, key in enumerate(("low", "high")):
+        result = _node(
+            bench,
+            "wa-1",
+            f"/voxel-test-reset-cube?storage={partial}&corner={index}",
+            "POST",
+        )
+        _require(bench, f"the WA reset just the {key} cube", result["reset"])
+        expected[key] = pristine[key]["wa-1"]
+
+        _require(
+            bench,
+            f"client and servers agree after {key} resets and keep the other edits",
+            wait_until(partial_matches, 40, f"partial reset {key}"),
+        )
 
     # Static grids 100 m past the +x face of B's and C's cubes.
     grids = {}
@@ -165,7 +208,7 @@ def p2_vox_reset(bench) -> None:
     try:
         wait_until(
             lambda: all(
-                _hashes(bench, queries[k]) == pristine[k] for k in ("A", "rock")
+                _hashes(bench, queries[k]) == pristine[k] for k in ("A", "rock", "held")
             ),
             90,
             "A and asteroid reset",
