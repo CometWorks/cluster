@@ -87,9 +87,7 @@ class Holder:
         with self.db:
             self.db.execute("begin immediate")
             old = self.head()
-            if old == manifest:
-                self.read(old["block"])
-                return key
+            retry = old is not None and encode(old) == body
             op = manifest["op"]
             if old is None:
                 if (
@@ -99,7 +97,7 @@ class Holder:
                     or manifest["revision"] != 0
                 ):
                     raise ValueError("Missing parent")
-            else:
+            elif not retry:
                 transfer = op == "transfer"
                 if (
                     manifest["parent"] != digest(encode(old))
@@ -126,12 +124,17 @@ class Holder:
             if block is not None:
                 if digest(block) != manifest["block"]:
                     raise ValueError("Wrong terrain block")
+                # A verified retry can replace a damaged copy, including a pinned block.
                 self.db.execute(
-                    "insert or ignore into blocks values(?,?)",
+                    "insert into blocks values(?,?) on conflict(hash) do update "
+                    "set data=excluded.data where data<>excluded.data",
                     (manifest["block"], block),
                 )
             self.read(manifest["block"])
-            self.db.execute("insert into manifests(hash,body) values(?,?)", (key, body))
+            if not retry:
+                self.db.execute(
+                    "insert into manifests(hash,body) values(?,?)", (key, body)
+                )
         return key
 
 
@@ -144,7 +147,7 @@ class Pair:
     def recover(self):
         self.ready = self.current = None
         a, b = (h.head() for h in self.holders)
-        if a != b:
+        if encode(a) != encode(b):
             raise ValueError("Holders disagree, retry the outstanding group")
         self.current = a
         return a
@@ -152,6 +155,12 @@ class Pair:
     def publish(self, manifest, block=None):
         self.ready = self.current = None
         key = digest(encode(manifest))
+        # A retry can reach the lagging holder first. Check both before either advances.
+        for holder in self.holders:
+            head = holder.head()
+            found = digest(encode(head)) if head is not None else None
+            if found not in (manifest["parent"], key):
+                raise ValueError("Conflicting terrain publication")
         for holder in self.holders:
             if holder.commit(manifest, block) != key:
                 raise ValueError("Unconfirmed manifest")

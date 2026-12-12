@@ -24,7 +24,7 @@ writers, the game simulation and the Registry transaction are design checks.
 | `view`, `Install`, `Thaw` | Offline and online | `Pair.install` verifies the bytes before use. A node may fetch from a single holder once it knows the agreed manifest. It can write only after installing every revision it owns. The model assumes an installed cell is ready for physics. |
 | `sent`, `Send`, `Store`, `copies` | Drilling, shared ground | A writer submits one group per generation. Each holder can receive a delayed copy. `Holder.commit` checks the previous head and generation. A copy here represents the whole immutable group, including content and material. |
 | `current`, `Publish`, `committedEver` | Drilling, resets | `Pair.publish` requires both holders. Publication installs all references together. Reset 4 points back to the source with a new revision. The history set is a test oracle. Occupancy and timing are outside the model. |
-| `pin`, `Backup`, `Collect` | World saves | A pin names a committed manifest. Collection must keep both copies of its dependencies along with current and pending blocks. The model holds one pin through the end. Integrating this rule with `GatewayRegistry.RetainBackupHolds` and `PlanRetention` remains a separate step. |
+| `pin`, `Backup`, `Collect` | World saves | A pin names a committed manifest. Collection must keep both copies of its dependencies along with current and pending blocks. The model holds one pin through the end. `Pair.change` records pins as manifests. The SQLite prototype retains every revision and runs no collection. Integrating this rule with `GatewayRegistry.RetainBackupHolds` and `PlanRetention` remains a separate step. |
 | `up`, `crashes`, `Crash`, `Recover` | Shared ground | A node and its local holder can go down once. The node loses its grants and in-memory view. The holder keeps its disk. The node has to install any missing revisions before thawing. |
 
 ## Publication on two holders
@@ -32,13 +32,14 @@ writers, the game simulation and the Registry transaction are design checks.
 `Pair.tla` opens up the publication step for one serialized writer. It allows a crash between either
 holder update and the reply, including a second crash during recovery. The holder can receive a
 delayed message after the next operation. A retry of an installed hash succeeds without changing
-state. These two models have separate state spaces. They do not prove that the implementation
+the manifest. A verified block can repair a damaged copy. The model assumes intact storage. These two models have separate state spaces. They do not prove that the implementation
 composes them correctly.
 
 | State and action | Plan section | Prototype and assumptions |
 | --- | --- | --- |
 | `sent`, `Begin` | Drilling | The caller of `Pair.publish` can resubmit the exact request. Four distinct hashes stand for a cut, transfer, reset and pin. The next request waits for the previous acknowledgement. |
 | `disk`, `Commit` | Shared ground | `Holder.commit` advances from the expected parent to the requested head. Each hash identifies one complete manifest and generation. A conflicting request cannot replace a different head. |
+| `ConflictingRetry`, `Preflight` | Shared ground | `Pair.publish` reads each head before updating either. Both must match the request or its parent. The caller serializes publications, including retries. Concurrent coordinators would need a separate fence. |
 | `ack`, `Confirm`, `visible`, `Recover` | Shared ground | `Pair.publish` acknowledges both copies. `Pair.recover` reads matching heads or pauses. A read may return the agreed new head before a lost reply reaches the caller. |
 | `up`, `crashes`, `Crash`, `Restart` | Shared ground | Any coordinator or holder restart clears the last observed head. Disks and the caller's request survive. A permanent disk loss or a caller that loses the only copy of a pending request needs separate reconciliation. |
 
@@ -59,6 +60,7 @@ the shipping journal.
 | S7 | `NeverRewind` | `PairStale` lets an old packet roll back a holder. |
 | S8 | `Durable` | `PairPartial` acknowledges a group with one copy. |
 | S9 | `ConsistentRead` | `PairSplit` returns a head during disagreement. |
+| S10 | `NoFork` | `PairFork` starts a conflicting retry on the lagging holder. Both holders accept different children of the same parent. The local test `test_conflicting_retry_cannot_fork_lagging_holder` reproduces this order. |
 | L1 | `Progress` | Under weak fairness the nodes recover, regain their grants, drain current requests and agree on the latest view. |
 | L2 | `Completes` | With eventual delivery and retries, the pair acknowledges every submitted operation and recovers its final head. |
 

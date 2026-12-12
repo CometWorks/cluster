@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from partition_terrain import Pair, Holder, pack, unpack, cells
+from partition_terrain import Pair, Holder, pack, unpack, cells, digest, encode
 
 
 class TerrainTest(unittest.TestCase):
@@ -86,6 +86,70 @@ class TerrainTest(unittest.TestCase):
         self.assertEqual(
             self.b.db.execute("select count(*) from manifests").fetchone()[0], 2
         )
+
+    def test_conflicting_retry_cannot_fork_lagging_holder(self):
+        self.install()
+        stale = Pair(self.b, self.a)
+        parent = stale.recover()
+        with patch.object(self.b, "commit", side_effect=ConnectionError):
+            with self.assertRaises(ConnectionError):
+                self.edit()
+        pending = self.a.head()
+        with self.assertRaises(ValueError):
+            stale.change("P", "pin")
+        self.assertEqual(self.b.head(), parent)
+        self.assertIsNone(stale.current)
+        stale.publish(pending, self.a.read(pending["block"]))
+        self.assertEqual(self.install(), self.cut)
+
+    def test_successor_cannot_skip_partial_commit(self):
+        self.install()
+        with patch.object(self.b, "commit", side_effect=ConnectionError):
+            with self.assertRaises(ConnectionError):
+                self.edit()
+        pending = self.a.head()
+        successor = dict(pending, op="pin", revision=2, parent=digest(encode(pending)))
+        with self.assertRaises(ValueError):
+            self.pair.publish(successor)
+        self.assertEqual(self.a.head(), pending)
+        self.pair.publish(pending, self.a.read(pending["block"]))
+        self.pair.publish(successor)
+        self.assertEqual(self.install(), self.cut)
+
+    def test_retry_requires_identical_manifest_and_valid_block(self):
+        claim = self.a.head()
+        with self.assertRaises(ValueError):
+            self.a.commit(dict(claim, revision=0.0))
+        with self.assertRaises(ValueError):
+            self.pair.publish(claim, b"wrong")
+        self.assertEqual(self.install(), self.source)
+
+    def test_pin_retry_repairs_damaged_block_and_survives_reset(self):
+        self.install()
+        self.edit()
+        with self.b.db:
+            self.b.db.execute(
+                "update blocks set data=? where hash=?",
+                (b"bad", self.a.head()["block"]),
+            )
+        with self.assertRaisesRegex(ValueError, "corrupt terrain"):
+            self.pair.change("P", "pin")
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            self.pair.recover()
+        pin = self.a.head()
+        key = self.pair.publish(pin, self.a.read(pin["block"]))
+        self.install()
+        self.pair.change("P", "reset", source=self.source, edited=self.source)
+        self.a.db.close()
+        self.b.db.close()
+        self.open_pair()
+        self.assertEqual(self.install(), self.source)
+        for holder in self.pair.holders:
+            row = holder.db.execute(
+                "select body from manifests where hash=?", (key,)
+            ).fetchone()
+            self.assertEqual(row, (encode(pin),))
+            self.assertEqual(unpack(self.source, holder.read(pin["block"])), self.cut)
 
     def test_reader_or_failed_install_never_grants_write(self):
         self.install("Q")
