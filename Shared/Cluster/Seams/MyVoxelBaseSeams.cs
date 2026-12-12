@@ -2,6 +2,7 @@ using System;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using VRage.Network;
+using VRage.Voxels;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -46,6 +47,44 @@ public static class MyVoxelBaseSeams
             radius,
             createDebris,
             damage,
+            new EndpointId(ulong.MaxValue)
+        );
+    }
+
+    // Storage changes alone never reach an already streamed vanilla client.
+    public static void ClusterBroadcastReset(
+        this MyVoxelBase voxel,
+        Vector3I min,
+        Vector3I max,
+        bool lastAsteroidCube
+    )
+    {
+        if (voxel is not MyPlanet && voxel.Storage.Size.X <= 1024)
+        {
+            // Vanilla tracks one access cell for this whole asteroid. Wait for the
+            // last cube so a reset interrupted by a new edit stays local to the server.
+            if (lastAsteroidCube)
+                MyMultiplayer.RaiseEvent(
+                    voxel,
+                    (MyVoxelBase x) => x.RevertVoxelAccess,
+                    Vector3I.Zero,
+                    MyStorageDataTypeFlags.ContentAndMaterial,
+                    new EndpointId(ulong.MaxValue)
+                );
+            return;
+        }
+
+        // Planet access cells span 1024 m. Revert only this cube. RevertShape
+        // subtracts one from ceil(max) before passing it to DeleteRange.
+        Vector3D origin = voxel.PositionLeftBottomCorner;
+        var box = new BoundingBoxD(origin + min + 0.5, origin + max + 1.5);
+        MyMultiplayer.RaiseEvent(
+            voxel,
+            (MyVoxelBase x) => x.PerformVoxelOperationBox_Implementation,
+            box,
+            MatrixD.Identity,
+            (byte)0,
+            MyVoxelBase.OperationType.Revert,
             new EndpointId(ulong.MaxValue)
         );
     }
