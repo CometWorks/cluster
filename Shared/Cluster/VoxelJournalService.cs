@@ -126,6 +126,8 @@ internal sealed partial class VoxelJournalService
         StringComparer.Ordinal
     );
     private readonly HttpClient m_http = ClusterHttp.Client(TimeSpan.FromSeconds(10));
+    private readonly HttpClient m_baseHttp = ClusterHttp.Client(TimeSpan.FromSeconds(120));
+    private readonly VoxelBaseDownloads m_downloads = new();
     private readonly string m_gateway;
     private readonly string m_root;
     private readonly string m_node;
@@ -346,6 +348,7 @@ internal sealed partial class VoxelJournalService
             "voxel"
         );
         ClusterRuntime.AuthorizeRegistryClient(m_http);
+        ClusterRuntime.AuthorizeRegistryClient(m_baseHttp);
         m_epochFence = new VoxelEpochFence(() =>
         {
             using JsonDocument nodes = ClusterRuntime.Get(m_http, m_gateway + "/registry/nodes");
@@ -367,6 +370,7 @@ internal sealed partial class VoxelJournalService
             m_outbox = new VoxelOutbox(Path.Combine(m_root, "outbox"));
             LoadQueuedOperations();
             LoadCatalogBases();
+            PrefetchBases();
             new Thread(SyncLoop) { IsBackground = true, Name = "ClusterVoxelJournal" }.Start();
         }
     }
@@ -2560,6 +2564,7 @@ internal sealed partial class VoxelJournalService
             || IsUnderRoot(basis.Path)
             || m_baseFetchFailed.TryGetValue(storage, out long failed)
                 && Environment.TickCount64 - failed < 60_000
+            || m_baseFetches.Count >= VoxelBaseDownloads.Limit
             || !m_baseFetches.TryAdd(storage, 0)
         )
             return;
@@ -2734,21 +2739,107 @@ internal sealed partial class VoxelJournalService
         return File.ReadAllBytes(basis.Path);
     }
 
-    /// <summary>
-    /// Fetches a catalogued base from its holder's control endpoint into this node's own root,
-    /// verified against the catalog size and checksum. The holder endpoint is resolved fresh from
-    /// the registry on every attempt because the holder may still be registering (cluster boot,
-    /// registry rebuild). Returns null when no attempt succeeds before the deadline; the caller
-    /// may then fall back to a readable foreign path (shared filesystem) with a distinct log line. A
-    /// registry that advertises NO endpoint (the holder is dead) combined with an available fallback
-    /// short-circuits immediately - waiting out the deadline would only stall the load.
-    /// </summary>
-    private string FetchBase(string storage, BaseState basis, bool canFallback)
+    // A replica loads the world's stored maps synchronously. Stage only the edited
+    // catalog heads in parallel while the game loads, with one attempt per file.
+    private void PrefetchBases()
+    {
+        var pending = m_bases
+            .Where(pair =>
+                pair.Value.TailSequence > 0
+                && pair.Value.HolderEndpoint != null
+                && !IsUnderRoot(pair.Value.Path)
+            )
+            .OrderByDescending(pair => pair.Value.SizeBytes);
+        var queue = new ConcurrentQueue<KeyValuePair<string, BaseState>>(pending);
+        for (int i = 0; i < Math.Min(queue.Count, VoxelBaseDownloads.Limit); i++)
+            Task.Run(() =>
+            {
+                while (queue.TryDequeue(out var pair))
+                {
+                    if (!m_bases.TryGetValue(pair.Key, out var current) || current != pair.Value)
+                        continue;
+                    string path = FetchBase(pair.Key, current, canFallback: false, prefetch: true);
+                    if (path != null)
+                        m_bases.TryUpdate(pair.Key, current with { Path = path }, current);
+                }
+            });
+    }
+
+    private static string HolderEndpoint(JsonElement item) =>
+        item.TryGetProperty("HolderEndpoint", out var value)
+        && value.ValueKind == JsonValueKind.String
+        && !string.IsNullOrWhiteSpace(value.GetString())
+            ? value.GetString()
+            : null;
+
+    private string RefreshHolder(string storage, long version)
+    {
+        using JsonDocument catalog = ClusterRuntime.Get(
+            m_http,
+            m_gateway + "/registry/voxel-bases"
+        );
+        foreach (var item in catalog.RootElement.EnumerateArray())
+            if (
+                item.GetProperty("StorageName").GetString() == storage
+                && item.GetProperty("BaseVersion").GetInt64() == version
+            )
+                return HolderEndpoint(item);
+        return null;
+    }
+
+    /// <summary>Use the endpoint advertised alongside this exact version once.
+    /// On failure recheck the holder, which may have changed during startup.</summary>
+    private string FetchBase(
+        string storage,
+        BaseState basis,
+        bool canFallback,
+        bool prefetch = false
+    )
     {
         string local = LocalBasePath(storage, basis.BaseVersion);
+        string endpoint = basis.HolderEndpoint;
+        DateTime deadline = DateTime.UtcNow.AddSeconds(45);
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                if (
+                    m_downloads.Install(
+                        local,
+                        basis.Checksum,
+                        () => InstallBase(storage, basis, local, endpoint)
+                    )
+                )
+                    return local;
+                if (canFallback)
+                {
+                    Console.WriteLine(
+                        $"[ClusterPlugin] voxel_base holder_unavailable=true storage={storage} version={basis.BaseVersion}"
+                    );
+                    return null;
+                }
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine(
+                    "[ClusterPlugin] voxel_base fetch_failed=true error="
+                        + SecretRedactor.Redact(exception.Message)
+                );
+            }
+            if (prefetch)
+                break;
+            if (endpoint == null)
+                Thread.Sleep(2000);
+            endpoint = null;
+        }
+        return null;
+    }
+
+    private bool InstallBase(string storage, BaseState basis, string local, string endpoint)
+    {
         string directory = Path.GetDirectoryName(local);
         if (VoxelBaseCache.Read(local, basis.SizeBytes, basis.Checksum) != null)
-            return local;
+            return true;
         string shared = VoxelBaseCache.FileName(
             Environment.GetEnvironmentVariable("CLUSTER_VOXEL_BASE_CACHE"),
             StorageMap(storage),
@@ -2781,88 +2872,34 @@ internal sealed partial class VoxelJournalService
         {
             Install(hit);
             Console.WriteLine("[ClusterPlugin] voxel_base cache_hit=true storage=" + storage);
-            return local;
+            return true;
         }
-        using HttpClient direct = ClusterHttp.Client(TimeSpan.FromSeconds(120));
-        ClusterRuntime.AuthorizeRegistryClient(direct);
-        DateTime deadline = DateTime.UtcNow.AddSeconds(45);
-        while (DateTime.UtcNow < deadline)
-        {
-            try
-            {
-                string endpoint = null;
-                using (
-                    JsonDocument catalog = ClusterRuntime.Get(
-                        m_http,
-                        m_gateway + "/registry/voxel-bases"
-                    )
-                )
-                    foreach (JsonElement item in catalog.RootElement.EnumerateArray())
-                        if (
-                            item.GetProperty("StorageName").GetString() == storage
-                            && item.GetProperty("BaseVersion").GetInt64() == basis.BaseVersion
-                            && item.TryGetProperty("HolderEndpoint", out JsonElement value)
-                            && value.ValueKind == JsonValueKind.String
-                        )
-                            endpoint = value.GetString();
-                if (endpoint == null && canFallback)
-                {
-                    Console.WriteLine(
-                        string.Format(
-                            CultureInfo.InvariantCulture,
-                            "[ClusterPlugin] voxel_base holder_unavailable=true storage={0} version={1}",
-                            storage,
-                            basis.BaseVersion
-                        )
-                    );
-                    return null;
-                }
-                if (endpoint != null)
-                {
-                    byte[] bytes = direct
-                        .GetByteArrayAsync(
-                            endpoint.TrimEnd('/')
-                                + "/cluster/voxel-base-file?storage="
-                                + Uri.EscapeDataString(storage)
-                                + "&version="
-                                + basis.BaseVersion.ToString(CultureInfo.InvariantCulture)
-                        )
-                        .GetAwaiter()
-                        .GetResult();
-                    if (
-                        bytes.LongLength != basis.SizeBytes
-                        || !Convert
-                            .ToHexString(SHA256.HashData(bytes))
-                            .Equals(basis.Checksum, StringComparison.OrdinalIgnoreCase)
-                    )
-                        throw new InvalidDataException(
-                            "Fetched voxel base does not match the catalog"
-                        );
-                    Install(bytes);
-                    VoxelBaseCache.Store(shared, bytes);
-                    Console.WriteLine(
-                        string.Format(
-                            CultureInfo.InvariantCulture,
-                            "[ClusterPlugin] voxel_base fetched=true storage={0} version={1} bytes={2} from={3}",
-                            storage,
-                            basis.BaseVersion,
-                            bytes.Length,
-                            endpoint
-                        )
-                    );
-                    return local;
-                }
-            }
-            catch (Exception exception)
-            {
-                Console.WriteLine(
-                    "[ClusterPlugin] voxel_base fetch_failed=true error="
-                        + SecretRedactor.Redact(exception.Message)
-                );
-            }
-            Thread.Sleep(2000);
-        }
-        return null;
+        endpoint ??= RefreshHolder(storage, basis.BaseVersion);
+        if (endpoint == null)
+            return false;
+        byte[] bytes = m_baseHttp
+            .GetByteArrayAsync(
+                endpoint.TrimEnd('/')
+                    + "/cluster/voxel-base-file?storage="
+                    + Uri.EscapeDataString(storage)
+                    + "&version="
+                    + basis.BaseVersion.ToString(CultureInfo.InvariantCulture)
+            )
+            .GetAwaiter()
+            .GetResult();
+        if (
+            bytes.LongLength != basis.SizeBytes
+            || !Convert
+                .ToHexString(SHA256.HashData(bytes))
+                .Equals(basis.Checksum, StringComparison.OrdinalIgnoreCase)
+        )
+            throw new InvalidDataException("Fetched voxel base does not match the catalog");
+        Install(bytes);
+        VoxelBaseCache.Store(shared, bytes);
+        Console.WriteLine(
+            $"[ClusterPlugin] voxel_base fetched=true storage={storage} version={basis.BaseVersion} bytes={bytes.Length} from={endpoint}"
+        );
+        return true;
     }
 
     private string LocalBasePath(string storage, long version) =>
@@ -3964,7 +4001,8 @@ internal sealed partial class VoxelJournalService
             item.GetProperty("TailSequence").GetInt64(),
             item.GetProperty("Location").GetString(),
             item.GetProperty("SizeBytes").GetInt64(),
-            item.GetProperty("Checksum").GetString()
+            item.GetProperty("Checksum").GetString(),
+            HolderEndpoint(item)
         );
 
     private void LoadCatalogBases()
@@ -4091,6 +4129,7 @@ internal sealed partial class VoxelJournalService
         long TailSequence,
         string Path,
         long SizeBytes,
-        string Checksum
+        string Checksum,
+        string HolderEndpoint = null
     );
 }
