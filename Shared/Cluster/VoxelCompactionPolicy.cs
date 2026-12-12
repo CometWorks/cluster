@@ -12,6 +12,9 @@ namespace ClusterPlugin;
 /// </summary>
 internal static class VoxelCompactionPolicy
 {
+    public static bool DueBySize(long bytes, int entries, int maxBytes, int maxEntries) =>
+        (maxBytes > 0 && bytes >= maxBytes) || (maxEntries > 0 && entries >= maxEntries);
+
     /// <summary>"HH:mm" as a time of day, null for an empty value (no daily run).</summary>
     public static TimeSpan? ParseTimeOfDay(string value)
     {

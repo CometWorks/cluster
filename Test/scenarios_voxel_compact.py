@@ -2,7 +2,7 @@
 
 Live Octahedron, 2026-11-26: the WA held 179,397 journal entries (4.77 GB) in 246 storages and had never compacted
 one, so every new node replayed all of them (SE-1941, SE-1946). The WA now compacts every night at
-``voxel.compactAt`` in ``voxel.compactTimeZone`` (04:00 Europe/Stockholm); these scenarios set
+``voxel.compactAt`` in ``voxel.compactTimeZone`` (04:30 Europe/Stockholm); these scenarios set
 ``voxel.compactEverySeconds`` to run it every few seconds.
 
 WA + one regular node, Cluster-Simple, no client. The WA dispatches an asteroid and node-1 writes 32^3 cubes into it
@@ -51,7 +51,12 @@ RADIUS = int(os.environ.get("SE1893_RADIUS", "100"))
 PASSES = int(os.environ.get("SE1893_PASSES", "40"))
 WRITERS = 4
 HITCHES = {"hitch.thresholdMs": "20", "hitch.logThresholdMs": "20"}
-COMPACT_OFF = {"voxel.compactAt": "", "voxel.compactEverySeconds": "0"}
+COMPACT_OFF = {
+    "voxel.compactAt": "",
+    "voxel.compactEverySeconds": "0",
+    "voxel.compactBytes": "0",
+    "voxel.compactEntries": "0",
+}
 DONE = re.compile(r"voxel_compact done=true (.*)$")
 
 
@@ -141,7 +146,11 @@ def _converged(bench, storage: str, cubes: list, want: dict, label: str, timeout
     return ok, [list(cube) for cube in cubes if seen.get(cube) != want[cube]][:10]
 
 
-def p2_vox_compact(bench) -> None:
+def p2_vox_compact_size(bench) -> None:
+    p2_vox_compact(bench, by_size=True)
+
+
+def p2_vox_compact(bench, *, by_size=False) -> None:
     bench.start_cluster(nodes=STARTED)
     bench.cluster.post("/automatic/pause")
     bench.record("config", _config(bench, COMPACT_OFF))
@@ -152,11 +161,21 @@ def p2_vox_compact(bench) -> None:
     bench.check(f"[INFO] setup: {before['entries']} journal entries (tail {before['tail']}), "
                 f"{(before['retainedBytes'] or 0) / 1e6:.1f} MB of payload on the WA", True, json.dumps(before))
 
-    # blocked: a fresh node-1 replays from sequence 0 while the compaction runs every 10 s.
+    # The size test leaves both scheduled triggers off throughout the run.
+    trigger = {"voxel.compactEverySeconds": "10"}
+    if by_size:
+        status = _status(bench, "wa-1")
+        disk = status.get("retainedDiskBytes", 0)
+        _require(
+            bench, "the WA reports journal file bytes", disk > 0, json.dumps(status)
+        )
+        trigger = {"voxel.compactBytes": "1"}
     bench.cluster.restart_node(NODE, fresh=True)
     wa_lines_before = len(_log(bench, "wa-1"))
-    bench.record("config-blocked", _config(bench, {"voxel.compactAt": "", "voxel.compactEverySeconds": "10",
-                                                   "voxel.compactRetrySeconds": "5"}))
+    bench.record(
+        "config-blocked",
+        _config(bench, {**COMPACT_OFF, "voxel.compactRetrySeconds": "5", **trigger}),
+    )
 
     def cut():
         rows = _try(lambda: _node(bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=60))
@@ -174,6 +193,18 @@ def p2_vox_compact(bench) -> None:
     _require(bench, "blocked: the WA's journal of the asteroid ends empty", emptied,
              json.dumps({"runs": runs[-3:], "retries": retries[-3:]}))
     held = "node-1" in first.get("blockers", "")
+    if by_size:
+        starts = [line for line in lines if "voxel_compact start=true" in line]
+        bench.check(
+            "the byte limit triggers one run and a blocked cut waits for retry",
+            len(starts) == 1 and "trigger=size" in starts[0],
+            json.dumps(starts),
+        )
+        bench.check(
+            "a size run leaves the full sweep timestamp alone",
+            _status(bench, "wa-1").get("lastCompactionAgeSeconds") is None,
+            json.dumps(first),
+        )
     bench.check(f"[INFO] blocked: the first run, while node-1 replayed, was held back by node-1: {held} "
                 f"(blocked={first.get('blocked')} blockers={first.get('blockers')})", True, json.dumps(first))
     ok, diverged = _converged(bench, storage, cubes, want, "blocked: node-1 converged")
@@ -448,6 +479,12 @@ def p2_vox_compact_catchup(bench) -> None:
     nexts = [line for line in restart_lines if "voxel_compact next=" in line]
     again = [line for line in restart_lines if "voxel_compact start=true" in line]
     bench.record("restart", {"next": nexts, "runs": again})
+    age = _status(bench, "wa-1").get("lastCompactionAgeSeconds")
+    bench.check(
+        "the restarted WA remembers the last successful full sweep",
+        isinstance(age, int) and age >= 0,
+        str(age),
+    )
     kept = bool(nexts) and all("last=-" not in line and "next=" + datetime.now(timezone.utc).strftime("%Y-%m-%d") not in line
                                for line in nexts)
     bench.check("restart: the WA read the last run's time back (last= in its schedule line) and schedules the next day",
@@ -569,6 +606,11 @@ SCENARIOS_VOXEL_COMPACT = {
     "P2-VOX-DEDUPE": (
         p2_vox_dedupe,
         "A forced range publishes once and a later overlapping cut survives",
+        "2",
+    ),
+    "P2-VOX-COMPACT-SIZE": (
+        p2_vox_compact_size,
+        "An asteroid reaches the byte limit and a fresh node matches the compacted base",
         "2",
     ),
     "P2-VOX-COMPACT": (p2_vox_compact, "SE-1893: the scheduled compaction waits for a replaying node, cuts the journal and a fresh node starts from the base", "2"),

@@ -14,6 +14,12 @@ internal static partial class SelfTest
                 throw new InvalidOperationException("voxel-compaction: " + what);
         }
 
+        Check(!VoxelCompactionPolicy.DueBySize(long.MaxValue, 5000, 0, 0), "both limits disabled");
+        Check(!VoxelCompactionPolicy.DueBySize(1023, 4, 1024, 5), "below both limits");
+        Check(VoxelCompactionPolicy.DueBySize(1024, 1, 1024, 5), "storage reached its byte limit");
+        Check(VoxelCompactionPolicy.DueBySize(1, 5, 0, 5), "entry limit works without byte limit");
+        Check(VoxelCompactionPolicy.DueBySize(1L << 33, 1, 1024, 0), "large legacy journal");
+
         // Schedule: 04:00 Stockholm is 03:00 UTC in winter (CET) and 02:00 UTC in summer (CEST).
         TimeZoneInfo stockholm = VoxelCompactionPolicy.Zone("Europe/Stockholm");
         TimeSpan four = VoxelCompactionPolicy.ParseTimeOfDay("04:00")!.Value;
