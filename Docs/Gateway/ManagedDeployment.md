@@ -91,6 +91,9 @@ exactly that process, with no grace, and reports `Gone`. The event is `node.kill
 The kill counts as a spawn failure (`lastFailure` is `node_dead:<node>`), so the slot respawns after the usual backoff
 (5 s, doubling to 600 s) and a slot that hangs on every start shows up in `spawnFailureAlert`. A process that has not
 published its ready receipt has no epoch the host can name, so Host's ready timeout covers that one instead.
+`prepare` sets that timeout (`readyTimeoutSeconds`) to a 600 s start budget plus the 1200 s voxel catch-up wait it
+gives every node (`CLUSTER_VOXEL_CATCHUP_MAX_SECONDS`), 1800 s, Host's maximum: a node reports ready only once it
+serves, and it serves only after that wait (SE-2727).
 
 A hung game thread on a node that owns no partition never gets that far. At 15 s without a frame the registry closes
 the node, its heartbeat thread drains to Empty, and with no game thread to act on that the exit watchdog ends the

@@ -2066,16 +2066,18 @@ internal sealed partial class ClusterControlServer
                 );
                 // SE-1946: a node that sends max gets a batch; one from before it still gets one entry.
                 string max = context.Request.QueryString["max"];
+                bool compressedRanges = max != null && context.Request.QueryString["vjr"] == "3";
                 byte[] body =
                     max == null
                         ? VoxelJournalService.Instance.Next(storage, after)
                         : VoxelJournalService.Instance.NextBatch(
                             storage,
                             after,
-                            int.Parse(max, CultureInfo.InvariantCulture)
+                            int.Parse(max, CultureInfo.InvariantCulture),
+                            compressedRanges
                         );
                 // SE-2326: a node that asks gets the batch compressed (3-13% of its size).
-                if (body != null && context.Request.QueryString["z"] == "1")
+                if (!compressedRanges && body != null && context.Request.QueryString["z"] == "1")
                     body = VoxelJournalWire.Deflate(body);
                 Write(
                     context,

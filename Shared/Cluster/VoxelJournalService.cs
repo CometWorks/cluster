@@ -10,6 +10,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using Sandbox;
 using Sandbox.Engine.Voxels;
 using Sandbox.Engine.Voxels.Planet;
@@ -135,6 +136,10 @@ internal sealed partial class VoxelJournalService
         StringComparer.Ordinal
     );
     private long m_supersededEntries;
+    private long m_rangeWrites;
+    private long m_coalesced;
+    private readonly ConcurrentDictionary<string, (long Generation, long End)> m_coalescedThrough =
+        new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<VoxelJournalCodec.Entry> m_stubWrites = new();
     private int m_stubWriting;
 
@@ -150,8 +155,9 @@ internal sealed partial class VoxelJournalService
         entry.Kind == VoxelJournalCodec.EntryKind.CutoutSphere
         && entry.OriginNode == SupersededOrigin;
 
-    private static VoxelJournalCodec.Entry Stub(VoxelJournalCodec.Entry entry) =>
-        new(
+    private static VoxelJournalCodec.Entry Stub(VoxelJournalCodec.Entry entry)
+    {
+        VoxelJournalCodec.Entry stub = new(
             entry.OperationId,
             entry.AuthorityGeneration,
             entry.Sequence,
@@ -166,9 +172,14 @@ internal sealed partial class VoxelJournalService
             SupersededCenter,
             1f
         );
+        int length = VoxelJournalCodec.Write(stub).Length;
+        return stub.Index(length, length);
+    }
 
     private static long PayloadBytes(VoxelJournalCodec.Entry entry) =>
-        (entry.Content?.LongLength ?? 0) + (entry.Material?.LongLength ?? 0);
+        entry.StoredBytes > 0
+            ? entry.PayloadBytes
+            : entry.Content.LongLength + entry.Material.LongLength;
 
     /// <summary>
     /// The voxel maps whose RangeChanged this service observes, by INSTANCE. It was keyed by entity id, but a stock
@@ -182,7 +193,9 @@ internal sealed partial class VoxelJournalService
     > m_subscribed = new();
 
     /// <summary>Applied watermarks this node has successfully reported to the registry. Sync loop only.</summary>
-    private readonly Dictionary<string, long> m_reportedApplied = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, long> m_reportedApplied = new(
+        StringComparer.Ordinal
+    );
 
     /// <summary>
     /// Highest sequence fetched into <see cref="m_inbound"/> per storage, so a drain pass keeps fetching
@@ -190,7 +203,7 @@ internal sealed partial class VoxelJournalService
     /// whenever the queue is empty, which keeps the old self-healing property: an entry the apply
     /// rejected is fetched again rather than skipped past.
     /// </summary>
-    private readonly Dictionary<string, long> m_fetched = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, long> m_fetched = new(StringComparer.Ordinal);
 
     /// <summary>#1404: the World Authority's last tails table, its endpoint, generation and version. Sync loop only.</summary>
     private Dictionary<string, long> m_tails;
@@ -216,6 +229,12 @@ internal sealed partial class VoxelJournalService
     /// (re)started 1-2 min earlier, against a 6-9% base rate.
     /// </summary>
     private const int MaxFetchPerPass = 512;
+
+    /// <summary>
+    /// SE-2727: storages a sync pass fetches from, and reports to, the World Authority at once. Each storage stays on one
+    /// worker, so its entries keep their order.
+    /// </summary>
+    private const int SyncParallelism = 8;
 
     /// <summary>SE-2326: journal fetches of this node, on the wire and inflated, and the time the byte rate held them.</summary>
     private long m_fetchResponses,
@@ -292,7 +311,7 @@ internal sealed partial class VoxelJournalService
     /// Set once the gateway has rejected a voxel-replica report because this node's epoch is closed.
     /// Permanent for the process: the epoch is assigned at registration and never reopens. See T-0028.
     /// </summary>
-    private bool m_replicaEpochClosed;
+    private int m_replicaEpochClosed;
 
     /// <summary>Update has enumerated the voxel maps of a Ready session at least once; see CaughtUp.</summary>
     private bool m_sweptReadySession;
@@ -532,6 +551,8 @@ internal sealed partial class VoxelJournalService
                 Vector3I mergedMax = Vector3I.Max(candidate.Max, max);
                 if (Volume(mergedMin, mergedMax) > MaxDirtyVoxels)
                     continue;
+                if (candidate.Min != mergedMin || candidate.Max != mergedMax)
+                    candidate.PublishedHash = null;
                 candidate.Min = mergedMin;
                 candidate.Max = mergedMax;
                 candidate.Flags |= flags;
@@ -580,7 +601,8 @@ internal sealed partial class VoxelJournalService
             Vector3I min,
                 max;
             MyStorageDataTypeFlags flags;
-            string expected;
+            string expected,
+                published;
             int ticks;
             // The notification can arrive on a worker thread, so read the range's identity under the lock and
             // verify it is still the same afterwards: a union that lands mid-read must not be retired away.
@@ -590,6 +612,7 @@ internal sealed partial class VoxelJournalService
                 max = dirty.Max;
                 flags = dirty.Flags;
                 expected = dirty.Hash;
+                published = dirty.PublishedHash;
                 ticks = dirty.Ticks;
             }
             voxel.Storage.ClampVoxelCoord(ref min);
@@ -605,11 +628,31 @@ internal sealed partial class VoxelJournalService
                 + Convert.ToHexString(SHA256.HashData(material));
             bool settled = expected != null && hash == expected;
             // SE-2263: a handover capture publishes the ranges under the leaving grids now, settled or not.
-            bool publish =
+            bool due =
                 settled
                 || ticks >= MaxDirtyTicks
                 || count >= MaxDirtyVoxels
                 || force?.Contains(storage) == true;
+            // A forced snapshot may already have won a sequence. Repeating it under
+            // another id could overwrite a later edit from a different node.
+            if (due && hash != published)
+            {
+                var entry = new VoxelJournalCodec.Entry(
+                    Guid.NewGuid(),
+                    ClusterRuntime.AuthorityGeneration,
+                    0,
+                    storage,
+                    min,
+                    max,
+                    flags,
+                    content,
+                    material
+                );
+                if (ClusterRuntime.IsWorldAuthority)
+                    Append(entry, apply: false);
+                else
+                    EnqueueLive(entry, "planet edit");
+            }
             lock (m_dirty)
             {
                 bool tracked =
@@ -617,16 +660,17 @@ internal sealed partial class VoxelJournalService
                     && ranges.Contains(dirty);
                 bool intact =
                     tracked && dirty.Min == min && dirty.Max == max && dirty.Hash == expected;
-                if (publish && settled && intact)
+                if (settled && intact)
                 {
                     ranges.Remove(dirty);
                     if (ranges.Count == 0)
                         m_dirty.Remove(storage);
                 }
-                // Published early, or dirtied again mid-read: keep the range and let it settle before it retires.
-                else if (publish)
+                // Published early: keep the range and let it settle before it retires.
+                else if (due && intact)
                 {
                     dirty.Hash = hash;
+                    dirty.PublishedHash = hash;
                     dirty.Ticks = 0;
                 }
                 else if (intact)
@@ -635,23 +679,6 @@ internal sealed partial class VoxelJournalService
                     dirty.Ticks = ticks + 1;
                 }
             }
-            if (!publish)
-                continue;
-            var entry = new VoxelJournalCodec.Entry(
-                Guid.NewGuid(),
-                ClusterRuntime.AuthorityGeneration,
-                0,
-                storage,
-                min,
-                max,
-                flags,
-                content,
-                material
-            );
-            if (ClusterRuntime.IsWorldAuthority)
-                Append(entry, apply: false);
-            else
-                EnqueueLive(entry, "planet edit");
         }
     }
 
@@ -661,6 +688,7 @@ internal sealed partial class VoxelJournalService
         public Vector3I Max;
         public MyStorageDataTypeFlags Flags;
         public string Hash;
+        public string PublishedHash;
         public int Ticks;
     }
 
@@ -978,7 +1006,8 @@ internal sealed partial class VoxelJournalService
         int retainedCutouts,
             retainedEntries,
             retainedStubs;
-        long retainedBytes;
+        long retainedBytes,
+            retainedDiskBytes;
         lock (m_lock)
         {
             VoxelJournalCodec.Entry[] all = m_entries
@@ -990,6 +1019,7 @@ internal sealed partial class VoxelJournalService
             retainedEntries = all.Length;
             retainedStubs = all.Count(IsSuperseded);
             retainedBytes = all.Sum(PayloadBytes);
+            retainedDiskBytes = all.Sum(entry => (long)entry.StoredBytes);
         }
         return JsonSerializer.Serialize(
             new
@@ -1008,8 +1038,11 @@ internal sealed partial class VoxelJournalService
                 // superseded stubs among the entries.
                 retainedEntries,
                 retainedBytes,
+                retainedDiskBytes,
                 retainedStubs,
                 supersededEntries = Interlocked.Read(ref m_supersededEntries),
+                rangeWrites = Interlocked.Read(ref m_rangeWrites),
+                coalesced = Interlocked.Read(ref m_coalesced),
                 compaction = CompactionStatus(),
                 retainedCutouts,
                 // A lane asserting convergence needs to tell "not replicated yet" from "never will be": anything but
@@ -1108,6 +1141,7 @@ internal sealed partial class VoxelJournalService
     /// </summary>
     public string EntriesFor(string storage)
     {
+        VoxelJournalCodec.Entry[] snapshot;
         lock (m_lock)
         {
             if (
@@ -1117,25 +1151,28 @@ internal sealed partial class VoxelJournalService
                 )
             )
                 return "[]";
-            return JsonSerializer.Serialize(
-                entries
-                    .Values.OrderBy(entry => entry.Sequence)
-                    .Select(entry => new
-                    {
-                        sequence = entry.Sequence,
-                        operationId = entry.OperationId,
-                        kind = entry.Kind.ToString(),
-                        min = new[] { entry.Min.X, entry.Min.Y, entry.Min.Z },
-                        max = new[] { entry.Max.X, entry.Max.Y, entry.Max.Z },
-                        hash = entry.Kind == VoxelJournalCodec.EntryKind.Range
-                            ? Convert.ToHexString(
-                                SHA256.HashData([.. entry.Content, .. entry.Material])
-                            )
-                            : null,
-                    })
-                    .ToList()
-            );
+            snapshot = entries.Values.ToArray();
         }
+        return JsonSerializer.Serialize(
+            snapshot
+                .Select(Hydrate)
+                .Select(entry => new
+                {
+                    sequence = entry.Sequence,
+                    operationId = entry.OperationId,
+                    kind = entry.Kind.ToString(),
+                    reset = entry.IsReset,
+                    payloadBytes = PayloadBytes(entry),
+                    min = new[] { entry.Min.X, entry.Min.Y, entry.Min.Z },
+                    max = new[] { entry.Max.X, entry.Max.Y, entry.Max.Z },
+                    hash = entry.Kind == VoxelJournalCodec.EntryKind.Range
+                        ? Convert.ToHexString(
+                            SHA256.HashData([.. entry.Content, .. entry.Material])
+                        )
+                        : null,
+                })
+                .ToList()
+        );
     }
 
     public byte[] Next(string storage, long after)
@@ -1157,7 +1194,7 @@ internal sealed partial class VoxelJournalService
             return entry == null
                 ? null
                 : VoxelJournalCodec.Write(
-                    entry with
+                    Hydrate(entry) with
                     {
                         AuthorityGeneration = ClusterRuntime.AuthorityGeneration,
                     }
@@ -1177,7 +1214,7 @@ internal sealed partial class VoxelJournalService
     /// journal of thousands of entries took thousands of round trips, and each one scanned the storage's entries
     /// under the lock. A World Authority from before this answers the same GET (it ignores max) with one entry.
     /// </summary>
-    public byte[] NextBatch(string storage, long after, int max)
+    public byte[] NextBatch(string storage, long after, int max, bool compressedRanges = false)
     {
         if (!ClusterRuntime.IsWorldAuthority)
             throw new InvalidOperationException("This node is not the World Authority");
@@ -1203,16 +1240,32 @@ internal sealed partial class VoxelJournalService
         using MemoryStream body = new();
         using BinaryWriter writer = new(body);
         writer.Write(BatchMagic);
+        long raw = 4;
         foreach (VoxelJournalCodec.Entry entry in batch)
         {
-            byte[] encoded = VoxelJournalCodec.Write(
-                entry with
-                {
-                    AuthorityGeneration = generation,
-                }
-            );
-            if (body.Length > 4 && body.Length + 4 + encoded.Length > MaxBatchBytes)
+            // Bound the *decoded* batch too. An 8 MiB batch of compressed, uniform ranges
+            // could otherwise allocate more than a gigabyte on every fetching node.
+            if (raw > 4 && raw + 4 + entry.StoredBytes + entry.SavedBytes > MaxBatchBytes)
                 break;
+            byte[] encoded;
+            if (compressedRanges && entry.SavedBytes > 0)
+            {
+                encoded = ReadFile(entry);
+                VoxelJournalCodec.StampGeneration(encoded, generation);
+                raw += 4 + encoded.Length + entry.SavedBytes;
+            }
+            else
+            {
+                encoded = VoxelJournalCodec.Write(
+                    Hydrate(entry) with
+                    {
+                        AuthorityGeneration = generation,
+                    },
+                    compressedRanges,
+                    out int plainBytes
+                );
+                raw += 4 + plainBytes;
+            }
             writer.Write(encoded.Length);
             writer.Write(encoded);
         }
@@ -1957,7 +2010,8 @@ internal sealed partial class VoxelJournalService
         bool trackEdit = true
     )
     {
-        VoxelJournalCodec.Entry entry;
+        VoxelJournalCodec.Entry entry,
+            index;
         lock (m_lock)
         {
             if (m_operations.Contains(proposed.OperationId))
@@ -1983,17 +2037,18 @@ internal sealed partial class VoxelJournalService
                 AuthorityGeneration = ClusterRuntime.AuthorityGeneration,
                 Sequence = sequence,
             };
-            WriteFile(entry);
-            entries[sequence] = entry;
+            entries[sequence] = index = WriteFile(entry);
             m_tailsVersion++;
             m_operations.Add(entry.OperationId);
             m_operationLog.Write(entry.OperationId.ToByteArray());
             m_operationLog.Flush();
             if (trackEdit)
                 TrackEdit(entry, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), seeding: false);
+            if (entry.Kind == VoxelJournalCodec.EntryKind.Range && !entry.IsReset)
+                SupersedeCovered(entries, entry);
         }
         if (apply)
-            m_inbound.Enqueue(entry);
+            m_inbound.Enqueue(index);
         else
         {
             m_applied[entry.StorageName] = entry.Sequence;
@@ -2032,11 +2087,13 @@ internal sealed partial class VoxelJournalService
                     + " sequence="
                     + entry.Sequence.ToString(CultureInfo.InvariantCulture)
             );
-            m_applied[entry.StorageName] = entry.Sequence;
             m_skippedStorages[entry.StorageName] = 0;
+            m_applied[entry.StorageName] = entry.Sequence;
             NoteAppliedOperation(entry.OperationId);
             return;
         }
+        // Replay queues the index only. Ranges already in the installed base never need a second disk read.
+        entry = Hydrate(entry);
         // T-0364: a replay rebuilds a pristine storage, so this node's own entries are written too, and the
         // client-only cutout relay is not repeated (the range entries carry the content).
         bool replaying = m_replaying.ContainsKey(entry.StorageName);
@@ -2093,6 +2150,7 @@ internal sealed partial class VoxelJournalService
                         entry.Min,
                         entry.Max
                     );
+                    Interlocked.Increment(ref m_rangeWrites);
                 }
                 ReplicationClientViewPatch.MarkVoxelStale(voxel);
                 lock (m_lock)
@@ -2157,6 +2215,7 @@ internal sealed partial class VoxelJournalService
                         entry.Min,
                         entry.Max
                     );
+                    Interlocked.Increment(ref m_rangeWrites);
                     ReplicationClientViewPatch.MarkVoxelStale(voxel);
                 }
             }
@@ -2401,22 +2460,42 @@ internal sealed partial class VoxelJournalService
     {
         string local = LocalBasePath(storage, basis.BaseVersion);
         string directory = Path.GetDirectoryName(local);
-        try
+        if (VoxelBaseCache.Read(local, basis.SizeBytes, basis.Checksum) != null)
+            return local;
+        string shared = VoxelBaseCache.FileName(
+            Environment.GetEnvironmentVariable("CLUSTER_VOXEL_BASE_CACHE"),
+            StorageMap(storage),
+            basis.BaseVersion,
+            basis.Checksum
+        );
+        void Install(byte[] bytes)
         {
-            if (File.Exists(local))
-            {
-                byte[] cached = File.ReadAllBytes(local);
-                if (
-                    cached.LongLength == basis.SizeBytes
-                    && Convert
-                        .ToHexString(SHA256.HashData(cached))
-                        .Equals(basis.Checksum, StringComparison.OrdinalIgnoreCase)
+            Directory.CreateDirectory(directory);
+            string manifest = Path.Combine(directory, "storage-name.txt");
+            if (!File.Exists(manifest))
+                File.WriteAllText(manifest, storage);
+            string temporary = local + "." + Guid.NewGuid().ToString("N");
+            using (
+                FileStream stream = new(
+                    temporary,
+                    FileMode.Create,
+                    FileAccess.Write,
+                    FileShare.None
                 )
-                    return local;
-                File.Delete(local);
+            )
+            {
+                stream.Write(bytes);
+                stream.Flush(true);
             }
+            File.Move(temporary, local, overwrite: true);
         }
-        catch (Exception) { }
+        byte[] hit = VoxelBaseCache.Read(shared, basis.SizeBytes, basis.Checksum);
+        if (hit != null)
+        {
+            Install(hit);
+            Console.WriteLine("[ClusterPlugin] voxel_base cache_hit=true storage=" + storage);
+            return local;
+        }
         using HttpClient direct = ClusterHttp.Client(TimeSpan.FromSeconds(120));
         ClusterRuntime.AuthorizeRegistryClient(direct);
         DateTime deadline = DateTime.UtcNow.AddSeconds(45);
@@ -2472,24 +2551,8 @@ internal sealed partial class VoxelJournalService
                         throw new InvalidDataException(
                             "Fetched voxel base does not match the catalog"
                         );
-                    Directory.CreateDirectory(directory);
-                    string manifest = Path.Combine(directory, "storage-name.txt");
-                    if (!File.Exists(manifest))
-                        File.WriteAllText(manifest, storage);
-                    string temporary = local + ".tmp";
-                    using (
-                        FileStream stream = new(
-                            temporary,
-                            FileMode.Create,
-                            FileAccess.Write,
-                            FileShare.None
-                        )
-                    )
-                    {
-                        stream.Write(bytes);
-                        stream.Flush(true);
-                    }
-                    File.Move(temporary, local, overwrite: true);
+                    Install(bytes);
+                    VoxelBaseCache.Store(shared, bytes);
                     Console.WriteLine(
                         string.Format(
                             CultureInfo.InvariantCulture,
@@ -2704,6 +2767,53 @@ internal sealed partial class VoxelJournalService
         }
     }
 
+    // The game thread may split a batch across frames. No fence or replica
+    // report can rely on a skipped write before its replacement is applied.
+    private bool Coalescing(string storage, long applied) =>
+        m_coalescedThrough.TryGetValue(storage, out var batch)
+        && batch.Generation == ClusterRuntime.AuthorityGeneration
+        && applied < batch.End;
+
+    private void PrepareBatch(
+        List<VoxelJournalCodec.Entry> entries,
+        string storage,
+        long generation,
+        long cursor
+    )
+    {
+        foreach (var entry in entries)
+        {
+            if (
+                entry.AuthorityGeneration != generation
+                || entry.StorageName != storage
+                || entry.Sequence != ++cursor
+            )
+                throw new InvalidDataException("Stale or noncontiguous voxel journal batch");
+        }
+        // Only a new replica has no live drill edits to reconcile. In particular
+        // a returning self edit can depend on an earlier foreign write.
+        if (
+            entries.Count < 2
+            || ClusterRuntime.IsServing
+            || m_drained.ContainsKey(storage)
+            || m_replaying.ContainsKey(storage)
+            || m_skippedStorages.ContainsKey(storage)
+            || !m_liveSelfEdits.IsEmpty
+        )
+            return;
+        int skipped = 0;
+        foreach (int i in VoxelJournalCoverage.CoveredOffsets(entries))
+        {
+            entries[i] = Stub(entries[i]);
+            skipped++;
+        }
+        if (skipped > 0)
+        {
+            m_coalescedThrough[storage] = (generation, cursor);
+            Interlocked.Add(ref m_coalesced, skipped);
+        }
+    }
+
     private void SyncLoop()
     {
         while (true)
@@ -2820,87 +2930,14 @@ internal sealed partial class VoxelJournalService
                             )
                             .Sum()
                     );
-                foreach (string storage in m_storages.Keys)
-                {
-                    // Drain: keep fetching until the World Authority answers 204 (caught up) or the queue
-                    // is full. With the queue empty the fetch cursor restarts at the applied watermark.
-                    long applied = m_applied.GetValueOrDefault(storage);
-                    if (
-                        m_inbound.IsEmpty
-                        || !m_fetched.TryGetValue(storage, out long cursor)
-                        || cursor < applied
-                    )
-                        m_fetched[storage] = cursor = applied;
-                    // #1404: the tails table already says the World Authority holds nothing past the cursor - the
-                    // 204 a GET would get - so only storages with something new cost a request.
-                    if (
-                        tails != null
-                        && (!tails.TryGetValue(storage, out long tail) || tail <= cursor)
-                    )
-                    {
-                        NoteDrained(storage, cursor);
-                        continue;
-                    }
-                    int fetched = 0;
-                    while (fetched < MaxFetchPerPass && m_inbound.Count < MaxInboundQueue)
-                    {
-                        // SE-1946: many entries per request; an older World Authority ignores max and sends one.
-                        int max = Math.Min(
-                            MaxFetchPerPass - fetched,
-                            MaxInboundQueue - m_inbound.Count
-                        );
-                        using HttpResponseMessage response = m_http
-                            .GetAsync(
-                                endpoint
-                                    + "/cluster/voxel-journal?storage="
-                                    + Uri.EscapeDataString(storage)
-                                    + "&after="
-                                    + cursor.ToString(CultureInfo.InvariantCulture)
-                                    + "&max="
-                                    + max.ToString(CultureInfo.InvariantCulture)
-                                    + "&z=1"
-                            )
-                            .GetAwaiter()
-                            .GetResult();
-                        if (response.StatusCode == HttpStatusCode.NoContent)
-                        {
-                            NoteDrained(storage, cursor);
-                            break;
-                        }
-                        response.EnsureSuccessStatusCode();
-                        byte[] wire = response
-                            .Content.ReadAsByteArrayAsync()
-                            .GetAwaiter()
-                            .GetResult();
-                        byte[] raw = VoxelJournalWire.Inflate(wire);
-                        Interlocked.Increment(ref m_fetchResponses);
-                        Interlocked.Add(ref m_fetchWireBytes, wire.Length);
-                        Interlocked.Add(ref m_fetchRawBytes, raw.Length);
-                        List<VoxelJournalCodec.Entry> entries = ReadFetched(raw);
-                        // SE-2326: a catch-up across a region link stays under the node's journal byte rate.
-                        int wait = m_fetchPacer.Spend(
-                            wire.Length,
-                            RegionHostHoldSeconds <= 0
-                                ? 0
-                                : ClusterConfig.GetInt("voxel.regionFetchBytesPerSecond")
-                                    / Math.Max(1, Volatile.Read(ref RegionFetchShare))
-                        );
-                        if (wait > 0)
-                        {
-                            Interlocked.Add(ref m_fetchPacedMs, wait);
-                            Thread.Sleep(wait);
-                        }
-                        foreach (VoxelJournalCodec.Entry entry in entries)
-                        {
-                            if (entry.AuthorityGeneration != generation)
-                                throw new InvalidDataException("Stale voxel journal generation");
-                            m_inbound.Enqueue(entry);
-                            m_fetched[storage] = cursor = entry.Sequence;
-                            fetched++;
-                            Interlocked.Increment(ref m_fetchedSinceStart);
-                        }
-                    }
-                }
+                // SE-2727: the storages in parallel, each one in sequence order on one worker. One request per storage after
+                // the other costs a round trip each: the first pass of a fresh US region node (200 storages behind, 150-190
+                // ms RTT) took about 100 s.
+                Parallel.ForEach(
+                    m_storages.Keys,
+                    new ParallelOptions { MaxDegreeOfParallelism = SyncParallelism },
+                    storage => FetchStorage(endpoint, generation, tails, storage)
+                );
                 // Report how far this node has applied each journal. The WA truncates only below the slowest
                 // live replica's report, so a failed report never risks anything - it just delays truncation.
                 //
@@ -2914,64 +2951,73 @@ internal sealed partial class VoxelJournalService
                 // over 5m22s (node-5, 06:50), together 97% of every control-request failure the gateway
                 // logged that day. Dropping the report is safe for exactly the reason stated above - it only
                 // delays truncation, and a node whose epoch is closed is not a live replica holding it back.
-                if (!m_replicaEpochClosed)
+                if (Volatile.Read(ref m_replicaEpochClosed) == 0)
                 {
-                    foreach (KeyValuePair<string, long> watermark in m_applied)
-                    {
-                        if (
-                            m_reportedApplied.TryGetValue(watermark.Key, out long reported)
-                            && reported >= watermark.Value
-                        )
-                            continue;
-                        // T-0364: a skipped entry is not an applied one - a watermark that advanced by skipping must
-                        // not let the World Authority truncate entries this node may still have to replay.
-                        if (
-                            m_skippedStorages.ContainsKey(watermark.Key)
-                            || m_replaying.ContainsKey(watermark.Key)
-                        )
-                            continue;
-                        try
+                    // SE-2727: in parallel too. A fresh node reports every storage once (2006 on live), one round trip each.
+                    Parallel.ForEach(
+                        m_applied.ToArray(),
+                        new ParallelOptions { MaxDegreeOfParallelism = SyncParallelism },
+                        watermark =>
                         {
-                            using JsonDocument ignored = Post(
-                                "/registry/voxel-replicas?storage="
-                                    + Uri.EscapeDataString(watermark.Key)
-                                    + "&node="
-                                    + Uri.EscapeDataString(m_node)
-                                    + "&epoch="
-                                    + ClusterRuntime.RegistryNodeEpoch.ToString(
-                                        CultureInfo.InvariantCulture
-                                    )
-                                    + "&applied="
-                                    + watermark.Value.ToString(CultureInfo.InvariantCulture)
-                            );
-                            m_reportedApplied[watermark.Key] = watermark.Value;
+                            if (Volatile.Read(ref m_replicaEpochClosed) == 1)
+                                return;
+                            if (
+                                m_reportedApplied.TryGetValue(watermark.Key, out long reported)
+                                && reported >= watermark.Value
+                            )
+                                return;
+                            // T-0364: a skipped entry is not an applied one - a watermark that advanced by skipping must
+                            // not let the World Authority truncate entries this node may still have to replay.
+                            if (
+                                m_skippedStorages.ContainsKey(watermark.Key)
+                                || m_replaying.ContainsKey(watermark.Key)
+                                || Coalescing(watermark.Key, watermark.Value)
+                            )
+                                return;
+                            try
+                            {
+                                using JsonDocument ignored = Post(
+                                    "/registry/voxel-replicas?storage="
+                                        + Uri.EscapeDataString(watermark.Key)
+                                        + "&node="
+                                        + Uri.EscapeDataString(m_node)
+                                        + "&epoch="
+                                        + ClusterRuntime.RegistryNodeEpoch.ToString(
+                                            CultureInfo.InvariantCulture
+                                        )
+                                        + "&applied="
+                                        + watermark.Value.ToString(CultureInfo.InvariantCulture)
+                                );
+                                m_reportedApplied[watermark.Key] = watermark.Value;
+                            }
+                            catch (HttpRequestException exception)
+                                when (exception.StatusCode == HttpStatusCode.Conflict)
+                            {
+                                // Log ONCE, not four times a second: the whole point of the storm was that the
+                                // node kept saying the same thing. Everything else still retries as before.
+                                if (Interlocked.Exchange(ref m_replicaEpochClosed, 1) == 1)
+                                    return;
+                                Console.WriteLine(
+                                    "[ClusterPlugin] voxel_replica reporting_stopped=true reason=epoch_closed"
+                                        + " node="
+                                        + m_node
+                                        + " epoch="
+                                        + ClusterRuntime.RegistryNodeEpoch.ToString(
+                                            CultureInfo.InvariantCulture
+                                        )
+                                        + " error="
+                                        + SecretRedactor.Redact(exception.Message)
+                                );
+                            }
+                            catch (Exception exception)
+                            {
+                                Console.WriteLine(
+                                    "[ClusterPlugin] voxel_replica report_failed=true error="
+                                        + SecretRedactor.Redact(exception.Message)
+                                );
+                            }
                         }
-                        catch (HttpRequestException exception)
-                            when (exception.StatusCode == HttpStatusCode.Conflict)
-                        {
-                            // Log ONCE, not four times a second: the whole point of the storm was that the
-                            // node kept saying the same thing. Everything else still retries as before.
-                            m_replicaEpochClosed = true;
-                            Console.WriteLine(
-                                "[ClusterPlugin] voxel_replica reporting_stopped=true reason=epoch_closed"
-                                    + " node="
-                                    + m_node
-                                    + " epoch="
-                                    + ClusterRuntime.RegistryNodeEpoch.ToString(
-                                        CultureInfo.InvariantCulture
-                                    )
-                                    + " error="
-                                    + SecretRedactor.Redact(exception.Message)
-                            );
-                        }
-                        catch (Exception exception)
-                        {
-                            Console.WriteLine(
-                                "[ClusterPlugin] voxel_replica report_failed=true error="
-                                    + SecretRedactor.Redact(exception.Message)
-                            );
-                        }
-                    }
+                    );
                 }
             }
             catch (Exception exception)
@@ -2982,6 +3028,88 @@ internal sealed partial class VoxelJournalService
                 );
             }
             WaitForNextPass();
+        }
+    }
+
+    /// <summary>One storage's share of a sync pass (any thread): drain it from the World Authority into the queue.</summary>
+    private void FetchStorage(
+        string endpoint,
+        long generation,
+        Dictionary<string, long> tails,
+        string storage
+    )
+    {
+        // Drain: keep fetching until the World Authority answers 204 (caught up) or the queue
+        // is full. With the queue empty the fetch cursor restarts at the applied watermark.
+        long applied = m_applied.GetValueOrDefault(storage);
+        if (
+            m_inbound.IsEmpty
+            || !m_fetched.TryGetValue(storage, out long cursor)
+            || cursor < applied
+        )
+            m_fetched[storage] = cursor = applied;
+        // #1404: the tails table already says the World Authority holds nothing past the cursor - the
+        // 204 a GET would get - so only storages with something new cost a request.
+        if (tails != null && (!tails.TryGetValue(storage, out long tail) || tail <= cursor))
+        {
+            NoteDrained(storage, cursor);
+            return;
+        }
+        int fetched = 0;
+        while (fetched < MaxFetchPerPass && m_inbound.Count < MaxInboundQueue)
+        {
+            // SE-1946: many entries per request; an older World Authority ignores max and sends one.
+            int max = Math.Min(MaxFetchPerPass - fetched, MaxInboundQueue - m_inbound.Count);
+            if (max <= 0)
+                break; // the other storages' workers filled the queue meanwhile
+            using HttpResponseMessage response = m_http
+                .GetAsync(
+                    endpoint
+                        + "/cluster/voxel-journal?storage="
+                        + Uri.EscapeDataString(storage)
+                        + "&after="
+                        + cursor.ToString(CultureInfo.InvariantCulture)
+                        + "&max="
+                        + max.ToString(CultureInfo.InvariantCulture)
+                        + "&z=1&vjr=3"
+                )
+                .GetAwaiter()
+                .GetResult();
+            if (response.StatusCode == HttpStatusCode.NoContent)
+            {
+                NoteDrained(storage, cursor);
+                break;
+            }
+            response.EnsureSuccessStatusCode();
+            byte[] wire = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            byte[] raw = VoxelJournalWire.Inflate(wire);
+            Interlocked.Increment(ref m_fetchResponses);
+            Interlocked.Add(ref m_fetchWireBytes, wire.Length);
+            List<VoxelJournalCodec.Entry> entries = ReadFetched(raw);
+            Interlocked.Add(ref m_fetchRawBytes, raw.Length + entries.Sum(e => (long)e.SavedBytes));
+            // SE-2326: a catch-up across a region link stays under the node's journal byte rate.
+            int wait;
+            lock (m_fetchPacer)
+                wait = m_fetchPacer.Spend(
+                    wire.Length,
+                    RegionHostHoldSeconds <= 0
+                        ? 0
+                        : ClusterConfig.GetInt("voxel.regionFetchBytesPerSecond")
+                            / Math.Max(1, Volatile.Read(ref RegionFetchShare))
+                );
+            if (wait > 0)
+            {
+                Interlocked.Add(ref m_fetchPacedMs, wait);
+                Thread.Sleep(wait);
+            }
+            PrepareBatch(entries, storage, generation, cursor);
+            foreach (VoxelJournalCodec.Entry entry in entries)
+            {
+                m_inbound.Enqueue(entry);
+                m_fetched[storage] = cursor = entry.Sequence;
+                fetched++;
+                Interlocked.Increment(ref m_fetchedSinceStart);
+            }
         }
     }
 
@@ -3090,7 +3218,12 @@ internal sealed partial class VoxelJournalService
         {
             if (ClusterRuntime.IsWorldAuthority)
                 return true;
-            if (!m_inbound.IsEmpty)
+            if (
+                !m_inbound.IsEmpty
+                || m_coalescedThrough.Keys.Any(storage =>
+                    Coalescing(storage, m_applied.GetValueOrDefault(storage))
+                )
+            )
                 return false;
             // SE-2326: a storage the cluster has but this session has not loaded yet (a dispatched asteroid, a
             // catalogued base still being installed) is behind too. Without this a node on an empty data root saw no
@@ -3253,10 +3386,6 @@ internal sealed partial class VoxelJournalService
             {
                 m_applying = false;
             }
-            MyStorageData data = new(MyStorageDataTypeFlags.ContentAndMaterial);
-            data.Resize(min, max);
-            voxel.Storage.ReadRange(data, MyStorageDataTypeFlags.ContentAndMaterial, 0, min, max);
-            int count = data.Size3D.Size;
             var flags = MyStorageDataTypeFlags.ContentAndMaterial | VoxelJournalCodec.Reset;
             VoxelJournalCodec.Entry reset = Append(
                 new VoxelJournalCodec.Entry(
@@ -3267,8 +3396,8 @@ internal sealed partial class VoxelJournalService
                     min,
                     max,
                     flags,
-                    data[MyStorageDataTypeEnum.Content].AsSpan(0, count).ToArray(),
-                    data[MyStorageDataTypeEnum.Material].AsSpan(0, count).ToArray()
+                    Array.Empty<byte>(),
+                    Array.Empty<byte>()
                 ),
                 apply: false,
                 trackEdit: false
@@ -3330,6 +3459,35 @@ internal sealed partial class VoxelJournalService
                 continue;
             stubs.Add(Stub(entry));
         }
+        ReplaceWithStubs(entries, stubs);
+        return stubs.Count;
+    }
+
+    // Append holds m_lock and has already persisted the covering write. A
+    // bounded lookback avoids rescanning a planet's entire journal per edit.
+    private void SupersedeCovered(
+        SortedDictionary<long, VoxelJournalCodec.Entry> entries,
+        VoxelJournalCodec.Entry later
+    )
+    {
+        List<VoxelJournalCodec.Entry> stubs = null;
+        long first = Math.Max(1, later.Sequence - 256);
+        for (long i = later.Sequence - 1; i >= first; i--)
+        {
+            if (!entries.TryGetValue(i, out var earlier))
+                break;
+            if (VoxelJournalCoverage.CoveredBy(earlier, later))
+                (stubs ??= new()).Add(Stub(earlier));
+        }
+        if (stubs != null)
+            ReplaceWithStubs(entries, stubs);
+    }
+
+    private void ReplaceWithStubs(
+        SortedDictionary<long, VoxelJournalCodec.Entry> entries,
+        List<VoxelJournalCodec.Entry> stubs
+    )
+    {
         foreach (VoxelJournalCodec.Entry stub in stubs)
         {
             entries[stub.Sequence] = stub;
@@ -3342,7 +3500,6 @@ internal sealed partial class VoxelJournalService
             if (Interlocked.Exchange(ref m_stubWriting, 1) == 0)
                 ThreadPool.QueueUserWorkItem(_ => WriteStubs());
         }
-        return stubs.Count;
     }
 
     /// <summary>
@@ -3392,41 +3549,52 @@ internal sealed partial class VoxelJournalService
                 && ReferenceEquals(held, entry);
     }
 
-    private void WriteFile(VoxelJournalCodec.Entry entry, bool durable = true)
+    private string JournalPath(VoxelJournalCodec.Entry entry)
     {
-        string map = Convert.ToHexString(
-            SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(entry.StorageName))
-        );
-        string directory = Path.Combine(m_root, map);
-        Directory.CreateDirectory(directory);
-        string path = Path.Combine(
+        string directory = Path.Combine(m_root, StorageMap(entry.StorageName));
+        return Path.Combine(
             directory,
             entry.Sequence.ToString("D20", CultureInfo.InvariantCulture) + ".vjr"
         );
+    }
+
+    private byte[] ReadFile(VoxelJournalCodec.Entry entry)
+    {
+        // A concurrent stub replacement or cut may unlink this file after open.
+        using FileStream file = new(
+            JournalPath(entry),
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read | FileShare.Delete
+        );
+        byte[] bytes = new byte[checked((int)file.Length)];
+        file.ReadExactly(bytes);
+        return bytes;
+    }
+
+    private VoxelJournalCodec.Entry Hydrate(VoxelJournalCodec.Entry entry) =>
+        entry.StoredBytes == 0 || entry.PayloadBytes == 0
+            ? entry
+            : VoxelJournalCodec.Read(ReadFile(entry));
+
+    private VoxelJournalCodec.Entry WriteFile(VoxelJournalCodec.Entry entry, bool durable = true)
+    {
+        string path = JournalPath(entry);
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        byte[] bytes = VoxelJournalCodec.Write(entry, true, out int plainBytes);
         string temporary = path + ".tmp";
         using (
             FileStream stream = new(temporary, FileMode.Create, FileAccess.Write, FileShare.None)
         )
         {
-            stream.Write(VoxelJournalCodec.Write(entry));
+            stream.Write(bytes);
             stream.Flush(durable);
         }
         File.Move(temporary, path, overwrite: true);
+        return entry.Index(bytes.Length, plainBytes);
     }
 
-    private void DeleteFile(VoxelJournalCodec.Entry entry)
-    {
-        string map = Convert.ToHexString(
-            SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(entry.StorageName))
-        );
-        File.Delete(
-            Path.Combine(
-                m_root,
-                map,
-                entry.Sequence.ToString("D20", CultureInfo.InvariantCulture) + ".vjr"
-            )
-        );
-    }
+    private void DeleteFile(VoxelJournalCodec.Entry entry) => File.Delete(JournalPath(entry));
 
     /// <summary>
     /// Restores the durable operation-id set and returns the open append stream. Runs after <see cref="Load"/>:
@@ -3453,7 +3621,10 @@ internal sealed partial class VoxelJournalService
                 .OrderBy(value => value, StringComparer.Ordinal)
         )
         {
-            VoxelJournalCodec.Entry entry = VoxelJournalCodec.Read(File.ReadAllBytes(path));
+            VoxelJournalCodec.Entry entry = VoxelJournalCodec.Read(
+                File.ReadAllBytes(path),
+                indexOnly: true
+            );
             if (
                 !m_entries.TryGetValue(
                     entry.StorageName,
@@ -3461,6 +3632,8 @@ internal sealed partial class VoxelJournalService
                 )
             )
                 m_entries[entry.StorageName] = entries = new();
+            if (!string.Equals(path, JournalPath(entry), StringComparison.Ordinal))
+                throw new InvalidDataException("Voxel journal path does not match its entry");
             if (!entries.TryAdd(entry.Sequence, entry))
                 throw new InvalidDataException("Duplicate voxel journal sequence");
             if (!m_operations.Add(entry.OperationId))

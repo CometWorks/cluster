@@ -210,7 +210,6 @@ internal sealed partial class VoxelJournalService
             .Select(s => BoundingBoxD.CreateFromSphere(s).GetInflated(FenceMarginMeters))
             .ToArray();
         HashSet<string> touched = TouchedStorages(boxes);
-        touched.RemoveWhere(storage => !m_storages.ContainsKey(storage));
         if (touched.Count == 0)
             return null;
         var wait = new RecoveryFence(this, partition, touched, seconds);
@@ -240,7 +239,9 @@ internal sealed partial class VoxelJournalService
                 && sample.Pass > requestedAfter
                 && sample.Generation == ClusterRuntime.AuthorityGeneration
                 && touched.All(storage =>
-                    !sample.Pending.Contains(storage)
+                    service.m_storages.ContainsKey(storage)
+                    && !sample.Pending.Contains(storage)
+                    && !service.Coalescing(storage, service.m_applied.GetValueOrDefault(storage))
                     && !service.m_replaying.ContainsKey(storage)
                     && !service.m_skippedStorages.ContainsKey(storage)
                     && service.m_applied.GetValueOrDefault(storage)
@@ -354,6 +355,7 @@ internal sealed partial class VoxelJournalService
             .Where(item =>
                 m_applied.GetValueOrDefault(item.Key) < item.Value.Sequence
                 || item.Value.Operation != Guid.Empty && !HasApplied(item.Value.Operation)
+                || Coalescing(item.Key, m_applied.GetValueOrDefault(item.Key))
             )
             .Select(item => item.Key)
             .ToArray();
