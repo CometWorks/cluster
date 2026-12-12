@@ -5,3 +5,6 @@ MainAppearWa.cfg VoxelJournal.tla violates:Converges ci
 Fixed.cfg VoxelJournal.tla pass ci
 FixedCoalesce.cfg VoxelJournal.tla pass ci
 FixedCrash.cfg VoxelJournal.tla pass ci
+DirtyCaptureBase.cfg DirtyCapture.tla violates:CutRetained ci
+DirtyCaptureFixed.cfg DirtyCapture.tla pass ci
+DirtyCaptureEcho.cfg DirtyCapture.tla violates:CutRetained ci

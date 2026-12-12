@@ -122,3 +122,11 @@ if (!VoxelJournalCoverage.CoveredOffsets([first, outside, reset]).SequenceEqual(
     throw new Exception("Coalescing must look past a partial overlap and keep the exposed edge");
 Console.WriteLine("PASS coverage, reset, overlap and batch order");
 ReplayTests.Check(marker);
+
+if (
+    !VoxelJournalCoverage.Overlaps(first, first.Max, first.Max + 1)
+    || VoxelJournalCoverage.Overlaps(first, first.Max + 1, first.Max + 2)
+    || VoxelJournalCoverage.Overlaps(first, first.Min - 2, first.Min - 1)
+)
+    throw new Exception("Only dirty ranges touching the incoming write need capture");
+Console.WriteLine("PASS inclusive dirty capture overlap");

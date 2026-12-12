@@ -1,10 +1,19 @@
 using System.Collections.Generic;
+using VRageMath;
 using static ClusterPlugin.VoxelJournalCodec;
 
 namespace ClusterPlugin;
 
 internal static class VoxelJournalCoverage
 {
+    internal static bool Overlaps(Entry entry, Vector3I min, Vector3I max) =>
+        min.X <= entry.Max.X
+        && entry.Min.X <= max.X
+        && min.Y <= entry.Max.Y
+        && entry.Min.Y <= max.Y
+        && min.Z <= entry.Max.Z
+        && entry.Min.Z <= max.Z;
+
     // An absolute write replaces both channels, including the padded boundary.
     // Keep resets because deleting edits also changes the storage's leaf structure.
     public static bool CoveredBy(Entry earlier, Entry later) =>

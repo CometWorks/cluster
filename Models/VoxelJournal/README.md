@@ -37,3 +37,9 @@ The crash case permits the Registry to see a volatile suffix to exercise the los
 | Fixed | 2 | All checks pass with deduplication and base installation |
 | FixedCoalesce | 2 | All checks pass with containment and batch coalescing |
 | FixedCrash | 2 | All checks pass with containment and a possible restart |
+
+## Local edit before capture
+
+`DirtyCapture.tla` covers the gap before `Publish`. A replica has a local cut awaiting two matching reads in `FlushDirty`. An earlier remote write reaches `Apply` before the cut has settled. The baseline can then capture the incoming content under a new operation id, losing the cut. In the fixed case, `FlushDirty` captures the overlapping range immediately before the overwrite and retires it. The returning self edit then wins the overlap in journal order. If a second local cut arrived in the meantime, its echo must also restore that cut. `ShouldApplyRange` checks the recent write history, which includes these reapplications.
+
+`DirtyCaptureBase` must violate `CutRetained`. With the capture alone, `DirtyCaptureEcho` must also violate it on a second cut. `DirtyCaptureFixed` checks both an unpublished cut and a forced snapshot already in the outbox. The matching game scenario is `P2-VOX-DEDUPE`.
