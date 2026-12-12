@@ -34,6 +34,7 @@ Knobs (environment): ``SE1893_RADIUS`` (asteroid radius, m, default 100), ``SE18
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -690,7 +691,10 @@ def p2_vox_compact_catchup(bench) -> None:
 
 def p2_vox_dedupe(bench) -> None:
     """Publish large boxes once and preserve intervening edits from another node."""
+    from voxel_append_hold import AppendHold
+
     nodes = ["wa-1", "node-1", "node-2"]
+    hold = AppendHold(bench)
     bench.start_cluster(nodes=nodes)
     bench.cluster.post("/automatic/pause")
     _config(bench, {**COMPACT_OFF, "voxelReset.enabled": "false"})
@@ -745,14 +749,35 @@ def p2_vox_dedupe(bench) -> None:
     try:
         _planet_write(bench, "node-1", large, 180, 2)
         wait_until(
-            lambda: _node(bench, "wa-1", delay)["held"] > held,
+            lambda: hold.pending(storage) and hold.status()["held"] > held,
             10,
             "first append in flight",
             interval=0.1,
         )
         foreign = _planet_write(bench, "node-2", small, 0, 3)["hash"]
+        expected = hashlib.sha256(bytes(64) + bytes([3]) * 64).hexdigest().upper()
+        _require(
+            bench,
+            "the local cut matches the requested bytes",
+            foreign == expected,
+            foreign,
+        )
         wait_until(
-            lambda: _node(bench, "wa-1", delay)["held"] >= held + 2,
+            lambda: _status(bench, "node-2").get("outboundQueued", 0) > 0,
+            5,
+            "node-2 persisted the cut",
+            interval=0.05,
+        )
+        snapshot = hold.tails()
+        _require(
+            bench,
+            "both intents overlap before the first append commits",
+            storage in snapshot["pending"]
+            and snapshot["tails"].get(storage) == first[-1]["sequence"],
+            str(snapshot),
+        )
+        wait_until(
+            lambda: hold.status()["held"] >= held + 2,
             10,
             "overlapping append in flight",
             interval=0.1,
@@ -773,14 +798,21 @@ def p2_vox_dedupe(bench) -> None:
     )
     bench.check(
         "the large snapshot precedes the small foreign cut and is never repeated",
-        len(second) == 2 and second[0]["min"][0] < second[1]["min"][0],
+        len(second) == 2
+        and second[0]["sequence"] + 1 == second[1]["sequence"]
+        and second[0]["min"] == [23] * 3
+        and second[0]["max"] == [88] * 3
+        and second[1]["min"] == [39] * 3
+        and second[1]["max"] == [44] * 3,
         str(second),
     )
+    observed = {node: _planet_hash(bench, node, small) for node in nodes}
+    bench.record("foreign-cut", {"expected": foreign, "actual": observed})
     _require(
         bench,
         "all replicas retain the foreign cut",
-        converged(small, foreign),
-        str(second),
+        foreign and set(observed.values()) == {foreign},
+        f"expected {foreign}, got {observed}",
     )
     expected = _planet_hash(bench, "wa-1", large)
     _require(

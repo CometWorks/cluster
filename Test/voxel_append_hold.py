@@ -19,10 +19,15 @@ class AppendHold:
             )
 
     def _get(self, path):
-        return self.cluster._request("GET", "/cluster" + path, self.control, headers=self.headers)
+        return self.cluster._request(
+            "GET", "/cluster" + path, self.control, headers=self.headers
+        )
+
+    def tails(self):
+        return self._get("/voxel-journal-tails")
 
     def pending(self, storage):
-        return storage in self._get("/voxel-journal-tails")["pending"]
+        return storage in self.tails()["pending"]
 
     def status(self):
         return self._get("/voxel-test-append-delay")

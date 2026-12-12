@@ -101,15 +101,13 @@ internal sealed partial class VoxelJournalService
         new();
 
     /// <summary>
-    /// Foreign Range entries applied while own live edits were still in flight, per storage. When a
-    /// self entry returns, an interleaved foreign write overlapping its box means the LOCAL apply
-    /// (done at capture time) ran out of total order - the returning snapshot must be re-applied to
-    /// restore the World Authority's order. Bounded; pruned as self edits resolve.
+    /// Recent writes to live storage, including a self edit restored in journal order.
+    /// Any of them could have overwritten a newer local cut still in flight.
     /// </summary>
     private readonly Dictionary<
         string,
         List<(long Sequence, VRageMath.Vector3I Min, VRageMath.Vector3I Max)>
-    > m_foreignApplied = new(StringComparer.Ordinal);
+    > m_appliedRanges = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<DirtyRange>> m_dirty = new(StringComparer.Ordinal);
 
     /// <summary>Ticks a dirty range may wait for two matching reads before it is published anyway.</summary>
@@ -600,17 +598,30 @@ internal sealed partial class VoxelJournalService
     /// "Settled" is two consecutive reads with the same content, which is what makes the published snapshot one the
     /// owning node actually held. Continuous drilling never settles, so a range is also published once it has waited
     /// <see cref="MaxDirtyTicks"/> - that snapshot may be mid-write, but the range stays dirty and the *last* entry
-    /// for it is always a settled one, which is what the replicas converge to.
+    /// for it normally settles. An incoming overlap ends that wait early. Its write
+    /// would destroy the local snapshot before the next read.
     /// </para>
     /// </summary>
-    private void FlushDirty(ISet<string> force = null)
+    private void FlushDirty(ISet<string> force = null, VoxelJournalCodec.Entry overwrite = null)
     {
         (string Storage, DirtyRange Range)[] pending;
         lock (m_dirty)
-            pending = m_dirty
-                .Where(entry => force == null || force.Contains(entry.Key))
-                .SelectMany(entry => entry.Value.Select(range => (entry.Key, range)))
-                .ToArray();
+        {
+            if (overwrite != null)
+            {
+                if (!m_dirty.TryGetValue(overwrite.StorageName, out var ranges))
+                    return;
+                pending = ranges
+                    .Where(range => VoxelJournalCoverage.Overlaps(overwrite, range.Min, range.Max))
+                    .Select(range => (overwrite.StorageName, range))
+                    .ToArray();
+            }
+            else
+                pending = m_dirty
+                    .Where(entry => force == null || force.Contains(entry.Key))
+                    .SelectMany(entry => entry.Value.Select(range => (entry.Key, range)))
+                    .ToArray();
+        }
         foreach ((string storage, DirtyRange dirty) in pending)
         {
             MyVoxelBase voxel = MySession.Static?.VoxelMaps.TryGetVoxelMapByName(storage);
@@ -652,6 +663,7 @@ internal sealed partial class VoxelJournalService
                 settled
                 || ticks >= MaxDirtyTicks
                 || count >= MaxDirtyVoxels
+                || overwrite != null
                 || force?.Contains(storage) == true;
             // A forced snapshot may already have won a sequence. Repeating it under
             // another id could overwrite a later edit from a different node.
@@ -684,7 +696,9 @@ internal sealed partial class VoxelJournalService
                     && ranges.Contains(dirty);
                 bool intact =
                     tracked && dirty.Min == min && dirty.Max == max && dirty.Hash == expected;
-                if (settled && intact)
+                // The next read after an overlapping apply would capture the incoming
+                // write as our own. Retire this snapshot before replacing its content.
+                if ((settled || overwrite != null) && intact)
                 {
                     ranges.Remove(dirty);
                     if (ranges.Count == 0)
@@ -2381,8 +2395,6 @@ internal sealed partial class VoxelJournalService
         // T-0364: a replay rebuilds a pristine storage, so this node's own entries are written too, and the
         // client-only cutout relay is not repeated (the range entries carry the content).
         bool replaying = m_replaying.ContainsKey(entry.StorageName);
-        bool self = false;
-        (long Watermark, string Storage) captured = default;
         m_applying = true;
         try
         {
@@ -2411,10 +2423,12 @@ internal sealed partial class VoxelJournalService
                     Interlocked.Increment(ref m_cutoutRelays);
                 }
             }
-            else if (
-                !(self = m_liveSelfEdits.TryRemove(entry.OperationId, out captured)) || replaying
-            )
+            else if (ShouldApplyRange(entry, replaying))
             {
+                // An overlapping write can arrive between a local notification and its
+                // second stable read. Preserve the cut at the preceding watermark.
+                if (!replaying && !ClusterRuntime.IsWorldAuthority)
+                    FlushDirty(overwrite: entry);
                 if (entry.IsReset)
                 {
                     DeleteEdits(voxel, entry.Min, entry.Max);
@@ -2440,67 +2454,15 @@ internal sealed partial class VoxelJournalService
                 lock (m_lock)
                 {
                     if (
-                        !m_foreignApplied.TryGetValue(
+                        !m_appliedRanges.TryGetValue(
                             entry.StorageName,
                             out List<(long, VRageMath.Vector3I, VRageMath.Vector3I)> boxes
                         )
                     )
-                        m_foreignApplied[entry.StorageName] = boxes = new();
+                        m_appliedRanges[entry.StorageName] = boxes = new();
                     boxes.Add((entry.Sequence, entry.Min, entry.Max));
                     if (boxes.Count > 256)
                         boxes.RemoveAt(0);
-                }
-            }
-            else
-            {
-                // This node produced the entry live: its storage already holds the true result and the drill has
-                // moved on, so re-writing the snapshot would normally revert newer cuts. EXCEPT when a foreign
-                // entry overlapping this box interleaved between the local apply and this return - then the local
-                // apply ran out of the World Authority's total order and the snapshot must win again.
-                bool interleaved;
-                lock (m_lock)
-                    interleaved =
-                        m_foreignApplied.TryGetValue(
-                            entry.StorageName,
-                            out List<(
-                                long Sequence,
-                                VRageMath.Vector3I Min,
-                                VRageMath.Vector3I Max
-                            )> boxes
-                        )
-                        && boxes.Any(box =>
-                            box.Sequence > captured.Watermark
-                            && box.Sequence < entry.Sequence
-                            && box.Min.X <= entry.Max.X
-                            && entry.Min.X <= box.Max.X
-                            && box.Min.Y <= entry.Max.Y
-                            && entry.Min.Y <= box.Max.Y
-                            && box.Min.Z <= entry.Max.Z
-                            && entry.Min.Z <= box.Max.Z
-                        );
-                if (interleaved)
-                {
-                    Console.WriteLine(
-                        "[ClusterPlugin] voxel self entry re-applied out-of-order operation="
-                            + entry.OperationId
-                            + " sequence="
-                            + entry.Sequence
-                            + " storage="
-                            + entry.StorageName
-                    );
-                    MyStorageData data = new(
-                        entry.Max - entry.Min + 1,
-                        entry.Content,
-                        entry.Material
-                    );
-                    voxel.Storage.WriteRange(
-                        data,
-                        MyStorageDataTypeFlags.ContentAndMaterial,
-                        entry.Min,
-                        entry.Max
-                    );
-                    Interlocked.Increment(ref m_rangeWrites);
-                    ReplicationClientViewPatch.MarkVoxelStale(voxel);
                 }
             }
         }
@@ -2523,6 +2485,35 @@ internal sealed partial class VoxelJournalService
         )
             m_appliedInstance[entry.StorageName] = new WeakReference<MyVoxelBase>(voxel);
         ReportWatermark(entry.StorageName);
+    }
+
+    private bool ShouldApplyRange(VoxelJournalCodec.Entry entry, bool replaying)
+    {
+        if (!m_liveSelfEdits.TryRemove(entry.OperationId, out var captured) || replaying)
+            return true;
+        // The drill may have moved on. Only restore a returning snapshot if an
+        // earlier journal write has overwritten its box since capture.
+        lock (m_lock)
+        {
+            if (
+                !m_appliedRanges.TryGetValue(entry.StorageName, out var boxes)
+                || !boxes.Any(box =>
+                    box.Sequence > captured.Watermark
+                    && box.Sequence < entry.Sequence
+                    && VoxelJournalCoverage.Overlaps(entry, box.Min, box.Max)
+                )
+            )
+                return false;
+        }
+        Console.WriteLine(
+            "[ClusterPlugin] voxel self entry re-applied out-of-order operation="
+                + entry.OperationId
+                + " sequence="
+                + entry.Sequence
+                + " storage="
+                + entry.StorageName
+        );
+        return true;
     }
 
     public bool HasBase(string storage) => m_bases.ContainsKey(storage);
