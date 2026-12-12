@@ -16,6 +16,20 @@ The World Authority validates each checksum at startup and keeps the entry's ide
 
 A node sends `vjr=3` with its batch request to accept compressed ranges. The World Authority can then copy VJR3 entries into the reply and update the authority generation without expanding the payload. The 8 MiB batch limit still applies to the expanded entries, except for a single larger entry.
 
+## Preparing a rollback copy
+
+Stop the rehearsal cluster and use the World Authority's `cluster/voxel` directory from a consistent backup. Keep the matching registry, world data and all node data from the same backup. On Linux with Python 3.11 or later and `libxxhash.so.0`, choose a new destination outside the source tree. Allow room for the entire directory with every range expanded.
+
+```sh
+python3 Test/tools/voxel_journal_inflate.py backup/cluster/voxel rollback/cluster/voxel
+```
+
+Create the destination's parent directory first. The tool copies bases, the operation log and other files, preserves edit timestamps and validates every retained journal entry. It inflates VJR3 to VJR1, recomputes xxHash3 and rereads the output to verify the bytes and both voxel channels. It publishes the directory only after all entries pass. Existing VJR1 ranges, full reset payloads and VJR2 entries stay byte-for-byte identical.
+
+A reset marker has no channel data for a legacy reader. The tool refuses any retained marker, unknown format, invalid entry or symlink. If a marker blocks rollback, use the current build to compact through it after replicas catch up, then take another consistent backup. Never discard an entry to make the check pass.
+
+Check that the target build supports VJR2 cutouts and superseded stubs, full resets, the ledger and the rest of the backup. The tool only converts retained World Authority journal files. Rehearse a restart of the target build with the copy and compare storage tails and terrain hashes before switching versions.
+
 ## Compaction
 
 The daily sweep starts at 04:30 Europe/Stockholm by default. A storage also gets a new base once its applied journal reaches `voxel.compactBytes` (64 MiB on disk) or `voxel.compactEntries` (5,000 entries). Set either limit to zero to disable it. Emptying `voxel.compactAt` disables the daily sweep only.
