@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using ClusterPlugin;
 using Sandbox.Definitions;
 using Sandbox.Engine.Multiplayer;
@@ -28,6 +29,30 @@ internal static class VoxelCarryRoutes
 
     public static void Register()
     {
+        // Hold only the sync loop's replica reports. The node stays active and keeps
+        // applying edits. Never clear a real epoch closure (1) when the rig releases it.
+        TestRoutes.Add(
+            "POST",
+            "/voxel-test-hold-reports",
+            context =>
+            {
+                if (ClusterRuntime.IsWorldAuthority)
+                    throw new ArgumentException("Expected a replica");
+                bool hold = bool.Parse(TestRoutes.Query(context, "hold"));
+                const int Held = 2;
+                int expected = hold ? 0 : Held;
+                int previous = Interlocked.CompareExchange(
+                    ref VoxelJournalService.Instance.m_replicaEpochClosed,
+                    hold ? Held : 0,
+                    expected
+                );
+                if (previous != expected)
+                    throw new InvalidOperationException(
+                        $"Unexpected replica report state {previous}"
+                    );
+                TestRoutes.Json(context, 200, new { held = hold });
+            }
+        );
         // Stop an asteroid reset after one cube without racing the WA update loop.
         TestRoutes.Add(
             "POST",

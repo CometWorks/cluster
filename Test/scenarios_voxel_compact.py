@@ -18,6 +18,10 @@ P2-VOX-COMPACT:
   or more while it ran.
 * ``fresh``: node-1 is replaced again. It installs the catalogued base, applies no journal entry, and matches the WA.
 
+P2-VOX-COMPACT-SIZE: pause only the writer's watermark reports before the asteroid appears. Its active epoch
+must block the first cut at the byte limit. Resume reports and require a retry to cut the same journal before
+a fresh node installs the base.
+
 P2-VOX-COMPACT-PLANET: node-1 writes 32^3 cubes deep inside EarthLike (``SE1893_PLANET_AXIS`` cubes per axis, default 6,
 ``SE1893_PLANET_PASSES`` passes, default 10), the WA compacts the planet (its save time and frames recorded), and a
 fresh node-1 loads EarthLike from the base and matches the WA.
@@ -146,6 +150,57 @@ def _converged(bench, storage: str, cubes: list, want: dict, label: str, timeout
     return ok, [list(cube) for cube in cubes if seen.get(cube) != want[cube]][:10]
 
 
+def _watermark(bench, storage, epoch):
+    return next(
+        (
+            row["Applied"]
+            for row in bench.cluster.get("/registry/voxel-replicas")
+            if row["Node"] == NODE
+            and row["Epoch"] == epoch
+            and row["StorageName"] == storage
+        ),
+        None,
+    )
+
+
+def _blocked_cut(bench, storage, before):
+    last = wait_until(
+        lambda: (_status(bench, "wa-1").get("compaction") or {}).get("last"),
+        60,
+        "size compaction finishes with reports paused",
+    )
+    first = _fields(last)
+    node = next(
+        row for row in bench.cluster.get("/registry/nodes") if row["Node"] == NODE
+    )
+    epoch = node["Epoch"]
+    wait_until(
+        lambda: _status(bench, NODE).get("applied", {}).get(storage, 0)
+        >= before["tail"],
+        60,
+        "writer applied the full journal before reports resume",
+    )
+    report = _watermark(bench, storage, epoch)
+    retained = _journal(bench, storage)
+    evidence = dict(epoch=epoch, report=report, first=first, retained=retained)
+    bench.record("held-cut", evidence)
+    _require(
+        bench,
+        "the active writer has no watermark and holds the entire journal for retry",
+        node["Role"] == 0
+        and node["State"] == 0
+        and report is None
+        and first["blockers"] == f"{NODE}:1"
+        and first["blocked"] == "1"
+        and first["truncated"] == "0"
+        and retained["compaction"]["retrying"] == 1
+        and retained["entries"] == before["entries"] > 0
+        and retained["tail"] == before["tail"],
+        json.dumps(evidence),
+    )
+    return epoch
+
+
 def p2_vox_compact_size(bench) -> None:
     p2_vox_compact(bench, by_size=True)
 
@@ -154,45 +209,101 @@ def p2_vox_compact(bench, *, by_size=False) -> None:
     bench.start_cluster(nodes=STARTED)
     bench.cluster.post("/automatic/pause")
     bench.record("config", _config(bench, COMPACT_OFF))
-    storage, cubes, hashes = _build_journal(bench)
-    want = hashes["wa"]
-    before = _journal(bench, storage)
-    bench.record("journal-before", before)
-    bench.check(f"[INFO] setup: {before['entries']} journal entries (tail {before['tail']}), "
-                f"{(before['retainedBytes'] or 0) / 1e6:.1f} MB of payload on the WA", True, json.dumps(before))
-
-    # The size test leaves both scheduled triggers off throughout the run.
-    trigger = {"voxel.compactEverySeconds": "10"}
+    hold = "/voxel-test-hold-reports"
     if by_size:
-        status = _status(bench, "wa-1")
-        disk = status.get("retainedDiskBytes", 0)
-        _require(
-            bench, "the WA reports journal file bytes", disk > 0, json.dumps(status)
+        _node(bench, NODE, hold + "?hold=true", "POST")
+    try:
+        storage, cubes, hashes = _build_journal(bench)
+        want = hashes["wa"]
+        before = _journal(bench, storage)
+        bench.record("journal-before", before)
+        bench.check(
+            f"[INFO] setup: {before['entries']} journal entries (tail {before['tail']}), "
+            f"{(before['retainedBytes'] or 0) / 1e6:.1f} MB of payload on the WA",
+            True,
+            json.dumps(before),
         )
-        trigger = {"voxel.compactBytes": "1"}
-    bench.cluster.restart_node(NODE, fresh=True)
-    wa_lines_before = len(_log(bench, "wa-1"))
-    bench.record(
-        "config-blocked",
-        _config(bench, {**COMPACT_OFF, "voxel.compactRetrySeconds": "5", **trigger}),
-    )
+
+        # The size test leaves both scheduled triggers off throughout the run.
+        trigger = {"voxel.compactEverySeconds": "10"}
+        if by_size:
+            status = _status(bench, "wa-1")
+            disk = status.get("retainedDiskBytes", 0)
+            _require(
+                bench, "the WA reports journal file bytes", disk > 0, json.dumps(status)
+            )
+            trigger = {"voxel.compactBytes": "1"}
+        else:
+            bench.cluster.restart_node(NODE, fresh=True)
+        started = time.monotonic()
+        wa_lines_before = len(_log(bench, "wa-1"))
+        bench.record(
+            "config-blocked",
+            _config(
+                bench,
+                {
+                    **COMPACT_OFF,
+                    "voxel.compactRetrySeconds": "2" if by_size else "5",
+                    **trigger,
+                },
+            ),
+        )
+        if by_size:
+            epoch = _blocked_cut(bench, storage, before)
+    finally:
+        if by_size:
+            _node(bench, NODE, hold + "?hold=false", "POST")
+
+    if by_size:
+        wait_until(
+            lambda: _watermark(bench, storage, epoch) == before["tail"],
+            60,
+            "the same writer epoch reports the asteroid tail",
+        )
+        line = bench.cluster.wait_node_log(
+            "wa-1",
+            rf"voxel_compact retry=true truncated={before['entries']} still_blocked=0",
+            timeout=30,
+        )
+        bench.record(
+            "released-cut", {"epoch": epoch, "applied": before["tail"], "retry": line}
+        )
 
     def cut():
-        rows = _try(lambda: _node(bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=60))
+        rows = _try(
+            lambda: _node(
+                bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=60
+            )
+        )
         return rows is not None and len(rows) == 0
 
-    started = time.time()
-    emptied = bool(_try(lambda: wait_until(cut, 900, "the WA's journal of the asteroid is cut", interval=3), False))
-    emptied_s = time.time() - started
+    emptied = bool(
+        _try(
+            lambda: wait_until(
+                cut,
+                30 if by_size else 900,
+                "the WA's journal of the asteroid is cut",
+                interval=3,
+            ),
+            False,
+        )
+    )
+    emptied_s = time.monotonic() - started
     bench.record("config-off", _config(bench, COMPACT_OFF))
     lines = _log(bench, "wa-1")[wa_lines_before:]
     runs = [_fields(match.group(1)) for line in lines if (match := DONE.search(line))]
     retries = [line for line in lines if "voxel_compact retry=true" in line]
     first = runs[0] if runs else {}
-    bench.record("runs", {"runs": runs, "retries": retries[-10:], "emptiedS": round(emptied_s, 1)})
-    _require(bench, "blocked: the WA's journal of the asteroid ends empty", emptied,
-             json.dumps({"runs": runs[-3:], "retries": retries[-3:]}))
-    held = "node-1" in first.get("blockers", "")
+    bench.record(
+        "runs",
+        {"runs": runs, "retries": retries[-10:], "emptiedS": round(emptied_s, 1)},
+    )
+    _require(
+        bench,
+        "blocked: the WA's journal of the asteroid ends empty",
+        emptied,
+        json.dumps({"runs": runs[-3:], "retries": retries[-3:]}),
+    )
     if by_size:
         starts = [line for line in lines if "voxel_compact start=true" in line]
         bench.check(
@@ -205,11 +316,12 @@ def p2_vox_compact(bench, *, by_size=False) -> None:
             _status(bench, "wa-1").get("lastCompactionAgeSeconds") is None,
             json.dumps(first),
         )
-    bench.check(f"[INFO] blocked: the first run, while node-1 replayed, was held back by node-1: {held} "
-                f"(blocked={first.get('blocked')} blockers={first.get('blockers')})", True, json.dumps(first))
+    else:
+        bench.check(
+            "[INFO] first scheduled compaction blockers", True, json.dumps(first)
+        )
     ok, diverged = _converged(bench, storage, cubes, want, "blocked: node-1 converged")
-    bench.check("blocked: the replaying node-1 ends identical to the WA (no entry it needed was cut)", ok,
-                json.dumps(diverged))
+    bench.check("node-1 matches the WA after the cut", ok, json.dumps(diverged))
     # The run that cut the journal: the WA's frames of 20 ms or more while the first run saved and truncated.
     frames = _frames(lines)
     during = _during(frames, first)
@@ -700,7 +812,7 @@ SCENARIOS_VOXEL_COMPACT = {
     ),
     "P2-VOX-COMPACT-SIZE": (
         p2_vox_compact_size,
-        "An asteroid reaches the byte limit and a fresh node matches the compacted base",
+        "A missing watermark blocks a size cut until the writer reports and the WA retries",
         "2",
     ),
     "P2-VOX-COMPACT": (p2_vox_compact, "SE-1893: the scheduled compaction waits for a replaying node, cuts the journal and a fresh node starts from the base", "2"),
