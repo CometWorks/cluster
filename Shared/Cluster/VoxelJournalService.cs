@@ -1112,6 +1112,8 @@ internal sealed partial class VoxelJournalService
                         sequence = entry.Sequence,
                         operationId = entry.OperationId,
                         kind = entry.Kind.ToString(),
+                        reset = entry.IsReset,
+                        payloadBytes = PayloadBytes(entry),
                         min = new[] { entry.Min.X, entry.Min.Y, entry.Min.Z },
                         max = new[] { entry.Max.X, entry.Max.Y, entry.Max.Z },
                         hash = entry.Kind == VoxelJournalCodec.EntryKind.Range
@@ -3228,10 +3230,6 @@ internal sealed partial class VoxelJournalService
             {
                 m_applying = false;
             }
-            MyStorageData data = new(MyStorageDataTypeFlags.ContentAndMaterial);
-            data.Resize(min, max);
-            voxel.Storage.ReadRange(data, MyStorageDataTypeFlags.ContentAndMaterial, 0, min, max);
-            int count = data.Size3D.Size;
             var flags = MyStorageDataTypeFlags.ContentAndMaterial | VoxelJournalCodec.Reset;
             VoxelJournalCodec.Entry reset = Append(
                 new VoxelJournalCodec.Entry(
@@ -3242,8 +3240,8 @@ internal sealed partial class VoxelJournalService
                     min,
                     max,
                     flags,
-                    data[MyStorageDataTypeEnum.Content].AsSpan(0, count).ToArray(),
-                    data[MyStorageDataTypeEnum.Material].AsSpan(0, count).ToArray()
+                    Array.Empty<byte>(),
+                    Array.Empty<byte>()
                 ),
                 apply: false,
                 trackEdit: false

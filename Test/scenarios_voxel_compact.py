@@ -23,7 +23,7 @@ P2-VOX-COMPACT-PLANET: node-1 writes 32^3 cubes deep inside EarthLike (``SE1893_
 fresh node-1 loads EarthLike from the base and matches the WA.
 
 P2-VOX-RESET-SUPERSEDE: with compaction off, the voxel reset (``voxelReset.ageSeconds`` 5) puts the edited asteroid
-back. Every entry before the reset becomes a stub, so the WA's retained payload is the reset entries alone, and a
+back. Every entry before the reset becomes a stub, so the WA retains only stubs and reset markers, and a
 fresh node-1 that replays the journal from sequence 0 ends identical to the WA's reset asteroid.
 
 Knobs (environment): ``SE1893_RADIUS`` (asteroid radius, m, default 100), ``SE1893_PASSES`` (default 40).
@@ -261,10 +261,29 @@ def p2_vox_reset_supersede(bench) -> None:
     bench.check(f"[INFO] reset: {before['entries']} entries, {(before['retainedBytes'] or 0) / 1e6:.1f} MB before; "
                 f"after {resets} cube resets {ranges} range entries and {stubs} stubs, "
                 f"{(after['retainedBytes'] or 0) / 1e6:.2f} MB", True, json.dumps(after)[:1500])
-    bench.check("reset: every entry before the reset became a stub; only the reset entries keep content",
-                ranges == resets and stubs == before["entries"] and superseded == before["entries"],
-                json.dumps({"ranges": ranges, "resets": resets, "stubs": stubs, "superseded": superseded,
-                            "before": before["entries"]}))
+    rows = _node(bench, "wa-1", f"/voxel-journal-entries?storage={storage}")
+    markers = [row for row in rows if row.get("reset")]
+    bench.check(
+        "reset: every reset is a marker without content or material",
+        len(markers) == resets > 0
+        and all(row.get("payloadBytes") == 0 for row in markers),
+        json.dumps(markers[:2]),
+    )
+    bench.check(
+        "reset: every entry before the reset became a stub",
+        ranges == resets
+        and stubs == before["entries"]
+        and superseded == before["entries"],
+        json.dumps(
+            {
+                "ranges": ranges,
+                "resets": resets,
+                "stubs": stubs,
+                "superseded": superseded,
+                "before": before["entries"],
+            }
+        ),
+    )
 
     # The running node-1 applied the full entries it made; a fresh node-1 gets their stubs. Both then apply the same
     # reset entries. The running node, fresh node and WA must all match the unmodified asteroid.
