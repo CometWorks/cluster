@@ -2,7 +2,7 @@
 
 A node sent a player inside a planet's storage box the whole saved storage on the ordered reliable channel (45.5 MiB for
 EarthLike on Octahedron), and block placements queued behind it. P2-VOX-REGIONS, WA + two nodes, the Earth planet world.
-node-1 cuts a 32 m pit at the surface, then:
+node-1 cuts a 64 m pit at the surface, then:
 
 * ``vanilla``: a client without the mod gets the planet with its content (``data?: True``) and no region traffic.
 * ``mod``: a client with the mod's two region scripts as a Pulsar client mod (``SE2534_MOD_DIR``, staged under a fake
@@ -43,7 +43,7 @@ from scenarios_planet import (
 
 CLIENT_ID = 1234567895
 MOD_ID = 902534
-PIT = 32
+PIT = 64
 RANGE = 200
 MOD_SCRIPTS = ("VoxelRegions.cs", "VoxelRegionCodec.cs")
 SUMMARY = re.compile(
@@ -111,6 +111,16 @@ def _client_lines(bench, pattern: re.Pattern) -> list[re.Match]:
     ]
 
 
+def _planet_loads(bench) -> list[re.Match]:
+    # The character can spawn before the client logs the planet load.
+    return _try(
+        lambda: wait_until(
+            lambda: _client_lines(bench, PLANET_LOAD), 30, "planet load", interval=1
+        ),
+        [],
+    )
+
+
 def _summary(bench) -> dict:
     found = _client_lines(bench, SUMMARY)
     return dict(zip(FIELDS, map(int, found[-1].groups()))) if found else {}
@@ -131,7 +141,12 @@ def _wait_summary(bench, label: str, predicate, timeout: float = 90) -> dict:
 
 
 def _join(bench, mods: tuple[int, ...]) -> dict:
-    bench.kill_client(CLIENT_ID)
+    if CLIENT_ID in bench.clients:
+        bench.kill_client(CLIENT_ID)
+        # End the old session now so the new join skips the 120 s transport timeout.
+        bench.cluster.post(
+            f"/admission/kick?user={CLIENT_ID}&reason=reconnect&cause=test-voxel-rejoin"
+        )
     bench.start_client(CLIENT_ID, 24158, render=False, mods=mods)
     return bench.wait_spawned(CLIENT_ID)
 
@@ -177,7 +192,7 @@ def _run(bench) -> None:
 
     # vanilla: the planet with its content, no region traffic
     _join(bench, ())
-    loads = _client_lines(bench, PLANET_LOAD)
+    loads = _planet_loads(bench)
     bench.record("vanilla-planet-loads", [m.group(0) for m in loads])
     bench.check(
         "vanilla: a client without the mod gets the edited planet's content",
@@ -195,7 +210,7 @@ def _run(bench) -> None:
     started = time.monotonic()
     _join(bench, (MOD_ID,))
     joined_s = time.monotonic() - started
-    loads = _client_lines(bench, PLANET_LOAD)
+    loads = _planet_loads(bench)
     bench.check(
         "mod: node-1 took the client's Hello",
         len(_lines(bench, "node-1", rf"voxel_regions hello client={CLIENT_ID}"))
@@ -207,10 +222,17 @@ def _run(bench) -> None:
         json.dumps([m.group(0) for m in loads])[:400],
     )
     _teleport(bench, site["spawn"])
-    regions = (
-        (PIT // 16 + 1) ** 3 if any(v % 16 for v in site["min"]) else (PIT // 16) ** 3
+    # A 64 m cut contains at least one aligned 32 m cube. Both channels are
+    # uniform there, so the octree can store all eight regions in a parent.
+    regions = 1
+    for start in site["min"]:
+        regions *= (start + PIT - 1) // 16 - start // 16 + 1
+    arrived = _wait_summary(bench, "pit", lambda s: s["applied"] >= regions, timeout=25)
+    bench.check(
+        "mod: the client applied every pit region, including uniform air",
+        arrived.get("applied", 0) >= regions,
+        f"expected {regions}, got {arrived}",
     )
-    arrived = _wait_summary(bench, "pit", lambda s: s["fetched"] + s["equal"] >= 8)
     bench.check(
         "mod: the client fetched the pit's regions and each one reads back equal",
         arrived.get("fetched", 0) >= 1
