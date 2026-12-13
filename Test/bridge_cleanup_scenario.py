@@ -29,6 +29,8 @@ The bridge grid's owner changes between the steps:
    partition gets a "node" bridge and another such grid goes.
 8. Two static player bases flank a dynamic ship between two spinning cores. The cut and the BridgeMoves slot must
    both list only the ship.
+9. Two powered player ships flank an armor and cargo wreck with no power blocks. The Hangar list includes only the wreck,
+   ahead of the powered ship from the first chain.
 Prints a pass/fail line per check and the timings.
 """
 
@@ -68,13 +70,21 @@ QUIET = (
 
 
 def spawn(
-    bench, x: float, owner: int | None, core: bool = False, *, static: bool = True
+    bench,
+    x: float,
+    owner: int | None,
+    core: bool = False,
+    *,
+    static: bool = True,
+    powered: bool = True,
 ) -> int:
     query = f"x={X + x}&y=0&z=0&blocks=8" + (
         "&static=false&spin=0.5" if core else f"&static={str(static).lower()}"
     )
     if owner is not None:
         query += f"&npc=true&owner={owner}"
+        if not powered:
+            query += "&cargoOwner=true"
     return int(bench.cluster.node(NODE, "/trash-test-spawn?" + query, "POST")["grid"])
 
 
@@ -453,7 +463,14 @@ def run(bench) -> None:
         gone is True and len(lines) == 1 and "(node," in lines[0],
         json.dumps([found, lines]),
     )
-    check_static_bases(bench, player["identityId"])
+    ship = check_chain(bench, player["identityId"], 40_000, bases=True)
+    wreck = check_chain(bench, player["identityId"], 80_000, bases=False)
+    moves = slots(bench, wreck).get("moves")
+    bench.check(
+        "Hangar gets the unpowered wreck ahead of the lower-ID powered ship",
+        moves == [wreck, ship],
+        json.dumps(moves),
+    )
     bench.exercised(
         grids=grids,
         removedSeconds=removed_after,
@@ -463,20 +480,20 @@ def run(bench) -> None:
     )
 
 
-def check_static_bases(bench, player_id: int) -> None:
-    # With a base on either side of the ship, the nearest cut from either core
-    # would take a base if the classifier treated all player grids as movable.
-    bench.cluster.handover_config({"bridge.nodeSimSpeed": "0"})
-    start = 40_000
+def check_chain(bench, player_id: int, start: int, *, bases: bool) -> int:
+    # From either spinning core, the nearest cut would take one of the flanking grids.
+    bench.cluster.handover_config(
+        {"bridge.nodeSimSpeed": "0", "partition.oversizeMembers": "0"}
+    )
     chain = [
         spawn(bench, start, None, core=True),
-        spawn(bench, start + 2600, player_id),
-        spawn(bench, start + 5200, player_id, static=False),
-        spawn(bench, start + 7800, player_id),
+        spawn(bench, start + 2600, player_id, static=bases),
+        spawn(bench, start + 5200, player_id, static=False, powered=bases),
+        spawn(bench, start + 7800, player_id, static=bases),
         spawn(bench, start + 10400, None, core=True),
     ]
     if not _poll(lambda: row_with(bench, *chain), 60, 1):
-        raise ClusterError("the chain of bases and ship never formed one partition")
+        raise ClusterError("the five grids never formed one partition")
     bench.cluster.handover_config({"partition.oversizeMembers": "3"})
     ship = chain[2]
 
@@ -493,13 +510,15 @@ def check_static_bases(bench, player_id: int) -> None:
 
     report = _poll(settled, 30, 1) or {}
     moves = slots(bench, ship).get("moves")
+    expected = "ship between two bases" if bases else "wreck between two powered ships"
     bench.check(
-        "the cut and BridgeMoves slot select only the ship between the two bases",
+        f"the cut and BridgeMoves slot select only the {expected}",
         report.get("members") == [ship]
         and report.get("move") == [ship]
-        and moves == [ship],
+        and set(moves or []).intersection(chain) == {ship},
         json.dumps({"chain": chain, "bridge": report, "slot": moves}),
     )
+    return ship
 
 
 def main() -> int:
