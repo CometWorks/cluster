@@ -6,7 +6,9 @@ using System.Reflection;
 using System.Threading;
 using Sandbox.Engine.Physics;
 using Sandbox.Game.Entities;
+using Sandbox.Game.EntityComponents;
 using Sandbox.Game.World;
+using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.Game.ModAPI;
@@ -23,7 +25,7 @@ namespace ClusterPlugin;
 /// speed (a ~30 s mean) is under <c>bridge.nodeSimSpeed</c>. The cut is kind-aware (<see cref="KindOf"/>): Remove
 /// members (NPC grids, ownerless grids, grids of a <c>bridge.removeFactions</c> faction such as OAB, which the NPC sweep
 /// keeps as a non-default faction), Move members (player ships without a static grid in their mechanical group, which may go into the
-/// owner's Hangar) and Fixed members, which are never cut. A cut of Remove members only is taken whenever one exists.
+/// owner's Hangar) and Fixed members, which are never cut. Prefer removal alone, then moves of unpowered ships.
 ///
 /// Every <c>bridge.removeSeconds</c>, for each partition this node owns that has been overloaded for
 /// <c>bridge.triggerSeconds</c>: the physical groups of its cut's Remove members go, at most
@@ -138,7 +140,13 @@ internal static class BridgeCleanup
         {
             // Hangar stores the whole mechanical group. Cut elsewhere if even one member is static.
             NpcCensusService.GridKind.Player when !ZoneEvacuateService.Anchored(grid) =>
-                PartitionBridges.CutKind.Move,
+                grid.GridSystems.ResourceDistributor?.ResourceStateByType(
+                    MyResourceDistributorComponent.ElectricityId,
+                    withRecompute: false,
+                    grid: grid
+                ) == MyResourceStateEnum.NoPower
+                    ? PartitionBridges.CutKind.MoveUnpowered
+                    : PartitionBridges.CutKind.Move,
             NpcCensusService.GridKind.Npc => PartitionBridges.CutKind.Remove,
             NpcCensusService.GridKind.Unowned
                 when !grid.IsStatic || !UnvisitedNpcSweeper.KeptStatic(grid, keepBlocks) =>
@@ -183,6 +191,7 @@ internal static class BridgeCleanup
         Classifier classify = Classify();
         Dictionary<long, ulong> holders = partitions.Holders();
         var moves = new HashSet<long>();
+        var unpowered = new HashSet<long>();
         var seen = new HashSet<long>();
         var due =
             new List<(ulong Partition, PartitionManager.Bridge Bridge, List<MyCubeGrid> Group)>();
@@ -200,7 +209,12 @@ internal static class BridgeCleanup
                     MyEntities.TryGetEntityById(id, out MyEntity entity)
                     && entity is MyCubeGrid grid
                 )
-                    moves.Add((MyGridPhysicalHierarchy.Static?.GetRoot(grid) ?? grid).EntityId);
+                {
+                    long root = (MyGridPhysicalHierarchy.Static?.GetRoot(grid) ?? grid).EntityId;
+                    moves.Add(root);
+                    if (bridge.Result.Unpowered.Contains(id))
+                        unpowered.Add(root);
+                }
             foreach (long id in bridge.Result.Members.Except(bridge.Result.Move))
             {
                 if (
@@ -228,7 +242,11 @@ internal static class BridgeCleanup
                     due.Add((partition, bridge, group));
             }
         }
-        Volatile.Write(ref m_moves, moves.OrderBy(x => x).ToArray());
+        // Octahedron takes the first eligible group each pass.
+        Volatile.Write(
+            ref m_moves,
+            moves.OrderByDescending(unpowered.Contains).ThenBy(x => x).ToArray()
+        );
 
         int max = ClusterConfig.GetInt("bridge.removeMaxGroups");
         if (max > 0 && due.Count > max)

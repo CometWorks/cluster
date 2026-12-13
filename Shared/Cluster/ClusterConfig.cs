@@ -237,15 +237,15 @@ public static class ClusterConfig
         // us/s, members under 1 us/s left out); 0 = no list.
         ["partition.costTop"] = "10",
         // SE-2483: a partition over partition.oversizeMembers members or over this many measured sim-us/s gets a
-        // "bridge" in the partition report: the fewest members whose removal lets it split. 0 = the load trigger off.
+        // "bridge" in the partition report: the selected members whose removal lets it split. 0 = the load trigger off.
         ["partition.bridgeLoadUs"] = "300000",
         // SE-2483: how old a partition's bridge may get before it is computed again, seconds (tests: 1).
         ["partition.bridgeSeconds"] = "30",
         // SE-2484 (BridgeCleanup), under load: a partition over partition.oversizeMembers or partition.bridgeLoadUs, or
         // every partition of a node whose sim speed (a ~30 s mean) is under nodeSimSpeed (0 = never),
-        // gets a kind-aware bridge: Remove members (NPC, ownerless and removeFactions grids), Move members (unanchored player ships)
-        // and members never cut. Once it has been overloaded for triggerSeconds, the node removes the physical groups of
-        // its cut's Remove members every removeSeconds (0 = never), at most removeMaxGroups a pass (0 = no limit), the
+        // tries removable grids (NPC, ownerless and removeFactions) first, then unpowered player ships, then other ships.
+        // Anchored player grids stay. Once a partition has been overloaded for triggerSeconds, the node removes
+        // the selected removable groups every removeSeconds (0 = never), at most removeMaxGroups a pass (0 = no limit), the
         // longest unvisited first, each with a Grid Backups copy (needsBackup: none, no removal), and publishes the Move
         // members in the CometWorks.Cluster.BridgeMoves.v1 slot. Never a grid with a player or viewed camera within
         // playerRadius, seated, controlled, mid-handover or kept. cleanup = false: neither (the bridges stay in the report).

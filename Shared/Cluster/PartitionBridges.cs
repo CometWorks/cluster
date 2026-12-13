@@ -12,20 +12,20 @@ namespace ClusterPlugin;
 /// most that distance, and the members of one atomic group (attached grids) form one vertex, as they move and
 /// split together. A bridge set is a minimum vertex cut between the two heaviest cores: the heaviest vertex
 /// (<c>s</c>) against each of the <see cref="Candidates"/> heaviest vertices out of its reach (<c>t</c>), by
-/// max flow with unit vertex capacities, given up past <see cref="MaxCut"/> vertices. Of the cuts found, the
+/// max flow with weighted vertex capacities, given up past <see cref="MaxCut"/> vertices. Of the cuts found, the
 /// one that sheds the most per removed vertex wins: the lighter side of the split, in members for an
 /// oversized partition (the member cap is what keeps it whole) and in measured cost otherwise. That keeps a
 /// one-grid cut that frees four scraps from beating the two drones that free a whole second base (SE-2456,
 /// Moon partition 153666: CCP LRD 5 and CCP LRD 11 at 4000 m).
 ///
 /// SE-2484: the cut is kind-aware. Each vertex is <see cref="CutKind.Remove"/> (abandoned, ownerless and NPC grids the
-/// cleanup under load may remove), <see cref="CutKind.Move"/> (a player's, which may go into the owner's Hangar) or
+/// cleanup may remove), <see cref="CutKind.MoveUnpowered"/> or <see cref="CutKind.Move"/> (player ships for Hangar), or
 /// <see cref="CutKind.Fixed"/> (kept, seated, controlled, mid-handover, a player near: never cut); a group takes its
-/// strictest member's kind. A cut of Remove vertices only wins whenever one of at most MaxCut vertices exists; only
-/// without one a cut with Move vertices is taken, the fewest vertices first and the fewest Move vertices among those.
+/// strictest member's kind. Try removals alone, then allow unpowered player ships, then allow all movable ships.
+/// Each search considers at most MaxCut groups per cut. Both kinds of player ships go to the Hangar.
 /// Without a kind function every vertex is Remove: the SE-2483 search.
 ///
-/// Cost: O(N^2) gap tests to build the graph and at most Candidates x (MaxCut + 1) breadth-first searches.
+/// Cost: O(N^2) gap tests to build the graph and up to three bounded flow searches per candidate.
 /// PartitionManager runs it only for overloaded partitions and at most every partition.bridgeSeconds.
 /// </summary>
 internal static class PartitionBridges
@@ -34,6 +34,7 @@ internal static class PartitionBridges
     internal enum CutKind
     {
         Remove,
+        MoveUnpowered,
         Move,
         Fixed,
     }
@@ -52,14 +53,16 @@ internal static class PartitionBridges
     /// <param name="Cores">The heaviest member of the two cores the cut separates; empty without a cut.</param>
     /// <param name="Keep">Members and summed cost of the heaviest core's side after the removal.</param>
     /// <param name="Shed">Members and summed cost of everything else outside the cut.</param>
-    /// <param name="Move">SE-2484: the members of <paramref name="Members"/> in Move vertices (a player's groups),
+    /// <param name="Move">SE-2484: the members of <paramref name="Members"/> bound for Hangar, powered or unpowered,
     /// sorted; the rest of the cut is Remove. Empty when the cut needs no player's grid.</param>
+    /// <param name="Unpowered">The subset of Move to offer first when Hangar takes one group per pass.</param>
     internal sealed record Result(
         long[] Members,
         long[] Cores,
         (int Members, double CostUs) Keep,
         (int Members, double CostUs) Shed,
-        long[] Move
+        long[] Move,
+        long[] Unpowered
     );
 
     /// <param name="members">The partition's present members.</param>
@@ -156,7 +159,8 @@ internal static class PartitionBridges
                 t < 0 ? Array.Empty<long>() : new[] { heaviestMember[s], heaviestMember[t] },
                 kept,
                 shed,
-                Ids(cut.Where(v => kind[v] == CutKind.Move))
+                Ids(cut.Where(v => kind[v] is CutKind.MoveUnpowered or CutKind.Move)),
+                Ids(cut.Where(v => kind[v] == CutKind.MoveUnpowered))
             );
         }
 
@@ -165,6 +169,7 @@ internal static class PartitionBridges
             Array.Empty<long>(),
             (0, 0),
             (0, 0),
+            Array.Empty<long>(),
             Array.Empty<long>()
         );
         if (count == 0)
@@ -186,25 +191,31 @@ internal static class PartitionBridges
         if (adjacent[source].Count == count - 1)
             return none; // every vertex next to every other one
 
-        // Remove vertices only: each costs 1, the others cannot be cut. Then, without such a cut, the fewest vertices
-        // with Move ones allowed: a Remove vertex costs P and a Move one P + 1, so a cut of k <= MaxCut vertices costs
-        // between P k and (P + 1) k < P (k + 1), and of the cuts with the fewest vertices the one with the fewest
-        // Move vertices is the cheapest.
-        const int P = MaxCut + 1;
-        int[] removeOnly = kind.Select(k => k == CutKind.Remove ? 1 : Unbounded).ToArray();
-        int[] withMoves = kind.Select(k =>
-                k switch
-                {
-                    CutKind.Remove => P,
-                    CutKind.Move => P + 1,
-                    _ => Unbounded,
-                }
-            )
-            .ToArray();
-        return Best(removeOnly, MaxCut) ?? Best(withMoves, MaxCut * (P + 1)) ?? none;
+        // Search all core pairs before relaxing the power requirement. A smaller cut
+        // through a powered ship can otherwise hide a viable cut through several wrecks.
+        return Best(CutKind.Remove) ?? Best(CutKind.MoveUnpowered) ?? Best(CutKind.Move) ?? none;
 
-        Result Best(int[] capacity, long limit)
+        Result Best(CutKind allowed)
         {
+            if (!kind.Contains(allowed))
+                return null;
+            // For a core pair the three base-P digits count groups, powered moves
+            // and unpowered moves. No digit can carry within the group limit.
+            const int P = MaxCut + 1;
+            const int unit = P * P;
+            const int limit = MaxCut * (unit + P);
+            int[] capacity = kind.Select(k =>
+                    k > allowed
+                        ? Unbounded
+                        : k switch
+                        {
+                            CutKind.Remove => unit,
+                            CutKind.MoveUnpowered => unit + 1,
+                            CutKind.Move => unit + P,
+                            _ => Unbounded,
+                        }
+                )
+                .ToArray();
             Result best = null;
             double bestScore = 0;
             foreach (

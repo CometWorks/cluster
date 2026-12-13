@@ -169,6 +169,7 @@ Check(
 // SE-2484: kind-aware cuts. Clumps A and B joined by a chain of a player's drone, an NPC grid and another NPC grid. The
 // search takes the cut nearest the heaviest core, the drone, unless it knows the kinds.
 const PartitionBridges.CutKind R = PartitionBridges.CutKind.Remove,
+    U = PartitionBridges.CutKind.MoveUnpowered,
     M = PartitionBridges.CutKind.Move,
     F = PartitionBridges.CutKind.Fixed;
 List<Member> series = chain.Where(x => x.Id < 300).ToList();
@@ -194,6 +195,76 @@ Check(
         && removable.Move.Length == 0,
     $"kinds: without kinds the drone is the cut ({Ids(plain.Members)}), with them an NPC grid ({Ids(removable.Members)}, move {Ids(removable.Move)})"
 );
+
+// A single powered ship is a smaller cut than two parallel unpowered wrecks. Both
+// wrecks still belong to players, so both belong on the Hangar list.
+List<Member> wrecks = new(series) { new Member(503, 10500, 50, 0, 2000, 0) };
+PartitionBridges.Result WreckCut() =>
+    PartitionBridges.Find(wrecks, Cost, 4000, true, id => KindIn(kinds, id));
+kinds = new()
+{
+    [501] = M,
+    [500] = U,
+    [503] = U,
+    [502] = F,
+};
+var spared = WreckCut();
+Check(
+    spared.Members.SequenceEqual(new long[] { 500, 503 })
+        && spared.Move.SequenceEqual(spared.Members)
+        && spared.Shed.Members > 0,
+    $"power: move both wrecks and spare the powered ship (move {Ids(spared.Move)})"
+);
+kinds[503] = F;
+Check(
+    WreckCut().Move.SequenceEqual(new long[] { 501 }),
+    "power: a protected wreck forces the powered fallback"
+);
+kinds[503] = R;
+kinds[501] = R;
+var noMoves = WreckCut();
+Check(
+    noMoves.Move.Length == 0 && noMoves.Members.SequenceEqual(new long[] { 501 }),
+    "power: removal still beats a Hangar move"
+);
+
+// An attached powered grid makes the pair a powered move, even if its other member is dark.
+var attached = PartitionBridges.Find(
+    chain,
+    Cost,
+    4000,
+    false,
+    id =>
+        id switch
+        {
+            301 or 304 => U,
+            302 => M,
+            _ => F,
+        }
+);
+Check(attached.Move.SequenceEqual(new long[] { 304 }), "power: spare the partly powered group");
+
+// A powered link across both cores has to go. The second move can still spare another ship.
+var forced = new List<Member>(series) { new Member(504, 11000, 0, 0, 7000, 0) };
+var partial = PartitionBridges.Find(
+    forced,
+    Cost,
+    4000,
+    true,
+    id =>
+        id switch
+        {
+            501 or 504 => M,
+            500 => U,
+            _ => F,
+        }
+);
+Check(
+    partial.Move.SequenceEqual(new long[] { 500, 504 })
+        && partial.Unpowered.SequenceEqual(new long[] { 500 }),
+    $"power: only one powered move is needed (move {Ids(partial.Move)})"
+);
+
 kinds = new()
 {
     [500] = F,
