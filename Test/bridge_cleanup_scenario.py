@@ -4,9 +4,10 @@
 
 WA + node-1, no client. Five probe grids far out, in a row: A and A2 150 m apart, a bridge grid 2.6 km on, then B and
 B2. Gaps under the merge distance (3000 m) chain them into one partition, while A and B are 5.2 km apart. A and B spin,
-so their physics share makes them the measured cores. The player ship between them is dynamic. Once they are one partition,
-partition.oversizeMembers=3 puts it over the member cap, and the bridge grid is the cut at the 4000 m floor. The cap is
-off while grids join (SE-2389: no plain merge over the cap). Short timers:
+so their physics share makes them the measured cores. The player's bridge ship is dynamic. A2, B2 and the ownerless
+grids that later replace the ship are static. Once the five grids join, partition.oversizeMembers=3 puts the partition
+over the member cap. The bridge grid is the cut at the 4000 m floor. The cap is off while grids join (SE-2389).
+Short timers:
 partition.bridgeSeconds=1, bridge.triggerSeconds=2, bridge.removeSeconds=1. The balancer's saturated-node shed
 (SaturatedNodeLoad, SE-2388) is off: the cleanup acts on the node's own report, never through a balancer move.
 
@@ -26,7 +27,8 @@ The bridge grid's owner changes between the steps:
 6. an ownerless static grid where the bridge was: it chains them again, and goes too;
 7. the node trigger alone: no member or load threshold, the node's sim speed held at 0.5 (save-test override): the
    partition gets a "node" bridge and another such grid goes.
-8. Two player bases and a ship in series between spinning cores. Only the ship can move, whichever core is heavier.
+8. Two static player bases flank a dynamic ship between two spinning cores. The cut and the BridgeMoves slot must
+   both list only the ship.
 Prints a pass/fail line per check and the timings.
 """
 
