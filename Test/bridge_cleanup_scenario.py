@@ -451,11 +451,21 @@ def run(bench) -> None:
         gone is True and len(lines) == 1 and "(node," in lines[0],
         json.dumps([found, lines]),
     )
+    check_static_bases(bench, player["identityId"])
+    bench.exercised(
+        grids=grids,
+        removedSeconds=removed_after,
+        splitSeconds=split_after,
+        scrapSeconds=took,
+        nodeSeconds=node_took,
+    )
+
+
+def check_static_bases(bench, player_id: int) -> None:
     # With a base on either side of the ship, the nearest cut from either core
     # would take a base if the classifier treated all player grids as movable.
     bench.cluster.handover_config({"bridge.nodeSimSpeed": "0"})
     start = 40_000
-    player_id = player["identityId"]
     chain = [
         spawn(bench, start, None, core=True),
         spawn(bench, start + 2600, player_id),
@@ -465,36 +475,28 @@ def run(bench) -> None:
     ]
     if not _poll(lambda: row_with(bench, *chain), 60, 1):
         raise ClusterError("the chain of bases and ship never formed one partition")
-    bench.cluster.handover_config(cap)
+    bench.cluster.handover_config({"partition.oversizeMembers": "3"})
     ship = chain[2]
 
-    def ship_only():
+    # The first cut can precede the cost samples for the spinning cores.
+    # Wait for those cores and several publication passes before checking the cut.
+    def settled():
         report = (row_with(bench, *chain) or {}).get("bridge") or {}
-        return (
-            report
-            if report.get("move") == [ship]
-            and slots(bench, ship).get("moves") == [ship]
-            else None
-        )
+        if (
+            report.get("reason") == "members"
+            and report.get("overloadedS", 0) >= QUIET
+            and set(report.get("cores", [])) == {chain[0], chain[-1]}
+        ):
+            return report
 
-    selected = _poll(ship_only, 30, 1)
+    report = _poll(settled, 30, 1) or {}
+    moves = slots(bench, ship).get("moves")
     bench.check(
         "the cut and BridgeMoves slot select only the ship between the two bases",
-        selected is not None,
-        json.dumps(
-            {
-                "chain": chain,
-                "bridge": (row_with(bench, *chain) or {}).get("bridge"),
-                "slot": slots(bench, ship).get("moves"),
-            }
-        ),
-    )
-    bench.exercised(
-        grids=grids,
-        removedSeconds=removed_after,
-        splitSeconds=split_after,
-        scrapSeconds=took,
-        nodeSeconds=node_took,
+        report.get("members") == [ship]
+        and report.get("move") == [ship]
+        and moves == [ship],
+        json.dumps({"chain": chain, "bridge": report, "slot": moves}),
     )
 
 
