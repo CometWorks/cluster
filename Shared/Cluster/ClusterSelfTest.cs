@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Game.EntityComponents;
 using VRage.Game;
 using VRage.Network;
 using VRage.ObjectBuilders;
@@ -77,6 +78,7 @@ internal static partial class ClusterSelfTest
         ("census-same-lineage", CensusSameLineage),
         ("census-stale-copy", CensusStaleCopy),
         ("trash-grace-handover", TrashGraceHandover),
+        ("bridge-power", BridgePower),
         ("trash-remote-players", TrashRemotePlayers),
         ("character-reap-execution", CharacterReapExecution),
         ("ship-antenna-rule", ShipAntennaRule),
@@ -961,6 +963,29 @@ internal static partial class ClusterSelfTest
             ),
             "a controlling player was not counted"
         );
+    }
+
+    private static void BridgePower()
+    {
+        var distributor = new MyResourceDistributorComponent("bridge-power");
+        var hydrogen = MyResourceDistributorComponent.HydrogenId;
+        var oxygen = MyResourceDistributorComponent.OxygenId;
+        var electricity = MyResourceDistributorComponent.ElectricityId;
+        Assert(BridgeCleanup.Unpowered(distributor), "no resource types");
+        distributor.InitializeNewType(ref hydrogen);
+        distributor.InitializeNewType(ref oxygen);
+        Assert(BridgeCleanup.Unpowered(distributor), "two gas types without electricity");
+        distributor.InitializeNewType(ref electricity);
+        Assert(BridgeCleanup.Unpowered(distributor), "settled electricity without power");
+        var power = distributor.m_dataPerType[distributor.m_typeIdToIndex[electricity]];
+        power.ResourceState = VRage.MyResourceStateEnum.Ok;
+        Assert(!BridgeCleanup.Unpowered(distributor), "powered alongside two gas types");
+        power.ResourceState = VRage.MyResourceStateEnum.NoPower;
+        distributor.m_changedTypes.Add(electricity, 1);
+        Assert(!BridgeCleanup.Unpowered(distributor), "pending electricity must not favor a move");
+        distributor.m_changedTypes[electricity] = 0;
+        distributor.MarkForUpdate();
+        Assert(!BridgeCleanup.Unpowered(distributor), "pending distributor recalculation");
     }
 
     private static void TrashGraceHandover()

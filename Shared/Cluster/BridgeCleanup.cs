@@ -139,13 +139,11 @@ internal static class BridgeCleanup
         return NpcCensusService.KindOf(grid) switch
         {
             // Hangar stores the whole mechanical group. Cut elsewhere if even one member is static.
-            NpcCensusService.GridKind.Player when !ZoneEvacuateService.Anchored(grid) =>
-                grid.GridSystems.ResourceDistributor?.ResourceStateByType(
-                    MyResourceDistributorComponent.ElectricityId,
-                    withRecompute: false
-                ) == MyResourceStateEnum.NoPower
-                    ? PartitionBridges.CutKind.MoveUnpowered
-                    : PartitionBridges.CutKind.Move,
+            NpcCensusService.GridKind.Player when !ZoneEvacuateService.Anchored(grid) => Unpowered(
+                grid.GridSystems.ResourceDistributor
+            )
+                ? PartitionBridges.CutKind.MoveUnpowered
+                : PartitionBridges.CutKind.Move,
             NpcCensusService.GridKind.Npc => PartitionBridges.CutKind.Remove,
             NpcCensusService.GridKind.Unowned
                 when !grid.IsStatic || !UnvisitedNpcSweeper.KeptStatic(grid, keepBlocks) =>
@@ -154,6 +152,21 @@ internal static class BridgeCleanup
                 PartitionBridges.CutKind.Remove,
             _ => PartitionBridges.CutKind.Fixed,
         };
+    }
+
+    internal static bool Unpowered(MyResourceDistributorComponent distributor)
+    {
+        if (distributor == null || distributor.m_forceRecalculation)
+            return false;
+        // GetTypeIndex assumes the requested type exists, even on gas-only grids.
+        // Leave pending electricity updates to the game and treat them as unknown.
+        var electricity = MyResourceDistributorComponent.ElectricityId;
+        if (distributor.m_changedTypes.TryGetValue(electricity, out int pending) && pending > 0)
+            return false;
+        foreach (var data in distributor.m_dataPerType)
+            if (data.TypeId == electricity)
+                return !data.NeedsRecompute && data.ResourceState == MyResourceStateEnum.NoPower;
+        return true;
     }
 
     /// <summary>Every big owner is in a faction of <paramref name="tags"/> (OAB: a non-default NPC faction, so a Keep
