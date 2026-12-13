@@ -29,7 +29,7 @@ The bridge grid's owner changes between the steps:
    partition gets a "node" bridge and another such grid goes.
 8. Two static player bases flank a dynamic ship between two spinning cores. The cut and the BridgeMoves slot must
    both list only the ship.
-9. Two powered player ships flank an unpowered wreck. The Hangar list includes only the wreck from this chain,
+9. Two powered player ships flank an armor and cargo wreck with no power blocks. The Hangar list includes only the wreck,
    ahead of the powered ship from the first chain.
 Prints a pass/fail line per check and the timings.
 """
@@ -84,7 +84,7 @@ def spawn(
     if owner is not None:
         query += f"&npc=true&owner={owner}"
         if not powered:
-            query += "&charge=0&batteriesOff=true"
+            query += "&cargoOwner=true"
     return int(bench.cluster.node(NODE, "/trash-test-spawn?" + query, "POST")["grid"])
 
 

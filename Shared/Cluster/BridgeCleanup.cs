@@ -142,8 +142,7 @@ internal static class BridgeCleanup
             NpcCensusService.GridKind.Player when !ZoneEvacuateService.Anchored(grid) =>
                 grid.GridSystems.ResourceDistributor?.ResourceStateByType(
                     MyResourceDistributorComponent.ElectricityId,
-                    withRecompute: false,
-                    grid: grid
+                    withRecompute: false
                 ) == MyResourceStateEnum.NoPower
                     ? PartitionBridges.CutKind.MoveUnpowered
                     : PartitionBridges.CutKind.Move,

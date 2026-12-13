@@ -228,6 +228,32 @@ Check(
     "power: removal still beats a Hangar move"
 );
 
+// Each end has two links to the center. The left end is tried first, but the
+// equally useful split on the right spares a powered ship.
+var tied = PartitionBridges.Find(
+    new[]
+    {
+        At(1, 0),
+        At(2, -7000),
+        At(3, 7000),
+        At(4, -3500),
+        At(5, -3510),
+        At(6, 3500),
+        At(7, 3510),
+    },
+    id => id == 1 ? 100 : 1,
+    4000,
+    true,
+    id =>
+        id <= 3 ? F
+        : id == 7 ? U
+        : M
+);
+Check(
+    tied.Move.SequenceEqual(new long[] { 6, 7 }),
+    "power: fewer powered moves break a tie across core pairs"
+);
+
 // An attached powered grid makes the pair a powered move, even if its other member is dark.
 var attached = PartitionBridges.Find(
     chain,

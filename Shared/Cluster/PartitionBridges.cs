@@ -218,6 +218,7 @@ internal static class PartitionBridges
                 .ToArray();
             Result best = null;
             double bestScore = 0;
+            int bestPowered = 0;
             foreach (
                 int sink in byWeight
                     .Where(v => v != source && !adjacent[source].Contains(v))
@@ -234,14 +235,20 @@ internal static class PartitionBridges
                             ? Math.Min(found.Keep.Members, found.Shed.Members)
                             : Math.Min(found.Keep.CostUs, found.Shed.CostUs)
                     ) / cut.Count;
+                int powered = cut.Count(v => kind[v] == CutKind.Move);
                 if (
                     best == null
                     || score > bestScore
-                    || score == bestScore && found.Members.Length < best.Members.Length
+                    || score == bestScore
+                        && (
+                            powered < bestPowered
+                            || powered == bestPowered && found.Members.Length < best.Members.Length
+                        )
                 )
                 {
                     best = found;
                     bestScore = score;
+                    bestPowered = powered;
                 }
             }
             return best;
