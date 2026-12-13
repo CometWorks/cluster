@@ -22,7 +22,7 @@ namespace ClusterPlugin;
 /// members or <c>partition.bridgeLoadUs</c> measured sim-us/s, or every partition of more than two members while the node's sim
 /// speed (a ~30 s mean) is under <c>bridge.nodeSimSpeed</c>. The cut is kind-aware (<see cref="KindOf"/>): Remove
 /// members (NPC grids, ownerless grids, grids of a <c>bridge.removeFactions</c> faction such as OAB, which the NPC sweep
-/// keeps as a non-default faction), Move members (a player's grids, which the Octahedron plugin may move into the
+/// keeps as a non-default faction), Move members (player ships without a static grid in their mechanical group, which may go into the
 /// owner's Hangar) and Fixed members, which are never cut. A cut of Remove members only is taken whenever one exists.
 ///
 /// Every <c>bridge.removeSeconds</c>, for each partition this node owns that has been overloaded for
@@ -136,7 +136,9 @@ internal static class BridgeCleanup
             return PartitionBridges.CutKind.Fixed;
         return NpcCensusService.KindOf(grid) switch
         {
-            NpcCensusService.GridKind.Player => PartitionBridges.CutKind.Move,
+            // Hangar stores the whole mechanical group. Cut elsewhere if even one member is static.
+            NpcCensusService.GridKind.Player when !ZoneEvacuateService.Anchored(grid) =>
+                PartitionBridges.CutKind.Move,
             NpcCensusService.GridKind.Npc => PartitionBridges.CutKind.Remove,
             NpcCensusService.GridKind.Unowned
                 when !grid.IsStatic || !UnvisitedNpcSweeper.KeptStatic(grid, keepBlocks) =>

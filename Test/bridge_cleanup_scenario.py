@@ -4,7 +4,7 @@
 
 WA + node-1, no client. Five probe grids far out, in a row: A and A2 150 m apart, a bridge grid 2.6 km on, then B and
 B2. Gaps under the merge distance (3000 m) chain them into one partition, while A and B are 5.2 km apart. A and B spin,
-so their physics share makes them the measured cores; the rest are static. Once they are one partition,
+so their physics share makes them the measured cores. The player ship between them is dynamic. Once they are one partition,
 partition.oversizeMembers=3 puts it over the member cap, and the bridge grid is the cut at the 4000 m floor. The cap is
 off while grids join (SE-2389: no plain merge over the cap). Short timers:
 partition.bridgeSeconds=1, bridge.triggerSeconds=2, bridge.removeSeconds=1. The balancer's saturated-node shed
@@ -26,6 +26,7 @@ The bridge grid's owner changes between the steps:
 6. an ownerless static grid where the bridge was: it chains them again, and goes too;
 7. the node trigger alone: no member or load threshold, the node's sim speed held at 0.5 (save-test override): the
    partition gets a "node" bridge and another such grid goes.
+8. Two player bases and a ship in series between spinning cores. Only the ship can move, whichever core is heavier.
 Prints a pass/fail line per check and the timings.
 """
 
@@ -64,9 +65,11 @@ QUIET = (
 )
 
 
-def spawn(bench, x: float, owner: int | None, core: bool = False) -> int:
+def spawn(
+    bench, x: float, owner: int | None, core: bool = False, *, static: bool = True
+) -> int:
     query = f"x={X + x}&y=0&z=0&blocks=8" + (
-        "&static=false&spin=0.5" if core else "&static=true"
+        "&static=false&spin=0.5" if core else f"&static={str(static).lower()}"
     )
     if owner is not None:
         query += f"&npc=true&owner={owner}"
@@ -159,6 +162,7 @@ def run(bench) -> None:
             x,
             player["identityId"] if name == "bridge" else None,
             core=name in ("A", "B"),
+            static=name != "bridge",
         )
         for name, x in LAYOUT
     }
@@ -446,6 +450,44 @@ def run(bench) -> None:
         f"node sim speed 0.5: the scrap goes by the node trigger ({node_took} s)",
         gone is True and len(lines) == 1 and "(node," in lines[0],
         json.dumps([found, lines]),
+    )
+    # With a base on either side of the ship, the nearest cut from either core
+    # would take a base if the classifier treated all player grids as movable.
+    bench.cluster.handover_config({"bridge.nodeSimSpeed": "0"})
+    start = 40_000
+    player_id = player["identityId"]
+    chain = [
+        spawn(bench, start, None, core=True),
+        spawn(bench, start + 2600, player_id),
+        spawn(bench, start + 5200, player_id, static=False),
+        spawn(bench, start + 7800, player_id),
+        spawn(bench, start + 10400, None, core=True),
+    ]
+    if not _poll(lambda: row_with(bench, *chain), 60, 1):
+        raise ClusterError("the chain of bases and ship never formed one partition")
+    bench.cluster.handover_config(cap)
+    ship = chain[2]
+
+    def ship_only():
+        report = (row_with(bench, *chain) or {}).get("bridge") or {}
+        return (
+            report
+            if report.get("move") == [ship]
+            and slots(bench, ship).get("moves") == [ship]
+            else None
+        )
+
+    selected = _poll(ship_only, 30, 1)
+    bench.check(
+        "the cut and BridgeMoves slot select only the ship between the two bases",
+        selected is not None,
+        json.dumps(
+            {
+                "chain": chain,
+                "bridge": (row_with(bench, *chain) or {}).get("bridge"),
+                "slot": slots(bench, ship).get("moves"),
+            }
+        ),
     )
     bench.exercised(
         grids=grids,

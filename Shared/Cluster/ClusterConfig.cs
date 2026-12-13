@@ -243,7 +243,7 @@ public static class ClusterConfig
         ["partition.bridgeSeconds"] = "30",
         // SE-2484 (BridgeCleanup), under load: a partition over partition.oversizeMembers or partition.bridgeLoadUs, or
         // every partition of a node whose sim speed (a ~30 s mean) is under nodeSimSpeed (0 = never),
-        // gets a kind-aware bridge: Remove members (NPC, ownerless and removeFactions grids), Move members (a player's)
+        // gets a kind-aware bridge: Remove members (NPC, ownerless and removeFactions grids), Move members (unanchored player ships)
         // and members never cut. Once it has been overloaded for triggerSeconds, the node removes the physical groups of
         // its cut's Remove members every removeSeconds (0 = never), at most removeMaxGroups a pass (0 = no limit), the
         // longest unvisited first, each with a Grid Backups copy (needsBackup: none, no removal), and publishes the Move
