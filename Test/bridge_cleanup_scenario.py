@@ -4,9 +4,10 @@
 
 WA + node-1, no client. Five probe grids far out, in a row: A and A2 150 m apart, a bridge grid 2.6 km on, then B and
 B2. Gaps under the merge distance (3000 m) chain them into one partition, while A and B are 5.2 km apart. A and B spin,
-so their physics share makes them the measured cores; the rest are static. Once they are one partition,
-partition.oversizeMembers=3 puts it over the member cap, and the bridge grid is the cut at the 4000 m floor. The cap is
-off while grids join (SE-2389: no plain merge over the cap). Short timers:
+so their physics share makes them the measured cores. The player's bridge ship is dynamic. A2, B2 and the ownerless
+grids that later replace the ship are static. Once the five grids join, partition.oversizeMembers=3 puts the partition
+over the member cap. The bridge grid is the cut at the 4000 m floor. The cap is off while grids join (SE-2389).
+Short timers:
 partition.bridgeSeconds=1, bridge.triggerSeconds=2, bridge.removeSeconds=1. The balancer's saturated-node shed
 (SaturatedNodeLoad, SE-2388) is off: the cleanup acts on the node's own report, never through a balancer move.
 
@@ -26,6 +27,8 @@ The bridge grid's owner changes between the steps:
 6. an ownerless static grid where the bridge was: it chains them again, and goes too;
 7. the node trigger alone: no member or load threshold, the node's sim speed held at 0.5 (save-test override): the
    partition gets a "node" bridge and another such grid goes.
+8. Two static player bases flank a dynamic ship between two spinning cores. The cut and the BridgeMoves slot must
+   both list only the ship.
 Prints a pass/fail line per check and the timings.
 """
 
@@ -64,9 +67,11 @@ QUIET = (
 )
 
 
-def spawn(bench, x: float, owner: int | None, core: bool = False) -> int:
+def spawn(
+    bench, x: float, owner: int | None, core: bool = False, *, static: bool = True
+) -> int:
     query = f"x={X + x}&y=0&z=0&blocks=8" + (
-        "&static=false&spin=0.5" if core else "&static=true"
+        "&static=false&spin=0.5" if core else f"&static={str(static).lower()}"
     )
     if owner is not None:
         query += f"&npc=true&owner={owner}"
@@ -159,6 +164,7 @@ def run(bench) -> None:
             x,
             player["identityId"] if name == "bridge" else None,
             core=name in ("A", "B"),
+            static=name != "bridge",
         )
         for name, x in LAYOUT
     }
@@ -447,12 +453,52 @@ def run(bench) -> None:
         gone is True and len(lines) == 1 and "(node," in lines[0],
         json.dumps([found, lines]),
     )
+    check_static_bases(bench, player["identityId"])
     bench.exercised(
         grids=grids,
         removedSeconds=removed_after,
         splitSeconds=split_after,
         scrapSeconds=took,
         nodeSeconds=node_took,
+    )
+
+
+def check_static_bases(bench, player_id: int) -> None:
+    # With a base on either side of the ship, the nearest cut from either core
+    # would take a base if the classifier treated all player grids as movable.
+    bench.cluster.handover_config({"bridge.nodeSimSpeed": "0"})
+    start = 40_000
+    chain = [
+        spawn(bench, start, None, core=True),
+        spawn(bench, start + 2600, player_id),
+        spawn(bench, start + 5200, player_id, static=False),
+        spawn(bench, start + 7800, player_id),
+        spawn(bench, start + 10400, None, core=True),
+    ]
+    if not _poll(lambda: row_with(bench, *chain), 60, 1):
+        raise ClusterError("the chain of bases and ship never formed one partition")
+    bench.cluster.handover_config({"partition.oversizeMembers": "3"})
+    ship = chain[2]
+
+    # The first cut can precede the cost samples for the spinning cores.
+    # Wait for those cores and several publication passes before checking the cut.
+    def settled():
+        report = (row_with(bench, *chain) or {}).get("bridge") or {}
+        if (
+            report.get("reason") == "members"
+            and report.get("overloadedS", 0) >= QUIET
+            and set(report.get("cores", [])) == {chain[0], chain[-1]}
+        ):
+            return report
+
+    report = _poll(settled, 30, 1) or {}
+    moves = slots(bench, ship).get("moves")
+    bench.check(
+        "the cut and BridgeMoves slot select only the ship between the two bases",
+        report.get("members") == [ship]
+        and report.get("move") == [ship]
+        and moves == [ship],
+        json.dumps({"chain": chain, "bridge": report, "slot": moves}),
     )
 
 
