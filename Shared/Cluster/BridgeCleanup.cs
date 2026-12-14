@@ -321,7 +321,8 @@ internal static class BridgeCleanup
                 loaded.Add(partition);
             foreach (long id in bridge.Result.Move)
                 if (
-                    holders.TryGetValue(id, out ulong owner)
+                    !seen.Contains(id)
+                    && holders.TryGetValue(id, out ulong owner)
                     && owner == partition
                     && MyEntities.TryGetEntityById(id, out MyEntity entity)
                     && entity is MyCubeGrid grid
@@ -330,13 +331,12 @@ internal static class BridgeCleanup
                 {
                     MyCubeGrid main = MyGridPhysicalHierarchy.Static?.GetRoot(grid) ?? grid;
                     long root = main.EntityId;
-                    if (moves.ContainsKey(root))
-                        continue;
                     List<MyCubeGrid> members = MyCubeGridGroups.Static.Mechanical.GetGroupNodes(
                         main
                     );
                     if (
-                        !CleanupGroup.ForHangar(members)
+                        !members.Contains(grid)
+                        || !CleanupGroup.ForHangar(members)
                         || !Movable(classify(main))
                         || members.Any(g =>
                             !bridge.Result.Move.Contains(g.EntityId)
@@ -348,6 +348,8 @@ internal static class BridgeCleanup
                     )
                         continue;
                     moves[root] = new Offer(root, false, members.Select(g => g.EntityId).ToArray());
+                    // The physical hierarchy can still report separate roots for linked grids.
+                    seen.UnionWith(moves[root].Members);
                     if (bridge.Result.Unpowered.Contains(id))
                         unpowered.Add(root);
                 }

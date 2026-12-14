@@ -539,7 +539,8 @@ def run(bench) -> None:
         json.dumps([found, lines]),
     )
     bench.cluster.handover_config({"bridge.movePlayers": "true"})
-    ship = check_chain(bench, player["identityId"], 40_000, bases=True)
+    start = 40_000
+    ship = check_chain(bench, player["identityId"], start, bases=True)
     wreck = check_chain(bench, player["identityId"], 80_000, bases=False)
     moves = slots(bench, wreck).get("moves")
     bench.check(
@@ -555,8 +556,10 @@ def run(bench) -> None:
         priority["moves"] == [ship, wreck],
         json.dumps(priority),
     )
-    # Make the second grid a logical child first, then complete all three links.
-    child = spawn(bench, 40_000 + 2600 + 50, player["identityId"], static=False)
+    # Keep both members in the middle of the cut, clear of the two static bases.
+    child = spawn(bench, start + 5200 + 50, player["identityId"], static=False)
+    if not _poll(lambda: row_with(bench, ship, child), 30, 0.5):
+        raise ClusterError("the child never joined the ship's partition")
 
     linked = link(ship, child, "logical")
     bench.check("a physical subset cannot be removed", not linked["whole"])
@@ -569,29 +572,29 @@ def run(bench) -> None:
         "Hangar refuses a partial logical group",
         ship not in slots(bench, ship)["moves"],
     )
-    link(ship, child, "attach")
-    listed = _poll(
-        lambda: ship in slots(bench, ship)["moves"]
-        or child in slots(bench, ship)["moves"],
-        12,
-        0.5,
+    attached = link(ship, child, "attach")
+
+    def offered():
+        return {ship, child}.intersection(slots(bench, ship)["moves"])
+
+    listed = _poll(offered, 12, 0.5)
+    bench.check(
+        "a complete steady group gets exactly one offer",
+        attached["hangar"] and len(listed or []) == 1,
+        json.dumps({"group": attached, "offered": sorted(listed or [])}),
     )
-    bench.check("a complete steady group can be offered", bool(listed))
 
     def velocity(v, w):
         bench.cluster.node(
             NODE, f"/fast-test-velocity?entity={child}&vx={v}&vy=0&vz=0&wx={w}", "POST"
         )
 
-    def omitted():
-        return not {ship, child}.intersection(slots(bench, ship)["moves"])
-
     velocity(0.05, 0.001)
-    bench.check("a child below both thresholds is steady", not omitted())
+    bench.check("a child below both thresholds is steady", bool(offered()))
     velocity(0, 0.01)
-    bench.check("a child turning at 0.57 degrees/s protects the group", omitted())
+    bench.check("a child turning at 0.57 degrees/s protects the group", not offered())
     velocity(0.2, 0)
-    bench.check("a child moving at 0.2 m/s protects the group", omitted())
+    bench.check("a child moving at 0.2 m/s protects the group", not offered())
     velocity(0, 0)
     link(ship, child, "detach")
     bench.check(
