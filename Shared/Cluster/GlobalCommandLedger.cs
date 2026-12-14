@@ -109,12 +109,36 @@ internal static class GlobalCommandLedger
             Results[key] = new Stored(order = ++m_order, fingerprint, result);
             Pending.Remove(key);
             // ponytail: retain recent outcomes; move this table to durable transaction storage if 4096 live operations is insufficient.
-            while (Results.Count > MaxEntries)
-                Results.Remove(Results.MinBy(item => item.Value.Order).Key);
+            Trim();
             System.Threading.Monitor.PulseAll(Sync);
         }
         pending.SetResult(result);
         return result;
+    }
+
+    /// <summary>
+    /// SE-2499: results a pending replay still needs (an admitted contract settlement whose transition no node reported
+    /// ended, and its legs). Kept while older results are evicted, as long as the table has room for them.
+    /// </summary>
+    internal static Func<string, Guid, bool> Pinned;
+
+    // Under Sync. Oldest first, pinned results last; the table never holds more than MaxEntries, which a snapshot's
+    // reader (and an older build's) requires.
+    private static void Trim()
+    {
+        Func<string, Guid, bool> pinned = Pinned;
+        while (Results.Count > MaxEntries)
+        {
+            Key victim = Results
+                .MinBy(item =>
+                    (
+                        pinned != null && pinned(item.Key.Subsystem, item.Key.OperationId) ? 1 : 0,
+                        item.Value.Order
+                    )
+                )
+                .Key;
+            Results.Remove(victim);
+        }
     }
 
     private static GlobalCommandResult Conflict() =>
@@ -225,8 +249,7 @@ internal static class GlobalCommandLedger
                 System.Threading.Monitor.Wait(Sync);
             Results[new Key(subsystem, operationId)] = new Stored(order, fingerprint, result);
             m_order = Math.Max(m_order, order);
-            while (Results.Count > MaxEntries)
-                Results.Remove(Results.MinBy(item => item.Value.Order).Key);
+            Trim();
         }
     }
 

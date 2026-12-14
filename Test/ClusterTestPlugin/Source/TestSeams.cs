@@ -96,15 +96,25 @@ internal static class TestSeams
     public static void SetCorruptImportField(string field)
     {
         m_corruptImportField = field;
-        ClusterSeams.CorruptImportedDocument = field == null ? null : Perturb;
+        ArmImportGate();
     }
+
+    /// <summary>The gate calls <see cref="Perturb"/> while a corruption or a healthy-import hold is armed.</summary>
+    internal static void ArmImportGate() =>
+        ClusterSeams.CorruptImportedDocument =
+            m_corruptImportField == null && !m_holdHealthyImport ? null : Perturb;
 
     /// <summary>Runs inside the gate, on the already-normalised target document.</summary>
     private static void Perturb(XDocument target, List<string> residuals)
     {
         string field = m_corruptImportField;
         if (field == null)
+        {
+            // SE-2237: ?healthy=true holds a passing import too (P3-HND-CREW-DROP kills a rider inside the hold).
+            if (m_holdHealthyImport)
+                HoldImport();
             return;
+        }
         XElement victim = target
             .Root?.Descendants(field)
             .FirstOrDefault(element => !element.HasElements);
@@ -117,6 +127,9 @@ internal static class TestSeams
 
     /// <summary>Milliseconds /debug/hold-import keeps a corrupted import's entities before its discard, 0 = none.</summary>
     internal static volatile int m_holdImportMs;
+
+    /// <summary>SE-2237: the hold applies to an import that is not corrupted as well.</summary>
+    internal static volatile bool m_holdHealthyImport;
 
     /// <summary>How many imports the hold has held, for the route's answer.</summary>
     internal static int m_heldImports;

@@ -29,14 +29,10 @@ from pathlib import Path
 MODELS = Path(__file__).resolve().parent.parent
 HANDOVER = MODELS / "Handover"
 
-# Tried in this order. main first: most recorded builds are from before the fixes.
+# The fixes of SE-2235, SE-2362 and SE-2328 have no switch any more, so a recording of a build from
+# before them that shows a late import, a stale thaw or a late capture is UNSAFE or REJECTED.
 VARIANTS = [
-    ("main", dict(LateImportFence="FALSE", RecoverReleases="FALSE", CaptureFence="FALSE")),
-    ("PR 263", dict(LateImportFence="TRUE", RecoverReleases="FALSE", CaptureFence="FALSE")),
-    (
-        "PR 263 and PR 308",
-        dict(LateImportFence="TRUE", RecoverReleases="TRUE", CaptureFence="FALSE"),
-    ),
+    ("main", dict()),
 ]
 # MODELS_MAX_FAILURES caps the budget: a rejected trace without node logs takes hours at 2.
 FAILURE_BUDGETS = range(int(os.environ.get("MODELS_MAX_FAILURES", "2")) + 1)

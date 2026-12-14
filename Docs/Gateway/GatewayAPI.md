@@ -15,7 +15,7 @@ operator contract for Quasar and automation is `/admin/v1` — see `Docs/AdminAP
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /diag?depth=cluster|nodes|partitions|entities` | structured cluster snapshot; filters `node`, `partition`, `player`, `entity`, paging `limit`/`cursor`; `registry=summary` trims the registry section for pollers: `partitions` keeps only rows that are live, or retired but still Recovering or blocked, with `partitionCounts {total, retired, owned, offline, unowned}` beside it, and `entityIdRanges` is replaced by `entityIdRangeSummary {issued, firstIndex, lastIndex, byNode, current}` (current = ranges of the registered node incarnations). w32: 34.7 MB -> see T-0227. Every registry row is listed; a stopped node's row (Empty or Dead) is `stale` with `section: null` and is never queried, since its port slot may serve another node by now (T-0320) |
-| `POST /handover?partition=P&target=NODE` | move a partition to a node |
+| `POST /handover?source=CTRL&target=CTRL&backend=EP&partition=P` | move a partition between nodes, named by their control endpoints; optional `clientless`, `pauseAfterCapture`, `client`. `drain=true` says the move is part of draining `source`: the node is then marked as a drain source for 90 s after each such move, which pauses balancing ("node rotation in flight (drain source node-N)") and drops balance pins into it (T-0235). A mark refreshed for more than 10 minutes in a row stops pausing balancing and logs a WARNING once. Without `drain=true` a move marks nothing (SE-2199) |
 | `GET /handover/paused` / `POST /handover/release` | inspect / release a paused handover (test hook) |
 | `POST /switch` | switch a client's route to its partition's current owner |
 | `POST /close-node?node=N` | drain and close a node through the registry |
@@ -32,6 +32,9 @@ operator contract for Quasar and automation is `/admin/v1` — see `Docs/AdminAP
 State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
 
 - **Nodes**: `GET|POST /registry/nodes`, `POST /registry/nodes/heartbeat`,
+  `GET /registry/nodes/member` (200 while a node epoch is Active or draining, 409 once it is not: the
+  storage service's question before a node's write, SE-2446; the answer carries the lease time as
+  `X-Lease-Ttl-Seconds`),
   `POST /registry/nodes/close`, `POST /registry/nodes/empty`, `GET|POST /registry/node-plan`,
   `POST /registry/executors/heartbeat`
 - **Online node scaling** (T-0312, NodeScaling.md; DEPRECATED by node control, T-0320 NodeControl.md and the
@@ -54,11 +57,13 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   or at the least-loaded serving node). `/registry/partitions` rows carry `Offline`; `/registry/status`
   carries `offlinePartitions`.
 - **Offline grids** (SE-810): `GET /registry/partitions/offline/grids[?owner=<identityId>]` answers
-  `{unknown, grids: [{partition, offlineAt, grid: {id, n, l, s, b, x, y, z, o, m, g, mg, f, p, t, u}}]}`: every grid of the offline
+  `{unknown, grids: [{partition, offlineAt, grid: {id, n, l, s, b, x, y, z, o, m, g, mg, f, p, t, u, sz}}]}`: every grid of the offline
   partitions, or those with that big owner, as it was at the freeze (name, large, static, blocks, position, big owners,
   mass of its blocks in kg without cargo or tank fill, physical group (connectors and landing gear too) and mechanical group (rotors, pistons and hinges: one ship, SE-2492), each its smallest entity id, a functional terminal block, a working power source, a registered
-  station), without loading anything. A row read back from a Final has no m, g, mg, f, p or t: unknown, not false. `OfflineRequest.Grids` carries them in; they stay out of the proxy table. `unknown` counts the rows
-  whose grids aren't known yet: they went offline from a node that predates the field. The nodes fill those in from
+  station, the block-limit usage per builder (SE-2021) and the safe zone blocks whose zone was on, `{i, o, b}` = block, owner,
+  builder (SE-2477)), without loading anything. A row read back from a Final has no m, g, mg, f, p or t: unknown, not false. `OfflineRequest.Grids` carries them in; they stay out of the proxy table, which carries each row's usage summed per builder (`Usage`) and its zones (`SafeZones`) for the World Authority, null while any grid lacks them. `unknown` counts the rows
+  whose grids aren't known yet: they went offline from a node that predates the field. A row whose grids lack `u` or `sz`
+  is listed as missing too, and the Final fills in only those. The nodes fill those in from
   the Final, one row per node every `offline.gridBackfillSeconds`, with `GET .../grids/missing?after=&limit=` and `POST .../grids`.
   A row a load has claimed is listed until it drops, so prefer what the nodes report for the same id.
 - **Voxel reset occupancy** (SE-1595): `GET /registry/voxel-reset-occupancy` answers
@@ -75,6 +80,9 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   cube of each voxel storage (an asteroid resets whole, a planet by 64 m cubes). The World Authority posts the same
   shape from its ledger (`POST`, merged by the newest value) after its resets and every `voxelReset.statusSeconds`, so
   a restarted Gateway is refilled within that time. The NPC miners read it to go back to an asteroid that grew back.
+  The World Authority and nodes remove content and material edits so the generator supplies the terrain and ore.
+  When the World Authority loads a version 1 `voxel/reset/ledger.json`, it queues previously reset cubes for one
+  more pass under the same age and proximity rules. Version 2 keeps any unfinished work in `edits` across restarts.
 - **NPC census** (#1354): `GET /registry/npc-census` answers `{ageSeconds, online, offline, grids: [{id, x, y, z, u}]}`:
   the NPC grids (a mechanical-hierarchy root grid whose big owners are all NPC identities) of the last complete
   report pass (each partition row's `npc`) plus those an offline partition's row kept from its offer (`OfflineRequest.Npc`),
@@ -120,12 +128,24 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
 - **Clients & world state**: `GET /registry/topology`, `GET /registry/client-routes`,
   `GET|POST /registry/character-homes`, `GET|POST /registry/pull-demands`,
   `POST /registry/pod-placement`, `POST /registry/respawns/switch`,
-  `GET|POST /registry/teleport-intents`, `GET|POST /registry/voxel-bases`,
+  `GET|POST /registry/teleport-intents`, `GET /registry/lobby-landing`, `GET|POST /registry/voxel-bases`,
   `GET|POST /registry/voxel-journals`, `GET|POST /registry/voxel-replicas`,
   `GET /registry/world-authority`
 - **Steam ownership** (SE-1158): `POST /registry/steam/skins` takes `{userId, data}`, the inventory blob a client sends its
   node (base64), and answers `{skins}`, the armor and block skins Steam says are in it. Only for a player the Steam
   frontend admitted; 503 without a Steam frontend, 422 when Steam refuses the blob.
+
+### Reporting voxel progress
+
+A regular node sends one `POST /registry/voxel-replicas?node=NODE&epoch=EPOCH` per pass
+with changes. The JSON body maps each storage name to its last applied sequence.
+The response gives the number of rows in `Count`. An empty batch, a negative sequence,
+a stale epoch or a row moving backward within the epoch rejects the entire report.
+
+A node leaves a storage out while replaying it or waiting for the write that supersedes
+a skipped range. The World Authority uses each active replica's reported sequence as a
+limit on how far it can truncate the journal. Older nodes can still send one row with
+`storage` and `applied` in the query string and an empty body.
 
 ## Self test
 

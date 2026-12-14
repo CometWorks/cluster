@@ -110,6 +110,50 @@ class Fixture(unittest.TestCase):
         return cluster.Cluster(config)
 
 
+class WarmUpSeedTest(Fixture):
+    """SE-2513: the warm-up node gets the host's hub snapshot when it has no hub list of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.instance = self.make(regular=1, spares=0)
+        self.wa = next(node for node in self.instance.config.nodes if node.role == "WA")
+        self.node = next(node for node in self.instance.config.nodes if node.role != "WA")
+        self.staged = Path(self.temporary.name) / "prewarm/Sources"
+        (self.staged / "Hubs").mkdir(parents=True)
+        (self.staged / "sources.xml").write_text("<Sources/>")
+        (self.staged / "Hubs/StarCpt-PluginHub.bin").write_text("staged")
+        for name, value in {"_write_magnetar_config": lambda node: [], "start_node": lambda *a, **k: None,
+                            "wait_node_log": lambda *a, **k: "", "_report_plugin_failures": lambda node: []}.items():
+            patcher = patch.object(self.instance, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def hub(self, node) -> Path:
+        return self.instance.config.magnetar_config(node) / "Sources/Hubs/StarCpt-PluginHub.bin"
+
+    def test_a_fresh_warm_up_node_is_seeded_from_the_staged_snapshot(self):
+        # node-1 has a sources.xml (every prepared node has) but no hub list: it is not a source.
+        (self.instance.config.magnetar_config(self.node) / "Sources").mkdir(parents=True)
+        (self.instance.config.magnetar_config(self.node) / "Sources/sources.xml").write_text("<Sources/>")
+        with patch.dict(os.environ, {"CLUSTER_PREWARM_SOURCES": str(self.staged)}):
+            self.instance._warm_up(self.wa)
+        self.assertEqual(self.hub(self.wa).read_text(), "staged")
+
+    def test_a_warm_up_node_with_its_own_hub_list_keeps_it(self):
+        self.hub(self.wa).parent.mkdir(parents=True)
+        self.hub(self.wa).write_text("own")
+        with patch.dict(os.environ, {"CLUSTER_PREWARM_SOURCES": str(self.staged)}):
+            self.instance._warm_up(self.wa)
+        self.assertEqual(self.hub(self.wa).read_text(), "own")
+
+    def test_no_snapshot_anywhere_is_said(self):
+        with patch.dict(os.environ, {"CLUSTER_PREWARM_SOURCES": ""}), \
+                patch("builtins.print") as printed:
+            self.instance._warm_up(self.wa)
+        self.assertFalse(self.hub(self.wa).exists())
+        self.assertTrue(any("no hub snapshot on this host" in str(call) for call in printed.call_args_list))
+
+
 class HostsFileTest(Fixture):
     def test_parse_file_and_request_body(self):
         text = json.dumps({"version": 1, "gateway": HERE, "worldAuthority": HERE,
@@ -373,6 +417,22 @@ class ActualizerTest(Fixture):
         self.instance.actualize_step()           # back above both floors
         self.assertEqual(self.started, ["node-7"])
 
+    def test_a_launch_counts_the_size_of_the_node_it_starts(self):
+        # SE-2590: 18 GB available over a 16 GB floor passed, and the new node took the host under once it
+        # loaded; a guard stopping the youngest node then freed room for the next start, round after round.
+        self.registry.routes[("GET", "/admin/v1/node-control")] = envelope(
+            {"hosts": [host_view(ram=16 * 1024, disk=50 * 1024)], "nodes": []})
+        self.plan = [slot("node-7")]
+        with patch.object(self.instance, "_memory_available_mb", lambda: 18 * 1024), \
+                patch.object(self.instance, "_node_rss_mb", lambda: 5 * 1024, create=True):
+            summary = self.instance.actualize_step()
+        self.assertEqual((self.started, summary["refused"]), ([], ["node-7"]))
+        self.assertIn("5120 MB for the new node", self.observations()[-1]["failure"])
+        with patch.object(self.instance, "_memory_available_mb", lambda: 22 * 1024), \
+                patch.object(self.instance, "_node_rss_mb", lambda: 5 * 1024, create=True):
+            self.instance.actualize_step()
+        self.assertEqual(self.started, ["node-7"])
+
     def test_spawn_false_starts_nothing_but_still_stops(self):
         self.running.add("node-5")
         self.plan = [slot("node-7"), slot("node-5", desired=2, incumbent=2)]
@@ -403,6 +463,7 @@ class StartTest(Fixture):
     def start(self, instance):
         calls = []
         with patch.object(cluster, "RELAY", "internal"), patch.object(instance, "require_plugin_sdk"), \
+                patch.object(instance, "_start_storage"), \
                 patch.object(instance, "require_clean_run_root"), patch.object(instance, "_gateway_env", return_value={}), \
                 patch.object(instance, "_spawn", lambda name, argv, env, cwd=None: calls.append(("spawn", name))), \
                 patch.object(instance, "_warm_up", lambda warm: calls.append(("warm", warm.node_id))), \
@@ -457,7 +518,7 @@ class StartTest(Fixture):
     def test_an_explicit_node_selection_keeps_the_positional_start(self):
         instance = self.make(regular=2, spares=0)
         calls = []
-        with patch.object(cluster, "RELAY", "internal"), patch.object(instance, "require_plugin_sdk"), \
+        with patch.object(cluster, "RELAY", "internal"), patch.object(instance, "_start_storage"), patch.object(instance, "require_plugin_sdk"), \
                 patch.object(instance, "require_clean_run_root"), patch.object(instance, "_gateway_env", return_value={}), \
                 patch.object(instance, "_spawn", lambda *a, **k: None), \
                 patch.object(instance, "start_node", lambda node_id, allow_update=False: calls.append(node_id)):

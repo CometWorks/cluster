@@ -5,13 +5,20 @@ using ClusterPlugin;
 namespace ClusterTestPlugin;
 
 /// <summary>
-/// SE-2483: the per-grid cost and bridge slots as the Octahedron plugin reads them, through the AppDomain, with no
+/// SE-2483: the per-grid cost and bridge slots as the Octahedron plugin reads them, and (SE-2484) the bridge moves and a
+/// stand-in for the Octahedron plugin's BeforeBridgeRemove hook, through the AppDomain, with no
 /// reference to the cluster assembly.
 /// </summary>
 internal static class GridCostRoutes
 {
     private const string GridCostSlot = "CometWorks.Cluster.GridCost.v1";
     private const string BridgesSlot = "CometWorks.Cluster.Bridges.v1";
+    private const string MovesSlot = "CometWorks.Cluster.BridgeMoves.v1";
+    private const string BeforeRemoveSlot = "CometWorks.Cluster.BeforeBridgeRemove.v1";
+
+    // SE-2484: the BeforeBridgeRemove calls since the hook was installed: the ids, and whether each grid was still there.
+    private static readonly System.Collections.Concurrent.ConcurrentQueue<object> m_removeCalls =
+        new();
 
     public static void Register()
     {
@@ -27,6 +34,7 @@ internal static class GridCostRoutes
                     .ToArray();
                 var cost = AppDomain.CurrentDomain.GetData(GridCostSlot) as Func<long, double>;
                 var bridges = AppDomain.CurrentDomain.GetData(BridgesSlot) as Func<long[]>;
+                var moves = AppDomain.CurrentDomain.GetData(MovesSlot) as Func<long[]>;
                 TestRoutes.Json(
                     context,
                     200,
@@ -36,10 +44,45 @@ internal static class GridCostRoutes
                             published = cost != null && bridges != null,
                             cost = entities.ToDictionary(x => x.ToString(), x => cost?.Invoke(x)),
                             bridges = bridges?.Invoke(),
+                            moves = moves?.Invoke(),
                         }
                     )
                 );
             }
+        );
+        // POST /test-bridge-hook - SE-2484: installs a BeforeBridgeRemove.v1 hook that records its calls, as the Octahedron
+        // plugin installs its payment; GET returns the calls.
+        TestRoutes.Add(
+            "POST",
+            "/test-bridge-hook",
+            context =>
+            {
+                AppDomain.CurrentDomain.SetData(
+                    BeforeRemoveSlot,
+                    (Action<long[]>)(
+                        ids =>
+                            m_removeCalls.Enqueue(
+                                new
+                                {
+                                    ids,
+                                    present = ids.Select(id =>
+                                            Sandbox.Game.Entities.MyEntities.TryGetEntityById(
+                                                id,
+                                                out VRage.Game.Entity.MyEntity entity
+                                            ) && !entity.MarkedForClose
+                                        )
+                                        .ToArray(),
+                                }
+                            )
+                    )
+                );
+                TestRoutes.Json(context, 200, new { installed = true });
+            }
+        );
+        TestRoutes.Add(
+            "GET",
+            "/test-bridge-hook",
+            context => TestRoutes.Json(context, 200, new { calls = m_removeCalls.ToArray() })
         );
         // GET /test-grid-ticks?grid= - the SimCostTicks of a grid and of its blocks by type, and whether the timing
         // wrappers are on: where a grid's update time is charged.

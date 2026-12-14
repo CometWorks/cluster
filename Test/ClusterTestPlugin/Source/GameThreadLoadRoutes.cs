@@ -19,6 +19,18 @@ internal static class GameThreadLoadRoutes
 
     public static void Register()
     {
+        // SE-2727: CLUSTER_TEST_GAME_THREAD_LOAD_MS loads the frames from the node's start, before any route can reach
+        // it: a fresh node's catch-up on a busy host (about 250 ms frames on the live US region host).
+        if (
+            int.TryParse(
+                Environment.GetEnvironmentVariable("CLUSTER_TEST_GAME_THREAD_LOAD_MS"),
+                out int startMs
+            ) && startMs is > 0 and <= 1000
+        )
+        {
+            m_perFrameMs = startMs;
+            Plugin.Log($"game-thread-load ms={startMs} per frame from the start (SE-2727)");
+        }
         // POST /test-game-thread-load?ms= - sleep `ms` in every frame from now on; 0 stops it.
         TestRoutes.Add(
             "POST",

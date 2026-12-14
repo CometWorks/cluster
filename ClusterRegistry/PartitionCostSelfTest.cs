@@ -19,7 +19,7 @@ internal static partial class SelfTest
             "{\"syncDistance\":3000,\"margin\":1000,\"evaluatedAt\":1,\"partitions\":["
             + "{\"id\":153666,\"memberCount\":224,\"anchored\":false,\"sphere\":{\"x\":0,\"y\":0,\"z\":0,\"radius\":16100},\"maxMemberSpeed\":0,\"clients\":[],\"simLoadUs\":564198,"
             + "\"cost\":[{\"id\":72057621233903204,\"us\":41250},{\"id\":5,\"us\":3}],"
-            + "\"bridge\":{\"reason\":\"members\",\"cutDistance\":4000,\"members\":[72057619841412894,72057620109864860],\"cores\":[72057621233903204,72057619673757237],\"keep\":{\"members\":171,\"us\":512000},\"shed\":{\"members\":51,\"us\":30100},\"ageS\":12.5}},"
+            + "\"bridge\":{\"reason\":\"members\",\"cutDistance\":4000,\"members\":[72057619841412894,72057620109864860],\"cores\":[72057621233903204,72057619673757237],\"keep\":{\"members\":171,\"us\":512000},\"shed\":{\"members\":51,\"us\":30100},\"ageS\":12.5,\"move\":[72057620109864860],\"overloadedS\":301.5}},"
             + "{\"id\":8,\"memberCount\":1,\"anchored\":false,\"sphere\":{\"x\":0,\"y\":0,\"z\":0,\"radius\":10},\"maxMemberSpeed\":0,\"clients\":[],\"cost\":[],\"bridge\":null},"
             + "{\"id\":9,\"memberCount\":1,\"anchored\":false,\"sphere\":{\"x\":0,\"y\":0,\"z\":0,\"radius\":10},\"maxMemberSpeed\":0,\"clients\":[]}]}";
         PartitionReport parsed = JsonSerializer.Deserialize<PartitionReport>(report)!;
@@ -38,6 +38,8 @@ internal static partial class SelfTest
                     Keep: { Members: 171, Us: 512000 },
                     Shed: { Members: 51, Us: 30100 },
                     AgeS: 12.5,
+                    Move: [72057620109864860],
+                    OverloadedS: 301.5,
                 },
             "the bridge binds"
         );

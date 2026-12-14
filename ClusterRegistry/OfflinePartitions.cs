@@ -67,6 +67,11 @@ internal sealed class OfflinePartition
     /// ledger. Only in the table the nodes poll, never stored: null in the registry state, and in the table while not known.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OfflineUsage[]? Usage { get; set; }
+
+    /// <summary>SE-2477: the grids' safe zones that were on (<see cref="OfflineSafeZone.All"/>), for the World Authority's safe
+    /// zone ledger. Like <see cref="Usage"/>, only in the table the nodes poll.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OfflineSafeZone[]? SafeZones { get; set; }
 }
 
 internal sealed record OfflineRequest(
@@ -191,10 +196,13 @@ internal sealed partial class GatewayRegistry
                     && existing.OfflineBy == request.Node
                 )
                     return existing;
-                throw new RegistryConflictException(
+                throw new OfflineOwnerLostException(
                     $"Partition {request.Partition} is already offline with save {Key(existing.Save)}"
                 );
             }
+            // SE-2338: before the node's own state. Whatever else is wrong, an offer from a node that is not the owner
+            // must say so, or the node thaws a copy the registry has handed to someone else.
+            PartitionOwnership owner = RequireOfferOwnerLocked(request);
             if (request.Drain)
             {
                 NodeRegistration drainer = RequireNode(request.Node, request.Epoch);
@@ -208,12 +216,6 @@ internal sealed partial class GatewayRegistry
             }
             else
                 RequireRegularActiveNode(request.Node, request.Epoch);
-            PartitionOwnership owner = RequireOwner(
-                request.Partition,
-                request.Node,
-                request.Epoch,
-                request.Generation
-            );
             if (IsRetired(request.Partition))
                 throw new RegistryConflictException($"Partition {request.Partition} is retired");
             if (
@@ -294,6 +296,41 @@ internal sealed partial class GatewayRegistry
             Persist();
             return row;
         }
+    }
+
+    /// <summary>
+    /// SE-2338: refuses an offer from a node that is not the partition's owner at the offer's generation with
+    /// <see cref="OfflineOwnerLostException"/>. The offer route asks this first, before its own refusals (the lobby,
+    /// a routed client, remote use, the geometry), which the owner answers with a thaw. A retry of a commit whose
+    /// answer was lost passes: the route answers it from the row.
+    /// </summary>
+    public void RequireOfferOwner(OfflineRequest request)
+    {
+        lock (_lock)
+        {
+            if (
+                _state.OfflinePartitions.TryGetValue(request.Partition, out OfflinePartition? row)
+                && row.Save == new SaveId(request.Partition, request.Generation, request.Sequence)
+                && row.OfflineBy == request.Node
+            )
+                return;
+            RequireOfferOwnerLocked(request);
+        }
+    }
+
+    private PartitionOwnership RequireOfferOwnerLocked(OfflineRequest request)
+    {
+        if (
+            !_state.Partitions.TryGetValue(request.Partition, out PartitionOwnership? owner)
+            || owner.Node != request.Node
+            || owner.Epoch != request.Epoch
+            || owner.Generation != request.Generation
+        )
+            throw new OfflineOwnerLostException(
+                $"Partition {request.Partition} ownership is fenced: {request.Node} epoch {request.Epoch} generation "
+                    + $"{request.Generation} is not its owner"
+            );
+        return owner;
     }
 
     private readonly object _offlineCommitLock = new();
@@ -717,6 +754,7 @@ internal sealed partial class GatewayRegistry
             Npc = row.Npc,
             Encounters = row.Encounters,
             Usage = OfflineUsage.Total(row.Grids),
+            SafeZones = OfflineSafeZone.All(row.Grids),
         };
 }
 
@@ -1179,6 +1217,8 @@ internal sealed partial class DirectGateway
                 WriteJson(context, 200, done);
                 return;
             }
+            // SE-2338: a node that is not the owner hears that first, whatever else would refuse the offer.
+            _registry.RequireOfferOwner(request);
             // T-0237: a cluster stop takes every partition offline a node offers (it keeps back what a plugin
             // keeps online, SE-904), so the next start loads only those and each other partition comes back
             // only on demand (a join, an approach, a spawn). Clients are already

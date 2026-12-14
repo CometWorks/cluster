@@ -25,6 +25,20 @@ faction the node already had (`KeepObjects`, SE-2006) and then points every zone
 (`SafeZoneFactions.Rebind`), for a faction that is new to the node. A faction id the node cannot
 resolve yet stays with the zone and its builder, and joins the list when the faction arrives.
 
+## Counting zones over the cluster
+
+`SafeZoneLedgerService` lists every safe zone block whose zone is on, for a plugin that caps them per player or
+faction (Octahedron, SE-2477). A zone is on while its block has one (`SafeZoneEntityId`), activating or waiting for
+power included; admin zones are left out. Each regular node reports its zones once a second, `{i, o, b}` = block,
+owner and builder. The World Authority adds the zones the offline partitions had on at their freeze (the offline row's
+`SafeZones`, from each grid's `sz`) under the origin `offline:partitions`, and replicates the merge like the PCU
+ledger.
+
+A plugin reads it by reflection: `Remote()` gives the zones at the other nodes and offline, once per block, and
+`Known` is false on a node that has no merge yet. It counts its own node's zones live. A zone two nodes report
+during a handover, or a node and an offline row while a partition loads, counts once. The merge can be a report
+cycle late, so a zone switched on at another node in the last second or two may be missing.
+
 ## Log lines
 
 All are written by the node that holds the block, to its game log and its console.
@@ -41,4 +55,4 @@ A `drift` line means something other than a player changed the zone: a cluster o
 updates zones directly. `factionObjects: stale` in `fields` means the faction list holds objects the faction
 collection no longer has, which is what a missed rebind looks like.
 
-The regression test is `P3-BLK-05` in `Test/scenarios_blocks.py`.
+The regression test is `P3-BLK-05` in `Test/scenarios_blocks.py`. The ledger's is `OFF-SZ` in `Test/scenarios_offline.py`.

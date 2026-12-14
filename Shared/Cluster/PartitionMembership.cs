@@ -283,6 +283,14 @@ internal sealed class PartitionMembership
     /// base with no wide gap stays whole at any cut. The node sets it per pass from partition.oversizeMembers; 0 (the
     /// default here) = off, the pass is exactly what it was.
     /// </summary>
+    /// <remarks>
+    /// SE-2389: the cap also holds the other way. A plain merge or a transfer whose result would hold more than this many
+    /// members is refused (<see cref="OverCap"/>); only an atomic link or touching members still join such a layout. The
+    /// floor leaves a band of only partition.margin over D, and the drones and NPC ships around a 190-member base crossed it
+    /// both ways: merged at 2990 m, cut off again at 4010 m, about 4 times a minute (AS2-BunkHouse 2026-12-05, the Kosher
+    /// Moon base 2026-12-07). A refused pair stays two layouts; the gateway keeps them on one node while they are inside its
+    /// co-location envelope, which is the floor.
+    /// </remarks>
     public int OversizeMembers;
 
     /// <summary>#1300: the shortest cut of an oversized layout, in metres; the node passes D + partition.margin, the
@@ -445,7 +453,8 @@ internal sealed class PartitionMembership
         return due;
     }
 
-    /// <summary>Merges the last pass refused because only a travelling contact piece joined the two layouts.</summary>
+    /// <summary>Merges the last pass refused because only a travelling contact piece joined the two layouts, or (SE-2389)
+    /// because the result would be over <see cref="OversizeMembers"/>.</summary>
     public int RefusedMerges { get; private set; }
 
     /// <summary>T-0353: what the last pass adopted while <see cref="HoldAdoptionLocked"/> was set (entity, layout, gap in m) - the caller logs it.</summary>
@@ -1240,6 +1249,7 @@ internal sealed class PartitionMembership
                 holdoff = m_siblings;
         }
         HashSet<(ulong, ulong)> heldThisPass = null;
+        HashSet<(ulong, ulong)> overCap = null;
         while (true)
         {
             Layout[] ordered = m_layouts.OrderBy(x => x.Id).ToArray();
@@ -1285,6 +1295,12 @@ internal sealed class PartitionMembership
                     double gap = a.Members.Min(x => b.Members.Min(y => Gap(byId[x], byId[y])));
                     if (!atomic && !(gap < mergeDistance))
                         continue;
+                    // SE-2389: never a plain merge over the oversize cap (see OversizeMembers).
+                    if (!atomic && gap > 0 && OverCap(a.Members.Length + b.Members.Length))
+                    {
+                        (overCap ??= new HashSet<(ulong, ulong)>()).Add(PairKey(a.Id, b.Id));
+                        continue;
+                    }
                     if (!atomic && refused.Contains((a.Id, b.Id)))
                         continue;
                     // T-0339 (merge hold-off): two outputs of a recent split, not touching or linked, and not under D/2 apart:
@@ -1378,6 +1394,7 @@ internal sealed class PartitionMembership
             );
         }
         HeldMerges = heldThisPass?.Count ?? 0;
+        RefusedMerges += overCap?.Count ?? 0;
         m_layouts.Sort((a, b) => a.Id.CompareTo(b.Id));
         return changes.ToArray();
     }
@@ -1464,6 +1481,8 @@ internal sealed class PartitionMembership
                 : hasFast(layout) ? "fast"
                 : !linked && !(now - source.CreatedAt >= 10 && now - layout.CreatedAt >= 10) ? "age"
                 : !linked && !(nearest < reach) ? "reach"
+                : !linked && nearest > 0 && OverCap(layout.Members.Length + piece.Length)
+                    ? "oversize"
                 : CoreMerge
                 && !linked
                 && nearest > 0
@@ -1523,6 +1542,9 @@ internal sealed class PartitionMembership
                 if (byId.TryGetValue(other, out Member far))
                     nearest = Math.Min(nearest, Gap(member, far));
             if (!linked && !(nearest < reach))
+                continue;
+            // SE-2389: never a transfer over the oversize cap (see OversizeMembers).
+            if (!linked && nearest > 0 && OverCap(layout.Members.Length + piece.Length))
                 continue;
             if (
                 CoreMerge
@@ -1864,19 +1886,21 @@ internal sealed class PartitionMembership
         return !coreSeen;
     }
 
+    /// <summary>#1300: a layout of <paramref name="members"/> members is over the cap of a working oversize split (a cap, and
+    /// a floor between D and the split distance). SE-2389: no plain merge or transfer makes one.</summary>
+    private bool OverCap(int members) =>
+        OversizeMembers > 0
+        && members > OversizeMembers
+        && OversizeSplitFloor > m_distance
+        && OversizeSplitFloor < m_distance + 2 * m_margin;
+
     /// <summary>The groups the split pass cuts <paramref name="members"/> into and the distance they are apart: the split
     /// distance, or for an oversized layout the first shorter cut that fits (#1300, <see cref="OversizeMembers"/>).</summary>
     private (long[][] Parts, double At) SplitGroups(long[] members, Dictionary<long, Member> byId)
     {
         double at = m_distance + 2 * m_margin;
         long[][] parts = Components(members, byId, at).ToArray();
-        if (
-            OversizeMembers <= 0
-            || members.Length <= OversizeMembers
-            || !(OversizeSplitFloor > m_distance)
-            || !(OversizeSplitFloor < at)
-            || parts.Max(x => x.Length) <= OversizeMembers
-        )
+        if (!OverCap(members.Length) || parts.Max(x => x.Length) <= OversizeMembers)
             return (parts, at);
         // The groups at the floor equal those at the split distance: the same at every cut between (a compact base pays one
         // extra pass, not eight).

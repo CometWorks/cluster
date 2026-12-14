@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Game.EntityComponents;
 using VRage.Game;
 using VRage.Network;
 using VRage.ObjectBuilders;
@@ -26,6 +27,22 @@ internal static partial class ClusterSelfTest
     public static readonly (string Name, Action Body)[] Sections = new (string, Action)[]
     {
         ("membership-determinism", MembershipDeterminism),
+        (
+            "node-link-hold",
+            () => NodeLinkHoldChecks.Run((ok, what) => Assert(ok, "node-link-hold: " + what))
+        ),
+        (
+            "voxel-journal-wire",
+            () =>
+                VoxelJournalWireChecks.Run((ok, what) => Assert(ok, "voxel-journal-wire: " + what))
+        ),
+        (
+            "online-report-expiry",
+            () =>
+                OnlineReportExpiryChecks.Run(
+                    (ok, what) => Assert(ok, "online-report-expiry: " + what)
+                )
+        ),
         ("offline-save-sections", OfflineSaveSections),
         ("offline-solar-pivots", OfflineSolarPivots),
         ("drain-clock-fallback", DrainClockFallback),
@@ -61,6 +78,7 @@ internal static partial class ClusterSelfTest
         ("census-same-lineage", CensusSameLineage),
         ("census-stale-copy", CensusStaleCopy),
         ("trash-grace-handover", TrashGraceHandover),
+        ("bridge-power", BridgePower),
         ("trash-remote-players", TrashRemotePlayers),
         ("character-reap-execution", CharacterReapExecution),
         ("ship-antenna-rule", ShipAntennaRule),
@@ -71,6 +89,7 @@ internal static partial class ClusterSelfTest
         ("game-thread-stacks", GameThreadStacksRender),
         ("heap-watch", HeapWatchDecide),
         ("command-in-flight", CommandInFlight),
+        ("contract-orphans", ContractOrphans),
         ("string-hash-collision", StringHashCollision),
         ("resync-backlog", ResyncBacklog),
         ("global-scrub", GlobalScrub),
@@ -79,6 +98,7 @@ internal static partial class ClusterSelfTest
         ("trash-settings", TrashSettingsRules),
         ("weather-change", WeatherChangeRules),
         ("round-trip-normalize", RoundTripNormalize),
+        ("inventory-round-trip", InventoryRoundTrip),
         ("maintenance-panel-pending", MaintenancePanelPending),
         ("handover-drift", HandoverDrift),
         ("antenna-colocation-hide", AntennaColocationHide),
@@ -100,19 +120,25 @@ internal static partial class ClusterSelfTest
         ("activate-slices", ActivateSlices),
         ("import-activation-guard", ImportActivationGuardRules),
         ("activate-pacing", ActivatePacing),
+        ("plain-build", PlainBuildPatches),
         ("import-add-diag", ImportAddDiagRules),
         ("residual-shape", ResidualShapeRules),
         ("prepare-scope", PrepareScopeRules),
         ("admin-safezone-retry", AdminSafeZoneRetry),
         ("lobby-entry", LobbyEntry),
+        ("lobby-respawn-departure", LobbyRespawnDeparture),
+        ("planet-respawn-local", PlanetRespawnLocal),
+        ("teleporter-pad-links", TeleporterPadLinks),
         ("ship-storage-takes", ShipStorageTakes),
         ("ship-storage-retry", ShipStorageRetry),
+        ("ship-storage-frozen", ShipStorageFrozen), // SE-2466
         ("mod-channel-v1", ModChannelV1Rules),
         ("npc-census", NpcCensusRules),
         ("wreck-cleanup", WreckCleanupRules),
         ("meteor-lifetime", MeteorLifetimeRules),
         ("bot-ship-cleanup", BotShipCleanupRules),
         ("drop-cap", DropCapRules),
+        ("config-defaults", ConfigDefaultsRules),
         ("gps-name-cap", GpsNameCapRules), // SE-2000
         ("encounter-cap", EncounterCapRules),
         ("mod-message-to-server", ModMessageToServer),
@@ -121,9 +147,16 @@ internal static partial class ClusterSelfTest
         ("character-without-identity", CharacterWithoutIdentity),
         ("store-payment-settle", StorePaymentSettle),
         ("store-payment-async", StorePaymentAsync), // SE-1525
+        ("store-payment-report", StorePaymentReportOnGameThread), // SE-2647
+        ("wa-outbox-stop", WaOutboxStop), // SE-2236
+        ("wa-outbox-fence", WaOutboxFence), // SE-2366
+        ("storage-fence", StorageFence), // SE-2446
+        ("voxel-outbox-fence", VoxelOutboxFence), // SE-2445
+        ("banking-unanswered", BankingUnanswered), // SE-2333
         ("admin-player-markers", AdminPlayerMarkerRules),
         ("admin-menu", AdminMenuRules),
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
+        ("crew-commit", CrewCommitRules), // SE-2237
         ("plugin-locate-wire", PluginLocateWireRules),
     };
 
@@ -720,6 +753,16 @@ internal static partial class ClusterSelfTest
                 "default " + key + "=" + value + " normalizes to " + normalized
             );
         }
+        // SE-2331: a comma list of Harmony ids, trimmed, blanks dropped, empty allowed.
+        Assert(
+            ClusterConfig.Normalize("import.stagePlainTrusted", " Performance , ,com.example.Fix ")
+                == "Performance,com.example.Fix",
+            "import.stagePlainTrusted does not trim its Harmony ids"
+        );
+        Assert(
+            ClusterConfig.Normalize("import.stagePlainTrusted", "") == "",
+            "import.stagePlainTrusted refused an empty list"
+        );
         Assert(
             ClusterConfig.Normalize("fast.exitFraction", " 0.75 ") == "0.75",
             "decimal knob refused 0.75"
@@ -921,6 +964,29 @@ internal static partial class ClusterSelfTest
             ),
             "a controlling player was not counted"
         );
+    }
+
+    private static void BridgePower()
+    {
+        var distributor = new MyResourceDistributorComponent("bridge-power");
+        var hydrogen = MyResourceDistributorComponent.HydrogenId;
+        var oxygen = MyResourceDistributorComponent.OxygenId;
+        var electricity = MyResourceDistributorComponent.ElectricityId;
+        Assert(BridgeCleanup.Unpowered(distributor), "no resource types");
+        distributor.InitializeNewType(ref hydrogen);
+        distributor.InitializeNewType(ref oxygen);
+        Assert(BridgeCleanup.Unpowered(distributor), "two gas types without electricity");
+        distributor.InitializeNewType(ref electricity);
+        Assert(BridgeCleanup.Unpowered(distributor), "settled electricity without power");
+        var power = distributor.m_dataPerType[distributor.m_typeIdToIndex[electricity]];
+        power.ResourceState = VRage.MyResourceStateEnum.Ok;
+        Assert(!BridgeCleanup.Unpowered(distributor), "powered alongside two gas types");
+        power.ResourceState = VRage.MyResourceStateEnum.NoPower;
+        distributor.m_changedTypes.Add(electricity, 1);
+        Assert(!BridgeCleanup.Unpowered(distributor), "pending electricity must not favor a move");
+        distributor.m_changedTypes[electricity] = 0;
+        distributor.MarkForUpdate();
+        Assert(!BridgeCleanup.Unpowered(distributor), "pending distributor recalculation");
     }
 
     private static void TrashGraceHandover()
@@ -4115,6 +4181,59 @@ internal static partial class ClusterSelfTest
                 + (HavokDisposedWorldGuard.Skipped - before)
                 + ")"
         );
+    }
+
+    private static void InventoryRoundTrip()
+    {
+        static string Item(string subtype, string amount, string type = "Ore") =>
+            $"""
+                <MyObjectBuilder_InventoryItem>
+                  <Amount>{amount}</Amount>
+                  <PhysicalContent xsi:type="MyObjectBuilder_{type}"><SubtypeName>{subtype}</SubtypeName></PhysicalContent>
+                </MyObjectBuilder_InventoryItem>
+                """;
+
+        static string Inventory(string items) =>
+            $"""
+                <Inventory xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><Items>{items}</Items></Inventory>
+                """;
+
+        string iron = Item("Iron", "25");
+        string drill = Item("HandDrillItem", "0", "PhysicalGunObject");
+        string welder = Item("WelderItem", "1", "PhysicalGunObject");
+        (string Left, string Right, bool Equal)[] cases =
+        [
+            (drill + iron + Item("Nickel", "0.009999") + welder, iron + welder, true),
+            ("", Item("Stone", "0.009999"), true),
+            ("", Item("Stone", "0.01"), false),
+            (Item("Iron", "0.009"), Item("Iron", "0.011"), true),
+            (Item("Iron", "0.009"), Item("Nickel", "0.011"), false),
+            (Item("Iron", "0.009"), Item("Iron", "0.019"), false),
+            (iron, Item("Iron", "25.009999"), true),
+            (iron, Item("Iron", "25.01"), false),
+            (Item("Iron", "10000000"), Item("Iron", "10000000.02"), false),
+            (Item("Iron", "25", "Ingot"), Item("Iron", "25.009", "Ingot"), false),
+            (Item("Iron", "1", "Ingot"), Item("Iron", "1.000024", "Ingot"), true),
+            (Item("Iron", "0.009") + Item("Iron", "0.015"), Item("Iron", "0.015"), true),
+            (
+                Item("Iron", "0.009") + Item("Iron", "0.015"),
+                Item("Iron", "0.011") + Item("Iron", "0.024"),
+                true
+            ),
+            (iron + welder, welder + iron, false),
+            (welder, "", false),
+        ];
+        foreach ((string left, string right, bool equal) in cases)
+        {
+            List<string> residuals = ImportRoundTrip.ResidualsOfXml(
+                Inventory(left),
+                Inventory(right)
+            );
+            Assert(
+                (residuals.Count == 0) == equal,
+                $"Inventory comparison expected equal={equal} for {left} vs {right}: {string.Join("; ", residuals)}"
+            );
+        }
     }
 
     private static void RoundTripNormalize()

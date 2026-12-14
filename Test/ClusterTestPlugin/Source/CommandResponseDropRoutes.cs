@@ -17,13 +17,15 @@ internal static class CommandResponseDropRoutes
     private static string m_subsystem;
     private static long m_armed;
     private static long m_dropped;
+    private static long m_delayMs;
     private static bool m_patched;
     private static volatile bool m_kill;
 
     public static void Register()
     {
-        // POST /test-drop-command-responses?subsystem=&count=[&kill=1] - arm: drop the next `count` Responses of `subsystem`,
-        // and with kill=1 kill this process at the last of them.
+        // POST /test-drop-command-responses?subsystem=&count=[&delayMs=][&kill=1] - arm: drop the next `count` Responses of
+        // `subsystem`, or with delayMs hold each that long and then deliver it (SE-2211: a reply that arrives after a
+        // newer sample did), and with kill=1 kill this process at the last of them.
         TestRoutes.Add(
             "POST",
             "/test-drop-command-responses",
@@ -35,6 +37,10 @@ internal static class CommandResponseDropRoutes
                     System.Globalization.CultureInfo.InvariantCulture
                 );
                 ArgumentOutOfRangeException.ThrowIfNegative(count);
+                string delay = TestRoutes.Query(context, "delayMs", "");
+                long delayMs = string.IsNullOrEmpty(delay)
+                    ? 0
+                    : long.Parse(delay, System.Globalization.CultureInfo.InvariantCulture);
                 bool kill = TestRoutes.Query(context, "kill", "0") == "1";
                 lock (typeof(CommandResponseDropRoutes))
                 {
@@ -43,6 +49,7 @@ internal static class CommandResponseDropRoutes
                     m_kill = kill;
                     Interlocked.Exchange(ref m_armed, count);
                     Interlocked.Exchange(ref m_dropped, 0);
+                    Interlocked.Exchange(ref m_delayMs, delayMs);
                 }
                 Plugin.Log(
                     $"command-response-drop armed subsystem={subsystem} count={count} kill={kill} (#1271)"
@@ -54,6 +61,7 @@ internal static class CommandResponseDropRoutes
                     {
                         armed = count,
                         subsystem,
+                        delayMs,
                         kill,
                     }
                 );
@@ -115,6 +123,15 @@ internal static class CommandResponseDropRoutes
             return true;
         }
         Interlocked.Increment(ref m_dropped);
+        long delayMs = Interlocked.Read(ref m_delayMs);
+        if (delayMs > 0)
+        {
+            Plugin.Log(
+                $"command-response-drop held subsystem={m_subsystem} sequence={fields.Property("Sequence").GetValue()} ms={delayMs} (SE-2211)"
+            );
+            Thread.Sleep((int)delayMs);
+            return true;
+        }
         Plugin.Log(
             $"command-response-drop dropped subsystem={m_subsystem} sequence={fields.Property("Sequence").GetValue()} (#1271)"
         );

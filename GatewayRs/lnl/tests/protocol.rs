@@ -792,6 +792,47 @@ fn mtu_discovery_reaches_the_largest_mtu() {
     assert_eq!(sim.nodes[c].ep.peer(on_c).unwrap().mtu, 1164);
 }
 
+/// SE-2220: a region link whose path MTU is below the default 1024-byte payload. With `mtu_override`
+/// every datagram stays within the cap, so a path that drops anything larger still carries a reliable
+/// message of many fragments and small unreliable ones intact.
+#[test]
+fn mtu_override_keeps_every_datagram_within_the_cap() {
+    const CAP: usize = 576 - 48; // the hosts file's smallest path MTU minus IPv6 and UDP headers
+    let mut sim = Sim::new(LinkModel::default(), 1);
+    let cfg = Config {
+        mtu_override: CAP,
+        ..Config::default()
+    };
+    let s = sim.add(addr(1000), cfg.clone());
+    let c = sim.add(addr(2000), cfg);
+    let (on_c, _) = connected_pair(&mut sim, s, c, b"");
+    assert_eq!(sim.nodes[c].ep.peer(on_c).unwrap().mtu, CAP);
+    let big: Vec<u8> = (0..20_000u32).map(|i| i as u8).collect();
+    sim.send(c, on_c, &big, 0, DeliveryMethod::ReliableOrdered);
+    sim.send(c, on_c, &[7u8; 400], 0, DeliveryMethod::Unreliable);
+    let (mut largest, mut got_big, mut got_small) = (0, false, false);
+    for _ in 0..20_000 {
+        largest = sim.net.queue.iter().map(|d| d.data.len()).max().unwrap_or(0).max(largest);
+        sim.net.queue.retain(|d| d.data.len() <= CAP);
+        sim.step();
+        while let Some(e) = sim.nodes[s].events.pop_front() {
+            if let Event::Receive { packet, .. } = e {
+                match packet.data().len() {
+                    20_000 => got_big = packet.data() == &big[..],
+                    400 => got_small = true,
+                    _ => {}
+                }
+                sim.nodes[s].ep.recycle(packet);
+            }
+        }
+        if got_big && got_small {
+            break;
+        }
+    }
+    assert!(largest <= CAP, "a {largest}-byte datagram exceeds the {CAP}-byte cap");
+    assert!(got_big && got_small, "big {got_big}, small {got_small}");
+}
+
 #[test]
 fn channel_index_layout() {
     let mut sim = Sim::new(LinkModel::default(), 1);

@@ -297,6 +297,8 @@ internal sealed partial class GatewayRegistry
             position = 0;
         string? firstHost = null;
         bool spread = !_replicaMultiHost;
+        // SE-2197: with region hosts, one of the copies is on a main host (MultiRegion.md §11).
+        bool main = RegionLinkHosts.Count == 0;
         foreach (string holder in candidate.LocationHolders.Values)
             if (
                 !RepeatedHolder(candidate.LocationHolders, holder, position++)
@@ -311,7 +313,8 @@ internal sealed partial class GatewayRegistry
                     firstHost = key;
                 else if (!string.Equals(key, firstHost, StringComparison.OrdinalIgnoreCase))
                     spread = true;
-                if (count >= 2 && spread)
+                main |= !IsRegionHost(state.Host);
+                if (count >= 2 && spread && main)
                     return true;
             }
         return false;
@@ -384,9 +387,13 @@ internal sealed partial class GatewayRegistry
         // Multi-host: a reservation was handed to a node that adds host spread (below), so it counts as both.
         if (reserved)
             return false;
-        if (usable >= 2 && hosts.Count >= 2)
+        // SE-2197: while no main host holds a copy, the next copy goes to a main host, not another region host.
+        bool mainMissing = usable != 0 && MainCopyMissing(hosts);
+        if (usable >= 2 && hosts.Count >= 2 && !mainMissing)
             return false;
-        return usable == 0 || host == null || !hosts.Contains(host);
+        return usable == 0
+            || host == null
+            || !hosts.Contains(host) && !(mainMissing && IsRegionHost(host));
     }
 
     /// <summary>
