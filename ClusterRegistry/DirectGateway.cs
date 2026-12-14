@@ -577,6 +577,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             };
             _registry.DrainingNodes = DrainingNodes;
             _registry.HeavyNodes = () => _heavyNodes;
+            if (Environment.GetEnvironmentVariable("CLUSTER_JOIN_RESERVATIONS") == "1")
+                _registry.JoinReports = () =>
+                    _lastPartitionReports is { } snapshot
+                    && DateTime.UtcNow - snapshot.At <= TimeSpan.FromSeconds(15)
+                        ? snapshot.Reports
+                        : [];
             // SE-2095: the roll's sim speed gate reads the newest complete report pass (the balancer's view).
             _registry.SimulationRatios = () =>
                 _lastPartitionReports is { } reports

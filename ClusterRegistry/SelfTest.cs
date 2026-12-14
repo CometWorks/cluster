@@ -334,6 +334,7 @@ internal static partial class SelfTest
         ("balance-waits-for-colocation", TestBalanceWaitsForColocation),
         ("automatic-pass-partial", TestAutomaticPassPartial),
         ("fewest-partitions-placement", TestFewestPartitionsPlacement),
+        ("join-reservations", TestJoinReservations),
         ("node-scaling", TestNodeScaling),
         ("retiring-loading-client", TestRetiringLoadingClient),
         ("rotation-forced-close", TestRotationForcedClose),

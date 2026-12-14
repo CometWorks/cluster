@@ -115,6 +115,7 @@ not change, so F1, F2 and SE-2211 stood as they were. The rows dated 2026-12-09 
 | `OfferReturns` | Accepted, or refused with the owner lost: close the entities. Refused otherwise: thaw | `FinishOffline`, `CloseOffline` (`OfflineRefusal.Closes`), `AbortOffline` |
 | `OfferLost` | No verdict: ask again with the members frozen | `ProgressOffline`, `OfflineAnswer.Unavailable` |
 | `Demand` | Demand aims a directed load at a node | `RequestOfflineLoad`, `WakeOfflinePartitions`, `RemotePullService`, `KeepLobbyAwake` |
+| `JoinPlacement.Join`, `Charge`, `Claim`, `Report`, `Expire` | Undirected join after host and heavy-node filtering. A fresh request holds its place. Ownership replaces the request and a measured report replaces the estimate. | `FreeOfflineTarget`, `ClaimRecoveries`, `OfflineLoadRequestTtl` |
 | `ReqExpires` | The request is not re-asserted for 60 s | `OfflineLoadRequestTtl` |
 | `Claim` | The recovery claim: a directed one for an offline row, any node for an unowned partition without a row | `RegistryLoop` (not while `VoxelBehindHoldsClaims`), `ClaimRecoveries`, `DirectedOfflineLoads` |
 | `WakeBegin` | Read the save; with a profile, wait for a ready clock and ask for the wake frame | `LoadRecovery`, `OfflineLoadReady`, `BeginWake` |
@@ -129,6 +130,10 @@ not change, so F1, F2 and SE-2211 stood as they were. The rows dated 2026-12-09 
 | `GatewayCrash` | The Gateway restarts; the load request was not flushed | `Persist` in `RequestOfflineLoad` |
 
 ## Simplifications and assumptions
+
+The separate `JoinPlacement.tla` check covers three eligible destinations and three concurrent rows. It holds each partition’s work constant through its first report so `ChargedOnce` can detect a missing or duplicate reservation. `JoinWork` applies the client floor, `JoinCosts` chooses between a report and a stored or cold estimate, and `FreeOfflineTarget` counts the claim or the fresh request. The model leaves ties between nodes with equal charge and partition count open. The registry replay checks member and node ID tie breakers.
+
+The lifecycle model makes these assumptions.
 
 - One partition. Merges, splits and the geometry of the admission check are left out: the Registry
   may refuse any offer (`RegHandleOffer`'s third branch), which stands for a player near, remote
@@ -203,6 +208,7 @@ SE-2339 fixes:
 
 | Configuration | Bounds and switches | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
+| `JoinPlacement.cfg` | 3 nodes, 3 rows, claim, report, expiry and retry | `ChargedOnce` holds | 1,894, 352 | 1 s |
 | `Main.cfg` | `main`; 2 ticks, 1 save, 1 node crash, 1 lost answer | S1 to S7 and S9 hold | 35,408,651, 8,518,623 | 154 s |
 | `Fixed.cfg` | the fixes; same bounds | S1 to S9 hold | 30,310,188, 7,198,412 | 156 s |
 | `FixedLive.cfg` | the fixes; 1 tick, no save, 1 node crash, 1 lost answer; no symmetry | L1 to L4 hold | 2,174,178, 583,308 | 460 s |

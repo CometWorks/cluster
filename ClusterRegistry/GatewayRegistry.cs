@@ -3262,6 +3262,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 return false;
             if (!_state.Partitions.TryGetValue(partition, out PartitionOwnership? owner))
                 return false;
+            NoteJoin(client, partition);
             bool unready = owner.Node == null || owner.Recovering || owner.LeaseExpires <= _clock();
             // T-0237: a home that is MOVING is the same window from the other side. The route would name the
             // source, and the body leaves with the partition: w33 2026-09-27 20:12:11 Pilot-038's home 111231 was
@@ -9060,6 +9061,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             throw new RegistryConflictException(
                 $"Client {client} partition {partition} has been retired"
             );
+        NoteJoin(client, partition);
         if (owner.Node == null && _state.OfflinePartitions.ContainsKey(partition))
         {
             // T-0193: the client's placement (or home) is in an offline partition - that IS demand. Load it and
