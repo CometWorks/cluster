@@ -24,7 +24,8 @@ The bridge grid's owner changes between the steps:
 4. bridge.cleanup on, a person 100 m from the bridge grid: not cut while they are there;
 5. the person gone: the bridge grid goes, the BeforeBridgeRemove hook sees it before it closes, and the partition
    splits into A, A2 and B, B2;
-6. an ownerless static grid where the bridge was: it chains them again, and goes too;
+6. An ownerless static grid, a connector pair and a gear-locked pair each bridge the gap in turn.
+   The removal hook must see both grids in a locked pair together before either closes.
 7. the node trigger alone: no member or load threshold, the node's sim speed held at 0.5 (save-test override): the
    partition gets a "node" bridge and another such grid goes.
 8. Two static player bases flank a dynamic ship between two spinning cores. The cut and the BridgeMoves slot must
@@ -42,6 +43,7 @@ import json
 import os
 import sys
 import time
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 import bench as bench_module
@@ -109,25 +111,28 @@ def slots(bench, grid: int) -> dict:
     return bench.cluster.node(NODE, f"/test-grid-cost?entities={grid}")
 
 
-def backup_of(bench, grid: int) -> list[str]:
-    """Grid Backups' copies of the grid, by its folder <name>_<id> in the store (anywhere under the cluster root)"""
-    return [
-        str(p)
-        for p in bench.cluster.config.root.rglob(f"*_{grid}")
-        if p.is_dir() and any(p.glob("*.sbc"))
-    ]
-
-
-def check_backup(bench, grid: int, what: str) -> None:
+def check_backup(bench, what: str, *grids: int) -> None:
     if not GRID_BACKUPS:
         return
-    found = _poll(lambda: backup_of(bench, grid) or None, 30, 1) or []
-    saved = _lines(bench, NODE, rf"Grid backup saved.*_{grid}/")
-    bench.record(f"backup-{grid}", {"folders": found, "lines": saved})
+
+    # Grid Backups names the folder after the biggest grid. Either can win a tie.
+    def blueprints():
+        found = {}
+        for grid in grids:
+            for path in bench.cluster.config.root.rglob(f"*_{grid}/*.sbc"):
+                try:
+                    ids = ET.parse(path).findall(".//CubeGrids/CubeGrid/EntityId")
+                except ET.ParseError:
+                    return None  # The worker may still be writing.
+                found[str(path)] = sorted(int(node.text) for node in ids)
+        return found or None
+
+    found = _poll(blueprints, 30, 1) or {}
+    bench.record(f"backup-{grids[0]}", found)
     bench.check(
-        f"{what}: Grid Backups has a copy of it",
-        bool(found),
-        json.dumps([found, saved]),
+        f"{what}: one backup contains the complete group",
+        list(found.values()) == [sorted(grids)],
+        json.dumps(found),
     )
 
 
@@ -379,7 +384,7 @@ def run(bench) -> None:
         flush=True,
     )
     bench.check(f"removable: the bridge grid goes ({removed_after} s)", gone is True)
-    check_backup(bench, bridge, "removable")
+    check_backup(bench, "removable", bridge)
     bench.check(
         "the BeforeBridgeRemove hook got its id while it was still there",
         any(c["ids"] == [bridge] and c["present"] == [True] for c in calls),
@@ -420,7 +425,7 @@ def run(bench) -> None:
         gone is True and len(lines) == 1 and "kind unowned" in lines[0],
         json.dumps(lines),
     )
-    check_backup(bench, scrap, "ownerless")
+    check_backup(bench, "ownerless", scrap)
     bench.check(
         "A, A2, B and B2 are all still there",
         all(present(bench, grids[n]) for n in ("A", "A2", "B", "B2")),
@@ -433,10 +438,33 @@ def run(bench) -> None:
             "POST",
         )
 
+    def locked_pair(kind, x):
+        spawned = bench.cluster.node(
+            NODE, f"/rich-test-spawn?kind={kind}pair&x={X + x}&y=0&z=0", "POST"
+        )
+        pair = [grid["grid"] for grid in spawned["grids"]]
+        action, field, expected = (
+            ("connect", "status", "Connected")
+            if kind == "connector"
+            else ("gear-lock", "lockMode", "Locked")
+        )
+
+        def lock():
+            return (
+                bench.cluster.node(
+                    NODE, f"/rich-test-act?grid={pair[0]}&action={action}", "POST"
+                )[field]
+                == expected
+            )
+
+        if not _poll(lock, 15, 0.5):
+            raise ClusterError(f"{kind} pair {pair} never reached {expected}")
+        return pair
+
     for action, logical in (("connector", 2), ("gear", 1)):
         bench.cluster.handover_config({"partition.oversizeMembers": "0"})
-        pair = [spawn(bench, x, None) for x in (2600, 2650)]
-        info = link(*pair, action)
+        pair = locked_pair(action, 2600)
+        info = link(*pair, "inspect")
         bench.check(
             f"{action} lock allows complete cleanup and refuses Hangar",
             info["physical"] == 2
@@ -450,12 +478,16 @@ def run(bench) -> None:
         bench.cluster.handover_config(cap)
         removed = _poll(lambda: all(not present(bench, g) for g in pair), 15, 0.5)
         calls = bench.cluster.node(NODE, "/test-bridge-hook")["calls"]
+        hits = [c for c in calls if set(pair).intersection(c["ids"])]
         bench.check(
             f"{action} lock goes in one removal with both grids present",
             bool(joined and removed)
-            and any(set(c["ids"]) == set(pair) and all(c["present"]) for c in calls),
+            and len(hits) == 1
+            and sorted(hits[0]["ids"]) == sorted(pair)
+            and hits[0]["present"] == [True, True],
             json.dumps(calls),
         )
+        check_backup(bench, action, *pair)
 
     # 7. The node trigger: no member or load trigger, the cut at 4000 m (the split distance here), and the node's sim
     # speed held at 0.5. Every partition of more than two members gets a "node" bridge, and the scrap in this one goes.
@@ -587,8 +619,7 @@ def run(bench) -> None:
         )
 
     bench.check("the moving player ship cannot be cut", bool(_poll(protected, 6, 0.5)))
-    outside = [spawn(bench, x, None) for x in (120_000, 120_050)]
-    link(*outside, "gear")
+    outside = locked_pair("gear", 120_000)
     bench.check(
         "outside-world removal closes the whole physical group",
         link(*outside, "outside")["closed"],

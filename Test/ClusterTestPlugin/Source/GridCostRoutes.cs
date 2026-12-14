@@ -49,12 +49,7 @@ internal static class GridCostRoutes
                                 a.Physics.RigidBody.Deactivate();
                                 b.Physics.RigidBody.Activate();
                                 break;
-                            case "connector":
-                            case "gear":
-                                // Reproduce the membership created by a connector or landing gear lock.
-                                groups.CreateLink(GridLinkTypeEnum.Physical, child, a, b);
-                                if (action == "connector")
-                                    groups.CreateLink(GridLinkTypeEnum.Logical, child, a, b);
+                            case "inspect":
                                 break;
                             case "outside":
                                 MySessionComponentTrash.RemoveGrid(b, isOutsideWorldLimits: true);

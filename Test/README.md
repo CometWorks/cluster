@@ -88,12 +88,13 @@ owners (`moon-153666-kinds.csv`). `python Test/bridge_cleanup_scenario.py` (P2-B
 real node with seconds for the timers: with player moves enabled, a player's bridge grid is a move. With
 `bridge.cleanup` off nothing goes, a person within 200 m holds it, then it goes, the BeforeBridgeRemove hook sees it
 first and the partition splits. It runs with the balancer's saturated-node shed off (`SaturatedNodeLoad=0`). Given a
-CometWorks/grid-backups checkout as its argument it loads Grid Backups, turns `bridge.needsBackup` on and checks a
-copy of each removed grid; without one it checks that `bridge.needsBackup` keeps the grid.
+CometWorks/grid-backups checkout as its argument it loads Grid Backups, turns `bridge.needsBackup` on and
+checks the grid IDs in each saved blueprint. Without the plugin it checks that `bridge.needsBackup` keeps the grid.
 The scenario checks that player moves default to off, then enables `bridge.movePlayers`. It tests
 sleeping priority, a newly linked subgrid during vanilla trash removal, and a group that starts
-moving or rotating after the node lists it. It also checks the connector and landing gear link
-layouts, the IDs passed together to the removal hook, and removal outside the world bounds.
+moving or rotating after the node lists it. It locks two grids together with connectors, then
+another pair with landing gear. For each pair the removal hook must see both IDs exactly once
+while both grids are still present. A separate check covers removal outside the world bounds.
 Run `python Test/run_suite.py P2-BRIDGE-FRAGMENTS` with the Earth fixture to check grounded fragments in
 a compact partition. The damaged fragment and decoy require both `bridge.movePlayers` and
 `bridge.moveFragments`. A lone battery and an intact drone stay off the list. A damaged grid with
