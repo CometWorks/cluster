@@ -2,23 +2,23 @@ namespace ClusterRegistry;
 
 internal static partial class SelfTest
 {
-    // December 14 join order. The first reports after startup give a proxy cost for ten
-    // partitions. 239841 had already merged into 239925, so keep its extra cost at zero.
+    // December 14 claim order and loaded member counts. Later client counts and costs
+    // stand in for demand. 239841 had merged into 239925 by then, so add no extra cost.
     private static void TestJoinReservations()
     {
         (ulong Id, int Members, int Clients, long Cost)[] joins =
         [
-            (222312, 15, 1, 113530),
+            (222312, 14, 1, 113530),
             (239635, 19, 3, 115349),
             (239898, 12, 4, 75082),
             (239782, 15, 4, 102033),
             (239786, 1, 1, 9300),
             (239741, 15, 3, 99328),
-            (239925, 19, 7, 163907),
+            (239925, 18, 7, 163907),
             (239900, 1, 1, 9263),
             (239841, 1, 1, 0),
-            (239866, 179, 3, 272640),
-            (239630, 12, 3, 46338),
+            (239866, 190, 3, 272640),
+            (239630, 17, 3, 46338),
         ];
         long Replay(bool reserve, bool cold)
         {
@@ -41,12 +41,18 @@ internal static partial class SelfTest
                 registry.SetNodeSpare("n6", true);
                 foreach (var n in nodes)
                     registry.Heartbeat(n.Node, n.Epoch, []);
-                // 35 generic releases at shutdown. Their recovery targets were not logged.
-                // This is one allocation compatible with the observed order.
+                void Recover(int i, ulong id, int members)
+                {
+                    var n = nodes[i];
+                    var owner = registry.ClaimPartition(id, n.Node, n.Epoch, 0);
+                    registry.Heartbeat(n.Node, n.Epoch, [new(id, owner.Generation, members)]);
+                }
+                // Three of 35 releases were reaped. The other 32 loaded with zero members
+                // before nodes 5 and 3 began serving. Each counted as one partition.
                 ulong next = 1;
                 foreach (int i in new[] { 0, 1, 2, 4 })
-                    for (int j = 0; j < (i == 4 ? 8 : 9); j++)
-                        registry.ClaimPartition(next++, nodes[i].Node, nodes[i].Epoch, 0);
+                    for (int j = 0; j < 8; j++)
+                        Recover(i, next++, 0);
 
                 NodeRegistration source = nodes[0];
                 if (reserve)
@@ -135,15 +141,24 @@ internal static partial class SelfTest
                 long[] costs = new long[7],
                     projected = new long[7],
                     weights = new long[7];
+                void Approach(int i, ulong id, int members)
+                {
+                    Recover(i, id, members);
+                    projected[i] += members;
+                    weights[i] += members;
+                }
                 List<int> chosen = [];
                 foreach (var (id, members, clients, cost) in joins)
                 {
                     // Approach claims on 0, then on 3, 1 and 2, occurred between join bursts.
                     if (id == 239635)
-                        registry.ClaimPartition(next++, "n0", nodes[0].Epoch, 0);
+                        Approach(0, 239803, 1);
                     if (id == 239841)
-                        foreach (int i in new[] { 3, 1, 2 })
-                            registry.ClaimPartition(next++, nodes[i].Node, nodes[i].Epoch, 0);
+                    {
+                        Approach(3, 239911, 1);
+                        Approach(1, 239145, 1);
+                        Approach(2, 212996, 14);
+                    }
                     foreach (var n in nodes)
                         registry.Heartbeat(
                             n.Node,
@@ -181,9 +196,9 @@ internal static partial class SelfTest
                 if (!reserve)
                     Assert(chosen.SequenceEqual(new[] { 3, 5, 5, 3, 3, 5, 5, 3, 5, 5, 3 }));
                 else if (cold)
-                    Assert(chosen.SequenceEqual(new[] { 3, 5, 4, 1, 2, 0, 3, 2, 5, 2, 5 }));
+                    Assert(chosen.SequenceEqual(new[] { 3, 5, 1, 2, 4, 0, 3, 4, 4, 5, 4 }));
                 else
-                    Assert(chosen.SequenceEqual(new[] { 3, 5, 4, 1, 2, 0, 2, 4, 4, 4, 0 }));
+                    Assert(chosen.SequenceEqual(new[] { 3, 5, 1, 2, 4, 0, 4, 1, 1, 1, 0 }));
                 console.WriteLine(
                     $"reserve={reserve} cold={cold} targets={string.Join(",", chosen)} peak={costs.Max()}"
                 );

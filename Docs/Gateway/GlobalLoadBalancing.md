@@ -308,9 +308,14 @@ ID still counts as one join. A claim takes over its request's charge. An
 unclaimed request and a waiting client's entry expire after 60 seconds.
 
 Run `dotnet run --project ClusterRegistry -- --self-test join-reservations` for
-a replay of the December 14 claim order. The initial partition counts are
-one distribution consistent with the results. Grid counts approximate member
-counts. The warm replay uses later measurements to test sensitivity to cost
-estimates. The reported peak is a sum of the replayed partitions' costs. Use
-the Gateway's `join placement` lines to capture the actual candidates and
-their counts for a new run.
+a replay of the December 14 claim order. Before nodes 5 and 3 began serving,
+each of the other four regular nodes had recovered eight partitions with
+zero members. The deployed rule counts all eight. With all six nodes
+eligible, the next eleven joins went to nodes 5 and 3 in the same order
+as the original run.
+
+The replay uses the member counts the nodes loaded and approximates the
+heartbeat load between claims. Later reports supply client counts and
+simulation costs, including the prior costs for the warm replay. The peak
+is the largest sum of join costs on one node. The original logs lack
+the full eligibility sets. The Gateway now logs them under `join placement`.
