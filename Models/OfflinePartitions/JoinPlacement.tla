@@ -3,7 +3,8 @@ EXTENDS Naturals, FiniteSets, TLC
 
 \* Undirected joins after eligibility filtering. Units are 1,000 sim-us/s.
 \* Row 1 has two possible waiting clients. Rows 2 and 3 use anonymous demand.
-CONSTANTS Nodes, Rows
+CONSTANTS Nodes, Rows, OmitOwnerGuard
+ASSUME OmitOwnerGuard \in BOOLEAN
 NodeSymmetry == Permutations(Nodes)
 None == "none"
 Clients == {"a", "b"}
@@ -42,7 +43,8 @@ Work == [r \in Rows |-> IF Estimate(r) >= 10 * ClientCount(r)
 \* FreeOfflineTarget: the ownership and pending loops add independently.
 \* Claim leaves the request in place, so dropping the owner guard counts twice.
 Owned(n) == {r \in Rows : owner[r] = n}
-Pending(n) == {r \in Rows : request[r] = n /\ remaining[r] > 0 /\ owner[r] = None}
+Pending(n) == {r \in Rows : request[r] = n /\ remaining[r] > 0
+                            /\ (OmitOwnerGuard \/ owner[r] = None)}
 Charge(n) == Total(Owned(n), Work) + Total(Pending(n), Work)
 Count(n) == Cardinality(Owned(n)) + Cardinality(Pending(n))
 Preferred(n, m) ==

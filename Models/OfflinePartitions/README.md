@@ -152,9 +152,14 @@ the heartbeat depending on waiting clients, then costs 12 or 20 after the report
 Row 2 starts cold at 19 and measures 42. Row 3 goes from 60 to 4 to 2.
 The model stops at the first report and leaves retry backoff and quarantine to the registry.
 
-On Linux, `JoinPlacement.cfg` generated 54,605 states, 8,126 distinct, on December 14, 2026.
-Removing the owner guard in `Pending` from a test copy broke `ChargedOnce` after
-`Join` then `Claim`. Both loops charged row 1 to the same node, totaling 60 instead of 30.
+CI checks both configurations for [SE-2774](https://tasks.cometworks.se/tasks/SE-2774).
+`JoinPlacement.cfg` keeps the registry's owner guard. `JoinDoubleCharge.cfg` sets
+`OmitOwnerGuard = TRUE` to simulate removing `owner.Node == null` from the pending loop in
+`FreeOfflineTarget`. After `Join` then `Claim`, both loops charge row 1 to the same node,
+totaling 60 instead of 30. CI requires this second run to violate `ChargedOnce`.
+
+On Linux with one TLC worker on December 14, 2026, the guarded run explored 8,126 distinct
+states. The negative control found the violation after 7 distinct states.
 
 ## Simplifications and assumptions
 
