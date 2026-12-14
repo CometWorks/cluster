@@ -189,15 +189,14 @@ internal sealed record CostModel(
     // fixed node overhead (EffectiveNodeLoad), so the planner saw a slow node and moved the hub off it, and the next
     // node became the slow one. An envelope component with at least HeavyClients clients (connected, routed) is HEAVY:
     // the load optimizer leaves it in place, closes its node to arrivals and evacuates its neighbours.
-    // The region tier excludes bots when checking the moving unit against the release threshold.
-    // See Docs/Gateway/GlobalLoadBalancing.md, "Heavy components". It stays heavy until its clients drop below HeavyReleaseClients (hysteresis; a
-    // value above HeavyClients is clamped to it, 0 = no hysteresis). Drains, failures and scale-in still move it, once, to the emptiest
-    // node. 0 = off: every decision is bit-identical. Live-tunable through POST /balance/cost-model.
+    // It stays heavy until its client count drops below HeavyReleaseClients (capped at HeavyClients,
+    // 0 disables hysteresis). The region tier excludes bots from the human threshold but requires an
+    // empty destination for a heavy unit. Drains, failures and scale-in can also move it.
+    // See Docs/Gateway/GlobalLoadBalancing.md, "Heavy components". HeavyClients 0 disables the rule.
     int HeavyClients = 0,
     int HeavyReleaseClients = 0,
-    // #1454 corner cases 2 and 8: the balancer moves a heavy component only to split two heavy components sharing a
-    // node, or onto an empty node when evacuating its neighbours would move more clients. After any such move (or a
-    // drain) the component is not moved again by the balancer for this many seconds per client it carries.
+    // Heavy splits, dedicated placement, region moves and drains start a cooldown of this many
+    // seconds per client, including bots. Heavy and regional planners both honor it.
     double HeavyCooldownSecondsPerClient = 60,
     // SE-1134 (2026-11-06): the sim-ratio term of EffectiveNodeLoad (1e6 / ratio below 0.98) counts only once a node's
     // ratio has stayed below 0.98 for this many seconds, and then at the mildest ratio of that window. On
