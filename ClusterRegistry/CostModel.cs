@@ -188,8 +188,9 @@ internal sealed record CostModel(
     // lag for every pilot each time, and the hub node's sim stayed at 0.90 wherever it went: its own slowness reads as
     // fixed node overhead (EffectiveNodeLoad), so the planner saw a slow node and moved the hub off it, and the next
     // node became the slow one. An envelope component with at least HeavyClients clients (connected, routed) is HEAVY:
-    // the balancer never moves it, no balance plan targets its node, and the other components on its node are
-    // evacuated (Docs/Gateway/GlobalLoadBalancing.md, "Heavy components"). It stays heavy until its clients drop below HeavyReleaseClients (hysteresis; a
+    // the load optimizer leaves it in place, closes its node to arrivals and evacuates its neighbours.
+    // The region tier excludes bots when checking the moving unit against the release threshold.
+    // See Docs/Gateway/GlobalLoadBalancing.md, "Heavy components". It stays heavy until its clients drop below HeavyReleaseClients (hysteresis; a
     // value above HeavyClients is clamped to it, 0 = no hysteresis). Drains, failures and scale-in still move it, once, to the emptiest
     // node. 0 = off: every decision is bit-identical. Live-tunable through POST /balance/cost-model.
     int HeavyClients = 0,

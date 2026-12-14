@@ -326,6 +326,28 @@ internal static partial class SelfTest
         // Bots only: no move.
         run = RegionRun(RegionCluster(("eu-0", RegionPart(1, 0, 0, [Bot, Bot, Bot]))), model, 600);
         RegionCheck(run.Moves.Count == 0, "three bots on an eu node move nothing");
+        // A fleet can cross both heavy thresholds without adding a single latency-sensitive player.
+        foreach (int bots in new[] { 19, 35 })
+        {
+            ulong[] crew = [UsPlayer, .. Enumerable.Range(1, bots).Select(i => Bot + (ulong)i)];
+            var unit = RegionPart(1, 0, 0, crew);
+            run = RegionRun(RegionCluster(("eu-0", unit)), model, 1200);
+            RegionCheck(
+                run.Moves.Count == 1
+                    && run.Moves[0].At == 120
+                    && run.Moves[0].Plan.To == "us"
+                    && run.Moves[0].Plan.WithPlayers,
+                $"one US player with {bots} EU bots moves to the US after 120 s"
+            );
+            double freeze = model.FreezeMs(unit.EstimatedSnapshotBytes, unit.MemberCount);
+            RegionCheck(
+                run.Moves[0].Plan.Plan.CostMs == freeze + model.GammaPerSwitch * crew.Length,
+                $"transfer cost includes all {crew.Length} client switches"
+            );
+        }
+        ulong[] crowd = [.. Enumerable.Range(0, 20).Select(i => EuPlayer + (ulong)i)];
+        run = RegionRun(RegionCluster(("us-0", RegionPart(1, 0, 0, crowd))), model, 1200);
+        RegionCheck(run.Moves.Count == 0, "20 human players still block a regional move");
         // Two units wanting the same region pair in one pass: one per pass, node-disjoint.
         var two = RegionCluster(
             ("eu-0", RegionPart(1, 0, 0, [UsPlayer])),

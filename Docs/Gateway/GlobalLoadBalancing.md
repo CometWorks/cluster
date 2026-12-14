@@ -131,7 +131,7 @@ move per node per pass, node-disjoint like every paced plan):
 
 | Case | Rule |
 |---|---|
-| 1. one heavy unit | It is never moved by the balancer. Its node takes no balance plan, and the optimizer treats the node as closed. |
+| 1. one heavy unit | The load optimizer keeps it in place and treats its node as closed. The region tier checks the human count separately (see Region affinity below). |
 | 4. neighbours on its node | They are evacuated, biggest load first, to the least loaded node without a heavy unit. This passes no gate (tolerance, load floor, peak-drop), so the neighbours leave before the node saturates. Residence does not hold them. |
 | 2. two heavy units on one node | The one with fewer clients that is not cooling down moves once (`heavy-split`), to an empty node if there is one, else to the least loaded node without a heavy unit. After that both are pinned. |
 | 8. empty node | When the neighbours carry more clients than the heavy unit and an empty node is free, the heavy unit moves there instead (`heavy-dedicate`): fewer clients pay a migration. Otherwise the empty node is the first evacuation target. Hot spares stay outside placement until activated (HotSpareNodes.md). An activated spare, or a recycled node's replacement, is such an empty node. |
@@ -220,6 +220,11 @@ moves to its preferred region only when all three hold:
 1. `want(preferred) - want(current) >= RegionHysteresis` (a tie never moves);
 2. it has preferred that region without a break for `RegionConfirmSeconds`;
 3. no member made a region move in the last `RegionMinDwellSeconds`.
+
+The region tier applies the heavy release threshold (20 by default) across the whole unit.
+It excludes the same bot IDs as the region score. One US player with 19 EU bots can move
+to the US, while 20 human players stay put. Transfer costs and ordinary load balancing
+still count all clients.
 
 The move goes to the least loaded node of that region that is not busy or heavy, at most one
 move per region pair and per node per pass, and not if it raises the peak above the floor and

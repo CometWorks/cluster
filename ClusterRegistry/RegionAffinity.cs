@@ -338,12 +338,16 @@ internal sealed partial class DirectGateway
                     )
                 )
                     continue;
-                int clients = members.Sum(m => ClientCount(m, routed));
+                // Keep the routed-client fallback while reports settle. Known bots still cost a
+                // switch below, but their numbers must not pin a player to the wrong region.
+                int regionClients = members.Sum(m =>
+                    ClientCount(m, routed) - m.Clients.Count(c => IgnoredForRegion(c, model))
+                );
                 if (
                     !members.All(m =>
                         movable(m.Id) && !m.Fast && m.RemoteUsers is not { Length: > 0 }
                     )
-                    || model.IsHeavy(clients, latched: true)
+                    || model.IsHeavy(regionClients, latched: true)
                     || engaged.Contains(nodes[n].Node)
                     || pairs.Contains((current, preferred))
                 )
