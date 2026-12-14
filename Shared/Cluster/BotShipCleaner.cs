@@ -382,6 +382,8 @@ internal static class BotShipCleaner
     )
     {
         partition = holders.TryGetValue(root.EntityId, out ulong holder) ? holder : 0;
+        if (!CleanupGroup.Whole(group))
+            return "incomplete grid group";
         HashSet<MyCubeGrid> mechanical =
             MyCubeGridGroups
                 .Static?.Mechanical.GetGroup(root)

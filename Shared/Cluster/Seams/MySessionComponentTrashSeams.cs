@@ -23,6 +23,7 @@ public static class MySessionComponentTrashSeams
     // sweep must not close anything. Identities are the opposite: WA-owned global state in a cluster; a
     // regular node sees only its own players and would remove identities that are merely on another node.
     public static Func<bool> ClusterRunsGridTrash;
+    public static Func<Sandbox.Game.Entities.MyCubeGrid, bool?, bool> ClusterCanTrashGrid;
     public static Func<bool> ClusterRunsIdentityTrash;
 
     // SE-1595: vanilla's voxel revert, false in a cluster whatever VoxelTrashRemovalEnabled says. Each node would

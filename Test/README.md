@@ -85,11 +85,20 @@ binds the report fields as the node writes them. In a real cluster, `python Test
 `members` and `load` bridges and the two AppDomain slots. The kind-aware cut (SE-2484: removable grids first, a
 player's only when it has to be) is in the same offline checks, on synthetic layouts and on the Moon partition with its
 owners (`moon-153666-kinds.csv`). `python Test/bridge_cleanup_scenario.py` (P2-BRIDGE-CLEANUP) runs the removal on a
-real node with seconds for the timers: a player's bridge grid is a move, a kept one is never cut, with
+real node with seconds for the timers: with player moves enabled, a player's bridge grid is a move. With
 `bridge.cleanup` off nothing goes, a person within 200 m holds it, then it goes, the BeforeBridgeRemove hook sees it
 first and the partition splits. It runs with the balancer's saturated-node shed off (`SaturatedNodeLoad=0`). Given a
-CometWorks/grid-backups checkout as its argument it loads Grid Backups, turns `bridge.needsBackup` on and checks a
-copy of each removed grid; without one it checks that `bridge.needsBackup` keeps the grid.
+CometWorks/grid-backups checkout as its argument it loads Grid Backups, turns `bridge.needsBackup` on and
+checks the grid IDs in each saved blueprint. Without the plugin it checks that `bridge.needsBackup` keeps the grid.
+The scenario checks that player moves default to off, then enables `bridge.movePlayers`. It tests
+sleeping priority, a newly linked subgrid during vanilla trash removal, and a group that starts
+moving or rotating after the node lists it. It locks two grids together with connectors, then
+another pair with landing gear. For each pair the removal hook must see both IDs exactly once
+while both grids are still present. A separate check covers removal outside the world bounds.
+Run `python Test/run_suite.py P2-BRIDGE-FRAGMENTS` with the Earth fixture to check grounded fragments in
+a compact partition. The damaged fragment and decoy require both `bridge.movePlayers` and
+`bridge.moveFragments`. A lone battery and an intact drone stay off the list. A damaged grid with
+a loose rotor head qualifies only after the reattachment grace expires.
 
 The suite deploys a cluster from an unpacked **release package** (the `ClusterForLinux-<version>`
 that `Build/release.sh` produces), joins headless clients to it, and asserts against structured

@@ -243,13 +243,20 @@ public static class ClusterConfig
         ["partition.bridgeSeconds"] = "30",
         // SE-2484 (BridgeCleanup), under load: a partition over partition.oversizeMembers or partition.bridgeLoadUs, or
         // every partition of a node whose sim speed (a ~30 s mean) is under nodeSimSpeed (0 = never),
-        // tries removable grids (NPC, ownerless and removeFactions) first, then unpowered player ships, then other ships.
-        // Anchored player grids stay. Once a partition has been overloaded for triggerSeconds, the node removes
-        // the selected removable groups every removeSeconds (0 = never), at most removeMaxGroups a pass (0 = no limit), the
-        // longest unvisited first, each with a Grid Backups copy (needsBackup: none, no removal), and publishes the Move
-        // members in the CometWorks.Cluster.BridgeMoves.v1 slot. Never a grid with a player or viewed camera within
-        // playerRadius, seated, controlled, mid-handover or kept. cleanup = false: neither (the bridges stay in the report).
+        // tries removable grids (NPC, ownerless and removeFactions). Only movePlayers allows player ships in a cut.
+        // Steady groups with sleeping physics have priority. With moveFragments also on, a partition over its
+        // load or member limit offers grounded fragments (up to cleanup.wreckMaxBlocks) first after triggerSeconds.
+        // For all three triggers the node removes the selected groups every removeSeconds (0 = never), at most
+        // removeMaxGroups a pass (0 = no limit), the longest unvisited first, each with a Grid Backups copy
+        // (needsBackup: none, no removal). CometWorks.Cluster.BridgeMoves.v1 lists eligible groups.
+        // A seated, controlled, kept or transferring grid or a player or camera within playerRadius protects the group.
+        // cleanup = false disables both actions and keeps the reports.
         ["bridge.cleanup"] = "true",
+        // Off by default, including powered fragments. Abandoned grids follow removeFactions.
+        ["bridge.movePlayers"] = "false",
+        // Additional off-cut candidates can include intentional decoys or damaged utility grids.
+        // This option requires movePlayers as well.
+        ["bridge.moveFragments"] = "false",
         ["bridge.triggerSeconds"] = "300",
         ["bridge.nodeSimSpeed"] = "0.9",
         ["bridge.removeSeconds"] = "60",
@@ -451,6 +458,8 @@ public static class ClusterConfig
         ["npc.installationVisitRadius"] = "300",
         // At most sweepMaxRemovals top-level grids go per pass and node, the most overdue first; 0 = no limit.
         ["npc.sweepMaxRemovals"] = "50",
+        // Seconds for a loose wheel or mechanical head to reattach before normal cleanup rules resume.
+        ["cleanup.looseHeadGraceSeconds"] = "300",
         ["cleanup.keepTradeStations"] = "true",
         ["cleanup.unownedMinutes"] = "5",
         ["cleanup.unownedVisitRadius"] = "200",

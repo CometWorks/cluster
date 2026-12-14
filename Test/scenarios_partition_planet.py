@@ -209,7 +209,150 @@ def p2_pw_planet(bench) -> None:
     )
 
 
+def p2_bridge_fragments(bench) -> None:
+    """A compact patch of ground has no bridge. Only the two fragments belong in Hangar."""
+    from urllib.parse import quote
+
+    from scenarios_jump import BLOCK, _blueprint
+
+    planet_template(bench)
+    bench.start_cluster(nodes=["wa-1", NODE])
+    bench.cluster.handover_config(
+        {
+            "offline.enabled": "false",
+            "npc.sweepSeconds": "0",
+            "partition.oversizeMembers": "0",
+            "partition.bridgeLoadUs": "0",
+            "bridge.nodeSimSpeed": "0",
+            "partition.bridgeSeconds": "1",
+            "bridge.triggerSeconds": "2",
+            "bridge.removeSeconds": "1",
+            "bridge.cleanup": "true",
+        }
+    )
+    storage, _, _ = _earthlike(bench)
+    player = _node(
+        bench,
+        NODE,
+        "/bot-ship-test-identity?name=fragment-owner&steamId=76561199500024840",
+        "POST",
+    )
+    battery = BLOCK.format(
+        kind="BatteryBlock",
+        subtype="SmallBlockSmallBatteryBlock",
+        z=0,
+        extra="<CurrentStoredPower>0.04</CurrentStoredPower>",
+    )
+    decoy = BLOCK.format(kind="Decoy", subtype="SmallDecoy", z=1, extra="")
+    remote = BLOCK.format(
+        kind="RemoteControl", subtype="SmallBlockRemoteControl", z=2, extra=""
+    )
+
+    def drop(name, blocks, dx):
+        x, y, z = _node(
+            bench,
+            NODE,
+            f"/voxel-fence-test-site?storage={storage}&depth=1&size=8&dx={dx}",
+        )["surface"]
+        path = bench.run_root / f"{name}.sbc"
+        path.write_text(
+            _blueprint(name, blocks).replace(
+                "<GridSizeEnum>Large", "<GridSizeEnum>Small"
+            )
+        )
+        return _node(
+            bench,
+            NODE,
+            f"/blueprint-test-spawn?path={quote(str(path))}&x={x}&y={y+2}&z={z}&owner={player['identityId']}",
+            "POST",
+        )["grids"][0]
+
+    intact = drop("intact", battery + decoy + remote, -0.001)
+    utility = drop("utility", battery, 0.001)
+    fragment = drop("fragment", battery + decoy, 0)
+    dent = BLOCK.format(
+        kind="CubeBlock",
+        subtype="SmallBlockArmorBlock",
+        z=1,
+        extra="<IntegrityPercent>0.6</IntegrityPercent>",
+    )
+    damaged = drop("damaged", battery + dent, 0.002)
+    head = BLOCK.format(kind="MotorRotor", subtype="SmallRotor", z=1, extra="")
+    loose = drop("loose", battery + head + dent.replace('z="1"', 'z="2"'), -0.002)
+    ids = {intact, utility, fragment, damaged, loose}
+
+    def compact():
+        return next(
+            (
+                p
+                for p in _node(bench, NODE, "/cluster/partitions")["partitions"]
+                if ids <= {g["id"] for g in p["members"]}
+            ),
+            None,
+        )
+
+    def offers():
+        status = _node(bench, NODE, f"/test-grid-cost?entities={fragment}")
+        return [i for i in status["moves"] if i in ids]
+
+    _require(bench, "all five small grids share a partition", _poll(compact, 30))
+    bench.check("no offers before overload", not offers())
+    bench.cluster.handover_config({"partition.oversizeMembers": "2"})
+    overloaded = _poll(
+        lambda: ((compact() or {}).get("bridge") or {}).get("overloadedS", 0) >= 4, 18
+    )
+    bench.check(
+        "no player fragments by default even under load",
+        bool(overloaded) and not offers(),
+    )
+    bench.cluster.handover_config({"bridge.movePlayers": "true"})
+    # No off-cut pickups with ordinary player moves alone. Wait for a new report.
+    age = (compact()["bridge"])["overloadedS"]
+    refreshed = _poll(lambda: (compact()["bridge"])["overloadedS"] >= age + 2, 10)
+    bench.check(
+        "a deliberate decoy and a scratched grid need a separate opt-in",
+        bool(refreshed) and not offers(),
+    )
+    bench.cluster.handover_config({"bridge.moveFragments": "true"})
+    _poll(lambda: {fragment, damaged} <= set(offers()), 25)
+    selected = offers()
+    report = (compact() or {}).get("bridge") or {}
+    bench.check(
+        "the compact partition has no cut",
+        report.get("members") == [],
+        json.dumps(report),
+    )
+    bench.check(
+        "only the detached decoy and damaged fragment go on the Hangar list",
+        set(selected) == {fragment, damaged},
+        json.dumps(selected),
+    )
+    bench.cluster.handover_config({"cleanup.looseHeadGraceSeconds": "2"})
+    bench.check(
+        "a detached head becomes eligible after its grace",
+        bool(_poll(lambda: loose in offers(), 12)),
+    )
+    bench.cluster.handover_config({"bridge.moveFragments": "false"})
+    bench.check("disabling off-cut pickups withdraws all fragment offers", not offers())
+    bench.cluster.handover_config({"bridge.moveFragments": "true"})
+    bench.check("the grids remain in the world for Hangar", bool(compact()))
+    bench.cluster.handover_config({"bridge.cleanup": "false"})
+    bench.check("cleanup off withdraws the offer", not offers())
+    bench.exercised(
+        intact=intact,
+        utility=utility,
+        fragment=fragment,
+        damaged=damaged,
+        selected=selected,
+    )
+
+
 SCENARIOS_PARTITION_PLANET = {
+    "P2-BRIDGE-FRAGMENTS": (
+        p2_bridge_fragments,
+        "Offer grounded fragments to Hangar without cutting a parked drone out of a compact partition",
+        "2",
+    ),
     "P2-PW-PLANET": (
         p2_pw_planet,
         "SE-2580: a fast ship leaving a station inside an edited planet's storage cube gets its own Havok world at "

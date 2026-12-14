@@ -1,6 +1,9 @@
 using System;
 using System.Linq;
 using ClusterPlugin;
+using Sandbox.Game.Entities;
+using Sandbox.Game.SessionComponents;
+using VRage.Game.ModAPI;
 
 namespace ClusterTestPlugin;
 
@@ -22,6 +25,70 @@ internal static class GridCostRoutes
 
     public static void Register()
     {
+        // A logical link can outlive a physical link. Reproduce that window and
+        // ask the game's real trash collector to remove the child.
+        TestRoutes.Add(
+            "POST",
+            "/test-bridge-group",
+            context =>
+            {
+                long parent = TestRoutes.Long(context, "parent");
+                long child = TestRoutes.Long(context, "child");
+                string action = TestRoutes.Query(context, "action");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var a = (MyCubeGrid)MyEntities.GetEntityById(parent);
+                        var b = (MyCubeGrid)MyEntities.GetEntityById(child);
+                        var groups = MyCubeGridGroups.Static;
+                        switch (action)
+                        {
+                            case "priority":
+                                a.Physics.RigidBody.Deactivate();
+                                b.Physics.RigidBody.Activate();
+                                break;
+                            case "inspect":
+                                break;
+                            case "outside":
+                                MySessionComponentTrash.RemoveGrid(b, isOutsideWorldLimits: true);
+                                return (object)
+                                    new { closed = a.MarkedForClose && b.MarkedForClose };
+                            case "logical":
+                                b.MarkAsTrash();
+                                groups.CreateLink(GridLinkTypeEnum.Logical, child, a, b);
+                                MySessionComponentTrash.RemoveGrid(b);
+                                break;
+                            case "attach":
+                                groups.CreateLink(GridLinkTypeEnum.Physical, child, a, b);
+                                groups.CreateLink(GridLinkTypeEnum.Mechanical, child, a, b);
+                                break;
+                            case "detach":
+                                groups.BreakLink(GridLinkTypeEnum.Mechanical, child, a, b);
+                                groups.BreakLink(GridLinkTypeEnum.Physical, child, a, b);
+                                groups.BreakLink(GridLinkTypeEnum.Logical, child, a, b);
+                                break;
+                            default:
+                                throw new ArgumentException(action);
+                        }
+                        return new
+                        {
+                            present = !a.MarkedForClose && !b.MarkedForClose,
+                            marked = b.MarkedAsTrash,
+                            logical = groups.Logical.GetGroupNodes(a).Count,
+                            physical = groups.Physical.GetGroupNodes(a).Count,
+                            mechanical = groups.Mechanical.GetGroupNodes(a).Count,
+                            whole = CleanupGroup.Whole(groups.Physical.GetGroupNodes(a)),
+                            hangar = CleanupGroup.ForHangar(groups.Physical.GetGroupNodes(a)),
+                            moves = (
+                                AppDomain.CurrentDomain.GetData(MovesSlot) as Func<long[]>
+                            )?.Invoke(),
+                        };
+                    })
+                );
+            }
+        );
         // GET /test-grid-cost?entities=a,b - each entity's cost from the slot, and the bridge members.
         TestRoutes.Add(
             "GET",

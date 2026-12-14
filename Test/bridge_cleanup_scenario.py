@@ -16,7 +16,7 @@ checkout, built and loaded as in grid_backups_scenario.py, its own scans off) br
 removed grid must have a Manual backup of its own.
 The bridge grid's owner changes between the steps:
 
-1. a player's: the cut is a move ("move" in the report, the BridgeMoves slot lists it), never removed;
+1. The player ship stays by default. Only bridge.movePlayers allows a move, and turning it off withdraws the offer.
 2. SPRT's, kept by npc.sweepKeepFactions and not in bridge.removeFactions: never cut, no bridge members;
 3. SPRT in bridge.removeFactions (as OAB is), bridge.cleanup off: the cut is a removal, but nothing goes (the
    behavior without the feature); without Grid Backups, also bridge.cleanup on with bridge.needsBackup: nothing goes,
@@ -24,13 +24,16 @@ The bridge grid's owner changes between the steps:
 4. bridge.cleanup on, a person 100 m from the bridge grid: not cut while they are there;
 5. the person gone: the bridge grid goes, the BeforeBridgeRemove hook sees it before it closes, and the partition
    splits into A, A2 and B, B2;
-6. an ownerless static grid where the bridge was: it chains them again, and goes too;
+6. An ownerless static grid, a connector pair and a gear-locked pair each bridge the gap in turn.
+   The removal hook must see both grids in a locked pair together before either closes.
 7. the node trigger alone: no member or load threshold, the node's sim speed held at 0.5 (save-test override): the
    partition gets a "node" bridge and another such grid goes.
 8. Two static player bases flank a dynamic ship between two spinning cores. The cut and the BridgeMoves slot must
    both list only the ship.
 9. Two powered player ships flank an armor and cargo wreck with no power blocks. The Hangar list includes only the wreck,
    ahead of the powered ship from the first chain.
+10. Sleeping groups come first. A partial group or a moving child protects the entire ship.
+11. The powered ship starts moving after publication. Hangar drops it and the next search cannot cut it.
 Prints a pass/fail line per check and the timings.
 """
 
@@ -40,6 +43,7 @@ import json
 import os
 import sys
 import time
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 import bench as bench_module
@@ -107,25 +111,28 @@ def slots(bench, grid: int) -> dict:
     return bench.cluster.node(NODE, f"/test-grid-cost?entities={grid}")
 
 
-def backup_of(bench, grid: int) -> list[str]:
-    """Grid Backups' copies of the grid, by its folder <name>_<id> in the store (anywhere under the cluster root)"""
-    return [
-        str(p)
-        for p in bench.cluster.config.root.rglob(f"*_{grid}")
-        if p.is_dir() and any(p.glob("*.sbc"))
-    ]
-
-
-def check_backup(bench, grid: int, what: str) -> None:
+def check_backup(bench, what: str, *grids: int) -> None:
     if not GRID_BACKUPS:
         return
-    found = _poll(lambda: backup_of(bench, grid) or None, 30, 1) or []
-    saved = _lines(bench, NODE, rf"Grid backup saved.*_{grid}/")
-    bench.record(f"backup-{grid}", {"folders": found, "lines": saved})
+
+    # Grid Backups names the folder after the biggest grid. Either can win a tie.
+    def blueprints():
+        found = {}
+        for grid in grids:
+            for path in bench.cluster.config.root.rglob(f"*_{grid}/*.sbc"):
+                try:
+                    ids = ET.parse(path).findall(".//CubeGrids/CubeGrid/EntityId")
+                except ET.ParseError:
+                    return None  # The worker may still be writing.
+                found[str(path)] = sorted(int(node.text) for node in ids)
+        return found or None
+
+    found = _poll(blueprints, 30, 1) or {}
+    bench.record(f"backup-{grids[0]}", found)
     bench.check(
-        f"{what}: Grid Backups has a copy of it",
-        bool(found),
-        json.dumps([found, saved]),
+        f"{what}: one backup contains the complete group",
+        list(found.values()) == [sorted(grids)],
+        json.dumps(found),
     )
 
 
@@ -220,6 +227,13 @@ def run(bench) -> None:
 
     # 1. A player's bridge: a move, never removed.
     bench.record("config-1", bench.cluster.handover_config({"bridge.cleanup": "true"}))
+    default = _poll(bridge_row(lambda b: b.get("overloadedS", 0) >= 3), 15, 0.5) or {}
+    bench.check(
+        "player grids stay out of cuts and Hangar by default",
+        default.get("members") == [] and not slots(bench, bridge)["moves"],
+        json.dumps(default),
+    )
+    bench.cluster.handover_config({"bridge.movePlayers": "true"})
     found = (
         _poll(
             bridge_row(
@@ -246,6 +260,9 @@ def run(bench) -> None:
     )
     time.sleep(QUIET)
     bench.check("player: the bridge grid is not removed", present(bench, bridge))
+
+    bench.cluster.handover_config({"bridge.movePlayers": "false"})
+    bench.check("opt-out withdraws published ships", not slots(bench, bridge)["moves"])
 
     # 2. SPRT, kept: never cut.
     owner(sprt)
@@ -367,7 +384,7 @@ def run(bench) -> None:
         flush=True,
     )
     bench.check(f"removable: the bridge grid goes ({removed_after} s)", gone is True)
-    check_backup(bench, bridge, "removable")
+    check_backup(bench, "removable", bridge)
     bench.check(
         "the BeforeBridgeRemove hook got its id while it was still there",
         any(c["ids"] == [bridge] and c["present"] == [True] for c in calls),
@@ -408,11 +425,69 @@ def run(bench) -> None:
         gone is True and len(lines) == 1 and "kind unowned" in lines[0],
         json.dumps(lines),
     )
-    check_backup(bench, scrap, "ownerless")
+    check_backup(bench, "ownerless", scrap)
     bench.check(
         "A, A2, B and B2 are all still there",
         all(present(bench, grids[n]) for n in ("A", "A2", "B", "B2")),
     )
+
+    def link(parent, child, action):
+        return bench.cluster.node(
+            NODE,
+            f"/test-bridge-group?parent={parent}&child={child}&action={action}",
+            "POST",
+        )
+
+    def locked_pair(kind, x):
+        spawned = bench.cluster.node(
+            NODE, f"/rich-test-spawn?kind={kind}pair&x={X + x}&y=0&z=0", "POST"
+        )
+        pair = [grid["grid"] for grid in spawned["grids"]]
+        action, field, expected = (
+            ("connect", "status", "Connected")
+            if kind == "connector"
+            else ("gear-lock", "lockMode", "Locked")
+        )
+
+        def lock():
+            return (
+                bench.cluster.node(
+                    NODE, f"/rich-test-act?grid={pair[0]}&action={action}", "POST"
+                )[field]
+                == expected
+            )
+
+        if not _poll(lock, 15, 0.5):
+            raise ClusterError(f"{kind} pair {pair} never reached {expected}")
+        return pair
+
+    for action, logical in (("connector", 2), ("gear", 1)):
+        bench.cluster.handover_config({"partition.oversizeMembers": "0"})
+        pair = locked_pair(action, 2600)
+        info = link(*pair, "inspect")
+        bench.check(
+            f"{action} lock allows complete cleanup and refuses Hangar",
+            info["physical"] == 2
+            and info["logical"] == logical
+            and info["mechanical"] == 1
+            and info["whole"]
+            and not info["hangar"],
+            json.dumps(info),
+        )
+        joined = _poll(lambda: row_with(bench, grids["A"], grids["B"], *pair), 30, 0.5)
+        bench.cluster.handover_config(cap)
+        removed = _poll(lambda: all(not present(bench, g) for g in pair), 15, 0.5)
+        calls = bench.cluster.node(NODE, "/test-bridge-hook")["calls"]
+        hits = [c for c in calls if set(pair).intersection(c["ids"])]
+        bench.check(
+            f"{action} lock goes in one removal with both grids present",
+            bool(joined and removed)
+            and len(hits) == 1
+            and sorted(hits[0]["ids"]) == sorted(pair)
+            and hits[0]["present"] == [True, True],
+            json.dumps(calls),
+        )
+        check_backup(bench, action, *pair)
 
     # 7. The node trigger: no member or load trigger, the cut at 4000 m (the split distance here), and the node's sim
     # speed held at 0.5. Every partition of more than two members gets a "node" bridge, and the scrap in this one goes.
@@ -463,13 +538,94 @@ def run(bench) -> None:
         gone is True and len(lines) == 1 and "(node," in lines[0],
         json.dumps([found, lines]),
     )
-    ship = check_chain(bench, player["identityId"], 40_000, bases=True)
+    bench.cluster.handover_config({"bridge.movePlayers": "true"})
+    start = 40_000
+    ship = check_chain(bench, player["identityId"], start, bases=True)
     wreck = check_chain(bench, player["identityId"], 80_000, bases=False)
     moves = slots(bench, wreck).get("moves")
     bench.check(
         "Hangar gets the unpowered wreck ahead of the lower-ID powered ship",
         moves == [wreck, ship],
         json.dumps(moves),
+    )
+    priority = bench.cluster.node(
+        NODE, f"/test-bridge-group?parent={ship}&child={wreck}&action=priority", "POST"
+    )
+    bench.check(
+        "sleeping ship precedes the awake but steady unpowered wreck",
+        priority["moves"] == [ship, wreck],
+        json.dumps(priority),
+    )
+    # Keep both members in the middle of the cut, clear of the two static bases.
+    child = spawn(bench, start + 5200 + 50, player["identityId"], static=False)
+    if not _poll(lambda: row_with(bench, ship, child), 30, 0.5):
+        raise ClusterError("the child never joined the ship's partition")
+
+    linked = link(ship, child, "logical")
+    bench.check("a physical subset cannot be removed", not linked["whole"])
+    bench.check(
+        "vanilla trash leaves a logical child in place",
+        linked["logical"] == 2 and linked["present"] and not linked["marked"],
+        json.dumps(linked),
+    )
+    bench.check(
+        "Hangar refuses a partial logical group",
+        ship not in slots(bench, ship)["moves"],
+    )
+    attached = link(ship, child, "attach")
+
+    def offered():
+        return {ship, child}.intersection(slots(bench, ship)["moves"])
+
+    listed = _poll(offered, 12, 0.5)
+    bench.check(
+        "a complete steady group gets exactly one offer",
+        attached["hangar"] and len(listed or []) == 1,
+        json.dumps({"group": attached, "offered": sorted(listed or [])}),
+    )
+
+    def velocity(v, w):
+        bench.cluster.node(
+            NODE, f"/fast-test-velocity?entity={child}&vx={v}&vy=0&vz=0&wx={w}", "POST"
+        )
+
+    velocity(0.05, 0.001)
+    bench.check("a child below both thresholds is steady", bool(offered()))
+    velocity(0, 0.01)
+    bench.check("a child turning at 0.57 degrees/s protects the group", not offered())
+    velocity(0.2, 0)
+    bench.check("a child moving at 0.2 m/s protects the group", not offered())
+    velocity(0, 0)
+    link(ship, child, "detach")
+    bench.check(
+        "the original ship is offered again after a fresh search",
+        bool(_poll(lambda: ship in slots(bench, ship)["moves"], 12, 0.5)),
+    )
+    # Hold the published list still so only a live check can spare a ship that just took off.
+    bench.cluster.handover_config({"bridge.removeSeconds": "60"})
+    bench.cluster.node(
+        NODE, f"/fast-test-velocity?entity={ship}&vx=0&vy=50&vz=0", "POST"
+    )
+    moves = slots(bench, ship)["moves"]
+    bench.check(
+        "a moving ship leaves the Hangar list before the next pass",
+        ship not in moves and wreck in moves,
+        json.dumps(moves),
+    )
+
+    def protected():
+        report = (row_with(bench, ship) or {}).get("bridge") or {}
+        return (
+            report
+            if report.get("members") == [] and report.get("reason") == "members"
+            else None
+        )
+
+    bench.check("the moving player ship cannot be cut", bool(_poll(protected, 6, 0.5)))
+    outside = locked_pair("gear", 120_000)
+    bench.check(
+        "outside-world removal closes the whole physical group",
+        link(*outside, "outside")["closed"],
     )
     bench.exercised(
         grids=grids,

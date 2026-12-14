@@ -48,6 +48,7 @@ public static class MySessionComponentTrashPatch
         // not own - its sweep must never close anything. Identity cleanup is the opposite: identities are
         // WA-owned global state, and a regular node's partial player view would remove identities that are
         // merely on another node.
+        MySessionComponentTrashSeams.ClusterCanTrashGrid = CleanupGroup.CanTrash;
         MySessionComponentTrashSeams.ClusterRunsGridTrash = () =>
             !s_unloading
             && ClusterNodeRole.RunsNodeLocalSystems(

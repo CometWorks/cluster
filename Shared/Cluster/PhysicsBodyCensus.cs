@@ -223,7 +223,7 @@ public static class PhysicsBodyCensus
     /// huge number: a distance to a planet a hundred kilometres away is not a clearance, and letting
     /// it into the series would put an unphysical tail on every percentile computed from it.
     /// </remarks>
-    private static double? HeightAboveVoxel(Vector3D position)
+    internal static double? HeightAboveVoxel(Vector3D position)
     {
         MyPlanet planet = MyPlanets.Static?.GetClosestPlanet(position);
         if (planet == null)
