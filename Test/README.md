@@ -90,6 +90,10 @@ real node with seconds for the timers: a player's bridge grid is a move, a kept 
 first and the partition splits. It runs with the balancer's saturated-node shed off (`SaturatedNodeLoad=0`). Given a
 CometWorks/grid-backups checkout as its argument it loads Grid Backups, turns `bridge.needsBackup` on and checks a
 copy of each removed grid; without one it checks that `bridge.needsBackup` keeps the grid.
+The scenario also starts a ship moving after the node lists it and checks that Hangar drops the offer.
+Run `python Test/run_suite.py P2-BRIDGE-FRAGMENTS` with the Earth fixture to check grounded fragments in
+a compact partition. A damaged fragment and a decoy with a single battery qualify even without a cut.
+A battery alone and an intact drone stay off the list.
 
 The suite deploys a cluster from an unpacked **release package** (the `ClusterForLinux-<version>`
 that `Build/release.sh` produces), joins headless clients to it, and asserts against structured

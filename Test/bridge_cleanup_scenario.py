@@ -31,6 +31,7 @@ The bridge grid's owner changes between the steps:
    both list only the ship.
 9. Two powered player ships flank an armor and cargo wreck with no power blocks. The Hangar list includes only the wreck,
    ahead of the powered ship from the first chain.
+10. The powered ship starts moving after publication. Hangar drops it and the next search cannot cut it.
 Prints a pass/fail line per check and the timings.
 """
 
@@ -471,6 +472,27 @@ def run(bench) -> None:
         moves == [wreck, ship],
         json.dumps(moves),
     )
+    # Hold the published list still so only a live check can spare a ship that just took off.
+    bench.cluster.handover_config({"bridge.removeSeconds": "60"})
+    bench.cluster.node(
+        NODE, f"/fast-test-velocity?entity={ship}&vx=0&vy=50&vz=0", "POST"
+    )
+    moves = slots(bench, ship)["moves"]
+    bench.check(
+        "a moving ship leaves the Hangar list before the next pass",
+        ship not in moves and wreck in moves,
+        json.dumps(moves),
+    )
+
+    def protected():
+        report = (row_with(bench, ship) or {}).get("bridge") or {}
+        return (
+            report
+            if report.get("members") == [] and report.get("reason") == "members"
+            else None
+        )
+
+    bench.check("the moving player ship cannot be cut", bool(_poll(protected, 6, 0.5)))
     bench.exercised(
         grids=grids,
         removedSeconds=removed_after,
