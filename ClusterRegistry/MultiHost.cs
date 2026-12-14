@@ -604,6 +604,25 @@ internal sealed class NetworkWindows(
     public bool Remote(string? host) =>
         host != null && !string.Equals(host, GatewayHost, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>SE-2340: how much of the window that holds now, with its grace, is left (zero outside one).</summary>
+    public TimeSpan Remaining(DateTimeOffset now)
+    {
+        TimeSpan day = TimeSpan.FromDays(1),
+            local = TimeZoneInfo.ConvertTime(now, _zone).TimeOfDay,
+            remaining = TimeSpan.Zero;
+        foreach ((TimeSpan start, TimeSpan end) in Windows)
+        {
+            TimeSpan length =
+                (end - start + day).Ticks % day.Ticks == 0
+                    ? day
+                    : TimeSpan.FromTicks((end - start + day).Ticks % day.Ticks);
+            TimeSpan into = TimeSpan.FromTicks((local - start + day).Ticks % day.Ticks);
+            if (into < length + Grace && length + Grace - into > remaining)
+                remaining = length + Grace - into;
+        }
+        return remaining;
+    }
+
     public bool Holds(NodeRegistration node, DateTimeOffset now) =>
         Remote(node.Host) && Active(now);
 }
@@ -620,6 +639,9 @@ internal sealed partial class GatewayRegistry
     {
         if (LiveProcessHeld(node, now))
             return true;
+        // SE-2197: a region host whose link is lost, inside its link-loss window.
+        if (LinkLossHeld(node, now))
+            return true;
         if (LeaseHold?.Holds(node, now) != true)
             return false;
         if (
@@ -634,9 +656,38 @@ internal sealed partial class GatewayRegistry
         return true;
     }
 
+    /// <summary>
+    /// SE-2340: the lease a node holds from now on without another heartbeat, as the ownership heartbeat's answer
+    /// names it: the TTL, or the rest of a network window that holds this remote node's lease (LeaseHold), whichever
+    /// is longer. The node holds its simulation shortly before it runs out (LeaseSelfFence). The live-process hold is
+    /// left out: it depends on what the host reports later, so the node cannot count on it.
+    ///
+    /// A region host's link-loss window is left out as well: the Registry opens it only when no node of the host is
+    /// heard, and a region node cut off on its own while the others are heard is declared Dead one TTL after its lapse
+    /// (SE-2508). The answer cannot know which cut comes, so a region node holds after the TTL like any other and runs
+    /// on when the link is back; the window keeps its partitions meanwhile.
+    /// </summary>
+    public TimeSpan LeaseGuarantee(string node)
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = _clock();
+            TimeSpan lease = _leaseTtl;
+            if (!_state.Nodes.TryGetValue(node, out NodeRegistration? current))
+                return lease;
+            if (LeaseHold is { } hold && hold.Remote(current.Host))
+            {
+                TimeSpan held = hold.Remaining(now);
+                if (held > lease)
+                    lease = held;
+            }
+            return lease;
+        }
+    }
+
     /// <summary>An executor lease of a remote host is held inside a window as well (its host agent keeps its session).</summary>
     private bool ExecutorLeaseHeld(string host, DateTimeOffset now) =>
-        LeaseHold is { } hold && hold.Remote(host) && hold.Active(now);
+        LeaseHold is { } hold && hold.Remote(host) && hold.Active(now) || LinkLossOpen(host, now);
 
     private readonly HashSet<ulong> _heldDeferredRecoveries = [];
 
@@ -649,7 +700,7 @@ internal sealed partial class GatewayRegistry
     /// </summary>
     private bool NewerSaveHeld(ulong partition, DateTimeOffset now)
     {
-        if (LeaseHold is null && LiveProcessGrace <= TimeSpan.Zero)
+        if (LeaseHold is null && LiveProcessGrace <= TimeSpan.Zero && RegionLinkHosts.Count == 0)
             return false;
         SaveRegistration? usable = Newest(partition, long.MaxValue);
         bool held = SavesOf(partition)
@@ -691,7 +742,7 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             DateTimeOffset now = _clock();
-            if (LeaseHold is not { } hold || !hold.Active(now))
+            if ((LeaseHold is not { } hold || !hold.Active(now)) && _state.LinkLoss.Count == 0)
                 return EmptyNodeSet;
             return _state
                 .Nodes.Values.Where(x => LapsedHeld(x, now))
@@ -702,11 +753,13 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>#1277: one node of <see cref="LapsedHeldNodes"/>. Caller holds _lock.</summary>
     private bool LapsedHeld(NodeRegistration node, DateTimeOffset now) =>
-        LeaseHold is { } hold
-        && hold.Active(now)
-        && node.State is NodeState.Active or NodeState.Closed
-        && hold.Remote(node.Host)
-        && node.LeaseExpires <= now;
+        node.State is NodeState.Active or NodeState.Closed
+        && node.LeaseExpires <= now
+        && (
+            LeaseHold is { } hold && hold.Active(now) && hold.Remote(node.Host)
+            // SE-2197: no handover into or out of a region host inside its link-loss window.
+            || LinkLossOpen(node.Host, now)
+        );
 
     private static readonly IReadOnlySet<string> EmptyNodeSet = new HashSet<string>();
 

@@ -9,6 +9,7 @@ using System.Threading;
 using Sandbox.Engine.Voxels;
 using Sandbox.Game.Entities;
 using Sandbox.Game.World;
+using VRage.Game.Entity;
 using VRage.Game.Voxels;
 using VRageMath;
 
@@ -18,8 +19,9 @@ namespace ClusterPlugin;
 /// SE-1595, World Authority: voxel reset of mined voxels. A planet's 64-voxel cube, or a whole asteroid, that nobody
 /// has edited for <c>voxelReset.ageSeconds</c> goes back to its generated shape and ore, unless a partition member
 /// (grid or character, on any node or in an offline partition) is within <c>voxelReset.gridMeters</c> or an online
-/// player within <c>voxelReset.playerMeters</c>. The World Authority writes the pristine content into its own
-/// storage and journals it, so every node converges on the same voxels.
+/// player within <c>voxelReset.playerMeters</c>. The World Authority deletes the edits and journals the reset
+/// so each node can remove its own edits in the same order. SE-2728: loose members (floating objects, meteors,
+/// missiles) hold no reset back; each node removes its floating objects near a reset as it applies it (RemoveLoose).
 /// <para>
 /// Vanilla's voxel revert stays off in a cluster (MySessionComponentTrashPatch): it runs per node on that node's
 /// own entities and clock, so it can't see grids on other nodes or in offline partitions.
@@ -323,18 +325,68 @@ internal static class VoxelResetService
         return null;
     }
 
+    /// <summary>The world box a reset of the cube must keep members away from: the cube of a planet, the whole asteroid.</summary>
+    private static BoundingBoxD ResetBox(MyVoxelBase voxel, long cube)
+    {
+        if (voxel is not MyPlanet)
+            return voxel.PositionComp.WorldAABB;
+        (int x, int y, int z) = VoxelResetPolicy.CubeOf(cube);
+        Vector3D min =
+            voxel.PositionLeftBottomCorner + new Vector3D(x, y, z) * VoxelResetPolicy.CubeSize;
+        return new BoundingBoxD(min, min + VoxelResetPolicy.CubeSize);
+    }
+
+    /// <summary>
+    /// SE-2728, game thread, every node as a reset reaches it (the World Authority when it resets): removes the
+    /// floating objects this node holds within <c>voxelReset.gridMeters</c> of the reset's box (<see cref="ResetBox"/>).
+    /// Loose ore, stone and items don't hold a reset back (PartitionManager.IsLoose), so they would otherwise end up
+    /// inside the restored voxels.
+    /// </summary>
+    internal static void RemoveLoose(MyVoxelBase voxel, long cube)
+    {
+        BoundingBoxD box = ResetBox(voxel, cube);
+        double meters = ClusterConfig.GetInt("voxelReset.gridMeters");
+        BoundingBoxD around = box.GetInflated(meters);
+        var found = new List<MyEntity>();
+        MyEntities.GetTopMostEntitiesInBox(ref around, found);
+        double[] boxMin = { box.Min.X, box.Min.Y, box.Min.Z };
+        double[] boxMax = { box.Max.X, box.Max.Y, box.Max.Z };
+        int removed = 0;
+        foreach (MyEntity entity in found)
+        {
+            if (entity is not MyFloatingObject || entity.MarkedForClose || entity.Closed)
+                continue;
+            (ulong partition, bool owned) = ClusterRuntime.PluginEntityPartition(entity.EntityId);
+            // Only what this node owns and no transfer is moving: another node removes its own.
+            if (
+                !owned
+                || ClusterRuntime.PartitionClaimPending(partition)
+                || ClusterRuntime.PartitionOfflining(partition)
+            )
+                continue;
+            BoundingSphereD sphere = BoundingSphereD.CreateFromBoundingBox(
+                entity.PositionComp.WorldAABB
+            );
+            double[] row = { sphere.Center.X, sphere.Center.Y, sphere.Center.Z, sphere.Radius };
+            if (VoxelResetPolicy.Blocked(boxMin, boxMax, new[] { row }, [], meters, 0) == null)
+                continue;
+            entity.Close();
+            removed++;
+        }
+        if (removed > 0)
+            Console.WriteLine(
+                string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[ClusterPlugin] voxel_reset_loose storage={0} removed={1}",
+                    voxel.StorageName,
+                    removed
+                )
+            );
+    }
+
     private static string Blocked(MyVoxelBase voxel, long cube, Occupancy occupancy)
     {
-        BoundingBoxD box;
-        if (voxel is MyPlanet)
-        {
-            (int x, int y, int z) = VoxelResetPolicy.CubeOf(cube);
-            Vector3D min =
-                voxel.PositionLeftBottomCorner + new Vector3D(x, y, z) * VoxelResetPolicy.CubeSize;
-            box = new BoundingBoxD(min, min + VoxelResetPolicy.CubeSize);
-        }
-        else
-            box = voxel.PositionComp.WorldAABB;
+        BoundingBoxD box = ResetBox(voxel, cube);
         return VoxelResetPolicy.Blocked(
             new[] { box.Min.X, box.Min.Y, box.Min.Z },
             new[] { box.Max.X, box.Max.Y, box.Max.Z },
@@ -474,6 +526,7 @@ internal static class VoxelResetService
             Drop();
             m_resets++;
             m_publishDue = true;
+            RemoveLoose(voxel, cube);
             (int x, int y, int z) = VoxelResetPolicy.CubeOf(cube);
             Console.WriteLine(
                 string.Format(

@@ -1,4 +1,5 @@
-"""Linux gateway-rs restart loop with exact child identity and bounded local evidence."""
+"""Linux restart loop of a native cluster process (gateway-rs, cluster-storage) with exact child identity and
+bounded local evidence. CLUSTER_SUPERVISED_ROLE names the process in the evidence and in the loop's own lines."""
 from __future__ import annotations
 
 import hashlib
@@ -14,6 +15,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 LOG_BYTES = 8 << 20
+ROLE = os.environ.get('CLUSTER_SUPERVISED_ROLE', 'gateway-rs')
 
 
 def utc() -> str:
@@ -114,7 +116,7 @@ def supervise(argv: list[str]) -> int:
     try:
         runs.mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError as error:
-        print(f'[cluster] gateway-rs diagnostics unavailable: {error}', file=sys.stderr, flush=True)
+        print(f'[cluster] {ROLE} diagnostics unavailable: {error}', file=sys.stderr, flush=True)
     stopping = False
 
     def stop(_signum, _frame):
@@ -146,7 +148,7 @@ def supervise(argv: list[str]) -> int:
                 context['executableSha256'] = hashlib.file_digest(source, 'sha256').hexdigest()
         except OSError:
             pass  # Exec will report the actual launch failure; keep the normal restart loop.
-        context.update(runId=run_id, role='gateway-rs', dumpsGrantedAtStart=str(allowed).lower(),
+        context.update(runId=run_id, role=ROLE, dumpsGrantedAtStart=str(allowed).lower(),
                        dumpConsentGeneration=str(generation))
         run = dict(runId=run_id, createdAtUtc=utc(), processId=None, processStartedAtUtc=None,
                    executable=str(executable), kernelIdentity=None, native=True, context=context,
@@ -174,11 +176,11 @@ def supervise(argv: list[str]) -> int:
                 try:
                     write_json(directory / 'run.json', record_identity(run, executable))
                 except (OSError, ValueError) as error:
-                    print(f'[cluster] gateway-rs identity unavailable: {error}', file=sys.stderr, flush=True)
+                    print(f'[cluster] {ROLE} identity unavailable: {error}', file=sys.stderr, flush=True)
                 os.execve(executable, argv, env)
             except BaseException as error:
                 update_run(directory, native=False, executable=str(Path('/proc/self/exe').resolve()))
-                print(f'[cluster] gateway-rs launch failed: {error}', file=sys.stderr, flush=True)
+                print(f'[cluster] {ROLE} launch failed: {error}', file=sys.stderr, flush=True)
                 os._exit(127)
         os.close(write_fd)
         selector = selectors.DefaultSelector()
@@ -236,14 +238,14 @@ def supervise(argv: list[str]) -> int:
         if not stopping and finished is not None and not (directory / 'exit-recorded').exists():
             try:
                 write_json(directory / 'exit.json', dict(schemaVersion=1, reportId=uuid.uuid4().hex,
-                    capturedAtUtc=utc(), source='gateway-rs', kind='unexpected_exit', severity='Error',
+                    capturedAtUtc=utc(), source=ROLE, kind='unexpected_exit', severity='Error',
                     message=f'Process exited unexpectedly with code {code}.', exception=None,
                     context={**context, 'exitCode': str(code)}))
                 (directory / 'exit-recorded').touch(mode=0o600)
             except OSError as error:
-                print(f'[cluster] gateway-rs exit evidence unavailable: {error}', file=sys.stderr, flush=True)
+                print(f'[cluster] {ROLE} exit evidence unavailable: {error}', file=sys.stderr, flush=True)
         if not stopping:
-            print(f'[cluster] gateway-rs exited with {code}; restarting in 1 s', flush=True)
+            print(f'[cluster] {ROLE} exited with {code}; restarting in 1 s', flush=True)
             deadline = time.monotonic() + 1
             while not stopping and time.monotonic() < deadline:
                 time.sleep(0.05)

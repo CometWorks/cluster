@@ -401,6 +401,7 @@ def suite_sdk_04(bench) -> None:
     """
     import urllib.request
     from scenarios_core import _handover_url, _nodes, _wait_line, _owners
+    from scenarios_recovery import _node_request
 
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
     _plugin_services_ready(bench, ["node-1", "node-2", "wa-1"])
@@ -431,7 +432,8 @@ def suite_sdk_04(bench) -> None:
     control = _nodes(bench)["node-1"].control
     aborted = str(uuid.uuid4())
     query = f"partition={partition}&transferId={aborted}&generation={generation}"
-    with urllib.request.urlopen(f"http://{control}/cluster/capture?clientless=true&{query}", timeout=120) as response:
+    with urllib.request.urlopen(_node_request(bench, f"http://{control}/cluster/capture?clientless=true&{query}"),
+                                timeout=120) as response:
         captured = len(response.read())
     bench.cluster.node("node-1", f"/thaw?{query}", method="POST", timeout=60)
     after_abort = events("node-1")

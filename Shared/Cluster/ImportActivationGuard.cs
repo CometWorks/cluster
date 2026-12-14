@@ -232,4 +232,7 @@ internal enum GuardUser
 
     /// <summary>BotShipCleaner (a guarded grid is not removed this run, SE-1316).</summary>
     BotShipCleanup,
+
+    /// <summary>BridgeCleanup (a guarded grid is never cut or removed, SE-2484).</summary>
+    BridgeCleanup,
 }

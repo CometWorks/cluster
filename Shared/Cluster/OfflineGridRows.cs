@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using ObjectBuilders.SafeZone;
 using Sandbox.Definitions;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.EntityComponents;
 using Sandbox.Game.GameSystems;
 using Sandbox.Game.World;
+using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.ObjectBuilders;
@@ -18,7 +20,8 @@ namespace ClusterPlugin;
 /// SE-810: the grids of a partition going offline, for the registry's offline row (ClusterRegistry/OfflineGrids.cs), so plugins
 /// can tell a player's grids in offline partitions without loading any. The row's fields: id, n(ame), l(arge), s(tatic),
 /// b(locks), x, y, z, o(wners: the big owners), g (physical group) and mg (mechanical group, SE-2492): their smallest entity
-/// ids, u(sage: what the blocks count against their builders' block limits, SE-2021).
+/// ids, u(sage: what the blocks count against their builders' block limits, SE-2021), sz (safe zone blocks whose zone is on,
+/// SE-2477: i(d), o(wner), b(uilder)).
 /// </summary>
 internal static class OfflineGridRows
 {
@@ -73,10 +76,25 @@ internal static class OfflineGridRows
                                     )
                                 )
                         ),
+                        sz = grid.GetFatBlocks()
+                            .OfType<MySafeZoneBlock>()
+                            .Where(block =>
+                                block.m_safeZoneManager?.SafeZoneEntityId is { } id && id != 0
+                            )
+                            .Select(block => SafeZone(block.EntityId, block.OwnerId, block.BuiltBy))
+                            .ToArray(),
                     };
             })
             .ToArray();
     }
+
+    private static object SafeZone(long block, long owner, long builder) =>
+        new
+        {
+            i = block,
+            o = owner,
+            b = builder,
+        };
 
     /// <summary>
     /// Game thread: the partition report's "grids" (PartitionManager.ReportJson) for the registry's grid census
@@ -160,6 +178,11 @@ internal static class OfflineGridRows
                                     : (0L, null, false)
                             )
                         ),
+                        sz = grid
+                            .CubeBlocks.OfType<MyObjectBuilder_SafeZoneBlock>()
+                            .Where(block => block.SafeZoneId != 0)
+                            .Select(block => SafeZone(block.EntityId, block.Owner, block.BuiltBy))
+                            .ToArray(),
                     };
             })
             .ToArray();

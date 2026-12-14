@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using ClusterPlugin;
 using HarmonyLib;
 using Sandbox.Definitions;
@@ -55,5 +56,25 @@ public static class MySpaceRespawnComponentRespawnRequestPatch
         return seam == null
             || VRage.Network.MyEventContext.Current.IsLocallyInvoked
             || seam(VRage.Network.MyEventContext.Current.Sender.Value, serialId);
+    }
+}
+
+/// <summary>Normal server respawn choices omit the guest landing, including native automatic respawn.</summary>
+[HarmonyPatch(
+    typeof(MySpaceRespawnComponent),
+    nameof(MySpaceRespawnComponent.GetAvailableRespawnPoints)
+)]
+public static class MySpaceRespawnComponentAvailablePointsPatch
+{
+    [HarmonyPostfix]
+    private static void AvailablePointsPostfix(
+        ClearToken<MySpaceRespawnComponent.MyRespawnPointInfo> __result
+    )
+    {
+        if (!Sync.IsServer || !ClusterRuntime.IsClustered || ClusterRuntime.IsWorldAuthority)
+            return;
+        long lobbyGrid = AdminSafeZones.LobbyRespawnGrid;
+        if (lobbyGrid != 0)
+            __result.List.RemoveAll(point => point.MedicalRoomGridId == lobbyGrid);
     }
 }

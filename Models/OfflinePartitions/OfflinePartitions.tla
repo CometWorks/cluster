@@ -24,16 +24,13 @@ CONSTANTS
     MaxLost,            \* lost answers and timeouts (offline offer, clock query)
     MaxFailedLoads,     \* failed recovery loads before the partition is held back for good
     LateReplyIgnored,   \* TRUE: the SE-2211 fix (cluster PR 255). FALSE: main.
-    FreshWindow,        \* TRUE: the clock sample is fetched ahead of the freeze (SE-2202,
+    FreshWindow         \* TRUE: the clock sample is fetched ahead of the freeze (SE-2202,
                         \*       cluster PR 255). FALSE: main, the game thread waits for it.
-    RefusalCloses,      \* TRUE: proposed fix, README finding F1. FALSE: main.
-    SaveEndsOffline     \* TRUE: proposed fix, README finding F2. FALSE: main.
 
 ASSUME /\ MaxTicks \in Nat /\ MaxFreezes \in Nat /\ MaxDemands \in Nat /\ MaxSaves \in Nat
        /\ MaxNodeCrashes \in Nat /\ MaxGatewayCrashes \in Nat /\ MaxWaRestarts \in Nat
        /\ MaxLost \in Nat /\ MaxFailedLoads \in Nat
        /\ LateReplyIgnored \in BOOLEAN /\ FreshWindow \in BOOLEAN
-       /\ RefusalCloses \in BOOLEAN /\ SaveEndsOffline \in BOOLEAN
 
 VARIABLES
     reg,        \* the Registry's durable state: ownership row, offline row, newest save, clock
@@ -70,7 +67,7 @@ NoRow == [save |-> 0, by |-> NoNode]
 NoReq == [node |-> NoNode, callUp |-> FALSE, fresh |-> FALSE]
 NoCopy == [gen |-> 0, content |-> {}, st |-> "none"]
 OffIdle == [phase |-> "Idle", final |-> NoSave]
-NoOffer == [st |-> "none", inc |-> 0, gen |-> 0, save |-> 0, ok |-> FALSE]
+NoOffer == [st |-> "none", inc |-> 0, gen |-> 0, save |-> 0, ok |-> FALSE, lost |-> FALSE]
 NoWake == [phase |-> "None", gen |-> 0, save |-> NoSave, w |-> 0]
 NoAsk == [st |-> "none", frame |-> 0, gen |-> 0]
 NoSample == [frame |-> 0, gen |-> 0]        \* generation 0: no sample
@@ -276,7 +273,7 @@ SaveCatalogued(n) ==
                                              final |-> [@.final EXCEPT !.id = nextSave]]]
                /\ offer' = [offer EXCEPT ![n] = [st |-> "sent", inc |-> inc[n],
                                                  gen |-> off[n].final.gen, save |-> nextSave,
-                                                 ok |-> FALSE]]
+                                                 ok |-> FALSE, lost |-> FALSE]]
                /\ UNCHANGED copy
           ELSE /\ Abort(n)
                /\ UNCHANGED <<reg, nextSave, offer>>
@@ -285,6 +282,8 @@ SaveCatalogued(n) ==
 
 \* POST /registry/partitions/offline and TakeOffline. The Registry may refuse an offer for a
 \* reason outside the model (a player near, remote use, a pinned migration, the lobby partition).
+\* SE-2338: an offer from a node that is not the owner at the offer's generation is refused first,
+\* with OfflineOwnerLostException (RequireOfferOwner): the answer says the owner is lost.
 RegHandleOffer(n) ==
     /\ offer[n].st = "sent"
     /\ regUp[n] /\ offer[n].inc = inc[n]
@@ -298,19 +297,21 @@ RegHandleOffer(n) ==
                                     !.row = [save |-> offer[n].save, by |-> n]]
               /\ offer' = [offer EXCEPT ![n].st = "answered", ![n].ok = TRUE]
            \/ /\ ~same
-              /\ offer' = [offer EXCEPT ![n].st = "answered", ![n].ok = FALSE]
+              /\ offer' = [offer EXCEPT ![n].st = "answered", ![n].ok = FALSE,
+                                         ![n].lost = ~Owns(n, offer[n].gen)]
               /\ UNCHANGED reg
     \* A new row has no load request.
     /\ req' = IF reg'.row # reg.row THEN NoReq ELSE req
     /\ UNCHANGED <<regUp, inc, alive, copy, off, wake, ask, hb, committed, authGen, wa, now,
                    nextSave, used, doubleEver, lateRefusedEver, owed>>
 
-\* The answer arrives: FinishOffline closes the entities, AbortOffline thaws them.
+\* The answer arrives: FinishOffline closes the entities, AbortOffline thaws them. A refusal that
+\* says the owner is lost closes them too (CloseOffline, SE-2338).
 OfferReturns(n) ==
     /\ alive[n] /\ off[n].phase = "Posting" /\ offer[n].st = "answered"
     /\ offer[n].inc = inc[n]
     /\ offer' = [offer EXCEPT ![n] = NoOffer]
-    /\ IF offer[n].ok \/ (RefusalCloses /\ ~Owns(n, copy[n].gen))
+    /\ IF offer[n].ok \/ offer[n].lost
           THEN /\ copy' = [copy EXCEPT ![n] = NoCopy]
                /\ off' = [off EXCEPT ![n] = OffIdle]
           ELSE Abort(n)
@@ -322,7 +323,7 @@ OfferLost(n) ==
     /\ alive[n] /\ off[n].phase = "Posting" /\ offer[n].st # "none"
     /\ used.lost < MaxLost
     /\ Spend("lost")
-    /\ offer' = [offer EXCEPT ![n].st = "sent", ![n].ok = FALSE]
+    /\ offer' = [offer EXCEPT ![n].st = "sent", ![n].ok = FALSE, ![n].lost = FALSE]
     /\ UNCHANGED <<reg, req, regUp, inc, alive, copy, off, wake, ask, hb, committed, authGen, wa,
                    now, nextSave, doubleEver, lateRefusedEver, owed>>
 
@@ -351,7 +352,8 @@ ReqExpires ==
 
 \* The recovery claim. An offline row is handed out only to the node its fresh request names;
 \* an unowned partition without a row goes to any node that asks (generic recovery). A node whose
-\* voxel replica is behind asks for no claim for up to 120 s (SE-2326): the step is only later.
+\* voxel replica is behind asks for no generic claim for up to 120 s (SE-2326): the step is only
+\* later. It still takes its directed loads (SE-2412).
 Claim(n) ==
     /\ alive[n] /\ regUp[n]
     /\ wake[n].phase = "None" /\ copy[n].st = "none"
@@ -377,12 +379,20 @@ WakeBegin(n) ==
     /\ UNCHANGED <<reg, req, regUp, inc, alive, copy, off, offer, hb, committed, authGen, wa, now,
                    nextSave, used, doubleEver, lateRefusedEver, owed>>
 
+\* A fresh voxel sync pass reports the replica caught up, or the bounded wait expires.
+\* A claim remains pending and can be lost throughout this wait.
+VoxelFence(n) ==
+    /\ alive[n] /\ wake[n].phase = "Ready"
+    /\ \E result \in {"Drained", "Timeout"} : wake' = [wake EXCEPT ![n].phase = result]
+    /\ UNCHANGED <<reg, req, regUp, inc, alive, copy, off, offer, ask, hb, committed, authGen,
+                   wa, now, nextSave, used, doubleEver, lateRefusedEver, owed>>
+
 \* The commit on the game thread: the profile is settled from its freeze frame to the wake
 \* frame, and the entities are created. A staged load adopts them over several frames; this step
 \* is its last slice and CompleteRecovery. Until then the node reports the claim at zero members
 \* (SE-2311), which is why RegHeartbeat needs a copy.
 WakeCommit(n) ==
-    /\ alive[n] /\ wake[n].phase = "Ready"
+    /\ alive[n] /\ wake[n].phase \in {"Drained", "Timeout"}
     /\ LET s == wake[n].save
            paid == IF s.profile = NoProfile THEN {} ELSE Settled(s.profile, wake[n].w)
        IN  /\ copy' = [copy EXCEPT ![n] = [gen |-> wake[n].gen, content |-> s.content \cup paid,
@@ -392,15 +402,17 @@ WakeCommit(n) ==
     /\ UNCHANGED <<reg, req, regUp, inc, alive, off, offer, ask, hb, committed, authGen, wa, now,
                    nextSave, used, lateRefusedEver, owed>>
 
-\* An ordinary save of the live copy is catalogued: no profile, the compensated state.
+\* An ordinary save of the live copy is catalogued: no profile, the compensated state. A save by
+\* the owner of a claimed offline row ends the row (RegisterSave, SE-2339); its Recovering mark
+\* stays until the heartbeat reports members.
 NodeSave(n) ==
     /\ Simulating(n) /\ regUp[n] /\ Owns(n, copy[n].gen)
     /\ off[n].phase \in {"Idle", "Asking", "Fresh"}
     /\ used.saves < MaxSaves
     /\ Spend("saves")
-    /\ reg' = [(IF SaveEndsOffline THEN Loaded(reg) ELSE reg) EXCEPT
-                  !.newest = [id |-> nextSave, gen |-> copy[n].gen,
-                              content |-> copy[n].content, profile |-> NoProfile]]
+    /\ reg' = [reg EXCEPT !.row = NoRow,
+                          !.newest = [id |-> nextSave, gen |-> copy[n].gen,
+                                      content |-> copy[n].content, profile |-> NoProfile]]
     /\ nextSave' = nextSave + 1
     /\ UNCHANGED <<req, regUp, inc, alive, copy, off, offer, wake, ask, hb, committed, authGen,
                    wa, now, doubleEver, lateRefusedEver, owed>>
@@ -526,7 +538,7 @@ NodeStep(n) ==
     \/ HbSend(n) \/ HbArrive(n) \/ WaAnswer(n)
     \/ BeginOffline(n) \/ AskReturns(n) \/ FreezeNow(n) \/ AskTimeout(n)
     \/ SaveCatalogued(n) \/ RegHandleOffer(n) \/ OfferReturns(n) \/ OfferLost(n)
-    \/ Demand(n, TRUE) \/ Demand(n, FALSE) \/ Claim(n) \/ WakeBegin(n) \/ WakeCommit(n)
+    \/ Demand(n, TRUE) \/ Demand(n, FALSE) \/ Claim(n) \/ WakeBegin(n) \/ VoxelFence(n) \/ WakeCommit(n)
     \/ NodeSave(n) \/ RegHeartbeat(n) \/ NodePurge(n) \/ ReleaseFailed(n)
     \/ NodeCrash(n) \/ RegNodeLost(n) \/ NodeRestart(n)
 
@@ -546,9 +558,13 @@ FairSpec ==
         /\ WF_vars(HbSend(n)) /\ WF_vars(HbArrive(n)) /\ WF_vars(WaAnswer(n))
         /\ WF_vars(AskReturns(n)) /\ WF_vars(FreezeNow(n))
         /\ WF_vars(SaveCatalogued(n)) /\ WF_vars(RegHandleOffer(n)) /\ WF_vars(OfferReturns(n))
-        /\ WF_vars(Claim(n)) /\ WF_vars(WakeBegin(n)) /\ WF_vars(WakeCommit(n))
+        /\ WF_vars(Claim(n)) /\ WF_vars(WakeBegin(n)) /\ WF_vars(VoxelFence(n)) /\ WF_vars(WakeCommit(n))
         /\ WF_vars(RegHeartbeat(n)) /\ WF_vars(NodePurge(n)) /\ WF_vars(ReleaseFailed(n))
         /\ WF_vars(RegNodeLost(n)) /\ WF_vars(NodeRestart(n))
+
+\* No newly loaded copy before the voxel wait ends, even for directed loads.
+ImportFenced == [][\A n \in Nodes :
+    copy[n].st = "none" /\ copy'[n].st = "live" => wake[n].phase \in {"Drained","Timeout"}]_vars
 
 NodeSymmetry == Permutations(Nodes)
 
@@ -569,8 +585,8 @@ TypeOK ==
     /\ off \in [Nodes -> [phase : {"Idle", "Asking", "Fresh", "Saving", "Posting"},
                           final : Saves]]
     /\ offer \in [Nodes -> [st : {"none", "sent", "answered"}, inc : Nat, gen : Nat, save : Nat,
-                            ok : BOOLEAN]]
-    /\ wake \in [Nodes -> [phase : {"None", "Claimed", "Asking", "Ready"}, gen : Nat,
+                            ok : BOOLEAN, lost : BOOLEAN]]
+    /\ wake \in [Nodes -> [phase : {"None", "Claimed", "Asking", "Ready", "Drained", "Timeout"}, gen : Nat,
                            save : Saves, w : Frames]]
     /\ ask \in [Nodes -> [st : {"none", "sent", "replied"}, frame : Frames,
                           gen : 0..(MaxWaRestarts + 1)]]
@@ -603,7 +619,7 @@ OfflineStateIsFinal == Offline /\ reg.owner = NoNode => reg.newest.id = reg.row.
 
 \* S6. A settled interval never runs backward.
 WakeNotBeforeFreeze == \A n \in Nodes :
-    wake[n].phase = "Ready" /\ wake[n].save.profile # NoProfile
+    wake[n].phase \in {"Ready", "Drained", "Timeout"} /\ wake[n].save.profile # NoProfile
         => wake[n].save.profile <= wake[n].w
 
 \* S7. The clock a node holds is durable, and durable frames exist on the World Authority.

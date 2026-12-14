@@ -19,9 +19,11 @@ internal static class PluginSdkRequirement
             )
             .ToHashSet();
         string? contract = ReadContract(metadata);
-        if (contract is not null && !PluginSdkContract.IsSatisfiedBy(contract))
+        // SE-2282: the cluster uses API of contract 1.2 (the shared store), which no Magnetar from
+        // before the contract has.
+        if (contract is null || !PluginSdkContract.IsSatisfiedBy(contract))
             throw new InvalidDataException(
-                $"Cluster needs PluginSdk contract {PluginSdkContract.Required}, but this Magnetar has {contract}. Use a Magnetar and a cluster release with compatible PluginSdk contracts."
+                $"Cluster needs PluginSdk contract {PluginSdkContract.Required}, but this Magnetar has {contract ?? "none"}. Use a Magnetar and a cluster release with compatible PluginSdk contracts."
             );
         // Magnetar releases before the contract: the version and the types tell.
         if (
@@ -83,14 +85,15 @@ internal static partial class SelfTest
                 {
                     (new Version(2, 4, 2, 0), true, null, false),
                     (new Version(2, 4, 2, 1), false, null, false),
-                    (new Version(2, 4, 2, 1), true, null, true),
+                    (new Version(2, 4, 2, 1), true, null, false),
                     (new Version(2, 4, 3, 7), true, "1.0", false),
-                    (new Version(2, 4, 3, 7), true, "1.1", true),
+                    (new Version(2, 4, 3, 7), true, "1.1", false),
+                    (new Version(2, 4, 3, 7), true, "1.2", true),
                     (new Version(2, 4, 3, 7), true, "1.4", true),
                     (new Version(2, 4, 3, 7), true, "2.0", false),
                     (new Version(2, 4, 3, 7), true, "0.9", false),
                     (new Version(2, 4, 3, 7), true, "1", false),
-                    (new Version(2, 4, 3, 7), false, "1.1", false),
+                    (new Version(2, 4, 3, 7), false, "1.2", false),
                 }
             )
             {

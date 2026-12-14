@@ -40,6 +40,18 @@ namespace ClusterPlugin
         internal static void AuthorizeRegistryClient(System.Net.Http.HttpClient client) { }
     }
 
+    internal static class WaOutbox
+    {
+        public static bool Enabled => false;
+
+        public static T Answer<T>(string what, System.Func<T> send) => send();
+    }
+
+    internal static class SecretRedactor
+    {
+        public static string Redact(string text) => text;
+    }
+
     internal static class GlobalStateChannel
     {
         internal static void RegisterQueryHandler(

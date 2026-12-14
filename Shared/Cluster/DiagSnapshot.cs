@@ -184,6 +184,9 @@ internal static class DiagSnapshot
             // The registry-issued EntityId range this node draws from (Docs/EntityIdRanges.md): index,
             // bounds, consumption and prefetch state. Null until the allocator is configured.
             entityIdRange = EntityIdAllocator.Snapshot(),
+            // SE-2193: cross-host waits on the game thread, by kind (MultiRegion.md §8 game_thread_remote_waits).
+            gameThreadRemoteWaits = GameThreadWaits.Snapshot(),
+            waOutboxDepth = WaOutbox.Depth,
             // T-0321 P6: per-channel (CHANNELS.md id) path counters, local vs lan, for the calls this node made and served.
             host = ClusterHttp.NodeHost,
             transport = ClusterProtocol.TransportCounters.Snapshot(),

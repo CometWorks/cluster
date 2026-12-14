@@ -124,9 +124,15 @@ mkdir -p "$STAGING/client/ClusterDiagnostics"
 cp "$REPO/ClientDiagnosticsPlugin/bin/$CONFIGURATION/net10.0/ClusterDiagnostics.dll" "$STAGING/client/ClusterDiagnostics/plugin.dll"
 sed "s|<Commit>[^<]*</Commit>|<Commit>$COMMIT</Commit>|" "$REPO/ClusterDiagnosticsClient.xml" > "$STAGING/client/ClusterDiagnostics/plugin.xml"
 
-cp -a "$REPO/Cli/cluster.py" "$REPO/Cli/gateway_supervisor.py" "$REPO/Cli/magnetar_config.py" "$REPO/Cli/cluster_hostd.py" "$REPO/Cli/managed_deployment.py" "$REPO/Cli/deployment-capabilities.json" "$REPO/Cli/cluster" "$REPO/Cli/cluster-status" "$REPO/Cli/gateway-admin" "$STAGING/cli/"
+cp -a "$REPO/Cli/cluster.py" "$REPO/Cli/gateway_supervisor.py" "$REPO/Cli/magnetar_config.py" "$REPO/Cli/cluster_hostd.py" "$REPO/Cli/managed_deployment.py" "$REPO/Cli/preflight_restore.py" "$REPO/Cli/deployment-capabilities.json" "$REPO/Cli/cluster" "$REPO/Cli/cluster-status" "$REPO/Cli/gateway-admin" "$STAGING/cli/"
 SDK_DIRECTORY="$(dotnet msbuild "$REPO/ClusterNodePlugin/ClusterNodePlugin.csproj" "${props[@]}" -getProperty:MagnetarBinDir)"
 GAME_DIRECTORY="$(dotnet msbuild "$REPO/ClusterNodePlugin/ClusterNodePlugin.csproj" "${props[@]}" -getProperty:Dedicated64)"
+# The PR SDK builds only PluginSdk.dll. Supply Magnetar's Harmony dependency
+# for discovery from the same package the plugins compile against.
+if [[ -n "${MAGNETAR_SDK:-}" && -f "$MAGNETAR_SDK/VERSION" ]] &&
+    grep -Fxq "source:$(cat "$REPO/Build/pr-magnetar-sdk-revision.txt")" "$MAGNETAR_SDK/VERSION"; then
+    cp "$NODE_OUT/0Harmony.dll" "$SDK_DIRECTORY"
+fi
 dotnet build "$REPO/Test/PackagedPluginCheck/PackagedPluginCheck.csproj" -c "$CONFIGURATION" --nologo -v q
 for plugin in ClusterNode WorldAuthority; do
     # Separate processes ensure one role cannot accidentally supply another role's dependencies.
@@ -159,7 +165,7 @@ SDKPIN
 chmod +x "$STAGING/cli/cluster" "$STAGING/cli/cluster-status" "$STAGING/cli/gateway-admin"
 # Documentation: how to run a cluster, the REST APIs of the Gateway and the node plugins, the
 # CLI tools shipped here, and the environment variables everything reads.
-for doc in ClientDiagnostics.md ClusterCLI.md AdminAPI.md Lobby.md GatewayAPI.md NodeAPI.md EnvVars.md ManagedDeployment.md PluginServices.md NodeScaling.md NodeControl.md; do
+for doc in ClientDiagnostics.md ClusterCLI.md AdminAPI.md Lobby.md GatewayAPI.md NodeAPI.md EnvVars.md ManagedDeployment.md PluginServices.md SharedStorage.md NodeScaling.md NodeControl.md; do
     cp -a "$REPO/Docs/Gateway/$doc" "$STAGING/docs/"
 done
 cp -a "$REPO/Docs/Magnetar.md" "$REPO/Docs/ClusterManager.md" "$STAGING/docs/"
@@ -207,7 +213,7 @@ staged_game="$(find "$STAGING" -type f \( -name 'VRage*.dll' -o -name 'Sandbox*.
     -o -name 'EOSSDK.dll' -o -name 'HavokWrapper.dll' -o -name 'ProtoBuf.Net*.dll' -o -name 'Havok.dll' \
     -o -name 'libHavok.so' -o -name 'libVRageNative.so' -o -name 'libRecastDetour.so' \) -print -quit)"
 [[ -z "$staged_game" ]] || { echo "game binary staged: $staged_game" >&2; exit 1; }
-for required in gateway-rs/gateway-rs gateway-rs/libsteam_api.so gateway-rs/LICENSES/THIRD-PARTY.txt registry/ClusterRegistry registry/ClusterRegistry.dll registry/Steamworks.NET.dll registry/libsteam_api.so registry/libsteam_api64.so \
+for required in gateway-rs/gateway-rs gateway-rs/cluster-storage gateway-rs/libsteam_api.so gateway-rs/LICENSES/THIRD-PARTY.txt registry/ClusterRegistry registry/ClusterRegistry.dll registry/Steamworks.NET.dll registry/libsteam_api.so registry/libsteam_api64.so \
         registry/libEOSSDK-Linux-Shipping.so registry/EOSSDK-Shipping.dll \
         registry/LICENSES/Steamworks.NET-LICENSE.txt registry/LICENSES/Steam-NOTICE.txt registry/LICENSES/EOS-NOTICE.txt \
         tools/MagnetarWorld/MagnetarWorld.dll cli/ClusterRegistry.Cli/ClusterRegistry.Cli.dll \
@@ -215,12 +221,12 @@ for required in gateway-rs/gateway-rs gateway-rs/libsteam_api.so gateway-rs/LICE
         plugins/WorldAuthority/WorldAuthority.dll plugins/WorldAuthority/WorldAuthority.xml \
         plugins/Concealment/Concealment.dll plugins/Concealment/Concealment.xml plugins/Concealment/provenance.json plugins/Concealment/canonical-configuration.json \
         plugins/Concealment/licenses/concealment/LICENSE plugins/Concealment/licenses/accounting/NOTICE \
-        cli/cluster cli/cluster-status cli/cluster.py cli/gateway_supervisor.py cli/magnetar_config.py cli/cluster_hostd.py cli/managed_deployment.py cli/gateway-admin \
+        cli/cluster cli/cluster-status cli/cluster.py cli/gateway_supervisor.py cli/magnetar_config.py cli/cluster_hostd.py cli/managed_deployment.py cli/preflight_restore.py cli/gateway-admin \
         docs/ClusterCLI.md docs/AdminAPI.md docs/Lobby.md docs/GatewayAPI.md docs/NodeAPI.md docs/EnvVars.md docs/NodeControl.md \
         examples/Cluster-Simple/Sandbox.sbc README.md LICENSE LICENSE.MIT LICENSING.md EXCEPTION.md; do
     [[ -e "$STAGING/$required" ]] || { echo "missing from staging: $required" >&2; exit 1; }
 done
-python3 -m py_compile "$STAGING/cli/cluster.py" "$STAGING/cli/gateway_supervisor.py" "$STAGING/cli/magnetar_config.py" "$STAGING/cli/cluster_hostd.py" "$STAGING/cli/managed_deployment.py"
+python3 -m py_compile "$STAGING/cli/cluster.py" "$STAGING/cli/gateway_supervisor.py" "$STAGING/cli/magnetar_config.py" "$STAGING/cli/cluster_hostd.py" "$STAGING/cli/managed_deployment.py" "$STAGING/cli/preflight_restore.py"
 python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$STAGING/cli/cluster-status"
 find "$STAGING" -name __pycache__ -type d -exec rm -rf {} +
 # The self-tests need no game install: the Gateway's parser, registry and admin API sections,

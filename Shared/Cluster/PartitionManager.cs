@@ -134,6 +134,8 @@ internal sealed class PartitionManager
 
     private readonly Func<uint> m_rangeIndex;
     private readonly Dictionary<ulong, Partition> m_partitions = new Dictionary<ulong, Partition>();
+    internal long PhysicsPlacementRevision { get; private set; }
+    internal IEnumerable<Partition> PhysicsPartitions => m_partitions.Values;
     private ulong m_nextId = 1;
     private readonly PartitionMembership m_membership;
     private Func<int, ulong[]> m_allocate;
@@ -443,6 +445,7 @@ internal sealed class PartitionManager
             .Where(IsMember)
             .ToDictionary(entity => entity.EntityId);
         m_partitions.Clear();
+        PhysicsPlacementRevision++;
         foreach (PartitionMembership.Layout layout in m_membership.Layouts)
             Add(
                 layout.Id,
@@ -762,6 +765,7 @@ internal sealed class PartitionManager
                         + since.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)
                 );
         m_partitions.Clear();
+        PhysicsPlacementRevision++;
         foreach (PartitionMembership.Layout layout in m_membership.Layouts)
             Add(
                 layout.Id,
@@ -856,6 +860,7 @@ internal sealed class PartitionManager
     {
         m_partitions.Remove(id);
         m_membership.Remove(id);
+        PhysicsPlacementRevision++;
     }
 
     /// <summary>T-0296 r3: <see cref="PartitionMembership.Return"/>, then the partition view rebuilt from the layouts.</summary>
@@ -867,6 +872,7 @@ internal sealed class PartitionManager
             .Where(IsMember)
             .ToDictionary(entity => entity.EntityId);
         m_partitions.Clear();
+        PhysicsPlacementRevision++;
         foreach (PartitionMembership.Layout layout in m_membership.Layouts)
             Add(
                 layout.Id,
@@ -945,7 +951,7 @@ internal sealed class PartitionManager
             evaluated.Select(partition =>
                 string.Format(
                     CultureInfo.InvariantCulture,
-                    "{{\"id\":{0},\"memberCount\":{1},\"anchored\":{2},\"fenced\":{12},\"fast\":{16},\"fastSpeed\":{17:R},\"sphere\":{{\"x\":{3:R},\"y\":{4:R},\"z\":{5:R},\"radius\":{6:R}}},\"maxMemberSpeed\":{7:R},\"pcu\":{10},\"estimatedSnapshotBytes\":{11},\"simLoadUs\":{14},\"clients\":[{8}],\"members\":[{9}],\"seated\":[{15}],\"memberSpheres\":[{13}],\"npc\":[{18}],\"remoteUsers\":[{19}],\"cost\":[{20}],\"bridge\":{21}{22}}}",
+                    "{{\"id\":{0},\"memberCount\":{1},\"anchored\":{2},\"fenced\":{12},\"fast\":{16},\"fastSpeed\":{17:R},\"sphere\":{{\"x\":{3:R},\"y\":{4:R},\"z\":{5:R},\"radius\":{6:R}}},\"maxMemberSpeed\":{7:R},\"pcu\":{10},\"estimatedSnapshotBytes\":{11},\"simLoadUs\":{14},\"clients\":[{8}],\"members\":[{9}],\"seated\":[{15}],\"memberSpheres\":[{13}],\"npc\":[{18}],\"remoteUsers\":[{19}],\"owners\":[{20}],\"cost\":[{21}],\"bridge\":{22}{23}}}",
                     partition.Id,
                     partition.Members.Count,
                     partition.Anchored.ToString().ToLowerInvariant(),
@@ -975,6 +981,7 @@ internal sealed class PartitionManager
                     remoteUsers.TryGetValue(partition.Id, out var users)
                         ? string.Join(',', users)
                         : string.Empty,
+                    OwnersJson(partition),
                     MemberCosts.TopJson(partition.Members, memberCosts, costTop),
                     BridgeJson(partition.Id),
                     !grids ? string.Empty
@@ -1257,24 +1264,37 @@ internal sealed class PartitionManager
     /// <summary><c>Func&lt;long[]&gt;</c>: <see cref="BridgeMembers"/>.</summary>
     public const string BridgesSlot = "CometWorks.Cluster.Bridges.v1";
 
+    /// <summary><c>Func&lt;long[]&gt;</c>: <see cref="BridgeCleanup.Moves"/> (SE-2484).</summary>
+    public const string BridgeMovesSlot = "CometWorks.Cluster.BridgeMoves.v1";
+
     /// <summary>An overloaded partition's bridge: why it was looked for ("members" over partition.oversizeMembers,
-    /// "load" over partition.bridgeLoadUs), the cut distance, what PartitionBridges found, and when (local s).</summary>
-    private sealed record Bridge(
+    /// "load" over partition.bridgeLoadUs, "node" for every partition of more than two members while the node's sim
+    /// speed is under bridge.nodeSimSpeed), the cut distance, what PartitionBridges found, when (local s), and since when the
+    /// partition has been overloaded (local s, SE-2484).</summary>
+    internal sealed record Bridge(
         string Reason,
         double CutDistance,
         PartitionBridges.Result Result,
-        double At
+        double At,
+        double Since
     );
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, Bridge> m_bridges =
         new System.Collections.Concurrent.ConcurrentDictionary<ulong, Bridge>();
     private int m_bridgeRunning;
 
+    // SE-2484: since when each partition has been overloaded, local s. Game thread.
+    private readonly Dictionary<ulong, double> m_overloadedSince = new Dictionary<ulong, double>();
+
     internal void InstallSlots()
     {
         AppDomain.CurrentDomain.SetData(GridCostSlot, (Func<long, double>)MemberCostUs);
         AppDomain.CurrentDomain.SetData(BridgesSlot, (Func<long[]>)BridgeMembers);
+        AppDomain.CurrentDomain.SetData(BridgeMovesSlot, (Func<long[]>)BridgeCleanup.Moves);
     }
+
+    /// <summary>SE-2484: the current bridges by partition, as of the last report. Any thread.</summary>
+    internal IEnumerable<KeyValuePair<ulong, Bridge>> Bridges() => m_bridges;
 
     /// <summary>SE-2483: the bridge members of this node's overloaded partitions, as of the last report. Any thread.</summary>
     public long[] BridgeMembers() =>
@@ -1287,7 +1307,7 @@ internal sealed class PartitionManager
         PartitionBridges.Result found = bridge.Result;
         return string.Format(
             CultureInfo.InvariantCulture,
-            "{{\"reason\":\"{0}\",\"cutDistance\":{1:R},\"members\":[{2}],\"cores\":[{3}],\"keep\":{{\"members\":{4},\"us\":{5}}},\"shed\":{{\"members\":{6},\"us\":{7}}},\"ageS\":{8:R}}}",
+            "{{\"reason\":\"{0}\",\"cutDistance\":{1:R},\"members\":[{2}],\"cores\":[{3}],\"keep\":{{\"members\":{4},\"us\":{5}}},\"shed\":{{\"members\":{6},\"us\":{7}}},\"ageS\":{8:R},\"move\":[{9}],\"overloadedS\":{10:R}}}",
             bridge.Reason,
             bridge.CutDistance,
             string.Join(',', found.Members),
@@ -1296,7 +1316,9 @@ internal sealed class PartitionManager
             (long)Math.Round(found.Keep.CostUs),
             found.Shed.Members,
             (long)Math.Round(found.Shed.CostUs),
-            Math.Round(ClusterRuntime.LocalMilliseconds / 1000.0 - bridge.At, 1)
+            Math.Round(ClusterRuntime.LocalMilliseconds / 1000.0 - bridge.At, 1),
+            string.Join(',', found.Move),
+            Math.Round(ClusterRuntime.LocalMilliseconds / 1000.0 - bridge.Since, 1)
         );
     }
 
@@ -1319,6 +1341,21 @@ internal sealed class PartitionManager
             else if (loadUs > 0 && SimLoadUs(partition.Id) > loadUs)
                 overloaded[partition.Id] = "load";
         }
+        // SE-2484: on a slow node every partition that a cut could split (a cut leaves a core on either side), by the
+        // node's sim speed rather than its own size or load. Its costliest partition alone is not enough: a compact
+        // base with no bridge often is, and the node would stay slow with every other partition left whole.
+        double? slowSince = BridgeCleanup.NodeSlowSince;
+        if (slowSince != null)
+            foreach (Partition partition in evaluated)
+                if (partition.Members.Count > 2 && !overloaded.ContainsKey(partition.Id))
+                    overloaded[partition.Id] = "node";
+        foreach (ulong id in overloaded.Keys)
+            if (!m_overloadedSince.ContainsKey(id))
+                m_overloadedSince[id] = overloaded[id] == "node" ? slowSince.Value : now;
+        foreach (
+            ulong gone in m_overloadedSince.Keys.Where(id => !overloaded.ContainsKey(id)).ToArray()
+        )
+            m_overloadedSince.Remove(gone);
         foreach (ulong gone in m_bridges.Keys.Where(id => !overloaded.ContainsKey(id)).ToArray())
             m_bridges.TryRemove(gone, out _);
         Partition[] due = evaluated
@@ -1337,6 +1374,7 @@ internal sealed class PartitionManager
         double split = SplitDistance(sync);
         double floor = m_membership.OversizeSplitFloor;
         Dictionary<long, double> costs = Volatile.Read(ref m_memberCostUs);
+        BridgeCleanup.Classifier classify = BridgeCleanup.Classify();
         var work = due.Select(partition =>
             {
                 Dictionary<long, MyEntity> entities = new Dictionary<long, MyEntity>();
@@ -1351,6 +1389,8 @@ internal sealed class PartitionManager
                 return (
                     partition.Id,
                     Reason: reason,
+                    Since: m_overloadedSince[partition.Id],
+                    Kinds: entities.ToDictionary(x => x.Key, x => classify(x.Value)),
                     // The distance the split pass would cut it at: the oversize floor for a partition over the
                     // member cap (PartitionMembership.SplitGroups), the split distance otherwise.
                     Cut: reason == "members" && floor > sync && floor < split ? floor : split,
@@ -1385,17 +1425,21 @@ internal sealed class PartitionManager
                         item.Members,
                         id => costs.TryGetValue(id, out double us) ? us : 0,
                         item.Cut,
-                        item.Reason == "members"
+                        item.Reason == "members",
+                        id =>
+                            item.Kinds.TryGetValue(id, out PartitionBridges.CutKind kind)
+                                ? kind
+                                : PartitionBridges.CutKind.Fixed
                     );
                     double ms = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
                     m_bridges.TryGetValue(item.Id, out Bridge before);
-                    m_bridges[item.Id] = new Bridge(item.Reason, item.Cut, found, now);
+                    m_bridges[item.Id] = new Bridge(item.Reason, item.Cut, found, now, item.Since);
                     // One line when a partition's bridge set changes, with what it cost to find.
                     if (before == null || !before.Result.Members.SequenceEqual(found.Members))
                         VRage.Utils.MyLog.Default?.WriteLineAndConsole(
                             string.Format(
                                 CultureInfo.InvariantCulture,
-                                "[ClusterPlugin] partition_bridge partition={0} reason={1} cutM={2:F0} members={3} bridge={4} keep={5} shed={6} computeMs={7:F1}",
+                                "[ClusterPlugin] partition_bridge partition={0} reason={1} cutM={2:F0} members={3} bridge={4} keep={5} shed={6} computeMs={7:F1} move={8}",
                                 item.Id,
                                 item.Reason,
                                 item.Cut,
@@ -1403,7 +1447,8 @@ internal sealed class PartitionManager
                                 found.Members.Length == 0 ? "-" : string.Join(',', found.Members),
                                 found.Keep.Members,
                                 found.Shed.Members,
-                                ms
+                                ms,
+                                found.Move.Length == 0 ? "-" : string.Join(',', found.Move)
                             )
                         );
                 }
@@ -1455,6 +1500,58 @@ internal sealed class PartitionManager
     /// <summary>The same estimate for a caller that already walked the members for their PCU.</summary>
     public static long EstimatedSnapshotBytes(Partition partition, int pcu) =>
         400L * pcu + 8_000L * partition.Members.Count + 2_000;
+
+    /// <summary>SE-2194/2195 (Plan/MultiRegion.md §6.1): how often a partition's owners are walked again.</summary>
+    private const long OwnersRefreshMs = 10_000;
+    private readonly Dictionary<ulong, (long At, string Json)> m_owners =
+        new Dictionary<ulong, (long At, string Json)>();
+
+    /// <summary>
+    /// SE-2195: the partition's top owners by PCU as <c>[steamId,pcu]</c> rows, at most 4, for the
+    /// balancer's region affinity: a grid's PCU counts for its first big owner (vanilla's majority
+    /// owner). NPC identities have no Steam id and are skipped. Cached for 10 s per partition, because
+    /// the report runs every second on the game thread and owners change slowly.
+    /// </summary>
+    private string OwnersJson(Partition partition)
+    {
+        long now = (long)ClusterRuntime.ClusterMilliseconds();
+        if (m_owners.TryGetValue(partition.Id, out var cached) && now - cached.At < OwnersRefreshMs)
+            return cached.Json;
+        if (m_owners.Count > 4 * Math.Max(m_partitions.Count, 64))
+            m_owners.Clear();
+        Dictionary<ulong, long> pcu = null;
+        foreach (long member in partition.Members)
+        {
+            if (
+                !MyEntities.TryGetEntityById(member, out MyEntity entity)
+                || entity is not MyCubeGrid grid
+                || grid.BigOwners.Count == 0
+                || MySession.Static?.Players == null
+            )
+                continue;
+            ulong steamId = MySession.Static.Players.TryGetSteamId(grid.BigOwners[0]);
+            if (steamId == 0)
+                continue;
+            pcu ??= new Dictionary<ulong, long>();
+            pcu[steamId] = pcu.TryGetValue(steamId, out long sum)
+                ? sum + grid.BlocksPCU
+                : grid.BlocksPCU;
+        }
+        string json =
+            pcu == null
+                ? string.Empty
+                : string.Join(
+                    ',',
+                    pcu.OrderByDescending(x => x.Value)
+                        .ThenBy(x => x.Key)
+                        .Take(4)
+                        .Select(x =>
+                            string.Format(CultureInfo.InvariantCulture, "[{0},{1}]", x.Key, x.Value)
+                        )
+                );
+        m_owners[partition.Id] = (now, json);
+        return json;
+    }
 
     /// <summary>Returns the partition's PCU and also hands it back through <paramref name="pcu"/>.</summary>
     private static int PcuOf(Partition partition, out int pcu) => pcu = Pcu(partition);
@@ -1552,10 +1649,11 @@ internal sealed class PartitionManager
             Vector3 velocity = partition.Fast
                 ? Vector3.Zero
                 : entity.Physics?.LinearVelocity ?? Vector3.Zero;
+            // SE-2728: the ninth value is 1 for a loose member (see IsLoose), which keeps no voxel from its reset.
             rows.Add(
                 string.Format(
                     CultureInfo.InvariantCulture,
-                    "[{0:R},{1:R},{2:R},{3:R},{4:R},{5:R},{6:R},{7:R}]",
+                    "[{0:R},{1:R},{2:R},{3:R},{4:R},{5:R},{6:R},{7:R},{8}]",
                     sphere.Center.X,
                     sphere.Center.Y,
                     sphere.Center.Z,
@@ -1563,7 +1661,8 @@ internal sealed class PartitionManager
                     velocity.Length(),
                     velocity.X,
                     velocity.Y,
-                    velocity.Z
+                    velocity.Z,
+                    IsLoose(entity) ? 1 : 0
                 )
             );
         }
@@ -1814,6 +1913,7 @@ internal sealed class PartitionManager
                 partition.FastSpeed = Math.Max(partition.FastSpeed, m_fast.SpeedOf(member));
             }
         m_partitions.Add(id, partition);
+        PhysicsPlacementRevision++;
         Update(partition, entities);
     }
 
@@ -1862,6 +1962,14 @@ internal sealed class PartitionManager
     // Local fallback only (the registry allocator installed by SetAllocator is primary): the node's
     // current EntityId range index is unique cluster-wide, so ids minted under it cannot collide.
     private ulong NewId() => ((ulong)m_rangeIndex() << EntityIdAllocator.RangeBits) | m_nextId++;
+
+    /// <summary>
+    /// SE-2728: a member the voxel reset neither waits for nor keeps: loose ore, stone, components and items
+    /// (floating objects), which the reset removes, and meteors and missiles, which are gone in seconds. A
+    /// character's dropped inventory bag is not loose: it holds what a dead player comes back for.
+    /// </summary>
+    internal static bool IsLoose(MyEntity entity) =>
+        entity is MyFloatingObject or MyMeteor or MyMissile;
 
     private static bool IsMember(MyEntity entity) =>
         entity.Save

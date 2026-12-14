@@ -69,7 +69,8 @@ public static class TrashTestHarness
         int batteries = 0,
         double charge = -1,
         bool batteriesOff = false,
-        long encounter = 0
+        long encounter = 0,
+        bool cargoOwner = false
     )
     {
         if (blocks < 1 || blocks > 100_000)
@@ -108,7 +109,7 @@ public static class TrashTestHarness
             builder.CubeBlocks.Add(armor);
         }
         // #1354: an NPC grid (big owner an NPC identity, as MES spawns them) needs a block that HAS an owner; armor has
-        // none. One battery beside the cube, owned by the world's first NPC identity (or a new one through the WA).
+        // none. The block beside the cube defaults to a battery owned by the world's first NPC identity (or a new one through the WA).
         // #1365: or by the given identity, known or not (an unknown one is the unknown-owner guard's positive).
         long owner = 0;
         if (npc)
@@ -121,15 +122,19 @@ public static class TrashTestHarness
                 owner = MySession
                     .Static.Players.CreateNewNpcIdentity("cluster-npc-probe")
                     .IdentityId;
-            var battery =
-                MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_BatteryBlock>(
+            // A cargo container carries ownership without adding an electricity source or sink.
+            MyObjectBuilder_CubeBlock owned = cargoOwner
+                ? MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CargoContainer>(
+                    "LargeBlockSmallContainer"
+                )
+                : MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_BatteryBlock>(
                     "LargeBlockBatteryBlock"
                 );
-            battery.Min = new SerializableVector3I(edge, 0, 0);
-            battery.Owner = owner;
-            battery.BuiltBy = owner;
-            battery.ShareMode = MyOwnershipShareModeEnum.None;
-            builder.CubeBlocks.Add(battery);
+            owned.Min = new SerializableVector3I(edge, 0, 0);
+            owned.Owner = owner;
+            owned.BuiltBy = owner;
+            owned.ShareMode = MyOwnershipShareModeEnum.None;
+            builder.CubeBlocks.Add(owned);
             builder.DisplayName = "cluster-npc-probe-" + m_probeCounter;
         }
         // #1390: ownerless batteries beside it (blocks that are not cheap), and every battery's stored power in MWh

@@ -115,7 +115,7 @@ All of this has to hold, otherwise `global` stays in the dirty list:
 
 - This process consumed that clean marker in a warm start. A Recovery start doesn't qualify, and neither does a
   respawned Gateway on the same start generation, because its flush interval can have lost the row of an authority that
-  ran.
+  ran. A plain Gateway restarted before any node registered repeats the warm start (SE-2354) but doesn't qualify either.
 - The World Authority generation still is that save's. An authority gets a new generation when it registers and another
   when it dies, so one that ran without saving is caught here.
 - That save still has a location, isn't pending delete, and is the newest global save in the catalogue.
@@ -278,6 +278,15 @@ The registry now persists to `registry.db`, a SQLite database in WAL mode with `
 - **Handover commits and node registrations are commit points too.** A handover commit is durable
   before it is answered, so before the Gateway tells the target to commit and the source to release.
   A node registration is durable before its epoch is answered, so an epoch is never handed out twice.
+- **So are the other ownership changes a node acts on** (SE-2352, SE-2353): a partition claim
+  (`ClaimPartition`, `ClaimRecoveries`, a Closed node's placeholder claim), a release
+  (`ReleasePartition`) and a handover Begin. Each is durable before it is answered. Lost in a kill,
+  a claim let a second node take the same generation while the first still simulated it, a drained
+  Final and its release came back as an owned row whose content the node had dropped, and a Begin
+  left the source frozen with no record for reconciliation to abort. A flush writes everything
+  pending, so a lease expiry or a release before the claim that hands the row out again goes down
+  with that claim; lease expiry itself is no commit point. Claims are rare next to heartbeats and
+  saves, and a recovery claim is followed by a load that takes seconds.
 - **Completeness of change tracking.**
   - The self-test reloads the store after EVERY write in every section and compares it,
     property by property, with the live state. It was shown to fail by removing one `Touch`.

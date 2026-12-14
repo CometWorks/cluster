@@ -92,6 +92,20 @@ internal static partial class SelfTest
             "per-storage newest edit and the count"
         );
 
+        var legacy = VoxelEditLedger.Deserialize(
+            """{"v":1,"edits":{"Moon":{"0":301}},"resets":{"Moon":{"0":200,"1":210}}}"""
+        );
+        Check(legacy.Dirty && legacy.LastEdit("Moon", 0) == 301, "keep a newer live edit");
+        Check(
+            legacy.LastEdit("Moon", 1) == 210 && legacy.EditedCubes() == 2,
+            "retry the old reset"
+        );
+        var pending = VoxelEditLedger.Deserialize(legacy.Serialize());
+        Check(pending.LastEdit("Moon", 1) == 210, "pending cleanup survives a restart");
+        pending.MarkReset("Moon", 1, 400);
+        var cleaned = VoxelEditLedger.Deserialize(pending.Serialize());
+        Check(cleaned.LastEdit("Moon", 1) == -1 && cleaned.EditedCubes() == 1, "retry only once");
+
         // SE-1706: the newest reset per storage, for GET /registry/voxel-resets.
         restarted.MarkReset("Rock", VoxelResetPolicy.CubeKey(1, 0, 0), 300);
         restarted.MarkReset("Rock", VoxelResetPolicy.CubeKey(2, 0, 0), 250);
@@ -169,6 +183,43 @@ internal static partial class SelfTest
             "a node without member spheres falls back to the partition sphere"
         );
         Check(full.AgeSeconds == 5, "age is since the pass");
+        Check(
+            full.Occupants.Length == 3
+                && !System.Text.Json.JsonSerializer.Serialize(full).Contains("ccupant"),
+            "partitionAt=v1: one occupant per partition, never on the World Authority's wire"
+        );
+
+        // SE-2728: a loose member (ninth value 1: loose ore, stone, items) keeps no voxel; a grid or character (0) and
+        // a row from a node without the ninth value do. partitionAt still places all of them.
+        PartitionInfo loose = new(
+            4,
+            1,
+            false,
+            new PartitionSphere(0, 0, 0, 500),
+            0,
+            [],
+            MemberSpheres:
+            [
+                [1, 1, 1, 0.3, 0, 0, 0, 0, 1],
+                [2, 2, 2, 5, 0, 0, 0, 0, 0],
+                [3, 3, 3, 5, 0, 0, 0, 0],
+            ]
+        );
+        VoxelResetOccupancy withLoose = VoxelResetOccupancy.Build(
+            at,
+            (at, new[] { ("n1", Report(loose)) }),
+            [],
+            [Live(4)],
+            new VoxelResetOccupancy.Memory()
+        );
+        Check(
+            withLoose.Spheres.Length == 2 && withLoose.Spheres.All(x => x[0] != 1),
+            "a loose member keeps no voxel, the others do, got " + withLoose.Spheres.Length
+        );
+        Check(
+            withLoose.Occupants.Single().Spheres.Length == 3,
+            "partitionAt places loose members too"
+        );
 
         // SE-1706: unknown positions wait; an unlisted row of a reporting owner is memberless after a minute; a row
         // seen before is judged where it was last seen.

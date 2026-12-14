@@ -49,6 +49,18 @@ class GatewayRsSupervisionTest(unittest.TestCase):
             time.sleep(0.05)
         return condition()
 
+    def test_restart_keeps_the_running_gateway_rs(self):
+        """SE-2236: a Gateway started again after a crash finds gateway-rs still running and starts no second one."""
+        binary = self.stand_in(self.base / "bin/gateway-rs")
+        socket = self.cluster.config.root / "gateway-relay.sock"
+        self.cluster._ensure_gateway_rs(binary, socket)
+        self.assertTrue(self.wait(lambda: self.starts(binary) == 1))
+        running = self.cluster.gateway_rs_pids()
+        self.cluster._ensure_gateway_rs(binary, socket)
+        time.sleep(1)
+        self.assertEqual(1, self.starts(binary))
+        self.assertEqual(running, self.cluster.gateway_rs_pids())
+
     def test_binary_resolution(self):
         package = self.base / "cluster-1.1.5"
         packaged = self.stand_in(package / "gateway-rs/gateway-rs")

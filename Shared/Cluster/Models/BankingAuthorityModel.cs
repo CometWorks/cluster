@@ -7,13 +7,33 @@ namespace ClusterPlugin;
 
 /// <summary><paramref name="ToId"/> is the credited account for Kind "Transfer" and unused otherwise.
 /// <paramref name="DelayMilliseconds"/> is a chaos-test knob: the authority sleeps that long inside the
-/// mutation before executing, giving lanes a deterministic in-flight window to kill the WA in.</summary>
+/// mutation before executing, giving lanes a deterministic in-flight window to kill the WA in.
+/// <paramref name="Plan"/>: SE-2499, which store payment this leg belongs to, so the World Authority can finish the
+/// payment itself when the node that journaled it does not come back. Left out of the JSON when null, so every other
+/// request keeps the payload (and the command ledger fingerprint) it always had.</summary>
 public sealed record BankingAuthorityRequest(
     string Kind,
     long OwnerId,
     long Amount,
     long ToId = 0,
-    int DelayMilliseconds = 0
+    int DelayMilliseconds = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    )]
+        StorePaymentPlan Plan = null
+);
+
+/// <summary>
+/// SE-2499: a store payment leg's place in its payment. <paramref name="Leg"/> is reserve, clawback, credit or refund.
+/// <paramref name="Payee"/> and <paramref name="Credit"/> are known on every leg of an async payment (SE-1525) and on
+/// the credit leg of a blocking one.
+/// </summary>
+public sealed record StorePaymentPlan(
+    Guid ReserveId,
+    string Leg,
+    bool Async,
+    long Payee = 0,
+    long Credit = 0
 );
 
 /// <summary>

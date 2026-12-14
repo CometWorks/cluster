@@ -41,10 +41,12 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness. `node` is the id the node registered with (`CLUSTER_NODE_ID`), equal to PluginSdk `Context.Node`, and `epoch` is its `Context.Incarnation`. `slotKey` is a deployment label, the node plan slot that observes the node: it may differ from the node id, and is null without a node plan |
 | `GET /admin/v1/world-authority` | WA incarnation: node, epoch, authority generation, lease |
 | `GET /admin/v1/partitions` | read-only partition map (owner node/epoch/generation, lease, recovering, quarantined, retired, `lobby` for the partition in lobby mode) for the UI; partition mutations stay internal |
+| `GET /admin/v1/partitions/at?x=&y=&z=` | `PartitionAtPosition`: the partition (online or offline) whose envelope (D + m for a partition in the report pass, D otherwise) holds a world position, or the nearest one, with its node and the distance to the envelope; see [Partition at a position](#partition-at-a-position) |
 | `GET /admin/v1/grids?owner=&partition=&limit=&cursor=` | the grid census: every partition member grid, online and in offline partitions, by big owner and partition, paged by id; see [Grid census](#grid-census) |
 | `GET /admin/v1/snapshots` | snapshot manifests, newest first: kind, cluster time, partition/global/voxel coverage, dirty set |
 | `GET /admin/v1/recovery-readiness` | newest reconstructible snapshot, partition/global/voxel coverage, rollback exposure, replica-host floor, missing artifacts, Registry store durability (registry.db checkpoint time, commits, WAL bytes) |
 | `GET /admin/v1/events?cursor=N&limit=M` | ordered event/audit tail: phase changes, node lifecycle transitions, alarms, admin audit records. Resume with the returned `nextCursor`; a gap between the cursor and the first event means bounded retention truncated the tail |
+| `GET /admin/v1/regions` | multi-region view ([SE-2195](https://tasks.cometworks.se/tasks/SE-2195), `features.regions == "v1"`): `homeRegion`; per region `name`, `playersOnline` (by ingress region), `crossRegionPlayers`, `regionMovesPerHour`, `reserve` (its slot reserve, 0 without one) and `relay` {`host`, `main`, `ipc` up/held/lost, `holdSecondsLeft`, `steamLoggedOn`, `steamServerId`, `clients`}; per region relay a `links[]` row {`hostA`, `hostB`, `rttP50Ms`, `rttP99Ms` (null, not measured yet), `state`, `holdSecondsLeft`}, where `links[].state` is `up`, `hold` or `lost` (unlike `relay.ipc` and `linkLoss[].state`, which use `held`); per region host the Registry's link-loss window as a `linkLoss[]` row {`host`, `state` up/held/lost, `holdSeconds`, `holdSecondsLeft`, `openedAt`, `resumedAt`}; `balancingPaused` (null, or why balancing is paused, such as `node rotation in flight (node-3 settling)`), `regionMoves`, `regionMovesWithPlayers`, `crossRegionPairs`, `regionNotices` {`sent`, `held`}. See GlobalLoadBalancing.md, "Region affinity" |
 | `GET /admin/v1/operations?limit=M` | durable admin operations, newest first |
 | `GET`/`PUT /admin/v1/handover-config` | HandoverImprovements.md §2: the durable runtime handover-config document `{revision, values}`. PUT (manage scope, `Idempotency-Key`) merges `{key: value}` (`null` removes the key), bumps the revision on change, fans the document out to every Active node's `/cluster/config` and reports per-node `applied`/`refused`/`unreachable` in the operation detail; nodes that missed the fan-out pull it on the next heartbeat, and a registering node receives it in its registration response. Keys are validated by the nodes |
 | `GET /admin/v1/operations/{id}` | one durable operation: kind, state, actor, idempotency key, result or error |
@@ -172,7 +174,7 @@ finite hours, CAS/replay, legacy nodes and audit using a private fake node.
 
 ## Grid census
 
-Contract package 0.19.0 adds `GET /admin/v1/grids?owner=&partition=&limit=&cursor=` and
+Contract package 0.20.0 adds `GET /admin/v1/grids?owner=&partition=&limit=&cursor=` and
 `features.gridCensus == "v1"`; wire protocol stays 1. Query scope. DTOs are in `GridCensusContract.cs`.
 
 ```text
@@ -231,7 +233,7 @@ NotCountedNode  { node, role: WorldAuthority|Gateway, host?, pid?, startedAt?, a
 
 HostTargetsUpdate { serving?, spares?, reason?, requestedBy? }          // null keeps the current value
 NodeStopRequest   { selector, now = false, timeoutSeconds?, reason?, requestedBy? }
-HostsFileApply    { hosts: {"<host>": {serving, spares, ramFloorMb?, diskFloorMb?}}, sha256?, resume }  // resume is ignored
+HostsFileApply    { hosts: {"<host>": {serving, spares, ramFloorMb?, diskFloorMb?, region?}}, sha256?, resume }  // resume is ignored
 
 NodeHistoryPage   { records: NodeHistoryEntry[], nextCursor? }
 NodeHistoryEntry  { seq, node, host, pid?, startedAt, endedAt, ageSeconds, outcome, actor, requestedBy?, why,
@@ -347,7 +349,7 @@ CLUSTER_GATEWAY_URL=http://127.0.0.1:29416 \
 ```
 
 Reads: `health`, `capabilities`, `status`, `plan`, `recovery-readiness`, `nodes`,
-`world-authority`, `partitions`, `grids [--owner IDENTITY] [--partition P] [--limit M] [--cursor C]`, `snapshots`, `config`, `clients`, `bans`,
+`world-authority`, `partitions`, `partition-at X Y Z`, `grids [--owner IDENTITY] [--partition P] [--limit M] [--cursor C]`, `snapshots`, `config`, `clients`, `bans`,
 `chat-history [--cursor N] [--limit M]`, `ship-storage-takes`, `events [--cursor N] [--limit M]`,
 `operations [--limit M]`, `operation ID`,
 `diag [--depth D] [--node N] [--partition P] [--player S] [--entity E] [--limit M] [--cursor C]`.
@@ -381,7 +383,8 @@ when set. Exit codes are deterministic: `0` success, `2` usage, `3` authorizatio
   manifest, artifact store, TTL, scope-guarded delete), `lifecycle-request` (node-link
   protocol), and the node-control sections `node-control-ids`, `-states`, `-policy`,
   `-remove-recycle`, `-force`, `-history`, `-hosts-file`, `-selectors` (with the
-  node-control routes and the managed read-only case in `admin-contract` and `admin-operations`).
+  node-control routes and the managed read-only case in `admin-contract` and `admin-operations`),
+  and `partition-at` (the cover rules; its route and scope are checked in `offline-admin`).
 - `ClusterRegistry.Cli --self-test` asserts the parser, the exit-code table, and the
   **static parity sweep**: the CLI command registry maps 1:1 onto
   `AdminProtocol.Operations` and every spelling parses to its operation's method+route,
@@ -460,3 +463,46 @@ The [lobby anchor contract](Lobby.md) defines the versioned read and write used 
 `spawn*` keys of the `PUT /lobby` result: the respawn block guests land at, how it was chosen and what to fix
 ([Lobby.md](Lobby.md#guest-landing)). Operation results and error codes are listed in
 [Lobby.md](Lobby.md#operation-results-and-errors).
+
+## Partition at a position
+
+Contract 0.19.0 adds `features.partitionAt == "v1"` and `GET /admin/v1/partitions/at?x=&y=&z=` (query scope; world
+coordinates in metres, at most 1e12 in magnitude). It answers which partition's neighbourhood holds a position, so a
+caller can act there (create a grid, inspect, clean up) on the node that already simulates it. A grid created anywhere
+belongs to its creating node first; when it lands inside another node's envelope, the co-location pass moves it a few
+seconds later.
+
+```
+{ covered, partition?, offline, node?, distance?, envelope?, ageSeconds, complete, reason?, partial? }
+```
+
+The space it searches is the voxel reset's occupancy (`VoxelResetOccupancy`): the Gateway's last complete partition
+report pass, the offline partition rows, and, for a live partition the pass does not list (its node closed and
+draining, a handover or recovery since the pass), the member spheres the Gateway last saw it with.
+
+- A partition with a row in the pass **covers** the position when the position is within the co-location envelope
+  D + m (sync distance plus margin, from its node's report) of one of its member spheres. That is the gap the
+  co-location pass measures between two partitions, taking the position as a point. A grid created on another node is
+  pulled in only within the cost model's engage fraction of that (`ColocationEngageFraction`, 0.875 × (D + m) in the
+  deployed model); within the full envelope only when it is created on `node`.
+- Any other partition (offline, or remembered) covers it within the sync distance D, the distance at which a static grid
+  wakes an offline one.
+- A partition without member spheres (a node that predates them) is judged by its bounding sphere. The bounding sphere is
+  not used otherwise, since a spread-out partition's sphere holds kilometres of empty space.
+- A fast partition (over `fast.enterMps`, 1000 m/s by default) is left out: it joins and wakes nothing until it slows
+  down. The co-location pass also adds a closing-speed lookahead, so a moving partition may join a grid from further out.
+- `node` is the node that reported the partition in the pass, not the registry owner now. For a remembered partition it
+  is the registry owner when that node is in the pass, otherwise null; an offline partition has none. A partition the
+  pass lists while its offline row still stands is mid-load and counts as reported.
+- Among covering partitions one with a `node` wins, since it is already simulated there. Then the smallest `distance`
+  wins, then the lower id. When nothing covers, `partition` is the nearest one with `covered: false`, or null.
+- `complete` is false while a live partition has no known position at all (never in a pass and recovering, unowned, or
+  owned by a node that did not report, or new since the pass); `reason` names them. Only a `complete` answer with
+  `covered: false` says the position is empty.
+- `partial` is set while the newest automatic pass is partial (`no partition report from <nodes>`): one node that does
+  not answer keeps the last complete pass in use, so `ageSeconds` grows for as long as that lasts. While automatic
+  handovers are suspended the pass runs only when a partition is offline; with none, `ageSeconds` grows too.
+
+`distance` is metres from the position to the envelope's edge (negative inside) and `envelope` the D + m or D applied.
+Errors: `invalid_arguments` 400 for a missing, non-finite or out-of-range coordinate, `partition_reports_unavailable`
+503 before the first complete pass. CLI spelling: `partition-at X Y Z`.
