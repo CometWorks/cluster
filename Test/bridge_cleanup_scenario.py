@@ -16,7 +16,7 @@ checkout, built and loaded as in grid_backups_scenario.py, its own scans off) br
 removed grid must have a Manual backup of its own.
 The bridge grid's owner changes between the steps:
 
-1. a player's: the cut is a move ("move" in the report, the BridgeMoves slot lists it), never removed;
+1. The player ship stays by default. Only bridge.movePlayers allows a move, and turning it off withdraws the offer.
 2. SPRT's, kept by npc.sweepKeepFactions and not in bridge.removeFactions: never cut, no bridge members;
 3. SPRT in bridge.removeFactions (as OAB is), bridge.cleanup off: the cut is a removal, but nothing goes (the
    behavior without the feature); without Grid Backups, also bridge.cleanup on with bridge.needsBackup: nothing goes,
@@ -31,7 +31,8 @@ The bridge grid's owner changes between the steps:
    both list only the ship.
 9. Two powered player ships flank an armor and cargo wreck with no power blocks. The Hangar list includes only the wreck,
    ahead of the powered ship from the first chain.
-10. The powered ship starts moving after publication. Hangar drops it and the next search cannot cut it.
+10. Sleeping groups come first. A partial group or a moving child protects the entire ship.
+11. The powered ship starts moving after publication. Hangar drops it and the next search cannot cut it.
 Prints a pass/fail line per check and the timings.
 """
 
@@ -221,6 +222,13 @@ def run(bench) -> None:
 
     # 1. A player's bridge: a move, never removed.
     bench.record("config-1", bench.cluster.handover_config({"bridge.cleanup": "true"}))
+    default = _poll(bridge_row(lambda b: b.get("overloadedS", 0) >= 3), 15, 0.5) or {}
+    bench.check(
+        "player grids stay out of cuts and Hangar by default",
+        default.get("members") == [] and not slots(bench, bridge)["moves"],
+        json.dumps(default),
+    )
+    bench.cluster.handover_config({"bridge.movePlayers": "true"})
     found = (
         _poll(
             bridge_row(
@@ -247,6 +255,9 @@ def run(bench) -> None:
     )
     time.sleep(QUIET)
     bench.check("player: the bridge grid is not removed", present(bench, bridge))
+
+    bench.cluster.handover_config({"bridge.movePlayers": "false"})
+    bench.check("opt-out withdraws published ships", not slots(bench, bridge)["moves"])
 
     # 2. SPRT, kept: never cut.
     owner(sprt)
@@ -464,6 +475,7 @@ def run(bench) -> None:
         gone is True and len(lines) == 1 and "(node," in lines[0],
         json.dumps([found, lines]),
     )
+    bench.cluster.handover_config({"bridge.movePlayers": "true"})
     ship = check_chain(bench, player["identityId"], 40_000, bases=True)
     wreck = check_chain(bench, player["identityId"], 80_000, bases=False)
     moves = slots(bench, wreck).get("moves")
@@ -471,6 +483,63 @@ def run(bench) -> None:
         "Hangar gets the unpowered wreck ahead of the lower-ID powered ship",
         moves == [wreck, ship],
         json.dumps(moves),
+    )
+    priority = bench.cluster.node(
+        NODE, f"/test-bridge-group?parent={ship}&child={wreck}&action=priority", "POST"
+    )
+    bench.check(
+        "sleeping ship precedes the awake but steady unpowered wreck",
+        priority["moves"] == [ship, wreck],
+        json.dumps(priority),
+    )
+    # Make the second grid a logical child first, then complete all three links.
+    child = spawn(bench, 40_000 + 2600 + 50, player["identityId"], static=False)
+
+    def link(action):
+        return bench.cluster.node(
+            NODE,
+            f"/test-bridge-group?parent={ship}&child={child}&action={action}",
+            "POST",
+        )
+
+    linked = link("logical")
+    bench.check(
+        "vanilla trash leaves a logical child in place",
+        linked["logical"] == 2 and linked["present"] and not linked["marked"],
+        json.dumps(linked),
+    )
+    bench.check(
+        "Hangar refuses a partial logical group",
+        ship not in slots(bench, ship)["moves"],
+    )
+    link("attach")
+    listed = _poll(
+        lambda: ship in slots(bench, ship)["moves"]
+        or child in slots(bench, ship)["moves"],
+        12,
+        0.5,
+    )
+    bench.check("a complete steady group can be offered", bool(listed))
+
+    def velocity(v, w):
+        bench.cluster.node(
+            NODE, f"/fast-test-velocity?entity={child}&vx={v}&vy=0&vz=0&wx={w}", "POST"
+        )
+
+    def omitted():
+        return not {ship, child}.intersection(slots(bench, ship)["moves"])
+
+    velocity(0.05, 0.001)
+    bench.check("a child below both thresholds is steady", not omitted())
+    velocity(0, 0.01)
+    bench.check("a child turning at 0.57 degrees/s protects the group", omitted())
+    velocity(0.2, 0)
+    bench.check("a child moving at 0.2 m/s protects the group", omitted())
+    velocity(0, 0)
+    link("detach")
+    bench.check(
+        "the original ship is offered again after a fresh search",
+        bool(_poll(lambda: ship in slots(bench, ship)["moves"], 12, 0.5)),
     )
     # Hold the published list still so only a live check can spare a ship that just took off.
     bench.cluster.handover_config({"bridge.removeSeconds": "60"})

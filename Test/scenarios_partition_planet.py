@@ -277,7 +277,9 @@ def p2_bridge_fragments(bench) -> None:
         extra="<IntegrityPercent>0.6</IntegrityPercent>",
     )
     damaged = drop("damaged", battery + dent, 0.002)
-    ids = {intact, utility, fragment, damaged}
+    head = BLOCK.format(kind="MotorRotor", subtype="SmallRotor", z=1, extra="")
+    loose = drop("loose", battery + head + dent.replace('z="1"', 'z="2"'), -0.002)
+    ids = {intact, utility, fragment, damaged, loose}
 
     def compact():
         return next(
@@ -293,9 +295,17 @@ def p2_bridge_fragments(bench) -> None:
         status = _node(bench, NODE, f"/test-grid-cost?entities={fragment}")
         return [i for i in status["moves"] if i in ids]
 
-    _require(bench, "all four small grids share a partition", _poll(compact, 30))
+    _require(bench, "all five small grids share a partition", _poll(compact, 30))
     bench.check("no offers before overload", not offers())
     bench.cluster.handover_config({"partition.oversizeMembers": "2"})
+    overloaded = _poll(
+        lambda: ((compact() or {}).get("bridge") or {}).get("overloadedS", 0) >= 4, 18
+    )
+    bench.check(
+        "no player fragments by default even under load",
+        bool(overloaded) and not offers(),
+    )
+    bench.cluster.handover_config({"bridge.movePlayers": "true"})
     _poll(lambda: {fragment, damaged} <= set(offers()), 25)
     selected = offers()
     report = (compact() or {}).get("bridge") or {}

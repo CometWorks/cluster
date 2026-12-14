@@ -507,6 +507,8 @@ internal static class UnvisitedNpcSweeper
                 ?.Nodes.Select(node => node.NodeData)
                 .ToList()
             ?? new List<MyCubeGrid> { root };
+        if (!CleanupGroup.Whole(group))
+            return "incomplete grid group";
         HashSet<MyCubeGrid> mechanical =
             MyCubeGridGroups
                 .Static?.Mechanical.GetGroup(root)

@@ -443,6 +443,8 @@ internal static class WreckageCleaner
     /// <summary>Why a wreck must stay this pass whatever the regime, or null.</summary>
     private static string Blocker(MyCubeGrid root, List<MyCubeGrid> group)
     {
+        if (!CleanupGroup.Whole(group))
+            return "incomplete grid group";
         foreach (MyCubeGrid grid in group)
         {
             if (grid.Closed || grid.MarkedForClose)

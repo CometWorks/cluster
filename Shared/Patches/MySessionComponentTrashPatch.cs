@@ -27,6 +27,31 @@ namespace Shared.Patches;
 [HarmonyPatch(typeof(MySessionComponentTrash))]
 public static class MySessionComponentTrashPatch
 {
+    // UpdateTrash can mark a single grid. RemoveGrid can also be called directly.
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(MySessionComponentTrash.UpdateTrash))]
+    private static bool UpdateTrashPrefix(Sandbox.Game.Entities.MyCubeGrid grid) =>
+        MySessionComponentTrashSeams.ClusterCanTrashGrid?.Invoke(grid) ?? true;
+
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(MySessionComponentTrash.RemoveGrid))]
+    private static bool RemoveGridPrefix(Sandbox.Game.Entities.MyCubeGrid grid)
+    {
+        if (MySessionComponentTrashSeams.ClusterCanTrashGrid?.Invoke(grid) != false)
+            return true;
+        // A grid can acquire a link during vanilla's trash countdown. Cancel the
+        // scheduled removal so it cannot fire on the first frame after a detach.
+        if (grid != null && grid.MarkedAsTrash && !grid.MarkedForClose)
+        {
+            grid.m_markedAsTrash.Value = false;
+            var trash =
+                Sandbox.Game.World.MySession.Static?.GetComponent<MySessionComponentTrash>();
+            if (trash != null && trash.m_trashedGridsCount > 0)
+                trash.m_trashedGridsCount--;
+        }
+        return false;
+    }
+
     [HarmonyPrefix]
     [HarmonyPatch(
         nameof(MySessionComponentTrash.IsCloseToPlayerOrCamera),

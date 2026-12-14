@@ -26,16 +26,16 @@ namespace ClusterPlugin;
 /// members or <c>partition.bridgeLoadUs</c> measured sim-us/s, or every partition of more than two members while the node's sim
 /// speed (a ~30 s mean) is under <c>bridge.nodeSimSpeed</c>. The cut is kind-aware (<see cref="KindOf"/>): Remove
 /// members (NPC grids, ownerless grids, grids of a <c>bridge.removeFactions</c> faction such as OAB, which the NPC sweep
-/// keeps as a non-default faction), Move members (player ships without a static grid in their mechanical group, which may go into the
-/// owner's Hangar) and Fixed members, which are never cut. Prefer removal alone, then moves of unpowered ships.
+/// keeps as a non-default faction), Fixed members (including player grids by default), and, with
+/// <c>bridge.movePlayers</c> enabled, steady player ships that may go to Hangar.
 ///
 /// Every <c>bridge.removeSeconds</c>, for each partition this node owns that has been overloaded for
-/// <c>bridge.triggerSeconds</c>: the physical groups of its cut's Remove members go, at most
+/// <c>bridge.triggerSeconds</c>: only complete groups of Remove members go, at most
 /// <c>bridge.removeMaxGroups</c> per pass and node, the longest unvisited first. Before a group goes it is checked
 /// again, Grid Backups gets a copy (<c>bridge.needsBackup</c>: none, no removal) and the
 /// <see cref="BeforeRemoveSlot"/> delegate gets its grid ids, so the Octahedron plugin can pay the player who
 /// abandoned it. The <see cref="PartitionManager.BridgeMovesSlot"/> lists grounded fragments by physics
-/// world before the cut's Move members. Moving ships and drones with functional controls stay in the world.
+/// world, then sleeping ships, then other steady ships. Drones with functional controls stay in the world.
 ///
 /// NEVER removed: a grid with a pilot seated or a player controlling it, a player or viewed camera within
 /// <c>bridge.playerRadius</c> (bots are no players), a grid mid-handover or in its import grace, a kept grid (a trade
@@ -54,7 +54,7 @@ internal static class BridgeCleanup
 
     internal delegate PartitionBridges.CutKind Classifier(MyEntity entity);
 
-    private readonly record struct Offer(long Id, bool Fragment);
+    private readonly record struct Offer(long Id, bool Fragment, long[] Members);
 
     private static double m_lastSample = double.NaN,
         m_nextPass,
@@ -69,22 +69,23 @@ internal static class BridgeCleanup
     /// <summary>Since when (local s) the node's mean sim speed has been under bridge.nodeSimSpeed, else null. Game thread.</summary>
     internal static double? NodeSlowSince => m_slowSince;
 
-    /// <summary>Hangar reads on the game thread. Diagnostics on other threads get the last snapshot.</summary>
+    /// <summary>Only the game thread can recheck every member before offering a group to Hangar.</summary>
     internal static long[] Moves()
     {
         Offer[] offers = Volatile.Read(ref m_moves);
         if (
             offers.Length == 0
+            || !GameThreadWaits.OnGameThread
+            || !ClusterConfig.GetBool("bridge.movePlayers")
             || !ClusterConfig.GetBool("bridge.cleanup")
             || ClusterConfig.GetInt("bridge.removeSeconds") <= 0
         )
             return Array.Empty<long>();
-        if (!GameThreadWaits.OnGameThread)
-            return offers.Select(x => x.Id).ToArray();
 
         // A drone can leave the ground between the search, publication and Hangar's next poll.
         Classifier classify = Classify();
-        var result = new List<long>();
+        var sleeping = new List<long>();
+        var awake = new List<long>();
         foreach (Offer offer in offers)
         {
             if (
@@ -93,16 +94,22 @@ internal static class BridgeCleanup
                 || !Movable(classify(grid))
             )
                 continue;
+            List<MyCubeGrid> group = MyCubeGridGroups.Static.Mechanical.GetGroupNodes(grid);
             if (
-                offer.Fragment
-                    ? GroundedFragment(grid)
-                    : !MyCubeGridGroups
-                        .Static.Physical.GetGroupNodes(grid)
-                        .Any(g => classify(g) == PartitionBridges.CutKind.Fixed)
+                !CleanupGroup.Whole(group)
+                || group.Count != offer.Members.Length
+                || group.Any(g =>
+                    !offer.Members.Contains(g.EntityId)
+                    || classify(g) == PartitionBridges.CutKind.Fixed
+                    || InFlightOrReady(g)
+                )
+                || (offer.Fragment && !GroundedFragment(grid))
             )
-                result.Add(offer.Id);
+                continue;
+            (group.Any(g => g.Physics.IsActive) ? awake : sleeping).Add(offer.Id);
         }
-        return result.ToArray();
+        sleeping.AddRange(awake);
+        return sleeping.ToArray();
     }
 
     internal static void Update(PartitionManager partitions, PartitionPersistence persistence)
@@ -179,9 +186,9 @@ internal static class BridgeCleanup
         {
             // Hangar stores the whole mechanical group. Cut elsewhere if even one member is static.
             NpcCensusService.GridKind.Player
-                when !ZoneEvacuateService.Anchored(grid) && !InFlightOrReady(grid) => Unpowered(
-                grid.GridSystems.ResourceDistributor
-            )
+                when ClusterConfig.GetBool("bridge.movePlayers")
+                    && !ZoneEvacuateService.Anchored(grid)
+                    && !InFlightOrReady(grid) => Unpowered(grid.GridSystems.ResourceDistributor)
                 ? PartitionBridges.CutKind.MoveUnpowered
                 : PartitionBridges.CutKind.Move,
             NpcCensusService.GridKind.Npc => PartitionBridges.CutKind.Remove,
@@ -197,12 +204,15 @@ internal static class BridgeCleanup
     private static bool Movable(PartitionBridges.CutKind kind) =>
         kind is PartitionBridges.CutKind.Move or PartitionBridges.CutKind.MoveUnpowered;
 
+    private const float MaxSpeed = 0.1f;
+    private const float MaxSpin = (float)(0.1 * Math.PI / 180);
+
     // A parked drone may have its batteries off. A functional remote or AI flight
     // block protects it even when nobody controls it. Speed is in m/s and spin in rad/s.
     private static bool InFlightOrReady(MyCubeGrid grid) =>
         grid.Physics == null
-        || grid.Physics.LinearVelocity.LengthSquared() > 0.01f
-        || grid.Physics.AngularVelocity.LengthSquared() > 0.01f
+        || !(grid.Physics.LinearVelocity.LengthSquared() <= MaxSpeed * MaxSpeed)
+        || !(grid.Physics.AngularVelocity.LengthSquared() <= MaxSpin * MaxSpin)
         || grid.GetFatBlocks<MyRemoteControl>().Any(b => b.IsFunctional)
         || grid.GetFatBlocks<MyFlightMovementBlock>().Any(b => b.IsFunctional);
 
@@ -216,9 +226,7 @@ internal static class BridgeCleanup
             || grid.BlocksCount > ClusterConfig.GetInt("cleanup.wreckMaxBlocks")
             || grid.Physics?.IsActive != false
             || grid.Physics.HavokWorld == null
-            || MyCubeGridGroups.Static.Physical.GetGroup(grid)?.Nodes.Count > 1
-            || MyCubeGridGroups.Static.Mechanical.GetGroup(grid)?.Nodes.Count > 1
-            || MyCubeGridGroups.Static.Logical.GetGroup(grid)?.Nodes.Count > 1
+            || !CleanupGroup.Single(grid)
             || grid.GetFatBlocks<MyShipController>().Any(b => b.IsFunctional)
         )
             return false;
@@ -286,7 +294,7 @@ internal static class BridgeCleanup
         Classifier classify = Classify();
         Dictionary<long, ulong> holders = partitions.Holders();
         var loaded = new HashSet<ulong>();
-        var moves = new HashSet<long>();
+        var moves = new Dictionary<long, Offer>();
         var unpowered = new HashSet<long>();
         var seen = new HashSet<long>();
         var due =
@@ -301,7 +309,7 @@ internal static class BridgeCleanup
             if (now - bridge.Since < hold || !persistence.OwnsPartition(partition))
                 continue;
             // A slow node alone says nothing about the load in this partition.
-            if (bridge.Reason is "load" or "members")
+            if (ClusterConfig.GetBool("bridge.movePlayers") && bridge.Reason is "load" or "members")
                 loaded.Add(partition);
             foreach (long id in bridge.Result.Move)
                 if (
@@ -312,8 +320,26 @@ internal static class BridgeCleanup
                     && Movable(classify(grid))
                 )
                 {
-                    long root = (MyGridPhysicalHierarchy.Static?.GetRoot(grid) ?? grid).EntityId;
-                    moves.Add(root);
+                    MyCubeGrid main = MyGridPhysicalHierarchy.Static?.GetRoot(grid) ?? grid;
+                    long root = main.EntityId;
+                    if (moves.ContainsKey(root))
+                        continue;
+                    List<MyCubeGrid> members = MyCubeGridGroups.Static.Mechanical.GetGroupNodes(
+                        main
+                    );
+                    if (
+                        !CleanupGroup.Whole(members)
+                        || !Movable(classify(main))
+                        || members.Any(g =>
+                            !bridge.Result.Move.Contains(g.EntityId)
+                            || !holders.TryGetValue(g.EntityId, out ulong holder)
+                            || holder != partition
+                            || classify(g) == PartitionBridges.CutKind.Fixed
+                            || InFlightOrReady(g)
+                        )
+                    )
+                        continue;
+                    moves[root] = new Offer(root, false, members.Select(g => g.EntityId).ToArray());
                     if (bridge.Result.Unpowered.Contains(id))
                         unpowered.Add(root);
                 }
@@ -332,7 +358,13 @@ internal static class BridgeCleanup
                         .ToList()
                     ?? new List<MyCubeGrid> { grid };
                 seen.UnionWith(group.Select(x => x.EntityId));
-                if (group.Any(x => classify(x) != PartitionBridges.CutKind.Remove))
+                if (
+                    !CleanupGroup.Whole(group)
+                    || group.Any(x =>
+                        !bridge.Result.Members.Contains(x.EntityId)
+                        || classify(x) != PartitionBridges.CutKind.Remove
+                    )
+                )
                     Skip("not removable now");
                 else if (
                     group.Any(x =>
@@ -374,12 +406,9 @@ internal static class BridgeCleanup
                 .OrderByDescending(g => population[g.Physics.HavokWorld])
                 .ThenBy(g => g.BlocksCount)
                 .ThenBy(g => g.EntityId)
-                .Select(g => new Offer(g.EntityId, true))
+                .Select(g => new Offer(g.EntityId, true, new[] { g.EntityId }))
                 .Concat(
-                    moves
-                        .OrderByDescending(unpowered.Contains)
-                        .ThenBy(x => x)
-                        .Select(id => new Offer(id, false))
+                    moves.Values.OrderByDescending(o => unpowered.Contains(o.Id)).ThenBy(o => o.Id)
                 )
                 .ToArray()
         );
@@ -398,6 +427,11 @@ internal static class BridgeCleanup
         Action<long[]> hook = AppDomain.CurrentDomain.GetData(BeforeRemoveSlot) as Action<long[]>;
         foreach (var (partition, bridge, group) in due)
         {
+            if (!CleanupGroup.Whole(group))
+            {
+                Skip("incomplete grid group");
+                continue;
+            }
             // Never the last members: a bridge has a core on either side, so this only guards a stale bridge.
             if (
                 partitions
@@ -432,6 +466,11 @@ internal static class BridgeCleanup
                             + exception
                     );
                 }
+            if (!CleanupGroup.Whole(group))
+            {
+                Skip("group changed during backup or hook");
+                continue;
+            }
             string name = root.DisplayName;
             int blocks = group.Sum(x => x.BlocksCount);
             NpcCensusService.GridKind kind = NpcCensusService.KindOf(root);

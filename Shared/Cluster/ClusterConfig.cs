@@ -243,15 +243,17 @@ public static class ClusterConfig
         ["partition.bridgeSeconds"] = "30",
         // SE-2484 (BridgeCleanup), under load: a partition over partition.oversizeMembers or partition.bridgeLoadUs, or
         // every partition of a node whose sim speed (a ~30 s mean) is under nodeSimSpeed (0 = never),
-        // tries removable grids (NPC, ownerless and removeFactions) first, then unpowered player ships, then other ships.
-        // Anchored or moving player grids and drones with functional controls stay. After triggerSeconds, a partition
+        // tries removable grids (NPC, ownerless and removeFactions). Only movePlayers allows player ships in a cut.
+        // With moves enabled, steady groups with sleeping physics have priority. After triggerSeconds, a partition
         // over its load or member limit offers grounded fragments (up to cleanup.wreckMaxBlocks) to Hangar first.
         // For all three triggers the node removes the selected groups every removeSeconds (0 = never), at most
         // removeMaxGroups a pass (0 = no limit), the longest unvisited first, each with a Grid Backups copy
-        // (needsBackup: none, no removal), and publishes the Move
-        // members in the CometWorks.Cluster.BridgeMoves.v1 slot. Never a grid with a player or viewed camera within
-        // playerRadius, seated, controlled, mid-handover or kept. cleanup = false: neither (the bridges stay in the report).
+        // (needsBackup: none, no removal). CometWorks.Cluster.BridgeMoves.v1 lists eligible groups.
+        // A seated, controlled, kept or transferring grid or a player or camera within playerRadius protects the group.
+        // cleanup = false disables both actions and keeps the reports.
         ["bridge.cleanup"] = "true",
+        // Off by default, including powered fragments. Abandoned grids follow removeFactions.
+        ["bridge.movePlayers"] = "false",
         ["bridge.triggerSeconds"] = "300",
         ["bridge.nodeSimSpeed"] = "0.9",
         ["bridge.removeSeconds"] = "60",
