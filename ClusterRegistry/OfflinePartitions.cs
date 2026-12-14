@@ -52,6 +52,7 @@ internal sealed class OfflinePartition
     /// <summary>How many times a directed load has claimed the row since it went offline.</summary>
     public int LoadClaims { get; set; }
 
+    /// <summary>Simulation cost in microseconds per second when the partition went offline. Zero uses the member estimate.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public long LastSimLoadUs { get; set; }
 

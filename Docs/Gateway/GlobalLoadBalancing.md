@@ -305,7 +305,13 @@ When both are missing or zero, estimate 1,000 sim-us/s per member. Reserve at
 least 10,000 sim-us/s per distinct client, including retries still waiting for
 their home. The two estimates are experimental. A fresh request with no client
 ID still counts as one join. A claim takes over its request's charge. An
-unclaimed request and a waiting client's entry expire after 60 seconds.
+unclaimed request expires after 60 seconds without a refresh.
+
+Each `NoteJoin` poll while the home is offline renews that client's entry
+for 60 seconds. Loading, disconnecting or giving up after a failed claim
+doesn't clear it early. The entry can still raise the client floor on an
+owned or requested partition. A client already in the report counts once.
+The Gateway charges nothing for a partition without an owner or a fresh request.
 
 The first heartbeat with members removes the offline row and its stored cost.
 If that heartbeat precedes the next complete report, the Gateway uses the
