@@ -307,6 +307,10 @@ their home. The two estimates are experimental. A fresh request with no client
 ID still counts as one join. A claim takes over its request's charge. An
 unclaimed request and a waiting client's entry expire after 60 seconds.
 
+The first heartbeat with members removes the offline row and its stored cost.
+If that heartbeat precedes the next complete report, the Gateway uses the
+member and client estimates until it sees a measurement for the new owner.
+
 Run `dotnet run --project ClusterRegistry -- --self-test join-reservations` for
 a replay of the December 14 claim order. Before nodes 5 and 3 began serving,
 each of the other four regular nodes had recovered eight partitions with

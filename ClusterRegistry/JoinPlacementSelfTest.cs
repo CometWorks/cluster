@@ -26,7 +26,8 @@ internal static partial class SelfTest
             TextWriter console = Console.Out;
             try
             {
-                Console.SetOut(new StringWriter());
+                using var trace = new StringWriter();
+                Console.SetOut(trace);
                 using var registry = new GatewayRegistry(
                     directory,
                     Admission,
@@ -84,6 +85,7 @@ internal static partial class SelfTest
                         .Append((999UL, 1, 1, 0L))
                         .Append((998UL, 1, 1, 0L))
                         .Append((997UL, 1, 1, 0L))
+                        .Append((996UL, 1, 1, 0L))
                 )
                 {
                     long generation = registry
@@ -188,11 +190,50 @@ internal static partial class SelfTest
                 }
                 registry.SetNodeSpare("n6", false);
                 registry.HeavyNodes = () => ["n6"];
+                registry.DrainingNodes = () => ["n3"];
                 Assert(registry.RequestOfflineLoad(999, null, "join") != "requested:n6");
                 registry.HeavyNodes = null;
+                registry.DrainingNodes = null;
+                if (reserve && !cold)
+                {
+                    var generation = registry.GetPartitionOwner(222312).Generation;
+                    registry.Heartbeat(
+                        "n3",
+                        nodes[3].Epoch,
+                        [new(222312, generation, 14)],
+                        projectedLoad: 15
+                    );
+                    Assert(registry.OfflineRow(222312) == null);
+                    trace.GetStringBuilder().Clear();
+                }
                 Assert(registry.RequestOfflineLoad(998, null, "join") == "requested:n6");
                 Assert(registry.RequestOfflineLoad(997, "n6", "approach") == "requested:n6");
                 Assert(registry.RequestOfflineLoad(999, null, "join") != "requested:n6");
+                if (reserve && !cold)
+                {
+                    // The heartbeat dropped the offline row. Until the first report n3
+                    // pays for 14 members and one approach, then just measured work plus the approach.
+                    Assert(trace.ToString().Split().Contains("n3=2/15/15000"));
+                    var info = new PartitionInfo(
+                        222312,
+                        14,
+                        true,
+                        new(0, 0, 0, 1),
+                        0,
+                        [2223120],
+                        SimLoadUs: 11000
+                    );
+                    registry.JoinReports = () =>
+                        [
+                            (
+                                "n3",
+                                new PartitionReport(3000, 1000, [info], 0, SimLoadSupported: true)
+                            ),
+                        ];
+                    trace.GetStringBuilder().Clear();
+                    registry.RequestOfflineLoad(996, null, "join");
+                    Assert(trace.ToString().Split().Contains("n3=2/15/12000"));
+                }
                 if (!reserve)
                     Assert(chosen.SequenceEqual(new[] { 3, 5, 5, 3, 3, 5, 5, 3, 5, 5, 3 }));
                 else if (cold)
