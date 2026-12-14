@@ -352,6 +352,7 @@ internal sealed partial class ClusterControlServer
         stage.Plan = new StagePlan
         {
             Workers = Math.Max(1, ClusterConfig.GetInt("import.stageWorkers")),
+            PlainWorkers = ClusterConfig.GetInt("import.stagePlainWorkers"),
         };
         byte[][] bytes = new byte[entities.Length][];
         System.Threading.Tasks.Parallel.For(
@@ -480,6 +481,7 @@ internal sealed partial class ClusterControlServer
             return;
         ForceSerialUpdate(plan);
         Interlocked.Add(ref plan.Pending, added.Count);
+        ClassifyPlain(added, plan);
         StartBuilders(added, plan);
     }
 

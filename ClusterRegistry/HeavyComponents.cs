@@ -5,7 +5,8 @@ namespace ClusterRegistry;
 /// <see cref="CostModel.HeavyClients"/> clients is heavy: moving it costs every one of its pilots a migration stall and
 /// relieves nothing, because its cost goes with it (#1191 run 2: the Alpha hub, 58-74 clients, was moved 17 times and
 /// its node ran at sim 0.90 wherever it went). The balancer pins it on its node, sends nothing else there, and moves the
-/// node's other components away instead. Only drains, failures and scale-in move it, once, to the emptiest node.
+/// node's other components away instead. Heavy splits, dedicated placement and region moves share a cooldown.
+/// A region move requires an empty destination. Drains, failures and scale-in can also relocate the unit.
 /// </summary>
 internal sealed partial class DirectGateway
 {
@@ -126,20 +127,24 @@ internal sealed partial class DirectGateway
         return heavy;
     }
 
-    /// <summary>A heavy component moved (a heavy plan or a drain): its members cool down for clients x HeavyCooldownSecondsPerClient.</summary>
-    private void HeavyMoved(IEnumerable<ulong> members, int clients)
+    /// <summary>Heavy plans, region moves and drains start the same cooldown for every member.</summary>
+    private void HeavyMoved(IEnumerable<ulong> members, int clients, DateTime? at = null)
     {
+        DateTime now = at ?? DateTime.UtcNow;
         lock (_heavyMovedAt)
             foreach (ulong id in members)
-                _heavyMovedAt[id] = (DateTime.UtcNow, clients);
+                _heavyMovedAt[id] = (now, clients);
     }
 
-    private bool HeavyCooling(ulong partition)
+    private bool HeavyCooling(ulong partition) =>
+        HeavyCooling(partition, DateTime.UtcNow, _costModel);
+
+    internal bool HeavyCooling(ulong partition, DateTime now, CostModel model)
     {
         lock (_heavyMovedAt)
             return _heavyMovedAt.TryGetValue(partition, out var moved)
-                && (DateTime.UtcNow - moved.At).TotalSeconds
-                    < moved.Clients * _costModel.HeavyCooldownSecondsPerClient;
+                && (now - moved.At).TotalSeconds
+                    < moved.Clients * model.HeavyCooldownSecondsPerClient;
     }
 
     /// <summary>

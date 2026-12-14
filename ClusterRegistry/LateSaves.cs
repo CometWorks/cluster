@@ -146,6 +146,31 @@ internal sealed partial class GatewayRegistry
         );
     }
 
+    /// <summary>
+    /// SE-2367: a node of a region host whose link-loss window ran out cannot report (its host is cut off), and without a
+    /// restart its partitions recover at once from the main-host copies. A restart inside the cut must not make them
+    /// wait out the hold on top of the window. Caller holds _lock.
+    /// </summary>
+    private void DiedOfLinkLossForLateSaveHold(NodeRegistration node)
+    {
+        if (_lateSaveHold.Count == 0)
+            return;
+        ulong[] released =
+        [
+            .. _lateSaveHold
+                .Where(x => x.Value.Node == node.Node && x.Value.Epoch == node.Epoch)
+                .Select(x => x.Key),
+        ];
+        if (released.Length == 0)
+            return;
+        foreach (ulong partition in released)
+            _lateSaveHold.Remove(partition);
+        Console.WriteLine(
+            $"late-save hold: {node.Node} epoch {node.Epoch} lost its link-loss window; its {released.Length} partition(s) "
+                + $"are not held, {_lateSaveHold.Count} still held (SE-2367)"
+        );
+    }
+
     internal int LateSaveHeldCount
     {
         get

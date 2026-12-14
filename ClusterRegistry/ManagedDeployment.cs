@@ -411,9 +411,23 @@ internal sealed partial class GatewayRegistry
         if (
             _state.ManagedDeployment is { } deployment
             && _state.Phase == ClusterPhase.Bootstrapping
-            && ManagedSlotsServe(deployment)
+            && ManagedStartServes(deployment)
         )
         {
+            if (!ManagedSlotsServe(deployment))
+                Console.WriteLine(
+                    "managed start: serving without region slot(s) "
+                        + string.Join(
+                            ", ",
+                            deployment
+                                .Slots.Where(slot =>
+                                    slot.Role == NodeRole.Regular && !SlotServes(slot)
+                                )
+                                .Select(slot => slot.SlotKey + "@" + slot.Host)
+                        )
+                        + " after their start grace; their partitions recover on the hosts that serve, and their nodes "
+                        + "join through balancing when they come back (SE-2663)"
+                );
             _state.Phase = ClusterPhase.Serving;
             Emit(
                 "cluster.phase",
@@ -428,6 +442,43 @@ internal sealed partial class GatewayRegistry
     private bool ManagedSlotsServe(ManagedDeployment deployment) =>
         deployment.Slots.Where(slot => slot.Role == NodeRole.Regular).All(SlotServes)
         && deployment.Slots.Where(slot => slot.Role == NodeRole.WA).Any(SlotServes);
+
+    /// <summary>
+    /// SE-2663: what a cold start needs before it serves. The slots on the main host and the World Authority always;
+    /// the slots of a region host only until its start grace (the region's link-loss hold, <see cref="RegionLinkHosts"/>)
+    /// has passed since this Registry loaded. A region host that is down or broken at a start then leaves the cluster
+    /// Degraded (<see cref="MissingRegionHosts"/>) instead of Bootstrapping for good. Its partitions recover on the main
+    /// host as any unowned partition does (after the late-save hold), and its nodes join through balancing when the
+    /// host comes back.
+    /// </summary>
+    private bool ManagedStartServes(ManagedDeployment deployment)
+    {
+        if (ManagedSlotsServe(deployment))
+            return true;
+        DateTimeOffset now = _clock();
+        return deployment
+                .Slots.Where(slot => slot.Role == NodeRole.Regular)
+                .All(slot =>
+                    SlotServes(slot)
+                    || RegionLinkHosts.TryGetValue(slot.Host, out double grace)
+                        && now >= _loadedAt + TimeSpan.FromSeconds(grace)
+                )
+            && deployment.Slots.Where(slot => slot.Role == NodeRole.Regular).Any(SlotServes)
+            && deployment.Slots.Where(slot => slot.Role == NodeRole.WA).Any(SlotServes);
+    }
+
+    /// <summary>SE-2663: the region hosts none of whose regular slots serves. A single node of a host that restarts (a
+    /// rotation) does not count: the host is there.</summary>
+    private string[] MissingRegionHosts(ManagedDeployment deployment) =>
+        deployment
+            .Slots.Where(slot =>
+                slot.Role == NodeRole.Regular && RegionLinkHosts.ContainsKey(slot.Host)
+            )
+            .GroupBy(slot => slot.Host, StringComparer.OrdinalIgnoreCase)
+            .Where(host => !host.Any(SlotServes))
+            .Select(host => host.Key)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
     private bool SlotServes(ManagedSlot slot) =>
         _state.Nodes.TryGetValue(slot.Node, out var node) && node.Serving && ManagedNodeReady(node);

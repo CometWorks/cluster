@@ -145,6 +145,20 @@ def _extras(entries: list[str], base: dict[str, list[Path]]) -> dict[str, list[P
     return plugins
 
 
+def _test_plugin_for(base: dict[str, list[Path]], package: Path) -> dict[str, list[Path]]:
+    """The extras with the test plugin built against ``package``: it binds to that build's ClusterNode and
+    WorldAuthority assembly versions, so a release package of another version cannot load the other's build."""
+    import dataclasses
+
+    import testplugin
+
+    if not any(folder.name in testplugin.ROLES.values() for folders in base.values() for folder in folders):
+        return base
+    out = testplugin.build(dataclasses.replace(HOST, package=package))
+    return {role: [f for f in folders if f.name not in testplugin.ROLES.values()]
+            + ([out / testplugin.ROLES[role]] if role in testplugin.ROLES else []) for role, folders in base.items()}
+
+
 def assign(bench, builds: dict[str, str]) -> dict[str, str]:
     """Make every node of this bench load the build ``builds`` names for it, at each start and
     restart. The returned dict is live: change an entry, then restart that node.
@@ -669,8 +683,8 @@ def main(args: argparse.Namespace) -> int:
 
         def with_builds(bench, function=function):
             base = dict(bench.cluster.config.extra_plugins)  # the test plugin, built against the old package
-            BUILDS[OLD] = (old / "plugins", _extras(args.old_extra, base))
-            BUILDS[NEW] = (new / "plugins", _extras(args.new_extra, base))
+            BUILDS[OLD] = (old / "plugins", _extras(args.old_extra, _test_plugin_for(base, old)))
+            BUILDS[NEW] = (new / "plugins", _extras(args.new_extra, _test_plugin_for(base, new)))
             function(bench)
 
         outcome = run_scenario(with_builds, scenario, title, tier, results_root)

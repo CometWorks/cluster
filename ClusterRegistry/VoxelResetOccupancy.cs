@@ -29,6 +29,22 @@ internal sealed record VoxelResetOccupancy(
 
     internal readonly record struct LivePartition(ulong Id, string? Node, bool Recovering);
 
+    /// <summary>partitionAt=v1: one partition's spheres as Build counts them. Node: the node that reported it, or for a
+    /// remembered one its registry owner when that node is in the pass; null for an offline one. Envelope: D + m of the
+    /// report that listed it, null when remembered or offline. Fast: the report marks it fast.</summary>
+    internal readonly record struct Occupant(
+        ulong Id,
+        string? Node,
+        bool Offline,
+        double[][] Spheres,
+        double? Envelope,
+        bool Fast
+    );
+
+    /// <summary>partitionAt=v1: the partitions behind <see cref="Spheres"/>, one each.</summary>
+    [JsonIgnore]
+    public Occupant[] Occupants { get; init; } = [];
+
     /// <summary>What the Gateway has seen of each partition, across passes. Lives as long as the Gateway process.</summary>
     internal sealed class Memory
     {
@@ -60,6 +76,12 @@ internal sealed record VoxelResetOccupancy(
             ];
     }
 
+    /// <summary>SE-2728: the rows that keep a voxel from its reset. A loose member (a node's ninth value 1: loose ore,
+    /// stone or items, a meteor, a missile) does not; the node that holds it removes the floating ones when the reset
+    /// reaches it. Occupants keep every row: partitionAt places loose members too.</summary>
+    internal static IEnumerable<double[]> Blocking(double[][] rows) =>
+        rows.Where(x => x.Length < 9 || x[8] == 0);
+
     internal static VoxelResetOccupancy Build(
         DateTime now,
         (DateTime At, (string Node, PartitionReport Report)[] Reports)? pass,
@@ -84,17 +106,30 @@ internal sealed record VoxelResetOccupancy(
             return new(false, "no complete partition report pass yet", 0, []);
         var spheres = new List<double[]>();
         var known = new HashSet<ulong>();
-        foreach (PartitionInfo partition in reports.Reports.SelectMany(x => x.Report.Partitions))
+        var occupants = new List<Occupant>();
+        foreach ((string node, PartitionReport report) in reports.Reports)
+        foreach (PartitionInfo partition in report.Partitions)
         {
             known.Add(partition.Id);
             double[][] rows = Rows(partition);
-            spheres.AddRange(rows);
+            spheres.AddRange(Blocking(rows));
+            occupants.Add(
+                new(
+                    partition.Id,
+                    node,
+                    false,
+                    rows,
+                    report.SyncDistance + report.Margin,
+                    partition.Fast
+                )
+            );
             memory.LastSpheres[partition.Id] = rows;
             memory.UnlistedSince.Remove(partition.Id);
         }
         foreach (OfflinePartition row in offline)
         {
-            known.Add(row.Partition);
+            // A row the pass lists too is mid-load: its occupant is the reported one.
+            bool unlisted = known.Add(row.Partition);
             double[][] rows =
                 row.MemberSpheres.Length > 0
                     ? [.. row.MemberSpheres.Where(x => x.Length >= 4)]
@@ -102,7 +137,9 @@ internal sealed record VoxelResetOccupancy(
                     [
                         [row.X, row.Y, row.Z, row.Radius],
                     ];
-            spheres.AddRange(rows);
+            spheres.AddRange(Blocking(rows));
+            if (unlisted)
+                occupants.Add(new(row.Partition, null, true, rows, null, false));
             memory.LastSpheres[row.Partition] = rows;
             memory.UnlistedSince.Remove(row.Partition);
         }
@@ -118,7 +155,17 @@ internal sealed record VoxelResetOccupancy(
                 continue;
             if (memory.LastSpheres.TryGetValue(live.Id, out double[][]? last))
             {
-                spheres.AddRange(last);
+                spheres.AddRange(Blocking(last));
+                occupants.Add(
+                    new(
+                        live.Id,
+                        live.Node is { } owner && reporters.Contains(owner) ? owner : null,
+                        false,
+                        last,
+                        null,
+                        false
+                    )
+                );
                 remembered++;
                 continue;
             }
@@ -143,6 +190,9 @@ internal sealed record VoxelResetOccupancy(
         double age = Math.Round(Math.Max(0, (now - reports.At).TotalSeconds), 1);
         return missing.Count == 0
             ? new(true, null, age, spheres.ToArray(), remembered, memberless)
+            {
+                Occupants = [.. occupants],
+            }
             : new(
                 false,
                 $"partitions without a known position: {string.Join(",", missing.Take(4))}"
@@ -151,7 +201,10 @@ internal sealed record VoxelResetOccupancy(
                 spheres.ToArray(),
                 remembered,
                 memberless
-            );
+            )
+            {
+                Occupants = [.. occupants],
+            };
     }
 }
 

@@ -131,14 +131,14 @@ move per node per pass, node-disjoint like every paced plan):
 
 | Case | Rule |
 |---|---|
-| 1. one heavy unit | It is never moved by the balancer. Its node takes no balance plan, and the optimizer treats the node as closed. |
+| 1. one heavy unit | The load optimizer keeps it in place and treats its node as closed. The region tier checks the human count separately (see Region affinity below). |
 | 4. neighbours on its node | They are evacuated, biggest load first, to the least loaded node without a heavy unit. This passes no gate (tolerance, load floor, peak-drop), so the neighbours leave before the node saturates. Residence does not hold them. |
 | 2. two heavy units on one node | The one with fewer clients that is not cooling down moves once (`heavy-split`), to an empty node if there is one, else to the least loaded node without a heavy unit. After that both are pinned. |
 | 8. empty node | When the neighbours carry more clients than the heavy unit and an empty node is free, the heavy unit moves there instead (`heavy-dedicate`): fewer clients pay a migration. Otherwise the empty node is the first evacuation target. Hot spares stay outside placement until activated (HotSpareNodes.md). An activated spare, or a recycled node's replacement, is such an empty node. |
-| 7. ping-pong | A heavy unit moved by a split, a dedicate or a drain is not moved again by the balancer for `HeavyCooldownSecondsPerClient` (60) x its clients seconds. No plan targets a heavy node, so an evacuated unit cannot come back. |
+| 7. ping-pong | A heavy split, dedicated placement, regional move or drain starts a cooldown of `HeavyCooldownSecondsPerClient` (60) seconds per client, including bots. Both the heavy and regional planners wait for it to expire before moving the heavy unit again. |
 | 3. shrinks | Below `HeavyReleaseClients` it is released and balanced like any other unit. |
 | 5. merges | In co-location the heavy side is home and the other side comes to it. When a merge creates a heavy unit (both sides, or neither alone), the side with more clients stays (equal: the lighter node), and the light units on that node are then evacuated. That is the cheap side of the cost model. A teleport keeps its own rule, and a HandoverBlocked side still wins. |
-| 6. drains | Close-node, the drain catch-up and scale-in/recycle move a heavy unit once, to the recycled node's replacement or else the emptiest node without a heavy unit. Light units keep off that node unless an envelope neighbour is there. |
+| 6. drains and regional moves | Close-node, drain catch-up and scale-in/recycle move a heavy unit to the replacement or the emptiest node without a heavy unit. A regional move requires an empty destination and waits if none is available. |
 
 A free offline load (no node named) avoids heavy nodes while another node can take it. A
 hub node holds few partitions, so the fewest-partitions rule used to pick it.
@@ -171,6 +171,18 @@ from node to node.
   qualifies only if its gain (overload reduction over the mean node load, the pin log's
   `gain=`) is at least this much per second of its estimated migration lag. Counted with
   the min-gain skips.
+- **Long client moves** (`ClientLagKneeSeconds`, deployed 15; SE-2581). Past the knee the
+  rate above grows with the lag: a move of L seconds must gain
+  `ClientMinGainPerLagSecond` x L x max(1, L / knee) (`CostModel.ClientGainRequired`).
+  On octahedron-test 0.3.53-0.3.64 the balancer moved the whole Moon partition (~250
+  members, 2-10 clients, 50-70 s estimated lag, a 9-17 s freeze for everyone aboard) every
+  30-120 minutes for a gain of 0.85-1.9, which clears the linear bar: its load is most of its
+  node's, so the move carries the peak to the target, and co-location piles the next
+  neighbours onto it there. `--balance-replay --decisions` over the gateway logs of
+  2026-12-07 to 12-10 with the gateway's own loads (`--assume-sustained`): of the 54 client
+  pins with 45 s or more of lag, the knee refuses 53, and of the other 368 it refuses 15,
+  all of 17-45 s. `ClientMinGainPerLagSecond` 0.03 without the knee refused 48 and 236.
+  0 = the linear rule. Self-test: `balance-client-lag-knee`.
 - **HandoverBlocked backoff.** A node that aborts an import on a residual names the
   top-level entities the residual paths are in (`residual-entities=`), and the block keeps
   them. A split, merge or transfer that leaves one of them in the partition keeps the
@@ -184,47 +196,92 @@ from node to node.
   being offered to the next node. On 2026-11-15 one partition stopped seven nodes in
   five minutes this way.
 
-Both knobs are 0 in `new CostModel()` (every decision as before) and live-tunable through
+These knobs are 0 in `new CostModel()` (every decision as before) and live-tunable through
 `POST /balance/cost-model`. `--balance-replay --decisions LOG` re-decides a gateway log's
 pins under a model: the SE-1130 log's 36 pins in 23:10Z-00:15Z all fall under the floor
 with the sustain, and fix 2 alone refuses 5 of them, Alpha's among them.
 
-## Saturated nodes ([SE-2388](https://tasks.cometworks.se/tasks/SE-2388), 2026-12-06)
+## Region affinity ([SE-2195](https://tasks.cometworks.se/tasks/SE-2195), 2026-12-03)
 
-On live octahedron-test, 2026-12-05 22:26Z, a drain put the AS2-BunkHouse base (partition
-151387: about 190 grids, 1-2 pilots, 190-300k sim-us/s) on local-node-0. The node then read
-1.03M-1.14M sim-us/s (sim 0.5-0.9) for 9 minutes. The base carried pilots, so under the
-T-0074 client rule (`ClientBoundMaxMembers` 0 since T-0391) it was never a load unit. The
-balancer pinned five 12-52k sim-us/s components off the node, and co-location pulled seven
-small neighbours onto it because the base was the costlier side to move. The base left only
-at 22:35:24Z, when the client split tipped and it moved as a client plan (gain 0.938).
+With region relays (SE-2194) a cluster spans hosts in more than one region. `Plan/MultiRegion.md`
+§6 in clustering-plan is the design; this is how the balancer applies it.
 
-`SaturatedNodeLoad` (deployed 1e6 sim-us/s, one game-thread second per second; 0 = off,
-every decision as before) changes three things on a node at or above it:
+A unit (a partition's envelope component) wants a region by
+`want(r) = players who joined through r's relay + W x the PCU share of owners whose home is r`.
+sebot bots (Steam ids 76561202000000000 to 76561202999999999) count for nothing. The node
+reports each partition's top 4 owners as `owners: [[steamId, pcu]]`, by the first big owner
+of each grid. A player's home region is where they played the most minutes, with a 14-day
+half-life, kept in `<registry>/player-regions.json`. A node's region is its host's `region`
+from the hosts file; without one it is the main relay's region.
 
-- **Shed.** The client-bearing unit with the most load on a saturated node is a load unit.
-  The pilots' own ships keep the T-0074 rule. The unit qualifies as a load move only if both
-  hold, and otherwise stays the client move (or client-bound unit) it was:
-  - the target stays below the load floor (`BalanceMinPeakLoad`, or `SaturatedNodeLoad`
-    without a floor) with the unit's load scaled by the source's effective over measured
-    load. A unit that is itself the slowness stays: alone on a node at sim 0.9 it reads 3.7x
-    its measured load and would carry the saturation along, as the DF-683 hub did;
-  - the load it takes off, over the mean node load, pays for its estimated lag at
-    `ClientMinGainPerLagSecond` (0.01 per second), the bar a client move clears. SE-1134's
-    Alpha Station (58k off a node reading 1.28M on 218k measured, a 15 s freeze for 3 pilots)
-    reads 0.008 and stays; the AS2-BunkHouse base read 0.018-0.027.
-- **Biggest first.** Load moves off a saturated node rank by the load they take off, not by
-  load per second of estimated lag, and before every other load move. At 22:34Z node-0 read
-  1.49M sim-us/s on 0.73M measured; the lag score picked a 33k unit there, the base was 277k.
-- **No pull onto it.** Co-location leaves a neighbour where it is while its home node is
-  saturated, the other node is not, and the pair is still outside the sync distance (the
-  3000 m invariant). A pair that closes inside it co-locates at once. A pulled neighbour also
-  kept the balancer from starting that pass (`RebalanceMayStart`).
+The region tier runs at the start of each balance pass, without the balance cooldown. A unit
+moves to its preferred region only when all three hold:
 
-Heavy components (`HeavyClients`) keep their pin: the saturation never makes one a load
-unit. The other paces stay: one move per node per pass, the balance cooldown, the peak-drop
-guard and the move budget. Scenario test: `--self-test saturated-shed`. Over 9 passes on the
-SE-2386 shape the control leaves the base on the saturated node while it moves pebbles; the
-fix sheds it on the first pass, onto a node that stays under the floor, and it stays there.
-`--balance-replay` on the live node reports (post-commit lines) of 22:27:30Z, 22:29:30Z and
-22:34Z moves the base off node-0 in each; the 0.3.49 planner moved 16-33k units instead.
+1. `want(preferred) - want(current) >= RegionHysteresis` (a tie never moves);
+2. it has preferred that region without a break for `RegionConfirmSeconds`;
+3. no member made a region move in the last `RegionMinDwellSeconds`.
+
+The region tier applies the heavy release threshold (20 by default) across the whole unit.
+It excludes the same bot IDs as the region score. One US player with 19 EU bots can move
+to the US, while 20 human players stay put. Transfer costs and ordinary load balancing
+still count all clients.
+
+When the load planner classifies the unit as heavy (30 clients, including bots, until it
+drops below 20), the region planner requires a destination with no PCU and no clients.
+Otherwise the next load pass would evacuate the neighbors. A player with 35 bots can
+move to an empty US node. All 36 clients count toward the 36-minute heavy cooldown,
+which runs alongside the 10-minute regional dwell.
+
+The move goes to the least loaded node of that region that is not busy or heavy, at most one
+move per region pair and per node per pass, and not if it raises the peak above the floor and
+the risk tolerance. Region moves are pinned like the other balance moves, and their nodes sit
+out the pass's paced moves.
+
+The load tiers see the region as a cost: moving a unit out of a region it wants more than the
+target region costs `RegionMsPerPlayer x (want(here) - want(target))` ms. Moving toward a region
+earns nothing, so a load move never makes a region move on its own, and an overloaded host
+still sheds once its overload outweighs the cost. A load or idle move that crosses regions
+starts the dwell too.
+
+| CostModel field | `new CostModel()` | `Deployed()` |
+| --- | --- | --- |
+| `RegionMsPerPlayer` | 0 (off) | 10000 |
+| `RegionOwnerWeight` (W) | 0 | 0.5 |
+| `RegionHysteresis` (H) | 0 | 0.5 |
+| `RegionConfirmSeconds` (D) | 0 | 120 |
+| `RegionMinDwellSeconds` (M) | 0 | 600 |
+| `RegionIgnoreClientIdsFrom`/`To` | sebot range | sebot range |
+| `RegionKeepPlayers` | false | false |
+| `RegionKeepPlayersMaxLoad` | 900000 | 900000 |
+
+`RegionKeepPlayers` ([SE-2268](https://tasks.cometworks.se/tasks/SE-2268)) makes own-region
+handovers rarer. A handover between two nodes of a region host freezes a region player for about
+five link round trips, about 1.3 s at 220 ms. With the option on, the load, client and idle tiers
+don't move a unit with a player aboard off a node outside the home region. Bots in the ignore
+range don't count as players. The exception is a node whose load is above
+`RegionKeepPlayersMaxLoad`, in the pass's load unit, which counts a sim-ratio dip. The limit is
+absolute, not relative to the mean, because a load move already needs its source above the mean
+by the balance gate. Co-location, heavy moves and the region tier still move the unit. With one
+serving node on the region host there are no own-region handovers at all.
+
+With one region the tier and the cost term do nothing. W below one player means an online
+player always beats an absent owner: a lone visitor gets an empty base after D, and it
+returns to its owners' region once empty, after M. While the owner plays there, the visitor
+does not move it (1 + W against 1).
+
+Each region move logs `Region move: unit [ids] to<-from, source->target, want ..., confirmed
+N s, with players|empty, ...`. `GET /admin/v1/regions` serves per region the players online
+by ingress region, the cross-region players (playing on a node of another region), the
+region moves of the last hour and the relay's state, per region relay its link, and the
+totals `regionMoves`, `regionMovesWithPlayers` and `crossRegionPairs`.
+
+Self-test sections: `region-want`, `region-tier`, `region-overload`, `player-regions`,
+`region-scenario` (real main and region gateway-rs, the Gateway's own region pass on a
+simulated clock, D 6 s and M 30 s), and `region-replay`, which replays the SE-2191 presence
+recording through the region tier when `REGION_REPLAY` names its `grid.json` files.
+
+## Co-location under the load floor ([SE-2459](https://tasks.cometworks.se/tasks/SE-2459), 2026-12-07)
+
+On live Octahedron (0.3.50) a balance migration moved the Kosher base (266k sim-us/s) onto local-node-4 at 174k. Co-location then pulled the four partitions that had been homed with it on local-node-6 after it within 30 s, at envelope gaps of 3300-3490 m. Node-4 went to 1.05M sim-us/s and its sim speed dropped to 0.85.
+
+Co-location now has a capacity guard ([SE-1558](https://tasks.cometworks.se/tasks/SE-1558)). When the home node's load plus every member of the component still to come over reaches `BalanceMinPeakLoad` (800k), a member stays on its node while its gap is at least the sync distance (3000 m). Inside the sync distance it co-locates as before, since that is the invariant. The home load is the higher of the smoothed load and the latest report, because the smoothed load lags an import. Nothing moves in place of a held member: the guard prefers leaving the group split across two nodes to moving more. The Gateway logs `Co-location held by the load floor` when the held set changes. `BalanceMinPeakLoad` 0 turns the guard off.

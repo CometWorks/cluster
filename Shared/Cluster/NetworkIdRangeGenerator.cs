@@ -24,6 +24,11 @@ public sealed class NetworkIdRangeGenerator : SequenceIdGenerator
     private readonly Func<long> m_clock;
     private long m_prefetchRetryAfter = long.MinValue;
 
+    // SE-2193: the 75 % prefetch runs on a thread of its own, so a node far from the registry never holds the game
+    // thread for its round trip. Only running out of ids with no next block still waits.
+    private readonly bool m_backgroundPrefetch;
+    private Thread m_prefetching;
+
     /// <summary>
     /// T-0401: the block ids are being drawn from (m_blocks[0]). A traced MyEntities.Add spent 9.5 % spinning in
     /// Monitor.Enter_Slowpath here (one NextId per state group, SetReadyForReplication, from several threads), so the
@@ -59,9 +64,11 @@ public sealed class NetworkIdRangeGenerator : SequenceIdGenerator
         NetworkIdBlock initial,
         Func<NetworkIdBlock> allocate,
         Func<bool> registryUnreachable = null,
-        Func<long> clock = null
+        Func<long> clock = null,
+        bool backgroundPrefetch = false
     )
     {
+        m_backgroundPrefetch = backgroundPrefetch;
         m_allocate = allocate ?? throw new ArgumentNullException(nameof(allocate));
         m_registryUnreachable = registryUnreachable ?? (() => false);
         m_clock = clock ?? (() => Environment.TickCount64);
@@ -106,22 +113,25 @@ public sealed class NetworkIdRangeGenerator : SequenceIdGenerator
                     // T-0350: not attempted while the registry is unreachable, and a failed attempt is retried after 5 s
                     // rather than after another 1024 ids - a busy node draws those in well under a second, and each
                     // retry held the game thread for the request timeout.
-                    try
-                    {
-                        Add(m_allocate());
-                        m_prefetched = true;
-                        Volatile.Write(ref current.Limit, current.End + 1);
-                    }
-                    catch (Exception error)
-                    {
-                        m_prefetchRetryAfter = m_clock() + PrefetchBackoffMilliseconds;
-                        Console.WriteLine(
-                            "[ClusterPlugin] network_id_block prefetch failed, retrying after 5 s: "
-                                + error.GetType().Name
-                                + ": "
-                                + error.Message
-                        );
-                    }
+                    if (m_backgroundPrefetch)
+                        StartPrefetch(current);
+                    else
+                        try
+                        {
+                            Add(m_allocate());
+                            m_prefetched = true;
+                            Volatile.Write(ref current.Limit, current.End + 1);
+                        }
+                        catch (Exception error)
+                        {
+                            m_prefetchRetryAfter = m_clock() + PrefetchBackoffMilliseconds;
+                            Console.WriteLine(
+                                "[ClusterPlugin] network_id_block prefetch failed, retrying after 5 s: "
+                                    + error.GetType().Name
+                                    + ": "
+                                    + error.Message
+                            );
+                        }
                 }
                 if (next > current.End)
                 {
@@ -132,7 +142,9 @@ public sealed class NetworkIdRangeGenerator : SequenceIdGenerator
                             throw new System.Net.Http.HttpRequestException(
                                 "Registry unreachable: no network id block"
                             );
+                        long started = System.Diagnostics.Stopwatch.GetTimestamp();
                         Add(m_allocate());
+                        GameThreadWaits.Note("registry:network-id-block", started); // SE-2193
                     }
                     m_blocks.RemoveAt(0);
                     m_prefetched = m_blocks.Count > 1;
@@ -145,6 +157,60 @@ public sealed class NetworkIdRangeGenerator : SequenceIdGenerator
                     return (uint)next;
             }
         }
+    }
+
+    /// <summary>
+    /// SE-2193: fetches the next block on a background thread. Draws past the prefetch point go through the lock until
+    /// it arrives, as they did while no next block was held; a failure is retried after the same 5 s backoff. Called
+    /// under <see cref="m_lock"/>.
+    /// </summary>
+    private void StartPrefetch(Cursor current)
+    {
+        if (m_prefetching != null)
+            return;
+        m_prefetching = new Thread(() =>
+        {
+            while (true)
+            {
+                try
+                {
+                    NetworkIdBlock block = m_allocate();
+                    lock (m_lock)
+                    {
+                        // Ran out meanwhile and drew one on the spot: this one is not needed (gaps are free).
+                        if (!m_prefetched && m_blocks.Count == 1 && m_cursor == current)
+                        {
+                            Add(block);
+                            m_prefetched = true;
+                            Volatile.Write(ref current.Limit, current.End + 1);
+                        }
+                        m_prefetching = null;
+                    }
+                    return;
+                }
+                catch (Exception error)
+                {
+                    Console.WriteLine(
+                        "[ClusterPlugin] network_id_block prefetch failed, retrying after 5 s: "
+                            + error.GetType().Name
+                            + ": "
+                            + error.Message
+                    );
+                }
+                Thread.Sleep((int)PrefetchBackoffMilliseconds);
+                lock (m_lock)
+                    if (m_prefetched || m_cursor != current)
+                    {
+                        m_prefetching = null;
+                        return;
+                    }
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "ClusterNetworkIdPrefetch",
+        };
+        m_prefetching.Start();
     }
 
     /// <summary>

@@ -62,13 +62,17 @@ internal static class TestRoutes
                 )
         );
         TrashRoutes.Register();
+        LooseRoutes.Register();
         ShipAntennaTestRoutes.Register();
         MovedRoutes.Register();
+        CommandFloodRoutes.Register();
         PbTestHarness.Register();
         GpsTestRoutes.Register(); // #1405 GPS requests and table digests per node
         DuplicateTestHarness.Register();
         PluginStorageRoutes.Register();
+        PluginStoreRoutes.Register(); // SE-2282 the shared store through the storage service
         PluginBroadcastRoutes.Register();
+        PartitionFreezeRoutes.Register();
         PluginViewRoutes.Register();
         PluginHandoverRoutes.Register();
         PluginOfflineRoutes.Register();
@@ -92,14 +96,19 @@ internal static class TestRoutes
         BlockCoverageHarness.Register(); // SE1-0163 one fixture per vanilla functional block type
         ContractConfirmHoldRoutes.Register();
         ContractRefuseKindRoutes.Register();
+        ContractSettleRoutes.Register(); // SE-2209
         ContractTestRoutes.Register(); // SE1-0232 contract offers across handover and restart
         GridDeleteFaultRoutes.Register(); // #1295 a grid whose BeforeDelete throws in a cluster close
         CollisionFilterFaultRoutes.Register(); // SE-1491 a stale collision filter refresh left by a drain's close
         PinVanishRoutes.Register(); // SE-1552 a member gone when its handover commits (a pinned member)
         EmptyReleaseStallRoutes.Register(); // SE-897 a slow frame right after an admin delete empties a partition
+        VoxelBehindRoutes.Register(); // SE-2412 recovery claims see a voxel replica that is behind
         CommandResponseDropRoutes.Register(); // #1271 World Authority answers lost on the way back
+        SettleTransitionHoldRoutes.Register(); // SE-2209 a slow transition after an async settlement was queued
         EarlyMirrorPassHarness.Register(); // SE-732 a member message sent before the world request
         GlobalSaveHoldRoutes.Register(); // #1270 a global save held before its registration
+        AccountingClockHoldRoutes.Register(); // SE-2231 no accounting clock commits for a while
+        PersistenceHeartbeatHoldRoutes.Register(); // SE-2503 the frame heartbeat held, the liveness one goes on
         NpcCensusRoutes.Register(); // #1354 the NPC census slot as mod-mes calls it, and a stand-in gap band
         GridCostRoutes.Register(); // SE-2483 the per-grid cost and bridge slots as the Octahedron plugin reads them
         MeteorRoutes.Register(); // #1381 a meteor probe and its carried lifetime
@@ -114,6 +123,7 @@ internal static class TestRoutes
         GameThreadLoadRoutes.Register(); // SE-1134 real game-thread time: a busy node, a single hitch
         WaCommandBurstRoutes.Register(); // SE-1228 a node game thread waiting on WA commands back to back
         StorePaymentBurstRoutes.Register(); // SE-1883 store payments back to back on a node game thread
+        RemoteWorkloadRoutes.Register(); // SE-2193 a remote node's WA and Registry calls under load
         StoreBulkBuyRoutes.Register(); // SE-1892 a bulk store purchase's item adds, per unit or batched
         ReputationBurstRoutes.Register(); // SE-1280 a MES-style burst of reputation writes in one frame
         EntitlementRoutes.Register(); // SE-1158 DLC and skin ownership as the game checks it
@@ -124,6 +134,7 @@ internal static class TestRoutes
         AdminSyncRoutes.Register(); // SE-1596 Alt-F10 trash settings and admin weather changes made on a node
         HelmetTestRoutes.Register(); // SE-1976 the server's copy of a client's helmet
         VoxelFenceRoutes.Register(); // SE-2263 a grid in a fresh pit under a planet surface across a handover
+        PartitionPlanetRoutes.Register(); // SE-2580 the partition world terrain gate around an edited planet
         DockHandoverRoutes.Register(); // SE-2432 docked, gear-locked and resting grids in a planet pit across a handover
         AddAsyncResultRoute(); // SE-2096 the outcome of a route started with async=1
     }

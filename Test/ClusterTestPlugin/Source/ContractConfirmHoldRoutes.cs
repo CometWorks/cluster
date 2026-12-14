@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Text.Json;
 using System.Threading;
 using HarmonyLib;
 
@@ -27,10 +28,12 @@ internal static class ContractConfirmHoldRoutes
                     throw new ArgumentOutOfRangeException(nameof(contract));
                 if (!m_patched)
                 {
-                    var ledger = AccessTools.TypeByName("ClusterPlugin.ContractLedger");
+                    // Not ContractLedger.Send: its exception filter (catch ... when) is a block Harmony cannot
+                    // rewrite ("Incorrect code generation for exception block", since #196).
+                    var channel = AccessTools.TypeByName("ClusterPlugin.GlobalStateChannel");
                     var send =
-                        AccessTools.Method(ledger, "Send")
-                        ?? throw new MissingMethodException("ContractLedger.Send");
+                        AccessTools.Method(channel, "SendCommandCore")
+                        ?? throw new MissingMethodException("GlobalStateChannel.SendCommandCore");
                     new Harmony("ClusterTestPlugin.ContractConfirmHold").Patch(
                         send,
                         prefix: new HarmonyMethod(
@@ -52,16 +55,19 @@ internal static class ContractConfirmHoldRoutes
         );
     }
 
-    private static bool BeforeSend(object request)
+    private static void BeforeSend(string subsystem, string payload)
     {
-        var fields = Traverse.Create(request);
+        if (subsystem != "contracts" || Interlocked.Read(ref m_contract) == 0)
+            return;
+        using var request = JsonDocument.Parse(payload);
+        var root = request.RootElement;
         if (
-            fields.Property("Kind").GetValue<string>() != "Confirm"
-            || fields.Property("ContractId").GetValue<long>() != Interlocked.Read(ref m_contract)
+            root.GetProperty("Kind").GetString() != "Confirm"
+            || root.GetProperty("ContractId").GetInt64() != Interlocked.Read(ref m_contract)
         )
-            return true;
-        // Send returns null for a missing answer. The normal worker retries.
+            return;
+        // An unanswered command: ContractLedger.Send gives up after its retry and the worker asks again later.
         Interlocked.Increment(ref m_held);
-        return false;
+        throw new TimeoutException("confirmation held by the test");
     }
 }

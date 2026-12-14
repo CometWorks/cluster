@@ -351,9 +351,10 @@ public static class ZoneEvacuateService
     }
 
     /// <summary>A static grid, or a grid mechanically attached to one: a station part, never moved.</summary>
-    private static bool Anchored(MyCubeGrid grid) =>
+    internal static bool Anchored(MyCubeGrid grid) =>
         grid.IsStatic
-        || MyCubeGridGroups.Static.Mechanical.GetGroupNodes(grid).Any(g => g.IsStatic);
+        || MyCubeGridGroups.Static.Mechanical.GetGroup(grid)?.Nodes.Any(n => n.NodeData.IsStatic)
+            == true;
 
     /// <summary>
     /// Where the sphere's center goes: on the ray from the zone's center through it, the sphere just outside

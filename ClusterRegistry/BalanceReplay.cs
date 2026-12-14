@@ -351,13 +351,14 @@ internal sealed partial class DirectGateway
     /// SE-1134: <c>--balance-replay --decisions FILE [--from HH:MM:SS] [--to HH:MM:SS] [--cost-model FILE] [--set FIELD=VALUE ...] [--assume-sustained]</c>
     /// re-decides the pins of a gateway log (the "Automatic balance migration pinned", "Balancing declined" and "Balancing
     /// held by the load floor" lines, in the log's own clock) under the model's SimRatioSustainSeconds,
-    /// BalanceMinPeakLoad and ClientMinGainPerLagSecond. A node load that is exactly EffectiveNodeLoad's 1e6 / ratio for a
-    /// two-decimal ratio under 0.98 is a sim-ratio reading; any other is the measured sum. Each logged line is one pass
-    /// through <see cref="SustainRatios"/>, so a dip counts only if the LOGGED passes show it lasting the window: the log
-    /// holds a fraction of the passes, and --assume-sustained instead counts every dip as lasting (fix 2 alone). A dip
-    /// that does not count leaves the node at its last logged measured load; a paced pin whose peak then falls under the
-    /// floor is held, a client pin whose gain does not pay for its lag is refused; an idle-cluster or heavy pin passes no
-    /// gate and is kept. The trajectory is not re-simulated: a pin
+    /// BalanceMinPeakLoad, ClientMinGainPerLagSecond and ClientLagKneeSeconds. A node load that is exactly
+    /// EffectiveNodeLoad's 1e6 / ratio for a two-decimal ratio under 0.98 is a sim-ratio reading; any other is the measured
+    /// sum. Each logged line is one pass through <see cref="SustainRatios"/>, so a dip counts only if the LOGGED passes show
+    /// it lasting the window: the log holds a fraction of the passes, and --assume-sustained instead counts every dip as
+    /// lasting (fix 2 alone; the gateway's own loads for a pin it made with the sustain on). A dip that does not count
+    /// leaves the node at its last logged measured load; a load pin whose peak then falls under the floor is held (SE-1415:
+    /// the client tier runs below it), a client pin whose gain does not pay for its lag is refused; an idle-cluster or
+    /// heavy pin passes no gate and is kept. The trajectory is not re-simulated: a pin
     /// that would not have happened still shapes the lines after it. Reads a file, touches no cluster.
     /// </summary>
     private static void ReplayDecisions(string[] args)
@@ -402,7 +403,8 @@ internal sealed partial class DirectGateway
             );
         }
         var line = new System.Text.RegularExpressions.Regex(
-            @"^\[gateway [^\]]*\] (\d\d:\d\d:\d\d) (Automatic balance migration pinned|Balancing declined|Balancing held by the load floor)"
+            // SE-2581: Quasar's capture prefixes "[gateway ...] "; the gateway's own gateway.log does not.
+            @"^(?:\[gateway [^\]]*\] )?(\d\d:\d\d:\d\d) (Automatic balance migration pinned|Balancing declined|Balancing held by the load floor)"
         );
         var loadsField = new System.Text.RegularExpressions.Regex(@"loads \[([^\]]*)\]");
         var pinFields = new System.Text.RegularExpressions.Regex(
@@ -493,7 +495,12 @@ internal sealed partial class DirectGateway
             // The idle-cluster plan and the heavy moves pass neither gate (ChooseRebalancePlans): kept as logged.
             if (kind is not ("load" or "client"))
                 verdict = "pinned (passes no gate)";
-            else if (model.BalanceMinPeakLoad > 0 && peak < model.BalanceMinPeakLoad)
+            // SE-1415: below the floor the client tier still runs, so the floor holds only a load pin.
+            else if (
+                kind == "load"
+                && model.BalanceMinPeakLoad > 0
+                && peak < model.BalanceMinPeakLoad
+            )
             {
                 floorHeld++;
                 verdict = $"held by the floor at peak {peak}";
@@ -501,13 +508,12 @@ internal sealed partial class DirectGateway
             else if (
                 kind == "client"
                 && model.ClientMinGainPerLagSecond > 0
-                && reduction / Math.Max(meanLoad, 1.0)
-                    < model.ClientMinGainPerLagSecond * lagMs / 1000
+                && reduction / Math.Max(meanLoad, 1.0) < model.ClientGainRequired(lagMs)
             )
             {
                 gainRefused++;
                 verdict =
-                    $"refused: gain {reduction / Math.Max(meanLoad, 1.0):F3} < {model.ClientMinGainPerLagSecond * lagMs / 1000:F3} for {lagMs / 1000:F1} s";
+                    $"refused: gain {reduction / Math.Max(meanLoad, 1.0):F3} < {model.ClientGainRequired(lagMs):F3} for {lagMs / 1000:F1} s";
             }
             else
                 verdict = "pinned";
@@ -525,7 +531,8 @@ internal sealed partial class DirectGateway
             $"pins {pins}: still pinned {kept} ({string.Join(", ", keptByKind.Select(x => $"{x.Key} {x.Value}"))}),"
                 + $" held by the floor {floorHeld}, refused for gain per lag second {gainRefused}"
                 + $" (SimRatioSustainSeconds {(assumeSustained ? "assumed met" : model.SimRatioSustainSeconds.ToString(CultureInfo.InvariantCulture))},"
-                + $" BalanceMinPeakLoad {model.BalanceMinPeakLoad}, ClientMinGainPerLagSecond {model.ClientMinGainPerLagSecond})"
+                + $" BalanceMinPeakLoad {model.BalanceMinPeakLoad}, ClientMinGainPerLagSecond {model.ClientMinGainPerLagSecond},"
+                + $" ClientLagKneeSeconds {model.ClientLagKneeSeconds})"
         );
     }
 }

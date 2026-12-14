@@ -376,6 +376,45 @@ internal static class ContractTestRoutes
                 );
             }
         );
+        // POST /contract-test-finish-as?contract=&identity= - SE-2335: this node's active copy of the contract names only
+        // this identity, then a mod finishes it, in one game-thread call so no ledger update comes in between: the copy a
+        // node keeps when its acceptance lost, or when the World Authority lost the acceptance in a crash.
+        TestRoutes.Add(
+            "POST",
+            "/contract-test-finish-as",
+            context =>
+            {
+                long contract = TestRoutes.Long(context, "contract"),
+                    identity = TestRoutes.Long(context, "identity");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        if (!System().m_activeContracts.TryGetValue(contract, out MyContract copy))
+                            throw new ArgumentException(
+                                "No active contract " + contract + " on this node"
+                            );
+                        long[] owners = copy.Owners.ToArray();
+                        SetCopyOwners(copy, new[] { identity });
+                        bool finished = MyAPIGateway.ContractSystem.TryFinishCustomContract(
+                            contract
+                        );
+                        // Refused: the copy goes back to what the World Authority published, which it does not send
+                        // again while its ledger is unchanged.
+                        if (!finished && copy.State == MyContractStateEnum.Active)
+                            SetCopyOwners(copy, owners);
+                        return (object)
+                            new
+                            {
+                                contract,
+                                identity,
+                                finished,
+                            };
+                    })
+                );
+            }
+        );
         // POST /contract-test-abandon?contract=&identity= - the contract system's abandon, as the request handler calls it.
         TestRoutes.Add(
             "POST",
@@ -650,6 +689,18 @@ internal static class ContractTestRoutes
             TestRoutes.Query(context, name, fallback.ToString(CultureInfo.InvariantCulture)),
             CultureInfo.InvariantCulture
         );
+
+    private static void SetCopyOwners(MyContract copy, long[] owners)
+    {
+        foreach (long owner in copy.Owners)
+            MySession.Static.Players.TryGetIdentity(owner)?.ActiveContracts.Remove(copy.Id);
+        copy.Owners.Clear();
+        foreach (long owner in owners)
+        {
+            copy.Owners.Add(owner);
+            MySession.Static.Players.TryGetIdentity(owner)?.ActiveContracts.Add(copy.Id);
+        }
+    }
 
     private static MySessionComponentContractSystem System() =>
         MySession.Static.GetComponent<MySessionComponentContractSystem>()

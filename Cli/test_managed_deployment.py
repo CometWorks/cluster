@@ -24,6 +24,25 @@ def fake_magnetar(dll: Path, version: tuple[int, int, int, int]) -> None:
 
 
 class ManagedPreparationTest(unittest.TestCase):
+    def test_conversion_logs_beside_the_world_not_in_tmpdir(self):
+        # SE-2302: MagnetarWorld's game log defaults to TMPDIR, which is tmpfs on a region host.
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            source = base / "source"
+            source.mkdir()
+            (source / "Sandbox.sbc").write_text("<MyObjectBuilder_Checkpoint />")
+            seen = {}
+
+            def run(command, check, env):
+                seen.update(env)
+                output = Path(command[-1])
+                output.mkdir(parents=True)
+                (output / "Sandbox.sbc").write_text("<MyObjectBuilder_Checkpoint />")
+
+            with patch.object(managed, "installation"), patch.object(managed.subprocess, "run", run):
+                managed.convert(base / "root", source, base / "converted" / "world")
+            self.assertEqual(str(base / "converted" / "world.world-tool.log"), seen["MAGNETAR_WORLD_LOG"])
+
     def test_cli_import_does_not_modify_verified_package(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -185,6 +204,7 @@ class ManagedPreparationTest(unittest.TestCase):
                            for host in ("host-1", "host-2")]
                 self.assertIn("--check-plugin-sdk", check.call_args.args[0])
                 self.assertEqual(results[0]["revision"], results[1]["revision"])
+                roles = set()
                 for host, result in zip(("host-1", "host-2"), results):
                     manifest = Path(result["manifest"])
                     bundle = managed.read_json(manifest)
@@ -200,6 +220,16 @@ class ManagedPreparationTest(unittest.TestCase):
                         self.assertEqual(str(base / "host-1-run/world"), bundle["gateway"]["environment"]["CLUSTER_WORLD"])
                     self.assertFalse((base / (host + "-run")).exists())
                     self.assertIn("-noupdate", bundle["nodes"][0]["arguments"])
+                    # SE-2727: the Host's ready deadline outlasts the start plus the catch-up wait the node is given.
+                    node = bundle["nodes"][0]
+                    catchup = int(node["environment"]["CLUSTER_VOXEL_CATCHUP_MAX_SECONDS"])
+                    roles.add(node["role"])
+                    if node["role"] == "WorldAuthority":
+                        # The World Authority does not wait for a catch-up and keeps the old deadline.
+                        self.assertEqual(managed.NODE_START_SECONDS, node["readyTimeoutSeconds"])
+                    else:
+                        self.assertGreaterEqual(node["readyTimeoutSeconds"], catchup + managed.NODE_START_SECONDS)
+                        self.assertLessEqual(node["readyTimeoutSeconds"], 1800)
                     # Vanilla reads Administrators as [XmlArrayItem("unsignedLong")] and skips any other item (#1212).
                     cfg = ET.parse(manifest.parent / f"seed/{bundle['nodes'][0]['slotKey']}/SpaceEngineers-Dedicated.cfg")
                     self.assertEqual([("unsignedLong", "76561199500000001"), ("unsignedLong", "76561199500000002")],
@@ -210,6 +240,7 @@ class ManagedPreparationTest(unittest.TestCase):
                     # Quasar seeds mod configs into Saves/<worldId>: the save folder must not follow the name (SE-788).
                     self.assertEqual("world-1", bundle["nodes"][0]["environment"]["CLUSTER_SAVE_FOLDER"])
                     self.assertEqual(result, managed.prepare(root, spec_path, sha, host, world, manifest.parent))
+                self.assertEqual({"WorldAuthority", "Regular"}, roles)
                 shared_spec = json.loads(json.dumps(spec))
                 shared_spec["nodes"].append({"slotKey": "node-2", "nodeId": "node-2", "host": "host-1",
                     "role": "regular", "catalogSlot": 3, "backend": "127.0.0.1:28419",
@@ -228,6 +259,180 @@ class ManagedPreparationTest(unittest.TestCase):
                             self.assertEqual(concealment_default, {k: concealment[k] for k in ("configType", "configuration")})
                             settings = performance["configuration"]["values"]
                             self.assertEqual(expected, (settings["havokThreadCountMode"], settings["havokThreadCount"]))
+                # SE-2205: a two-region layout as Quasar writes it (SE-2198): the Gateway runs its main relay as
+                # gateway-rs beside it, the region host runs its region's relay over TCP to the Registry.
+                region_spec = json.loads(json.dumps(spec))
+                region_spec["directListen"] = "127.0.0.1:27116"
+                region_spec["hosts"][0]["region"], region_spec["hosts"][1]["region"] = "eu", "us"
+                region_spec["regions"] = {"eu": {"reserve": 4}, "us": {"reserve": 2, "displayName": "US East"}}
+                region_spec["gateways"] = [
+                    {"host": "host-1", "region": "eu", "steam": "0.0.0.0:27016", "direct": "127.0.0.1:27116",
+                     "serverName": "Test"},
+                    {"host": "host-2", "region": "us", "steam": "0.0.0.0:28000", "direct": "127.0.0.2:27116",
+                     "ipcListen": "127.0.0.1:29616", "serverName": "Test US East"}]
+                region_spec["regionLink"] = {"rttMs": 250, "mtu": 1380, "holdSeconds": 120}
+                region_spec["regionNotice"] = {"delaySeconds": 5, "repeatSeconds": 60, "pausedText": "Paused.", "resumedText": "Running."}
+                region_path = base / "region-spec.json"
+                managed.write_json(region_path, region_spec)
+                region_sha = managed.digest(region_path)
+                gateway_bundle, region_bundle = (managed.read_json(Path(managed.prepare(
+                    root, region_path, region_sha, host, world, base / (host + "-region-config"))["manifest"]))
+                    for host in ("host-1", "host-2"))
+                socket = "../gateway-relay.sock"  # <runRoot>/gateway-relay.sock from <runRoot>/gateway and /relay
+                arguments = gateway_bundle["gateway"]["arguments"]
+                self.assertEqual(["--relay", "external", "--relay-socket", socket, "--region", "eu",
+                                  "--region-relays", str(base / "host-1-region-config/region-relays.json")],
+                                 arguments[arguments.index("--relay"):arguments.index("--relay") + 8])
+                self.assertEqual([29416, 29616], gateway_bundle["gateway"]["reservedPorts"])
+                self.assertEqual({"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",
+                                  "arguments": ["--socket", socket], "environment": {},
+                                  "reservedPorts": [27016, 27116]}, gateway_bundle["relay"])
+                self.assertEqual({"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",
+                                  "arguments": ["--ipc", "tcp://127.0.0.1:29616", "--gateway-id", "host-2",
+                                                "--region", "us", "--ipc-dead-seconds", "10.0"],
+                                  "environment": {}, "secretEnvironment": {"CLUSTER_RELAY_TOKEN": "JOIN_TOKEN"},
+                                  "reservedPorts": [28000, 27116]}, region_bundle["relay"])
+                self.assertIsNone(region_bundle["gateway"])
+                self.assertNotIn("storage", gateway_bundle)
+                # SE-2282: with storageListen the Gateway host runs the storage service on its shared directory and
+                # every node is pointed at it; the region host gets no directory of its own.
+                storage_spec = json.loads(json.dumps(region_spec))
+                storage_spec["storageListen"] = "127.0.0.1:27316"
+                managed.write_json(base / "storage-spec.json", storage_spec)
+                storage_sha = managed.digest(base / "storage-spec.json")
+                main_bundle, far_bundle = (managed.read_json(Path(managed.prepare(
+                    root, base / "storage-spec.json", storage_sha, host, world, base / (host + "-storage-config"))["manifest"]))
+                    for host in ("host-1", "host-2"))
+                shared_root = main_bundle["runtimeRoot"] + "/plugin-shared"
+                self.assertEqual({"executable": "Package/gateway-rs/cluster-storage", "workingDirectory": "{runRoot}",
+                                  "arguments": ["serve", "--root", shared_root, "--listen", "127.0.0.1:27316",
+                                                "--registry", "http://" + storage_spec["gatewayControl"],
+                                                *(part for network in storage_spec["internalNetworks"] for part in ("--allow", network))],
+                                  "environment": {}, "secretEnvironment": {"CLUSTER_STORAGE_TOKEN": "JOIN_TOKEN"},
+                                  "reservedPorts": [27316]}, main_bundle["storage"])
+                self.assertNotIn("storage", far_bundle)
+                self.assertTrue(main_bundle["nodes"] and far_bundle["nodes"])
+                for node in main_bundle["nodes"]:
+                    self.assertEqual(("tcp://127.0.0.1:27316", shared_root),
+                                     (node["environment"]["CLUSTER_STORAGE"], node["environment"]["CLUSTER_SHARED_ROOT"]))
+                for node in far_bundle["nodes"]:
+                    self.assertEqual("tcp://127.0.0.1:27316", node["environment"]["CLUSTER_STORAGE"])
+                    self.assertNotIn("CLUSTER_SHARED_ROOT", node["environment"])
+                storage_spec["storageListen"] = "0.0.0.0:27316"
+                managed.write_json(base / "storage-any.json", storage_spec)
+                with self.assertRaisesRegex(ValueError, "storageListen"):
+                    managed.prepare(root, base / "storage-any.json", managed.digest(base / "storage-any.json"), "host-1", world, base / "storage-any-config")
+                relays_file = managed.read_json(base / "host-1-region-config/region-relays.json")
+                self.assertEqual({"eu": "eu", "us": "us"}.items(), {
+                    "eu": relays_file["hostRegions"]["host-1"], "us": relays_file["hostRegions"]["host-2"]}.items())
+                self.assertEqual(region_spec["regions"], relays_file["regions"])
+                self.assertEqual({"rttMs": 250}, relays_file["regionLink"])  # SE-2199
+                self.assertEqual(region_spec["regionNotice"], relays_file["regionNotice"])
+                self.assertEqual([{"id": "host-2", "region": "us", "ipcListen": "127.0.0.1:29616",
+                                   "steam": "0.0.0.0:28000", "direct": "127.0.0.2:27116",
+                                   "serverName": "Test US East", "holdSeconds": 120, "deadSeconds": 10.0,
+                                   "linkMtu": 1380}],
+                                 relays_file["relays"])
+                # SE-2220: every node caps its node links at the path MTU when it is small (LinkMtu.Cap).
+                self.assertEqual({"1380"}, {node["environment"].get("CLUSTER_LINK_MTU")
+                                            for bundle in (gateway_bundle, region_bundle) for node in bundle["nodes"]})
+                self.assertNotIn("CLUSTER_LINK_MTU", bundle["nodes"][0]["environment"])
+                # Quasar (CometWorks/quasar#500) always writes regionLink.mtu, 0 for the default: no cap, as before.
+                default_spec = json.loads(json.dumps(region_spec))
+                default_spec["regionLink"]["mtu"] = 0
+                default_path = base / "default-mtu-spec.json"
+                managed.write_json(default_path, default_spec)
+                default_bundle = managed.read_json(Path(managed.prepare(
+                    root, default_path, managed.digest(default_path), "host-1", world,
+                    base / "default-mtu-config")["manifest"]))
+                self.assertEqual([0], [r["linkMtu"] for r in managed.read_json(
+                    base / "default-mtu-config/region-relays.json")["relays"]])
+                self.assertFalse(any("CLUSTER_LINK_MTU" in node["environment"] for node in default_bundle["nodes"]))
+                # SE-2684: without regions the Gateway also runs its main relay as gateway-rs, the only relay with the
+                # Network Stabilizer (SE-2677). gatewayRelay or CLUSTER_RELAY "internal" keeps it in the Gateway.
+                single = managed.read_json(Path(results[0]["manifest"]))
+                arguments = single["gateway"]["arguments"]
+                self.assertEqual(["--relay", "external", "--relay-socket", socket],
+                                 arguments[arguments.index("--relay"):arguments.index("--relay") + 4])
+                self.assertNotIn("--region", arguments)
+                self.assertEqual([29416], single["gateway"]["reservedPorts"])
+                self.assertEqual({"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",
+                                  "arguments": ["--socket", socket], "environment": {},
+                                  "reservedPorts": [27016]}, single["relay"])
+                self.assertNotIn("relay", managed.read_json(Path(results[1]["manifest"])))
+                internal_spec = json.loads(json.dumps(spec))
+                internal_spec["gatewayRelay"] = "internal"
+                internal_path = base / "internal-spec.json"
+                managed.write_json(internal_path, internal_spec)
+                with patch.dict(managed.os.environ, {"CLUSTER_RELAY": "external"}):  # the spec field wins
+                    internal = managed.read_json(Path(managed.prepare(root, internal_path, managed.digest(internal_path),
+                        "host-1", world, base / "internal-config")["manifest"]))
+                with patch.dict(managed.os.environ, {"CLUSTER_RELAY": "internal"}):
+                    from_env = managed.read_json(Path(managed.prepare(root, spec_path, managed.digest(spec_path),
+                        "host-1", world, base / "internal-env-config")["manifest"]))
+                for bundle in (internal, from_env):
+                    self.assertNotIn("relay", bundle)
+                    self.assertNotIn("--relay", bundle["gateway"]["arguments"])
+                    self.assertEqual([29416, 27016], bundle["gateway"]["reservedPorts"])
+                for value, error in (("inprocess", "gatewayRelay must be external or internal"),
+                                     ("internal", "region relays need gatewayRelay external")):
+                    refused = json.loads(json.dumps(region_spec if value == "internal" else spec))
+                    refused["gatewayRelay"] = value
+                    refused_path = base / f"refused-{value}.json"
+                    managed.write_json(refused_path, refused)
+                    with self.assertRaisesRegex(ValueError, error):
+                        managed.prepare(root, refused_path, managed.digest(refused_path), "host-1", world,
+                                        base / f"refused-{value}-config")
+                bad = json.loads(json.dumps(region_spec))
+                bad["gateways"][1]["ipcListen"] = "127.0.0.1:29416"
+                region_path.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, "ipcListen port 29416 collides"):
+                    managed.prepare(root, region_path, managed.digest(region_path), "host-1", world,
+                                    base / "bad-region-config")
+                bad["gateways"][1]["ipcListen"] = "127.0.0.1:29616"
+                bad["regionNotice"] = {"delay": 5}
+                region_path.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, "regionNotice takes only"):
+                    managed.prepare(root, region_path, managed.digest(region_path), "host-1", world,
+                                    base / "bad-region-config")
+                del bad["regionNotice"]
+                bad["hosts"][1]["region"] = "mars"
+                region_path.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, "host host-2 is in no known region"):
+                    managed.prepare(root, region_path, managed.digest(region_path), "host-1", world,
+                                    base / "bad-region-config")
+                # SE-2199: the production shape. Cluster addresses and internalNetworks on the VPN subnet only, the
+                # Steam binds public (or 0.0.0.0) outside it, no Direct frontend: prepared as is, with the Steam
+                # binds where the relays take them and CLUSTER_INTERNAL_NETWORKS left the VPN subnet.
+                vpn_spec = json.loads(json.dumps(region_spec))
+                del vpn_spec["directListen"]
+                vpn_spec["internalNetworks"] = ["10.99.0.0/24"]
+                vpn_spec["gatewayControl"] = "10.99.0.1:29416"
+                vpn_spec["steamListen"] = "203.0.113.10:27016"
+                for node, address in zip(vpn_spec["nodes"], ("10.99.0.1", "10.99.0.2")):
+                    node["backend"] = address + ":" + node["backend"].rsplit(":", 1)[1]
+                    node["control"] = address + ":" + node["control"].rsplit(":", 1)[1]
+                for entry, steam in zip(vpn_spec["gateways"], ("203.0.113.10:27016", "0.0.0.0:27016")):
+                    entry["steam"] = steam
+                    del entry["direct"]
+                vpn_spec["gateways"][1]["ipcListen"] = "10.99.0.1:29616"
+                vpn_path = base / "vpn-spec.json"
+                managed.write_json(vpn_path, vpn_spec)
+                vpn_gateway, vpn_region = (managed.read_json(Path(managed.prepare(
+                    root, vpn_path, managed.digest(vpn_path), host, world, base / (host + "-vpn-config"))["manifest"]))
+                    for host in ("host-1", "host-2"))
+                arguments = vpn_gateway["gateway"]["arguments"]
+                environment = vpn_gateway["gateway"]["environment"]
+                self.assertEqual(["--steam", "203.0.113.10:27016"], arguments[:2])
+                self.assertNotIn("--direct", arguments)
+                self.assertEqual(("10.99.0.0/24", "false", "false"), (environment["CLUSTER_INTERNAL_NETWORKS"],
+                                 environment["CLUSTER_DIRECT"], environment["CLUSTER_ALLOW_TEST_ACCEPT_ALL"]))
+                self.assertEqual([27016], vpn_gateway["relay"]["reservedPorts"])
+                self.assertEqual([27016], vpn_region["relay"]["reservedPorts"])
+                self.assertEqual([("10.99.0.1:29616", "0.0.0.0:27016", None)], [(r["ipcListen"], r["steam"], r["direct"])
+                                 for r in managed.read_json(base / "host-1-vpn-config/region-relays.json")["relays"]])
+                self.assertEqual(1, managed.read_json(
+                    Path(managed.__file__).with_name("deployment-capabilities.json"))["regions"])
                 # SE-2155: a second World Authority slot is the warm standby; both start parked and the first to
                 # ask is promoted. A single World Authority starts as before, and a third one is refused.
                 self.assertNotIn("CLUSTER_WA_STANDBY", managed.read_json(Path(results[1]["manifest"]))["nodes"][0]["environment"])
@@ -358,13 +563,19 @@ class ManagedPreparationTest(unittest.TestCase):
                     self.assertEqual(steam, "--steam" in gateway["arguments"])
                     index = gateway["arguments"].index("--direct")
                     self.assertEqual(["--listen", "127.0.0.1:27116"], gateway["arguments"][index + 1:index + 3])
-                    self.assertIn(27116, gateway["reservedPorts"])
-                    self.assertEqual(steam, 27016 in gateway["reservedPorts"])
+                    # gateway-rs holds the client ports (SE-2684).
+                    relay = managed.read_json(Path(direct["manifest"]))["relay"]
+                    self.assertEqual([29416], gateway["reservedPorts"])
+                    self.assertEqual([27016, 27116] if steam else [27116], relay["reservedPorts"])
                     self.assertEqual("true", gateway["environment"]["CLUSTER_DIRECT"])
                     self.assertEqual("true", gateway["environment"]["CLUSTER_ALLOW_TEST_ACCEPT_ALL"])
                 # Plugin shared storage (T-0256): no CLUSTER_SHARED_ROOT unless the spec names the shared
                 # mount; a relative path is refused.
                 nodes = managed.read_json(Path(results[0]["manifest"]))["nodes"]
+                self.assertEqual(
+                    {str(base / "host-1-run/voxel-base-cache")},
+                    {n["environment"]["CLUSTER_VOXEL_BASE_CACHE"] for n in nodes},
+                )
                 self.assertTrue(all("CLUSTER_SHARED_ROOT" not in n["environment"] for n in nodes))
                 shared_spec = json.loads(json.dumps(spec))
                 shared_spec["sharedStorageRoot"] = str(base / "shared-mount")
@@ -377,6 +588,16 @@ class ManagedPreparationTest(unittest.TestCase):
                 managed.write_json(base / "shared-relative.json", shared_spec)
                 with self.assertRaisesRegex(ValueError, "sharedStorageRoot"):
                     managed.prepare(root, base / "shared-relative.json", managed.digest(base / "shared-relative.json"), "host-1", world, base / "shared-relative-config")
+                # SE-2302: with world exports the Gateway's world tool logs on disk under the run, not in TMPDIR
+                # (tmpfs on a region host).
+                self.assertNotIn("MAGNETAR_WORLD_LOG", gateway["environment"])
+                exports_spec = json.loads(json.dumps(spec))
+                exports_spec["exportDataRoots"] = [str(base / "exports-data")]
+                managed.write_json(base / "exports.json", exports_spec)
+                exports = managed.prepare(root, base / "exports.json", managed.digest(base / "exports.json"), "host-1", world, base / "exports-config")
+                gateway = managed.read_json(Path(exports["manifest"]))["gateway"]
+                self.assertIn("--export-data-roots", gateway["arguments"])
+                self.assertEqual(str(base / "host-1-run" / "gateway/world-tool.log"), gateway["environment"]["MAGNETAR_WORLD_LOG"])
                 # Node GC (#1246): Server GC with DATAS, unpinned, by default; "workstation" sets it off
                 # explicitly; the Gateway keeps the runtime default; anything else is refused.
                 nodes = managed.read_json(Path(results[0]["manifest"]))["nodes"]

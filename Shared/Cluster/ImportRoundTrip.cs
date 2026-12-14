@@ -1007,6 +1007,50 @@ internal static class ImportRoundTrip
         // warhead) keeps IsCountingDown with CountdownMs at -1 or another value under 1000, so its import restarts
         // from 1000, as a world reload does (octahedron-test 2026-11-06, partition 4494: six NPC drone warheads,
         // "-1 != 984"). Model the clamp on both sides; the import's own ticks are WarheadClockEpsilon.
+        // SE-2606. A block group names its members by position only, and MyBlockGroup.GetObjectBuilder writes every member
+        // of the terminal system's group, including blocks of other grids docked by connector or rotor. MyBlockGroup.Init
+        // keeps only the positions it finds a terminal block at on this grid, so a foreign member drops out of this grid's
+        // copy on every load, as on a world reload; the docked grid's own copy of the group keeps it (octahedron-test
+        // 2026-12-10: Kosher Moon Base "Strike" lost the connector of the drone CCP LSD 3 at -1,7,-24, 12 failed Moon
+        // handovers). Keep the positions where this grid has a block.
+        foreach (XElement groups in document.Descendants("BlockGroups").ToArray())
+        {
+            if (groups.Parent?.Element("CubeBlocks") is not { } cubeBlocks)
+                continue;
+            var positions = cubeBlocks
+                .Elements()
+                .Select(block => block.Element("Min"))
+                .Select(min =>
+                    (
+                        (int?)min?.Attribute("x") ?? 0,
+                        (int?)min?.Attribute("y") ?? 0,
+                        (int?)min?.Attribute("z") ?? 0
+                    )
+                )
+                .ToHashSet();
+            groups
+                .Elements("MyObjectBuilder_BlockGroup")
+                .Elements("Blocks")
+                .Elements("Vector3I")
+                .Where(position =>
+                    !positions.Contains(
+                        (
+                            (int?)position.Element("X") ?? 0,
+                            (int?)position.Element("Y") ?? 0,
+                            (int?)position.Element("Z") ?? 0
+                        )
+                    )
+                )
+                .Remove();
+        }
+        // SE-2606. A toolbar's SelectedSlot is staged on load: MyToolbar.Init puts it in StagedSelectedSlot and
+        // GetObjectBuilder writes m_selectedSlot, which only MyToolbar.Update sets from the staged value, so a frozen
+        // import re-emits nil for a cockpit whose slot was 0 (the same partition, cockpit 72057625864381829). It is the
+        // pilot's highlighted slot, nothing a handover has to restore.
+        document
+            .Descendants("SelectedSlot")
+            .Where(slot => slot.Parent?.Name.LocalName.EndsWith("Toolbar") == true)
+            .Remove();
         // SE-1153. A block group with no blocks does not survive a load: MyCubeGrid.AddGroup skips a group builder
         // whose Blocks list is empty, and GetObjectBuilder writes only the groups the grid holds, so the target
         // re-emits the grid without it (octahedron-test 2026-11-06, partition 4925: an empty "Railguns" group on two
@@ -1140,8 +1184,10 @@ internal static class ImportRoundTrip
         // Model the rewrite rather than dropping the field: a tank that really lost its gas still fails.
         foreach (XAttribute attribute in document.Descendants().Attributes())
             NormalizeNumber(attribute);
+        // Keep the original fixed-point quantities so rounding cannot move an item across 0.01.
         foreach (XElement element in document.Descendants().Where(element => !element.HasElements))
-            NormalizeNumber(element);
+            if (element.Name != "Amount" || element.Parent?.Name != "MyObjectBuilder_InventoryItem")
+                NormalizeNumber(element);
         foreach (
             XElement filled in document
                 .Descendants("FilledRatio")
@@ -1610,8 +1656,19 @@ internal static class ImportRoundTrip
     private static void NormalizeNumber(XObject value)
     {
         string text = value is XAttribute attribute ? attribute.Value : ((XElement)value).Value;
-        if (!text.Contains('.') && !text.Contains('E') && !text.Contains('e'))
+        string normalized = NormalizeNumberText(text);
+        if (text == normalized)
             return;
+        if (value is XAttribute targetAttribute)
+            targetAttribute.Value = normalized;
+        else
+            ((XElement)value).Value = normalized;
+    }
+
+    private static string NormalizeNumberText(string text)
+    {
+        if (!text.Contains('.') && !text.Contains('E') && !text.Contains('e'))
+            return text;
         if (
             !double.TryParse(
                 text,
@@ -1620,12 +1677,8 @@ internal static class ImportRoundTrip
                 out double number
             )
         )
-            return;
-        string normalized = Math.Round(number, 5).ToString("0.#####", CultureInfo.InvariantCulture);
-        if (value is XAttribute targetAttribute)
-            targetAttribute.Value = normalized;
-        else
-            ((XElement)value).Value = normalized;
+            return text;
+        return Math.Round(number, 5).ToString("0.#####", CultureInfo.InvariantCulture);
     }
 
     // The comparison walks text, so every number had to agree character for character, and one class
@@ -1876,7 +1929,7 @@ internal static class ImportRoundTrip
     // The recursive comparison, collecting residual entries instead of answering a bare bool: the
     // abort log and the P3-HND scenarios both assert on the entries themselves. Capped - a structural
     // shift (one missing child) cascades positionally, and 32 entries diagnose anything the dumps can.
-    private const int ResidualCap = 32;
+    internal const int ResidualCap = 32;
 
     /// <summary>
     /// Every differing leaf between two builders' normalised documents, uncapped, as
@@ -1981,12 +2034,152 @@ internal static class ImportRoundTrip
         }
         if (!left.HasElements && !right.HasElements)
         {
-            if (!ValuesEqual(left.Value, right.Value, EpsilonFor(path), RelativeFor(path)))
+            if (!LeafValuesEqual(left, right, path))
                 found.Add(path + ": " + Clip(left.Value) + " != " + Clip(right.Value));
             return;
         }
         XElement[] leftChildren = left.Elements().ToArray(),
             rightChildren = right.Elements().ToArray();
+        if (
+            left.Name == "Items"
+            && (
+                left.Element("MyObjectBuilder_InventoryItem") != null
+                || right.Element("MyObjectBuilder_InventoryItem") != null
+            )
+        )
+        {
+            if (XNode.DeepEquals(left, right))
+                return;
+            XElement[] leftSignificant = leftChildren
+                .Where(item => !IsNegligibleStack(item))
+                .ToArray();
+            XElement[] rightSignificant = rightChildren
+                .Where(item => !IsNegligibleStack(item))
+                .ToArray();
+            int firstResidual = found.Count;
+            CollectChildren(leftSignificant, rightSignificant, path, found, Cap);
+            // A small ore stack can also match one just above the cutoff. Try this only if dropping
+            // the small stacks left a residual and the other inventory has ore near the cutoff.
+            if (
+                found.Count > firstResidual
+                && (
+                    (
+                        leftSignificant.Length != leftChildren.Length
+                        && rightSignificant.Any(IsOreNearCutoff)
+                    )
+                    || (
+                        rightSignificant.Length != rightChildren.Length
+                        && leftSignificant.Any(IsOreNearCutoff)
+                    )
+                )
+                && MatchInventoryAcrossCutoff(leftChildren, rightChildren, path)
+            )
+                found.RemoveRange(firstResidual, found.Count - firstResidual);
+            return;
+        }
+        CollectChildren(leftChildren, rightChildren, path, found, Cap);
+    }
+
+    private const decimal InventoryAmountCutoff = 0.01m;
+
+    private static decimal? StackAmount(XElement item) =>
+        item?.Name == "MyObjectBuilder_InventoryItem"
+        && decimal.TryParse(
+            item.Element("Amount")?.Value,
+            NumberStyles.Float,
+            CultureInfo.InvariantCulture,
+            out decimal amount
+        )
+            ? amount
+            : null;
+
+    private static bool IsNegligibleStack(XElement item) =>
+        StackAmount(item) < InventoryAmountCutoff;
+
+    private static bool IsOreStack(XElement item) =>
+        item?.Name == "MyObjectBuilder_InventoryItem"
+        && (string)item.Element("PhysicalContent")?.Attribute(XsiType) == "MyObjectBuilder_Ore";
+
+    private static bool IsOreNearCutoff(XElement item) =>
+        IsOreStack(item)
+        && StackAmount(item) is >= InventoryAmountCutoff and < 2 * InventoryAmountCutoff;
+
+    private static bool LeafValuesEqual(XElement left, XElement right, string path)
+    {
+        if (
+            left.Name == "Amount"
+            && (
+                left.Parent?.Name == "MyObjectBuilder_InventoryItem"
+                || right.Parent?.Name == "MyObjectBuilder_InventoryItem"
+            )
+        )
+        {
+            if (
+                IsOreStack(left.Parent)
+                && IsOreStack(right.Parent)
+                && StackAmount(left.Parent) is decimal a
+                && StackAmount(right.Parent) is decimal b
+            )
+                return a == b || (a >= 0 && b >= 0 && Math.Abs(a - b) < InventoryAmountCutoff);
+            return ValuesEqual(
+                NormalizeNumberText(left.Value),
+                NormalizeNumberText(right.Value),
+                EpsilonFor(path),
+                RelativeFor(path)
+            );
+        }
+        return ValuesEqual(left.Value, right.Value, EpsilonFor(path), RelativeFor(path));
+    }
+
+    private static bool MatchInventoryAcrossCutoff(XElement[] left, XElement[] right, string path)
+    {
+        // Keep the stack order. Try both ways to consume an optional stack when the next
+        // significant stack could match it or a later stack of the same ore.
+        var pending = new Stack<(int Left, int Right)>();
+        var visited = new HashSet<(int Left, int Right)>();
+        var mismatch = new List<string>();
+        pending.Push((0, 0));
+        while (pending.Count > 0)
+        {
+            (int i, int j) = pending.Pop();
+            while (visited.Add((i, j)))
+            {
+                if (i == left.Length && j == right.Length)
+                    return true;
+                XElement a = i < left.Length ? left[i] : null;
+                XElement b = j < right.Length ? right[j] : null;
+                bool skipLeft = IsNegligibleStack(a);
+                bool skipRight = IsNegligibleStack(b);
+                if (skipLeft)
+                    pending.Push((i + 1, j));
+                if (skipRight)
+                    pending.Push((i, j + 1));
+                if (
+                    a == null
+                    || b == null
+                    || (skipLeft && skipRight)
+                    || ((skipLeft || skipRight) && !(IsOreStack(a) && IsOreStack(b)))
+                )
+                    break;
+                mismatch.Clear();
+                Collect(a, b, path + "/MyObjectBuilder_InventoryItem", mismatch, 1);
+                if (mismatch.Count > 0)
+                    break;
+                i++;
+                j++;
+            }
+        }
+        return false;
+    }
+
+    private static void CollectChildren(
+        XElement[] leftChildren,
+        XElement[] rightChildren,
+        string path,
+        List<string> found,
+        int Cap
+    )
+    {
         if (leftChildren.Length != rightChildren.Length)
             found.Add(
                 path

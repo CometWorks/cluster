@@ -54,6 +54,13 @@ the Direct Transport frontend (`--direct --listen`), which admits every client a
 to a publicly reachable interface: use loopback or an address inside `internalNetworks`. A
 specification may omit `steamListen` when it names `directListen` (a test cluster on a host
 without `steamclient.so`, like the bench); it must name at least one of them.
+The Gateway runs its main relay as gateway-rs beside it (SE-2684): its arguments get `--relay external
+--relay-socket ../gateway-relay.sock`, and the Gateway host's bundle a `relay` entry (`Package/gateway-rs/gateway-rs
+--socket ../gateway-relay.sock`) that holds the client ports in its `reservedPorts`. The Host starts and supervises
+it like the Gateway. Only gateway-rs runs the [Network Stabilizer](NetworkStabilizer.md). The optional
+`gatewayRelay: "internal"`, or `CLUSTER_RELAY=internal` in the preparing Host's environment when the specification
+leaves it out, keeps the relay in the Gateway's process instead: no `relay` entry, and the client ports are the
+Gateway's. A region layout needs `external`, since the region relays connect to gateway-rs.
 Each host supplies `id`, absolute `runRoot`, and `executorTokenEnvironmentVariable`.
 Each node supplies `slotKey`, `nodeId`, `host`, `role` (`regular` or `WA`), `catalogSlot`,
 `backend`, and `control`. Use routable private addresses for different hosts. A regular node may also set
@@ -84,6 +91,15 @@ exactly that process, with no grace, and reports `Gone`. The event is `node.kill
 The kill counts as a spawn failure (`lastFailure` is `node_dead:<node>`), so the slot respawns after the usual backoff
 (5 s, doubling to 600 s) and a slot that hangs on every start shows up in `spawnFailureAlert`. A process that has not
 published its ready receipt has no epoch the host can name, so Host's ready timeout covers that one instead.
+`prepare` sets that timeout (`readyTimeoutSeconds`) to a 600 s start budget plus the 1200 s voxel catch-up wait it
+gives every node (`CLUSTER_VOXEL_CATCHUP_MAX_SECONDS`), 1800 s, Host's maximum: a node reports ready only once it
+serves, and it serves only after that wait ([SE-2727](https://tasks.cometworks.se/tasks/SE-2727)).
+
+Regular nodes on one host share the deployment's `voxel-base-cache` directory through
+`CLUSTER_VOXEL_BASE_CACHE`. A new node verifies the size and SHA-256 checksum against
+the Registry before using a cached file. A missing or corrupt file triggers a fresh
+download. It is safe to remove this cache while the deployment is stopped. Keep the
+World Authority's own bases and journal intact.
 
 A hung game thread on a node that owns no partition never gets that far. At 15 s without a frame the registry closes
 the node, its heartbeat thread drains to Empty, and with no game thread to act on that the exit watchdog ends the
@@ -102,6 +118,13 @@ restarts it, before it can take the host's memory and every node on the host wit
 100-trader soak. After the dump and before the exit it logs `heap watch: facts: ...`: the collector's heap, generation and
 large-object sizes, collection counts, the working set and the node link's send queue depths; before the exit also
 `live=`, the heap left after a full collection (SE-1561).
+
+The marks apply to the live heap after a full collection ([SE-2392](https://tasks.cometworks.se/tasks/SE-2392)), never to the heap the runtime counts, which still
+holds garbage. A full collection the runtime ran in the last 5 minutes (`wa.heapRecentSeconds`), or one the watch
+forced, gives that figure.
+Only when none is that recent, the recent one is past a mark, or the count is past `wa.heapLimitMb` does the watch
+force a blocking, compacting collection, at most once per 30 s ([SE-2726](https://tasks.cometworks.se/tasks/SE-2726)). Before [SE-2726](https://tasks.cometworks.se/tasks/SE-2726) it forced one every 30 s whenever the count was past `wa.heapDumpMb`,
+which on the live WA (9.8 GB live, 12-13.5 GB counted) paused it for 0.5-1.3 s every 30 s.
 
 ### Hot spares
 
@@ -382,6 +405,16 @@ Packaging also records `spaceEngineersVersion`, the game version (x.yyy.zzz, fro
 `SpaceEngineersGame.SE_VERSION`) of the DedicatedServer64 the plugins were compiled
 against. The plugins patch game code, so the release runs only on that game version.
 Quasar refuses guided setup on a Dedicated Server of another version.
+
+Release capability `storageService: 1` declares the shared storage service
+([SharedStorage.md](SharedStorage.md), SE-2282). A specification with `storageListen`
+(`<address>:<port>` of the Gateway host inside `internalNetworks`) gets it: the Gateway host's
+bundle has a `storage` entry (executable, arguments, `secretEnvironment` with
+`CLUSTER_STORAGE_TOKEN`, `reservedPorts`) that the Host starts and restarts like the `relay`
+entry, serving `sharedStorageRoot` or `<runRoot>/plugin-shared`. Its arguments name the Gateway's
+control address (`--registry http://<gatewayControl>`), which it asks before a node's write
+(SE-2446). Every node gets `CLUSTER_STORAGE`, and only the Gateway host's nodes get
+`CLUSTER_SHARED_ROOT`. Without `storageListen` nothing changes.
 
 Bundles declare `storageFormats` for world, Registry and plugin records. Host activation
 and restore require equal nonempty format maps. Format changes require an explicit
