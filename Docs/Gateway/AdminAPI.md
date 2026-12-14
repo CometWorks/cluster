@@ -187,7 +187,8 @@ GridCensusRow { id, name?, large, static, blocks, x, y, z, owners[], partition, 
   `?owner=<identity id>`. Null fields are left out.
 - Online rows come from the census poll: every `census.gridsSeconds` (handover config, Gateway only, default 10, 0 =
   off, a value outside 0..3600 the default) the Gateway asks each regular node, Active or Closed and still draining, for
-  `GET /cluster/partitions?grids=1`. Only this poll pays for the rows; the balancer's report pass does not ask for them.
+  `GET /cluster/partitions?grids=1`, gzipped (`&encoding=gzip`) from a node across a region link. Only this poll pays
+  for the rows; the balancer's report pass does not ask for them.
   An owned partition's rows come only from its owner's report, from that incarnation, and carry that `node` and
   positions in whole metres. `ageSeconds` is the age of the oldest report the rows come from.
 - Offline rows come from the offline partitions' rows (`offline: true`), as they were at the freeze (`offlineAt`), with

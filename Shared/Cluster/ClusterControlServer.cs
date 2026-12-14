@@ -2530,8 +2530,16 @@ internal sealed partial class ClusterControlServer
             )
             {
                 bool grids = context.Request.QueryString["grids"] == "1";
-                string report = Invoke(() => m_partitions.ReportJson(grids));
-                Write(context, 200, "application/json", System.Text.Encoding.UTF8.GetBytes(report));
+                byte[] report = System.Text.Encoding.UTF8.GetBytes(
+                    Invoke(() => m_partitions.ReportJson(grids))
+                );
+                // The grid census across a region link asks for it gzipped, as the capture (SE-2237).
+                if (grids && context.Request.QueryString["encoding"] == "gzip")
+                {
+                    report = Gzip(report);
+                    context.Response.Headers["X-Capture-Encoding"] = "gzip";
+                }
+                Write(context, 200, "application/json", report);
                 return;
             }
 

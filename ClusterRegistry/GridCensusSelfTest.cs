@@ -262,6 +262,7 @@ internal static partial class SelfTest
                     if (
                         c.Request.Url!.AbsolutePath == "/cluster/partitions"
                         && c.Request.QueryString["grids"] == "1"
+                        && c.Request.QueryString["encoding"] == null
                     )
                         asked++;
                     byte[] body = Encoding.UTF8.GetBytes(
@@ -350,7 +351,7 @@ internal static partial class SelfTest
                         && Ids("/grids") is [1, 2, 3]
                         && all.GetProperty("unknown").GetInt32() == 2
                         && !all.TryGetProperty("nextCursor", out _),
-                    "one ?grids=1 poll: the owner's grids and the offline one (known without its usage), the pending and the unowned partition unknown: "
+                    "one ?grids=1 poll, plain from a node in the Gateway's region: the owner's grids and the offline one (known without its usage), the pending and the unowned partition unknown: "
                         + all
                 );
                 JsonElement first = all.GetProperty("grids")[0];

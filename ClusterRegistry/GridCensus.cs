@@ -96,9 +96,9 @@ internal sealed partial class DirectGateway
 
     /// <summary>
     /// One round: every regular node, Active or Closed and still draining, is asked for its report with grids
-    /// (<c>?grids=1</c>, which only this poll pays for). A node that does not answer keeps its last report, which ages
-    /// out into unknown. The partition table is read after the answers, so a partition that changed hands meanwhile is
-    /// unknown rather than missing.
+    /// (<c>?grids=1</c>, which only this poll pays for; gzipped from a node across a region link). A node that does not
+    /// answer keeps its last report, which ages out into unknown. The partition table is read after the answers, so a
+    /// partition that changed hands meanwhile is unknown rather than missing.
     /// </summary>
     private async Task PollGridCensus(double seconds)
     {
@@ -117,16 +117,25 @@ internal sealed partial class DirectGateway
             {
                 try
                 {
-                    string json = await _http.GetStringAsync(
-                        ClusterUrl(StripScheme(node.ControlEndpoint!), "partitions?grids=1"),
+                    // Across a region link the answer comes gzipped (CaptureBody); a node without it answers plain.
+                    string action = CaptureAcrossRegions(node.Node)
+                        ? "partitions?grids=1&encoding=gzip"
+                        : "partitions?grids=1";
+                    using HttpResponseMessage response = await _http.GetAsync(
+                        ClusterUrl(StripScheme(node.ControlEndpoint!), action),
                         timeout.Token
+                    );
+                    response.EnsureSuccessStatusCode();
+                    byte[] body = CaptureBody(
+                        response,
+                        await response.Content.ReadAsByteArrayAsync(timeout.Token)
                     );
                     return (
                         node.Node,
                         new NodeGridReport(
                             node.Epoch,
                             DateTime.UtcNow,
-                            JsonSerializer.Deserialize<PartitionReport>(json)!
+                            JsonSerializer.Deserialize<PartitionReport>(body)!
                         )
                     );
                 }
