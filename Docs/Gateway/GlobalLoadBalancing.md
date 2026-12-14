@@ -131,14 +131,14 @@ move per node per pass, node-disjoint like every paced plan):
 
 | Case | Rule |
 |---|---|
-| 1. one heavy unit | It is never moved by the balancer. Its node takes no balance plan, and the optimizer treats the node as closed. |
+| 1. one heavy unit | The load optimizer keeps it in place and treats its node as closed. The region tier checks the human count separately (see Region affinity below). |
 | 4. neighbours on its node | They are evacuated, biggest load first, to the least loaded node without a heavy unit. This passes no gate (tolerance, load floor, peak-drop), so the neighbours leave before the node saturates. Residence does not hold them. |
 | 2. two heavy units on one node | The one with fewer clients that is not cooling down moves once (`heavy-split`), to an empty node if there is one, else to the least loaded node without a heavy unit. After that both are pinned. |
 | 8. empty node | When the neighbours carry more clients than the heavy unit and an empty node is free, the heavy unit moves there instead (`heavy-dedicate`): fewer clients pay a migration. Otherwise the empty node is the first evacuation target. Hot spares stay outside placement until activated (HotSpareNodes.md). An activated spare, or a recycled node's replacement, is such an empty node. |
-| 7. ping-pong | A heavy unit moved by a split, a dedicate or a drain is not moved again by the balancer for `HeavyCooldownSecondsPerClient` (60) x its clients seconds. No plan targets a heavy node, so an evacuated unit cannot come back. |
+| 7. ping-pong | A heavy split, dedicated placement, regional move or drain starts a cooldown of `HeavyCooldownSecondsPerClient` (60) seconds per client, including bots. Both the heavy and regional planners wait for it to expire before moving the heavy unit again. |
 | 3. shrinks | Below `HeavyReleaseClients` it is released and balanced like any other unit. |
 | 5. merges | In co-location the heavy side is home and the other side comes to it. When a merge creates a heavy unit (both sides, or neither alone), the side with more clients stays (equal: the lighter node), and the light units on that node are then evacuated. That is the cheap side of the cost model. A teleport keeps its own rule, and a HandoverBlocked side still wins. |
-| 6. drains | Close-node, the drain catch-up and scale-in/recycle move a heavy unit once, to the recycled node's replacement or else the emptiest node without a heavy unit. Light units keep off that node unless an envelope neighbour is there. |
+| 6. drains and regional moves | Close-node, drain catch-up and scale-in/recycle move a heavy unit to the replacement or the emptiest node without a heavy unit. A regional move requires an empty destination and waits if none is available. |
 
 A free offline load (no node named) avoids heavy nodes while another node can take it. A
 hub node holds few partitions, so the fewest-partitions rule used to pick it.
@@ -220,6 +220,17 @@ moves to its preferred region only when all three hold:
 1. `want(preferred) - want(current) >= RegionHysteresis` (a tie never moves);
 2. it has preferred that region without a break for `RegionConfirmSeconds`;
 3. no member made a region move in the last `RegionMinDwellSeconds`.
+
+The region tier applies the heavy release threshold (20 by default) across the whole unit.
+It excludes the same bot IDs as the region score. One US player with 19 EU bots can move
+to the US, while 20 human players stay put. Transfer costs and ordinary load balancing
+still count all clients.
+
+When the load planner classifies the unit as heavy (30 clients, including bots, until it
+drops below 20), the region planner requires a destination with no PCU and no clients.
+Otherwise the next load pass would evacuate the neighbors. A player with 35 bots can
+move to an empty US node. All 36 clients count toward the 36-minute heavy cooldown,
+which runs alongside the 10-minute regional dwell.
 
 The move goes to the least loaded node of that region that is not busy or heavy, at most one
 move per region pair and per node per pass, and not if it raises the peak above the floor and

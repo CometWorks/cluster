@@ -248,7 +248,8 @@ internal sealed partial class DirectGateway
         string To,
         double[] Want,
         double ConfirmedSeconds,
-        bool WithPlayers
+        bool WithPlayers,
+        int HeavyClients
     );
 
     /// <summary>
@@ -257,7 +258,8 @@ internal sealed partial class DirectGateway
     /// <see cref="CostModel.RegionConfirmSeconds"/> without a break, and last moved between regions at least
     /// <see cref="CostModel.RegionMinDwellSeconds"/> ago, goes to the least loaded node of that region that is not busy
     /// or closed, if that does not lift the target over the pass's peak beyond the tolerance (an overloaded region
-    /// takes no region move). Node-disjoint, one move per region pair per pass, no cooldown. Updates
+    /// takes no region move). Heavy units need an empty target and must finish their heavy cooldown.
+    /// Node-disjoint, one move per region pair per pass. Updates
     /// <paramref name="state"/>'s preferences; the caller records the moves it pins.
     /// </summary>
     internal static RegionPlan[] ChooseRegionPlans(
@@ -269,7 +271,9 @@ internal sealed partial class DirectGateway
         IReadOnlySet<string>? busyNodes,
         IReadOnlySet<string>? closedNodes,
         HashSet<ulong> routed,
-        DateTime now
+        DateTime now,
+        IReadOnlySet<ulong>? heavy = null,
+        Func<ulong, bool>? heavyCooling = null
     )
     {
         if (!inputs.Active || model.RegionMsPerPlayer <= 0 || nodes.Length < 2)
@@ -338,12 +342,21 @@ internal sealed partial class DirectGateway
                     )
                 )
                     continue;
+                // Keep the routed-client fallback while reports settle. Known bots still cost a
+                // switch below, but their numbers must not pin a player to the wrong region.
                 int clients = members.Sum(m => ClientCount(m, routed));
+                int regionClients =
+                    clients - members.Sum(m => m.Clients.Count(c => IgnoredForRegion(c, model)));
+                bool isHeavy = model.IsHeavy(
+                    clients,
+                    heavy != null && members.Any(m => heavy.Contains(m.Id))
+                );
                 if (
                     !members.All(m =>
                         movable(m.Id) && !m.Fast && m.RemoteUsers is not { Length: > 0 }
                     )
-                    || model.IsHeavy(clients, latched: true)
+                    || model.IsHeavy(regionClients, latched: true)
+                    || (isHeavy && heavyCooling != null && members.Any(m => heavyCooling(m.Id)))
                     || engaged.Contains(nodes[n].Node)
                     || pairs.Contains((current, preferred))
                 )
@@ -355,6 +368,12 @@ internal sealed partial class DirectGateway
                         inputs.NodeRegions[t] == preferred
                         && !engaged.Contains(nodes[t].Node)
                         && closedNodes?.Contains(nodes[t].Node) != true
+                        // The next load pass would evacuate every neighbour of a heavy arrival.
+                        && (
+                            !isHeavy
+                            || !nodes[t]
+                                .Report.Partitions.Any(p => p.Pcu > 0 || ClientCount(p, routed) > 0)
+                        )
                         && (target < 0 || load[t] < load[target])
                     )
                         target = t;
@@ -400,7 +419,8 @@ internal sealed partial class DirectGateway
                         preferred,
                         want,
                         confirmed,
-                        members.Any(m => m.Clients.Any(c => !IgnoredForRegion(c, model)))
+                        members.Any(m => m.Clients.Any(c => !IgnoredForRegion(c, model))),
+                        isHeavy ? clients : 0
                     )
                 );
             }

@@ -326,6 +326,56 @@ internal static partial class SelfTest
         // Bots only: no move.
         run = RegionRun(RegionCluster(("eu-0", RegionPart(1, 0, 0, [Bot, Bot, Bot]))), model, 600);
         RegionCheck(run.Moves.Count == 0, "three bots on an eu node move nothing");
+        // A fleet can cross both heavy thresholds without adding a single latency-sensitive player.
+        foreach (int bots in new[] { 19, 35 })
+        {
+            ulong[] crew = [UsPlayer, .. Enumerable.Range(1, bots).Select(i => Bot + (ulong)i)];
+            var unit = RegionPart(1, 0, 0, crew);
+            // A player without a grid and a grid without a player both need their node.
+            var destinations = new[]
+            {
+                HeavyNode("eu-0", unit),
+                HeavyNode("us-0", RegionPart(2, 1e5, 0, [UsPlayer2]) with { Pcu = 0 }),
+                HeavyNode("us-1", RegionPart(3, 2e5, 100_000)),
+            };
+            if (bots == 35)
+            {
+                run = RegionRun(destinations, model, 1200);
+                RegionCheck(
+                    run.Moves.Count == 0,
+                    "a heavy fleet waits when both US nodes have content"
+                );
+                destinations[^1] = HeavyNode("us-1");
+            }
+            run = RegionRun(destinations, model, 1200);
+            RegionCheck(
+                run.Moves.Count == 1
+                    && run.Moves[0].At == 120
+                    && run.Moves[0].Plan.To == "us"
+                    && run.Moves[0].Plan.WithPlayers,
+                $"one US player with {bots} EU bots moves to the US after 120 s"
+            );
+            double freeze = model.FreezeMs(unit.EstimatedSnapshotBytes, unit.MemberCount);
+            RegionCheck(
+                run.Moves[0].Plan.Plan.CostMs == freeze + model.GammaPerSwitch * crew.Length,
+                $"transfer cost includes all {crew.Length} client switches"
+            );
+            if (bots == 35)
+            {
+                var after = HeavyRun(run.Final, model, 5);
+                RegionCheck(
+                    after.Heavy.Contains(1)
+                        && after.NodeOf(1) == "us-1"
+                        && after.NodeOf(2) == "us-0"
+                        && after.Moves == 0,
+                    $"heavy fleet lands alone, no evacuation or repeat move in five passes ({after.Log})"
+                );
+            }
+        }
+        const ulong crowdBase = 76561198000001000;
+        ulong[] crowd = [.. Enumerable.Range(0, 20).Select(i => crowdBase + (ulong)i)];
+        run = RegionRun(RegionCluster(("us-0", RegionPart(1, 0, 0, crowd))), model, 1200);
+        RegionCheck(run.Moves.Count == 0, "20 human players still block a regional move");
         // Two units wanting the same region pair in one pass: one per pass, node-disjoint.
         var two = RegionCluster(
             ("eu-0", RegionPart(1, 0, 0, [UsPlayer])),

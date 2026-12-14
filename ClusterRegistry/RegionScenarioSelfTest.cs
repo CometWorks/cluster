@@ -162,7 +162,8 @@ internal static partial class SelfTest
         [
             [Owner, 5000],
         ];
-        PartitionInfo Base(params ulong[] players) => RegionPart(2, 6e6, 100_000, players, ownedBy101);
+        PartitionInfo Base(params ulong[] players) =>
+            RegionPart(2, 6e6, 100_000, players, ownedBy101);
         // Unit 1: the eu pair, spawned on a home node. Unit 2: 101's base, 101 and the visitor on it.
         (PartitionReport Report, string Node)[] cluster = Cluster(
             ("home-0", RegionPart(1, 0, 100_000, [EuA, EuB])),
@@ -196,7 +197,12 @@ internal static partial class SelfTest
                         ),
                     ];
                 }
-                gateway.RegionPassForTest(cluster, model, start.AddSeconds(t), out RegionPlan[] plans);
+                gateway.RegionPassForTest(
+                    cluster,
+                    model,
+                    start.AddSeconds(t),
+                    out RegionPlan[] plans
+                );
                 foreach (RegionPlan plan in plans)
                 {
                     moves.Add((t, plan));
@@ -256,7 +262,10 @@ internal static partial class SelfTest
         // the base returns home once the visitor leaves too, not before M.
         int before = moves.Count;
         Run(60, 200, t => t < 120 ? Base(Visitor) : Base());
-        var baseMoves = moves.Skip(before).Where(m => m.Plan.Plan.Members.Any(x => x.Id == 2)).ToArray();
+        var baseMoves = moves
+            .Skip(before)
+            .Where(m => m.Plan.Plan.Members.Any(x => x.Id == 2))
+            .ToArray();
         RegionCheck(
             baseMoves.Length == 2
                 && baseMoves[0].At == 66
@@ -312,6 +321,57 @@ internal static partial class SelfTest
         RegionCheck(
             inputs != null && none.Length == 0 && shed.Any(p => p.Target.StartsWith("eu")),
             $"region-scenario: an overloaded home host still sheds to eu ({string.Join(", ", shed.Select(p => $"{p.Source}->{p.Target}"))})"
+        );
+
+        // A heavy fleet takes an empty node. A change of pilot reverses the preference, but
+        // the heavy cooldown lasts longer than the region dwell and counts every switch.
+        ulong[] bots = [.. Enumerable.Range(1, 35).Select(i => Bot + (ulong)i)];
+        var fleet = RegionPart(31, 0, 100_000, [EuA, .. bots]);
+        cluster = [HeavyNode("home-0", fleet), HeavyNode("eu-0")];
+        Run(400, 407);
+        RegionCheck(NodeHolding(cluster, 31) == "eu-0", "the heavy fleet gets an empty eu node");
+        // A second, larger heavy unit would normally send the smaller fleet straight back.
+        var collision = new[]
+        {
+            HeavyNode("home-0"),
+            HeavyNode("eu-0", fleet, HeavyAt(32, 1e5, 100_000, clients: 40)),
+        };
+        var heavy = HeavyMembers(collision, model, [], new HashSet<ulong>());
+        ulong Split(Func<ulong, bool>? cooling) =>
+            ChooseRebalancePlans(
+                    collision,
+                    model,
+                    [],
+                    _ => false,
+                    heavy: heavy,
+                    heavyCooling: cooling
+                )
+                .Single(p => p.Kind == RebalanceKind.HeavySplit)
+                .Members.Single()
+                .Id;
+        RegionCheck(
+            Split(null) == 31
+                && Split(id => gateway.HeavyCooling(id, start.AddSeconds(407), model)) == 32,
+            "heavy split leaves the newly arrived fleet in place"
+        );
+
+        // With 25 clients the fleet stays heavy by hysteresis. Its cooldown still uses the original 36.
+        cluster =
+        [
+            HeavyNode("home-0"),
+            HeavyNode("eu-0", fleet with { Clients = [Owner, .. bots.Take(24)] }),
+        ];
+        double release = 406 + 36 * model.HeavyCooldownSecondsPerClient;
+        Run(407, 415);
+        Run(release - 1, release);
+        RegionCheck(
+            NodeHolding(cluster, 31) == "eu-0",
+            "all 36 clients count toward the heavy cooldown"
+        );
+        Run(release, release + 1);
+        RegionCheck(
+            NodeHolding(cluster, 31) == "home-0",
+            "the fleet can return when the cooldown ends"
         );
 
         gateway.Stop();

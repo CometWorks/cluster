@@ -87,18 +87,13 @@ internal sealed partial class DirectGateway
                 if (_balanceMigrations.TryGetValue(partition.Id, out var pin) && pin.Target == node)
                     _balanceMigrations.Remove(partition.Id);
         List<RegionPlan> made = [];
-        RegionInputs? inputs = RegionPass(
-            [
-                .. nodes.Select(x =>
-                    (new ServedNode(x.Node, 1, "", new IPEndPoint(IPAddress.Loopback, 0)), x.Report)
-                ),
-            ],
-            model,
-            [],
-            out _,
-            now,
-            made
-        );
+        var reports = nodes
+            .Select(x =>
+                (new ServedNode(x.Node, 1, "", new IPEndPoint(IPAddress.Loopback, 0)), x.Report)
+            )
+            .ToArray();
+        UpdateHeavy(reports, [], model, partial: false);
+        RegionInputs? inputs = RegionPass(reports, model, [], out _, now, made);
         plans = [.. made];
         return inputs;
     }
@@ -142,13 +137,17 @@ internal sealed partial class DirectGateway
             BusyMigrationNodes(reports),
             new HashSet<string>(_heavyNodes),
             routed,
-            now
+            now,
+            _heavy,
+            id => HeavyCooling(id, now, model)
         );
         foreach (RegionPlan region in plans)
         {
             RebalancePlan plan = region.Plan;
             made?.Add(region);
             PinMigration(plan.Members, plan.Target);
+            if (region.HeavyClients > 0)
+                HeavyMoved(plan.Members.Select(m => m.Id), region.HeavyClients, now);
             _regionState.Moved(
                 plan.Members.Select(m => m.Id),
                 region.From,
@@ -295,14 +294,16 @@ internal sealed partial class DirectGateway
                     RegionLinkState? window = linkLoss.FirstOrDefault(x =>
                         string.Equals(x.Host, relay.Id, StringComparison.OrdinalIgnoreCase)
                     );
-                    string relayState = relay.Server.Connected ? "up"
+                    string relayState =
+                        relay.Server.Connected ? "up"
                         : Interlocked.Read(ref relay.LostAtTicks) != 0 ? "hold"
                         : "lost";
                     string state =
                         window?.State == "lost" || relayState == "lost" ? "lost"
                         : window?.State == "held" || relayState == "hold" ? "hold"
                         : "up";
-                    int? left = state != "hold" ? null
+                    int? left =
+                        state != "hold" ? null
                         : window?.State == "held" ? WholeSeconds(window.HoldSecondsLeft)
                         : HoldSecondsLeft(relay, now);
                     return new
