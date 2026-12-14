@@ -1,50 +1,105 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.World;
 
 namespace ClusterPlugin;
 
-/// <summary>Cleanup must never take a subset when the game's group indexes disagree.</summary>
+/// <summary>Cleanup can take one complete physical group, including all of its logical and mechanical subgroups.</summary>
 internal static class CleanupGroup
 {
-    // A hinge, piston or rotor head can briefly look independent during reattachment.
-    // Keep it even if the game has already removed all three links.
-    // Vanilla can mark one grid as trash and close it later. Leave connected builds to
-    // the group-aware sweeps. Missing group data during initialization also means wait.
+    private sealed class LooseHead
+    {
+        public readonly double Since = ClusterRuntime.LocalMilliseconds;
+    }
+
+    // Loaded loose parts have no detach event. Start their grace on first observation.
+    // Key by block so that a grid split cannot transfer an expired timer to a new head.
+    private static readonly ConditionalWeakTable<MyAttachableTopBlockBase, LooseHead> Loose = new();
+
+    internal static void Detached(MyAttachableTopBlockBase top) =>
+        Loose.AddOrUpdate(top, new LooseHead());
+
+    private static bool Settling(MyAttachableTopBlockBase top) =>
+        ClusterRuntime.LocalMilliseconds - Loose.GetOrCreateValue(top).Since
+        < ClusterConfig.GetInt("cleanup.looseHeadGraceSeconds") * 1000d;
+
+    // Vanilla can mark a single grid and close it later. Outside the world bounds
+    // RemoveGrid closes the physical group, so check that whole set before allowing it.
+    internal static bool CanTrash(MyCubeGrid grid, bool? outside)
+    {
+        if (!ClusterRuntime.IsClustered)
+            return true;
+        if (grid is not { InScene: true, Closed: false, MarkedForClose: false })
+            return false;
+        if (outside ?? !MySession.IsInsideWorld(grid.PositionComp.GetPosition()))
+            return MyCubeGridGroups.Static is { } trees
+                && Whole(trees.Physical.GetGroupNodes(grid), outside: true);
+        return Single(grid);
+    }
+
     internal static bool Single(MyCubeGrid grid) =>
         grid is { Closed: false, MarkedForClose: false, InScene: true }
         && MyCubeGridGroups.Static is { } trees
         && trees.Logical.GetGroup(grid)?.Nodes.Count == 1
         && trees.Physical.GetGroup(grid)?.Nodes.Count == 1
         && trees.Mechanical.GetGroup(grid)?.Nodes.Count == 1
-        && !grid.GetFatBlocks<MyAttachableTopBlockBase>().Any();
+        && !grid.GetFatBlocks<MyAttachableTopBlockBase>()
+            .Any(top => top.Stator != null || Settling(top));
 
-    internal static bool Whole(IReadOnlyList<MyCubeGrid> group)
+    // Octahedron stores the mechanical group. It cannot take a docked neighbor with it.
+    internal static bool ForHangar(IReadOnlyList<MyCubeGrid> group) =>
+        Whole(group)
+        && MyCubeGridGroups.Static.Logical.GetGroup(group[0]).Nodes.Count == group.Count
+        && MyCubeGridGroups.Static.Mechanical.GetGroup(group[0]).Nodes.Count == group.Count;
+
+    internal static bool Whole(IReadOnlyList<MyCubeGrid> group, bool outside = false)
     {
-        if (group.Count == 1)
+        if (!outside && group.Count == 1)
             return Single(group[0]);
         if (group.Count == 0 || MyCubeGridGroups.Static is not { } trees)
             return false;
-        MyCubeGrid root = group[0];
-        var logical = trees.Logical.GetGroup(root);
-        var physical = trees.Physical.GetGroup(root);
-        var mechanical = trees.Mechanical.GetGroup(root);
-        return logical?.Nodes.Count == group.Count
-            && physical?.Nodes.Count == group.Count
-            && mechanical?.Nodes.Count == group.Count
-            && group.All(g =>
-                g.InScene
-                && !g.Closed
-                && !g.MarkedForClose
-                && trees.Logical.GetGroup(g) == logical
-                && trees.Physical.GetGroup(g) == physical
-                && trees.Mechanical.GetGroup(g) == mechanical
-                && g.GetFatBlocks<MyAttachableTopBlockBase>()
-                    .All(top =>
-                        top.Stator?.CubeGrid is { } parent
-                        && trees.Logical.GetGroup(parent) == logical
-                    )
-            );
+        var physical = trees.Physical.GetGroup(group[0]);
+        if (physical?.Nodes.Count != group.Count)
+            return false;
+        var members = new HashSet<MyCubeGrid>(group);
+        if (members.Count != group.Count || physical.Nodes.Any(n => !members.Contains(n.NodeData)))
+            return false;
+
+        // A connector joins logical groups but leaves the mechanical groups separate.
+        // Landing gear can join only the physical group. Check each subgroup once.
+        var checkedGroups = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        foreach (MyCubeGrid grid in group)
+        {
+            var logical = trees.Logical.GetGroup(grid);
+            var mechanical = trees.Mechanical.GetGroup(grid);
+            if (
+                !grid.InScene
+                || grid.Closed
+                || grid.MarkedForClose
+                || logical == null
+                || mechanical == null
+                || (
+                    checkedGroups.Add(logical)
+                    && logical.Nodes.Any(n => !members.Contains(n.NodeData))
+                )
+                || (
+                    checkedGroups.Add(mechanical)
+                    && mechanical.Nodes.Any(n => !members.Contains(n.NodeData))
+                )
+            )
+                return false;
+            foreach (var top in grid.GetFatBlocks<MyAttachableTopBlockBase>())
+                if (
+                    top.Stator is { } stator
+                        ? !members.Contains(stator.CubeGrid)
+                            || trees.Logical.GetGroup(stator.CubeGrid) != logical
+                        : !outside && Settling(top)
+                )
+                    return false;
+        }
+        return true;
     }
 }

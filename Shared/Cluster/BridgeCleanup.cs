@@ -35,7 +35,7 @@ namespace ClusterPlugin;
 /// again, Grid Backups gets a copy (<c>bridge.needsBackup</c>: none, no removal) and the
 /// <see cref="BeforeRemoveSlot"/> delegate gets its grid ids, so the Octahedron plugin can pay the player who
 /// abandoned it. The <see cref="PartitionManager.BridgeMovesSlot"/> lists grounded fragments by physics
-/// world, then sleeping ships, then other steady ships. Drones with functional controls stay in the world.
+/// world when <c>bridge.moveFragments</c> is on, then sleeping ships, then other steady ships. Drones with functional controls stay in the world.
 ///
 /// NEVER removed: a grid with a pilot seated or a player controlling it, a player or viewed camera within
 /// <c>bridge.playerRadius</c> (bots are no players), a grid mid-handover or in its import grace, a kept grid (a trade
@@ -96,14 +96,17 @@ internal static class BridgeCleanup
                 continue;
             List<MyCubeGrid> group = MyCubeGridGroups.Static.Mechanical.GetGroupNodes(grid);
             if (
-                !CleanupGroup.Whole(group)
+                !CleanupGroup.ForHangar(group)
                 || group.Count != offer.Members.Length
                 || group.Any(g =>
                     !offer.Members.Contains(g.EntityId)
                     || classify(g) == PartitionBridges.CutKind.Fixed
                     || InFlightOrReady(g)
                 )
-                || (offer.Fragment && !GroundedFragment(grid))
+                || (
+                    offer.Fragment
+                    && (!ClusterConfig.GetBool("bridge.moveFragments") || !GroundedFragment(grid))
+                )
             )
                 continue;
             (group.Any(g => g.Physics.IsActive) ? awake : sleeping).Add(offer.Id);
@@ -204,6 +207,7 @@ internal static class BridgeCleanup
     private static bool Movable(PartitionBridges.CutKind kind) =>
         kind is PartitionBridges.CutKind.Move or PartitionBridges.CutKind.MoveUnpowered;
 
+    // Keep these limits in sync with Hangar's StoresInFlight.SteadyGroup.
     private const float MaxSpeed = 0.1f;
     private const float MaxSpin = (float)(0.1 * Math.PI / 180);
 
@@ -309,7 +313,11 @@ internal static class BridgeCleanup
             if (now - bridge.Since < hold || !persistence.OwnsPartition(partition))
                 continue;
             // A slow node alone says nothing about the load in this partition.
-            if (ClusterConfig.GetBool("bridge.movePlayers") && bridge.Reason is "load" or "members")
+            if (
+                ClusterConfig.GetBool("bridge.movePlayers")
+                && ClusterConfig.GetBool("bridge.moveFragments")
+                && bridge.Reason is "load" or "members"
+            )
                 loaded.Add(partition);
             foreach (long id in bridge.Result.Move)
                 if (
@@ -328,7 +336,7 @@ internal static class BridgeCleanup
                         main
                     );
                     if (
-                        !CleanupGroup.Whole(members)
+                        !CleanupGroup.ForHangar(members)
                         || !Movable(classify(main))
                         || members.Any(g =>
                             !bridge.Result.Move.Contains(g.EntityId)
@@ -358,13 +366,11 @@ internal static class BridgeCleanup
                         .ToList()
                     ?? new List<MyCubeGrid> { grid };
                 seen.UnionWith(group.Select(x => x.EntityId));
-                if (
-                    !CleanupGroup.Whole(group)
-                    || group.Any(x =>
-                        !bridge.Result.Members.Contains(x.EntityId)
-                        || classify(x) != PartitionBridges.CutKind.Remove
-                    )
-                )
+                if (!CleanupGroup.Whole(group))
+                    Skip("incomplete grid group");
+                else if (group.Any(x => !bridge.Result.Members.Contains(x.EntityId)))
+                    Skip("member outside the cut");
+                else if (group.Any(x => classify(x) != PartitionBridges.CutKind.Remove))
                     Skip("not removable now");
                 else if (
                     group.Any(x =>

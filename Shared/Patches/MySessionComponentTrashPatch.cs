@@ -31,13 +31,19 @@ public static class MySessionComponentTrashPatch
     [HarmonyPrefix]
     [HarmonyPatch(nameof(MySessionComponentTrash.UpdateTrash))]
     private static bool UpdateTrashPrefix(Sandbox.Game.Entities.MyCubeGrid grid) =>
-        MySessionComponentTrashSeams.ClusterCanTrashGrid?.Invoke(grid) ?? true;
+        MySessionComponentTrashSeams.ClusterCanTrashGrid?.Invoke(grid, null) ?? true;
 
     [HarmonyPrefix]
     [HarmonyPatch(nameof(MySessionComponentTrash.RemoveGrid))]
-    private static bool RemoveGridPrefix(Sandbox.Game.Entities.MyCubeGrid grid)
+    private static bool RemoveGridPrefix(
+        Sandbox.Game.Entities.MyCubeGrid grid,
+        bool isOutsideWorldLimits
+    )
     {
-        if (MySessionComponentTrashSeams.ClusterCanTrashGrid?.Invoke(grid) != false)
+        if (
+            MySessionComponentTrashSeams.ClusterCanTrashGrid?.Invoke(grid, isOutsideWorldLimits)
+            != false
+        )
             return true;
         // A grid can acquire a link during vanilla's trash countdown. Cancel the
         // scheduled removal so it cannot fire on the first frame after a detach.

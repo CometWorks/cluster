@@ -426,6 +426,37 @@ def run(bench) -> None:
         all(present(bench, grids[n]) for n in ("A", "A2", "B", "B2")),
     )
 
+    def link(parent, child, action):
+        return bench.cluster.node(
+            NODE,
+            f"/test-bridge-group?parent={parent}&child={child}&action={action}",
+            "POST",
+        )
+
+    for action, logical in (("connector", 2), ("gear", 1)):
+        bench.cluster.handover_config({"partition.oversizeMembers": "0"})
+        pair = [spawn(bench, x, None) for x in (2600, 2650)]
+        info = link(*pair, action)
+        bench.check(
+            f"{action} lock allows complete cleanup and refuses Hangar",
+            info["physical"] == 2
+            and info["logical"] == logical
+            and info["mechanical"] == 1
+            and info["whole"]
+            and not info["hangar"],
+            json.dumps(info),
+        )
+        joined = _poll(lambda: row_with(bench, grids["A"], grids["B"], *pair), 30, 0.5)
+        bench.cluster.handover_config(cap)
+        removed = _poll(lambda: all(not present(bench, g) for g in pair), 15, 0.5)
+        calls = bench.cluster.node(NODE, "/test-bridge-hook")["calls"]
+        bench.check(
+            f"{action} lock goes in one removal with both grids present",
+            bool(joined and removed)
+            and any(set(c["ids"]) == set(pair) and all(c["present"]) for c in calls),
+            json.dumps(calls),
+        )
+
     # 7. The node trigger: no member or load trigger, the cut at 4000 m (the split distance here), and the node's sim
     # speed held at 0.5. Every partition of more than two members gets a "node" bridge, and the scrap in this one goes.
     bench.record(
@@ -495,14 +526,8 @@ def run(bench) -> None:
     # Make the second grid a logical child first, then complete all three links.
     child = spawn(bench, 40_000 + 2600 + 50, player["identityId"], static=False)
 
-    def link(action):
-        return bench.cluster.node(
-            NODE,
-            f"/test-bridge-group?parent={ship}&child={child}&action={action}",
-            "POST",
-        )
-
-    linked = link("logical")
+    linked = link(ship, child, "logical")
+    bench.check("a physical subset cannot be removed", not linked["whole"])
     bench.check(
         "vanilla trash leaves a logical child in place",
         linked["logical"] == 2 and linked["present"] and not linked["marked"],
@@ -512,7 +537,7 @@ def run(bench) -> None:
         "Hangar refuses a partial logical group",
         ship not in slots(bench, ship)["moves"],
     )
-    link("attach")
+    link(ship, child, "attach")
     listed = _poll(
         lambda: ship in slots(bench, ship)["moves"]
         or child in slots(bench, ship)["moves"],
@@ -536,7 +561,7 @@ def run(bench) -> None:
     velocity(0.2, 0)
     bench.check("a child moving at 0.2 m/s protects the group", omitted())
     velocity(0, 0)
-    link("detach")
+    link(ship, child, "detach")
     bench.check(
         "the original ship is offered again after a fresh search",
         bool(_poll(lambda: ship in slots(bench, ship)["moves"], 12, 0.5)),
@@ -562,6 +587,12 @@ def run(bench) -> None:
         )
 
     bench.check("the moving player ship cannot be cut", bool(_poll(protected, 6, 0.5)))
+    outside = [spawn(bench, x, None) for x in (120_000, 120_050)]
+    link(*outside, "gear")
+    bench.check(
+        "outside-world removal closes the whole physical group",
+        link(*outside, "outside")["closed"],
+    )
     bench.exercised(
         grids=grids,
         removedSeconds=removed_after,

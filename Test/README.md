@@ -92,10 +92,12 @@ CometWorks/grid-backups checkout as its argument it loads Grid Backups, turns `b
 copy of each removed grid; without one it checks that `bridge.needsBackup` keeps the grid.
 The scenario checks that player moves default to off, then enables `bridge.movePlayers`. It tests
 sleeping priority, a newly linked subgrid during vanilla trash removal, and a group that starts
-moving or rotating after the node lists it.
+moving or rotating after the node lists it. It also checks the connector and landing gear link
+layouts, the IDs passed together to the removal hook, and removal outside the world bounds.
 Run `python Test/run_suite.py P2-BRIDGE-FRAGMENTS` with the Earth fixture to check grounded fragments in
-a compact partition. A damaged fragment and a decoy with a single battery qualify even without a cut.
-A lone battery, an intact drone and a detached rotor head stay off the list.
+a compact partition. The damaged fragment and decoy require both `bridge.movePlayers` and
+`bridge.moveFragments`. A lone battery and an intact drone stay off the list. A damaged grid with
+a loose rotor head qualifies only after the reattachment grace expires.
 
 The suite deploys a cluster from an unpacked **release package** (the `ClusterForLinux-<version>`
 that `Build/release.sh` produces), joins headless clients to it, and asserts against structured

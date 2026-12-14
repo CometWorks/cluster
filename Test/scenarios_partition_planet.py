@@ -306,6 +306,14 @@ def p2_bridge_fragments(bench) -> None:
         bool(overloaded) and not offers(),
     )
     bench.cluster.handover_config({"bridge.movePlayers": "true"})
+    # No off-cut pickups with ordinary player moves alone. Wait for a new report.
+    age = (compact()["bridge"])["overloadedS"]
+    refreshed = _poll(lambda: (compact()["bridge"])["overloadedS"] >= age + 2, 10)
+    bench.check(
+        "a deliberate decoy and a scratched grid need a separate opt-in",
+        bool(refreshed) and not offers(),
+    )
+    bench.cluster.handover_config({"bridge.moveFragments": "true"})
     _poll(lambda: {fragment, damaged} <= set(offers()), 25)
     selected = offers()
     report = (compact() or {}).get("bridge") or {}
@@ -319,6 +327,14 @@ def p2_bridge_fragments(bench) -> None:
         set(selected) == {fragment, damaged},
         json.dumps(selected),
     )
+    bench.cluster.handover_config({"cleanup.looseHeadGraceSeconds": "2"})
+    bench.check(
+        "a detached head becomes eligible after its grace",
+        bool(_poll(lambda: loose in offers(), 12)),
+    )
+    bench.cluster.handover_config({"bridge.moveFragments": "false"})
+    bench.check("disabling off-cut pickups withdraws all fragment offers", not offers())
+    bench.cluster.handover_config({"bridge.moveFragments": "true"})
     bench.check("the grids remain in the world for Hangar", bool(compact()))
     bench.cluster.handover_config({"bridge.cleanup": "false"})
     bench.check("cleanup off withdraws the offer", not offers())

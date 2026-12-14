@@ -49,6 +49,17 @@ internal static class GridCostRoutes
                                 a.Physics.RigidBody.Deactivate();
                                 b.Physics.RigidBody.Activate();
                                 break;
+                            case "connector":
+                            case "gear":
+                                // Reproduce the membership created by a connector or landing gear lock.
+                                groups.CreateLink(GridLinkTypeEnum.Physical, child, a, b);
+                                if (action == "connector")
+                                    groups.CreateLink(GridLinkTypeEnum.Logical, child, a, b);
+                                break;
+                            case "outside":
+                                MySessionComponentTrash.RemoveGrid(b, isOutsideWorldLimits: true);
+                                return (object)
+                                    new { closed = a.MarkedForClose && b.MarkedForClose };
                             case "logical":
                                 b.MarkAsTrash();
                                 groups.CreateLink(GridLinkTypeEnum.Logical, child, a, b);
@@ -71,6 +82,10 @@ internal static class GridCostRoutes
                             present = !a.MarkedForClose && !b.MarkedForClose,
                             marked = b.MarkedAsTrash,
                             logical = groups.Logical.GetGroupNodes(a).Count,
+                            physical = groups.Physical.GetGroupNodes(a).Count,
+                            mechanical = groups.Mechanical.GetGroupNodes(a).Count,
+                            whole = CleanupGroup.Whole(groups.Physical.GetGroupNodes(a)),
+                            hangar = CleanupGroup.ForHangar(groups.Physical.GetGroupNodes(a)),
                             moves = (
                                 AppDomain.CurrentDomain.GetData(MovesSlot) as Func<long[]>
                             )?.Invoke(),
