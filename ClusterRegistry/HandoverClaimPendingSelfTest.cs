@@ -48,7 +48,13 @@ internal static partial class SelfTest
                     Assert(scripted.Registry.Incomplete().Length == 0);
                     Assert(scripted.Count("source capture") == 2);
                     Assert(scripted.Count("source thaw") == 1);
-                    Assert(scripted.Count("target prepare-import") == 1);
+                    // SE-2221: the prepare rides in the import.
+                    Assert(scripted.Count("target prepare-import") == 0);
+                    Assert(
+                        scripted.Requests.Count(x =>
+                            x.Call == "target import" && x.Query["prepareBytes"] != null
+                        ) == 1
+                    );
                     Assert(scripted.Count("target commit") == 1);
                     Assert(scripted.Count("source release") == 1);
                     var captures = scripted
@@ -61,7 +67,7 @@ internal static partial class SelfTest
                 }
 
                 Assert(scripted.Count("source capture") == 1);
-                Assert(scripted.Count("target prepare-import") == 0);
+                Assert(scripted.Count("target import") == 0);
                 Assert(owner.Node == "source" && owner.Generation == generation);
                 Assert(scripted.Registry.Incomplete().Length == (thawStatus == 500 ? 1 : 0));
                 string exception = reports

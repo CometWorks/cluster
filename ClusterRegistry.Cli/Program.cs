@@ -12,7 +12,7 @@ internal static class Program
     private const string Usage = """
         Usage: ClusterRegistry.Cli [--url URL] [--timeout SECONDS] COMMAND
         Reads:     health | capabilities | status | plan | recovery-readiness | nodes
-                   | world-authority | partitions | snapshots | config | clients | bans | player-moderation
+                   | world-authority | partitions | partition-at X Y Z | snapshots | config | clients | bans | player-moderation
                    | lobby | lobby-site
                    | chat-history [--cursor N] [--limit M] | ship-storage-takes | artifacts | artifact ID
                    | events [--cursor N] [--limit M] | operations [--limit M] | operation ID
@@ -77,6 +77,7 @@ internal static class Program
         ("lobby-set {file}", "PUT /admin/v1/lobby", []),
         ("lobby-site", "GET /admin/v1/lobby/site", []),
         ("partitions", "GET /admin/v1/partitions", []),
+        ("partition-at 1 -2 3", "GET /admin/v1/partitions/at", []),
         ("offline-partitions", "GET /admin/v1/offline/partitions", []),
         ("offline-details {node} {partition}", "GET /admin/v1/offline/details", []),
         ("offline-cache", "GET /admin/v1/offline/cache", []),
@@ -311,6 +312,15 @@ internal static class Program
                 != "world-authority"
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "partitions"]).Command
                 != "partitions"
+            || CliOptions.Parse([
+                "--url",
+                "http://127.0.0.1:28016",
+                "partition-at",
+                "1.5",
+                "-2",
+                "3e3",
+            ])
+                is not { Command: "partitions/at", Query: "?x=1.5&y=-2&z=3000" }
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "snapshots"]).Command
                 != "snapshots"
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "config"])
@@ -628,6 +638,16 @@ internal static class Program
                 spares = null;
             double? drainTimeout = null;
             bool now = false;
+            double[]? position = null;
+            static double Coordinate(string raw) =>
+                double.TryParse(
+                    raw,
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double value
+                ) && double.IsFinite(value)
+                    ? value
+                    : throw new ArgumentException(Usage);
             var positional = new List<string>();
             for (int i = 0; i < args.Length; i++)
             {
@@ -775,6 +795,7 @@ internal static class Program
                             or "nodes"
                             or "world-authority"
                             or "partitions"
+                            or "partition-at"
                             or "snapshots"
                             or "rotation"
                             or "rotation-set"
@@ -978,6 +999,12 @@ internal static class Program
                     break;
                 case "lobby-site":
                     command = "lobby/site";
+                    break;
+                case "partition-at":
+                    if (positional.Count != 3)
+                        throw new ArgumentException(Usage);
+                    position = [.. positional.Select(Coordinate)];
+                    command = "partitions/at";
                     break;
                 case "offline-cache":
                     command = "offline/cache";
@@ -1241,6 +1268,14 @@ internal static class Program
                     ? [$"hours={oh.ToString("R", CultureInfo.InvariantCulture)}"]
                     : Array.Empty<string>(),
                 .. unthrottled ? new[] { "unthrottled=true" } : Array.Empty<string>(),
+                .. position is { } at
+                    ?
+                    [
+                        $"x={at[0].ToString("R", CultureInfo.InvariantCulture)}",
+                        $"y={at[1].ToString("R", CultureInfo.InvariantCulture)}",
+                        $"z={at[2].ToString("R", CultureInfo.InvariantCulture)}",
+                    ]
+                    : Array.Empty<string>(),
             ];
             return new CliOptions(
                 new Uri(baseUri.ToString().TrimEnd('/') + "/"),

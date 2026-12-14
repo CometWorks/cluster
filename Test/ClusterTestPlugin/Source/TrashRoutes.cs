@@ -8,7 +8,7 @@ internal static class TrashRoutes
 {
     public static void Register()
     {
-        // POST /trash-test-spawn?x=&y=&z=[&builtBy=][&static=][&blocks=][&spin=rad/s][&npc=true][&owner=identity id][&mesKey=true][&batteries=N][&charge=MWh][&batteriesOff=true][&encounter=id, -1 = new]
+        // POST /trash-test-spawn?x=&y=&z=[&builtBy=][&static=][&blocks=][&spin=rad/s][&npc=true][&owner=identity id][&cargoOwner=true][&mesKey=true][&batteries=N][&charge=MWh][&batteriesOff=true][&encounter=id, -1 = new]
         TestRoutes.Add(
             "POST",
             "/trash-test-spawn",
@@ -103,7 +103,11 @@ internal static class TrashRoutes
                             batteries,
                             charge,
                             batteriesOff,
-                            encounter
+                            encounter,
+                            cargoOwner: bool.TryParse(
+                                context.Request.QueryString["cargoOwner"],
+                                out bool cargoOwner
+                            ) && cargoOwner
                         )
                     )
                 );

@@ -62,6 +62,12 @@ public static class ClusterRuntime
     private static readonly HttpClient m_registryClient = ClusterHttp.Client(
         TimeSpan.FromSeconds(10)
     );
+
+    /// <summary>
+    /// SE-2221: the registry client the heartbeats keep warm. A call that waits on the registry inside a handover uses it, so
+    /// a node across the region link pays one round trip, not a TCP handshake as well.
+    /// </summary>
+    internal static HttpClient RegistryClient => m_registryClient;
     internal static readonly Guid ProcessInstance = Guid.NewGuid();
     internal static long RegistryNodeEpoch;
 
@@ -466,6 +472,12 @@ public static class ClusterRuntime
         m_isWorldAuthority && Volatile.Read(ref m_authorityFenced) == 0;
     public static bool IsAuthorityFenced => Volatile.Read(ref m_authorityFenced) != 0;
     public static long AuthorityGeneration { get; private set; }
+
+    private static long m_lobbyPartition;
+
+    /// <summary>SE-2413: the dedicated lobby partition as the last heartbeat answer named it, or 0. The Gateway refuses
+    /// its offline offer, so the offline sweep does not freeze and save it for nothing.</summary>
+    public static ulong LobbyPartition => (ulong)Interlocked.Read(ref m_lobbyPartition);
     public static bool HasAuthorityClock => m_clock.IsInitialized;
 
     /// <summary>The authority clock's last step, once - see ClusterClock.TakeStep.</summary>
@@ -688,8 +700,11 @@ public static class ClusterRuntime
         MyBankingSystemPatch.Install();
         MyStoreBlockPatch.Install();
         StorePaymentJournal.Install();
+        WaOutbox.Install(); // SE-2236: commands a stop journaled go out again
         MyContractPatch.Install();
         MyFactionCollectionPatch.Install();
+        EconomyStations.Install();
+        ResearchAuthority.Install();
         ReplicationServerPatch.ClusterAuthorityGeneration = () => AuthorityGeneration;
         WorldAuthorityCheckpointPatch.Install();
         AuthorizeRegistryClient(m_registryClient);
@@ -719,6 +734,7 @@ public static class ClusterRuntime
         MyMultiplayerServerBaseSeams.ClusterAdjustUpdateTime = vanilla =>
             MyTimeSpan.FromMilliseconds(ClusterMilliseconds(vanilla.Milliseconds));
         MySessionSeams.ClusterAdjustElapsedGameTime = SessionClockPatch.Postfix;
+        MySessionSeams.ClusterHoldSimulation = () => m_persistence?.SimulationHeld() == true;
         // The control server binds BEFORE registration (Orchestration §4.2): it must stay responsive
         // through any registration failure, so a Failed node is diagnosable from one /cluster/node-state
         // probe instead of from a wedged half-dead process. Routes needing the partition services answer
@@ -727,7 +743,10 @@ public static class ClusterRuntime
         m_control.Start(port);
         ConfigureNetworkIds();
         if (IsClustered)
+        {
             PluginServices.Start();
+            StartSharedStore();
+        }
         if (
             !string.IsNullOrWhiteSpace(
                 Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
@@ -749,7 +768,9 @@ public static class ClusterRuntime
         IgcDeliveryService.Install();
         ClusterModChannelService.Install();
         PcuLedgerService.Install();
+        SafeZoneLedgerService.Install();
         RespawnCooldownService.Install();
+        ResumedClientRespawn.Install();
         ShipStorageService.Install();
         AdminSafeZones.Install();
         PromotionService.Install();
@@ -869,6 +890,53 @@ public static class ClusterRuntime
         }
     }
 
+    /// <summary>
+    /// SE-2282: where the launcher announces a storage service (CLUSTER_STORAGE), plugins' SharedStore
+    /// calls go to it through <see cref="StorageClient"/>, from every host. Without the variable the
+    /// SDK keeps its file backend on CLUSTER_SHARED_ROOT.
+    /// </summary>
+    private static void StartSharedStore()
+    {
+        string endpoint = Environment.GetEnvironmentVariable(
+            PluginSdk.Storage.PluginStorage.StorageServiceVariable
+        );
+        if (string.IsNullOrWhiteSpace(endpoint))
+            return;
+        string token = Environment.GetEnvironmentVariable("CLUSTER_STORAGE_TOKEN");
+        StorageClient client = StorageClient.Parse(
+            endpoint,
+            string.IsNullOrWhiteSpace(token) ? RegistryToken : token,
+            Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? "node",
+            line => LogNodeLine("[ClusterPlugin] " + line)
+        );
+        if (client == null || !PluginSdk.Storage.PluginStorage.RegisterStoreProvider(client))
+        {
+            client?.Dispose();
+            LogNodeLine(
+                "[ClusterPlugin] ERROR: shared store not started (CLUSTER_STORAGE=\""
+                    + endpoint
+                    + "\"); plugins' storage calls answer Unavailable"
+            );
+            return;
+        }
+        s_sharedStore = client;
+        if (RegistryNodeEpoch != 0)
+            IdentifySharedStore(RegistryNodeEpoch);
+        LogNodeLine("[ClusterPlugin] shared store: storage service at " + endpoint);
+    }
+
+    private static StorageClient s_sharedStore;
+
+    /// <summary>SE-2446: the storage service checks the writes of this node epoch against the Registry.</summary>
+    internal static void IdentifySharedStore(long epoch) =>
+        s_sharedStore?.IdentifyAs(
+            Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? "node",
+            epoch
+        );
+
+    /// <summary>SE-2446: a fenced node stores nothing more; its plugins' calls answer Unavailable.</summary>
+    internal static void FenceSharedStore(string reason) => s_sharedStore?.Fence(reason);
+
     /// <summary>The join token this node presents to the registry.</summary>
     internal static string RegistryToken =>
         Environment.GetEnvironmentVariable("CLUSTER_JOIN_TOKEN_CURRENT")
@@ -945,6 +1013,7 @@ public static class ClusterRuntime
                     endpoint
                 );
                 RegistryNodeEpoch = registration.RootElement.GetProperty("Epoch").GetInt64();
+                IdentifySharedStore(RegistryNodeEpoch);
                 HostStore = HostStoreFrom(
                     registration.RootElement,
                     Environment.GetEnvironmentVariable("CLUSTER_DATA_ROOT")
@@ -1025,7 +1094,8 @@ public static class ClusterRuntime
                                 false
                             )
                         ),
-                    () => RegistryUnreachable
+                    () => RegistryUnreachable,
+                    backgroundPrefetch: true // SE-2193
                 );
                 ReplicationNetworkIdGeneratorPatch.Factory = () => generator;
                 NetworkIds = generator;
@@ -1083,6 +1153,15 @@ public static class ClusterRuntime
                             Epoch = epoch,
                             Ownerships = Array.Empty<object>(),
                             Liveness = true,
+                            // SE-2509: the frame too, so the Registry's stall clock reads the game thread from any
+                            // heartbeat that gets through. Only the persistence heartbeat carried it, and that one
+                            // can sit in a request timeout through a link-loss return or miss the one heartbeat
+                            // that leaks through a cut; the stall branch then took a live region node for stalled.
+                            // Only once the session is Ready: during the world load the counter sits at 0, and a
+                            // load over the 90 s stall kill got every node of the live world declared Dead.
+                            SimulationFrame = MySession.Static is { Ready: true } session
+                                ? session.GameplayFrameCounter
+                                : -1,
                             LocalSendMilliseconds = clockSend,
                             Serving = IsServing,
                             AccessLobby = AdminSafeZones.AccessLobby,
@@ -1147,6 +1226,16 @@ public static class ClusterRuntime
                             + SecretRedactor.Redact(exception.Message)
                     );
                 }
+                Interlocked.Exchange(
+                    ref m_lobbyPartition,
+                    heartbeat.RootElement.TryGetProperty(
+                        "LobbyPartition",
+                        out JsonElement lobbyPartition
+                    )
+                    && lobbyPartition.ValueKind == JsonValueKind.Number
+                        ? (long)lobbyPartition.GetUInt64()
+                        : 0
+                );
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AccountingClock",
@@ -1194,6 +1283,31 @@ public static class ClusterRuntime
                     && waGateway.ValueKind == JsonValueKind.String
                 )
                     GlobalCommandJournal.GatewaySeen(waGateway.GetString());
+                // SE-2197: the Registry's link-loss window for this node; its node links hold clients that long.
+                DirectTransportNodeLinkPatch.LinkLossHoldSeconds =
+                    heartbeat.RootElement.TryGetProperty(
+                        "LinkLossHoldSeconds",
+                        out JsonElement linkLoss
+                    )
+                    && linkLoss.ValueKind == JsonValueKind.Number
+                        ? linkLoss.GetDouble()
+                        : 0;
+                // SE-2326: the region host's nodes catching up their voxel journal share its fetch budget.
+                VoxelJournalService.RegionFetchShare =
+                    heartbeat.RootElement.TryGetProperty("RegionFetchShare", out JsonElement share)
+                    && share.ValueKind == JsonValueKind.Number
+                        ? Math.Max(1, share.GetInt32())
+                        : 1;
+                // A region host's window (0 on the main host), parsed once: its nodes cap their voxel journal fetches
+                // (SE-2326), and the World Authority keeps their online players that long (SE-2310).
+                OnlinePlayersService.RegionHoldSeconds = VoxelJournalService.RegionHostHoldSeconds =
+                    heartbeat.RootElement.TryGetProperty(
+                        "RegionHostHoldSeconds",
+                        out JsonElement regionHold
+                    )
+                    && regionHold.ValueKind == JsonValueKind.Number
+                        ? regionHold.GetDouble()
+                        : 0;
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AuthorityMilliseconds",
@@ -1235,7 +1349,8 @@ public static class ClusterRuntime
                 );
             }
             // SE-2096: a late heartbeat is a late lease renewal and, during a swap, a node that does not hold its commands.
-            if (beat.ElapsedMilliseconds >= 2000)
+            // SE-2192: a remote node's heartbeat takes a round trip more.
+            if (beat.ElapsedMilliseconds >= 2000 + LinkRtt.Milliseconds)
                 Console.WriteLine(
                     "[ClusterPlugin] heartbeat_slow ms="
                         + beat.ElapsedMilliseconds
@@ -1501,6 +1616,9 @@ public static class ClusterRuntime
             ControlEndpoint = AdvertisedControlEndpoint(),
             // SE-2094: the Gateway refuses a build it cannot run next to.
             Compatibility = ClusterProtocol.Compatibility.Own,
+            // SE-2502: the bundle this process runs, so a WA swap is not made onto a standby that Host is about to
+            // restart onto another one.
+            DeploymentRevision = NodeProcessIdentity.Revision,
         };
         using StringContent content = new StringContent(
             JsonSerializer.Serialize(request),
@@ -1686,6 +1804,7 @@ public static class ClusterRuntime
         {
             if (m_partitions.Tick())
                 RequestGatewayPass();
+            PartitionPhysics.Update(m_partitions);
         }
         catch (Exception exception)
         {
@@ -1756,6 +1875,7 @@ public static class ClusterRuntime
         if (IsClustered)
             ClientDiagnostics.Update();
         GridListCommand.Update();
+        LobbyCommand.Update();
         AdminMenuService.Update();
         JumpObstacleService.Update();
         WatchGameThreadExit();
@@ -1792,6 +1912,8 @@ public static class ClusterRuntime
         ContractLedger.Update();
         StationContractOffers.Update();
         MyFactionCollectionPatch.Update();
+        EconomyStations.Update();
+        ResearchAuthority.Update();
         PositionRegistryService.Update();
         OfflinePartitionService.Update(); // T-0193: the World Authority's offline table poll and player wake pass
         NpcCensusService.Update(); // #1354: the cluster-wide NPC census, polled every 5 s
@@ -1806,12 +1928,14 @@ public static class ClusterRuntime
         if (IsClustered && IsServing && !IsWorldAuthority)
         {
             UnvisitedNpcSweeper.Update(m_partitions, m_persistence); // #1354: unvisited/gap NPC removal; npc.sweepSeconds (default 60, 0 = off)
+            BridgeCleanup.Update(m_partitions, m_persistence); // SE-2484: bridge grids of overloaded partitions; bridge.removeSeconds (default 60, 0 = off)
             WreckageCleaner.Update(m_partitions, m_persistence); // #1390: small cheap wreckage; cleanup.wreckSeconds (default 0 = off)
             BotShipCleaner.Update(m_partitions, m_persistence); // SE-1316: ships bots left, after each backup; cleanup.botShips (default off)
             DropContainerRemovalService.Update(m_partitions, m_persistence); // #1391: drops with no removal deadline get vanilla's
         }
         GroupPoolScrubber.Update(); // T-0147, drops pooled grid groups that pin closed grids; CLUSTER_GROUP_SCRUB_SECONDS (default 60)
         ClientChildRepair.Update(); // T-0225, re-sends block child replicables a client lacks; CLUSTER_CHILD_REPAIR_SECONDS (default 5)
+        VoxelRegionService.Update(); // SE-2534, edited planet regions for clients with OctahedronMod
         ClientLayerRefresh.Update(); // T-0300, early update-layer refresh on motion (CLUSTER_LAYER_REFRESH_METERS, default 500) and partition import
         ClusterControlServer.SweepFinishedTransfers(); // T-0147, drops payloads of finished handovers; CLUSTER_TRANSFER_PAYLOAD_SECONDS (default 600)
         // Measurement only, one ratio read per tick while an import is recovering. See ImportRecoveryProbe.
@@ -1825,6 +1949,7 @@ public static class ClusterRuntime
         IgcEndpointRegistryService.Update();
         IgcDeliveryService.Update();
         PcuLedgerService.Update();
+        SafeZoneLedgerService.Update();
         RespawnCooldownService.Update();
         ShipStorageService.Update();
         AdminSafeZones.Update();

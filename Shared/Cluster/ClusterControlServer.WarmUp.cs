@@ -44,7 +44,6 @@ internal sealed partial class ClusterControlServer
     private static void WarmUpThread()
     {
         Stopwatch wall = Stopwatch.StartNew();
-        StagePlan plan = new StagePlan { Workers = 1 };
         try
         {
             MyObjectBuilder_CubeGrid grid = WarmUpGrid();
@@ -63,91 +62,43 @@ internal sealed partial class ClusterControlServer
             );
             PartitionSaveFile.Parsed save = PartitionSaveFile.Read(file);
             PartitionSaveFile.ValidateEnvelope(save, ulong.MaxValue, 1);
-            MyObjectBuilder_EntityBase[] entities = PartitionSaveFile.DeserializeEntities(
+            // SE-2611: the same dry run the round-trip sweep uses; one worker and a 60 s limit on it, as before, so a
+            // stuck warm-up holds the serial update no longer than it did.
+            DryRunResult result = DryRunImport(
                 save.Body,
-                save.EntityCount
+                save.EntityCount,
+                save.PartitionId,
+                1,
+                activate: false,
+                keepBuilders: false,
+                stageTimeoutSeconds: 60
             );
-            double deserializeMs = wall.Elapsed.TotalMilliseconds;
-            ImportRoundTrip.PreparedSource prepared = ImportRoundTrip.PrepareSource(entities);
-
-            StagedEntity slot = new StagedEntity { Builder = entities[0] };
-            plan.Staged.Add(slot);
-            plan.Pending = 1;
-            Invoke(() =>
-            {
-                ForceSerialUpdate(plan);
-                return 0;
-            });
-            StartBuilders(plan.Staged, plan);
-            if (!plan.Done.Wait(TimeSpan.FromSeconds(60)))
-                throw new TimeoutException("warm-up worker did not finish within 60 s");
-            if (slot.Error != null)
-                throw slot.Error;
-            double stageMs = slot.InitMs;
-
-            // Game thread, one short frame: the builder of the dormant copy (what CollectImportedState
-            // does for a real import), then the copy is discarded without ever being registered.
-            MyObjectBuilder_EntityBase imported = Invoke(() =>
-            {
-                try
-                {
-                    MyEntity entity = slot.Entity;
-                    return entity == null
-                        ? null
-                        : (MyObjectBuilder_EntityBase)entity.GetObjectBuilder(false);
-                }
-                finally
-                {
-                    DiscardDormant(slot);
-                    ReleaseSerialUpdate(plan);
-                }
-            });
-            Stopwatch compare = Stopwatch.StartNew();
-            List<string> residuals =
-                imported == null
-                    ? new List<string> { "no dormant entity" }
-                    : ImportRoundTrip.ResidualsAgainstPrepared(prepared, new[] { imported });
             Log(
                 "import warm-up done deserializeMs="
-                    + F(deserializeMs)
+                    + F(result.DeserializeMs)
                     + " stageInitMs="
-                    + F(stageMs)
+                    + F(result.StageMs)
                     + " compareMs="
-                    + F(compare.Elapsed.TotalMilliseconds)
+                    + F(result.CompareMs)
                     + " residuals="
-                    + residuals.Count
+                    + result.Residuals.Count
                     + " totalWallMs="
                     + F(wall.Elapsed.TotalMilliseconds)
             );
             // CH 2026-10-08 10:08: residuals=N alone hides WHICH fields differ; the monitor compares this shape per boot
             // with the recorded one (cluster-regression regression/warmup_shape.py).
-            List<string> shape = ImportRoundTrip.ResidualShape(residuals, out string shapeHash);
             Log(
                 "import warm-up residual shape="
-                    + shapeHash
+                    + result.ShapeHash
                     + " fields="
-                    + shape.Count
+                    + result.Shape.Count
                     + " ["
-                    + string.Join(" | ", shape)
+                    + string.Join(" | ", result.Shape)
                     + "]"
             );
         }
         catch (Exception e)
         {
-            try
-            {
-                Invoke(() =>
-                {
-                    foreach (StagedEntity slot in plan.Staged)
-                        DiscardDormant(slot);
-                    ReleaseSerialUpdate(plan);
-                    return 0;
-                });
-            }
-            catch (Exception cleanup)
-            {
-                Log("import warm-up cleanup failed: " + cleanup.Message);
-            }
             Log(
                 "import warm-up failed after "
                     + F(wall.Elapsed.TotalMilliseconds)

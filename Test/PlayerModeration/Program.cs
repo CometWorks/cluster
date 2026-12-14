@@ -229,6 +229,12 @@ string Access(int level, DateTimeOffset expiry, ulong user = 7) =>
 var expires = DateTimeOffset.UtcNow.AddMinutes(1);
 GlobalStateChannel.SetAccess("$gateway", Access(4, expires));
 Check(Entries().Single().Level == 4, "Discord role overlays manual level");
+// The player loads on or moves to another node, whose vanilla promotion event reports the leased level back.
+GlobalStateChannel.Report(
+    "node-b",
+    JsonSerializer.Serialize(new PromotionService.PromotionReport("node-b", [new(7, 4)]))
+);
+Check(Entries().Single().Level == 4, "A node echoing the leased level keeps it");
 Refused(() => Set(7, 2, Entries().Single().Revision));
 var leasedSave = PromotionService.PersistedRecord();
 GlobalStateChannel.SetAccess("$gateway", Access(0, expires));
@@ -263,6 +269,20 @@ GlobalStateChannel.SetAccess("$gateway", Access(4, expires, 99));
 Check(PromotionService.Forget(99), "Forget clears the Discord overlay");
 PromotionService.ExpireAccess(expires);
 Check(!Entries().Any(entry => entry.SteamId == 99), "Expiry cannot recreate a forgotten promotion");
+
+// A player banned from Discord or unlinked loses the leased level even after a node echoed it: the echo is the
+// lease's own effect, never the player's manual role, so revocation must not restore it.
+GlobalStateChannel.SetAccess("$gateway", Access(4, expires, 12));
+GlobalStateChannel.Report(
+    "node-b",
+    JsonSerializer.Serialize(new PromotionService.PromotionReport("node-b", [new(12, 4)]))
+);
+GlobalStateChannel.SetAccess("$gateway", Access(0, expires));
+PromotionService.Update();
+Check(
+    !Entries().Any(entry => entry.SteamId == 12) && !MySession.Static.PromotedUsers.ContainsKey(12),
+    "Revoked entitlement demotes a player whose node echoed the leased level"
+);
 
 // players.defaultRole: online players with no entry get the role once; explicit roles, None included, win.
 ClusterRuntime.LocalMilliseconds += 1000;

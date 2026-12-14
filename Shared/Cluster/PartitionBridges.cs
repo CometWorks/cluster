@@ -12,17 +12,33 @@ namespace ClusterPlugin;
 /// most that distance, and the members of one atomic group (attached grids) form one vertex, as they move and
 /// split together. A bridge set is a minimum vertex cut between the two heaviest cores: the heaviest vertex
 /// (<c>s</c>) against each of the <see cref="Candidates"/> heaviest vertices out of its reach (<c>t</c>), by
-/// max flow with unit vertex capacities, given up past <see cref="MaxCut"/> vertices. Of the cuts found, the
+/// max flow with weighted vertex capacities, given up past <see cref="MaxCut"/> vertices. Of the cuts found, the
 /// one that sheds the most per removed vertex wins: the lighter side of the split, in members for an
 /// oversized partition (the member cap is what keeps it whole) and in measured cost otherwise. That keeps a
 /// one-grid cut that frees four scraps from beating the two drones that free a whole second base (SE-2456,
 /// Moon partition 153666: CCP LRD 5 and CCP LRD 11 at 4000 m).
 ///
-/// Cost: O(N^2) gap tests to build the graph and at most Candidates x (MaxCut + 1) breadth-first searches.
+/// SE-2484: the cut is kind-aware. Each vertex is <see cref="CutKind.Remove"/> (abandoned, ownerless and NPC grids the
+/// cleanup may remove), <see cref="CutKind.MoveUnpowered"/> or <see cref="CutKind.Move"/> (player ships for Hangar), or
+/// <see cref="CutKind.Fixed"/> (kept, seated, controlled, mid-handover, a player near: never cut); a group takes its
+/// strictest member's kind. Try removals alone, then allow unpowered player ships, then allow all movable ships.
+/// Each search considers at most MaxCut groups per cut. Both kinds of player ships go to the Hangar.
+/// Without a kind function every vertex is Remove: the SE-2483 search.
+///
+/// Cost: O(N^2) gap tests to build the graph and up to three bounded flow searches per candidate.
 /// PartitionManager runs it only for overloaded partitions and at most every partition.bridgeSeconds.
 /// </summary>
 internal static class PartitionBridges
 {
+    /// <summary>SE-2484: what the cleanup under load may do with a member, strictest last.</summary>
+    internal enum CutKind
+    {
+        Remove,
+        MoveUnpowered,
+        Move,
+        Fixed,
+    }
+
     /// <summary>How many far heavy vertices are tried as the second core.</summary>
     internal const int Candidates = 8;
 
@@ -37,21 +53,28 @@ internal static class PartitionBridges
     /// <param name="Cores">The heaviest member of the two cores the cut separates; empty without a cut.</param>
     /// <param name="Keep">Members and summed cost of the heaviest core's side after the removal.</param>
     /// <param name="Shed">Members and summed cost of everything else outside the cut.</param>
+    /// <param name="Move">SE-2484: the members of <paramref name="Members"/> bound for Hangar, powered or unpowered,
+    /// sorted; the rest of the cut is Remove. Empty when the cut needs no player's grid.</param>
+    /// <param name="Unpowered">The subset of Move to offer first when Hangar takes one group per pass.</param>
     internal sealed record Result(
         long[] Members,
         long[] Cores,
         (int Members, double CostUs) Keep,
-        (int Members, double CostUs) Shed
+        (int Members, double CostUs) Shed,
+        long[] Move,
+        long[] Unpowered
     );
 
     /// <param name="members">The partition's present members.</param>
     /// <param name="costUs">Measured cost of a member, us/s; 0 when unknown.</param>
     /// <param name="byMembers">Score the split by member counts (oversized partition) instead of cost.</param>
+    /// <param name="kindOf">SE-2484: what may be done with a member; null = every member is Remove.</param>
     internal static Result Find(
         IReadOnlyList<PartitionMembership.Member> members,
         Func<long, double> costUs,
         double cutDistance,
-        bool byMembers
+        bool byMembers,
+        Func<long, CutKind> kindOf = null
     )
     {
         // Vertices: one per atomic group, or per member outside any.
@@ -72,6 +95,15 @@ internal static class PartitionBridges
             groups[v].Add(i);
         }
         int count = groups.Count;
+        CutKind[] kind = new CutKind[count];
+        if (kindOf != null)
+            for (int v = 0; v < count; v++)
+                foreach (int i in groups[v])
+                {
+                    CutKind k = kindOf(members[i].Id);
+                    if (k > kind[v])
+                        kind[v] = k;
+                }
         double[] cost = new double[count];
         int[] size = new int[count];
         long[] heaviestMember = new long[count];
@@ -116,15 +148,30 @@ internal static class PartitionBridges
                 members.Count - kept.Members - cut.Sum(v => size[v]),
                 cost.Sum() - kept.CostUs - cut.Sum(v => cost[v])
             );
+            long[] Ids(IEnumerable<int> vertices) =>
+                vertices
+                    .SelectMany(v => groups[v])
+                    .Select(i => members[i].Id)
+                    .OrderBy(x => x)
+                    .ToArray();
             return new Result(
-                cut.SelectMany(v => groups[v]).Select(i => members[i].Id).OrderBy(x => x).ToArray(),
+                Ids(cut),
                 t < 0 ? Array.Empty<long>() : new[] { heaviestMember[s], heaviestMember[t] },
                 kept,
-                shed
+                shed,
+                Ids(cut.Where(v => kind[v] is CutKind.MoveUnpowered or CutKind.Move)),
+                Ids(cut.Where(v => kind[v] == CutKind.MoveUnpowered))
             );
         }
 
-        Result none = new Result(Array.Empty<long>(), Array.Empty<long>(), (0, 0), (0, 0));
+        Result none = new Result(
+            Array.Empty<long>(),
+            Array.Empty<long>(),
+            (0, 0),
+            (0, 0),
+            Array.Empty<long>(),
+            Array.Empty<long>()
+        );
         if (count == 0)
             return none;
         // Equal weights (no cost measured): the vertex with the most neighbours is the denser core.
@@ -137,36 +184,75 @@ internal static class PartitionBridges
         int source = byWeight[0];
         if (Reach(source, new HashSet<int>(), adjacent).Count != count)
             return Split(new HashSet<int>(), source, -1); // not connected: it splits as it is
+        // SE-2484: a vertex next to every other one is no core, as nothing lies beyond it; it may be the cut itself (a
+        // scrap grid between two bases, heaviest for a moment after it appeared). The heaviest vertex with something
+        // out of its reach is the core.
+        source = Array.Find(byWeight, v => adjacent[v].Count < count - 1);
+        if (adjacent[source].Count == count - 1)
+            return none; // every vertex next to every other one
 
-        Result best = null;
-        double bestScore = 0;
-        foreach (
-            int sink in byWeight
-                .Where(v => v != source && !adjacent[source].Contains(v))
-                .Take(Candidates)
-        )
+        // Search all core pairs before relaxing the power requirement. A smaller cut
+        // through a powered ship can otherwise hide a viable cut through several wrecks.
+        return Best(CutKind.Remove) ?? Best(CutKind.MoveUnpowered) ?? Best(CutKind.Move) ?? none;
+
+        Result Best(CutKind allowed)
         {
-            HashSet<int> cut = MinCut(source, sink, adjacent);
-            if (cut == null)
-                continue;
-            Result found = Split(cut, source, sink);
-            double score =
-                (
-                    byMembers
-                        ? Math.Min(found.Keep.Members, found.Shed.Members)
-                        : Math.Min(found.Keep.CostUs, found.Shed.CostUs)
-                ) / cut.Count;
-            if (
-                best == null
-                || score > bestScore
-                || score == bestScore && found.Members.Length < best.Members.Length
+            if (!kind.Contains(allowed))
+                return null;
+            // For a core pair the three base-P digits count groups, powered moves
+            // and unpowered moves. No digit can carry within the group limit.
+            const int P = MaxCut + 1;
+            const int unit = P * P;
+            const int limit = MaxCut * (unit + P);
+            int[] capacity = kind.Select(k =>
+                    k > allowed
+                        ? Unbounded
+                        : k switch
+                        {
+                            CutKind.Remove => unit,
+                            CutKind.MoveUnpowered => unit + 1,
+                            CutKind.Move => unit + P,
+                            _ => Unbounded,
+                        }
+                )
+                .ToArray();
+            Result best = null;
+            double bestScore = 0;
+            int bestPowered = 0;
+            foreach (
+                int sink in byWeight
+                    .Where(v => v != source && !adjacent[source].Contains(v))
+                    .Take(Candidates)
             )
             {
-                best = found;
-                bestScore = score;
+                HashSet<int> cut = MinCut(source, sink, adjacent, capacity, limit);
+                if (cut == null || cut.Count > MaxCut)
+                    continue;
+                Result found = Split(cut, source, sink);
+                double score =
+                    (
+                        byMembers
+                            ? Math.Min(found.Keep.Members, found.Shed.Members)
+                            : Math.Min(found.Keep.CostUs, found.Shed.CostUs)
+                    ) / cut.Count;
+                int powered = cut.Count(v => kind[v] == CutKind.Move);
+                if (
+                    best == null
+                    || score > bestScore
+                    || score == bestScore
+                        && (
+                            powered < bestPowered
+                            || powered == bestPowered && found.Members.Length < best.Members.Length
+                        )
+                )
+                {
+                    best = found;
+                    bestScore = score;
+                    bestPowered = powered;
+                }
             }
+            return best;
         }
-        return best ?? none;
     }
 
     /// <summary>The vertices reachable from <paramref name="start"/> without entering <paramref name="removed"/>.</summary>
@@ -182,15 +268,23 @@ internal static class PartitionBridges
         return seen;
     }
 
+    private const int Unbounded = int.MaxValue / 2;
+
     /// <summary>
-    /// Minimum vertex cut between two non-adjacent vertices, null when it has more than <see cref="MaxCut"/>.
-    /// Each vertex v is split into in (2v) and out (2v+1) joined by capacity 1; links are out-to-in both ways
-    /// with unbounded capacity. Every augmenting path then carries one unit, so plain BFS augmentation
-    /// (Edmonds-Karp) stops after at most MaxCut + 1 searches.
+    /// Minimum-capacity vertex cut between two non-adjacent vertices, null when its capacity is over
+    /// <paramref name="limit"/>. Each vertex v is split into in (2v) and out (2v+1) joined by its capacity (s and t
+    /// unbounded); links are out-to-in both ways with unbounded capacity. Every BFS augmentation (Edmonds-Karp)
+    /// carries at least 1, so it stops after at most limit + 1 searches; a path through uncuttable vertices only
+    /// carries an unbounded amount and ends it at once.
     /// </summary>
-    private static HashSet<int> MinCut(int s, int t, HashSet<int>[] adjacent)
+    private static HashSet<int> MinCut(
+        int s,
+        int t,
+        HashSet<int>[] adjacent,
+        int[] vertexCapacity,
+        long limit
+    )
     {
-        const int Unbounded = int.MaxValue / 2;
         int nodes = adjacent.Length * 2;
         List<int> to = new List<int>(),
             capacity = new List<int>();
@@ -208,14 +302,15 @@ internal static class PartitionBridges
         }
         for (int v = 0; v < adjacent.Length; v++)
         {
-            Edge(2 * v, 2 * v + 1, v == s || v == t ? Unbounded : 1);
+            Edge(2 * v, 2 * v + 1, v == s || v == t ? Unbounded : vertexCapacity[v]);
             foreach (int w in adjacent[v])
                 Edge(2 * v + 1, 2 * w, Unbounded);
         }
         int source = 2 * s + 1,
             sink = 2 * t;
         int[] via = new int[nodes];
-        for (int flow = 0; ; flow++)
+        long flow = 0;
+        while (true)
         {
             for (int n = 0; n < nodes; n++)
                 via[n] = -1;
@@ -234,12 +329,16 @@ internal static class PartitionBridges
             }
             if (via[sink] == -1)
                 break;
-            if (flow == MaxCut)
+            int bottleneck = Unbounded;
+            for (int n = sink; n != source; n = to[via[n] ^ 1])
+                bottleneck = Math.Min(bottleneck, capacity[via[n]]);
+            flow += bottleneck;
+            if (flow > limit)
                 return null;
             for (int n = sink; n != source; n = to[via[n] ^ 1])
             {
-                capacity[via[n]] -= 1;
-                capacity[via[n] ^ 1] += 1;
+                capacity[via[n]] -= bottleneck;
+                capacity[via[n] ^ 1] += bottleneck;
             }
         }
         // The cut: vertices whose in-node the residual graph reaches from the source and whose out-node it does not.

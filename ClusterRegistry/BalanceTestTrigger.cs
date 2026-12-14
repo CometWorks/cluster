@@ -119,9 +119,7 @@ internal sealed partial class DirectGateway
         string? pause =
             _automaticSuspended ? "automatic handovers are suspended (nothing would carry the pin)"
             : _registry?.RecoveryPending() == true ? "partitions are still unowned or recovering"
-            : _registry?.RotationInFlight(TimeSpan.FromSeconds(RotationSettlingSeconds)) == true
-            || DrainingNodes().Length != 0
-                ? "node rotation in flight"
+            : RotationCause() is { } rotation ? $"{RotationPause} ({rotation})"
             : null;
         HashSet<ulong> routed =
         [

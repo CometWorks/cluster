@@ -34,7 +34,8 @@ jobs:
   model:
     needs: list
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Both suites can exceed 20 minutes even when every configuration passes.
+    timeout-minutes: ${{ (matrix.model == 'WaLedger' || matrix.model == 'RegionLinkLoss') && 45 || 20 }}
     strategy:
       fail-fast: false
       matrix:

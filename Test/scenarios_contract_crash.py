@@ -110,7 +110,10 @@ def p3_con_settle_crash(bench) -> None:
         )
         _restart(bench, node, partition)
         restored = _node_line(
-            bench, node, f"contract_settle_restored id={contract} kind=Finish", 120
+            bench,
+            node,
+            f"contract_settle_(restored|recovered) id={contract} kind=Finish",
+            120,
         )
         bench.check(
             f"{label}: the restarted {node} restored the journaled settlement",
@@ -390,10 +393,107 @@ def p3_con_courier_rollback(bench) -> None:
     )
 
 
+def p3_con_settle_async_crash(bench) -> None:
+    """SE-2209 - an async Finish whose admission arrives before its transition journaled the payments, and the node dies
+    right then: the restarted node still pays the reward and the collateral, once.
+
+    The test plugin holds the game thread 12 s after the settlement was queued (a slow disk under the journal's
+    fsync), longer than the 10 s that 24411081 waited for the journal, and kills node-1 as the World Authority's
+    admission arrives. 0.3.62 sent the settlement at once and 24411081 after 10 s, so the WA admitted it during the
+    hold, node-1 died with no payment journaled, and nobody paid. Now the settlement is queued only when the
+    transition ended, so the payments are on disk when the admission comes.
+    """
+    bench.start_cluster()
+    bench.quiesce()
+    bench.cluster.post("/automatic/pause")
+    ledger = _Ledger(bench)
+    suffix = random.randrange(10**6)
+    poster = _identity(bench, f"se2209-poster-{suffix}")
+    acceptor = _identity(bench, f"se2209-acceptor-{suffix}")
+    paid = {poster: ledger.balance(poster), acceptor: ledger.balance(acceptor)}
+    bench.record("start-balances", paid)
+    try:
+        _, block, partition = _block_grid(bench, ledger, poster, 893000)
+        contract = ledger.post("node-1", block)
+        ledger.accept("node-1", contract, acceptor, block)
+        paid[poster] -= REWARD
+        paid[acceptor] -= COLLATERAL
+        ledger.wait_balance(
+            "accepted: the acceptor paid the collateral", acceptor, paid[acceptor]
+        )
+        ledger.wait_listed(
+            "accept: every node lists the contract", contract, acceptor, True
+        )
+        node = next(
+            row["Node"]
+            for row in bench.cluster.get("/registry/partitions")
+            if int(row["Partition"]) == partition
+        )
+        _capture(bench, node, partition)
+        ledger.node(node, "/test-hold-settle-transition?ms=12000", "POST")
+        ledger.node(
+            node,
+            "/test-drop-command-responses?subsystem=contracts&count=1&kill=1",
+            "POST",
+        )
+        answer = _try(
+            lambda: ledger.node(
+                node, f"/contract-test-finish-custom?contract={contract}", "POST"
+            )
+        )
+        process = bench.cluster.processes.get(node)
+        died = _poll(
+            lambda: process is not None and process.poll() is not None or None, 60
+        )
+        _require(
+            bench,
+            f"{node} died as the admission arrived",
+            died is not None,
+            str(answer),
+        )
+        journaled = _lines(bench, node, r"contract_settle_leg|store payment .*settle=")
+        bench.record(
+            "before-restart", {"answer": answer, "journaledLines": journaled[-3:]}
+        )
+        _restart(bench, node, partition)
+        paid[acceptor] += REWARD + COLLATERAL
+        ledger.wait_balance(
+            f"after the restart the acceptor got the reward and the collateral ({paid[acceptor]})",
+            acceptor,
+            paid[acceptor],
+        )
+        time.sleep(20)
+        bench.check(
+            "the acceptor was paid once",
+            ledger.balance(acceptor) == paid[acceptor],
+            f"balance {ledger.balance(acceptor)}, expected {paid[acceptor]}",
+        )
+        recovered = _node_line(
+            bench, node, f"contract_settle_recovered id={contract} kind=Finish", 30
+        )
+        bench.check(
+            "[INFO] the restarted node asked the WA again under the same operation",
+            True,
+            recovered or "",
+        )
+    finally:
+        _try(lambda: bench.cluster.post("/automatic/resume"))
+    bench.exercised(
+        block=block,
+        contract=contract,
+        hold="12 s after the settlement was queued, killed at the admission",
+    )
+
+
 SCENARIOS_CONTRACT_CRASH = {
     "P3-CON-SETTLE-CRASH": (
         p3_con_settle_crash,
         "SE-2334: a Finish the WA admitted before the node died is paid once after its restart",
+        "3",
+    ),
+    "P3-CON-SETTLE-ASYNC-CRASH": (
+        p3_con_settle_async_crash,
+        "SE-2209: an async Finish admitted before its payments were journaled is paid once after the node dies",
         "3",
     ),
     "P3-CON-COURIER-ROLLBACK": (

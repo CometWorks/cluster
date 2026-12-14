@@ -261,7 +261,13 @@ def check() -> dict:
         warnings.append("no /dev/dri render node: set CLUSTER_TEST_RENDER=0; screenshot scenarios are deferred")
     drivers = vulkan_devices()
     info["vulkanDrivers"] = drivers
-    if software_only_vulkan(drivers):
+    if software_only_vulkan(drivers) and not HOST.render:
+        # CLUSTER_TEST_RENDER=0 starts every client with --no-render, which draws nothing. On the
+        # GPU-less sdx VMs (llvmpipe only) such a client reaches the menu and starts its Remote API
+        # (SE-2489), so a software-only loader is no reason to refuse the host.
+        warnings.append("the Vulkan loader offers only software drivers " + ", ".join(drivers)
+                        + "; fine while CLUSTER_TEST_RENDER=0, never render on this host (T-0199)")
+    elif software_only_vulkan(drivers):
         # A FAILURE, not a warning: a client that renders through lavapipe is not a slow client,
         # it is a client that crashes (T-0199, the null call inside libvulkan_lvp.so), and every
         # run it takes part in is a run whose failures have a second explanation.

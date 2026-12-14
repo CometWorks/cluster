@@ -85,6 +85,22 @@ internal sealed partial class GatewayRegistry
         ReleaseGoneRowsEnabled = true,
         ReleaseChecksArchive = true;
 
+    /// <summary>Self-test switch: serve dead holders' endpoints as before SE-2299, to earn the red.</summary>
+    internal static bool HideDeadHolderEndpoints = true;
+
+    /// <summary>
+    /// SE-2299: a served copy leaves out the endpoint of a holder the registry knows is dead. After a restore the save
+    /// rows still named the backup's hosts, and the new World Authority asked those dead peers for the global save
+    /// every 10 s; next to a running source cluster that reached the live one. Only the served copy changes: a holder
+    /// with no endpoint counts as usable on trust, so the stored rows keep theirs, and a holder that registers again
+    /// refreshes it and is served at once. Caller holds _lock.
+    /// </summary>
+    private void DropDeadEndpoint(Dictionary<string, string> endpoints, string holder)
+    {
+        if (HideDeadHolderEndpoints && HolderKnownDead(holder))
+            endpoints.Remove(holder);
+    }
+
     /// <summary>Self-test switch that restores the pre-T-0348 rule (only an Empty gone holder's files are servable), to earn the red.</summary>
     internal static bool ServeDeadGoneHolders = true;
 
@@ -179,6 +195,9 @@ internal sealed partial class GatewayRegistry
                         StringComparer.Ordinal
                     )
                 )[holder] = proxy;
+        foreach (string holder in copy.HolderEndpoints.Keys.ToArray())
+            if (copy.HolderProxies?.ContainsKey(holder) != true)
+                DropDeadEndpoint(copy.HolderEndpoints, holder);
         return copy;
     }
 

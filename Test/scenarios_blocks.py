@@ -24,6 +24,8 @@ comparison, then drives each block on the node that holds it now.
 * ``P3-BLK-04-RETRY`` - #1317: a ship storage Store, Order or Delete whose answer was lost leaves the node and the World
   Authority agreeing: a Store is undone at both (Unstore), an Order or Delete is retried under its operation id (the node
   self-test section).
+* ``P3-BLK-04-FROZEN`` - SE-2466: the Services terminal refuses to store a grid frozen for a handover, whose tee already
+  carries it to the target node (the node self-test section).
 * ``P3-BLK-04-ADMIN`` - #1316: a fetched take whose node never settles it is listed by the Gateway admin API, stranded
   after 10 min; an admin release lists the ship again (and it can be retrieved), an admin consume drops it, and a
   settle of a take that is not stranded yet or not the one held is refused;
@@ -1525,6 +1527,14 @@ def p3_blk_04_retry(bench) -> None:
     assert_node_sections(bench, "a lost ship storage answer leaves the node and the WA agreeing", "ship-storage-retry")
 
 
+def p3_blk_04_frozen(bench) -> None:
+    """SE-2466: the StoreRequest.Dispatch prefix lets a store of a grid that is not frozen run and refuses one of a
+    frozen grid, telling the caller; without it (the known positive inside the section) the frozen grid is stored and
+    closed while the handover carries it on."""
+    from scenarios_ext import assert_node_sections
+    assert_node_sections(bench, "a grid frozen for a handover is not stored", "ship-storage-frozen")
+
+
 STRANDED_AFTER = 600   # ShipStorageService.FetchedTakeReport
 
 
@@ -1633,6 +1643,7 @@ SCENARIOS_BLOCKS = {
     "P3-BLK-04": (p3_blk_04, "Services terminal ship storage across nodes", "3"),
     "P3-BLK-04-RACE": (p3_blk_04_race, "#1269: a lost or orphaned ship take is released", "1"),
     "P3-BLK-04-RETRY": (p3_blk_04_retry, "#1317: a lost ship storage answer leaves the node and the WA agreeing", "1"),
+    "P3-BLK-04-FROZEN": (p3_blk_04_frozen, "SE-2466: a grid frozen for a handover is not stored", "1"),
     "P3-BLK-04-ADMIN": (p3_blk_04_admin, "#1316: an admin releases or consumes a stranded ship take", "1"),
     "P3-BLK-04-DURABLE": (p3_blk_04_durable, "#1270: a ship storage answer waits for the global save; a WA kill neither "
                                              "loses nor duplicates the ship", "3"),

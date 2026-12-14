@@ -46,20 +46,26 @@ internal static partial class SelfTest
         return (save, outputs);
     }
 
-    /// <summary>Clock forward by <paramref name="span"/> in one step; every live node then heartbeats (its lease is renewed
-    /// before anything expires it), so the stores stay Serving.</summary>
+    /// <summary>Clock forward by <paramref name="span"/> in steps shorter than the 10 s TTL; every live node heartbeats
+    /// after each (its lease is renewed before it lapses: SE-2343 refuses a lapsed lease even before the sweep), so the
+    /// stores stay Serving.</summary>
     private static void Jump(NodeControlFixture f, TimeSpan span)
     {
-        f.Now += span;
-        foreach (
-            NodeRegistration row in f
-                .Registry.Nodes()
-                .Where(x =>
-                    x.State is NodeState.Active or NodeState.Closed
-                    && !x.Node.StartsWith("host:", StringComparison.Ordinal)
-                )
-        )
-            f.Heartbeat(row.Node);
+        string[] live = f
+            .Registry.Nodes()
+            .Where(x =>
+                x.State is NodeState.Active or NodeState.Closed
+                && !x.Node.StartsWith("host:", StringComparison.Ordinal)
+            )
+            .Select(x => x.Node)
+            .ToArray();
+        TimeSpan step = TimeSpan.FromSeconds(9);
+        for (TimeSpan left = span; left > TimeSpan.Zero; left -= step)
+        {
+            f.Now += left < step ? left : step;
+            foreach (string node in live)
+                f.Heartbeat(node);
+        }
     }
 
     private static JsonElement RetentionStatus(NodeControlFixture f) =>

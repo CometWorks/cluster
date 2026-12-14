@@ -304,6 +304,11 @@ internal static partial class SelfTest
             Assert(registry.ResolveAccessLobby(9) == null);
             Report(report with { Generation = 0 });
             Assert(registry.ResolveAccessLobby(9) == null);
+            // !lobby reads the same readiness: no landing from a stale report, the owner's landing from a fresh one.
+            Assert(registry.AccessLobbyLanding() == null);
+            Report(report);
+            Assert(registry.AccessLobbyLanding() is { X: 100, Y: 3, Z: 0 });
+            Report(report with { Generation = 0 });
             relay.Send(
                 RelayIpcType.JoinRequest,
                 9,

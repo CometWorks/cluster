@@ -103,20 +103,9 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
         {
-            if (_state.LobbyAnchor is not { } anchor || !WorldAuthorityLive())
+            if (ReadyLobbyLanding() is not { } ready)
                 return null;
-            ulong partition = LivePartition(anchor.Partition, anchor.GridId);
-            if (
-                !_state.Partitions.TryGetValue(partition, out var owner)
-                || owner.Node == null
-                || !_state.Nodes.TryGetValue(owner.Node, out var node)
-                || !LobbyNodeReady(node, anchor.GridId)
-                || node.AccessLobby?.Landing is not { } landing
-                || !double.IsFinite(landing.X)
-                || !double.IsFinite(landing.Y)
-                || !double.IsFinite(landing.Z)
-            )
-                return null;
+            var (anchor, partition, landing) = ready;
             try
             {
                 return (
@@ -131,6 +120,34 @@ internal sealed partial class GatewayRegistry
                 return null;
             }
         }
+    }
+
+    /// <summary>The landing the lobby station's owner reports, for an administrator's !lobby; null while the lobby is
+    /// not ready (no anchor, no live World Authority, or no fresh report from a serving owner).</summary>
+    internal Admin.LobbyPosition? AccessLobbyLanding()
+    {
+        lock (_lock)
+            return ReadyLobbyLanding()?.Landing;
+    }
+
+    // Under _lock.
+    private (Admin.LobbyAnchor Anchor, ulong Partition, Admin.LobbyPosition Landing)? ReadyLobbyLanding()
+    {
+        if (_state.LobbyAnchor is not { } anchor || !WorldAuthorityLive())
+            return null;
+        ulong partition = LivePartition(anchor.Partition, anchor.GridId);
+        if (
+            !_state.Partitions.TryGetValue(partition, out var owner)
+            || owner.Node == null
+            || !_state.Nodes.TryGetValue(owner.Node, out var node)
+            || !LobbyNodeReady(node, anchor.GridId)
+            || node.AccessLobby?.Landing is not { } landing
+            || !double.IsFinite(landing.X)
+            || !double.IsFinite(landing.Y)
+            || !double.IsFinite(landing.Z)
+        )
+            return null;
+        return (anchor, partition, landing);
     }
 
     internal bool CanHostAccessLobby(IPEndPoint endpoint, long grid)

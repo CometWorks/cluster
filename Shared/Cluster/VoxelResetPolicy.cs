@@ -267,7 +267,7 @@ internal sealed class VoxelEditLedger
             return JsonSerializer.Serialize(
                 new
                 {
-                    v = 1,
+                    v = 2,
                     edits = Plain(m_edits),
                     resets = Plain(m_resets),
                 }
@@ -293,6 +293,18 @@ internal sealed class VoxelEditLedger
         }
         Read("edits", ledger.m_edits);
         Read("resets", ledger.m_resets);
+        // Version 1 left the high leaves edited and wrote snapshots on replicas.
+        // Retry each old reset through the usual age and occupancy checks, once.
+        if (document.RootElement.GetProperty("v").GetInt32() == 1)
+        {
+            foreach (var (storage, resets) in ledger.m_resets)
+            {
+                var edits = Of(ledger.m_edits, storage);
+                foreach (var (cube, at) in resets)
+                    edits.TryAdd(cube, at);
+            }
+            ledger.m_dirty = true;
+        }
         return ledger;
     }
 }

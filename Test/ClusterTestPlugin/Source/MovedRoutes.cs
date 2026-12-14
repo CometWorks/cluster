@@ -1339,6 +1339,34 @@ internal static class MovedRoutes
                 return;
             }
         );
+        // SE-2477: the safe zone ledger as this node sees it: its own zones live, the others' and the offline ones merged
+        TestRoutes.Add(
+            "GET",
+            "/safe-zone-ledger",
+            (context, path) =>
+            {
+                string result = Invoke(() =>
+                    JsonSerializer.Serialize(
+                        new
+                        {
+                            local = SafeZoneLedgerService.Local(),
+                            remote = SafeZoneLedgerService
+                                .Remote()
+                                .Select(zone => new
+                                {
+                                    block = zone.Block,
+                                    owner = zone.Owner,
+                                    builder = zone.Builder,
+                                })
+                                .ToArray(),
+                            status = SafeZoneLedgerService.Status(),
+                        }
+                    )
+                );
+                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
+                return;
+            }
+        );
         TestRoutes.Add(
             "GET",
             "/pcu-test-status",
@@ -2887,6 +2915,29 @@ internal static class MovedRoutes
             }
         );
         TestRoutes.Add(
+            "POST",
+            "/voxel-test-register-delay",
+            (context, path) =>
+            {
+                int registerDelayMs = int.Parse(
+                    context.Request.QueryString["ms"]
+                        ?? throw new ArgumentException("Missing ms query parameter"),
+                    CultureInfo.InvariantCulture
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize(
+                            VoxelJournalService.ConfigureTestRegisterDelay(registerDelayMs)
+                        )
+                    )
+                );
+                return;
+            }
+        );
+        TestRoutes.Add(
             "GET",
             "/voxel-test-append-delay",
             (context, path) =>
@@ -2950,7 +3001,19 @@ internal static class MovedRoutes
                     200,
                     "application/json",
                     Encoding.UTF8.GetBytes(
-                        Invoke(() => VoxelTestWrite(storage, min, size, content, material))
+                        Invoke(() =>
+                            VoxelTestWrite(
+                                storage,
+                                min,
+                                size,
+                                content,
+                                material,
+                                int.Parse(
+                                    context.Request.QueryString["noise"] ?? "0",
+                                    CultureInfo.InvariantCulture
+                                )
+                            )
+                        )
                     )
                 );
                 return;
@@ -3406,8 +3469,42 @@ internal static class MovedRoutes
         );
         // SE-1167: keep a failing import's entities in the world for N seconds before the discard, so a test sees
         // what plugins do with them. Acts only while /debug/corrupt-import is armed, inside its perturbation, so
-        // a passing import is never delayed. POST ?seconds=N arms it (0 clears), GET reads it. The import answers
+        // a passing import is not delayed unless ?healthy=true asks for that too (SE-2237). POST ?seconds=N arms it (0 clears), GET reads it. The import answers
         // the gateway only after the hold, and the gateway gives it 10 s (DirectGateway._http.Timeout).
+        // SE-2199: POST ?on=true makes adopt-ready answer "not ready" until ?on=false (P2-FREEZE-REHANDOVER).
+        TestRoutes.Add(
+            "POST",
+            "/debug/hold-adopt",
+            (context, path) =>
+            {
+                bool on = context.Request.QueryString["on"] == "true";
+                ClusterSeams.HoldAdoptReady = on ? () => true : null;
+                Log("hold-adopt " + (on ? "armed" : "cleared"));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"on\":" + (on ? "true" : "false") + "}")
+                );
+            }
+        );
+        // SE-2199: POST ?on=true leaves tee-status unanswered until ?on=false (P2-REGION-DEAD-HANDOVER).
+        TestRoutes.Add(
+            "POST",
+            "/debug/hold-tee",
+            (context, path) =>
+            {
+                bool on = context.Request.QueryString["on"] == "true";
+                ClusterSeams.HoldTeeStatus = on ? () => true : null;
+                Log("hold-tee " + (on ? "armed" : "cleared"));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"on\":" + (on ? "true" : "false") + "}")
+                );
+            }
+        );
         TestRoutes.Add(
             "*",
             "/debug/hold-import",
@@ -3422,9 +3519,20 @@ internal static class MovedRoutes
                     if (seconds is < 0 or > 600)
                         throw new ArgumentOutOfRangeException(nameof(seconds));
                     m_holdImportMs = (int)(seconds * 1000);
+                    // SE-2237: ?healthy=true holds a passing import as well (cleared with seconds=0).
+                    m_holdHealthyImport =
+                        m_holdImportMs != 0 && context.Request.QueryString["healthy"] == "true";
+                    ArmImportGate();
                     Log(
                         "hold-import "
-                            + (m_holdImportMs == 0 ? "cleared" : "armed ms=" + m_holdImportMs)
+                            + (
+                                m_holdImportMs == 0
+                                    ? "cleared"
+                                    : "armed ms="
+                                        + m_holdImportMs
+                                        + " healthy="
+                                        + m_holdHealthyImport
+                            )
                     );
                 }
                 Write(

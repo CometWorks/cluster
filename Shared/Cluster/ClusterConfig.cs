@@ -19,6 +19,15 @@ public static class ClusterConfig
     private static readonly Dictionary<string, string> Defaults = new Dictionary<string, string>
     {
         ["tee.async"] = "false",
+        // SE-2192 (MultiRegion.md §10): the region link's round trip in ms that cross-host timeouts allow for (LinkRtt
+        // takes the larger of it and the measured one). 0 = the measured round trip alone. The Gateway copies the
+        // deployment's regionLink.rttMs here, and the value is cluster-wide: every node, main-host ones included, scales
+        // its timeouts by it and takes the async handover tee at 50 ms or more. A per-node value is a follow-up.
+        ["regionLink.rttMs"] = "0",
+        // SE-2192 (MultiRegion.md §9), read by the GATEWAY per handover: where the target gets the sector. direct = from
+        // the source node (capture-result); via-gateway = the gateway carries it, as before; auto = direct only when both
+        // nodes are on the same host and it is not the gateway's (DirectGateway.DirectFetch).
+        ["handover.fetch"] = "auto",
         ["import.entitiesPerFrame"] = "0",
         // §5 staged import: legacy = one game-thread frame as before; staged = deserialise and the
         // round-trip compare on the handler thread, entity Init on workers, one activate frame.
@@ -29,6 +38,12 @@ public static class ClusterConfig
         // writes statics that overlapping builds corrupt (SE-1230, SE-1231, SE-1313); N>1 overlaps them
         // as vanilla's parallel world load does (faster for big partitions, not safe for such code).
         ["import.stageWorkers"] = "1",
+        // SE-2331: how many staged builds of plain grids (only base-game code in their Init, see PlainBuild) may run
+        // at once, beside the one-at-a-time builds of everything else. Up to 1 = off: every build takes its turn.
+        ["import.stagePlainWorkers"] = "1",
+        // Harmony ids, comma separated, of plugins whose patches may run on several builders at once. Performance:
+        // its patch on MyCubeGrid.AddCubeBlock only invalidates a conveyor cache behind a reader-writer lock.
+        ["import.stagePlainTrusted"] = "Performance",
         // T-0392, staged only: 0 = activate every staged entity in ONE game-thread frame (as before);
         // N>0 = at most N per frame (whole physical groups: rotor/piston/connector/landing gear never
         // split, a larger group is one frame), then a final frame for partition adopt, the remaining
@@ -71,6 +86,10 @@ public static class ClusterConfig
         // 1.2-1.7 GB in a 100-trader soak; the one that grew to 67 GB froze the host. 0 = off.
         ["wa.heapDumpMb"] = "12288",
         ["wa.heapLimitMb"] = "16384",
+        // SE-2726: a full collection of the last this many seconds, the runtime's own or one the watch forced, gives the
+        // live heap the marks are checked against; only without one, or with one past a mark, is a collection forced
+        // (at most every 30 s). 0 = force one every 30 s while the counted heap is past a mark, as before.
+        ["wa.heapRecentSeconds"] = "300",
         // HandoverDelta.md: the gateway presyncs the partition onto the target before the freeze and
         // the capture carries a field-level patch. presync.enabled is read by the GATEWAY (same
         // document); the nodes read ttlSeconds (baseline / dormant-copy lifetime) and the applier
@@ -82,10 +101,17 @@ public static class ClusterConfig
         // SE-1525: a store trade finishes against the node's banking replica and settles with the World Authority in the
         // background. false: every trade waits on the game thread for the WA to approve its debit, as before.
         ["store.asyncPayments"] = "true",
+        // SE-2193: a regular node's banking, faction and identity changes are decided against its replicas and sent to the
+        // World Authority in the background, in order, so its game thread never waits a round trip for the WA (a node on
+        // a remote host pays 200 ms or more for each). false: the game thread waits for every such command, as before.
+        ["wa.asyncCommands"] = "true",
         // SE-1909: a player's contract reservation at the World Authority that its origin has neither confirmed nor
         // released this long no longer blocks the offer or counts against the contract limit. A later confirmation
         // still installs the contract if nobody else took the offer in the meantime.
         ["contracts.reservationSeconds"] = "900",
+        // SE-2499: how long the World Authority waits, once the node that asked for an admitted contract settlement is
+        // gone, before it hands the settlement to another node to replay.
+        ["contracts.orphanGraceSeconds"] = "30",
         // SE-1892: a station purchase of ore, ingots, components or ammo adds its items in one call, not one per unit.
         // false: vanilla's per-unit loop (a 78,063-ingot purchase was a 300-840 ms frame on the live cluster).
         ["store.batchPurchases"] = "true",
@@ -211,10 +237,27 @@ public static class ClusterConfig
         // us/s, members under 1 us/s left out); 0 = no list.
         ["partition.costTop"] = "10",
         // SE-2483: a partition over partition.oversizeMembers members or over this many measured sim-us/s gets a
-        // "bridge" in the partition report: the fewest members whose removal lets it split. 0 = the load trigger off.
+        // "bridge" in the partition report: the selected members whose removal lets it split. 0 = the load trigger off.
         ["partition.bridgeLoadUs"] = "300000",
         // SE-2483: how old a partition's bridge may get before it is computed again, seconds (tests: 1).
         ["partition.bridgeSeconds"] = "30",
+        // SE-2484 (BridgeCleanup), under load: a partition over partition.oversizeMembers or partition.bridgeLoadUs, or
+        // every partition of a node whose sim speed (a ~30 s mean) is under nodeSimSpeed (0 = never),
+        // tries removable grids (NPC, ownerless and removeFactions) first, then unpowered player ships, then other ships.
+        // Anchored player grids stay. Once a partition has been overloaded for triggerSeconds, the node removes
+        // the selected removable groups every removeSeconds (0 = never), at most removeMaxGroups a pass (0 = no limit), the
+        // longest unvisited first, each with a Grid Backups copy (needsBackup: none, no removal), and publishes the Move
+        // members in the CometWorks.Cluster.BridgeMoves.v1 slot. Never a grid with a player or viewed camera within
+        // playerRadius, seated, controlled, mid-handover or kept. cleanup = false: neither (the bridges stay in the report).
+        ["bridge.cleanup"] = "true",
+        ["bridge.triggerSeconds"] = "300",
+        ["bridge.nodeSimSpeed"] = "0.9",
+        ["bridge.removeSeconds"] = "60",
+        ["bridge.removeMaxGroups"] = "5",
+        ["bridge.playerRadius"] = "200",
+        // OAB (the abandoned ships' faction) and the wreck faction: non-default NPC factions the NPC sweep keeps.
+        ["bridge.removeFactions"] = "OAB,WRECKS",
+        ["bridge.needsBackup"] = "true",
         // T-0319: judge a non-atomic merge on the cores (PartitionMembership.CoresHold): two layouts whose
         // only contact is a piece band-attached to its own core (a traveller between groups) are not
         // merged, so the split rule never has to undo it seconds later. Touching and attached grids merge
@@ -224,6 +267,12 @@ public static class ClusterConfig
         // one topology transfer instead of a split (new id) and a merge (id retired) in the same pass. Takes effect only
         // on a registry that applies transfers (heartbeat TopologyTransfer). "false" restores the split and the merge.
         ["partition.transfer"] = "true",
+        // SE-2533: a fast partition (Trade Lanes, warp) gets a Havok world of its own, so the grids it leaves keep
+        // theirs instead of being re-added and woken by the game's reorders.
+        ["physics.partitionWorlds"] = "false",
+        // With physics.partitionWorlds, also split ordinary partitions that share a Havok world. Off: same-partition
+        // grids could end up in overlapping worlds that never merge, and member churn re-adds whole worlds.
+        ["physics.partitionOrdinaryWorlds"] = "false",
         // T-0339 (design C2): widen that transfer to a band. A piece may also go to a partition whose nearest member is
         // D <= gap < min(split distance, D + piece speed x transferBandSeconds, its gap to the rest of its source - D/3)
         // (speed = the largest member speed of the piece, physics, no direction). Needs partition.transfer (and a registry
@@ -376,6 +425,10 @@ public static class ClusterConfig
         // The bots of cleanup.botSteamIds are no visitors (SE-2481), here and for the unowned rule below.
         // The sweep runs every sweepSeconds; 0 = no removals (the census and its unvisited counts keep running).
         // unvisitedMinutes 0 = no NPC grid is removed (#1379; it used to mean "at once").
+        // A run number for EconomyStations: above the run the World Authority's world records, it drops every NPC
+        // trade station not yet built and lets vanilla place them again around the planets loaded now (a world whose
+        // planets came after its factions has deep-space stations only, ~1,000 km from anyone). 0 = never.
+        ["economy.regenerateStations"] = "0",
         ["npc.sweepSeconds"] = "60",
         ["npc.unvisitedMinutes"] = "30",
         ["npc.visitRadius"] = "auto",
@@ -468,6 +521,13 @@ public static class ClusterConfig
         // SE-2326: the same before the node serves (its startup catch-up): nothing plays on it yet, so larger slices
         // finish the replay sooner. A 27k-entry replay took 77 s of apply in 8 ms slices.
         ["voxel.applyCatchUpMs"] = "50",
+        // SE-2326: bytes per second on the wire (compressed) the voxel journal fetches of a REGION host may use in all,
+        // 0 = no cap; main host nodes fetch over loopback and are never capped. The host's nodes that are behind split it
+        // (the Registry counts them, RegionFetchShare), so one node starting alone uses all of it. 5 MiB/s is the
+        // journal total the multi-region rehearsal's start ran at with no loss (five nodes at 1 MiB/s, 6-10 MB/s on the
+        // tunnel in all); 12-27 MB/s lost 10-35%. A late-day live journal (3.4 GB, about 300 MB compressed) takes a lone
+        // starter about a minute. Read per fetch.
+        ["voxel.regionFetchBytesPerSecond"] = "5242880",
         // SE-2326: how long a node whose voxel replica is behind the World Authority (more than 64 entries, a storage not
         // drained yet, or an asteroid not loaded yet) holds back its recovery claims so a caught-up node takes them.
         // After this it claims anyway.
@@ -485,10 +545,17 @@ public static class ClusterConfig
         // compactEverySeconds > 0 runs it that often instead, for tests. A storage an active node holds back (it has not
         // reported applying the entries yet, for example while it catches up after a restart) is cut again every
         // compactRetrySeconds until its journal is down to the base or the next run starts. Read every second.
-        ["voxel.compactAt"] = "04:00",
+        ["voxel.compactAt"] = "04:30",
+        // The size limits are per storage. Zero disables either limit independently.
+        ["voxel.compactBytes"] = "67108864",
+        ["voxel.compactEntries"] = "5000",
         ["voxel.compactTimeZone"] = "Europe/Stockholm",
         ["voxel.compactEverySeconds"] = "0",
         ["voxel.compactRetrySeconds"] = "600",
+        // SE-2726, WORLD AUTHORITY: a daily run the WA missed (it was down at compactAt, as in the daily restart) starts
+        // this many seconds after the WA starts again. The time of the last run is kept in the WA's voxel folder
+        // (last-compaction). 0 = no catch-up, the missed run waits for the next day.
+        ["voxel.compactCatchUpSeconds"] = "600",
         ["voxelReset.enabled"] = "false",
         ["voxelReset.ageSeconds"] = "172800",
         ["voxelReset.gridMeters"] = "300",
@@ -515,6 +582,12 @@ public static class ClusterConfig
         // T-0368: how long a target waits for a carried asteroid it has not generated (or not caught up) yet
         // before it destroys the client's copy and streams its own. "0" restores the immediate fallback.
         ["handover.voxelCarryWaitSeconds"] = "10",
+        // SE-2534: clients running OctahedronMod keep their generated planets and get only the edited 16^3 regions
+        // within voxelRegions.range metres (0 = the world's sync distance), at most voxelRegions.bytesPerSecond each,
+        // instead of the whole saved storage on the reliable channel. "false" sends every client the vanilla payload.
+        ["voxelRegions.enabled"] = "true",
+        ["voxelRegions.range"] = "0",
+        ["voxelRegions.bytesPerSecond"] = "131072",
         // T-0388: a recovery that loads none of its saves' entities (all live elsewhere or stale) releases the empty
         // partition unowned once its empty Final is catalogued, and the registry reaps the row. "false" restores
         // holding it, unreported, until the node's drain releases it.
@@ -692,6 +765,7 @@ public static class ClusterConfig
     {
         ["import.mode"] = new[] { "legacy", "staged" },
         ["recovery.mode"] = new[] { "inline", "staged" },
+        ["handover.fetch"] = new[] { "auto", "direct", "via-gateway" },
         // T-0120. Without this entry Normalize() has no branch that accepts a word: the key is not a
         // list, not an enumeration, its default is not true/false, so every PUT falls through to the
         // integer branch and throws "expects a non-negative integer, got off". The knob would have
@@ -735,6 +809,8 @@ public static class ClusterConfig
         "cleanup.unownedVisitRadius",
         "cleanup.wreckAggressiveSimSpeed",
         "cleanup.wreckTouchMeters",
+        "bridge.nodeSimSpeed",
+        "bridge.playerRadius",
     };
 
     // #1379: comma lists of faction tags (letters, digits, '-' and '_'); order is kept, blanks dropped, empty allowed.
@@ -744,6 +820,15 @@ public static class ClusterConfig
         "npc.sweepKeepFactions",
         "cleanup.wreckCheapComponents",
         "cleanup.unownedStaticKeepBlocks",
+        "bridge.removeFactions",
+    };
+
+    // SE-2331: comma lists of Harmony ids (free text, they often hold dots); trimmed, blanks dropped, empty allowed.
+    // Without this set import.stagePlainTrusted fell through to the integer branch, its own default was refused and
+    // the node self-test and every read-back-and-PUT of a node's config failed.
+    private static readonly HashSet<string> HarmonyIds = new HashSet<string>
+    {
+        "import.stagePlainTrusted",
     };
 
     internal static string Normalize(string key, string value)
@@ -800,6 +885,14 @@ public static class ClusterConfig
             }
             return string.Join(",", tags);
         }
+        if (HarmonyIds.Contains(key))
+            return string.Join(
+                ",",
+                (value ?? string.Empty)
+                    .Split(',')
+                    .Select(id => id.Trim())
+                    .Where(id => id.Length > 0)
+            );
         if (Lists.TryGetValue(key, out string[] words))
         {
             List<string> items = new List<string>();

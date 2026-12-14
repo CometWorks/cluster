@@ -855,7 +855,6 @@ internal static partial class SelfTest
         RebalancePlan[] Plan(
             (PartitionReport Report, string Node)[] nodes,
             double age,
-            bool saturated,
             double clientResidence = 1800
         )
         {
@@ -873,7 +872,6 @@ internal static partial class SelfTest
                         age,
                         ResidenceSizeHeld(model, parts[id]),
                         parts[id].Clients.Length,
-                        saturated,
                         600,
                         clientResidence
                     ),
@@ -888,31 +886,16 @@ internal static partial class SelfTest
             plans.Any(p => p.Members.Any(m => clientBearing.Contains(m.Id)));
 
         // The rule itself.
+        Check(ResidenceHolds(601, true, 1, 600, 1800), "a client partition is held past 600 s");
+        Check(ResidenceHolds(60, false, 1, 600, 1800), "a small client partition is held");
+        Check(!ResidenceHolds(1801, true, 1, 600, 1800), "the client residence ends at 1800 s");
         Check(
-            ResidenceHolds(601, true, 1, false, 600, 1800),
-            "a client partition is held past 600 s"
-        );
-        Check(ResidenceHolds(60, false, 1, false, 600, 1800), "a small client partition is held");
-        Check(
-            !ResidenceHolds(1801, true, 1, false, 600, 1800),
-            "the client residence ends at 1800 s"
-        );
-        Check(
-            !ResidenceHolds(601, true, 1, true, 600, 1800),
-            "a saturated node sheds its client partitions"
-        );
-        Check(
-            ResidenceHolds(60, true, 1, true, 600, 1800),
-            "the size residence still holds on a saturated node"
-        );
-        Check(
-            !ResidenceHolds(601, true, 0, false, 600, 1800),
+            !ResidenceHolds(601, true, 0, 600, 1800),
             "a partition without clients keeps the 600 s rule"
         );
-        Check(!ResidenceHolds(null, true, 1, false, 600, 1800), "no recorded arrival, no hold");
+        Check(!ResidenceHolds(null, true, 1, 600, 1800), "no recorded arrival, no hold");
         Check(
-            ResidenceHolds(601, true, 1, false, 600, 0) == false
-                && ResidenceHolds(599, true, 1, false, 600, 0),
+            ResidenceHolds(601, true, 1, 600, 0) == false && ResidenceHolds(599, true, 1, 600, 0),
             "client residence 0 is the former rule"
         );
 
@@ -934,17 +917,13 @@ internal static partial class SelfTest
             $"control: unheld, the planner moves a pilot's partition (client deviation {d.WorstClientDeviation:F2}, plans {before.Length})"
         );
         Check(
-            MovesClients(Plan(live, 601, false, clientResidence: 0)),
+            MovesClients(Plan(live, 601, clientResidence: 0)),
             "former rule (client residence 0): 601 s after its move the pilot's partition moves again"
         );
-        Check(
-            !MovesClients(Plan(live, 601, false)),
-            "601 s after its move a pilot's partition stays"
-        );
-        Check(MovesClients(Plan(live, 601, true)), "on a saturated node it may still be shed");
-        Check(MovesClients(Plan(live, 1801, false)), "after 1800 s it may move again");
+        Check(!MovesClients(Plan(live, 601)), "601 s after its move a pilot's partition stays");
+        Check(MovesClients(Plan(live, 1801)), "after 1800 s it may move again");
         Console.WriteLine(
-            "balance-client-residence: pass (client moves held 600-1800 s after an arrival, saturated nodes exempt)"
+            "balance-client-residence: pass (client moves held 600-1800 s after an arrival)"
         );
     }
 
@@ -2143,13 +2122,7 @@ internal static partial class SelfTest
         );
 
         CostModel live = CostModel.Deployed();
-        // SE-2388's saturated-node rule postdates SE-1134 too: the pre-SE-1134 planner had none.
-        CostModel before = live with
-        {
-            SimRatioSustainSeconds = 0,
-            ClientMinGainPerLagSecond = 0,
-            SaturatedNodeLoad = 0,
-        };
+        CostModel before = live with { SimRatioSustainSeconds = 0, ClientMinGainPerLagSecond = 0 };
         // (a) Known positive: the pre-SE-1134 planner moves Alpha off node-0 on the one 0.78 sample (VOID otherwise).
         var dip = PaceRatioDipShape(0.78);
         RebalancePlan[] old = ChooseRebalancePlans(

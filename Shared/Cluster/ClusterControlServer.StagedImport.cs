@@ -71,6 +71,9 @@ internal sealed partial class ClusterControlServer
 
         /// <summary>SE-1313: the entity-event (un)registrations of a builder-thread Init, replayed on the game thread at activation.</summary>
         public List<Action> EntityEvents;
+
+        /// <summary>SE-2331: only base-game code runs in this build (PlainBuild), so it may overlap other plain builds.</summary>
+        public bool Plain;
     }
 
     internal sealed class StagePlan
@@ -78,6 +81,12 @@ internal sealed partial class ClusterControlServer
         public List<StagedEntity> Staged = new List<StagedEntity>();
         public List<MyObjectBuilder_EntityBase> Kept = new List<MyObjectBuilder_EntityBase>();
         public int Workers;
+
+        /// <summary>SE-2331 import.stagePlainWorkers: how many plain builds may run at once; up to 1 = no build is
+        /// treated as plain. PlainCount and SerialReasons say how the stage was split.</summary>
+        public int PlainWorkers;
+        public int PlainCount;
+        public string SerialReasons;
         public int Pending;
         public readonly ManualResetEventSlim Done = new ManualResetEventSlim(false);
         public bool SerialForced;
@@ -170,7 +179,11 @@ internal sealed partial class ClusterControlServer
                 )
                 : null;
         int workers = ClusterConfig.GetInt("import.stageWorkers");
-        StagePlan plan = new StagePlan { Workers = workers };
+        StagePlan plan = new StagePlan
+        {
+            Workers = workers,
+            PlainWorkers = ClusterConfig.GetInt("import.stagePlainWorkers"),
+        };
         bool begun = InvokePhase(
             "import_begin",
             transferId,
@@ -385,6 +398,17 @@ internal sealed partial class ClusterControlServer
                     + plan.Staged.Count
                     + " kept="
                     + plan.Kept.Count
+                    + (
+                        plan.PlainWorkers > 1
+                            ? " stagePlainWorkers="
+                                + plan.PlainWorkers
+                                + " stagePlain="
+                                + plan.PlainCount
+                                + " stageSerialWhy=\""
+                                + (plan.SerialReasons ?? "")
+                                + "\""
+                            : ""
+                    )
                     + " activatePerFrame="
                     + Math.Max(0, activatePerFrame)
                     + " activateSlices="
@@ -602,9 +626,85 @@ internal sealed partial class ClusterControlServer
     /// </summary>
     private static void StartBuilders(List<StagedEntity> slots, StagePlan plan)
     {
-        SemaphoreSlim gate = BuildGate(Math.Max(1, plan.Workers));
+        // SE-2331: plain builds overlap each other on a gate of their own; the rest keeps import.stageWorkers
+        List<StagedEntity> plain = slots.Where(slot => slot.Plain).ToList();
+        if (plain.Count > 0)
+        {
+            StartBuilders(plain, plan, PlainGate(plan.PlainWorkers), plan.PlainWorkers);
+            slots = slots.Where(slot => !slot.Plain).ToList();
+            if (slots.Count == 0)
+                return;
+        }
+        StartBuilders(slots, plan, BuildGate(Math.Max(1, plan.Workers)), Math.Max(1, plan.Workers));
+    }
+
+    private static SemaphoreSlim s_plainGate;
+    private static int s_plainGateSize;
+
+    /// <summary>SE-2331: the node's gate of import.stagePlainWorkers concurrent plain builds, like BuildGate.</summary>
+    private static SemaphoreSlim PlainGate(int size)
+    {
+        lock (s_buildGateLock)
+        {
+            if (s_plainGate == null || s_plainGateSize != size)
+            {
+                s_plainGate = new SemaphoreSlim(size, size);
+                s_plainGateSize = size;
+            }
+            return s_plainGate;
+        }
+    }
+
+    /// <summary>
+    /// SE-2331, game thread: marks the slots whose build may overlap other plain builds and notes why the
+    /// others may not (the three most common reasons). Nothing is plain with import.stagePlainWorkers up to 1.
+    /// </summary>
+    private static void ClassifyPlain(List<StagedEntity> slots, StagePlan plan)
+    {
+        if (plan.PlainWorkers <= 1 || plan.Workers <= 0 || slots.Count == 0)
+            return;
+        string stage;
+        var reasons = new Dictionary<string, int>();
+        try
+        {
+            stage = PlainBuild.StageReason();
+            if (stage == null)
+                foreach (StagedEntity slot in slots)
+                {
+                    string reason = PlainBuild.Reason(slot.Builder);
+                    slot.Plain = reason == null;
+                    if (reason != null)
+                        reasons[reason] = reasons.TryGetValue(reason, out int n) ? n + 1 : 1;
+                }
+        }
+        catch (Exception e)
+        {
+            // The check is an optimisation: when it fails, every build stays one at a time
+            foreach (StagedEntity slot in slots)
+                slot.Plain = false;
+            stage = "check failed: " + e.GetType().Name;
+        }
+        plan.PlainCount += slots.Count(slot => slot.Plain);
+        plan.SerialReasons =
+            stage
+            ?? string.Join(
+                "; ",
+                reasons
+                    .OrderByDescending(pair => pair.Value)
+                    .Take(3)
+                    .Select(pair => pair.Value + " x " + pair.Key)
+            );
+    }
+
+    private static void StartBuilders(
+        List<StagedEntity> slots,
+        StagePlan plan,
+        SemaphoreSlim gate,
+        int builders
+    )
+    {
         int next = -1;
-        for (int builder = Math.Min(Math.Max(1, plan.Workers), slots.Count); builder > 0; builder--)
+        for (int builder = Math.Min(builders, slots.Count); builder > 0; builder--)
             ParallelTasks.Parallel.Start(() =>
             {
                 for (int i; (i = Interlocked.Increment(ref next)) < slots.Count; )
