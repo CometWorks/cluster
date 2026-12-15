@@ -27,6 +27,8 @@ fixed ([SE-2338](https://tasks.cometworks.se/tasks/SE-2338)), and so is the seco
   `ClusterRegistry/AdminLobby.cs`: `KeepLobbyAwake`, `LobbyPartition`
 - `ClusterRegistry/GatewayRegistry.cs`: `ClaimRecoveries`, `Heartbeat`, `RegisterSave`,
   `ReleaseOwnership`, `ReleasePartition`, `ExpireLeases`, `RegisterNode`
+- `Docs/Gateway/GlobalLoadBalancing.md`, “Offline home joins”, and
+  `ClusterRegistry/JoinPlacement.cs` for the separate placement check below.
 - `ClusterRegistry/AccountingClock.cs`: `GatewayRegistry.AccountingClock`
 - `Shared/Cluster/PartitionPersistence.Offline.cs`: `BeginOffline`, `ProgressOffline`,
   `StartOfflinePost`, `FinishOffline`, `CloseOffline`, `AbortOffline`; `OfflineRefusal.cs`
@@ -128,7 +130,40 @@ not change, so F1, F2 and SE-2211 stood as they were. The rows dated 2026-12-09 
 | `NodeCrash`, `RegNodeLost`, `NodeRestart` | Process crash, the Registry releasing what the dead node owned, a new incarnation | `ExpireLeases`, `ReleaseOwnership`, `RegisterNode` |
 | `GatewayCrash` | The Gateway restarts; the load request was not flushed | `Persist` in `RequestOfflineLoad` |
 
+## Join placement
+
+`JoinPlacement.tla` checks three concurrent requests after host and heavy-node filtering.
+It models three eligible nodes. The registry replay checks member and node ID tie breakers
+when charge and partition count are equal.
+
+| State or action | Registry behavior | Code |
+| --- | --- | --- |
+| `Join`, `request`, `remaining` | Choose a destination or refresh the existing request | `RequestOfflineLoad`, `FreeOfflineTarget` |
+| `NoteJoin`, `Poll`, `waiting` | Either of two clients can renew its entry for row 1, even during a claim. Rows 2 and 3 have anonymous demand. | `NoteJoin`, `PendingHomeRecovery`, `ResolveClientRoute` |
+| `Tick` | Two ticks expire a request or client entry. Their last refresh times can differ. | `OfflineLoadRequestTtl`, `JoinCosts`, `SettleOfflineRows` |
+| `Claim`, `Fail`, `owner` | A claim keeps the request. Failure clears the owner. Only a fresh request still counts. | `ClaimRecoveries`, `ReleasePartition` |
+| `Heartbeat`, `online` | The first member heartbeat drops the offline row and its stored estimate | `Heartbeat`, `DropOfflineRow` |
+| `Report`, `reported` | The first measured cost replaces the member estimate. Client a appears in the first row's report and may also be waiting. | `JoinReports`, `JoinCosts`, `JoinWork` |
+| `Charge`, `Count` | Add the owner and pending loops separately | `FreeOfflineTarget` |
+
+`ChargedOnce` compares those two sums to one destination and an independently tabulated
+price per row. In units of 1,000 sim-us/s, row 1 starts at 30, falls to 3, 10 or 20 after
+the heartbeat depending on waiting clients, then costs 12 or 20 after the report.
+Row 2 starts cold at 19 and measures 42. Row 3 goes from 60 to 4 to 2.
+The model stops at the first report and leaves retry backoff and quarantine to the registry.
+
+CI checks both configurations for [SE-2774](https://tasks.cometworks.se/tasks/SE-2774).
+`JoinPlacement.cfg` keeps the registry's owner guard. `JoinDoubleCharge.cfg` sets
+`OmitOwnerGuard = TRUE` to simulate removing `owner.Node == null` from the pending loop in
+`FreeOfflineTarget`. After `Join` then `Claim`, both loops charge row 1 to the same node,
+totaling 60 instead of 30. CI requires this second run to violate `ChargedOnce`.
+
+On Linux with one TLC worker on December 14, 2026, the guarded run explored 8,126 distinct
+states. The negative control found the violation after 7 distinct states.
+
 ## Simplifications and assumptions
+
+The lifecycle model makes these assumptions.
 
 - One partition. Merges, splits and the geometry of the admission check are left out: the Registry
   may refuse any offer (`RegHandleOffer`'s third branch), which stands for a player near, remote
@@ -197,7 +232,7 @@ failures, demand, the choice to go offline, saves and the passing of time are no
 
 ## Runs
 
-All runs have 2 nodes, 1 offline transition, 1 load request and at most 1 failed load. On sdx3
+The lifecycle runs have 2 nodes, 1 offline transition, 1 load request and at most 1 failed load. On sdx3
 (Linux, 2 workers, 6 GB heap), 2026-12-09, against `main` at `75757008` with the SE-2338 and
 SE-2339 fixes:
 

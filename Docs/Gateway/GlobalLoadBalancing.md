@@ -285,3 +285,57 @@ recording through the region tier when `REGION_REPLAY` names its `grid.json` fil
 On live Octahedron (0.3.50) a balance migration moved the Kosher base (266k sim-us/s) onto local-node-4 at 174k. Co-location then pulled the four partitions that had been homed with it on local-node-6 after it within 30 s, at envelope gaps of 3300-3490 m. Node-4 went to 1.05M sim-us/s and its sim speed dropped to 0.85.
 
 Co-location now has a capacity guard ([SE-1558](https://tasks.cometworks.se/tasks/SE-1558)). When the home node's load plus every member of the component still to come over reaches `BalanceMinPeakLoad` (800k), a member stays on its node while its gap is at least the sync distance (3000 m). Inside the sync distance it co-locates as before, since that is the invariant. The home load is the higher of the smoothed load and the latest report, because the smoothed load lags an import. Nothing moves in place of a held member: the guard prefers leaving the group split across two nodes to moving more. The Gateway logs `Co-location held by the load floor` when the held set changes. `BalanceMinPeakLoad` 0 turns the guard off.
+
+## Offline home joins ([SE-2774](https://tasks.cometworks.se/tasks/SE-2774))
+
+The Gateway normally assigns an offline home to the eligible node with the fewest
+partitions. A fresh request counts as one partition before its node claims it.
+The next tie breaker, `ProjectedLoad`, counts members. A single station can have
+many clients and still count as just one partition.
+
+Set `CLUSTER_JOIN_RESERVATIONS=1` on a test Gateway to compare a different rule.
+For joins with no named destination, keep only nodes tied at the lowest total
+expected work. Even a difference of 1 sim-us/s decides placement. Partition
+count, member count and node ID break exact ties, in that order. Host preference,
+heavy node exclusions, approaches, radio and laser requests, recovery claims
+and migration policy stay the same.
+
+For each owned partition or pending request, use a positive simulation cost
+from the latest complete report (up to 15 seconds old). Otherwise use
+`LastSimLoadUs`, which the Gateway saves only when it creates the offline
+row, from a report subject to the same age limit. Any positive cost replaces
+the estimate of 1,000 sim-us/s per member (minimum one member). The saved
+cost can reflect an idle partition and fall well below that estimate.
+
+Reserve at least 10,000 sim-us/s per distinct client, including retries still
+waiting for their home. A fresh join request counts as at least one client
+even without a client ID. A pending load for another reason with no clients
+has no such floor, so the idle cost can understate its work. Both estimates
+are experimental. A claim takes over its request's charge. An unclaimed
+request expires after 60 seconds without a refresh.
+
+Each `NoteJoin` poll while the home is offline renews that client's entry
+for 60 seconds. Loading, disconnecting or giving up after a failed claim
+doesn't clear it early. The entry can still raise the client floor on an
+owned or requested partition. A client already in the report counts once.
+The Gateway charges nothing for a partition without an owner or a fresh request.
+The Gateway keeps `_waitingJoins` in memory only. A restart or failover can
+undercount waiting clients until they retry, appear in a report or reach the
+end of their original 60-second window.
+
+The first heartbeat with members removes the offline row and its stored cost.
+If that heartbeat precedes the next complete report, the Gateway uses the
+member and client estimates until it sees a measurement for the new owner.
+
+Run `dotnet run --project ClusterRegistry -- --self-test join-reservations` for
+a replay of the December 14 claim order. Before nodes 5 and 3 began serving,
+each of the other four regular nodes had recovered eight partitions with
+zero members. The deployed rule counts all eight. With all six nodes
+eligible, the next eleven joins went to nodes 5 and 3 in the same order
+as the original run.
+
+The replay uses the member counts the nodes loaded and approximates the
+heartbeat load between claims. Later reports supply client counts and
+simulation costs, including the prior costs for the warm replay. The peak
+is the largest sum of join costs on one node. The original logs lack
+the full eligibility sets. The Gateway now logs them under `join placement`.

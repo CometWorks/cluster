@@ -6,3 +6,5 @@ MainLateClockReply.cfg    OfflinePartitions.tla violates:NoLateRefusal       ci
 BranchFreshWindow.cfg     OfflinePartitions.tla violates:NoDoubleCredit      ci
 FixedWaRestart.cfg        OfflinePartitions.tla pass                         ci
 FixedGatewayRestart.cfg   OfflinePartitions.tla pass                         manual
+JoinPlacement.cfg         JoinPlacement.tla     pass                         ci
+JoinDoubleCharge.cfg      JoinPlacement.tla     violates:ChargedOnce         ci

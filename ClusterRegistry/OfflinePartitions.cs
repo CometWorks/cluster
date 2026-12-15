@@ -52,6 +52,10 @@ internal sealed class OfflinePartition
     /// <summary>How many times a directed load has claimed the row since it went offline.</summary>
     public int LoadClaims { get; set; }
 
+    /// <summary>Simulation cost in microseconds per second when the partition went offline. Zero uses the member estimate.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long LastSimLoadUs { get; set; }
+
     /// <summary>#1354: the NPC grids among the members at the freeze, for the NPC census (NpcCensus.cs).</summary>
     public NpcGrid[] Npc { get; set; } = [];
 
@@ -278,6 +282,14 @@ internal sealed partial class GatewayRegistry
                 Npc = request.Npc ?? [],
                 Encounters = request.Encounters,
                 Grids = request.Grids,
+                LastSimLoadUs =
+                    JoinReports
+                        ?.Invoke()
+                        .Where(x => x.Node == request.Node)
+                        .SelectMany(x => x.Report.Partitions)
+                        .FirstOrDefault(p => p.Id == request.Partition)
+                        ?.SimLoadUs
+                    ?? 0,
                 OfflineBy = request.Node,
                 OfflineAt = now,
                 OfflineGameFrame = request.OfflineGameFrame,
@@ -370,7 +382,7 @@ internal sealed partial class GatewayRegistry
     /// <summary>
     /// Demand for an offline partition: aim a directed load at <paramref name="node"/> (the node whose
     /// player or partition is approaching), or, when that one cannot take it or
-    /// none is named, at the serving regular node with the fewest partitions (<see cref="FreeOfflineTarget"/>).
+    /// none is named, at a serving regular node (<see cref="FreeOfflineTarget"/>).
     /// Radio/laser call-ups require their named caller node instead of falling back.
     /// Answers what happened; never throws for "not offline" - demand races the load.
     /// </summary>
@@ -394,7 +406,7 @@ internal sealed partial class GatewayRegistry
             string? target =
                 node != null && CanTakeOfflineLoad(node, now, draining) ? node
                 : callUp ? null
-                : FreeOfflineTarget(row, node, now, draining);
+                : FreeOfflineTarget(row, node, now, draining, reason == "join" && node == null);
             if (target == null)
                 return "no-target";
             // Deliberate call-ups race for one unsplittable partition. Keep the first live target
@@ -468,13 +480,15 @@ internal sealed partial class GatewayRegistry
     /// naming no node, a named node that cannot take it). A request that is still fresh keeps its target, so
     /// re-asserted demand does not re-aim a load its target is about to claim. Otherwise the serving node with
     /// the fewest partitions (directed loads on their way counted) on the host of the node that could not take
-    /// it, else on a host holding the save (a same-host read, T-0323), else anywhere. Caller holds _lock.
+    /// it, else on a host holding the save (a same-host read, T-0323), else anywhere. The join experiment
+    /// ranks those same candidates by expected simulation work first. Caller holds _lock.
     /// </summary>
     private string? FreeOfflineTarget(
         OfflinePartition row,
         string? unable,
         DateTimeOffset now,
-        IReadOnlyCollection<string> draining
+        IReadOnlyCollection<string> draining,
+        bool join
     )
     {
         if (
@@ -494,7 +508,14 @@ internal sealed partial class GatewayRegistry
         )
             eligible = light;
         if (eligible.Length < 2)
-            return eligible.FirstOrDefault()?.Node;
+        {
+            string? only = eligible.FirstOrDefault()?.Node;
+            if (join)
+                Console.WriteLine(
+                    $"join placement {row.Partition} sole candidate {only ?? "none"}"
+                );
+            return only;
+        }
         HashSet<string> hosts = new(StringComparer.OrdinalIgnoreCase);
         if (unable != null)
         {
@@ -515,9 +536,18 @@ internal sealed partial class GatewayRegistry
             _ => 0,
             StringComparer.Ordinal
         );
+        var cost = join && JoinReports != null ? JoinCosts(now, JoinReports()) : null;
+        var loads = cost == null ? null : partitions.Keys.ToDictionary(n => n, _ => 0L);
+        void Count(string node, ulong partition)
+        {
+            partitions[node]++;
+            if (cost != null)
+                loads![node] += cost(node, partition);
+        }
+
         foreach (PartitionOwnership owner in _state.Partitions.Values)
             if (owner.Node != null && partitions.ContainsKey(owner.Node))
-                partitions[owner.Node]++;
+                Count(owner.Node, owner.Partition);
         foreach (OfflinePartition other in _state.OfflinePartitions.Values)
             if (
                 other.LoadRequestedNode != null
@@ -527,7 +557,22 @@ internal sealed partial class GatewayRegistry
                 && _state.Partitions.TryGetValue(other.Partition, out PartitionOwnership? owner)
                 && owner.Node == null
             )
-                partitions[other.LoadRequestedNode]++;
+                Count(other.LoadRequestedNode, other.Partition);
+        if (join)
+            Console.WriteLine(
+                $"join placement {row.Partition} candidates (partitions/members/reserved-sim-us-per-second): "
+                    + string.Join(
+                        " ",
+                        eligible.Select(x =>
+                            $"{x.Node}={partitions[x.Node]}/{x.ProjectedLoad}/{loads?.GetValueOrDefault(x.Node).ToString() ?? "-"}"
+                        )
+                    )
+            );
+        if (loads != null)
+        {
+            long minimum = loads.Values.Min();
+            eligible = eligible.Where(x => loads[x.Node] == minimum).ToArray();
+        }
         return FewestPartitionsNode(
             eligible.Select(x => (x.Node, partitions[x.Node], x.ProjectedLoad))
         );
@@ -661,6 +706,9 @@ internal sealed partial class GatewayRegistry
     /// owner ever reporting members are ordinary partitions now.</summary>
     private void SettleOfflineRows(DateTimeOffset now)
     {
+        foreach (var (client, wait) in _waitingJoins)
+            if (wait.Until <= now)
+                _waitingJoins.Remove(client);
         foreach (OfflinePartition row in _state.OfflinePartitions.Values.ToArray())
         {
             if (IsRetired(row.Partition))
@@ -751,6 +799,7 @@ internal sealed partial class GatewayRegistry
             LoadRequestedAt = row.LoadRequestedAt,
             LoadReason = row.LoadReason,
             LoadClaims = row.LoadClaims,
+            LastSimLoadUs = row.LastSimLoadUs,
             Npc = row.Npc,
             Encounters = row.Encounters,
             Usage = OfflineUsage.Total(row.Grids),
