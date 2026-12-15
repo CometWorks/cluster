@@ -98,6 +98,8 @@ impl Traffic {
             queues.remove(&session);
         }
         drop(queues);
+        // Detach and link loss clear credit. AttachAck grants a fresh window, so a late
+        // refund from a failed or superseded session would inflate its replacement's credit.
         if failed || shared.owner(client).is_none_or(|o| o.session != session) {
             return None;
         }

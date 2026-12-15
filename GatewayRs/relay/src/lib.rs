@@ -312,6 +312,7 @@ impl Session {
             self.fail(reason, now, io);
             return;
         }
+        self.client_backlog.set_held(self.held(io), now);
         if let Some(link) = self.forwardable(io) {
             self.drain_client_backlog(link, now, io);
             if self.failed.is_some() {
@@ -323,10 +324,6 @@ impl Session {
         // A switch or a region hold can last seconds. Only the next live input is useful.
         if packet.unreliable() && packet.is_client_update() {
             return;
-        }
-        // Suspend the route timeout on a deliberate hold. Packet deadlines still run.
-        if self.held(io) {
-            self.client_backlog.refresh_age(now);
         }
         if let Err(packet) = self.client_backlog.try_enqueue(packet, now) && !packet.unreliable() {
             self.fail(Report::ClientOverflow, now, io);
@@ -349,6 +346,7 @@ impl Session {
     /// Drains the client backlog if forwarding is allowed now. The transport calls it after
     /// anything outside the session changes the condition: the pause, a link (re)connecting.
     pub fn poll_flush(&mut self, now: Instant, io: &mut impl Io) {
+        self.client_backlog.set_held(self.held(io), now);
         if self.failed.is_none() && !self.client_backlog.is_empty()
             && let Some(link) = self.forwardable(io)
         {
@@ -472,10 +470,6 @@ impl Session {
         // `bufferServer` is still set and clears the flag in a second update, so a node packet
         // between the two was enqueued and then stranded by an update that carried no flush.
         if update.flush_server || !self.buffer_server {
-            if self.server_backlog.stalled(now) {
-                self.reliable_stalled(now, io);
-                return;
-            }
             while let Some((at, packet)) = self.server_backlog.pop() {
                 if packet.unreliable() && now.saturating_duration_since(at) >= backlog::STATE_AGE {
                     if let Some(link) = self.link {
@@ -523,16 +517,13 @@ impl Session {
         // it. A joining client sends its login and then waits, so nothing refreshed the age and a
         // join admitted under the boot pause was reported expired 10 s after its login
         // (2026-10-01 23:44:48), two seconds before the resume that would have attached it.
-        if self.held(io) {
-            self.client_backlog.refresh_age(now);
-        } else if self.client_backlog.is_expired(now) {
+        self.client_backlog.set_held(self.held(io), now);
+        if self.client_backlog.is_expired(now) {
             self.report(io, Report::Expired, Event::BacklogExpired, now);
         }
-        if self.server_backlog.stalled(now)
-            || (self.held(io) && self.client_backlog.stalled(now))
-            || self
-                .reliable_backlog_started
-                .is_some_and(|started| now.saturating_duration_since(started) >= self.limits.ack_backlog_limit)
+        if self
+            .reliable_backlog_started
+            .is_some_and(|started| now.saturating_duration_since(started) >= self.limits.ack_backlog_limit)
         {
             self.reliable_stalled(now, io);
         } else if silence_limit.is_some_and(|limit| now.saturating_duration_since(self.last_client_activity) >= limit) {

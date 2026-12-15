@@ -1,6 +1,6 @@
 //! `BoundedPacketQueue` from DirectGateway.cs: a FIFO bounded in bytes (payload + 2 per packet)
 //! and in the age of its oldest packet. Enqueue refuses when either bound would be exceeded;
-//! `refresh_age` restarts the clock (a deliberate hold is exempt from the age bound).
+//! a deliberate hold suspends age checks but never changes unreliable arrival times.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -16,6 +16,7 @@ pub const RELIABLE_AGE: Duration = Duration::from_secs(10);
 pub struct Backlog {
     packets: VecDeque<(Instant, Packet)>,
     oldest_reliable: Option<Instant>,
+    held: bool,
     maximum_bytes: usize,
     maximum_age: Option<Duration>,
     bytes: usize,
@@ -24,18 +25,27 @@ pub struct Backlog {
 
 impl Backlog {
     pub fn new(maximum_bytes: usize, maximum_age: Option<Duration>) -> Self {
-        Self { oldest_reliable: None, packets: VecDeque::new(), maximum_bytes, maximum_age, bytes: 0, started: None }
+        Self { held: false, oldest_reliable: None, packets: VecDeque::new(), maximum_bytes, maximum_age, bytes: 0, started: None }
     }
 
     fn size(packet: &Packet) -> usize {
         packet.payload.len() + 2
     }
 
-    pub fn refresh_age(&mut self, now: Instant) {
-        self.started = Some(now);
+    pub fn set_held(&mut self, held: bool, now: Instant) {
+        if self.held && !held {
+            self.started = Some(now);
+            if self.oldest_reliable.is_some() {
+                self.oldest_reliable = Some(now);
+            }
+        }
+        self.held = held;
     }
 
     fn too_old(&self, now: Instant) -> bool {
+        if self.held {
+            return false;
+        }
         match (self.maximum_age, self.started) {
             (Some(age), Some(started)) => !self.packets.is_empty() && now.saturating_duration_since(started) > age,
             _ => false,
@@ -60,7 +70,7 @@ impl Backlog {
     }
 
     pub fn stalled(&self, now: Instant) -> bool {
-        self.oldest_reliable.is_some_and(|at| now.saturating_duration_since(at) >= RELIABLE_AGE)
+        !self.held && self.oldest_reliable.is_some_and(|at| now.saturating_duration_since(at) >= RELIABLE_AGE)
     }
 
     // Both callers drain the entire queue in one pass.
@@ -121,7 +131,8 @@ mod tests {
         assert_eq!(queue.bytes(), 10);
         assert!(!queue.is_expired(start + Duration::from_millis(900)));
         assert!(queue.is_expired(start + Duration::from_millis(1100)));
-        queue.refresh_age(start + Duration::from_millis(1100));
+        queue.set_held(true, start + Duration::from_millis(1100));
+        queue.set_held(false, start + Duration::from_millis(1100));
         assert!(!queue.is_expired(start + Duration::from_millis(1200)));
         assert_eq!(queue.pop().map(|(_, p)| p.payload.len()), Some(3));
         assert_eq!(queue.bytes(), 5);

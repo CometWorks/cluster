@@ -827,7 +827,6 @@ impl<A: SteamApi> SteamWorker<A> {
         };
         let Some(mut pending) = self.take_pending(current) else { return };
         let (user, session) = (pending.client_id, pending.session);
-        pending.gone |= pending.packets.iter().any(|(at, p)| p.timed_reliable() && now.saturating_duration_since(*at) >= relay::backlog::RELIABLE_AGE);
         let hold = answer.decision == "hold" && !pending.gone;
         match answer.decision.as_str() {
             "accept" if pending.gone || self.clients.contains_key(&user) => {
@@ -1068,11 +1067,17 @@ impl<A: SteamApi> SteamWorker<A> {
         let mut control = [0u8; 10];
         control[0..2].copy_from_slice(&1u16.to_le_bytes());
         control[2..10].copy_from_slice(&server_id.to_le_bytes());
-        // Through the client's relay Io, so a stabilized link numbers it in turn with the rest.
-        self.with_client(user, |_, io| relay::Io::send_to_client(io, user, Packet { channel: 0, delivery: Delivery::ReliableOrdered, payload: control.to_vec() }));
-        if !self.force_disconnects.iter().any(|(_, pending, _)| *pending == user) {
-            self.force_disconnects.push((now + FORCE_RECONNECT_DELAY, user, session));
+        if self.force_disconnects.iter().any(|(_, pending, _)| *pending == user) {
+            return;
         }
+        // One host-left notification must get past a failed gameplay queue, still numbered.
+        let ms = self.stabilizer.ms(now);
+        let Stabilizer { engine, delivered, .. } = &mut self.stabilizer;
+        let mut tx = SteamTx { api: &mut self.api, counters: &mut self.counters, queued: None, delivered };
+        if !engine.try_send(user, &control, false, 0, ms, &mut tx) {
+            stabilizer::Transport::send(&mut tx, user, &control, true, 0);
+        }
+        self.force_disconnects.push((now + FORCE_RECONNECT_DELAY, user, session));
     }
 
     // ---------------------------------------------------------------- commands

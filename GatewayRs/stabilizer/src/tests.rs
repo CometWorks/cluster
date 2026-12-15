@@ -494,3 +494,27 @@ fn scheduled_copies_are_bounded_and_do_not_replay_after_a_pause() {
     assert!(session.core.scheduled.is_empty());
     assert_eq!(session.stats().copies_sent, 0);
 }
+
+#[test]
+fn first_transport_packet_discards_obsolete_raced_copies_across_wrap() {
+    use crate::reliable::ReliableReceiver;
+    let mut session = crate::session::Session::new(1, 1, Settings::default(), 0.0);
+    let mut tx = Calls::default();
+    let mut out = Vec::new();
+    for (old, first) in [(7u32, 8u32), (u32::MAX, 0)] {
+        let mut receiver = ReliableReceiver::new(2);
+        session.core.now = 0.0;
+        receiver.on_copy(&mut session.core, old, &[0], &mut out);
+        session.core.now = 8000.0;
+        receiver.on_copy(&mut session.core, first + 2, &[3], &mut out);
+        receiver.on_transport(&mut session.core, first, &[1], &mut out);
+        receiver.tick(&mut session.core, &mut tx, 10001.0);
+        assert!(!receiver.needs_reconnect);
+        session.core.now = 10002.0;
+        receiver.on_transport(&mut session.core, first + 1, &[2], &mut out);
+        assert_eq!(out, vec![vec![1], vec![2], vec![3]]);
+        receiver.tick(&mut session.core, &mut tx, 30000.0);
+        assert!(!receiver.needs_reconnect);
+        out.clear();
+    }
+}

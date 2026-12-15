@@ -111,12 +111,15 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
   unreliable input for each link and receiver waits in that mailbox. A previous session's traffic
   cannot drain into its replacement.
 - Unreliable packets expire after 500 ms in a queue. Discarding downlink state returns node credit.
-  A reliable overflow or a 10-second stall requests a reconnect. A login can still wait through
-  the boot pause. The route timeout waiver does not extend gameplay deadlines.
+  A reliable overflow or a 10-second transport stall requests a reconnect. Admission, pause,
+  switch and attach holds keep reliable packets until release, subject to the capacity limits.
+  The route timeout restarts on release. State keeps its original arrival time.
+- Detach and link loss clear node credit. The registry grants a fresh window on AttachAck.
+  Refunding an old session's packets after a rejoin would enlarge the new window.
 - LiteNetLib allows 8,192 datagrams per channel including fragments and the send window. A Direct
-  client that overflows its reliable channel disconnects. A node channel overflow reports the
-  sender to the registry. A 10-second reliable timeout resets the transport connection, which
-  can affect multiple players on a shared node link.
+  client that overflows its reliable channel disconnects. Reliable overflow and timeout on a
+  shared node channel reset that link for all its players. The client whose send hit the limit
+  might have contributed only one packet.
 - Standing conditions (`backlogOverflow`, `backlogExpired`, `ackBacklog`) are re-reported at most once
   a second while they hold, because C# may legitimately ignore one: a join still waiting for its
   ticket verdict is exempt from the age bound (`Credential == null`).
@@ -191,6 +194,8 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
   admission is pending, the relay discards unreliable inputs and buffers up to 4,096 other packets
   or 1 MiB. The Steam worker samples the SDK send queue and counts gameplay sends between samples,
   with limits of 8,192 packets and 16 MiB. Steam does not expose individual packet ages.
+- Steam sends the host-left notice once even when the gameplay send queue has failed. The
+  stabilizer still numbers it on negotiated links.
 - The session enters TicketPending with no node: C# sends `SteamAuth begin` when CLIENT_CONNECTED
   arrives, then admits or rejects on `SteamEvent`, exactly as with the in-process frontend.
 - `Disconnect` ends the auth session and the relay session (`disconnected` follows) but leaves the

@@ -320,15 +320,10 @@ fn front_config(config: &Config) -> lnl::Config {
 }
 
 fn node_config(config: &Config) -> lnl::Config {
-    let mut base = front_config(config);
-    // Node channels are shared. On overflow reconnect the sender, not every player on the link.
-    if let Some(limits) = &mut base.send_limits {
-        limits.disconnect_on_overflow = false;
-    }
     lnl::Config {
         disconnect_timeout_ms: if config.timeouts.node_disconnect_ms > 0 { config.timeouts.node_disconnect_ms as u32 } else { 30_000 },
         mtu_override: config.node_link_mtu,
-        ..base
+        ..front_config(config)
     }
 }
 
@@ -407,6 +402,7 @@ mod tests {
     fn node_link_mtu_reaches_the_node_links() {
         let capped: Config = serde_json::from_str(r#"{"nodeLinkMtu": 528, "nodeLinkChannels": 16}"#).unwrap();
         assert_eq!(node_config(&capped).mtu_override, 528);
+        assert!(node_config(&capped).send_limits.unwrap().disconnect_on_overflow);
         assert_eq!(front_config(&capped).mtu_override, 0, "clients do not cross the region link");
         let plain: Config = serde_json::from_str(r#"{"nodeLinkChannels": 16}"#).unwrap();
         assert_eq!(node_config(&plain).mtu_override, 0);

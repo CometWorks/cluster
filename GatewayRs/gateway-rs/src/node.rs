@@ -426,9 +426,9 @@ impl NodeThread {
         let channel = nodelink::channel_of(client_id, self.channels);
         if let Err(lnl::SendError::QueueFull) = self.endpoint.send(peer, &self.scratch, channel, method)
             && !matches!(method, DeliveryMethod::Unreliable | DeliveryMethod::Sequenced)
-            && let Some(owner) = self.shared.owner(client_id)
         {
-            crate::worker::report(&self.shared, client_id, owner.session, relay::Event::BacklogOverflow(relay::Which::Client));
+            // LiteNetLib resets the link on its next poll. No one client owns this channel.
+            eprintln!("Node link {link} reliable channel {channel} full, resetting link");
         }
     }
 

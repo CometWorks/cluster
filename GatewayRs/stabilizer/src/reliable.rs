@@ -83,6 +83,11 @@ impl ReliableReceiver {
         if !self.synced {
             self.synced = true;
             self.next = seq;
+            // Pre-sync copies can precede the transport's starting sequence, including across wrap.
+            self.held.retain(|&key, _| (key.wrapping_sub(seq) as i32) >= 0);
+            self.assemblies.retain(|&key, _| (key.wrapping_sub(seq) as i32) >= 0);
+            self.held_bytes = self.held.values().map(|p| p.0.len()).sum();
+            self.refresh_oldest();
         } else if (seq.wrapping_sub(self.last_transport) as i32) > 1 {
             // The transport delivers in order: a jump in its numbering is a packet it lost
             self.jumps += 1;
@@ -154,10 +159,12 @@ impl ReliableReceiver {
             }
             out.push(data);
         }
-        if self.held.is_empty() {
-            self.oldest = f64::NAN;
-        } else if self.next != start {
-            self.oldest = self.held.values().map(|p| p.2).fold(f64::INFINITY, f64::min);
+        if self.next != start {
+            self.refresh_oldest();
         }
+    }
+
+    fn refresh_oldest(&mut self) {
+        self.oldest = self.held.values().map(|p| p.2).reduce(f64::min).unwrap_or(f64::NAN);
     }
 }

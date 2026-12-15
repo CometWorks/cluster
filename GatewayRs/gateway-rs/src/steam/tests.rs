@@ -478,6 +478,7 @@ fn a_held_join_keeps_the_login_for_the_accept() {
         s.callbacks.push(SteamCallback::SessionRequest(USER));
         s.incoming.push_back((USER, 2, game(14, b"ticket")));
         s.incoming.push_back((USER, 2, game(9, b"old input")));
+        s.incoming.push_back((USER, 0, vec![1, 2, 3]));
     });
     worker.step(t0);
     let (mut correlation, request) = registry.expect(types::JOIN_REQUEST).unwrap();
@@ -496,7 +497,7 @@ fn a_held_join_keeps_the_login_for_the_accept() {
         }
         worker.step(now + Duration::from_secs(1));
         let (again, request) = registry.expect(types::JOIN_REQUEST).expect("re-ask");
-        assert_eq!(worker.pending[&again].packets.len(), 1, "only the ticket waits for admission");
+        assert_eq!(worker.pending[&again].packets.len(), 2, "ticket and channel-0 control wait for admission");
         assert_eq!(request["session"].as_u64(), Some(session));
         correlation = again;
     }
@@ -787,6 +788,13 @@ fn network_stabilizer_on_the_steam_link() {
     assert!(events.iter().any(|e| e["event"] == "ackBacklog"), "{events:?}");
     assert!(inbox.rx.is_empty());
 
+    worker.clients.get_mut(&USER).unwrap().queued.failed = true;
+    fake.with(|s| s.sent.clear());
+    worker.force_reconnect(USER, now);
+    let wrapped = fake.with(|s| s.sent.iter().find(|(_, ch, rel, _)| *ch == 0 && *rel).unwrap().3.clone());
+    assert_eq!(&wrapped[..2], &[MAGIC, stabilizer::wire::RELIABLE]);
+    assert_eq!(&wrapped[stabilizer::wire::RELIABLE_HEADER..][..2], &[1, 0]);
+
     // The client leaves; its link goes with it, so a rejoin is plain until it offers a new one.
     mailbox.send(WorkerCmd::Disconnect { client_id: USER, session, reason: "gateway".into() });
     worker.step(now);
@@ -811,6 +819,13 @@ fn steam_send_queue_has_hard_limits_and_a_failed_peer_has_no_rejoin_grace() {
     mailbox.send(WorkerCmd::ClientSend { client_id: USER, session, channel: 2, delivery: 2, payload: vec![1] });
     worker.step(now + Duration::from_secs(2));
     assert_eq!(registry.expect(types::CLIENT_EVENT).unwrap().1["event"], "ackBacklog");
+    fake.with(|s| s.sent.clear());
+    worker.force_reconnect(USER, now + Duration::from_secs(2));
+    worker.force_reconnect(USER, now + Duration::from_secs(2));
+    let sent = fake.with(|s| s.sent.clone());
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].0, sent[0].1, sent[0].2), (USER, 0, true));
+    assert_eq!(&sent[0].3[..2], &[1, 0]);
     mailbox.send(WorkerCmd::Disconnect { client_id: USER, session, reason: "queue".into() });
     worker.step(now + Duration::from_secs(3));
     assert!(fake.with(|s| s.closed.contains(&USER)));
@@ -843,4 +858,23 @@ fn mailbox_rejects_stale_or_superseded_work_and_caps_reliable_traffic() {
     for pending in queued {
         assert!(queue.take(&shared, pending, Client, Instant::now()).is_none());
     }
+}
+
+#[test]
+fn downlink_credit_belongs_to_the_attachment_that_sent_the_packet() {
+    use relay::Which::Server;
+    let (_registry, _worker, _mailbox, _fake, shared) = setup("credit-on-rejoin");
+    let poll = Poll::new().unwrap();
+    let (node, inbox) = Mailbox::new(Waker::new(poll.registry(), WAKE).unwrap());
+    assert!(shared.node.set(node).is_ok());
+    let owner = |session| shared.owners.write().unwrap().insert(USER, Owner { worker: 3, session });
+    owner(1);
+    let enqueue = || shared.downlink.enqueue(&shared, USER, 1, Packet { delivery: Delivery::Unreliable, channel: 2, payload: vec![1; 32] }, Server).unwrap();
+    let expire = |queued| shared.downlink.take(&shared, queued, Server, Instant::now() + Duration::from_millis(501));
+    assert!(expire(enqueue()).is_none());
+    assert!(matches!(inbox.rx.try_recv(), Ok(NodeCmd::Credit { link: 1, client_id: USER, credit: 42 })));
+    let old = enqueue();
+    owner(2);
+    assert!(expire(old).is_none());
+    assert!(inbox.rx.is_empty(), "the new attachment receives its own window on AttachAck");
 }

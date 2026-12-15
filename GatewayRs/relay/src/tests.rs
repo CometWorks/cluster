@@ -203,19 +203,45 @@ fn client_backlog_overflow_and_expiry_are_reported_and_rate_limited() {
 }
 
 #[test]
-fn a_switch_cannot_replay_stale_reliable_traffic() {
+fn planned_holds_preserve_reliable_traffic_and_expire_only_state() {
+    let now = Instant::now();
+    for hold in ["pause", "switch", "attach"] {
+        let mut io = Mock::new();
+        let mut s = session(now);
+        io.paused = hold == "pause";
+        s.apply(&SessionUpdate {
+            switching: Some(hold == "switch"),
+            attach_pending: Some(hold == "attach"),
+            attached: Some(hold != "attach"),
+            buffer_server: Some(true),
+            ..routed(1)
+        }, now, &mut io);
+        for packet in [raw(1, 4), Packet { delivery: Delivery::Unreliable, ..raw(2, 4) }, raw(3, 4)] {
+            s.on_client_packet(packet.clone(), now, &mut io).unwrap();
+            s.on_node_packet(1, packet, now, &mut io).unwrap();
+        }
+        s.maintain(now + Duration::from_secs(30), None, &mut io);
+        assert!(io.take().is_empty(), "{hold}");
+        io.paused = false;
+        s.apply(&SessionUpdate { attach_pending: Some(false), ..routed(1) }, now + Duration::from_secs(60), &mut io);
+        assert_eq!(io.take(), vec![
+            Out::Client(1), Out::Credit(1, 14), Out::Credit(1, 14),
+            Out::Client(3), Out::Credit(1, 14), Out::Node(1, 1), Out::Node(1, 3)
+        ], "{hold}");
+    }
+}
+
+#[test]
+fn a_link_outage_still_expires_reliable_traffic_before_flush() {
     let now = Instant::now();
     let mut io = Mock::new();
     let mut s = session(now);
     s.apply(&routed(1), now, &mut io);
-    s.apply(&SessionUpdate { switching: Some(true), ..Default::default() }, now, &mut io);
-    for second in 0..30 {
-        s.on_client_packet(raw(1, 4), now + Duration::from_secs(second), &mut io).unwrap();
-    }
-    s.maintain(now + Duration::from_millis(29_500), None, &mut io);
+    io.connected.remove(&1);
+    s.on_client_packet(raw(1, 4), now, &mut io).unwrap();
+    io.connected.insert(1);
+    s.poll_flush(now + Duration::from_secs(10), &mut io);
     assert_eq!(io.take(), vec![Out::Event(Event::AckBacklog)]);
-    s.apply(&routed(1), now + Duration::from_secs(30), &mut io);
-    assert!(io.take().is_empty());
 }
 
 /// T-0357 (2026-10-01 23:44:48): a joining client sends its login once and then waits. Admitted
