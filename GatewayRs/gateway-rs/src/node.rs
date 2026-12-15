@@ -428,7 +428,10 @@ impl NodeThread {
             && !matches!(method, DeliveryMethod::Unreliable | DeliveryMethod::Sequenced)
         {
             // LiteNetLib resets the link on its next poll. No one client owns this channel.
-            eprintln!("Node link {link} reliable channel {channel} full, resetting link");
+            let queued = self.endpoint.channel_backlog(peer, channel, method);
+            let bytes = self.scratch.len();
+            let global = matches!(envelope, Envelope::Global { .. });
+            eprintln!("Node link {link} reliable channel {channel} full, resetting link: {method:?} queued={queued} bytes={bytes} global={global}");
         }
     }
 

@@ -154,6 +154,8 @@ pub enum DisconnectReason {
     Reconnect = 9,
     PeerToPeerConnection = 10,
     PeerNotFound = 11,
+    /// Local send limit, never transmitted to the peer.
+    QueueOverflow = 12,
 }
 
 /// `ConnectionState` (the C# enum is a flags enum; a peer is always in exactly one state).

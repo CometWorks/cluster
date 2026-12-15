@@ -200,6 +200,12 @@ confidence. A measured formula disagreement remains per-block rather than becomi
 rate. The WA publishes and persists the cache. Clearing a key increments its epoch so stale
 contributions cannot resurrect it.
 
+The shared cache holds production recipes. Each grid profile already records its
+observed resource inputs and outputs. On restore and when merging contributions
+from older peers, Concealment skips the redundant `observed|` records. The next
+global save retains the recipe measurements and all clear epochs. No manual
+cache clear is needed.
+
 Solar/farm sampling snapshots pivots, transforms and planet geometry on the game thread and
 ray-tests through the engine physics queue without changing the world's sun. Generic .NET workers
 must not invoke synchronous Havok rays: a native crash exposed that invalid context. The sampler now

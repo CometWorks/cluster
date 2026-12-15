@@ -119,7 +119,9 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
 - LiteNetLib allows 8,192 datagrams per channel including fragments and the send window. A Direct
   client that overflows its reliable channel disconnects. Reliable overflow and timeout on a
   shared node channel reset that link for all its players. The client whose send hit the limit
-  might have contributed only one packet.
+  might have contributed only one packet. The relay reports capacity resets as `QueueOverflow`
+  and logs the channel backlog, attempted frame size and whether the frame carries global state.
+  A timeout still reports `Timeout`.
 - Standing conditions (`backlogOverflow`, `backlogExpired`, `ackBacklog`) are re-reported at most once
   a second while they hold, because C# may legitimately ignore one: a join still waiting for its
   ticket verdict is exempt from the age bound (`Credential == null`).

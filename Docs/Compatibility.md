@@ -44,8 +44,8 @@ only while the other side writes nothing on it (`Writes` 0).
 
 `Compatibility.Mismatch` implements the rule and returns the first surface that breaks it.
 
-The Gateway compresses large global snapshots and broadcasts only for nodes in other regions that
-advertise the `global-brotli` reader. Local nodes and older builds receive plain JSON.
+The Gateway compresses large global snapshots and broadcasts for local and remote nodes
+that advertise the `global-brotli` reader. Older builds receive plain JSON.
 
 ## Where it is enforced
 

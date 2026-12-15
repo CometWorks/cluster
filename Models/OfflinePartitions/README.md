@@ -405,3 +405,23 @@ S2. `PendingVisible` requires the dirty flag while the latest change has yet to
 reach the publisher, the queue or the replica.
 L1. `Converges` requires replicas to catch up once changes stop, assuming the
 queue makes progress, ticks continue and sends eventually succeed.
+
+### The relay queue after a resync
+
+`RateFanout` checks a GPS snapshot followed by an offline-rate snapshot on
+one local replica. A reconnect requests both through `GlobalStateChannel.LinkChanged`.
+The two frames may overlap even when the authority paces its periodic rate
+broadcasts. A complete drain between frames and no drain cover the extremes
+for this pair. Other frames and arbitrary payload sizes are outside this model.
+
+| Model | Code |
+| --- | --- |
+| `OmitObserved`, `Rates` | Concealment's `AccountingEngine.Capture` stores sampled ports in the grid profile. Its `OfflineRateCache.Merge` ignores old port entries from saves and peers. |
+| `PackLocal`, `Frames` | `DirectGateway.GlobalPayload` uses `GlobalWire.Pack` for readers advertising `global-brotli`. |
+| `Send`, `Drain`, `Fits` | `GatewayRs/lnl/src/peer.rs` counts queued and unacknowledged packets plus all fragments of the new frame. Exceeding `TRANSPORT_PACKETS` resets the connection. |
+
+The counts come from reconstructed envelopes for a December 15, 2026 replica
+sample at MTU 1,024. Each fragment carries 1,014 bytes. The plain pair takes
+4,682 + 7,888 packets. Either removing the redundant entries or compressing
+the envelopes brings this sample under 8,192. With both, it takes 216 + 51.
+The ratios depend on content. A legacy reader still gets the plain envelopes.

@@ -926,6 +926,6 @@ fn shared_reliable_channel_overflow_resets_the_link_before_sending_a_partial_bat
     assert_eq!(ep.send(peer, &[2; 100], 0, DeliveryMethod::ReliableOrdered), Err(lnl::SendError::QueueFull));
     let mut out = Collect::default();
     ep.poll(now, &mut out);
-    assert!(out.events.iter().any(|e| matches!(e, Event::Disconnected { .. })));
+    assert!(out.events.iter().any(|e| matches!(e, Event::Disconnected { reason: DisconnectReason::QueueOverflow, .. })));
     assert!(out.transmits.iter().all(|(_, d)| d.len() < 100));
 }

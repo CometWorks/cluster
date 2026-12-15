@@ -5581,14 +5581,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             .Where(node => ReceivesGlobal(node, target))
                     )
                     {
-                        // Compress once per fan-out. Local links and older nodes still get the JSON envelope.
-                        bool compress =
-                            kind is "Broadcast" or "Snapshot"
-                            && payload.Length >= ClusterProtocol.GlobalWire.Threshold
-                            && RegionOfNode(node.Node) != _options.Region
-                            && ClusterProtocol.Compatibility.ReadsCompressedGlobals(
-                                node.Compatibility
-                            );
                         try
                         {
                             SendGlobal(
@@ -5598,9 +5590,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         DirectTransportConstants.DefaultPort
                                     )
                                 ),
-                                compress
-                                    ? (packed ??= ClusterProtocol.GlobalWire.Pack(payload))
-                                    : payload,
+                                GlobalPayload(kind, payload, node.Compatibility, ref packed),
                                 GlobalDelivery(kind)
                             );
                         }
@@ -5682,6 +5672,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ? node.State == NodeState.Active
                 : node.Node == target && node.State is NodeState.Active or NodeState.Closed
         );
+
+    // Local relays have the same channel limit as remote ones. Pack once per fan-out.
+    internal static byte[] GlobalPayload(
+        string kind,
+        byte[] payload,
+        string? compatibility,
+        ref byte[]? packed
+    ) =>
+        kind is "Broadcast" or "Snapshot"
+        && payload.Length >= ClusterProtocol.GlobalWire.Threshold
+        && ClusterProtocol.Compatibility.ReadsCompressedGlobals(compatibility)
+            ? packed ??= ClusterProtocol.GlobalWire.Pack(payload)
+            : payload;
 
     /// <summary>
     /// T-0154: bulk global frames (publishes, snapshots, node reports) go ReliableOrdered; a command
