@@ -81,6 +81,8 @@ def config(shape, switches, failures, zombie, safe):
         MaxNodeCrashes=failures,
         MaxGatewayCrashes=failures,
         MaxSpuriousFails=failures,
+        FlushFailure="FALSE",
+        FailClosed="TRUE",
         MergedCalls="TRUE" if shape.get("merged") else "FALSE",
         **switches,
     )
