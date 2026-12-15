@@ -47,7 +47,7 @@ pub enum WorkerCmd {
     Update { client_id: u64, session: u64, correlation: u32, update: relay::SessionUpdate },
     ReplayConnect { client_id: u64, session: u64 },
     ClientSend { client_id: u64, session: u64, channel: u8, delivery: u8, payload: Vec<u8> },
-    FromNode { client_id: u64, link: LinkId, channel: u8, delivery: Delivery, payload: Vec<u8> },
+    FromNode(crate::traffic::Queued),
     /// The pause lifted or a link connected: drain what can go now.
     Flush,
     /// ClusterRegistry is gone and has forgotten every session: send every client to reconnect.
@@ -188,7 +188,7 @@ impl relay::Io for ClientIo<'_> {
     }
 
     fn send_to_node(&mut self, link: LinkId, client_id: u64, packet: Packet) {
-        self.shared.to_node(NodeCmd::Relay { link, client_id, packet });
+        self.shared.relay_to_node(client_id, link, packet);
     }
 
     fn send_to_client(&mut self, client_id: u64, packet: Packet) -> Option<usize> {
@@ -628,10 +628,9 @@ impl Worker {
                     send_stabilized(&mut self.stabilizer, &mut self.endpoint, client.peer, &mut self.scratch, client_id, channel, delivery, &payload);
                 }
             }
-            WorkerCmd::FromNode { client_id, link, channel, delivery, payload } => {
-                let invalid = self.with_client(client_id, |relay, io| {
-                    relay.on_node_packet(link, Packet { channel, delivery, payload }, now, io).is_err()
-                });
+            WorkerCmd::FromNode(queued) => {
+                let Some((client_id, link, packet)) = self.shared.downlink.take(&self.shared, queued, relay::Which::Server, Instant::now()) else { return };
+                let invalid = self.with_client(client_id, |relay, io| relay.on_node_packet(link, packet, now, io).is_err());
                 if invalid == Some(true) {
                     self.shared.to_node(NodeCmd::Close { link, reason: "invalid game frame".into() });
                 }
@@ -639,7 +638,7 @@ impl Worker {
             WorkerCmd::Flush => {
                 let ids: Vec<u64> = self.clients.keys().copied().collect();
                 for client_id in ids {
-                    self.with_client(client_id, |relay, io| relay.poll_flush(io));
+                    self.with_client(client_id, |relay, io| relay.poll_flush(now, io));
                 }
             }
             WorkerCmd::IpcLost => {
@@ -712,7 +711,12 @@ impl Worker {
         let ids: Vec<u64> = self.clients.keys().copied().collect();
         for client_id in ids {
             // Direct clients have LiteNetLib's timeout; no silence watchdog (StartSessionMaintenance).
-            self.with_client(client_id, |relay, io| relay.maintain(now, None, io));
+            self.with_client(client_id, |relay, io| {
+                if io.stabilizer.engine.session(client_id).is_some_and(|s| s.needs_reconnect()) {
+                    relay.reliable_stalled(now, io);
+                }
+                relay.maintain(now, None, io);
+            });
         }
         let due: Vec<PeerId> = self.force_disconnects.iter().filter(|(at, _)| *at <= now).map(|(_, peer)| *peer).collect();
         self.force_disconnects.retain(|(at, _)| *at > now);

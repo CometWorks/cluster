@@ -4,9 +4,10 @@ use std::collections::HashMap;
 
 use crate::Transport;
 use crate::fec;
-use crate::session::Core;
+use crate::session::{Core, MAX_QUEUED, STATE_MS};
 use crate::wire::*;
 
+const HOLD_MS: f64 = STATE_MS - 50.0;
 const MAX_GROUP: usize = 48;
 
 /// Numbers the unreliable game packets of one channel, collects them into FEC groups and sends
@@ -46,7 +47,10 @@ impl StreamSender {
         }
         for c in 1..copies {
             let delay = spacing * (c as f64 - 0.5 + core.random());
-            core.scheduled.push((now + delay, packet.clone(), self.channel));
+            if core.scheduled.len() >= MAX_QUEUED || delay >= STATE_MS {
+                break;
+            }
+            core.scheduled.push((now + delay, now, packet.clone(), self.channel));
         }
 
         if !fec {
@@ -360,7 +364,7 @@ impl StreamReceiver {
             let next = self.next;
             if self.has(next) {
                 let slot = &self.slots[idx(next)];
-                if jitter && slot.arrival > slot.send_local + basis + deadline {
+                if now - slot.arrival >= STATE_MS || (jitter && slot.arrival > slot.send_local + basis + deadline) {
                     // Later than the P99 plus the margin: lost for the game, but not on the wire
                     core.stats.late += 1;
                     let arrivals = slot.arrivals;
@@ -368,7 +372,7 @@ impl StreamReceiver {
                     self.next = next.wrapping_add(1);
                     continue;
                 }
-                if jitter && now < slot.send_local + basis + delay {
+                if jitter && now - slot.arrival < HOLD_MS && now < slot.send_local + basis + delay {
                     break;
                 }
                 let arrivals = slot.arrivals;
@@ -383,7 +387,7 @@ impl StreamReceiver {
             if reorder {
                 let Some(following) = following else { break };
                 let f = &self.slots[following];
-                let mut until = f.send_local + basis + deadline;
+                let mut until = (f.send_local + basis + deadline).min(f.arrival + HOLD_MS);
                 let hold = core.settings.max_hold_ms;
                 if hold >= 0 {
                     until = until.min(f.arrival + hold as f64);

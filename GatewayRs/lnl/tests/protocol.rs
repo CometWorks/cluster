@@ -865,3 +865,67 @@ fn channel_index_layout() {
         Err(lnl::SendError::InvalidChannel)
     );
 }
+
+#[test]
+fn send_limits_count_fragments_and_inflight_and_expire_before_poll() {
+    use std::time::Duration;
+    let mut sim = Sim::new(LinkModel::default(), 1);
+    let s = sim.add(addr(1000), Config::default());
+    let c = sim.add(addr(2000), Config {
+        disconnect_timeout_ms: 30_000,
+        send_limits: Some(lnl::SendLimits {
+            packets: 3,
+            unreliable_age: Duration::from_millis(500),
+            reliable_age: Duration::from_secs(10),
+            disconnect_on_overflow: false,
+        }),
+        ..Config::default()
+    });
+    let (peer, _) = connected_pair(&mut sim, s, c, b"");
+    sim.run_ms(50);
+    let now = sim.now();
+    let ep = &mut sim.nodes[c].ep;
+    let mut out = Collect::default();
+    ep.poll(now, &mut out);
+    out.transmits.clear();
+    for method in [DeliveryMethod::Unreliable, DeliveryMethod::Sequenced] {
+        ep.send(peer, &[1; 42], 0, method).unwrap();
+    }
+    ep.poll(now + Duration::from_millis(500), &mut out);
+    assert!(out.transmits.iter().all(|(_, d)| d.len() < 42));
+    let method = DeliveryMethod::ReliableOrdered;
+    let mtu = ep.max_single_packet_size(peer, method).unwrap();
+    ep.send(peer, &vec![0; mtu + 1], 0, method).unwrap();
+    ep.poll(now + Duration::from_millis(501), &mut out);
+    assert_eq!(ep.channel_backlog(peer, 0, method), 2);
+    assert_eq!(ep.send(peer, &vec![0; mtu + 1], 0, method), Err(lnl::SendError::QueueFull));
+    ep.send(peer, &[1], 0, method).unwrap();
+    assert_eq!(ep.channel_backlog(peer, 0, method), 3);
+    ep.poll(now + Duration::from_millis(10500), &mut out);
+    assert!(out.events.iter().any(|e| matches!(e, Event::Disconnected { reason: DisconnectReason::Timeout, .. })));
+}
+
+#[test]
+fn shared_reliable_channel_overflow_resets_the_link_before_sending_a_partial_batch() {
+    use std::time::Duration;
+    let mut sim = Sim::new(LinkModel::default(), 1);
+    let s = sim.add(addr(1000), Config::default());
+    let c = sim.add(addr(2000), Config {
+        send_limits: Some(lnl::SendLimits {
+            packets: 1,
+            unreliable_age: Duration::from_millis(500),
+            reliable_age: Duration::from_secs(10),
+            disconnect_on_overflow: true,
+        }),
+        ..Config::default()
+    });
+    let (peer, _) = connected_pair(&mut sim, s, c, b"");
+    let now = sim.now();
+    let ep = &mut sim.nodes[c].ep;
+    ep.send(peer, &[1; 100], 0, DeliveryMethod::ReliableOrdered).unwrap();
+    assert_eq!(ep.send(peer, &[2; 100], 0, DeliveryMethod::ReliableOrdered), Err(lnl::SendError::QueueFull));
+    let mut out = Collect::default();
+    ep.poll(now, &mut out);
+    assert!(out.events.iter().any(|e| matches!(e, Event::Disconnected { .. })));
+    assert!(out.transmits.iter().all(|(_, d)| d.len() < 100));
+}

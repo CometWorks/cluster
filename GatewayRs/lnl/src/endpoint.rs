@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::net::SocketAddr;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::consts::*;
 use crate::packet::*;
@@ -15,6 +15,8 @@ use crate::{Event, Output, Packet, PeerId, RequestId};
 /// `disconnect_timeout_ms = 30_000` (DirectGateway.cs `CreateManager`).
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// Optional per-channel bounds, counting fragments and the send window.
+    pub send_limits: Option<SendLimits>,
     /// `ChannelsCount` (1..=64) per delivery method.
     pub channels_count: u8,
     /// `DisconnectTimeout`, ms.
@@ -35,9 +37,18 @@ pub struct Config {
     pub packet_pool_size: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SendLimits {
+    pub packets: usize,
+    pub unreliable_age: Duration,
+    pub reliable_age: Duration,
+    pub disconnect_on_overflow: bool,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
+            send_limits: None,
             channels_count: 1,
             disconnect_timeout_ms: 5000,
             ping_interval_ms: 1000,
@@ -81,6 +92,7 @@ pub enum SendError {
     TooBig { max: usize },
     /// More than 65535 fragments.
     TooManyFragments,
+    QueueFull,
 }
 
 impl fmt::Display for SendError {
@@ -303,7 +315,7 @@ impl Endpoint {
             .and_then(|p| p.as_mut())
             .filter(|p| p.handle == peer)
             .ok_or(SendError::UnknownPeer)?;
-        p.send(data, channel, method, pool)
+        p.send(data, channel, method, pool, self.last_update)
     }
 
     fn next_peer_id(&mut self) -> PeerId {

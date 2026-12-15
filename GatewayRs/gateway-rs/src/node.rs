@@ -29,7 +29,7 @@ pub enum NodeCmd {
     Ensure(String),
     /// `DropLink`.
     Drop(String),
-    Relay { link: LinkId, client_id: u64, packet: Packet },
+    Relay(crate::traffic::Queued),
     Credit { link: LinkId, client_id: u64, credit: i32 },
     Attach { endpoint: String, client_id: u64, body: Vec<u8> },
     Detach { endpoint: String, client_id: u64 },
@@ -301,13 +301,12 @@ impl NodeThread {
         let endpoint = || self.links.get(&link).map(|l| l.endpoint.as_str()).unwrap_or_default();
         match envelope {
             Envelope::Relay { client_id, channel, payload } => match self.shared.route_owner(client_id).and_then(|o| self.shared.worker(o.worker)) {
-                Some(worker) => worker.send(WorkerCmd::FromNode {
-                    client_id,
-                    link,
-                    channel,
-                    delivery: delivery_of(method),
-                    payload: payload.to_vec(),
-                }),
+                Some(worker) => {
+                    let packet = Packet { channel, delivery: delivery_of(method), payload: payload.to_vec() };
+                    if let Some(queued) = self.shared.downlink.enqueue(&self.shared, client_id, link, packet, relay::Which::Server) {
+                        worker.send(WorkerCmd::FromNode(queued));
+                    }
+                }
                 None => self.unowned_frames += 1,
             },
             Envelope::AttachAck { client_id } | Envelope::DetachAck { client_id } | Envelope::Detach { client_id } => {
@@ -341,7 +340,8 @@ impl NodeThread {
                     self.endpoint.disconnect(peer, &[], &mut out);
                 }
             }
-            NodeCmd::Relay { link, client_id, packet } => {
+            NodeCmd::Relay(queued) => {
+                let Some((client_id, link, packet)) = self.shared.uplink.take(&self.shared, queued, relay::Which::Client, now) else { return };
                 let envelope = Envelope::Relay { client_id, channel: packet.channel, payload: &packet.payload };
                 self.send(link, client_id, &envelope, method_of(packet.delivery as u8));
             }
@@ -418,10 +418,18 @@ impl NodeThread {
         if method == DeliveryMethod::Unreliable
             && self.endpoint.max_single_packet_size(peer, method).is_some_and(|max| self.scratch.len() > max)
         {
+            if matches!(envelope, Envelope::Relay { channel: 2, payload: [0xCE, _, _, _, _, _, 0, 1, relay::frame::message::CLIENT_UPDATE, _, ..], .. }) {
+                return;
+            }
             method = DeliveryMethod::ReliableUnordered;
         }
         let channel = nodelink::channel_of(client_id, self.channels);
-        let _ = self.endpoint.send(peer, &self.scratch, channel, method);
+        if let Err(lnl::SendError::QueueFull) = self.endpoint.send(peer, &self.scratch, channel, method)
+            && !matches!(method, DeliveryMethod::Unreliable | DeliveryMethod::Sequenced)
+        {
+            // LiteNetLib resets the link on its next poll. No one client owns this channel.
+            eprintln!("Node link {link} reliable channel {channel} full, resetting link");
+        }
     }
 
     fn ensure(&mut self, endpoint: &str, now: Instant) {

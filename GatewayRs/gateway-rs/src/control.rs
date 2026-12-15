@@ -305,6 +305,12 @@ fn status(shared: &Shared) -> serde_json::Value {
 
 fn front_config(config: &Config) -> lnl::Config {
     lnl::Config {
+        send_limits: Some(lnl::SendLimits {
+            packets: relay::backlog::TRANSPORT_PACKETS,
+            unreliable_age: relay::backlog::STATE_AGE,
+            reliable_age: relay::backlog::RELIABLE_AGE,
+            disconnect_on_overflow: true,
+        }),
         channels_count: config.node_link_channels.max(1),
         disconnect_timeout_ms: if config.timeouts.client_disconnect_ms > 0 { config.timeouts.client_disconnect_ms as u32 } else { 120_000 },
         reconnect_delay_ms: 500,
@@ -396,6 +402,7 @@ mod tests {
     fn node_link_mtu_reaches_the_node_links() {
         let capped: Config = serde_json::from_str(r#"{"nodeLinkMtu": 528, "nodeLinkChannels": 16}"#).unwrap();
         assert_eq!(node_config(&capped).mtu_override, 528);
+        assert!(node_config(&capped).send_limits.unwrap().disconnect_on_overflow);
         assert_eq!(front_config(&capped).mtu_override, 0, "clients do not cross the region link");
         let plain: Config = serde_json::from_str(r#"{"nodeLinkChannels": 16}"#).unwrap();
         assert_eq!(node_config(&plain).mtu_override, 0);

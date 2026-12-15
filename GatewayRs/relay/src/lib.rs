@@ -4,10 +4,8 @@
 //! checks - without any I/O. The transport layer owns sockets and threads and implements [`Io`];
 //! ClusterRegistry (C#) makes every session decision and drives this state with [`SessionUpdate`].
 //!
-//! One deliberate difference from the in-process relay: a client packet is forwarded directly only
-//! while the client backlog is empty, and the backlog drains by itself the moment forwarding becomes
-//! allowed. The C# relay could let a fresh packet overtake a backlog that no `FlushClientBacklog` had
-//! drained yet; here client-to-node order is kept unconditionally.
+//! While forwarding is blocked, discard single-part CLIENT_UPDATE frames and queue the rest.
+//! Drain that backlog before forwarding new traffic when the route reopens.
 
 pub mod backlog;
 pub mod frame;
@@ -49,6 +47,24 @@ pub struct Packet {
     pub channel: u8,
     pub delivery: Delivery,
     pub payload: Vec<u8>,
+}
+
+impl Packet {
+    pub fn unreliable(&self) -> bool {
+        matches!(self.delivery, Delivery::Unreliable | Delivery::Sequenced)
+    }
+
+    // A login can wait through a deliberate boot pause before admission.
+    pub fn timed_reliable(&self) -> bool {
+        !self.unreliable() && !(self.channel == frame::GAME_CHANNEL
+            && matches!(self.payload.as_slice(), [0xCE, _, _, _, _, _, 0, 1, message::CLIENT_CONNECTED, _, ..]))
+    }
+
+    /// Only a complete, single-part input can be dropped independently. Session validates the CRC.
+    pub fn is_client_update(&self) -> bool {
+        self.channel == frame::GAME_CHANNEL
+            && matches!(self.payload.as_slice(), [0xCE, _, _, _, _, _, 0, 1, message::CLIENT_UPDATE, _, ..])
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +140,7 @@ impl Default for Limits {
 }
 
 /// Credit per relayed packet on top of its payload (`SendToClient`).
-const CREDIT_OVERHEAD: i64 = 10;
+pub const CREDIT_OVERHEAD: i64 = 10;
 
 /// `SessionUpdate`: present fields are applied in one step, then the flushes run.
 /// `link`/`validation_link` are `Some(None)` for an explicit null.
@@ -191,10 +207,11 @@ pub struct Session {
     last_client_activity: Instant,
     last_node_activity: Instant,
     limits: Limits,
+    failed: Option<Report>,
     reported: [Option<Instant>; 4],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Report {
     ClientOverflow = 0,
     ServerOverflow = 1,
@@ -226,6 +243,7 @@ impl Session {
             last_client_activity: now,
             last_node_activity: now,
             limits,
+            failed: None,
             reported: [None; 4],
         }
     }
@@ -290,34 +308,49 @@ impl Session {
     }
 
     fn send_to_backend(&mut self, packet: Packet, now: Instant, io: &mut impl Io) {
+        if let Some(reason) = self.failed {
+            self.fail(reason, now, io);
+            return;
+        }
+        self.client_backlog.set_held(self.held(io), now);
         if let Some(link) = self.forwardable(io) {
-            self.drain_client_backlog(link, io);
+            self.drain_client_backlog(link, now, io);
+            if self.failed.is_some() {
+                return;
+            }
             io.send_to_node(link, self.client_id, packet);
             return;
         }
-        // A deliberate hold is exempt from the age bound; the byte cap still catches a wedged
-        // switch. Genuine unroutability ages.
-        if self.held(io) {
-            self.client_backlog.refresh_age(now);
+        // A switch or a region hold can last seconds. Only the next live input is useful.
+        if packet.unreliable() && packet.is_client_update() {
+            return;
         }
-        if self.client_backlog.try_enqueue(packet, now).is_err() {
-            self.report(io, Report::ClientOverflow, Event::BacklogOverflow(Which::Client), now);
+        if let Err(packet) = self.client_backlog.try_enqueue(packet, now) && !packet.unreliable() {
+            self.fail(Report::ClientOverflow, now, io);
         }
     }
 
-    fn drain_client_backlog(&mut self, link: LinkId, io: &mut impl Io) {
-        while let Some(held) = self.client_backlog.pop() {
+    fn drain_client_backlog(&mut self, link: LinkId, now: Instant, io: &mut impl Io) {
+        if self.client_backlog.stalled(now) {
+            self.reliable_stalled(now, io);
+            return;
+        }
+        while let Some((at, held)) = self.client_backlog.pop() {
+            if held.unreliable() && now.saturating_duration_since(at) >= backlog::STATE_AGE {
+                continue;
+            }
             io.send_to_node(link, self.client_id, held);
         }
     }
 
     /// Drains the client backlog if forwarding is allowed now. The transport calls it after
     /// anything outside the session changes the condition: the pause, a link (re)connecting.
-    pub fn poll_flush(&mut self, io: &mut impl Io) {
-        if !self.client_backlog.is_empty()
+    pub fn poll_flush(&mut self, now: Instant, io: &mut impl Io) {
+        self.client_backlog.set_held(self.held(io), now);
+        if self.failed.is_none() && !self.client_backlog.is_empty()
             && let Some(link) = self.forwardable(io)
         {
-            self.drain_client_backlog(link, io);
+            self.drain_client_backlog(link, now, io);
         }
     }
 
@@ -337,7 +370,7 @@ impl Session {
     /// A Relay frame for this client from node link `from`. `Err` is an invalid game frame: the C#
     /// relay disconnects the node link for it, so the caller closes `from`.
     pub fn on_node_packet(&mut self, from: LinkId, packet: Packet, now: Instant, io: &mut impl Io) -> Result<(), FrameError> {
-        if self.link != Some(from) {
+        if self.failed.is_some() || self.link != Some(from) {
             return Ok(());
         }
         self.last_node_activity = now;
@@ -360,8 +393,12 @@ impl Session {
             }
         }
         if self.buffer_server {
-            if self.server_backlog.try_enqueue(packet, now).is_err() {
-                self.report(io, Report::ServerOverflow, Event::BacklogOverflow(Which::Server), now);
+            if let Err(packet) = self.server_backlog.try_enqueue(packet, now) {
+                if packet.unreliable() {
+                    send_credit(io, from, self.client_id, packet.payload.len() as i64 + CREDIT_OVERHEAD);
+                } else {
+                    self.fail(Report::ServerOverflow, now, io);
+                }
             }
         } else {
             self.send_to_client(packet, now, io);
@@ -372,6 +409,13 @@ impl Session {
     /// `SendToClient`: relay and pay the node credit, withheld while the client's reliable queue is
     /// congested.
     fn send_to_client(&mut self, packet: Packet, now: Instant, io: &mut impl Io) {
+        if self.failed.is_some() {
+            return;
+        }
+        if !packet.unreliable() && io.client_reliable_queue(self.client_id).is_some_and(|n| n >= backlog::TRANSPORT_PACKETS) {
+            self.fail(Report::ServerOverflow, now, io);
+            return;
+        }
         let cost = packet.payload.len() as i64 + CREDIT_OVERHEAD;
         let Some(queue) = io.send_to_client(self.client_id, packet) else { return };
         if queue >= self.limits.withhold_above {
@@ -426,17 +470,46 @@ impl Session {
         // `bufferServer` is still set and clears the flag in a second update, so a node packet
         // between the two was enqueued and then stranded by an update that carried no flush.
         if update.flush_server || !self.buffer_server {
-            while let Some(packet) = self.server_backlog.pop() {
-                self.send_to_client(packet, now, io);
+            while let Some((at, packet)) = self.server_backlog.pop() {
+                if packet.unreliable() && now.saturating_duration_since(at) >= backlog::STATE_AGE {
+                    if let Some(link) = self.link {
+                        send_credit(io, link, self.client_id, packet.payload.len() as i64 + CREDIT_OVERHEAD);
+                    }
+                } else {
+                    self.send_to_client(packet, now, io);
+                }
             }
         }
         // flush_client is implied: the backlog drains whenever forwarding is allowed.
-        self.poll_flush(io);
+        self.poll_flush(now, io);
+    }
+
+    pub fn reliable_stalled(&mut self, now: Instant, io: &mut impl Io) {
+        self.fail(Report::AckBacklog, now, io);
+    }
+
+    pub fn needs_reconnect(&self) -> bool {
+        self.failed.is_some()
+    }
+
+    fn fail(&mut self, reason: Report, now: Instant, io: &mut impl Io) {
+        let reason = *self.failed.get_or_insert(reason);
+        let event = match reason {
+            Report::ClientOverflow => Event::BacklogOverflow(Which::Client),
+            Report::ServerOverflow => Event::BacklogOverflow(Which::Server),
+            Report::AckBacklog => Event::AckBacklog,
+            Report::Expired => Event::BacklogExpired,
+        };
+        self.report(io, reason, event, now);
     }
 
     /// Every ~100 ms (`StartSessionMaintenance`): credit release, then the liveness checks.
     /// `silence_limit` is for transports with no disconnect detection of their own (Steam P2P).
     pub fn maintain(&mut self, now: Instant, silence_limit: Option<Duration>, io: &mut impl Io) {
+        if let Some(reason) = self.failed {
+            self.fail(reason, now, io);
+            return;
+        }
         self.replenish_credit(io);
         // C# acts on an expired backlog only once the client is admitted (`Credential != null`),
         // and a pending join falls through to the checks below; so the report does not end the pass.
@@ -444,16 +517,15 @@ impl Session {
         // it. A joining client sends its login and then waits, so nothing refreshed the age and a
         // join admitted under the boot pause was reported expired 10 s after its login
         // (2026-10-01 23:44:48), two seconds before the resume that would have attached it.
-        if self.held(io) {
-            self.client_backlog.refresh_age(now);
-        } else if self.client_backlog.is_expired(now) {
+        self.client_backlog.set_held(self.held(io), now);
+        if self.client_backlog.is_expired(now) {
             self.report(io, Report::Expired, Event::BacklogExpired, now);
         }
         if self
             .reliable_backlog_started
             .is_some_and(|started| now.saturating_duration_since(started) >= self.limits.ack_backlog_limit)
         {
-            self.report(io, Report::AckBacklog, Event::AckBacklog, now);
+            self.reliable_stalled(now, io);
         } else if silence_limit.is_some_and(|limit| now.saturating_duration_since(self.last_client_activity) >= limit) {
             // Silence ends the session in C#; report it once.
             self.last_client_activity = now;

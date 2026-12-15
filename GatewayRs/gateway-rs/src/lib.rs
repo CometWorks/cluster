@@ -5,5 +5,6 @@ pub mod nodelink;
 pub mod shared;
 pub mod stabilize;
 pub mod steam;
+pub mod traffic;
 pub mod trim;
 pub mod worker;
