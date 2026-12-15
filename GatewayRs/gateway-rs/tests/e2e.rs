@@ -594,7 +594,11 @@ fn arrival(got: &[(u8, u32)], id: u8, from: u32, sent: u32) -> Arrival {
 /// Reliable messages `id`: each once and in order, all of the `sent`.
 fn reliable_intact(got: &[(u8, u32)], id: u8, sent: u32) -> bool {
     let counters: Vec<u32> = got.iter().filter(|(i, _)| *i == id).map(|&(_, c)| c).collect();
-    counters == (0..sent).collect::<Vec<_>>()
+    if counters.iter().copied().eq(0..sent) {
+        return true;
+    }
+    eprintln!("reliable message {id}, expected 0..{sent}, received {counters:?}");
+    false
 }
 
 struct LinkRun {
@@ -659,9 +663,25 @@ fn run_link(test: &str, gateway_stabilizer: bool, client_plugin: bool, impair: I
     let frames = (seconds * 60.0) as u32;
     let events = (seconds * 4.0) as u32;
     let (mut frame, mut event) = (0u32, 0u32);
-    // The traffic, then a second for the last packets to land.
-    while start.elapsed().as_secs_f64() < seconds + 1.0 {
+    // A lost ping can push LiteNetLib's resend delay past the usual one-second drain.
+    // Keep pumping only while the last reliable event is missing, with a bounded deadline.
+    let mut extra_drain = false;
+    while start.elapsed().as_secs_f64() < seconds + 4.0 {
         let elapsed = start.elapsed().as_secs_f64();
+        if elapsed >= seconds + 1.0 {
+            let up = at_node.contains(&(UP_RELIABLE, events - 1));
+            let down = client.game.iter().any(|frame| counted(frame) == Some((DOWN_RELIABLE, events - 1)));
+            if up && down {
+                if extra_drain {
+                    eprintln!("last reliable event arrived after {:.3} s of drain", elapsed - seconds);
+                }
+                break;
+            }
+            if !extra_drain {
+                eprintln!("still waiting for reliable event {} after 1 s (up={up}, down={down})", events - 1);
+                extra_drain = true;
+            }
+        }
         while frame < frames && elapsed >= frame as f64 / 60.0 {
             client.send(&game_frame(UP, &frame.to_le_bytes()), false);
             node_send(&mut node, DOWN, frame, DeliveryMethod::Unreliable);
