@@ -48,9 +48,7 @@ public static class GlobalStateChannel
     >(StringComparer.Ordinal);
     private static readonly Queue<Envelope> AuthorityQueue = new Queue<Envelope>();
     private static readonly Queue<QueuedEnvelope> ReplicaQueue = new Queue<QueuedEnvelope>();
-    private static readonly HashSet<string> PendingResync = new HashSet<string>(
-        StringComparer.Ordinal
-    );
+    private static readonly SnapshotRequests PendingResync = new();
     private static string m_node = string.Empty;
     private static readonly Dictionary<
         long,
@@ -69,11 +67,10 @@ public static class GlobalStateChannel
     private static long m_rejected;
     private static long m_completedCommands;
     private static long m_timedOutCommands;
-    private static double m_nextResync;
 
     /// <summary>
     /// SE-1577, World Authority: the last snapshot answered per node and subsystem, while it may still wait in the
-    /// ordered Gateway queue. Replicas ask again every second until a snapshot arrives; answering each request queued
+    /// ordered Gateway queue. Replicas retry until a snapshot arrives; answering each request queued
     /// a new 2-3 MB copy behind the last, and restarted nodes grew the queue to 17 million packets.
     /// </summary>
     private static readonly Dictionary<
@@ -466,7 +463,6 @@ public static class GlobalStateChannel
             if (generation > 0)
                 foreach (string subsystem in SnapshotHandlers.Keys)
                     PendingResync.Add(subsystem);
-            m_nextResync = 0;
             // SE-2096: a swap's freeze queued them at the Gateway for the new World Authority, which answers them.
             if (FreezeHolds && generation > 0)
             {
@@ -539,11 +535,9 @@ public static class GlobalStateChannel
                 generation <= 0
                 || generation != ClusterRuntime.AuthorityGeneration
                 || PendingResync.Count == 0
-                || ClusterRuntime.LocalMilliseconds < m_nextResync
             )
                 return;
-            m_nextResync = ClusterRuntime.LocalMilliseconds + 1000;
-            subsystems = PendingResync.ToArray();
+            subsystems = PendingResync.Due(ClusterRuntime.LocalMilliseconds);
         }
         foreach (string subsystem in subsystems)
             if (
@@ -565,7 +559,7 @@ public static class GlobalStateChannel
                 rejected = m_rejected,
                 pendingCommands = PendingCommands.Count,
                 resentCommands = Interlocked.Read(ref m_resentCommands),
-                pendingResync = PendingResync.OrderBy(x => x).ToArray(),
+                pendingResync = PendingResync.Keys.OrderBy(x => x).ToArray(),
                 queuedAuthorityMessages = AuthorityQueue.Count,
                 queuedReplicaMessages = ReplicaQueue.Count,
                 completedCommands = m_completedCommands,
@@ -1258,9 +1252,9 @@ public static class GlobalStateChannel
             if (!connected || ClusterRuntime.AuthorityGeneration <= 0)
                 return;
             m_resyncGeneration = ClusterRuntime.AuthorityGeneration;
+            PendingResync.Clear();
             foreach (string subsystem in SnapshotHandlers.Keys)
                 PendingResync.Add(subsystem);
-            m_nextResync = 0;
             // SE-2104: a link back inside a freeze is a Gateway swap. The old Gateway held these and exited.
             resend = FreezeHolds;
         }
@@ -1276,7 +1270,6 @@ public static class GlobalStateChannel
                 return;
             m_resyncGeneration = generation;
             PendingResync.Add(subsystem);
-            m_nextResync = 0;
         }
     }
 

@@ -154,7 +154,13 @@ internal static class NodeLinkCodec
                 || kind == NodeLinkMessage.Plugin && data.Length > 128 * 1024 + 9
             )
                 throw new InvalidOperationException("Invalid node-link global packet");
-            return new NodeLinkPacket(kind, 0, 0, data.AsSpan(9).ToArray());
+            byte[] body = data.AsSpan(9).ToArray();
+            return new NodeLinkPacket(
+                kind,
+                0,
+                0,
+                kind == NodeLinkMessage.Global ? ClusterProtocol.GlobalWire.Unpack(body) : body
+            );
         }
         if (kind != NodeLinkMessage.Relay || data.Length < 10)
             throw new InvalidOperationException("Unknown or truncated node-link packet");

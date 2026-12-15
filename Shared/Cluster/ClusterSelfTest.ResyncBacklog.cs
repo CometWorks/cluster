@@ -7,7 +7,7 @@ namespace ClusterPlugin;
 internal static partial class ClusterSelfTest
 {
     /// <summary>
-    /// SE-1577: a replica asks for a subsystem's snapshot again every second until one arrives. On the live cluster
+    /// SE-1577: a replica asks for a subsystem's snapshot again until one arrives. On the live cluster
     /// restarted nodes asked for 2-3 MB snapshots while the World Authority's ordered Gateway queue was already long, so
     /// every answer queued behind the last one and each node's full snapshot set was queued up to 137 times: 4.7 million
     /// packets in the heap dump, 19.7 GB live at the exit. Thirty requests from one node while the first answer is still

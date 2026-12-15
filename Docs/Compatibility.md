@@ -23,6 +23,7 @@ this build writes and the range it reads:
 | `partition-save` | the partition save container (`PartitionSaveFile`), also the sector of a handover |
 | `partition-delta` | the delta body of a partition snapshot (`DeltaCodec`) |
 | `global-state` | the global state envelope and the payloads of the cluster's own subsystems and commands |
+| `global-brotli` | Optional reader for Brotli-compressed global snapshots and broadcasts. The Gateway sends them only to nodes in other regions that advertise this reader. Older nodes receive JSON. |
 | `global-journal` | the global command journal entries the Gateway holds |
 | `global-save` | the World Authority's global save (`GlobalSaveFile`) |
 | `voxel-journal` | voxel journal entries and batches |

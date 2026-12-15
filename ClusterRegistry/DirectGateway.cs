@@ -5568,11 +5568,21 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             root.GetProperty("Payload").GetString() ?? string.Empty,
                             generation
                         );
+                    byte[]? packed = null;
                     foreach (
                         NodeRegistration node in _registry
                             .Nodes()
                             .Where(node => ReceivesGlobal(node, target))
                     )
+                    {
+                        // Compress once per fan-out. Local links and older nodes still get the JSON envelope.
+                        bool compress =
+                            kind is "Broadcast" or "Snapshot"
+                            && payload.Length >= ClusterProtocol.GlobalWire.Threshold
+                            && RegionOfNode(node.Node) != _options.Region
+                            && ClusterProtocol.Compatibility.ReadsCompressedGlobals(
+                                node.Compatibility
+                            );
                         SendGlobal(
                             GetNodeLink(
                                 EndpointParser.Parse(
@@ -5580,9 +5590,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                     DirectTransportConstants.DefaultPort
                                 )
                             ),
-                            payload,
+                            compress
+                                ? (packed ??= ClusterProtocol.GlobalWire.Pack(payload))
+                                : payload,
                             GlobalDelivery(kind)
                         );
+                    }
                 }
             }
             else
