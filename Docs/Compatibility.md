@@ -23,6 +23,7 @@ this build writes and the range it reads:
 | `partition-save` | the partition save container (`PartitionSaveFile`), also the sector of a handover |
 | `partition-delta` | the delta body of a partition snapshot (`DeltaCodec`) |
 | `global-state` | the global state envelope and the payloads of the cluster's own subsystems and commands |
+| `global-brotli` | Reader for Brotli-compressed global snapshots and broadcasts (writes 0, never refuses a peer) |
 | `global-journal` | the global command journal entries the Gateway holds |
 | `global-save` | the World Authority's global save (`GlobalSaveFile`) |
 | `voxel-journal` | voxel journal entries and batches |
@@ -42,6 +43,9 @@ reads, and the version B writes is inside the range A reads. A surface one side 
 only while the other side writes nothing on it (`Writes` 0).
 
 `Compatibility.Mismatch` implements the rule and returns the first surface that breaks it.
+
+The Gateway compresses large global snapshots and broadcasts only for nodes in other regions that
+advertise the `global-brotli` reader. Local nodes and older builds receive plain JSON.
 
 ## Where it is enforced
 

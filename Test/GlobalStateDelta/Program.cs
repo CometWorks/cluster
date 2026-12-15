@@ -1,5 +1,6 @@
 // SE-1870: GlobalStateDelta, the generic "broadcast only what changed" helper for keyed global state.
 using ClusterPlugin;
+using ClusterProtocol;
 
 int failures = 0;
 var authority = new Dictionary<Key, Entry>();
@@ -73,6 +74,42 @@ foreach (string bad in new[] { "{}", "{\"Profiles\":[]}", "null" })
     Check(threw, $"Read rejects {bad} (the channel then resyncs)");
 }
 
+var requests = new SnapshotRequests();
+requests.Add("respawns");
+Check(requests.Due(0).SequenceEqual(["respawns"]), "first request is immediate");
+var retries = new List<int>();
+for (int ms = 100; ms <= 35_000; ms += 100)
+{
+    requests.Add("respawns");
+    if (ms == 500)
+        requests.Add("respawns-offline");
+    var due = requests.Due(ms);
+    if (ms == 500)
+    {
+        Check(due.SequenceEqual(["respawns-offline"]), "a new gap only requests its own snapshot");
+        requests.Remove("respawns-offline");
+    }
+    else if (due.Contains("respawns"))
+        retries.Add(ms);
+}
+Check(
+    retries.SequenceEqual([1000, 3000, 7000, 15_000, 25_000, 35_000]),
+    "repeated gaps preserve exponential backoff capped at ten seconds"
+);
+requests.Clear();
+requests.Add("respawns");
+Check(
+    requests.Due(35_001).SequenceEqual(["respawns"]),
+    "reconnect requests a fresh snapshot immediately"
+);
+
+string legacy = Compatibility.Own.Replace("global-brotli=0:1-1;", "");
+Check(
+    Compatibility.Refusal(legacy) == null
+        && !Compatibility.ReadsCompressedGlobals(legacy)
+        && Compatibility.ReadsCompressedGlobals(Compatibility.Own),
+    "only capable readers opt in"
+);
 Console.WriteLine(failures == 0 ? "PASS" : $"FAIL ({failures})");
 return failures == 0 ? 0 : 1;
 

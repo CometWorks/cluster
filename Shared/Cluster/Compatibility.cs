@@ -42,6 +42,8 @@ internal static class Compatibility
         new("partition-delta", 1, 1, 1),
         // Global state envelope and the payloads of the cluster's own subsystems, commands included.
         new("global-state", 1, 1, 1),
+        // Optional gateway compression, only for nodes advertising a reader.
+        new("global-brotli", 0, 1, 1),
         // Global command journal entries held by the Gateway.
         new("global-journal", 1, 1, 1),
         // World Authority global save (GlobalSaveFile: 1 is the body without magic, 2 has BodyMagic).
@@ -62,6 +64,10 @@ internal static class Compatibility
         // refuses a peer; the Gateway refuses a swap while a node without it runs.
         new("gateway-swap", 0, 1, 1),
     };
+
+    internal static bool ReadsCompressedGlobals(string? text) =>
+        Parse(text) is { } surfaces
+        && surfaces.Any(x => x.Name == "global-brotli" && x.ReadsFrom <= 1 && 1 <= x.ReadsTo);
 
     /// <summary>SE-2096: whether a node with the contract text <paramref name="text"/> holds its commands
     /// across a World Authority swap's freeze.</summary>

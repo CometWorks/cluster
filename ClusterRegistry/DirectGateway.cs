@@ -5568,21 +5568,44 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             root.GetProperty("Payload").GetString() ?? string.Empty,
                             generation
                         );
+                    byte[]? packed = null;
                     foreach (
                         NodeRegistration node in _registry
                             .Nodes()
                             .Where(node => ReceivesGlobal(node, target))
                     )
-                        SendGlobal(
-                            GetNodeLink(
-                                EndpointParser.Parse(
-                                    node.Endpoint,
-                                    DirectTransportConstants.DefaultPort
-                                )
-                            ),
-                            payload,
-                            GlobalDelivery(kind)
-                        );
+                    {
+                        // Compress once per fan-out. Local links and older nodes still get the JSON envelope.
+                        bool compress =
+                            kind is "Broadcast" or "Snapshot"
+                            && payload.Length >= ClusterProtocol.GlobalWire.Threshold
+                            && RegionOfNode(node.Node) != _options.Region
+                            && ClusterProtocol.Compatibility.ReadsCompressedGlobals(
+                                node.Compatibility
+                            );
+                        try
+                        {
+                            SendGlobal(
+                                GetNodeLink(
+                                    EndpointParser.Parse(
+                                        node.Endpoint,
+                                        DirectTransportConstants.DefaultPort
+                                    )
+                                ),
+                                compress
+                                    ? (packed ??= ClusterProtocol.GlobalWire.Pack(payload))
+                                    : payload,
+                                GlobalDelivery(kind)
+                            );
+                        }
+                        catch (IOException error) when (target == null)
+                        {
+                            Interlocked.Increment(ref _rejectedGlobalMessages);
+                            Console.Error.WriteLine(
+                                $"Global broadcast to {node.Node} failed: {error.Message}"
+                            );
+                        }
+                    }
                 }
             }
             else
