@@ -396,7 +396,7 @@ the epoch and requests a global save immediately. Replicas see the changes toget
 on the next five-second reporting tick that can send a snapshot. While the ordered
 gateway queue exceeds 256 packets or the link is down, the authority keeps a dirty
 flag and skips serialization. Check `cluster.rateBroadcastPending` on the authority's
-`GET /offline` response for changes waiting to be broadcast. The flag clears when
+`GET /cluster/offline` response for changes waiting to be broadcast. The flag clears when
 capture starts and returns on failure. It does not confirm delivery. Saves and
 targeted resyncs still read the current cache.
 
