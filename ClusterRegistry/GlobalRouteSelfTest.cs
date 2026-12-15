@@ -11,6 +11,45 @@ internal static partial class SelfTest
             if (!value)
                 throw new InvalidOperationException("global-route: " + what);
         }
+        byte[]? packed = null;
+        string reader = ClusterProtocol.Compatibility.Own;
+        byte[] plain = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            Enumerable.Range(0, 23204).Select(i => new { Key = $"Refinery/{i}", Samples = 1 })
+        );
+        byte[] wire = DirectGateway.GlobalPayload("Broadcast", plain, reader, ref packed);
+        Check(
+            wire.Length < plain.Length
+                && ClusterProtocol.GlobalWire.Unpack(wire).SequenceEqual(plain),
+            "a capable node gets a lossless compressed broadcast without a region requirement"
+        );
+        Check(
+            ReferenceEquals(
+                wire,
+                DirectGateway.GlobalPayload("Broadcast", plain, reader, ref packed)
+            ),
+            "fan-out reuses the packed buffer"
+        );
+        Check(
+            ReferenceEquals(
+                plain,
+                DirectGateway.GlobalPayload("Broadcast", plain, null, ref packed)
+            ),
+            "legacy nodes still receive JSON after packing for a capable node"
+        );
+        Check(
+            ReferenceEquals(
+                plain,
+                DirectGateway.GlobalPayload("Response", plain, reader, ref packed)
+            ),
+            "command responses keep their original wire format"
+        );
+        packed = null;
+        Check(
+            DirectGateway.GlobalPayload("Snapshot", plain, reader, ref packed).Length
+                < plain.Length,
+            "targeted resyncs use compression too"
+        );
+
         string directory = Path.Combine(Path.GetTempPath(), "global-route-" + Guid.NewGuid());
         try
         {

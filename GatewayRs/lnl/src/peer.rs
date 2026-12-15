@@ -940,7 +940,10 @@ impl Peer {
         let timeout = ctx.config.disconnect_timeout_ms as f64;
         match self.state {
             ConnectionState::Connected => {
-                if self.overflow || self.time_since_last_packet > timeout {
+                if self.overflow {
+                    return Some(DisconnectReason::QueueOverflow);
+                }
+                if self.time_since_last_packet > timeout {
                     return Some(DisconnectReason::Timeout);
                 }
             }
