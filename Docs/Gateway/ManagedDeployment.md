@@ -205,6 +205,16 @@ serve; Quasar checks the capability before it writes a spare into a specificatio
 
 ### Roll (SE-2095)
 
+A multi-region deployment needs a hot spare on each host with regular slots.
+Each drain stays on its host, including during rollback. A lost link blocks
+swaps and confirmation. A round stops before its next step if a link drops.
+Check regional connectivity and wait for the recovery quiet period before retrying.
+
+`GET /admin/v1/roll` reports `standbyRevision` only while a parked World
+Authority polls with its revision. An assigned slot alone does not establish
+readiness. During a WA swap the replica scheduler offers global saves before
+partition copies, retaining the existing reservation and byte limits.
+
 A roll moves the regular nodes onto a candidate revision one at a time while the cluster keeps serving. Quasar
 prepares the candidate as a whole new bundle that differs from the deployment in one component (the cluster's node
 plugins, one other plugin, a plugin's configuration, or one world mod), stages it on every Host next to the active

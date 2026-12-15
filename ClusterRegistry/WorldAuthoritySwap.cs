@@ -251,6 +251,8 @@ internal sealed partial class DirectGateway
     {
         if (Volatile.Read(ref _swapRunning) != 0)
             return "A World Authority swap is already running.";
+        if (_registry!.RollLinkProblem() is { } problem)
+            return problem;
         if (standby == null)
             return "No standby World Authority is waiting.";
         if (expected != null && standby.Node != expected)

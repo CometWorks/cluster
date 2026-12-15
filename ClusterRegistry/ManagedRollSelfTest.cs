@@ -71,6 +71,50 @@ internal static partial class SelfTest
             return fleet;
         }
 
+        string regionalRoot = Path.Combine(
+            Path.GetTempPath(),
+            "cluster-regional-roll-" + Guid.NewGuid()
+        );
+        try
+        {
+            var split = deployment with
+            {
+                Slots =
+                [
+                    .. deployment.Slots.Select(s =>
+                        s.Node == "r2" ? s with { Host = "host-2" } : s
+                    ),
+                ],
+            };
+            using var regional = new RollFleet(regionalRoot, split);
+            regional.Registry.RegionLinkHosts = new Dictionary<string, double> { ["host-2"] = 60 };
+            foreach (string node in regulars)
+                regional.Register(node, current);
+            regional.Registry.RegisterNode(
+                Join("wa", "127.0.0.1:28539", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                }
+            );
+            regional.Revisions["wa"] = current;
+            regional.Tick(2);
+            Check(regional.Registry.Lifecycle().Phase == ClusterPhase.Serving, "both hosts serve");
+            try
+            {
+                regional.Registry.StartRoll(new(candidate), "self-test");
+                throw new InvalidOperationException("the remote host would drain across the WAN");
+            }
+            catch (RegistryConflictException error)
+            {
+                Check(error.Message.Contains("host-2 has no local hot spare"), error.Message);
+            }
+            Check(regional.Registry.RollStatus().Candidate == null, "refusal leaves no candidate");
+        }
+        finally
+        {
+            Directory.Delete(regionalRoot, true);
+        }
+
         string root = Path.Combine(Path.GetTempPath(), "cluster-managed-roll-" + Guid.NewGuid());
         RollFleet? fleet = null;
         try
@@ -95,11 +139,30 @@ internal static partial class SelfTest
             Check(refused, "a candidate node is refused before a roll");
             Check(fleet.Tick(30) == null, "no step without a roll");
 
+            registry.RegionLinkHosts = new Dictionary<string, double> { ["host-1"] = 60 };
+            registry.RegionRelayDownSince = _ => DateTimeOffset.UnixEpoch;
+            Check(
+                Throws<RegistryConflictException>(() =>
+                    registry.StartRoll(new(candidate), "self-test")
+                ),
+                "an unavailable relay blocks staging the first step"
+            );
+            registry.RegionRelayDownSince = null;
             Admin.RollStatus status = registry.StartRoll(new(candidate), "self-test");
             Check(
                 status.State == Admin.RollState.Rolling && status.Candidate == candidate,
                 "the roll starts"
             );
+
+            registry.RegionRelayDownSince = _ => DateTimeOffset.UnixEpoch;
+            fleet.Tick(1);
+            Check(
+                registry.RollStatus().State == Admin.RollState.Aborted
+                    && fleet.Live("s1").State == NodeState.Active,
+                "a link failure aborts before touching the spare"
+            );
+            registry.RegionRelayDownSince = null;
+            registry.StartRoll(new(candidate), "self-test");
 
             // Step 1: the spare restarts on the candidate.
             string? closed = fleet.Tick(2);

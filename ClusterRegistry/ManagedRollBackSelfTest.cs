@@ -199,6 +199,29 @@ internal static partial class SelfTest
                 "a rollback waits for the World Authority to swap back"
             );
             // SE-2104: the Gateway was swapped onto the candidate too.
+            Check(
+                Conflicts(() => fleet.Registry.ConfirmRoll("self-test")),
+                "a missing standby prevents confirmation"
+            );
+            fleet.Registry.StandbyPoll(
+                Join("wa-2", "127.0.0.1:28564", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                    ClusterConfigHash = current,
+                    DeploymentRevision = current,
+                }
+            );
+            Check(
+                fleet.Registry.RollStatus().StandbyRevision == current,
+                "the rollback target is parked"
+            );
+            fleet.Registry.RegionLinkHosts = new Dictionary<string, double> { ["host-1"] = 60 };
+            fleet.Registry.RegionRelayDownSince = _ => DateTimeOffset.UnixEpoch;
+            Check(
+                Conflicts(() => fleet.Registry.ConfirmRoll("self-test")),
+                "a disconnected region blocks confirm"
+            );
+            fleet.Registry.RegionRelayDownSince = null;
             fleet.Registry.AuthorizeGatewayRevision(candidate);
             status = fleet.Registry.ConfirmRoll("self-test");
             Check(
@@ -240,6 +263,12 @@ internal static partial class SelfTest
                 status is { State: Admin.RollState.Confirmed, Current: candidate },
                 $"a Gateway restart keeps the confirmed revision: {status.State} {status.Current}"
             );
+            Check(
+                Conflicts(() => fleet.Registry.StartRoll(new("config-third"), "self-test"))
+                    && fleet.Registry.RollStatus().State == Admin.RollState.Confirmed,
+                "a refused roll preserves the confirmed record until fresh heartbeats arrive"
+            );
+            fleet.Beat();
             status = fleet.Registry.StartRoll(new("config-third"), "self-test");
             Check(
                 status

@@ -1820,7 +1820,16 @@ internal static partial class SelfTest
                 f.Registry.ReplicaWork(polaris[0], f.Row(polaris[0]).Epoch).All(x => !x.Global),
                 "a node of the holding host is not handed it"
             );
+            SaveId backlog = SaveInStore(f, polaris[0], "polaris", OwnNewPartition(f, polaris[0]));
+            f.Registry.HoldStandby(true);
             ReplicaDirective work = f.Registry.ReplicaWork(ai, f.Row(ai).Epoch).Single();
+            f.Registry.HoldStandby(false);
+            Check(work.Global, "a swap checkpoint takes priority over queued partition copies");
+            Check(
+                f.Registry.ReplicaWork(ai, f.Row(ai).Epoch).Single().SaveId == backlog,
+                "the partition queue remains intact"
+            );
+            CopyIntoStore(f, backlog, ai, "ai");
             Check(
                 work.Global
                     && work.SaveId.Generation == id.Generation

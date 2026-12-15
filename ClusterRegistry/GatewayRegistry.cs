@@ -5105,8 +5105,10 @@ internal sealed partial class GatewayRegistry : IDisposable
             // partition save, and the queue is not even walked. The best-ranked save goes out first once it refills.
             DateTimeOffset now = _clock();
             SampleReplicaAlarm(now);
+            // While the WA freezes, a new partition copy could block the Final for the entire swap.
             SaveRegistration? save =
-                requester.State != NodeState.Active
+                _standbyHeld
+                || requester.State != NodeState.Active
                 || !_replicaBudget.Available(ReplicaBytesPerSecond, now)
                     ? null
                     : NextReplica(node);
