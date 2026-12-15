@@ -15,6 +15,12 @@ internal static partial class SelfTest
     /// </summary>
     private static void TestManagedRollBack()
     {
+        RunManagedRollBack(false);
+        RunManagedRollBack(true);
+    }
+
+    private static void RunManagedRollBack(bool regional)
+    {
         static void Check(bool value, string what)
         {
             if (!value)
@@ -29,8 +35,20 @@ internal static partial class SelfTest
             Guid.NewGuid(),
             [
                 new("r1", "host-1", "r1", "127.0.0.1:28560", NodeRole.Regular),
-                new("r2", "host-1", "r2", "127.0.0.1:28561", NodeRole.Regular),
+                new(
+                    "r2",
+                    regional ? "host-2" : "host-1",
+                    "r2",
+                    "127.0.0.1:28561",
+                    NodeRole.Regular
+                ),
                 new("s1", "host-1", "s1", "127.0.0.1:28562", NodeRole.Regular, Spare: true),
+                .. regional
+                    ? new ManagedSlot[]
+                    {
+                        new("s2", "host-2", "s2", "127.0.0.1:28565", NodeRole.Regular, Spare: true),
+                    }
+                    : Array.Empty<ManagedSlot>(),
                 Wa("wa-1", 28563),
                 Wa("wa-2", 28564),
             ]
@@ -47,7 +65,13 @@ internal static partial class SelfTest
                 if (status.Step is { } step && fleet.Live(step.Node).Epoch == step.Epoch)
                 {
                     if (step.Kind == "recycle")
+                    {
+                        Check(
+                            fleet.Host(step.Node) == fleet.Host(step.Spare!),
+                            "drain stays on the source host"
+                        );
                         fleet.Drain(step.Node, step.Spare!);
+                    }
                     fleet.Respawn(step.Node, revision);
                 }
                 fleet.Tick(3);
@@ -75,8 +99,11 @@ internal static partial class SelfTest
         using var fleet = new RollFleet(root, deployment);
         try
         {
-            foreach (string node in new[] { "r1", "r2", "s1" })
-                fleet.Register(node, current);
+            var links = new Dictionary<string, double> { [regional ? "host-2" : "host-1"] = 60 };
+            if (regional)
+                fleet.Registry.RegionLinkHosts = links;
+            foreach (var slot in deployment.Slots.Where(x => x.Role == NodeRole.Regular))
+                fleet.Register(slot.Node, current);
             fleet.Registry.RegisterNode(
                 Join("wa-1", "127.0.0.1:28563", Guid.NewGuid()) with
                 {
@@ -209,7 +236,7 @@ internal static partial class SelfTest
                 fleet.Registry.RollStatus().StandbyRevision == current,
                 "the rollback target is parked"
             );
-            fleet.Registry.RegionLinkHosts = new Dictionary<string, double> { ["host-1"] = 60 };
+            fleet.Registry.RegionLinkHosts = links;
             fleet.Registry.RegionRelayDownSince = _ => DateTimeOffset.UnixEpoch;
             Check(
                 Conflicts(() => fleet.Registry.ConfirmRoll("self-test")),
@@ -246,12 +273,15 @@ internal static partial class SelfTest
                     .Registry.Nodes()
                     .Where(x => x.State == NodeState.Active)
                     .All(x => fleet.Revisions[x.Node] == candidate)
-                    && fleet.Registry.Nodes().Count(x => x.State == NodeState.Active) == 4,
+                    && fleet.Registry.Nodes().Count(x => x.State == NodeState.Active)
+                        == deployment.Slots.Length - 1,
                 "nothing is closed after the confirm"
             );
 
             // A Gateway restarted from its old bundle, whose deployment file names the old revision.
             fleet.Restart();
+            if (regional)
+                fleet.Registry.RegionLinkHosts = links;
             status = fleet.Registry.RollStatus();
             Check(
                 status is { State: Admin.RollState.Confirmed, Current: candidate },

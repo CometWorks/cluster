@@ -376,7 +376,10 @@ internal static partial class SelfTest
         private readonly string _root;
         private readonly ManagedDeployment _deployment;
         private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
-        private Admin.ExecutorPollRequest _request;
+        private readonly Dictionary<string, Admin.ExecutorPollRequest> _requests = [];
+
+        public string Host(string node) => _deployment.Slots.Single(s => s.Node == node).Host;
+
         public GatewayRegistry Registry { get; private set; }
         public Dictionary<string, string> Revisions { get; } = [];
         public Dictionary<string, double> Ratios { get; } = [];
@@ -387,18 +390,21 @@ internal static partial class SelfTest
             _root = root;
             _deployment = deployment;
             Registry = Create();
-            _request = new Admin.ExecutorPollRequest(
-                "host-1",
-                "executor-1",
-                Guid.NewGuid(),
-                null,
-                1,
-                []
-            )
+            foreach (var host in deployment.Slots.Select(s => s.Host).Distinct())
             {
-                DeploymentRevision = deployment.Revision,
-            };
-            _request = _request with { Lease = Registry.PollExecutor(_request).Lease };
+                var request = new Admin.ExecutorPollRequest(
+                    host,
+                    "executor-" + host,
+                    Guid.NewGuid(),
+                    null,
+                    1,
+                    []
+                )
+                {
+                    DeploymentRevision = deployment.Revision,
+                };
+                _requests[host] = request with { Lease = Registry.PollExecutor(request).Lease };
+            }
         }
 
         private GatewayRegistry Create()
@@ -424,13 +430,16 @@ internal static partial class SelfTest
             Registry.Flush();
             Registry.Dispose();
             Registry = Create();
-            _request = _request with
+            foreach (var (host, previous) in _requests)
             {
-                Lease = null,
-                Sequence = _request.Sequence + 1,
-                Reports = [],
-            };
-            _request = _request with { Lease = Registry.PollExecutor(_request).Lease };
+                var request = previous with
+                {
+                    Lease = null,
+                    Sequence = previous.Sequence + 1,
+                    Reports = [],
+                };
+                _requests[host] = request with { Lease = Registry.PollExecutor(request).Lease };
+            }
         }
 
         public NodeRegistration Live(string node) => Registry.Nodes().Single(x => x.Node == node);
@@ -439,27 +448,19 @@ internal static partial class SelfTest
         /// observation of <paramref name="slot"/>; the Gateway checks the revision of polls that report.</summary>
         public void PollAs(string revision, string slot)
         {
-            _request = _request with
-            {
-                Sequence = _request.Sequence + 1,
-                DeploymentRevision = revision,
-                Reports =
-                [
-                    new(slot, "attempt-" + slot, Admin.NodeObservation.Spawning, null, 0, null),
-                ],
-            };
-            try
-            {
-                Registry.PollExecutor(_request);
-            }
-            finally
-            {
-                _request = _request with
+            var host = Host(slot);
+            var request = _requests[host];
+            _requests[host] = request with { Sequence = request.Sequence + 1, Reports = [] };
+            Registry.PollExecutor(
+                _requests[host] with
                 {
-                    DeploymentRevision = _deployment.Revision,
-                    Reports = [],
-                };
-            }
+                    DeploymentRevision = revision,
+                    Reports =
+                    [
+                        new(slot, "attempt-" + slot, Admin.NodeObservation.Spawning, null, 0, null),
+                    ],
+                }
+            );
         }
 
         private string Endpoint(string node) =>
@@ -501,8 +502,15 @@ internal static partial class SelfTest
                 Beat();
                 if (second % 5 == 0)
                 {
-                    _request = _request with { Sequence = _request.Sequence + 1, Reports = [] };
-                    Registry.PollExecutor(_request);
+                    foreach (var (host, request) in _requests)
+                    {
+                        _requests[host] = request with
+                        {
+                            Sequence = request.Sequence + 1,
+                            Reports = [],
+                        };
+                        Registry.PollExecutor(_requests[host]);
+                    }
                 }
                 bool idle = Registry.RetiringNodes().Length == 0;
                 Registry.NodeControlPass();
@@ -527,9 +535,11 @@ internal static partial class SelfTest
             NodeRegistration from = Live(node);
             Registry.MarkEmpty(node, from.Epoch);
             Tick(1);
-            _request = _request with
+            var host = Host(node);
+            var request = _requests[host];
+            _requests[host] = request with
             {
-                Sequence = _request.Sequence + 1,
+                Sequence = request.Sequence + 1,
                 Reports =
                 [
                     new(
@@ -543,7 +553,7 @@ internal static partial class SelfTest
                 ],
             };
             Admin.NodePlan slot = Registry
-                .PollExecutor(_request)
+                .PollExecutor(_requests[host])
                 .Plan.Single(x => x.SlotKey == node);
             if (!slot.SpawnAllowed || slot.IncumbentAction != Admin.IncumbentAction.None)
                 throw new InvalidOperationException(
