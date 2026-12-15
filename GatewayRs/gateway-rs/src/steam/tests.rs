@@ -93,8 +93,8 @@ impl SteamApi for Fake {
             s.open.remove(&user);
         });
     }
-    fn queued_packets(&self, _user: u64) -> usize {
-        self.0.lock().unwrap().queued
+    fn send_queue(&self, _user: u64) -> (usize, usize) {
+        (self.0.lock().unwrap().queued, 0)
     }
     fn begin_auth(&mut self, user: u64, ticket: &[u8]) -> i32 {
         self.with(|s| s.auth_begun.push((user, ticket.to_vec())));
@@ -267,13 +267,14 @@ fn join_auth_and_verdicts() {
     let (_, group) = registry.expect(types::STEAM_EVENT).unwrap();
     assert_eq!((group["kind"].as_str(), group["member"].as_bool()), (Some("group"), Some(true)));
 
-    // ClientSend reaches Steam: unreliable stays unreliable, anything else is reliable.
+    // Sequenced state also stays off the reliable channel.
     mailbox.send(WorkerCmd::ClientSend { client_id: USER, session, channel: 2, delivery: 4, payload: vec![1] });
     mailbox.send(WorkerCmd::ClientSend { client_id: USER, session, channel: 0, delivery: 2, payload: vec![2] });
+    mailbox.send(WorkerCmd::ClientSend { client_id: USER, session, channel: 2, delivery: 1, payload: vec![4] });
     mailbox.send(WorkerCmd::ClientSend { client_id: USER, session: session + 1, channel: 0, delivery: 2, payload: vec![3] });
     worker.step(now);
     let sent = fake.with(|s| s.sent.clone());
-    assert_eq!(sent, vec![(USER, 2, false, vec![1]), (USER, 0, true, vec![2])], "a stale session's send is dropped");
+    assert_eq!(sent, vec![(USER, 2, false, vec![1]), (USER, 0, true, vec![2]), (USER, 2, false, vec![4])], "a stale session's send is dropped");
 }
 
 #[test]
@@ -684,11 +685,27 @@ fn network_stabilizer_on_the_steam_link() {
     let update = relay::SessionUpdate { link: Some(Some(link)), attached: Some(true), routable: Some(true), ..Default::default() };
     worker.with_client(USER, |relay, io| relay.apply(&update, now, io));
     let expect_node = |payload, delivery| {
-        let NodeCmd::Relay { client_id, packet, .. } = inbox.rx.try_recv().expect("packet to node") else { panic!("expected relay") };
+        let NodeCmd::Relay(queued) = inbox.rx.try_recv().expect("packet to node") else { panic!("expected relay") };
+        let (client_id, _, packet) = shared.uplink.take(&shared, queued, relay::Which::Client, Instant::now()).unwrap();
         assert_eq!(client_id, USER);
         assert_eq!(packet, Packet { channel: 2, delivery, payload });
     };
     expect_node(game(14, b"ticket"), Delivery::ReliableOrdered);
+    for flag in [0, 1] {
+        let mut data = game(3, b"rpc");
+        data[1] = flag;
+        let crc = relay::frame::crc32(&data[6..]);
+        data[2..6].copy_from_slice(&crc.to_le_bytes());
+        fake.with(|s| s.incoming.push_back((USER, 2, data.clone())));
+        worker.step(now);
+        expect_node(data, if flag == 1 { Delivery::Unreliable } else { Delivery::ReliableOrdered });
+    }
+    for frame in 0..1800u32 {
+        fake.with(|s| s.incoming.push_back((USER, 2, game(9, &frame.to_le_bytes()))));
+    }
+    worker.step(now);
+    expect_node(game(9, &1799u32.to_le_bytes()), Delivery::Unreliable);
+    assert!(inbox.rx.is_empty(), "only the latest unsent input survives");
     for (id, delivery) in [(9, Delivery::Unreliable), (17, Delivery::ReliableOrdered)] {
         fake.with(|s| s.incoming.push_back((USER, 2, game(id, b"plain"))));
         worker.step(now);
@@ -747,21 +764,83 @@ fn network_stabilizer_on_the_steam_link() {
     let delayed = fake.with(|s| s.incoming.pop_front().unwrap());
     assert!(plugin.try_send(1, &game(3, b"second"), false, 2, 4.0, &mut tx));
     for frame in 1u32..=600 {
-        let ms = frame * 17;
+        let ms = frame * 15;
         let data = game(9, &frame.to_le_bytes());
         assert!(plugin.try_send(1, &data, true, 2, ms as f64, &mut tx));
         worker.step(now + Duration::from_millis(ms.into()));
         expect_node(data, Delivery::Unreliable);
     }
     fake.with(|s| s.incoming.push_back(delayed));
-    let now = now + Duration::from_secs(11);
+    let now = now + Duration::from_millis(9500);
     worker.step(now);
     expect_node(game(3, b"first"), Delivery::ReliableOrdered);
     expect_node(game(3, b"second"), Delivery::ReliableOrdered);
+    assert!(inbox.rx.is_empty());
+
+    assert!(plugin.try_send(1, &game(3, b"lost"), false, 2, 9600.0, &mut tx));
+    fake.with(|s| s.incoming.clear());
+    assert!(plugin.try_send(1, &game(3, b"waiting"), false, 2, 9601.0, &mut tx));
+    worker.step(now + Duration::from_millis(101));
+    let now = now + Duration::from_millis(10102);
+    worker.step(now);
+    let events = registry.drain(types::CLIENT_EVENT, Duration::from_millis(200));
+    assert!(events.iter().any(|e| e["event"] == "ackBacklog"), "{events:?}");
     assert!(inbox.rx.is_empty());
 
     // The client leaves; its link goes with it, so a rejoin is plain until it offers a new one.
     mailbox.send(WorkerCmd::Disconnect { client_id: USER, session, reason: "gateway".into() });
     worker.step(now);
     assert!(worker.stabilizer.engine.session(USER).is_none());
+}
+
+#[test]
+fn steam_send_queue_has_hard_limits_and_a_failed_peer_has_no_rejoin_grace() {
+    let mut queue = SendQueue::default();
+    queue.refresh((1, SendQueue::MAX_BYTES - 1));
+    assert!(queue.reserve(1, true));
+    assert!(!queue.reserve(1, false));
+    assert!(!queue.failed);
+    assert!(!queue.reserve(1, true));
+    assert!(queue.failed);
+
+    let (registry, mut worker, mailbox, fake, _) = setup("steam-overflow");
+    let now = Instant::now();
+    let session = join(&registry, &mut worker, &mailbox, &fake, now);
+    fake.with(|s| s.queued = relay::backlog::TRANSPORT_PACKETS);
+    worker.step(now + Duration::from_secs(1));
+    mailbox.send(WorkerCmd::ClientSend { client_id: USER, session, channel: 2, delivery: 2, payload: vec![1] });
+    worker.step(now + Duration::from_secs(2));
+    assert_eq!(registry.expect(types::CLIENT_EVENT).unwrap().1["event"], "ackBacklog");
+    mailbox.send(WorkerCmd::Disconnect { client_id: USER, session, reason: "queue".into() });
+    worker.step(now + Duration::from_secs(3));
+    assert!(fake.with(|s| s.closed.contains(&USER)));
+}
+
+#[test]
+fn mailbox_rejects_stale_or_superseded_work_and_caps_reliable_traffic() {
+    use relay::Which::Client;
+    let (registry, _worker, _mailbox, _fake, shared) = setup("mailbox");
+    let owner = |session| shared.owners.write().unwrap().insert(USER, Owner { worker: 3, session });
+    owner(1);
+    let queue = &shared.uplink;
+    let enqueue = |delivery| queue.enqueue(&shared, USER, 1, Packet { delivery, channel: 2, payload: game(3, &[1]) }, Client);
+    let stale = enqueue(Delivery::Unreliable).unwrap();
+    let reliable = enqueue(Delivery::ReliableOrdered).unwrap();
+    let now = Instant::now() + Duration::from_millis(500);
+    assert!(queue.take(&shared, stale, Client, now).is_none());
+    assert!(queue.take(&shared, reliable, Client, now).is_some());
+    let old = enqueue(Delivery::ReliableOrdered).unwrap();
+    owner(2);
+    assert!(queue.take(&shared, old, Client, Instant::now()).is_none());
+    let late = enqueue(Delivery::ReliableOrdered).unwrap();
+    assert!(queue.take(&shared, late, Client, Instant::now() + Duration::from_secs(10)).is_none());
+    assert_eq!(registry.expect(types::CLIENT_EVENT).unwrap().1["event"], "ackBacklog");
+
+    owner(3);
+    let queued: Vec<_> = (0..relay::backlog::MAX_PACKETS).map(|_| enqueue(Delivery::ReliableOrdered).unwrap()).collect();
+    assert!(enqueue(Delivery::ReliableOrdered).is_none());
+    assert_eq!(registry.expect(types::CLIENT_EVENT).unwrap().1["event"], "backlogOverflow");
+    for pending in queued {
+        assert!(queue.take(&shared, pending, Client, Instant::now()).is_none());
+    }
 }

@@ -104,8 +104,19 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
 - gateway-rs keeps `typeTableSent`, the duplicate SERVER_DATA count, credit and the backlogs itself.
 - While forwarding is blocked, gateway-rs discards single-part `CLIENT_UPDATE` frames (channel 2,
   message 9). Replaying old steering after a switch would move the ship long after the pilot let go.
-  Other packets wait in the client backlog. It drains in order before new packets go to the node
-  when the route reopens. `flushClient` is therefore implied.
+  The relay drains the remaining packets in order before new packets go to the node when the
+  route reopens. `flushClient` is therefore implied.
+- Each relay backlog holds up to 4,096 packets within its configured byte limit. Each direction
+  between workers allows 4,096 game packets or 16 MiB per session. Only the newest unsent
+  unreliable input for each link and receiver waits in that mailbox. A previous session's traffic
+  cannot drain into its replacement.
+- Unreliable packets expire after 500 ms in a queue. Discarding downlink state returns node credit.
+  A reliable overflow or a 10-second stall requests a reconnect. A login can still wait through
+  the boot pause. The route timeout waiver does not extend gameplay deadlines.
+- LiteNetLib allows 8,192 datagrams per channel including fragments and the send window. A Direct
+  client that overflows its reliable channel disconnects. A node channel overflow reports the
+  sender to the registry. A 10-second reliable timeout resets the transport connection, which
+  can affect multiple players on a shared node link.
 - Standing conditions (`backlogOverflow`, `backlogExpired`, `ackBacklog`) are re-reported at most once
   a second while they hold, because C# may legitimately ignore one: a join still waiting for its
   ticket verdict is exempt from the age bound (`Credential == null`).
@@ -173,9 +184,13 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
 - One GameServer identity (`GameServer.Init` on the Steam port, VAC-secure, anonymous logon, shared
   query port). Master-server queries on that port are answered by the SDK from a query thread.
 - P2P uses vanilla channels 0 and 2. Steam reads omit the send mode. For plain packets the relay
-  forwards single-part `CLIENT_UPDATE` as Unreliable and everything else as ReliableOrdered.
+  forwards single-part `CLIENT_UPDATE` and valid single-part CRC-flagged vanilla packets as
+  Unreliable. `MyNetworkWriter` sets that flag for unreliable sends, including unreliable RPCs.
+  Other plain packets stay ReliableOrdered.
   [Network Stabilizer](NetworkStabilizer.md) supplies the mode for wrapped packets. While Steam
-  admission is pending, the relay discards single-part inputs and buffers up to 1 MiB of other traffic.
+  admission is pending, the relay discards unreliable inputs and buffers up to 4,096 other packets
+  or 1 MiB. The Steam worker samples the SDK send queue and counts gameplay sends between samples,
+  with limits of 8,192 packets and 16 MiB. Steam does not expose individual packet ages.
 - The session enters TicketPending with no node: C# sends `SteamAuth begin` when CLIENT_CONNECTED
   arrives, then admits or rejects on `SteamEvent`, exactly as with the in-process frontend.
 - `Disconnect` ends the auth session and the relay session (`disconnected` follows) but leaves the

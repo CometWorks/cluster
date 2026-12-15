@@ -450,3 +450,47 @@ fn settings_wire_format() {
     limited.clamp(Some(&crate::Limits { allow_reliable: false, ..crate::Limits::default() }));
     assert_eq!((limited.max_copies, limited.max_delay_ms, limited.reliable), (4, 1000, Mode::Off));
 }
+
+#[test]
+fn reliable_originals_cannot_bypass_reorder_limits() {
+    for (count, size) in [(4096, 8), (16, 1024 * 1024)] {
+        let mut session = crate::session::Session::new(1, 1, Settings::default(), 0.0);
+        let mut tx = Calls::default();
+        let mut frame = vec![0; wire::RELIABLE_HEADER + size];
+        frame[..2].copy_from_slice(&[MAGIC, wire::RELIABLE]);
+        session.on_packet(&frame, 2, 0.0, &mut tx, 1100);
+        for seq in 2u32..=count + 2 {
+            frame[2..6].copy_from_slice(&seq.to_le_bytes());
+            session.on_packet(&frame, 2, 1.0, &mut tx, 1100);
+            assert_eq!(session.needs_reconnect(), seq == count + 2);
+        }
+        frame[2..6].copy_from_slice(&1u32.to_le_bytes());
+        session.on_packet(&frame, 2, 2.0, &mut tx, 1100);
+        assert_eq!(tx.deliveries.len(), 1);
+    }
+}
+
+#[test]
+fn a_late_original_cannot_release_an_expired_gap_between_ticks() {
+    let mut session = crate::session::Session::new(1, 1, Settings::default(), 0.0);
+    let mut tx = Calls::default();
+    for (seq, at) in [(0, 0.0), (2, 1.0), (1, 10001.0)] {
+        session.on_packet(&[MAGIC, wire::RELIABLE, seq, 0, 0, 0, 1], 2, at, &mut tx, 1100);
+    }
+    assert!(session.needs_reconnect());
+    assert_eq!(tx.deliveries.len(), 1);
+}
+
+#[test]
+fn scheduled_copies_are_bounded_and_do_not_replay_after_a_pause() {
+    let mut session = crate::session::Session::new(1, 1, Settings::default(), 0.0);
+    let mut tx = Calls::default();
+    let mut sender = crate::stream::StreamSender::new(2);
+    for _ in 0..5000 {
+        sender.send(&mut session.core, &mut tx, &[1], 0.0, 0, 2, false);
+    }
+    assert_eq!(session.core.scheduled.len(), 4096);
+    session.tick(500.0, true, &mut tx);
+    assert!(session.core.scheduled.is_empty());
+    assert_eq!(session.stats().copies_sent, 0);
+}

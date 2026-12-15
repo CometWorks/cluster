@@ -7,9 +7,15 @@ use std::time::{Duration, Instant};
 
 use crate::Packet;
 
+pub const TRANSPORT_PACKETS: usize = 8192;
+pub const MAX_PACKETS: usize = 4096;
+pub const STATE_AGE: Duration = Duration::from_millis(500);
+pub const RELIABLE_AGE: Duration = Duration::from_secs(10);
+
 #[derive(Debug)]
 pub struct Backlog {
-    packets: VecDeque<Packet>,
+    packets: VecDeque<(Instant, Packet)>,
+    oldest_reliable: Option<Instant>,
     maximum_bytes: usize,
     maximum_age: Option<Duration>,
     bytes: usize,
@@ -18,7 +24,7 @@ pub struct Backlog {
 
 impl Backlog {
     pub fn new(maximum_bytes: usize, maximum_age: Option<Duration>) -> Self {
-        Self { packets: VecDeque::new(), maximum_bytes, maximum_age, bytes: 0, started: None }
+        Self { oldest_reliable: None, packets: VecDeque::new(), maximum_bytes, maximum_age, bytes: 0, started: None }
     }
 
     fn size(packet: &Packet) -> usize {
@@ -39,25 +45,37 @@ impl Backlog {
     /// Returns the packet back when it does not fit (the caller reports the overflow).
     pub fn try_enqueue(&mut self, packet: Packet, now: Instant) -> Result<(), Packet> {
         let size = Self::size(&packet);
-        if self.bytes + size > self.maximum_bytes || self.too_old(now) {
+        if self.packets.len() >= MAX_PACKETS || self.bytes + size > self.maximum_bytes || self.too_old(now) {
             return Err(packet);
         }
         if self.packets.is_empty() {
             self.started = Some(now);
         }
         self.bytes += size;
-        self.packets.push_back(packet);
+        if packet.timed_reliable() {
+            self.oldest_reliable.get_or_insert(now);
+        }
+        self.packets.push_back((now, packet));
         Ok(())
     }
 
-    pub fn pop(&mut self) -> Option<Packet> {
-        let packet = self.packets.pop_front()?;
+    pub fn stalled(&self, now: Instant) -> bool {
+        self.oldest_reliable.is_some_and(|at| now.saturating_duration_since(at) >= RELIABLE_AGE)
+    }
+
+    // Both callers drain the entire queue in one pass.
+    pub fn pop(&mut self) -> Option<(Instant, Packet)> {
+        let (at, packet) = self.packets.pop_front()?;
+        if self.packets.is_empty() {
+            self.oldest_reliable = None;
+        }
         self.bytes -= Self::size(&packet);
-        Some(packet)
+        Some((at, packet))
     }
 
     pub fn clear(&mut self) {
         self.packets.clear();
+        self.oldest_reliable = None;
         self.bytes = 0;
     }
 
@@ -105,7 +123,7 @@ mod tests {
         assert!(queue.is_expired(start + Duration::from_millis(1100)));
         queue.refresh_age(start + Duration::from_millis(1100));
         assert!(!queue.is_expired(start + Duration::from_millis(1200)));
-        assert_eq!(queue.pop().map(|p| p.payload.len()), Some(3));
+        assert_eq!(queue.pop().map(|(_, p)| p.payload.len()), Some(3));
         assert_eq!(queue.bytes(), 5);
         queue.clear();
         assert!(queue.is_empty() && queue.bytes() == 0);

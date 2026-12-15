@@ -305,6 +305,12 @@ fn status(shared: &Shared) -> serde_json::Value {
 
 fn front_config(config: &Config) -> lnl::Config {
     lnl::Config {
+        send_limits: Some(lnl::SendLimits {
+            packets: relay::backlog::TRANSPORT_PACKETS,
+            unreliable_age: relay::backlog::STATE_AGE,
+            reliable_age: relay::backlog::RELIABLE_AGE,
+            disconnect_on_overflow: true,
+        }),
         channels_count: config.node_link_channels.max(1),
         disconnect_timeout_ms: if config.timeouts.client_disconnect_ms > 0 { config.timeouts.client_disconnect_ms as u32 } else { 120_000 },
         reconnect_delay_ms: 500,
@@ -314,10 +320,15 @@ fn front_config(config: &Config) -> lnl::Config {
 }
 
 fn node_config(config: &Config) -> lnl::Config {
+    let mut base = front_config(config);
+    // Node channels are shared. On overflow reconnect the sender, not every player on the link.
+    if let Some(limits) = &mut base.send_limits {
+        limits.disconnect_on_overflow = false;
+    }
     lnl::Config {
         disconnect_timeout_ms: if config.timeouts.node_disconnect_ms > 0 { config.timeouts.node_disconnect_ms as u32 } else { 30_000 },
         mtu_override: config.node_link_mtu,
-        ..front_config(config)
+        ..base
     }
 }
 

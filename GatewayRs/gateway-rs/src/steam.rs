@@ -92,8 +92,8 @@ pub trait SteamApi {
     fn send(&mut self, user: u64, channel: u8, reliable: bool, data: &[u8]) -> bool;
     fn accept(&mut self, user: u64);
     fn close(&mut self, user: u64);
-    /// `m_nPacketsQueuedForSend` of the P2P session, 0 without one.
-    fn queued_packets(&self, user: u64) -> usize;
+    /// Packets and bytes waiting for Steam to send.
+    fn send_queue(&self, user: u64) -> (usize, usize);
     /// T-0300: how the P2P session reaches the client (`m_bUsingRelay`, `m_nRemoteIP:Port`).
     fn p2p_route(&self, _user: u64) -> Option<P2pRoute> {
         None
@@ -254,10 +254,10 @@ impl SteamApi for RealSteam {
         self.networking.close_p2p_session(steamworks::SteamId::from_raw(user));
     }
 
-    fn queued_packets(&self, user: u64) -> usize {
+    fn send_queue(&self, user: u64) -> (usize, usize) {
         self.networking
             .get_p2p_session_state(steamworks::SteamId::from_raw(user))
-            .map_or(0, |state| state.packets_queued_for_send.max(0) as usize)
+            .map_or((0, 0), |state| (state.packets_queued_for_send.max(0) as usize, state.bytes_queued_for_send.max(0) as usize))
     }
 
     fn p2p_route(&self, user: u64) -> Option<P2pRoute> {
@@ -397,8 +397,8 @@ pub fn start_query_thread(server: steamworks::Server, bind: SocketAddrV4, querie
 struct Client {
     session: Session,
     connected_at: Instant,
-    /// The P2P send queue, refreshed each maintenance pass and counted up by our own sends.
-    queued: usize,
+    /// Steam reports both reliable and unreliable packets together.
+    queued: SendQueue,
     /// T-0300: the last P2P route seen; a change is logged.
     route: Option<P2pRoute>,
 }
@@ -413,16 +413,21 @@ struct Pending {
     p2p_accepted: bool,
     /// The P2P session failed while C# was deciding: an accept is answered with `disconnected`.
     gone: bool,
-    packets: Vec<Packet>,
+    packets: Vec<(Instant, Packet)>,
     bytes: usize,
 }
 
 impl Pending {
-    fn buffer(&mut self, packet: Packet) {
-        if !packet.is_client_update() && self.bytes + packet.payload.len() <= PENDING_BYTES {
-            self.bytes += packet.payload.len();
-            self.packets.push(packet);
+    fn buffer(&mut self, packet: Packet, now: Instant) {
+        if self.gone || (packet.unreliable() && packet.is_client_update()) {
+            return;
         }
+        if self.packets.len() >= relay::backlog::MAX_PACKETS || self.bytes + packet.payload.len() > PENDING_BYTES {
+            self.gone = !packet.unreliable();
+            return;
+        }
+        self.bytes += packet.payload.len();
+        self.packets.push((now, packet));
     }
 }
 
@@ -434,11 +439,38 @@ struct Counters {
     auth_rejections: u64,
 }
 
+#[derive(Default)]
+struct SendQueue {
+    packets: usize,
+    bytes: usize,
+    failed: bool,
+}
+
+impl SendQueue {
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+    fn refresh(&mut self, (packets, bytes): (usize, usize)) {
+        self.packets = packets;
+        self.bytes = bytes;
+        self.failed |= packets > relay::backlog::TRANSPORT_PACKETS || bytes > Self::MAX_BYTES;
+    }
+
+    fn reserve(&mut self, size: usize, reliable: bool) -> bool {
+        if self.failed || self.packets >= relay::backlog::TRANSPORT_PACKETS || self.bytes + size > Self::MAX_BYTES {
+            self.failed |= reliable;
+            return false;
+        }
+        self.packets += 1;
+        self.bytes += size;
+        true
+    }
+}
+
 /// The relay core's view of one Steam client.
 struct SteamIo<'a, A: SteamApi> {
     api: &'a mut A,
     shared: &'a Shared,
-    queued: &'a mut usize,
+    queued: &'a mut SendQueue,
     counters: &'a mut Counters,
     stabilizer: &'a mut Stabilizer,
 }
@@ -447,18 +479,20 @@ struct SteamIo<'a, A: SteamApi> {
 struct SteamTx<'a, A: SteamApi> {
     api: &'a mut A,
     counters: &'a mut Counters,
-    /// The client's send queue when sending to one client, which reliable sends count up.
-    queued: Option<&'a mut usize>,
+    /// Present when sending game traffic to one client.
+    queued: Option<&'a mut SendQueue>,
     delivered: &'a mut Vec<(u64, u8, bool, Vec<u8>)>,
 }
 
 impl<A: SteamApi> stabilizer::Transport for SteamTx<'_, A> {
     fn send(&mut self, user: u64, data: &[u8], reliable: bool, channel: u8) {
+        if self.queued.as_deref_mut().is_some_and(|queue| !queue.reserve(data.len(), reliable)) {
+            return;
+        }
         if self.api.send(user, channel, reliable, data) {
             self.counters.sent += 1;
-            if reliable && let Some(queued) = self.queued.as_deref_mut() {
-                *queued += 1;
-            }
+        } else if reliable && let Some(queue) = self.queued.as_deref_mut() {
+            queue.failed = true;
         }
     }
 
@@ -477,7 +511,7 @@ impl<A: SteamApi> relay::Io for SteamIo<'_, A> {
     }
 
     fn send_to_node(&mut self, link: LinkId, client_id: u64, packet: Packet) {
-        self.shared.to_node(NodeCmd::Relay { link, client_id, packet });
+        self.shared.relay_to_node(client_id, link, packet);
     }
 
     fn send_to_client(&mut self, client_id: u64, packet: Packet) -> Option<usize> {
@@ -486,22 +520,23 @@ impl<A: SteamApi> relay::Io for SteamIo<'_, A> {
             let Stabilizer { engine, delivered, .. } = &mut *self.stabilizer;
             let mut tx = SteamTx { api: &mut *self.api, counters: &mut *self.counters, queued: Some(&mut *self.queued), delivered };
             if engine.try_send(client_id, &packet.payload, unreliable, packet.channel, now, &mut tx) {
-                return Some(*self.queued);
+                return Some(self.queued.packets);
             }
         }
-        let reliable = packet.delivery != Delivery::Unreliable;
+        let reliable = !packet.unreliable();
+        if !self.queued.reserve(packet.payload.len(), reliable) {
+            return Some(self.queued.packets);
+        }
         if !self.api.send(client_id, packet.channel, reliable, &packet.payload) {
+            self.queued.failed |= reliable;
             return None;
         }
         self.counters.sent += 1;
-        if reliable {
-            *self.queued += 1;
-        }
-        Some(*self.queued)
+        Some(self.queued.packets)
     }
 
     fn client_reliable_queue(&self, _client_id: u64) -> Option<usize> {
-        Some(*self.queued)
+        Some(self.queued.packets)
     }
 
     fn send_credit(&mut self, link: LinkId, client_id: u64, bytes: i32) {
@@ -744,7 +779,7 @@ impl<A: SteamApi> SteamWorker<A> {
             bytes: 0,
         };
         if let Some(packet) = first {
-            pending.buffer(packet);
+            pending.buffer(packet, now);
         }
         self.ask(pending);
     }
@@ -792,9 +827,13 @@ impl<A: SteamApi> SteamWorker<A> {
         };
         let Some(mut pending) = self.take_pending(current) else { return };
         let (user, session) = (pending.client_id, pending.session);
+        pending.gone |= pending.packets.iter().any(|(at, p)| p.timed_reliable() && now.saturating_duration_since(*at) >= relay::backlog::RELIABLE_AGE);
         let hold = answer.decision == "hold" && !pending.gone;
         match answer.decision.as_str() {
             "accept" if pending.gone || self.clients.contains_key(&user) => {
+                if pending.gone && !self.clients.contains_key(&user) && self.p2p.contains_key(&user) {
+                    self.hard_close(user, "join queue failed");
+                }
                 self.client_event(user, pending.session, "disconnected", Some("steam session gone".into()));
             }
             "accept" => {
@@ -807,11 +846,13 @@ impl<A: SteamApi> SteamWorker<A> {
                 // A new join starts without a stabilizer link: the client offers a new one.
                 self.stabilizer.engine.close(user);
                 self.stabilizer.log_events();
-                self.clients.insert(user, Client { session, connected_at: now, queued: 0, route: None });
+                self.clients.insert(user, Client { session, connected_at: now, queued: SendQueue::default(), route: None });
                 self.publish_dirty = true;
                 eprintln!("Accepted Steam P2P session with {user}");
-                for packet in std::mem::take(&mut pending.packets) {
-                    self.relay_client_packet(user, packet, now);
+                for (at, packet) in std::mem::take(&mut pending.packets) {
+                    if !packet.unreliable() || now.saturating_duration_since(at) < relay::backlog::STATE_AGE {
+                        self.relay_client_packet(user, packet, now);
+                    }
                 }
             }
             "hold" if !pending.gone => {
@@ -902,9 +943,12 @@ impl<A: SteamApi> SteamWorker<A> {
             return;
         }
         self.stabilizer.engine.on_game_packet(user, ms);
-        // Steam's read API omits the send mode. Vanilla sends CLIENT_UPDATE unreliably.
+        // MyNetworkWriter marks unreliable packets with a CRC. RPCs can use either mode.
         let mut packet = Packet { channel, delivery: Delivery::ReliableOrdered, payload };
-        if packet.is_client_update() {
+        if packet.is_client_update() || (matches!(channel, 0 | 2)
+            && matches!(packet.payload.as_slice(), [0xCE, 1, _, _, _, _, 0, 1, ..])
+            && relay::frame::parse_game_frame(&packet.payload).is_ok())
+        {
             packet.delivery = Delivery::Unreliable;
         }
         self.route_client_packet(user, packet, now);
@@ -935,7 +979,7 @@ impl<A: SteamApi> SteamWorker<A> {
         if self.clients.contains_key(&user) {
             self.relay_client_packet(user, packet, now);
         } else if let Some(pending) = self.pending_by_user.get(&user).and_then(|c| self.pending.get_mut(c)) {
-            pending.buffer(packet);
+            pending.buffer(packet, now);
         } else {
             self.open(user, Some(packet), now);
         }
@@ -952,6 +996,11 @@ impl<A: SteamApi> SteamWorker<A> {
     /// `SteamFrontend.Close`: ends the auth session and detaches the client, but leaves the P2P
     /// session open for the rejoin grace (a player who comes straight back sends into it).
     fn detach(&mut self, user: u64, detail: &str, now: Instant) {
+        if self.clients.get(&user).is_some_and(|c| c.queued.failed || c.session.needs_reconnect()) {
+            self.hard_close(user, "stalled reliable traffic");
+            self.drop_client(user, detail.to_owned());
+            return;
+        }
         self.api.end_auth(user);
         if let Some(detached) = self.p2p.get_mut(&user) {
             *detached = Some(now);
@@ -1078,10 +1127,9 @@ impl<A: SteamApi> SteamWorker<A> {
                     });
                 }
             }
-            WorkerCmd::FromNode { client_id, link, channel, delivery, payload } => {
-                let invalid = self.with_client(client_id, |relay, io| {
-                    relay.on_node_packet(link, Packet { channel, delivery, payload }, now, io).is_err()
-                });
+            WorkerCmd::FromNode(queued) => {
+                let Some((client_id, link, packet)) = self.shared.downlink.take(&self.shared, queued, relay::Which::Server, Instant::now()) else { return };
+                let invalid = self.with_client(client_id, |relay, io| relay.on_node_packet(link, packet, now, io).is_err());
                 if invalid == Some(true) {
                     self.shared.to_node(NodeCmd::Close { link, reason: "invalid game frame".into() });
                 }
@@ -1089,7 +1137,7 @@ impl<A: SteamApi> SteamWorker<A> {
             WorkerCmd::Flush => {
                 let ids: Vec<u64> = self.clients.keys().copied().collect();
                 for client_id in ids {
-                    self.with_client(client_id, |relay, io| relay.poll_flush(io));
+                    self.with_client(client_id, |relay, io| relay.poll_flush(now, io));
                 }
             }
             WorkerCmd::IpcLost => {
@@ -1186,17 +1234,22 @@ impl<A: SteamApi> SteamWorker<A> {
         }
         let ids: Vec<u64> = self.clients.keys().copied().collect();
         for client_id in ids {
-            let queued = self.api.queued_packets(client_id);
+            let queued = self.api.send_queue(client_id);
             let route = self.api.p2p_route(client_id);
             if let Some(client) = self.clients.get_mut(&client_id) {
-                client.queued = queued;
+                client.queued.refresh(queued);
                 if let Some(r) = route.as_ref().filter(|r| client.route.as_ref() != Some(*r)) {
                     eprintln!("steam p2p route client={client_id} relay={} remote={}", r.relay,
                         r.remote.map_or("-".to_owned(), |a| a.to_string()));
                     client.route = route;
                 }
             }
-            self.with_client(client_id, |relay, io| relay.maintain(now, Some(SILENCE_LIMIT), io));
+            self.with_client(client_id, |relay, io| {
+                if io.queued.failed || io.stabilizer.engine.session(client_id).is_some_and(|s| s.needs_reconnect()) {
+                    relay.reliable_stalled(now, io);
+                }
+                relay.maintain(now, Some(SILENCE_LIMIT), io);
+            });
         }
         let due: Vec<(u64, u64)> = self.force_disconnects.iter().filter(|(at, ..)| *at <= now).map(|&(_, user, session)| (user, session)).collect();
         self.force_disconnects.retain(|(at, ..)| *at > now);
@@ -1238,7 +1291,8 @@ impl<A: SteamApi> SteamWorker<A> {
             "serverBacklogBytes": status.server_backlog_bytes,
             "withheldCredit": status.withheld_credit,
             "reliableBacklogMs": status.reliable_backlog_ms,
-            "reliableBacklog": client.queued,
+            "reliableBacklog": client.queued.packets,
+            "queuedBytes": client.queued.bytes,
             "usingRelay": client.route.as_ref().map(|r| r.relay),
             "p2pRemote": client.route.as_ref().and_then(|r| r.remote).map(|a| a.to_string()),
             "duplicateServerData": status.duplicate_server_data,

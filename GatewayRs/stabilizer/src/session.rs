@@ -15,6 +15,9 @@ const HELLO_ATTEMPTS: u32 = 10;
 /// for this many updates (2 s).
 const DUPLICATE_CONFIRM_UPDATES: u32 = 8;
 
+pub(crate) const STATE_MS: f64 = 500.0;
+pub(crate) const MAX_QUEUED: usize = 4096;
+
 /// Recent reliable packets, for the peer to ask for again.
 const KEPT_PACKETS: usize = 8192;
 const KEPT_BYTES: usize = 16 << 20;
@@ -61,6 +64,7 @@ fn switch(mode: Mode, current: bool, turn_on: bool, turn_off: bool) -> bool {
 
 /// What the streams of a session share.
 pub(crate) struct Core {
+    pub now: f64,
     pub peer: u64,
     pub settings: Settings,
     pub stats: Stats,
@@ -90,7 +94,7 @@ pub(crate) struct Core {
     clock_set: bool,
     first_send_ms: u32,
     first_receive: f64,
-    pub scheduled: Vec<(f64, Vec<u8>, u8)>,
+    pub scheduled: Vec<(f64, f64, Vec<u8>, u8)>,
     rng: u64,
 }
 
@@ -244,6 +248,9 @@ impl Session {
     pub fn reliable_jumps(&self) -> u64 {
         self.reliable_receivers.values().map(|r| r.jumps).sum()
     }
+    pub fn needs_reconnect(&self) -> bool {
+        self.reliable_receivers.values().any(|r| r.needs_reconnect)
+    }
     pub fn modes(&self) -> String {
         let c = &self.core;
         format!(
@@ -271,6 +278,7 @@ impl Session {
 impl Session {
     pub(crate) fn new(peer: u64, nonce: u32, settings: Settings, now: f64) -> Self {
         let mut core = Core {
+            now,
             peer,
             settings,
             stats: Stats::default(),
@@ -423,6 +431,7 @@ impl Session {
 
     /// A stabilizer packet of a session type (not Hello or HelloAck).
     pub(crate) fn on_packet(&mut self, buffer: &[u8], channel: u8, now: f64, tx: &mut dyn Transport, max_payload: usize) {
+        self.core.now = now;
         self.last_heard = now;
         let length = buffer.len();
         match buffer[1] {
@@ -461,6 +470,7 @@ impl Session {
 
     /// True when a measured decision changed a mode.
     pub(crate) fn tick(&mut self, now: f64, is_server: bool, tx: &mut dyn Transport) -> bool {
+        self.core.now = now;
         if !self.confirmed && self.hello_attempts < HELLO_ATTEMPTS && now >= self.next_hello && !is_server {
             self.hello_attempts += 1;
             self.next_hello = now + HELLO_INTERVAL_MS;
@@ -477,7 +487,10 @@ impl Session {
             if now < self.core.scheduled[i].0 {
                 continue;
             }
-            let (_, data, channel) = self.core.scheduled.remove(i);
+            let (_, created, data, channel) = self.core.scheduled.remove(i);
+            if now - created >= STATE_MS {
+                continue;
+            }
             tx.send(self.peer, &data, false, channel);
             self.core.stats.copies_sent += 1;
         }

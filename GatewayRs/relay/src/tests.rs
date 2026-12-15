@@ -71,7 +71,7 @@ fn game(message_id: u8, tag: u8) -> Packet {
     let mut payload = vec![0xCE, 1, 0, 0, 0, 0, 0, 1, message_id, 0, tag, 0];
     let crc = crc32(&payload[6..]);
     payload[2..6].copy_from_slice(&crc.to_le_bytes());
-    Packet { channel: 2, delivery: Delivery::ReliableOrdered, payload }
+    Packet { channel: 2, delivery: if message_id == 9 { Delivery::Unreliable } else { Delivery::ReliableOrdered }, payload }
 }
 
 /// A non-game packet (channel 0) of `len` bytes tagged by its first byte.
@@ -121,7 +121,7 @@ fn a_switch_never_replays_old_controls() {
     for frame in 0..600 {
         s.on_client_packet(game(9, 2), now + Duration::from_millis(frame * 16), &mut io).unwrap();
     }
-    let resume = now + Duration::from_secs(10);
+    let resume = now + Duration::from_millis(9900);
     s.on_client_packet(game(3, 3), resume, &mut io).unwrap();
     assert_eq!(s.status(resume).client_backlog_packets, 2);
     s.apply(&routed(2), resume, &mut io);
@@ -170,10 +170,10 @@ fn backlog_drains_when_a_link_reconnects_or_the_pause_lifts() {
     s.apply(&routed(1), now, &mut io);
     io.connected.remove(&1);
     s.on_client_packet(raw(1, 4), now, &mut io).unwrap();
-    s.poll_flush(&mut io);
+    s.poll_flush(now, &mut io);
     assert_eq!(io.take(), vec![]);
     io.connected.insert(1);
-    s.poll_flush(&mut io);
+    s.poll_flush(now, &mut io);
     assert_eq!(io.take(), vec![Out::Node(1, 1)]);
 }
 
@@ -203,7 +203,7 @@ fn client_backlog_overflow_and_expiry_are_reported_and_rate_limited() {
 }
 
 #[test]
-fn a_deliberate_hold_does_not_age_the_backlog() {
+fn a_switch_cannot_replay_stale_reliable_traffic() {
     let now = Instant::now();
     let mut io = Mock::new();
     let mut s = session(now);
@@ -213,9 +213,9 @@ fn a_deliberate_hold_does_not_age_the_backlog() {
         s.on_client_packet(raw(1, 4), now + Duration::from_secs(second), &mut io).unwrap();
     }
     s.maintain(now + Duration::from_millis(29_500), None, &mut io);
-    assert_eq!(io.take(), vec![], "a packet every second keeps a switching hold fresh");
-    s.apply(&SessionUpdate { switching: Some(false), flush_client: true, ..Default::default() }, now, &mut io);
-    assert_eq!(io.take().len(), 30);
+    assert_eq!(io.take(), vec![Out::Event(Event::AckBacklog)]);
+    s.apply(&routed(1), now + Duration::from_secs(30), &mut io);
+    assert!(io.take().is_empty());
 }
 
 /// T-0357 (2026-10-01 23:44:48): a joining client sends its login once and then waits. Admitted
@@ -485,4 +485,37 @@ fn oversized_credit_is_paid_in_int_slices() {
     let mut io = Mock::new();
     send_credit(&mut io, 1, 7, i32::MAX as i64 + 5);
     assert_eq!(io.take(), vec![Out::Credit(1, i32::MAX), Out::Credit(1, 5)]);
+}
+
+#[test]
+fn both_directions_discard_old_state_and_refund_node_credit() {
+    let now = Instant::now();
+    let mut io = Mock::new();
+    let mut s = session(now);
+    let state = |tag| Packet { delivery: Delivery::Unreliable, ..raw(tag, 20) };
+    s.apply(&SessionUpdate { switching: Some(true), buffer_server: Some(true), ..routed(1) }, now, &mut io);
+    for (tag, ms) in [(1, 0), (2, 1)] {
+        let at = now + Duration::from_millis(ms);
+        s.on_client_packet(state(tag), at, &mut io).unwrap();
+        s.on_node_packet(1, state(tag), at, &mut io).unwrap();
+    }
+    s.apply(&routed(1), now + Duration::from_millis(500), &mut io);
+    assert_eq!(io.take(), vec![Out::Credit(1, 30), Out::Client(2), Out::Credit(1, 30), Out::Node(1, 2)]);
+}
+
+#[test]
+fn reliable_backlogs_have_packet_limits_even_for_tiny_messages() {
+    let now = Instant::now();
+    let mut io = Mock::new();
+    let mut s = session(now);
+    for _ in 0..=backlog::MAX_PACKETS {
+        s.on_client_packet(raw(1, 1), now, &mut io).unwrap();
+    }
+    assert_eq!(s.status(now).client_backlog_packets, backlog::MAX_PACKETS);
+    assert_eq!(io.take(), vec![Out::Event(Event::BacklogOverflow(Which::Client))]);
+    let mut s = session(now);
+    s.apply(&routed(1), now, &mut io);
+    io.queue = 8192;
+    s.on_node_packet(1, raw(1, 1), now, &mut io).unwrap();
+    assert_eq!(io.take(), vec![Out::Event(Event::BacklogOverflow(Which::Server))]);
 }

@@ -395,7 +395,9 @@ pub(crate) struct Peer {
     pub remote_delta: i64,
     ping_sequence: u16,
     pong_sequence: u16,
-    unreliable: Vec<Vec<u8>>,
+    send_limits: Option<crate::SendLimits>,
+    overflow: bool,
+    unreliable: Vec<(Instant, Vec<u8>)>,
     channels: Vec<Option<Channel>>,
     channel_send_queue: VecDeque<u8>,
     mtu_idx: usize,
@@ -434,6 +436,8 @@ impl Peer {
             remote_delta: 0,
             ping_sequence: 1,
             pong_sequence: 0,
+            send_limits: config.send_limits,
+            overflow: false,
             unreliable: Vec::with_capacity(8),
             channels: (0..config.channels_count as usize * CHANNEL_TYPE_COUNT)
                 .map(|_| None)
@@ -575,6 +579,7 @@ impl Peer {
         channel_number: u8,
         method: DeliveryMethod,
         pool: &mut Pool,
+        at: Instant,
     ) -> Result<(), crate::SendError> {
         use crate::SendError;
         if self.state != ConnectionState::Connected {
@@ -593,6 +598,23 @@ impl Peer {
         };
         let header = property.header_size();
         let mtu = self.link.mtu;
+        if let Some(limits) = self.send_limits {
+            let queued = match idx {
+                Some(i) => self.channel_queue_len(i as usize) + self.channel_in_flight(i as usize),
+                None => self.unreliable.len(),
+            };
+            let fragments = if data.len() + header > mtu {
+                data.len().div_ceil(mtu - header - FRAGMENT_HEADER_SIZE)
+            } else {
+                1
+            };
+            if queued + fragments > limits.packets {
+                if limits.disconnect_on_overflow && !matches!(method, DeliveryMethod::Unreliable | DeliveryMethod::Sequenced) {
+                    self.overflow = true;
+                }
+                return Err(SendError::QueueFull);
+            }
+        }
         if data.len() + header > mtu {
             if method != DeliveryMethod::ReliableOrdered
                 && method != DeliveryMethod::ReliableUnordered
@@ -616,7 +638,7 @@ impl Peer {
                 put_u16(&mut p, 8, total as u16);
                 mark_fragmented(&mut p);
                 p[FRAGMENTED_HEADER_TOTAL_SIZE..].copy_from_slice(chunk);
-                ch.push_outgoing(p);
+                ch.push_outgoing(p, at);
             }
             self.register_channel(idx);
             return Ok(());
@@ -625,9 +647,9 @@ impl Peer {
         set_property(&mut p, property);
         p[header..].copy_from_slice(data);
         match idx {
-            None => self.unreliable.push(p),
+            None => self.unreliable.push((at, p)),
             Some(idx) => {
-                self.channel(idx).push_outgoing(p);
+                self.channel(idx).push_outgoing(p, at);
                 self.register_channel(idx);
             }
         }
@@ -918,7 +940,7 @@ impl Peer {
         let timeout = ctx.config.disconnect_timeout_ms as f64;
         match self.state {
             ConnectionState::Connected => {
-                if self.time_since_last_packet > timeout {
+                if self.overflow || self.time_since_last_packet > timeout {
                     return Some(DisconnectReason::Timeout);
                 }
             }
@@ -999,14 +1021,21 @@ impl Peer {
                 break;
             };
             let ch = channels[idx as usize].as_mut().unwrap();
+            if let Some(limits) = self.send_limits
+                && ch.expire(ctx.now, limits, sctx.pool)
+            {
+                return Some(DisconnectReason::Timeout);
+            }
             if ch.send_next_packets(&mut sctx) {
                 channel_send_queue.push_back(idx);
             } else {
                 *ch.queued() = false;
             }
         }
-        for mut p in unreliable.drain(..) {
-            sctx.link.send_user_data(&mut p, sctx.out);
+        for (at, mut p) in unreliable.drain(..) {
+            if self.send_limits.is_none_or(|limits| ctx.now.saturating_duration_since(at) < limits.unreliable_age) {
+                sctx.link.send_user_data(&mut p, sctx.out);
+            }
             sctx.pool.put(p);
         }
         sctx.link.send_merged(sctx.out);
@@ -1018,7 +1047,7 @@ impl Peer {
         for ch in self.channels.into_iter().flatten() {
             ch.recycle_all(pool);
         }
-        for p in self.unreliable {
+        for (_, p) in self.unreliable {
             pool.put(p);
         }
         for f in self.holded_fragments.into_values() {

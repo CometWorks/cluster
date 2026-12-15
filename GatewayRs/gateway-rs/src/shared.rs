@@ -13,6 +13,7 @@ use relay::LinkId;
 
 use crate::ipc::IpcSender;
 use crate::node::NodeCmd;
+use crate::traffic::Traffic;
 use crate::worker::WorkerCmd;
 
 /// Node links are numbered once per endpoint and never reused; a cluster has tens of endpoints.
@@ -169,6 +170,8 @@ pub struct Shared {
     pub pending_owners: RwLock<HashMap<u64, Owner>>,
     next_session: AtomicU64,
     pub workers: OnceLock<Vec<Mailbox<WorkerCmd>>>,
+    pub uplink: Traffic,
+    pub downlink: Traffic,
     pub node: OnceLock<Mailbox<NodeCmd>>,
     /// The Steam frontend's worker (also the last entry of `workers`), when Steam is enabled.
     pub steam: OnceLock<Mailbox<WorkerCmd>>,
@@ -190,6 +193,8 @@ impl Shared {
             pending_owners: RwLock::default(),
             next_session: AtomicU64::new(0),
             workers: OnceLock::new(),
+            uplink: Traffic::default(),
+            downlink: Traffic::default(),
             node: OnceLock::new(),
             steam: OnceLock::new(),
             relay_id: String::new(),
@@ -242,6 +247,14 @@ impl Shared {
 
     pub fn worker(&self, index: u16) -> Option<&Mailbox<WorkerCmd>> {
         self.workers.get()?.get(index as usize)
+    }
+
+    pub fn relay_to_node(&self, client: u64, link: LinkId, packet: relay::Packet) {
+        if let Some(node) = self.node.get()
+            && let Some(queued) = self.uplink.enqueue(self, client, link, packet, relay::Which::Client)
+        {
+            node.send(NodeCmd::Relay(queued));
+        }
     }
 
     pub fn to_node(&self, command: NodeCmd) {

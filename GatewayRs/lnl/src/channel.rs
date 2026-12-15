@@ -48,10 +48,10 @@ impl Channel {
     }
 
     /// `BaseChannel.AddToQueue` minus the send-queue registration (done by the caller).
-    pub(crate) fn push_outgoing(&mut self, raw: Vec<u8>) {
+    pub(crate) fn push_outgoing(&mut self, raw: Vec<u8>, at: Instant) {
         match self {
-            Channel::Reliable(c) => c.outgoing.push_back(raw),
-            Channel::Sequenced(c) => c.outgoing.push_back(raw),
+            Channel::Reliable(c) => c.outgoing.push_back((at, raw)),
+            Channel::Sequenced(c) => c.outgoing.push_back((at, raw)),
         }
     }
 
@@ -73,6 +73,28 @@ impl Channel {
         }
     }
 
+    pub(crate) fn expire(&mut self, now: Instant, limits: crate::SendLimits, pool: &mut Pool) -> bool {
+        let oldest = match self {
+            Channel::Reliable(c) => {
+                let first = &c.pending[(c.local_window_start % WINDOW) as usize];
+                if first.packet.is_some() {
+                    first.enqueued
+                } else {
+                    c.outgoing.front().map(|p| p.0)
+                }
+            }
+            Channel::Sequenced(c) if c.reliable => c.outgoing.front().map(|p| p.0)
+                .or_else(|| c.last_packet.as_ref().and(c.last_enqueued)),
+            Channel::Sequenced(c) => {
+                while c.outgoing.front().is_some_and(|p| now.saturating_duration_since(p.0) >= limits.unreliable_age) {
+                    pool.put(c.outgoing.pop_front().unwrap().1);
+                }
+                None
+            }
+        };
+        oldest.is_some_and(|at| now.saturating_duration_since(at) >= limits.reliable_age)
+    }
+
     pub(crate) fn send_next_packets(&mut self, ctx: &mut SendCtx) -> bool {
         match self {
             Channel::Reliable(c) => c.send_next_packets(ctx),
@@ -92,7 +114,7 @@ impl Channel {
         match self {
             Channel::Reliable(c) => {
                 let c = *c;
-                c.outgoing.into_iter().for_each(|p| pool.put(p));
+                c.outgoing.into_iter().for_each(|(_, p)| pool.put(p));
                 c.pending
                     .into_iter()
                     .filter_map(|p| p.packet)
@@ -100,7 +122,7 @@ impl Channel {
                 c.received.into_iter().flatten().for_each(|p| pool.put(p));
             }
             Channel::Sequenced(c) => {
-                c.outgoing.into_iter().for_each(|p| pool.put(p));
+                c.outgoing.into_iter().for_each(|(_, p)| pool.put(p));
                 if let Some(p) = c.last_packet {
                     pool.put(p);
                 }
@@ -112,12 +134,14 @@ impl Channel {
 #[derive(Default)]
 struct PendingPacket {
     packet: Option<Vec<u8>>,
+    enqueued: Option<Instant>,
     time_stamp: Option<Instant>,
     is_sent: bool,
 }
 
 impl PendingPacket {
-    fn init(&mut self, packet: Vec<u8>) {
+    fn init(&mut self, packet: Vec<u8>, at: Instant) {
+        self.enqueued = Some(at);
         self.packet = Some(packet);
         self.is_sent = false;
     }
@@ -156,7 +180,7 @@ pub(crate) struct ReliableChannel {
     id: u8,
     ordered: bool,
     queued: bool,
-    outgoing: VecDeque<Vec<u8>>,
+    outgoing: VecDeque<(Instant, Vec<u8>)>,
     pending: Vec<PendingPacket>,
     received: Vec<Option<Vec<u8>>>,
     early_received: Vec<bool>,
@@ -238,10 +262,10 @@ impl ReliableChannel {
         while !self.outgoing.is_empty()
             && relative_sequence_number(self.local_seq, self.local_window_start) < WINDOW
         {
-            let mut p = self.outgoing.pop_front().unwrap();
+            let (at, mut p) = self.outgoing.pop_front().unwrap();
             set_sequence(&mut p, self.local_seq as u16);
             p[3] = self.id;
-            self.pending[(self.local_seq % WINDOW) as usize].init(p);
+            self.pending[(self.local_seq % WINDOW) as usize].init(p, at);
             self.local_seq = (self.local_seq + 1) % MAX_SEQUENCE;
         }
         let mut flag = false;
@@ -328,10 +352,11 @@ pub(crate) struct SequencedChannel {
     id: u8,
     reliable: bool,
     queued: bool,
-    outgoing: VecDeque<Vec<u8>>,
+    outgoing: VecDeque<(Instant, Vec<u8>)>,
     local_sequence: i32,
     remote_sequence: u16,
     last_packet: Option<Vec<u8>>,
+    last_enqueued: Option<Instant>,
     ack_packet: [u8; 4],
     must_send_ack: bool,
     last_packet_send_time: Option<Instant>,
@@ -350,6 +375,7 @@ impl SequencedChannel {
             local_sequence: 0,
             remote_sequence: 0,
             last_packet: None,
+            last_enqueued: None,
             ack_packet: ack,
             must_send_ack: false,
             last_packet_send_time: None,
@@ -370,13 +396,14 @@ impl SequencedChannel {
                 ctx.link.send_user_data(lp, ctx.out);
             }
         } else {
-            while let Some(mut p) = self.outgoing.pop_front() {
+            while let Some((at, mut p)) = self.outgoing.pop_front() {
                 self.local_sequence = (self.local_sequence + 1) % MAX_SEQUENCE;
                 set_sequence(&mut p, self.local_sequence as u16);
                 p[3] = self.id;
                 ctx.link.send_user_data(&mut p, ctx.out);
                 if self.reliable && self.outgoing.is_empty() {
                     self.last_packet_send_time = Some(ctx.now);
+                    self.last_enqueued = Some(at);
                     if let Some(old) = self.last_packet.replace(p) {
                         ctx.pool.put(old);
                     }

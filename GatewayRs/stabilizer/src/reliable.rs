@@ -7,21 +7,24 @@
 use std::collections::HashMap;
 
 use crate::Transport;
-use crate::session::Core;
+use crate::session::{Core, MAX_QUEUED};
 use crate::wire::*;
 
-/// Copies arriving this far ahead of a gap are left to the transport.
-const MAX_HELD: usize = 4096;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+const TIMEOUT_MS: f64 = 10_000.0;
 const RESEND_INTERVAL_MS: f64 = 60.0;
 const MAX_RESEND: u32 = 64;
 const MAX_ASSEMBLIES: usize = 64;
 
 pub(crate) struct ReliableReceiver {
     channel: u8,
+    oldest: f64,
     gap_since: f64,
     next_resend: f64,
     assemblies: HashMap<u32, Vec<Option<Vec<u8>>>>,
-    held: HashMap<u32, (Vec<u8>, bool)>,
+    held: HashMap<u32, (Vec<u8>, bool, f64)>,
+    held_bytes: usize,
+    pub needs_reconnect: bool,
     /// The numbering starts at the first packet the transport brings: copies can overtake
     /// reliable packets sent before the link started racing, the transport's copies can't.
     synced: bool,
@@ -34,10 +37,13 @@ impl ReliableReceiver {
     pub fn new(channel: u8) -> Self {
         Self {
             channel,
+            oldest: f64::NAN,
             gap_since: f64::NAN,
             next_resend: 0.0,
             assemblies: HashMap::new(),
             held: HashMap::new(),
+            held_bytes: 0,
+            needs_reconnect: false,
             synced: false,
             next: 0,
             last_transport: 0,
@@ -46,7 +52,8 @@ impl ReliableReceiver {
     }
 
     pub fn tick(&mut self, core: &mut Core, tx: &mut dyn Transport, now: f64) {
-        if !self.synced || self.held.is_empty() || self.held.contains_key(&self.next) {
+        self.needs_reconnect |= now - self.oldest >= TIMEOUT_MS;
+        if !self.synced || self.held.is_empty() {
             self.gap_since = f64::NAN;
             return;
         }
@@ -56,7 +63,7 @@ impl ReliableReceiver {
             self.gap_since = now;
             self.next_resend = now + core.settings.fec_window_ms as f64 + 10.0;
         }
-        if now < self.next_resend {
+        if self.needs_reconnect || now < self.next_resend {
             return;
         }
         self.next_resend = now + RESEND_INTERVAL_MS;
@@ -116,15 +123,29 @@ impl ReliableReceiver {
     }
 
     fn accept(&mut self, core: &mut Core, seq: u32, data: Vec<u8>, raced: bool, out: &mut Vec<Vec<u8>>) {
+        self.needs_reconnect |= core.now - self.oldest >= TIMEOUT_MS;
+        if self.needs_reconnect {
+            return;
+        }
         if (self.synced && (seq.wrapping_sub(self.next) as i32) < 0) || self.held.contains_key(&seq) {
             core.stats.reliable_duplicates += 1;
-        } else if !raced || self.held.len() < MAX_HELD {
-            self.held.insert(seq, (data, raced));
+        } else {
+            if self.held.len() >= MAX_QUEUED || data.len() > MAX_BYTES - self.held_bytes {
+                self.needs_reconnect = true;
+                return;
+            }
+            self.held_bytes += data.len();
+            self.held.insert(seq, (data, raced, core.now));
+            if self.oldest.is_nan() {
+                self.oldest = core.now;
+            }
         }
         if !self.synced {
             return;
         }
-        while let Some((data, raced)) = self.held.remove(&self.next) {
+        let start = self.next;
+        while let Some((data, raced, _)) = self.held.remove(&self.next) {
+            self.held_bytes -= data.len();
             self.assemblies.remove(&self.next);
             self.next = self.next.wrapping_add(1);
             core.stats.reliable_delivered += 1;
@@ -132,6 +153,11 @@ impl ReliableReceiver {
                 core.stats.reliable_raced += 1;
             }
             out.push(data);
+        }
+        if self.held.is_empty() {
+            self.oldest = f64::NAN;
+        } else if self.next != start {
+            self.oldest = self.held.values().map(|p| p.2).fold(f64::INFINITY, f64::min);
         }
     }
 }

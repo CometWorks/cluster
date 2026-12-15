@@ -56,7 +56,7 @@ pub use consts::{
     HALF_MAX_SEQUENCE, HEADER_SIZE, INITIAL_MTU, MAX_CONNECTION_NUMBER, MAX_PACKET_SIZE,
     MAX_SEQUENCE, MAX_UNRELIABLE_DATA_SIZE, POSSIBLE_MTU, PROTOCOL_ID, PacketProperty,
 };
-pub use endpoint::{Config, ConnectError, Endpoint, PeerInfo, SendError};
+pub use endpoint::{Config, ConnectError, Endpoint, PeerInfo, SendError, SendLimits};
 pub use packet::Packet;
 
 use std::net::SocketAddr;
