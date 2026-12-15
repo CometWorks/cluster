@@ -621,6 +621,7 @@ public static class OfflinePartitionService
             return new
             {
                 authority = ClusterRuntime.IsWorldAuthority,
+                rateBroadcastPending = OfflineRateCache.BroadcastPending,
                 revision = m_revision,
                 offline = m_rows.Length,
                 retainedAntennas = m_antennas.Length,

@@ -52,6 +52,19 @@ Check(
         && !Cache.TryGet("ore", out _),
     "clear persists immediately and rejects a late pre-clear measurement"
 );
+Check(OfflineRateCache.BroadcastPending, "a clear blocked by the ordered queue remains visible");
+ClusterRuntime.IsWorldAuthority = false;
+OfflineRateCache.Report("[]");
+Check(
+    Channel.LastRequest == null && !OfflineRateCache.BroadcastPending,
+    "a queued empty report after fencing sends nothing and hides the old authority's dirty flag"
+);
+string contribution = JsonSerializer.Serialize(
+    new[] { new Cache.Entry("ore", 1, 1, 65, 0, false) }
+);
+OfflineRateCache.Report(contribution);
+Check(Channel.LastRequest == contribution, "a replica forwards nonempty contributions");
+ClusterRuntime.IsWorldAuthority = true;
 Link.Depth = 0;
 Link.IsConnected = false;
 OfflineRateCache.Report("[]");
@@ -71,12 +84,14 @@ catch (IOException e)
 {
     Check(e.Message == "link lost", "send failure surfaced");
 }
+Check(OfflineRateCache.BroadcastPending, "a failed send remains visible until retry");
 Channel.Fail = false;
 OfflineRateCache.Report("[]");
 Check(
     Channel.Sent == 2 && Channel.Last == OfflineRateCache.PersistedRecord(),
     "retry sends current state without a new contribution"
 );
+Check(!OfflineRateCache.BroadcastPending, "successful retry clears the pending flag");
 Cache.Reset();
 Channel.Apply(Channel.Last);
 Check(
@@ -141,7 +156,7 @@ namespace ClusterPlugin
 {
     static class ClusterRuntime
     {
-        public static bool IsWorldAuthority => true;
+        public static bool IsWorldAuthority = true;
         public static bool IsClustered => true;
         public static int Saves;
 
@@ -193,6 +208,7 @@ namespace ClusterPlugin
         public static int Sent;
         public static bool Fail;
         public static string Last;
+        public static string LastRequest;
         public static Action DuringSend;
         public static Func<string> Snapshot;
         public static Action<string> Apply;
@@ -218,8 +234,7 @@ namespace ClusterPlugin
         public static void RegisterReplicaHandler(string name, Action<string> handler) =>
             Apply = handler;
 
-        public static void SendRequest(string name, string payload) =>
-            throw new NotSupportedException();
+        public static void SendRequest(string name, string payload) => LastRequest = payload;
 
         public static string SendCommand(string name, string payload, Guid? id = null) =>
             throw new NotSupportedException();

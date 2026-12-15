@@ -45,5 +45,9 @@ TypeOK == /\ revision \in 0..Changes /\ dirty \in BOOLEAN
           /\ building \in 0..revision /\ replica \in 0..revision
           /\ queue \in Seq(1..revision)
 Bounded == Len(queue) <= 1
+\* A change that has not reached capture, the queue or the replica stays visible.
+PendingVisible ==
+    (revision > replica /\ revision > building /\ revision \notin {queue[i] : i \in DOMAIN queue})
+        => dirty
 Converges == <>[](replica = revision)
 =============================================================================

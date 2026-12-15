@@ -394,12 +394,14 @@ packets, traffic from other subsystems and targeted resyncs are outside the coun
 
 | Model | Code in `Shared/Cluster` |
 | --- | --- |
-| `Change`, `revision`, `dirty` | `Offline/OfflineRateCache.Receive` merges contributions and `ClearOnAuthority` advances the epoch. Each marks the cache for broadcast. The revision represents cache contents, separate from the channel sequence. |
-| `Start`, `building` | `OfflineRateCache.Update` starts one publisher. It checks `DirectTransportNodeLinkPatch.GlobalOrderedDepth` and consumes the dirty flag before capture. The model takes the earliest possible capture so changes during serialization must survive. |
+| `Change`, `revision`, `dirty` | `Offline/OfflineRateCache.Receive` merges contributions and `ClearOnAuthority` advances the epoch. Each sets the dirty flag shown as `cluster.rateBroadcastPending` on the authority's `/offline` endpoint. The revision represents cache contents, separate from the channel sequence. |
+| `Start`, `building` | `OfflineRateCache.Update` schedules `Report`. On the authority, `Report` takes the publisher lock, checks `DirectTransportNodeLinkPatch.GlobalOrderedDepth` and consumes the dirty flag before capture. The model takes the earliest possible capture so changes during serialization must survive. |
 | `Send`, `queue`, `Retry` | `GlobalStateChannel.Publish` enqueues one full record via `SendGlobal`. Failure before enqueue marks the cache dirty again. |
 | `Drain`, `replica` | The ordered link drains and `OfflineRateCache.Restore` replaces the replica. The model collapses delivery into one step and assumes a stable authority generation. |
 
 S1. `Bounded` permits one whole cache broadcast in the queue. `RateBurst.cfg`
 reproduces the old behavior with two contributions before a drain.
+S2. `PendingVisible` requires the dirty flag while the latest change has yet to
+reach the publisher, the queue or the replica.
 L1. `Converges` requires replicas to catch up once changes stop, assuming the
 queue makes progress, ticks continue and sends eventually succeed.

@@ -15,6 +15,8 @@ internal static class OfflineRateCache
     private static volatile bool m_dirty;
     private static long m_next;
 
+    internal static bool BroadcastPending => m_dirty && ClusterRuntime.IsWorldAuthority;
+
     internal static void Install()
     {
         GlobalStateChannel.RegisterAuthorityHandler(Subsystem, Receive);
@@ -44,7 +46,7 @@ internal static class OfflineRateCache
             return;
         m_next = Environment.TickCount64 + 5000;
         string payload = (string)OfflineCompensation.Call("CacheContributions");
-        if (payload == "[]" && !m_dirty)
+        if (payload == "[]" && !BroadcastPending)
             return;
         _ = Task.Run(() =>
         {
@@ -66,7 +68,8 @@ internal static class OfflineRateCache
     {
         if (!ClusterRuntime.IsWorldAuthority)
         {
-            GlobalStateChannel.SendRequest(Subsystem, payload);
+            if (payload != "[]")
+                GlobalStateChannel.SendRequest(Subsystem, payload);
             return;
         }
         if (payload != "[]")

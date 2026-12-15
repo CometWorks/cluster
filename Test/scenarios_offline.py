@@ -968,6 +968,14 @@ def offline_cache_durability(bench):
         "a second replica receives local and remote measurements together",
         bool(_poll(lambda: {key, control, remote} <= replica_keys(), 20)),
     )
+    def broadcast_complete():
+        status = bench.cluster.node("wa-1", "/offline")["cluster"]
+        return status["rateBroadcastPending"] is False
+
+    bench.check(
+        "authority reports no pending rates after the broadcast",
+        bool(_poll(broadcast_complete, 15)),
+    )
     before = bench.cluster.get("/registry/global-saves/newest")["SaveId"]
     bench.cluster.node("wa-1", "/global-save-capture", "POST")
     saved = _poll(lambda: (lambda s: s if s["SaveId"] != before else None)(bench.cluster.get("/registry/global-saves/newest")), 90)
