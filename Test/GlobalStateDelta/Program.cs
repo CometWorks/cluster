@@ -76,14 +76,17 @@ foreach (string bad in new[] { "{}", "{\"Profiles\":[]}", "null" })
 
 var requests = new SnapshotRequests();
 requests.Add("respawns");
-Check(requests.Due(0).SequenceEqual(["respawns"]), "first request is immediate");
+Check(
+    requests.Due(0, acrossRegions: true).SequenceEqual(["respawns"]),
+    "first request is immediate"
+);
 int retries = 0;
 for (int ms = 100; ms < 30000; ms += 100)
 {
     requests.Add("respawns");
     if (ms == 500)
         requests.Add("respawns-offline");
-    var due = requests.Due(ms);
+    var due = requests.Due(ms, acrossRegions: true);
     if (ms == 500)
     {
         Check(due.SequenceEqual(["respawns-offline"]), "a new gap only requests its own snapshot");
@@ -92,12 +95,23 @@ for (int ms = 100; ms < 30000; ms += 100)
     retries += due.Length;
 }
 Check(
-    retries == 5 && requests.Due(31000).Length == 1,
+    retries == 5 && requests.Due(31000, acrossRegions: true).Length == 1,
     "gaps do not reset backoff and retries continue"
 );
 requests.Clear();
 requests.Add("respawns");
-Check(requests.Due(31001).Length == 1, "reconnect requests a fresh snapshot immediately");
+Check(
+    requests.Due(31001, acrossRegions: true).Length == 1,
+    "reconnect requests a fresh snapshot immediately"
+);
+
+requests.Clear();
+requests.Add("respawns");
+for (int ms = 0; ms <= 5000; ms += 1000)
+    Check(
+        requests.Due(ms, acrossRegions: false).SequenceEqual(["respawns"]),
+        $"local retry at {ms} ms"
+    );
 
 string legacy = Compatibility.Own.Replace("global-brotli=0:1-1;", "");
 Check(

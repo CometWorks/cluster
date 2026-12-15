@@ -5583,18 +5583,28 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             && ClusterProtocol.Compatibility.ReadsCompressedGlobals(
                                 node.Compatibility
                             );
-                        SendGlobal(
-                            GetNodeLink(
-                                EndpointParser.Parse(
-                                    node.Endpoint,
-                                    DirectTransportConstants.DefaultPort
-                                )
-                            ),
-                            compress
-                                ? (packed ??= ClusterProtocol.GlobalWire.Pack(payload))
-                                : payload,
-                            GlobalDelivery(kind)
-                        );
+                        try
+                        {
+                            SendGlobal(
+                                GetNodeLink(
+                                    EndpointParser.Parse(
+                                        node.Endpoint,
+                                        DirectTransportConstants.DefaultPort
+                                    )
+                                ),
+                                compress
+                                    ? (packed ??= ClusterProtocol.GlobalWire.Pack(payload))
+                                    : payload,
+                                GlobalDelivery(kind)
+                            );
+                        }
+                        catch (IOException error) when (target == null)
+                        {
+                            Interlocked.Increment(ref _rejectedGlobalMessages);
+                            Console.Error.WriteLine(
+                                $"Global broadcast to {node.Node} failed: {error.Message}"
+                            );
+                        }
                     }
                 }
             }

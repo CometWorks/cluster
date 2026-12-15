@@ -20,7 +20,7 @@ internal sealed class SnapshotRequests
 
     internal void Clear() => pending.Clear();
 
-    internal string[] Due(double now)
+    internal string[] Due(double now, bool acrossRegions)
     {
         List<string> due = null;
         foreach (var request in pending)
@@ -30,8 +30,8 @@ internal sealed class SnapshotRequests
             return Array.Empty<string>();
         foreach (string key in due)
         {
-            int delay = pending[key].Delay;
-            pending[key] = (now + delay, Math.Min(delay * 2, 30000));
+            int delay = acrossRegions ? pending[key].Delay : 1000;
+            pending[key] = (now + delay, acrossRegions ? Math.Min(delay * 2, 30000) : 1000);
         }
         return due.ToArray();
     }

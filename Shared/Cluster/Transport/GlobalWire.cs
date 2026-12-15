@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO;
 using System.IO.Compression;
@@ -35,12 +36,26 @@ internal static class GlobalWire
         int length = BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(4));
         if (length is < Threshold or > MaxLength)
             throw new InvalidDataException("Invalid global frame length");
-        byte[] payload = new byte[length];
-        if (
-            !BrotliDecoder.TryDecompress(frame.AsSpan(Header), payload, out int written)
-            || written != length
-        )
-            throw new InvalidDataException("Invalid compressed global frame");
-        return payload;
+        // Grow only as the decoder fills the buffer. A damaged header can claim up to 64 MiB.
+        byte[] payload = new byte[Math.Min(length, 64 * 1024)];
+        using var decoder = new BrotliDecoder();
+        ReadOnlySpan<byte> input = frame.AsSpan(Header);
+        int offset = 0;
+        while (true)
+        {
+            OperationStatus status = decoder.Decompress(
+                input,
+                payload.AsSpan(offset),
+                out int consumed,
+                out int written
+            );
+            input = input[consumed..];
+            offset += written;
+            if (status == OperationStatus.Done && offset == length && input.IsEmpty)
+                return payload;
+            if (status != OperationStatus.DestinationTooSmall || payload.Length == length)
+                throw new InvalidDataException("Invalid compressed global frame");
+            Array.Resize(ref payload, Math.Min(length, payload.Length * 2));
+        }
     }
 }

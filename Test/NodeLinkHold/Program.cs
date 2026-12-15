@@ -46,5 +46,21 @@ catch (InvalidDataException)
     Check(true, "truncated frame rejected");
 }
 
+byte[] corrupt = packed[..9];
+System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(corrupt.AsSpan(4), 64 * 1024 * 1024);
+long before = GC.GetAllocatedBytesForCurrentThread();
+try
+{
+    Receive(corrupt);
+    Check(false, "corrupt length accepted");
+}
+catch (InvalidDataException)
+{
+    Check(
+        GC.GetAllocatedBytesForCurrentThread() - before < 1024 * 1024,
+        "corrupt frame cannot allocate the advertised 64 MiB"
+    );
+}
+
 Console.WriteLine(failed == 0 ? "node-link-hold: all passed" : $"node-link-hold: {failed} failed");
 return failed == 0 ? 0 : 1;

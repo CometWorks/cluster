@@ -56,7 +56,7 @@ internal static partial class SelfTest
                 "RouteGlobalMessage",
                 BindingFlags.NonPublic | BindingFlags.Instance
             )!;
-            registry.RegisterNode(
+            NodeRegistration authority = registry.RegisterNode(
                 Join("wa-1", "127.0.0.1:28450", Guid.NewGuid()) with
                 {
                     Role = NodeRole.WA,
@@ -83,7 +83,7 @@ internal static partial class SelfTest
                 byte[] frame = JsonSerializer.SerializeToUtf8Bytes(
                     new
                     {
-                        Kind = "Command",
+                        Kind = node.Role == NodeRole.WA ? "Broadcast" : "Command",
                         Generation = generation,
                         Origin = node.Node,
                         Subsystem = "ledger",
@@ -111,6 +111,13 @@ internal static partial class SelfTest
                     : "unknown: " + log.Trim();
             }
 
+            // Both Active links are disconnected. The first failed send must not skip the second.
+            Route(authority);
+            string broadcast = captured.ToString();
+            Check(
+                broadcast.Contains(live.Endpoint) && broadcast.Contains(dead.Endpoint),
+                "broadcast attempts both Active links even when the first is disconnected"
+            );
             Check(Route(live) == "admitted", "an Active node's command is admitted");
             Check(Route(draining) == "admitted", "a Closed (draining) node's command is admitted");
             // SE-2446: what the storage service asks before it takes a node's write.

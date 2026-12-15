@@ -470,6 +470,8 @@ public static class ClusterRuntime
 
     public static bool IsWorldAuthority =>
         m_isWorldAuthority && Volatile.Read(ref m_authorityFenced) == 0;
+    internal static bool IsRegionHost => OnlinePlayersService.RegionHoldSeconds > 0;
+
     public static bool IsAuthorityFenced => Volatile.Read(ref m_authorityFenced) != 0;
     public static long AuthorityGeneration { get; private set; }
 
