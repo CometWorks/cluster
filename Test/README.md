@@ -18,6 +18,13 @@ another node, then place and repaint again; inspect `/test-entitlements?steamId=
 In a real game process, `P1-SKINS` checks that the node forwards a client's inventory request to the
 Gateway and keeps an owned skin on a painted block while it strips an unowned one.
 
+To check offline rate broadcasts with the pinned Concealment cache, run
+`python3 Build/prepare-concealment.py --source-only` and
+`dotnet run --project Test/OfflineRateCache -c Release`. The test stalls a simulated
+link during 63 contributions to a 6 MB cache, then checks retries, concurrent updates
+and replica convergence. The cluster scenario `OFF-CACHE-DURABILITY` checks delivery
+to a second replica and clear replay after World Authority replacement.
+
 Global-state deltas and player profiles can be checked without game processes (SE-1870):
 `dotnet run --project Test/GlobalStateDelta/GlobalStateDelta.csproj` checks the generic
 `GlobalStateDelta` helper (only changed entries broadcast, removals, a replica that applies deltas

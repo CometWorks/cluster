@@ -8,3 +8,5 @@ FixedWaRestart.cfg        OfflinePartitions.tla pass                         ci
 FixedGatewayRestart.cfg   OfflinePartitions.tla pass                         manual
 JoinPlacement.cfg         JoinPlacement.tla     pass                         ci
 JoinDoubleCharge.cfg      JoinPlacement.tla     violates:ChargedOnce         ci
+RateBurst.cfg             RateBroadcast.tla    violates:Bounded              ci
+RateBroadcast.cfg         RateBroadcast.tla    pass                          ci

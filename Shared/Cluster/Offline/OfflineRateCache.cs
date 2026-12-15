@@ -1,7 +1,6 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace ClusterPlugin;
@@ -9,6 +8,11 @@ namespace ClusterPlugin;
 internal static class OfflineRateCache
 {
     private const string Subsystem = "offline-rates";
+
+    // Leave room for ordinary global traffic without waiting for a completely idle link.
+    private const int MaxQueuedPackets = 256;
+    private static readonly object Publisher = new();
+    private static volatile bool m_dirty;
     private static long m_next;
 
     internal static void Install()
@@ -39,18 +43,14 @@ internal static class OfflineRateCache
         if (!ClusterRuntime.IsClustered || Environment.TickCount64 < m_next)
             return;
         m_next = Environment.TickCount64 + 5000;
-        string payload;
-        payload = (string)OfflineCompensation.Call("CacheContributions");
-        if (payload == "[]")
+        string payload = (string)OfflineCompensation.Call("CacheContributions");
+        if (payload == "[]" && !m_dirty)
             return;
         _ = Task.Run(() =>
         {
             try
             {
-                if (ClusterRuntime.IsWorldAuthority)
-                    Receive("local", payload);
-                else
-                    GlobalStateChannel.SendRequest(Subsystem, payload);
+                Report(payload);
             }
             catch (Exception e)
             {
@@ -62,14 +62,54 @@ internal static class OfflineRateCache
         });
     }
 
+    internal static void Report(string payload)
+    {
+        if (!ClusterRuntime.IsWorldAuthority)
+        {
+            GlobalStateChannel.SendRequest(Subsystem, payload);
+            return;
+        }
+        if (payload != "[]")
+            Receive("local", payload);
+
+        if (!Monitor.TryEnter(Publisher))
+            return;
+        try
+        {
+            if (
+                !m_dirty
+                || !DirectTransportNodeLinkPatch.IsConnected
+                || DirectTransportNodeLinkPatch.GlobalOrderedDepth() > MaxQueuedPackets
+            )
+                return;
+
+            // Consume before capture so a concurrent contribution or clear schedules another tick.
+            m_dirty = false;
+            GlobalStateChannel.Publish(Subsystem, PersistedRecord(), retry: false);
+        }
+        catch
+        {
+            m_dirty = true;
+            throw;
+        }
+        finally
+        {
+            Monitor.Exit(Publisher);
+        }
+    }
+
     private static void Receive(string origin, string payload)
     {
         OfflineCompensation.Call("CacheReceive", payload);
-        if (ClusterRuntime.IsWorldAuthority)
-            GlobalStateChannel.Publish(Subsystem, PersistedRecord());
+        m_dirty = true;
     }
 
-    internal static string PersistedRecord() => (string)OfflineCompensation.Call("CacheSnapshot");
+    internal static string PersistedRecord()
+    {
+        // A resync must not overtake an older capture waiting for its broadcast sequence.
+        lock (Publisher)
+            return (string)OfflineCompensation.Call("CacheSnapshot");
+    }
 
     internal static void Restore(string payload) =>
         OfflineCompensation.Call("CacheRestore", payload);
@@ -101,7 +141,7 @@ internal static class OfflineRateCache
         using var reply = JsonDocument.Parse(result);
         if (!reply.RootElement.GetProperty("cleared").GetBoolean())
             return result;
-        GlobalStateChannel.Publish(Subsystem, PersistedRecord());
+        m_dirty = true;
         ClusterRuntime.RequestGlobalSave();
         return result;
     }

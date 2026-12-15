@@ -384,3 +384,22 @@ found was F1's, fixed now.
   its first heartbeat answer brought; a frame below the Registry's is refused with a 500 on its
   heartbeat until its own counter passes it. Whether the predecessor can still commit after that
   first answer is a question for the swap's model.
+
+## Offline rate broadcasts
+
+[SE-2802](https://tasks.cometworks.se/tasks/SE-2802) covers the cache snapshots that
+share the World Authority's ordered link with other global state. The model
+counts complete, live-sized broadcasts waiting in LiteNetLib. Up to 256 trailing
+packets, traffic from other subsystems and targeted resyncs are outside the count.
+
+| Model | Code in `Shared/Cluster` |
+| --- | --- |
+| `Change`, `revision`, `dirty` | `Offline/OfflineRateCache.Receive` merges contributions and `ClearOnAuthority` advances the epoch. Each marks the cache for broadcast. The revision represents cache contents, separate from the channel sequence. |
+| `Start`, `building` | `OfflineRateCache.Update` starts one publisher. It checks `DirectTransportNodeLinkPatch.GlobalOrderedDepth` and consumes the dirty flag before capture. The model takes the earliest possible capture so changes during serialization must survive. |
+| `Send`, `queue`, `Retry` | `GlobalStateChannel.Publish` enqueues one full record via `SendGlobal`. Failure before enqueue marks the cache dirty again. |
+| `Drain`, `replica` | The ordered link drains and `OfflineRateCache.Restore` replaces the replica. The model collapses delivery into one step and assumes a stable authority generation. |
+
+S1. `Bounded` permits one whole cache broadcast in the queue. `RateBurst.cfg`
+reproduces the old behavior with two contributions before a drain.
+L1. `Converges` requires replicas to catch up once changes stop, assuming the
+queue makes progress, ticks continue and sends eventually succeed.
