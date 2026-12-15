@@ -254,6 +254,8 @@ internal sealed partial class DirectGateway
             return refusal;
         if (standby != null && !ClusterProtocol.Compatibility.CanPause(standby.Compatibility))
             return "The standby does not support maintenance pauses.";
+        if (_registry!.RollLinkProblem() is { } problem)
+            return problem;
         if (standby == null)
             return "No standby World Authority is waiting.";
         if (expected != null && standby.Node != expected)

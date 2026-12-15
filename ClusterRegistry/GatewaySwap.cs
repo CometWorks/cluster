@@ -91,6 +91,8 @@ internal sealed partial class DirectGateway
     {
         if (_registry == null || SwapMarkerPath == null)
             return "A Gateway swap needs a registry.";
+        if (_registry!.RollLinkProblem() is { } problem)
+            return problem;
         if (Volatile.Read(ref _swapRunning) != 0 || _globalFrozen)
             return "A World Authority or Gateway swap is already running.";
         if (PauseRefusal() is { } refusal)
