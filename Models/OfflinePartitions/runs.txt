@@ -10,7 +10,7 @@ JoinPlacement.cfg         JoinPlacement.tla     pass                         ci
 JoinDoubleCharge.cfg      JoinPlacement.tla     violates:ChargedOnce         ci
 RateBurst.cfg             RateBroadcast.tla    violates:Bounded              ci
 RateBroadcast.cfg         RateBroadcast.tla    pass                          ci
-RatePlain.cfg RateFanout.tla violates:Fits ci
-RatePacked.cfg RateFanout.tla pass ci
-RateTrimmed.cfg RateFanout.tla pass ci
-RateBoth.cfg RateFanout.tla pass ci
+RatePlain.cfg             RateFanout.tla        violates:Fits                ci
+RatePacked.cfg            RateFanout.tla        pass                         ci
+RateTrimmed.cfg           RateFanout.tla        pass                         ci
+RateBoth.cfg              RateFanout.tla        pass                         ci

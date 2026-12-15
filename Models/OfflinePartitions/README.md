@@ -413,6 +413,8 @@ one local replica. A reconnect requests both through `GlobalStateChannel.LinkCha
 The two frames may overlap even when the authority paces its periodic rate
 broadcasts. A complete drain between frames and no drain cover the extremes
 for this pair. Other frames and arbitrary payload sizes are outside this model.
+`RatePlain.cfg` violates `Fits`. `RatePacked.cfg`, `RateTrimmed.cfg` and
+`RateBoth.cfg` pass.
 
 | Model | Code |
 | --- | --- |
