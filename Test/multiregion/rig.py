@@ -344,6 +344,16 @@ def main(argv: list[str]) -> int:
     netns = os.environ.get("CLUSTER_MR_BED") == "netns"
     selection = args.scenarios or (CORE if args.set == "core" else [])
 
+    runner = [str(TEST_DIR / "run_suite.py")]
+    if "MIX-WA-STANDBY" in selection:
+        if selection != ["MIX-WA-STANDBY"] or os.environ.get("CLUSTER_MR_REGIONS") != "1":
+            parser.error("run MIX-WA-STANDBY alone with CLUSTER_MR_REGIONS=1")
+        # Use one package on both sides. A selected scenario cannot qualify a release pair.
+        if hostenv.HOST.package is None:
+            parser.error("MIX-WA-STANDBY needs an unpacked CLUSTER_PACKAGE")
+        package = str(hostenv.HOST.package)
+        runner = [str(TEST_DIR / "mixed_bench.py"), "--old", package, "--new", package]
+
     main_gb = available_gb(None)
     # In the netns bed every remote side shares this machine: each one gets what the sides before it left.
     remote_gb = {
@@ -400,7 +410,7 @@ def main(argv: list[str]) -> int:
         env = {**os.environ, "CLUSTER_MR": "1", "CLUSTER_MR_DELAYED": "1" if delay or real else "0", "PYTHONUNBUFFERED": "1"}
         with open(results / "suite.log", "w") as log:
             suite = subprocess.Popen(
-                [sys.executable, str(TEST_DIR / "run_suite.py"), "--results", str(results), *selection],
+                [sys.executable, *runner, "--results", str(results), *selection],
                 cwd=TEST_DIR,
                 env=env,
                 stdout=log,
