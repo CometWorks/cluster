@@ -957,6 +957,25 @@ def offline_cache_durability(bench):
     def cache(node):
         return bench.cluster.node(node, "/offline")["owner"]["compensation"]["cache"]
     _require(bench, "WA cache seeded before the snapshot", any(e["Key"] == key for e in cache("wa-1")["entries"]))
+
+    def replica_keys():
+        return {entry["Key"] for entry in cache("node-2")["entries"]}
+
+    remote = key + "-remote"
+    bench.cluster.node("node-1", f"/offline-test-cache?key={remote}", "POST")
+    _require(
+        bench,
+        "a second replica receives local and remote measurements together",
+        bool(_poll(lambda: {key, control, remote} <= replica_keys(), 20)),
+    )
+    def broadcast_complete():
+        status = bench.cluster.node("wa-1", "/offline")["cluster"]
+        return status["rateBroadcastPending"] is False
+
+    bench.check(
+        "authority reports no pending rates after the broadcast",
+        bool(_poll(broadcast_complete, 15)),
+    )
     before = bench.cluster.get("/registry/global-saves/newest")["SaveId"]
     bench.cluster.node("wa-1", "/global-save-capture", "POST")
     saved = _poll(lambda: (lambda s: s if s["SaveId"] != before else None)(bench.cluster.get("/registry/global-saves/newest")), 90)
@@ -975,6 +994,15 @@ def offline_cache_durability(bench):
     stale = bench.cluster._request("POST", "/admin/v1/offline/cache/clear", body=body,
         headers={"Idempotency-Key": operation_key + "-stale"})["data"]
     bench.check("stale admin epoch cannot clear again", stale["state"] == "Failed" and stale["error"]["code"] == "epoch_mismatch")
+    _require(
+        bench,
+        "the replica receives the clear without losing the other rates",
+        bool(
+            _poll(
+                lambda: replica_keys() & {key, control, remote} == {control, remote}, 15
+            )
+        ),
+    )
     journal = bench.cluster.get("/registry/global-journal?after=0")
     bench.record("cache-clear-journal", journal)
     _require(bench, "clear was journaled before success", any(e["Subsystem"] == "offline-rates-clear-epoch" and json.loads(e["Payload"]) == {"Key": key, "ExpectedEpoch": 0} for e in journal["Entries"]))

@@ -93,6 +93,7 @@ jobs:
         run: |
           python3 Build/prepare-concealment.py --source-only
           dotnet run --project Tools/OfflineCompensationCheck -c Release -p:RunPostBuildEvent=Never -p:AccountingSourceChecks=true
+          dotnet run --project Test/OfflineRateCache -c Release
       - name: Verify cross-repository protocol and CLI
         run: |
           python3 Build/verify-plugin-protocol.py .magnetar-sdk-source
