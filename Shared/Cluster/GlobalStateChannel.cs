@@ -537,10 +537,7 @@ public static class GlobalStateChannel
                 || PendingResync.Count == 0
             )
                 return;
-            subsystems = PendingResync.Due(
-                ClusterRuntime.LocalMilliseconds,
-                ClusterRuntime.IsRegionHost
-            );
+            subsystems = PendingResync.Due(ClusterRuntime.LocalMilliseconds);
         }
         foreach (string subsystem in subsystems)
             if (
