@@ -19,7 +19,7 @@ internal static partial class SelfTest
         public const ulong Client = 76561199500000023,
             Partition = 303693,
             RelaySession = 7;
-        public const string ClientState = "view-of-23";
+        public static readonly string ClientState = new string('X', 128 * 1024) + "+&=/%?# π雪";
 
         /// <summary>Every node control request in arrival order: "source adopt-ready", "target commit", ...</summary>
         public readonly ConcurrentQueue<string> Calls = new();
@@ -35,7 +35,7 @@ internal static partial class SelfTest
         public string TargetEndpoint => _targetEndpoint;
         public string TargetControl => _targetControl;
 
-        /// <summary>The same requests with their query string, for the assertions on what was asked.</summary>
+        /// <summary>Routing fields and decoded request bodies, in arrival order.</summary>
         public readonly ConcurrentQueue<(
             string Call,
             System.Collections.Specialized.NameValueCollection Query
@@ -144,7 +144,43 @@ internal static partial class SelfTest
                                 context.Request.QueryString["transferId"] ?? ""
                             );
                         Calls.Enqueue(call);
-                        Requests.Enqueue((call, context.Request.QueryString));
+                        var fields = new System.Collections.Specialized.NameValueCollection(
+                            context.Request.QueryString
+                        );
+                        string? payload = action switch
+                        {
+                            "adopt" or "adopt-ready" => "state",
+                            "commit" => "dropped",
+                            "capture" => "clients",
+                            _ => null,
+                        };
+                        if (payload != null)
+                        {
+                            if (fields[payload] != null || context.Request.RawUrl!.Length > 1024)
+                            {
+                                context.Response.StatusCode = 414;
+                                context.Response.Close();
+                                continue;
+                            }
+                            fields[payload] = ClusterProtocol.ControlBody.Read(context, payload);
+                        }
+                        if (action == "import" && fields["clients"] == "body")
+                        {
+                            byte[] import = ClusterProtocol.HttpListenerBodyRead.ReadAll(context);
+                            using var stream = new MemoryStream(
+                                import,
+                                0,
+                                int.Parse(fields["prepareBytes"]!)
+                            );
+                            using var gzip = new System.IO.Compression.GZipStream(
+                                stream,
+                                System.IO.Compression.CompressionMode.Decompress
+                            );
+                            using var reader = new StreamReader(gzip);
+                            string state = reader.ReadToEnd();
+                            fields["clients"] = ClusterProtocol.ControlBody.TakeCrew(ref state);
+                        }
+                        Requests.Enqueue((call, fields));
                         int? status = respond(
                             call,
                             seen.AddOrUpdate(call, 1, (_, count) => count + 1)
@@ -1151,7 +1187,7 @@ internal static partial class SelfTest
         )
             Check(
                 query["state"] == ScriptedHandover.ClientState,
-                call + " did not carry the view captured before the import: " + query["state"]
+                call + " did not carry the view captured before the import"
             );
         // The client's packets were held while it switched (gateway-rs forwards only when not switching) and released
         // towards the source after the re-adopt: never routable to the target.
@@ -1265,6 +1301,12 @@ internal static partial class SelfTest
                 .Distinct()
                 .ToArray();
             string label = $"{crew} clients, {mode}";
+            foreach (string call in new[] { "source capture", "target import" })
+                Check(
+                    scripted.Requests.First(x => x.Call == call).Query["clients"]
+                        == string.Join(",", scripted.Clients),
+                    label + ": wrong crew on " + call
+                );
             if (mode == "one-leaves")
                 Check(
                     elapsed.Elapsed < TimeSpan.FromSeconds(10),

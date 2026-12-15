@@ -171,7 +171,8 @@ internal sealed partial class DirectGateway
     private JsonElement OfflineNodeRequest(
         NodeRegistration node,
         string path,
-        HttpMethod? method = null
+        HttpMethod? method = null,
+        string? key = null
     )
     {
         try
@@ -181,6 +182,8 @@ internal sealed partial class DirectGateway
                 method ?? HttpMethod.Get,
                 ClusterUrl(node.ControlEndpoint!.Replace("http://", string.Empty), path)
             );
+            if (key != null)
+                request.Content = new StringContent(key);
             using var response = _http
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                 .WaitAsync(timeout.Token)
@@ -520,8 +523,9 @@ internal sealed partial class DirectGateway
                 dispatched = true;
                 var result = OfflineNodeRequest(
                     authority,
-                    $"profiles/cache/clear?key={Uri.EscapeDataString(body.Key)}&expectedEpoch={body.ExpectedEpoch}&operation={Uri.EscapeDataString(record.OperationId)}",
-                    HttpMethod.Post
+                    $"profiles/cache/clear?expectedEpoch={body.ExpectedEpoch}&operation={Uri.EscapeDataString(record.OperationId)}",
+                    HttpMethod.Post,
+                    body.Key
                 );
                 if (
                     result.ValueKind != JsonValueKind.Object

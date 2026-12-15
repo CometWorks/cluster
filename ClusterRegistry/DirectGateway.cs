@@ -8910,6 +8910,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/saves", StringComparison.OrdinalIgnoreCase)
             )
             {
+                var metadata = ClusterProtocol.ControlBody.Metadata(context);
                 string? sequence = context.Request.QueryString["sequence"];
                 if (sequence != null)
                 {
@@ -8928,9 +8929,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             long.Parse(Required(context, "size")),
                             Required(context, "checksum"),
                             long.Parse(Required(context, "clusterTime")),
-                            Required(context, "location"),
+                            ClusterProtocol.ControlBody.Required(metadata, "location"),
                             context.Request.QueryString["control"] ?? string.Empty,
-                            ParseHomeStamps(context.Request.QueryString["homes"]),
+                            ParseHomeStamps(metadata["homes"]),
                             int.TryParse(context.Request.QueryString["entities"], out int entities)
                             && entities >= 0
                                 ? entities
@@ -8939,7 +8940,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     );
                     return;
                 }
-                ulong[] partitions = Required(context, "partitions")
+                ulong[] partitions = ClusterProtocol
+                    .ControlBody.Required(metadata, "partitions")
                     .Split(',', StringSplitOptions.RemoveEmptyEntries)
                     .Select(ulong.Parse)
                     .ToArray();
@@ -8953,7 +8955,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         long.Parse(Required(context, "epoch")),
                         long.Parse(Required(context, "generation")),
                         partitions,
-                        Required(context, "location"),
+                        ClusterProtocol.ControlBody.Required(metadata, "location"),
                         created == null ? DateTimeOffset.UtcNow : DateTimeOffset.Parse(created)
                     )
                 );
@@ -8983,6 +8985,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/global-saves", StringComparison.OrdinalIgnoreCase)
             )
             {
+                var metadata = ClusterProtocol.ControlBody.Metadata(context);
                 WriteJson(
                     context,
                     200,
@@ -8997,7 +9000,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         long.Parse(Required(context, "size")),
                         Required(context, "checksum"),
                         long.Parse(Required(context, "clusterTime")),
-                        Required(context, "location"),
+                        ClusterProtocol.ControlBody.Required(metadata, "location"),
                         context.Request.QueryString["control"] ?? string.Empty
                     )
                 );
@@ -9143,11 +9146,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/voxel-bases", StringComparison.OrdinalIgnoreCase)
             )
             {
+                var metadata = ClusterProtocol.ControlBody.Metadata(context);
                 WriteJson(
                     context,
                     200,
                     _registry.RegisterVoxelBase(
-                        Required(context, "storage"),
+                        ClusterProtocol.ControlBody.Required(metadata, "storage"),
                         long.Parse(Required(context, "baseVersion")),
                         long.Parse(Required(context, "tailSeq")),
                         Required(context, "node"),
@@ -9155,7 +9159,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         long.Parse(Required(context, "generation")),
                         long.Parse(Required(context, "size")),
                         Required(context, "checksum"),
-                        Required(context, "location")
+                        ClusterProtocol.ControlBody.Required(metadata, "location")
                     )
                 );
                 return;
@@ -9175,12 +9179,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/voxel-journals", StringComparison.OrdinalIgnoreCase)
             )
             {
+                var metadata = ClusterProtocol.ControlBody.Metadata(context);
                 WriteJson(
                     context,
                     200,
                     _registry.ReportVoxelJournal(
                         new VoxelRef(
-                            Required(context, "storage"),
+                            ClusterProtocol.ControlBody.Required(metadata, "storage"),
                             long.Parse(Required(context, "baseVersion")),
                             long.Parse(Required(context, "tailSeq"))
                         ),
@@ -9259,6 +9264,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/saves/holders", StringComparison.OrdinalIgnoreCase)
             )
             {
+                var metadata = ClusterProtocol.ControlBody.Metadata(context);
                 WriteJson(
                     context,
                     200,
@@ -9272,7 +9278,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         long.Parse(Required(context, "epoch")),
                         long.Parse(Required(context, "size")),
                         Required(context, "checksum"),
-                        Required(context, "location"),
+                        ClusterProtocol.ControlBody.Required(metadata, "location"),
                         Required(context, "control")
                     )
                 );
@@ -9284,6 +9290,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/global-saves/holders", StringComparison.OrdinalIgnoreCase)
             )
             {
+                var metadata = ClusterProtocol.ControlBody.Metadata(context);
                 // T-0399: ?withdraw=1 takes the node's copy back (its scrub found it unreadable); same parameters as the register.
                 if (context.Request.QueryString["withdraw"] == "1")
                 {
@@ -9299,7 +9306,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 ),
                                 Required(context, "node"),
                                 long.Parse(Required(context, "epoch")),
-                                Required(context, "location")
+                                ClusterProtocol.ControlBody.Required(metadata, "location")
                             ),
                         }
                     );
@@ -9317,7 +9324,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         long.Parse(Required(context, "epoch")),
                         long.Parse(Required(context, "size")),
                         Required(context, "checksum"),
-                        Required(context, "location"),
+                        ClusterProtocol.ControlBody.Required(metadata, "location"),
                         Required(context, "control")
                     )
                 );
@@ -9329,6 +9336,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/saves/amend", StringComparison.OrdinalIgnoreCase)
             )
             {
+                var metadata = ClusterProtocol.ControlBody.Metadata(context);
                 WriteJson(
                     context,
                     200,
@@ -9343,7 +9351,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         long.Parse(Required(context, "size")),
                         Required(context, "checksum"),
                         long.Parse(Required(context, "clusterTime")),
-                        Required(context, "location")
+                        ClusterProtocol.ControlBody.Required(metadata, "location")
                     )
                 );
                 return;
@@ -9541,13 +9549,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/deletions/ack", StringComparison.OrdinalIgnoreCase)
             )
             {
+                var metadata = ClusterProtocol.ControlBody.Metadata(context);
                 bool removed = _registry.AcknowledgeDelete(
                     new SaveId(
                         ulong.Parse(Required(context, "partition")),
                         long.Parse(Required(context, "generation")),
                         long.Parse(Required(context, "sequence"))
                     ),
-                    Required(context, "location")
+                    ClusterProtocol.ControlBody.Required(metadata, "location")
                 );
                 WriteJson(context, removed ? 200 : 404, new { removed });
                 return;
@@ -9586,11 +9595,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
-                && context.Request.HttpMethod == "GET"
+                && context.Request.HttpMethod is "GET" or "POST"
                 && path.Equals("/registry/saves/cover", StringComparison.OrdinalIgnoreCase)
             )
             {
-                ulong[] partitions = Required(context, "partitions")
+                ulong[] partitions = (
+                    ClusterProtocol.ControlBody.Read(context, "partitions")
+                    ?? throw new ArgumentException("Missing partitions")
+                )
                     .Split(',', StringSplitOptions.RemoveEmptyEntries)
                     .Select(ulong.Parse)
                     .ToArray();
@@ -9902,9 +9914,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     new HttpRequestMessage(
                         HttpMethod.Post,
                         ClusterUrl(authority.Control, "shutdown-notice")
-                            + "?text="
-                            + Uri.EscapeDataString(text)
                     )
+                    {
+                        Content = new StringContent(text),
+                    }
                 );
                 announced = response.IsSuccessStatusCode;
             }
@@ -11023,12 +11036,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             AttachBackend(session);
 
             HttpResponseMessage adopt = await _http.PostAsync(
-                ClusterUrl(target, "adopt")
-                    + "?client="
-                    + session.ClientId
-                    + "&state="
-                    + Uri.EscapeDataString(handover.StateFor(session.ClientId)),
-                null
+                ClusterUrl(target, "adopt") + "?client=" + session.ClientId,
+                new StringContent(handover.StateFor(session.ClientId))
             );
             adopt.EnsureSuccessStatusCode();
             Console.WriteLine((await adopt.Content.ReadAsStringAsync()).Trim());
@@ -11273,10 +11282,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
             captured = true;
             HandoverCapture handover = await FencedCapture(
-                ClusterUrl(source, "capture") + fence + "&clients=" + clientList + presyncQuery,
+                ClusterUrl(source, "capture") + fence + presyncQuery,
                 partition,
                 DirectFetch(source, target),
-                CaptureAcrossRegions(sourceNode.Node)
+                CaptureAcrossRegions(sourceNode.Node),
+                clientList
             );
             // Every client must have come back with a view. A missing one would only surface at its
             // own adopt, after other clients are already on the target - too late to abort cleanly.
@@ -11309,7 +11319,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // SE-2221: the prepare (the network state; for a crew, which clients this transfer carries, so the target can
             // refuse to commit on a partial adoption) goes in the import call, one round trip less to a remote target.
             prepared = true;
-            byte[] prepareState = PrepareBody(handover.NetworkState);
+            byte[] prepareState = PrepareBody(clientList + "\n" + handover.NetworkState);
             LogTransfer(
                 transferId,
                 partition,
@@ -11385,7 +11395,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     target,
                     partition,
                     fence,
-                    "&clients=" + clientList,
+                    clientList,
                     handover,
                     transferId,
                     presyncId != null,
@@ -11433,12 +11443,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // what says which of the two to attack. Split before optimising either.
             LogTransfer(transferId, partition, "sessions-attached");
 
-            string Adoption(ClientSession each) =>
-                fence
-                + "&client="
-                + each.ClientId
-                + "&state="
-                + Uri.EscapeDataString(handover.StateFor(each.ClientId));
+            string Adoption(ClientSession each) => fence + "&client=" + each.ClientId;
             // One budget for the whole crew, because it bounds the frozen window - but it grows with
             // the crew, so a big platform partition does not spend the last client's share waiting
             // for the first. The per-client 30 s of the single-client path is the floor. An optional move
@@ -11480,7 +11485,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                             + Adoption(each)
                                             + "&adopt=true&waitMs="
                                             + (long)AdoptReadyWait.TotalMilliseconds,
-                                        null,
+                                        new StringContent(handover.StateFor(each.ClientId)),
                                         token
                                     ),
                                 $"adopt-ready of client {each.ClientId} on {target}",
@@ -11524,7 +11529,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 token =>
                                     _http.PostAsync(
                                         ClusterUrl(target, "adopt") + Adoption(each),
-                                        null,
+                                        new StringContent(handover.StateFor(each.ClientId)),
                                         token
                                     ),
                                 $"adopt of client {each.ClientId} on {target}"
@@ -11661,14 +11666,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 ClusterUrl(target, "commit")
                     + fence
                     + "&committedGeneration="
-                    + committedHandover.CommittedGeneration
-                    // SE-2237: the riders dropped above; the target's commit waits for every other one's adoption.
-                    + (
-                        notAdopted.Count == 0
-                            ? ""
-                            : "&dropped=" + string.Join(",", notAdopted.Select(x => x.ClientId))
-                    ),
-                "target commit"
+                    + committedHandover.CommittedGeneration,
+                "target commit",
+                notAdopted.Count == 0 ? null : string.Join(",", notAdopted.Select(x => x.ClientId))
             );
             LogTransfer(transferId, partition, "target-committed");
 
@@ -12058,9 +12058,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>SE-2577: whether a source's capture answer crosses the region link: its host's region (hosts file) is
     /// not the Gateway's. Its address can't say (the one-host delay bench runs region nodes on loopback), and gzip on
     /// a local handover only adds to the freeze.</summary>
-    internal bool CaptureAcrossRegions(string sourceNode) => RegionOfNode(sourceNode) != _options.Region;
+    internal bool CaptureAcrossRegions(string sourceNode) =>
+        RegionOfNode(sourceNode) != _options.Region;
 
-    private async Task<HandoverCapture> FencedCapture(string url, ulong partition, bool keep, bool gzip)
+    private async Task<HandoverCapture> FencedCapture(
+        string url,
+        ulong partition,
+        bool keep,
+        bool gzip,
+        string? clients = null
+    )
     {
         // SE-2237: a source across the region link gzips its answer. Its network state is text, and raw the answer
         // (27-30 KB on the delayed rig) outgrew the initial TCP window: the second half waited for the first ACKs, a
@@ -12086,9 +12093,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             try
             {
                 // SE-2192 §9: with keep, the source keeps the sector for the target and answers without it.
-                using HttpResponseMessage response = await _http.GetAsync(
-                    keep ? url + "&keep=true" : url
-                );
+                string captureUrl = keep ? url + "&keep=true" : url;
+                using HttpResponseMessage response =
+                    clients == null
+                        ? await _http.GetAsync(captureUrl)
+                        : await _http.PostAsync(captureUrl, new StringContent(clients));
                 response.EnsureSuccessStatusCode();
                 HandoverCapture capture = HandoverCapture.Parse(
                     CaptureBody(response, await response.Content.ReadAsByteArrayAsync())
@@ -12416,7 +12425,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 target,
                 partition,
                 fence,
-                "&clientless=true",
+                null,
                 handover,
                 transferId,
                 presyncId != null,
@@ -13283,14 +13292,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         CancellationToken budget
     )
     {
-        string query = "?client=" + session.ClientId + "&state=" + Uri.EscapeDataString(state);
+        string query = "?client=" + session.ClientId;
         try
         {
             while (true)
             {
                 using HttpResponseMessage ready = await SendThroughTransportFailures(
                     token =>
-                        _http.PostAsync(ClusterUrl(source, "adopt-ready") + query, null, token),
+                        _http.PostAsync(
+                            ClusterUrl(source, "adopt-ready") + query,
+                            new StringContent(state),
+                            token
+                        ),
                     $"adopt-ready of client {session.ClientId} on source {source}",
                     budget
                 );
@@ -13300,7 +13313,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             using HttpResponseMessage adopt = await _http.PostAsync(
                 ClusterUrl(source, "adopt") + query,
-                null,
+                new StringContent(state),
                 budget
             );
             if (!adopt.IsSuccessStatusCode)
@@ -13780,7 +13793,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             : null;
     }
 
-    private async Task PostCommittedWithRetry(string url, string operation)
+    private async Task PostCommittedWithRetry(string url, string operation, string? dropped = null)
     {
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(15));
         Exception? last = null;
@@ -13790,7 +13803,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 using HttpResponseMessage response = await _http.PostAsync(
                     url,
-                    null,
+                    dropped == null ? null : new StringContent(dropped),
                     timeout.Token
                 );
                 if (response.IsSuccessStatusCode)
@@ -14057,7 +14070,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         string target,
         ulong partition,
         string fence,
-        string captureQuery,
+        string? clients,
         HandoverCapture handover,
         string transferId,
         bool delta,
@@ -14066,9 +14079,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     )
     {
         {
-            // SE-2221: the first import carries the prepare (the network state) and its clients query; a retry below
-            // finds the target prepared.
-            string first = prepare == null ? fence : fence + captureQuery;
+            // The crew is the first line of the compressed prepare. A retry finds the target prepared.
+            string first =
+                prepare == null
+                    ? fence
+                    : fence + (clients == null ? "&clientless=true" : "&clients=body");
             HttpResponseMessage import =
                 handover.Kept == null
                     ? await PostImport(
@@ -14111,9 +14126,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 throw failure;
             }
         }
-        byte[] capture = await _http.GetByteArrayAsync(
-            ClusterUrl(source, "capture") + fence + captureQuery + "&full=true"
-        );
+        string fullUrl = ClusterUrl(source, "capture") + fence + "&full=true";
+        using HttpResponseMessage recapture =
+            clients == null
+                ? await _http.GetAsync(fullUrl + "&clientless=true")
+                : await _http.PostAsync(fullUrl, new StringContent(clients));
+        recapture.EnsureSuccessStatusCode();
+        byte[] capture = await recapture.Content.ReadAsByteArrayAsync();
         HandoverCapture full = HandoverCapture.Parse(capture);
         LogTransfer(
             transferId,

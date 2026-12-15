@@ -521,8 +521,8 @@ internal sealed class WorldAuthorityPersistence
                 path => ClusterRuntime.Get(client, m_gateway + path),
                 path =>
                 {
-                    using HttpResponseMessage response = client
-                        .PostAsync(m_gateway + path, null)
+                    using HttpResponseMessage response = ClusterProtocol
+                        .ControlBody.PostMetadataAsync(client, m_gateway + path)
                         .GetAwaiter()
                         .GetResult();
                     ClusterRuntime.ReadRegistryResponse(response).Dispose();
@@ -590,7 +590,10 @@ internal sealed class WorldAuthorityPersistence
             + Uri.EscapeDataString(path)
             + "&control="
             + Uri.EscapeDataString(m_controlEndpoint ?? string.Empty);
-        using HttpResponseMessage response = client.PostAsync(url, null).GetAwaiter().GetResult();
+        using HttpResponseMessage response = ClusterProtocol
+            .ControlBody.PostMetadataAsync(client, url)
+            .GetAwaiter()
+            .GetResult();
         if (response.IsSuccessStatusCode)
             return;
         // SE-843: the answer says why. It is all an operator gets while WriteLoop retries this save.

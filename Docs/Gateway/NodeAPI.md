@@ -5,6 +5,27 @@ Every dedicated-server node exposes a control server at
 beyond loopback requires `CLUSTER_ADMIN_TOKEN`; requests then need
 `Authorization: Bearer <token>`. All routes are rooted at `/cluster`.
 
+### Request bodies
+
+Version 2 of `node-control` keeps routing IDs, transfer fences and flags in the URL.
+For a single value, send its UTF-8 bytes directly in the POST body. A reader
+still accepts a version 1 query parameter when there is no body.
+
+| Route | Request body |
+|---|---|
+| `capture` | Comma-separated client IDs. A clientless capture still uses GET. |
+| `import` with `clients=body` | The first line of the compressed prepare holds the client IDs, followed by LF and the network state. The sector follows the prepare as before. |
+| `adopt-ready`, `adopt` | The captured client view, including when restoring it to the source |
+| `commit` | Comma-separated dropped client IDs, if any |
+| `chat-send`, `player-chat`, `shutdown-notice` | Message text |
+| `profiles/cache/clear`, `grid-delete`, `global-state/publish` | Cache key, grid name or payload, respectively |
+| `save-file` | Proxied location. The same value goes to grant validation and file selection. Use GET for a local read by ID. |
+| `voxel-base-file`, `voxel-journal`, `voxel-journal-entries`, `voxel-range-hash` | Storage name |
+| `zone-evacuate` | Form fields `name` and `exclude` |
+
+The HTTP reader checks for stalled and incomplete bodies. It adds no size
+limit to these routes. The capture format and client codec still check their own lengths.
+
 ### Authentication (T-0321 multi-host)
 
 A LAN bind listens on two prefixes, `http://127.0.0.1:<port>/cluster/` and `http://<address>:<port>/cluster/`. The
@@ -40,8 +61,8 @@ routes, under the same error handling.
 | `GET /cluster/node-state` | lifecycle (`Registering`, `Serving`, `Draining`, `Failed`, ...) with detail; `catalogueLag` lists owned partitions whose newest local save is more than three save intervals ahead of the newest catalogued one (SE-2345, a `cluster status` problem) |
 | `GET /cluster/authority-state` | WA session clock, generation, global-state sequence |
 | `GET /cluster/global-state` / `POST /cluster/global-state/publish` | ordered global-state fan-out |
-| `POST /cluster/chat-send?sender=&text=` / `GET /cluster/chat-history?cursor=&limit=` | cluster chat entry and the WA-captured accepted-chat tail, used by the Gateway `/admin/v1/chat*` routes |
-| `POST /cluster/player-chat?steamId=&text=` | one server chat line to one player on this node, not in the chat history; the Gateway's cross-region notice (SE-2196). Answers `{"delivered"}`, false when the player has no identity here |
+| `POST /cluster/chat-send?sender=` / `GET /cluster/chat-history?cursor=&limit=` | cluster chat entry and the WA-captured accepted-chat tail, used by the Gateway `/admin/v1/chat*` routes |
+| `POST /cluster/player-chat?steamId=` | one server chat line to one player on this node, not in the chat history; the Gateway's cross-region notice (SE-2196). Answers `{"delivered"}`, false when the player has no identity here |
 | `GET /cluster/ship-storage/takes` / `POST /cluster/ship-storage/settle?id=&take=&action=release\|consume` | World Authority only: the held ship storage takes and the admin settle of a stranded one (409 with the reason when refused), used by the Gateway `/admin/v1/ship-storage/*` routes (#1316) |
 | `GET /cluster/diag` | node-local diag section (the Gateway aggregates these) |
 | `GET /cluster/self-test` | node-side self-test sections (membership, save containers, ...) |
@@ -60,7 +81,7 @@ routes, under the same error handling.
 | `POST /cluster/capture`, `/commit`, `/discard`, `/release`, `/remove`, `/thaw` | fenced handover transaction steps; `capture?presync=ID` answers with the delta against baseline ID (kind-3 sector, see `Plan/HandoverDelta.md`), `&full=true` the full capture |
 | `GET /cluster/snapshot?partition=P` | the partition's builders without a freeze (kind-1 MPS1 file); keeps the per-entity bytes as a baseline for `presync.ttlSeconds`; `X-Presync-Id` header names it |
 | `POST /cluster/presync?partition=P&source=host:port` | target pulls the source's snapshot and stages dormant entities for the delta import; `{presyncId, entities, staged, kept, totalWallMs}`; one stage per partition, replaced by a newer one, dropped after `presync.ttlSeconds` |
-| `POST /cluster/adopt`, `POST /cluster/adopt-ready` | target-side adoption |
+| `POST /cluster/adopt`, `POST /cluster/adopt-ready` | adoption on the target or restoration on the source |
 | `GET /cluster/export`, `POST /cluster/import`, `POST /cluster/prepare-import` | partition state transfer |
 | `GET /cluster/tee-status?transferId=` | `tee.async`: whether the capture's durable tee is catalogued yet (`known=false` when the tee was awaited inside capture); the Gateway waits on it before activating |
 
@@ -128,14 +149,14 @@ Another plugin can set one slot for the cluster to call:
 | `GET /cluster/respawn-points`, `/respawn-cooldown`, `POST /cluster/respawn-execute` | respawn registry. `points` is the offline partitions' points overlaid by the nodes' live reports, live winning per respawn entity; `live` and `offline` count each list. Since SE-1869 they travel as two global-state subsystems: `respawns` (live, a change of only positions and oxygen at most every `respawns.motionPublishSeconds`) and `respawns-offline` (published only when it changes) |
 | `POST /cluster/lobby-anchor` | `locate` a grid this node owns, `probe` the Gateway's candidate sites, `inspect` a station, `move` a grid on its owning partition generation (converting a ship to a station), or `create` a reserved grid ID on a serving regular node epoch. A move or creation takes an explicit position or the first candidate site inside the world and free of entities. With `dedicated`, reports pending until the station is the only member of its owned partition and that partition has a catalogued save. A ready reply carries `spawn`, the [guest landing](Lobby.md#guest-landing) at that moment. See [lobby administration](Lobby.md). |
 | `POST /cluster/teleport` | server-side teleport |
-| `POST /cluster/grid-delete?entityId=&name=` | #1334: remove an unpiloted grid on its owning node, as the trash collector does; `name` must equal the grid's display name. Refused (`deleted=false` with a `reason`) when the grid is not here, closing, not top-level, frozen for a handover, inside the first `gridDelete.linkSettleSeconds` (60) of its import grace (SE-1317: not the whole 300 s of a recovery load or offline wake), has a seated pilot, is controlled by an online player or is mechanically attached to other grids. A delete that leaves no live member in its partition (also after earlier deletes of the others) queues the partition's empty Final and the registry reaps the row (`emptyRelease: queued`). Fleet sweep: `Tools/leftover-ship-sweep.py` |
+| `POST /cluster/grid-delete?entityId=` | #1334: remove an unpiloted grid on its owning node, as the trash collector does; `name` must equal the grid's display name. Refused (`deleted=false` with a `reason`) when the grid is not here, closing, not top-level, frozen for a handover, inside the first `gridDelete.linkSettleSeconds` (60) of its import grace (SE-1317: not the whole 300 s of a recovery load or offline wake), has a seated pilot, is controlled by an online player or is mechanically attached to other grids. A delete that leaves no live member in its partition (also after earlier deletes of the others) queues the partition's empty Final and the registry reaps the row (`emptyRelease: queued`). Fleet sweep: `Tools/leftover-ship-sweep.py` |
 | `GET /cluster/bot-ships` | SE-1316: the bot ship cleanup on this node (`cleanup.botShips`, off by default): its mode, the newest finished registry backup it knows (`backupAt`, from the NPC census), the idle time, its counters, and every bot ship here (a top-level grid whose block owners all have a Steam ID of `cleanup.botSteamIds`) with its owners, position, last use (unix seconds, carried in the grid's builder through handovers and offline saves) and whether that backup holds it abandoned. Use it to check a `dryrun` before switching to `on` |
 | `GET|POST /cluster/time-of-day`, `GET /cluster/weather` | environment |
 | `GET /cluster/antenna-graph`, `GET /cluster/position-registry` | topology info |
 | `GET /cluster/ship-antennas` | what the ship-antenna rule is doing: rule, thresholds, reconcile passes, writes, failures, grids tracked and how many are on; `skippedInHandover` counts guard AND frozen skips, `skippedByGuard` the guard's share |
 | `GET /cluster/import-guard` | T-0392 sliced-activation guard diagnostics: `openNow` (open guards), `openIds`, `guardedImports` / `guardedIds` (sliced imports and ids guarded since start), `opened` / `released`, and `skips` per caller (`ShipAntenna`, `CharacterSeed`, `CharacterSettle`, `FencePurge`, `RecoveryStaleCopy`, `Timer`, `SmartUpdater`): how often the guard, not the frozen mark, made it skip. Counters since start; not marshalled to the game thread |
 | `GET /cluster/voxel-storages`, `GET|POST /cluster/voxel-journal`, `POST /cluster/voxel-journal/append`, `GET /cluster/voxel-journal-tails`, `GET /cluster/voxel-journal-entries`, `GET /cluster/voxel-journal-status`, `GET /cluster/voxel-base-file`, `POST /cluster/voxel-compact`, `GET /cluster/voxel-range-hash` | voxel journal & bases |
-| `GET /cluster/voxel-journal?storage=&after=&max=` | SE-1946: with `max`, up to that many entries after `after` in one body (magic `VJB1`, then each entry as an int32 length and its bytes, at most 8 MiB); without it, the next entry alone. 204 when there is none. A World Authority from before SE-1946 ignores `max` and answers with one entry, which the node reads as such. |
+| `POST /cluster/voxel-journal?after=&max=` | SE-1946: with `max`, up to that many entries after `after` in one body (magic `VJB1`, then each entry as an int32 length and its bytes, at most 8 MiB); without it, the next entry alone. 204 when there is none. A World Authority from before SE-1946 ignores `max` and answers with one entry, which the node reads as such. |
 | `POST /cluster/voxel-journal/append?node=&epoch=` | SE-2445: a node names the Registry epoch that wrote the entry. The World Authority answers 409 `voxel-epoch-fenced: ...` when the Registry has that epoch as Dead (its row is Dead, or the epoch is at or below the row's `DeadEpoch`, the last epoch of the node that died or was replaced while live), and the node drops the entry. Without the query (an entry a 0.3.5x node wrote, or a 0.3.5x node) the entry is accepted as before; a World Authority from before SE-2445 ignores the query. The node's outbox keeps the epochs in `cluster/voxel/outbox/epochs`, a line `first-id epoch` per epoch change, and drops its entries when the Registry fences the node. |
 | `GET /cluster/validation-failures` | handover validation aborts |
 | `GET /cluster/block-integrity` | per-block integrity probe |

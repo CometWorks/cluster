@@ -1357,7 +1357,7 @@ internal sealed partial class DirectGateway
         {
             ulong partition = ulong.Parse(Required(context, "partition"));
             string? node = context.Request.QueryString["node"];
-            string reason = context.Request.QueryString["reason"] ?? "request";
+            string reason = ClusterProtocol.ControlBody.Read(context, "reason") ?? "request";
             WriteJson(
                 context,
                 200,

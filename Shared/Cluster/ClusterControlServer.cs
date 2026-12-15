@@ -402,7 +402,10 @@ internal sealed partial class ClusterControlServer
             string path = context.Request.Url.AbsolutePath.TrimEnd('/');
             if (!RequestAuthorized(context, path))
                 return;
-            RequireRegistryGrant(context, path);
+            string saveLocation = path.EndsWith("/save-file", StringComparison.OrdinalIgnoreCase)
+                ? ClusterProtocol.ControlBody.Read(context, "location")
+                : null;
+            RequireRegistryGrant(context, path, saveLocation);
             TestLinkDelay.AwaitBody();
             // Extension routes (the test utility plugin, Test/ClusterTestPlugin): tried after the
             // authorization above and before the product routes, under the same error handling.
@@ -634,7 +637,7 @@ internal sealed partial class ClusterControlServer
                     context.Request.QueryString["serialId"] ?? "0",
                     CultureInfo.InvariantCulture
                 );
-                string ship = context.Request.QueryString["ship"];
+                string ship = ClusterProtocol.ControlBody.Read(context, "ship");
                 string result = Invoke(() =>
                     JsonSerializer.Serialize(RespawnCooldownService.Status(userId, serialId, ship))
                 );
@@ -906,14 +909,15 @@ internal sealed partial class ClusterControlServer
                 // SE-1417: move the ships and characters out of a station's admin safe zone, docked ships
                 // released first. gridId or name picks the station; dryRun=1 only lists what would happen.
                 var query = context.Request.QueryString;
+                var selection = ClusterProtocol.ControlBody.Metadata(context);
                 long stationId = long.Parse(query["gridId"] ?? "0", CultureInfo.InvariantCulture);
-                string stationName = query["name"];
+                string stationName = selection["name"];
                 if (stationId == 0 && string.IsNullOrEmpty(stationName))
                     throw new ArgumentException("Missing gridId or name query parameter");
                 double margin = double.Parse(query["margin"] ?? "25", CultureInfo.InvariantCulture);
                 bool dryRun = query["dryRun"] is "1" or "true";
                 var exclude = new HashSet<long>(
-                    (query["exclude"] ?? "")
+                    (selection["exclude"] ?? "")
                         .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
                         .Select(id => long.Parse(id, CultureInfo.InvariantCulture))
                 );
@@ -991,7 +995,7 @@ internal sealed partial class ClusterControlServer
                     CultureInfo.InvariantCulture
                 );
                 string deleteName =
-                    context.Request.QueryString["name"]
+                    ClusterProtocol.ControlBody.Read(context, "name")
                     ?? throw new ArgumentException("Missing name query parameter");
                 string result = Invoke(() =>
                     JsonSerializer.Serialize(
@@ -1164,7 +1168,8 @@ internal sealed partial class ClusterControlServer
                 string subsystem =
                     context.Request.QueryString["subsystem"]
                     ?? throw new ArgumentException("Missing subsystem query parameter");
-                string payload = context.Request.QueryString["payload"] ?? string.Empty;
+                string payload =
+                    ClusterProtocol.ControlBody.Read(context, "payload") ?? string.Empty;
                 long? generation = long.TryParse(
                     context.Request.QueryString["generation"],
                     NumberStyles.Integer,
@@ -1198,8 +1203,8 @@ internal sealed partial class ClusterControlServer
                     CultureInfo.InvariantCulture
                 );
                 string chatText =
-                    context.Request.QueryString["text"]
-                    ?? throw new ArgumentException("Missing text query parameter");
+                    ClusterProtocol.ControlBody.Read(context, "text")
+                    ?? throw new ArgumentException("Missing message body");
                 bool accepted = ChatAuthorityPatch.SendFromControl(chatSender, chatText);
                 Write(
                     context,
@@ -1222,8 +1227,8 @@ internal sealed partial class ClusterControlServer
                     CultureInfo.InvariantCulture
                 );
                 string text =
-                    context.Request.QueryString["text"]
-                    ?? throw new ArgumentException("Missing text query parameter");
+                    ClusterProtocol.ControlBody.Read(context, "text")
+                    ?? throw new ArgumentException("Missing message body");
                 // SE-2199: the line is a broadcast the client keeps by its identity, so it reaches only a client this
                 // node already serves; the answer says which part was missing (identity, member) for the Gateway's log.
                 (bool delivered, long identity, bool member, bool known, bool ready) = Invoke(() =>
@@ -1357,8 +1362,8 @@ internal sealed partial class ClusterControlServer
                 // Graceful cluster shutdown, step 2 (ClusterRegistry DirectGateway.NotifyAndReturnPlayers):
                 // a server-authored global chat line, sent at the World Authority like ClusterPresenceAnnouncer.
                 string noticeText =
-                    context.Request.QueryString["text"]
-                    ?? throw new ArgumentException("Missing text query parameter");
+                    ClusterProtocol.ControlBody.Read(context, "text")
+                    ?? throw new ArgumentException("Missing message body");
                 if (!ClusterRuntime.IsWorldAuthority)
                     throw new InvalidOperationException(
                         "shutdown-notice is sent at the World Authority"
@@ -1454,7 +1459,7 @@ internal sealed partial class ClusterControlServer
                     CultureInfo.InvariantCulture
                 );
                 string subtype =
-                    context.Request.QueryString["subtype"]
+                    ClusterProtocol.ControlBody.Read(context, "subtype")
                     ?? throw new ArgumentException("Missing subtype");
                 int amount = int.Parse(
                     context.Request.QueryString["amount"] ?? "1",
@@ -1682,7 +1687,7 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/encounter-dispatch", StringComparison.OrdinalIgnoreCase)
             )
             {
-                string encounterGroup = context.Request.QueryString["spawnGroup"];
+                string encounterGroup = ClusterProtocol.ControlBody.Read(context, "spawnGroup");
                 ulong.TryParse(
                     context.Request.QueryString["client"],
                     NumberStyles.Integer,
@@ -2053,12 +2058,12 @@ internal sealed partial class ClusterControlServer
                 return;
             }
             if (
-                context.Request.HttpMethod == "GET"
+                context.Request.HttpMethod is "GET" or "POST"
                 && path.EndsWith("/voxel-journal", StringComparison.OrdinalIgnoreCase)
             )
             {
                 string storage =
-                    context.Request.QueryString["storage"]
+                    ClusterProtocol.ControlBody.Read(context, "storage")
                     ?? throw new ArgumentException("Missing storage query parameter");
                 long after = long.Parse(
                     context.Request.QueryString["after"] ?? "0",
@@ -2178,12 +2183,12 @@ internal sealed partial class ClusterControlServer
                 return;
             }
             if (
-                context.Request.HttpMethod == "GET"
+                context.Request.HttpMethod is "GET" or "POST"
                 && path.EndsWith("/voxel-base-file", StringComparison.OrdinalIgnoreCase)
             )
             {
                 string storage =
-                    context.Request.QueryString["storage"]
+                    ClusterProtocol.ControlBody.Read(context, "storage")
                     ?? throw new ArgumentException("Missing storage query parameter");
                 long version = long.Parse(
                     context.Request.QueryString["version"]
@@ -2225,12 +2230,12 @@ internal sealed partial class ClusterControlServer
                 return;
             }
             if (
-                context.Request.HttpMethod == "GET"
+                context.Request.HttpMethod is "GET" or "POST"
                 && path.EndsWith("/voxel-journal-entries", StringComparison.OrdinalIgnoreCase)
             )
             {
                 string entriesStorage =
-                    context.Request.QueryString["storage"]
+                    ClusterProtocol.ControlBody.Read(context, "storage")
                     ?? throw new ArgumentException("Missing storage query parameter");
                 Write(
                     context,
@@ -2254,12 +2259,12 @@ internal sealed partial class ClusterControlServer
                 return;
             }
             if (
-                context.Request.HttpMethod == "GET"
+                context.Request.HttpMethod is "GET" or "POST"
                 && path.EndsWith("/voxel-range-hash", StringComparison.OrdinalIgnoreCase)
             )
             {
                 string storage =
-                    context.Request.QueryString["storage"]
+                    ClusterProtocol.ControlBody.Read(context, "storage")
                     ?? throw new ArgumentException("Missing storage query parameter");
                 Vector3I min = QueryVector(context);
                 int size = int.Parse(
@@ -2275,7 +2280,7 @@ internal sealed partial class ClusterControlServer
                 return;
             }
             if (
-                context.Request.HttpMethod == "GET"
+                context.Request.HttpMethod is "GET" or "POST"
                 && path.EndsWith("/save-file", StringComparison.OrdinalIgnoreCase)
             )
             {
@@ -2296,7 +2301,7 @@ internal sealed partial class ClusterControlServer
                 // checked that the grant binds exactly this location to this save and this node.
                 // T-0340: a location that is this host's store path of the save is a host grant's - the file is read by save
                 // id, its path computed here; any other location is a stopped node's (the realpath-checked proxy read).
-                string proxied = context.Request.QueryString["location"];
+                string proxied = saveLocation;
                 // T-0340 step 5: streamed from the open file, on the save-file worker's thread (ListenLoop), not read whole.
                 FileStream body;
                 try
@@ -2369,7 +2374,7 @@ internal sealed partial class ClusterControlServer
                 return;
             }
             if (
-                context.Request.HttpMethod == "GET"
+                context.Request.HttpMethod is "GET" or "POST"
                 && path.EndsWith("/capture", StringComparison.OrdinalIgnoreCase)
             )
             {
@@ -2378,14 +2383,12 @@ internal sealed partial class ClusterControlServer
                         context.Request.QueryString["clientless"],
                         out bool parsedClientless
                     ) && parsedClientless;
-                if (clientless && context.Request.QueryString["clients"] != null)
+                string crew = ClusterProtocol.ControlBody.Read(context, "clients");
+                if (clientless && crew != null)
                     throw new ArgumentException("Clientless capture cannot include a client");
                 ulong[] clients = clientless
                     ? new ulong[0]
-                    : ParseClients(
-                        context.Request.QueryString["clients"]
-                            ?? throw new ArgumentException("Missing clients query parameter")
-                    );
+                    : ParseClients(crew ?? throw new ArgumentException("Missing clients"));
                 if (!clientless && clients.Length == 0)
                     throw new ArgumentException(
                         "Capture needs at least one client unless clientless"
@@ -2687,11 +2690,12 @@ internal sealed partial class ClusterControlServer
             )
             {
                 string expected = context.Request.QueryString["expectedEpoch"];
+                string key = ClusterProtocol.ControlBody.Read(context, "key");
                 string result =
                     expected == null
-                        ? OfflineRateCache.Clear(context.Request.QueryString["key"])
+                        ? OfflineRateCache.Clear(key)
                         : OfflineRateCache.Clear(
-                            context.Request.QueryString["key"],
+                            key,
                             int.Parse(expected, CultureInfo.InvariantCulture),
                             Guid.Parse(
                                 context.Request.QueryString["operation"]
@@ -3158,7 +3162,7 @@ internal sealed partial class ClusterControlServer
                     context.Request.QueryString["client"]
                         ?? throw new ArgumentException("Missing client query parameter")
                 );
-                string state = context.Request.QueryString["state"] ?? string.Empty;
+                string state = ClusterProtocol.ControlBody.Read(context, "state") ?? string.Empty;
                 Guid? transferId = OptionalTransferId(context);
                 ulong? partition = OptionalPartition(context, transferId);
                 uint? generation = OptionalGeneration(context, transferId);
@@ -3181,7 +3185,7 @@ internal sealed partial class ClusterControlServer
                     context.Request.QueryString["client"]
                         ?? throw new ArgumentException("Missing client query parameter")
                 );
-                string state = context.Request.QueryString["state"] ?? string.Empty;
+                string state = ClusterProtocol.ControlBody.Read(context, "state") ?? string.Empty;
                 bool adopt =
                     bool.TryParse(context.Request.QueryString["adopt"], out bool adoptParsed)
                     && adoptParsed;
@@ -3381,7 +3385,9 @@ internal sealed partial class ClusterControlServer
                         )
                 );
                 // SE-2237: the clients the gateway dropped from the crew (never adopted here, disconnected).
-                ulong[] dropped = ParseClients(context.Request.QueryString["dropped"]);
+                ulong[] dropped = ParseClients(
+                    ClusterProtocol.ControlBody.Read(context, "dropped")
+                );
                 InvokePhase(
                     "commit",
                     transferId,
@@ -7151,7 +7157,14 @@ internal sealed partial class ClusterControlServer
         bool clientless =
             bool.TryParse(context.Request.QueryString["clientless"], out bool parsedClientless)
             && parsedClientless;
-        ulong[] expected = ParseClients(context.Request.QueryString["clients"]);
+        string crew = context.Request.QueryString["clients"];
+        if (crew == "body")
+        {
+            if (clientless)
+                throw new ArgumentException("Clientless import cannot include a crew");
+            crew = ClusterProtocol.ControlBody.TakeCrew(ref state);
+        }
+        ulong[] expected = ParseClients(crew);
         if (transferId.HasValue)
         {
             PluginHandoverService.Split(state, out string preparedStates);
@@ -7194,7 +7207,11 @@ internal sealed partial class ClusterControlServer
         );
     }
 
-    private static void RequireRegistryGrant(HttpListenerContext context, string path)
+    private static void RequireRegistryGrant(
+        HttpListenerContext context,
+        string path,
+        string saveLocation
+    )
     {
         string gateway = Environment
             .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
@@ -7239,7 +7256,7 @@ internal sealed partial class ClusterControlServer
             Receiver = node,
             ReceiverEpoch = ClusterRuntime.RegistryNodeEpoch,
             // T-0323: a proxied save fetch; the registry refuses it unless the grant binds this exact location.
-            Location = save ? context.Request.QueryString["location"] : null,
+            Location = saveLocation,
         };
         // SE-2221: on the heartbeats' warm connection. A new client per call cost a TCP handshake on top of the request:
         // two round trips before every import to, and every save copy from, a node across the region link.

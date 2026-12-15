@@ -67,6 +67,13 @@ that advertise the `global-brotli` reader. Older builds receive plain JSON.
   both builds in one cluster. The contract says what the developers believe; the bench checks it. Only
   a pass of the whole bench allows an online roll.
 
+## HTTP control version 2
+
+The registry and node control APIs read versions 1 and 2 and write version 2.
+Version 1 readers cannot recover client state from a request body. Upgrading
+directly from a version 1 build requires a full stop. See the [node](Gateway/NodeAPI.md)
+and [registry](Gateway/GatewayAPI.md) request formats.
+
 ## Changing a surface
 
 Bump the surface's version in the pull request that changes what is written or how it is read. The

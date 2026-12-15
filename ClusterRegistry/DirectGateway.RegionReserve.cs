@@ -257,11 +257,9 @@ internal sealed partial class DirectGateway
             sink(node.Node, client, text);
             return;
         }
-        string url =
-            ClusterUrl(node.Control, "player-chat")
-            + $"?steamId={client}&text={Uri.EscapeDataString(text)}";
+        string url = ClusterUrl(node.Control, "player-chat") + $"?steamId={client}";
         _ = _http
-            .PostAsync(url, null)
+            .PostAsync(url, new StringContent(text))
             .ContinueWith(task =>
             {
                 if (task.IsFaulted)
