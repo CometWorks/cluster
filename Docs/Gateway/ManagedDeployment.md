@@ -301,11 +301,9 @@ designated spares now, its spares target the ones that are); `PUT .../hosts/{hos
 envelope. Plugins with several configuration types use `configurations: [{configType,
 configuration}, ...]`, producing canonical schema 2; single-type flat entries retain
 schema 1. Mixed forms and duplicate configuration types are rejected.
-One value is changed per host (SE-718): on a host with more than one node (regular, spare and World
-Authority slots all count), a Performance plugin configuration with `havokThreadCountMode` `Auto` becomes
-`Manual` with `havokThreadCount` set to the host's physical cores / its nodes - 1, kept between 2 and 4. Auto
-would give every node a worker per physical core, and those spinning workers compete for the same cores.
-`Manual` and `Game` from the operator are kept, and so is a single node on its host. Secrets are resolved only at launch and never embedded in generated files.
+Managed nodes translate Performance's `Auto` setting to `Manual` with two Havok workers.
+The game thread also processes physics jobs. Set an explicit `Manual` count or select `Game`
+to override this default. Secrets are resolved only at launch and never embedded in generated files.
 
 The generated `managed.json` binds the fleet and revision. Gateway reads it through
 `CLUSTER_MANAGED_DEPLOYMENT`; Host supplies `CLUSTER_START_GENERATION`. First start seeds

@@ -115,7 +115,7 @@ class ManagedPreparationTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "2.4.3.11"):
                 managed.magnetar_config.log_retention_args(launcher, {"maxAgeDays": 14, "maxSizeMB": 1024})
 
-    def test_shared_host_havok_workers(self):
+    def test_node_havok_workers(self):
         def config(mode):
             return {"configType": "ServerPlugin.Config.PerformanceConfig", "configuration": {
                 "values": {"havokThreadCountMode": mode, "havokThreadCount": 15}}}
@@ -125,18 +125,13 @@ class ManagedPreparationTest(unittest.TestCase):
             return settings["havokThreadCountMode"], settings["havokThreadCount"]
 
         auto = config("Auto")
-        self.assertEqual(("Auto", 15), workers(managed.shared_host_havok(auto, 1, 16)))
-        self.assertEqual(("Manual", 2), workers(managed.shared_host_havok(auto, 5, 16)))
-        self.assertEqual(("Manual", 3), workers(managed.shared_host_havok(auto, 4, 16)))
-        self.assertEqual(("Manual", 4), workers(managed.shared_host_havok(auto, 2, 64)))
-        self.assertEqual(("Manual", 2), workers(managed.shared_host_havok(auto, 8, 4)))
-        self.assertEqual(("Auto", 15), workers(auto))  # the spec's copy is shared by every node
+        self.assertEqual(("Manual", 2), workers(managed.node_havok(auto)))
+        self.assertEqual(("Auto", 15), workers(auto))
         for mode in ("Manual", "Game"):
-            self.assertEqual((mode, 15), workers(managed.shared_host_havok(config(mode), 5, 16)))
-        multi = managed.shared_host_havok({"configurations": [config("Auto")]}, 3, 16)
-        self.assertEqual(("Manual", 4), workers(multi["configurations"][0]))
-        self.assertEqual({}, managed.shared_host_havok({}, 3, 16))
-        self.assertGreaterEqual(managed.physical_cores(), 1)
+            self.assertEqual((mode, 15), workers(managed.node_havok(config(mode))))
+        multi = managed.node_havok({"configurations": [config("Auto")]})
+        self.assertEqual(("Manual", 2), workers(multi["configurations"][0]))
+        self.assertEqual({}, managed.node_havok({}))
 
     def test_per_host_manifests_replay_and_tamper_rejection(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -248,17 +243,39 @@ class ManagedPreparationTest(unittest.TestCase):
                 shared_path = base / "shared-spec.json"
                 managed.write_json(shared_path, shared_spec)
                 shared_sha = managed.digest(shared_path)
-                with patch.object(managed, "physical_cores", return_value=8):
-                    for host, expected in (("host-1", ("Manual", 3)), ("host-2", ("Auto", 15))):
-                        result = managed.prepare(root, shared_path, shared_sha, host, world, base / (host + "-shared-config"))
-                        bundle = managed.read_json(Path(result["manifest"]))
-                        for node in bundle["nodes"]:
-                            canonical = managed.read_json(Path(result["manifest"]).parent / node["configurationSeed"] / "canonical.json")
-                            performance = next(p for p in canonical["plugins"] if p["id"] == managed.PERFORMANCE_ID)
-                            concealment = next(p for p in canonical["plugins"] if p["id"] == CONCEALMENT_ID)
-                            self.assertEqual(concealment_default, {k: concealment[k] for k in ("configType", "configuration")})
-                            settings = performance["configuration"]["values"]
-                            self.assertEqual(expected, (settings["havokThreadCountMode"], settings["havokThreadCount"]))
+                for host in ("host-1", "host-2"):
+                    result = managed.prepare(
+                        root,
+                        shared_path,
+                        shared_sha,
+                        host,
+                        world,
+                        base / (host + "-shared-config"),
+                    )
+                    bundle = managed.read_json(Path(result["manifest"]))
+                    for node in bundle["nodes"]:
+                        canonical = managed.read_json(
+                            Path(result["manifest"]).parent
+                            / node["configurationSeed"]
+                            / "canonical.json"
+                        )
+                        performance = next(
+                            p
+                            for p in canonical["plugins"]
+                            if p["id"] == managed.PERFORMANCE_ID
+                        )
+                        concealment = next(
+                            p for p in canonical["plugins"] if p["id"] == CONCEALMENT_ID
+                        )
+                        self.assertEqual(
+                            concealment_default,
+                            {
+                                k: concealment[k]
+                                for k in ("configType", "configuration")
+                            },
+                        )
+                        settings = performance["configuration"]["values"]
+                        self.assertEqual(("Manual", 2), (settings["havokThreadCountMode"], settings["havokThreadCount"]))
                 # SE-2205: a two-region layout as Quasar writes it (SE-2198): the Gateway runs its main relay as
                 # gateway-rs beside it, the region host runs its region's relay over TCP to the Registry.
                 region_spec = json.loads(json.dumps(spec))
