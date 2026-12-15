@@ -476,6 +476,7 @@ fn a_held_join_keeps_the_login_for_the_accept() {
     fake.with(|s| {
         s.callbacks.push(SteamCallback::SessionRequest(USER));
         s.incoming.push_back((USER, 2, game(14, b"ticket")));
+        s.incoming.push_back((USER, 2, game(9, b"old input")));
     });
     worker.step(t0);
     let (mut correlation, request) = registry.expect(types::JOIN_REQUEST).unwrap();
@@ -494,6 +495,7 @@ fn a_held_join_keeps_the_login_for_the_accept() {
         }
         worker.step(now + Duration::from_secs(1));
         let (again, request) = registry.expect(types::JOIN_REQUEST).expect("re-ask");
+        assert_eq!(worker.pending[&again].packets.len(), 1, "only the ticket waits for admission");
         assert_eq!(request["session"].as_u64(), Some(session));
         correlation = again;
     }
@@ -674,6 +676,25 @@ fn network_stabilizer_on_the_steam_link() {
     let now = Instant::now();
     let session = join(&registry, &mut worker, &mailbox, &fake, now);
 
+    let poll = Poll::new().unwrap();
+    let (node, inbox) = Mailbox::new(Waker::new(poll.registry(), WAKE).unwrap());
+    assert!(shared.node.set(node).is_ok());
+    let link = shared.links.id("test-node").unwrap();
+    shared.links.set_connected(link, true);
+    let update = relay::SessionUpdate { link: Some(Some(link)), attached: Some(true), routable: Some(true), ..Default::default() };
+    worker.with_client(USER, |relay, io| relay.apply(&update, now, io));
+    let expect_node = |payload, delivery| {
+        let NodeCmd::Relay { client_id, packet, .. } = inbox.rx.try_recv().expect("packet to node") else { panic!("expected relay") };
+        assert_eq!(client_id, USER);
+        assert_eq!(packet, Packet { channel: 2, delivery, payload });
+    };
+    expect_node(game(14, b"ticket"), Delivery::ReliableOrdered);
+    for (id, delivery) in [(9, Delivery::Unreliable), (17, Delivery::ReliableOrdered)] {
+        fake.with(|s| s.incoming.push_back((USER, 2, game(id, b"plain"))));
+        worker.step(now);
+        expect_node(game(id, b"plain"), delivery);
+    }
+
     // Plain until the client asks: a client without the plugin never sees our packets.
     mailbox.send(WorkerCmd::ClientSend { client_id: USER, session, channel: 2, delivery: 4, payload: game(21, b"plain") });
     worker.step(now);
@@ -694,11 +715,18 @@ fn network_stabilizer_on_the_steam_link() {
     assert!(plugin.session(1).is_some_and(|s| s.confirmed && s.reliable_wrap()));
 
     // Uplink: a wrapped CLIENT_READY reaches C# as the game packet.
-    assert!(plugin.try_send(1, &game(8, b"ready"), true, 2, 2.0, &mut PluginTx { fake: &fake, game: &mut game_got }));
+    assert!(plugin.try_send(1, &game(8, b"ready"), false, 2, 2.0, &mut PluginTx { fake: &fake, game: &mut game_got }));
     assert_eq!(fake.with(|s| s.incoming.back().map(|(_, _, data)| data[0])), Some(MAGIC), "sent wrapped");
     worker.step(now);
     let (_, message) = registry.expect(types::CLIENT_MESSAGE).expect("the unwrapped CLIENT_READY reaches C#");
     assert_eq!(message["messageId"], 8);
+    expect_node(game(8, b"ready"), Delivery::ReliableOrdered);
+    for (id, unreliable, delivery) in [(9, true, Delivery::Unreliable), (17, false, Delivery::ReliableOrdered), (22, true, Delivery::Unreliable)] {
+        let data = game(id, b"wrapped");
+        assert!(plugin.try_send(1, &data, unreliable, 2, 2.0, &mut PluginTx { fake: &fake, game: &mut game_got }));
+        worker.step(now);
+        expect_node(data, delivery);
+    }
 
     // Downlink: unreliable and reliable packets go wrapped, and the plugin hands them to the game.
     mailbox.send(WorkerCmd::ClientSend { client_id: USER, session, channel: 2, delivery: 4, payload: game(21, b"state") });
@@ -712,6 +740,25 @@ fn network_stabilizer_on_the_steam_link() {
     assert_eq!(game_got, vec![(2, false, game(21, b"state")), (2, true, game(22, b"event"))]);
     let status = worker.status_of(USER, worker.clients.get(&USER).unwrap(), now);
     assert_eq!(status["stabilizer"]["reliableSent"], 1, "{status}");
+
+    // Keep a gap in the numbered reliable stream while the pilot continues to steer.
+    let mut tx = PluginTx { fake: &fake, game: &mut game_got };
+    assert!(plugin.try_send(1, &game(3, b"first"), false, 2, 3.0, &mut tx));
+    let delayed = fake.with(|s| s.incoming.pop_front().unwrap());
+    assert!(plugin.try_send(1, &game(3, b"second"), false, 2, 4.0, &mut tx));
+    for frame in 1u32..=600 {
+        let ms = frame * 17;
+        let data = game(9, &frame.to_le_bytes());
+        assert!(plugin.try_send(1, &data, true, 2, ms as f64, &mut tx));
+        worker.step(now + Duration::from_millis(ms.into()));
+        expect_node(data, Delivery::Unreliable);
+    }
+    fake.with(|s| s.incoming.push_back(delayed));
+    let now = now + Duration::from_secs(11);
+    worker.step(now);
+    expect_node(game(3, b"first"), Delivery::ReliableOrdered);
+    expect_node(game(3, b"second"), Delivery::ReliableOrdered);
+    assert!(inbox.rx.is_empty());
 
     // The client leaves; its link goes with it, so a rejoin is plain until it offers a new one.
     mailbox.send(WorkerCmd::Disconnect { client_id: USER, session, reason: "gateway".into() });

@@ -417,6 +417,15 @@ struct Pending {
     bytes: usize,
 }
 
+impl Pending {
+    fn buffer(&mut self, packet: Packet) {
+        if !packet.is_client_update() && self.bytes + packet.payload.len() <= PENDING_BYTES {
+            self.bytes += packet.payload.len();
+            self.packets.push(packet);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Counters {
     sent: u64,
@@ -735,8 +744,7 @@ impl<A: SteamApi> SteamWorker<A> {
             bytes: 0,
         };
         if let Some(packet) = first {
-            pending.bytes = packet.payload.len();
-            pending.packets.push(packet);
+            pending.buffer(packet);
         }
         self.ask(pending);
     }
@@ -894,7 +902,12 @@ impl<A: SteamApi> SteamWorker<A> {
             return;
         }
         self.stabilizer.engine.on_game_packet(user, ms);
-        self.route_client_packet(user, channel, payload, now);
+        // Steam's read API omits the send mode. Vanilla sends CLIENT_UPDATE unreliably.
+        let mut packet = Packet { channel, delivery: Delivery::ReliableOrdered, payload };
+        if packet.is_client_update() {
+            packet.delivery = Delivery::Unreliable;
+        }
+        self.route_client_packet(user, packet, now);
     }
 
     /// SE-2677: the stabilizer's timers (hold, parity windows, copies, reports), every pass.
@@ -911,23 +924,18 @@ impl<A: SteamApi> SteamWorker<A> {
         self.hand_on(now);
     }
 
-    /// Routes what the stabilizer handed on as if it had arrived as it is.
     fn hand_on(&mut self, now: Instant) {
-        for (user, channel, _, payload) in std::mem::take(&mut self.stabilizer.delivered) {
-            self.route_client_packet(user, channel, payload, now);
+        for (user, channel, reliable, payload) in std::mem::take(&mut self.stabilizer.delivered) {
+            let packet = Packet { channel, delivery: stabilize::delivery_of(reliable), payload };
+            self.route_client_packet(user, packet, now);
         }
     }
 
-    fn route_client_packet(&mut self, user: u64, channel: u8, payload: Vec<u8>, now: Instant) {
-        // SteamFrontend delivers every P2P packet as ReliableOrdered.
-        let packet = Packet { channel, delivery: Delivery::ReliableOrdered, payload };
+    fn route_client_packet(&mut self, user: u64, packet: Packet, now: Instant) {
         if self.clients.contains_key(&user) {
             self.relay_client_packet(user, packet, now);
         } else if let Some(pending) = self.pending_by_user.get(&user).and_then(|c| self.pending.get_mut(c)) {
-            if pending.bytes + packet.payload.len() <= PENDING_BYTES {
-                pending.bytes += packet.payload.len();
-                pending.packets.push(packet);
-            }
+            pending.buffer(packet);
         } else {
             self.open(user, Some(packet), now);
         }

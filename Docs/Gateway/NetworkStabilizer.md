@@ -12,8 +12,7 @@ connect to the Gateway, so gateway-rs runs the server side of the protocol itsel
   settings.
 - A client without the plugin sends no Hello and its link stays plain.
 - The nodes never see a stabilizer packet and don't load the server plugin. The Gateway unwraps what a
-  client sends before the relay and wraps what goes to it after the relay. The links between the
-  cluster's processes, region links included, have latency but no real loss, reordering or jitter.
+  client sends before the relay and wraps what goes to it after the relay.
 
 ## Switch
 
@@ -40,8 +39,9 @@ the thread that already owns them.
 - Direct Transport sends unreliable packets over 500 bytes reliably, so on a Direct link only game
   packets that fit into 500 bytes with the header are wrapped, as the plugin does. On Steam the limit
   is the 1200 byte P2P datagram. Larger packets go as they are, and so do unreliable sequenced ones.
-- A wrapped packet from a Direct client is handed to the relay as unreliable or reliable ordered,
-  by the stream it came on. Steam hands every packet to the relay as reliable ordered, as before.
+- Direct and Steam both preserve the wrapped packet's delivery mode on the node link. A reliable
+  event recovered from a racing copy stays reliable ordered. Movement updates travel independently
+  of reliable retransmissions. For plain Steam packets see [Relay IPC](RelayIpc.md#steam).
 - Once a link numbers its reliable packets, every reliable packet to the client goes through it in
   turn. That includes the Gateway's own control messages (`ClientSend`, the force-reconnect message).
 - A link ends when its transport connection ends, when the client joins again (a new connection
@@ -84,8 +84,8 @@ Tests:
   way, 5% duplicates, 15 ms plus an exponential 8 ms delay). The stabilized client gets 96-98% of its
   packets through both ways, in order and once, against about 90% without the plugin. A client without
   the plugin stays plain, and a Gateway with the switch off leaves the Hello unanswered.
-- The Steam worker's unit tests: the Hello, a wrapped packet up, wrapped unreliable and reliable
-  packets down, and the link's end on a disconnect.
+- The Steam worker tests check plain and wrapped delivery at the node mailbox. One holds back a
+  reliable event for 11 simulated seconds and checks that all 600 inputs pass before the gap closes.
 - `GatewayRs/stabilizer/interop/run.sh [plugin checkout]`: the plugin's own C# client engine against
   the Rust server engine over loopback UDP with the same impairment. It checks the handshake, the
   round trip (about 98% stabilized against 81% plain), the rebuilt packets on both ends and the

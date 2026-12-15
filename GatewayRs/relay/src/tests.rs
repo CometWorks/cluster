@@ -99,6 +99,37 @@ fn session(now: Instant) -> Session {
 }
 
 #[test]
+fn only_single_part_game_updates_are_disposable() {
+    let update = game(9, 1);
+    assert!(update.is_client_update());
+    assert!(!Packet { channel: 0, ..update.clone() }.is_client_update());
+    let mut multipart = update;
+    multipart.payload[7] = 2;
+    assert!(!multipart.is_client_update());
+    multipart.payload[6] = 1;
+    assert!(!multipart.is_client_update());
+}
+
+#[test]
+fn a_switch_never_replays_old_controls() {
+    let now = Instant::now();
+    let mut io = Mock::new();
+    let mut s = session(now);
+    s.apply(&routed(1), now, &mut io);
+    s.apply(&SessionUpdate { switching: Some(true), ..Default::default() }, now, &mut io);
+    s.on_client_packet(game(17, 1), now, &mut io).unwrap();
+    for frame in 0..600 {
+        s.on_client_packet(game(9, 2), now + Duration::from_millis(frame * 16), &mut io).unwrap();
+    }
+    let resume = now + Duration::from_secs(10);
+    s.on_client_packet(game(3, 3), resume, &mut io).unwrap();
+    assert_eq!(s.status(resume).client_backlog_packets, 2);
+    s.apply(&routed(2), resume, &mut io);
+    s.on_client_packet(game(9, 4), resume, &mut io).unwrap();
+    assert_eq!(io.take(), vec![Out::Node(2, 1), Out::Node(2, 3), Out::Node(2, 4)]);
+}
+
+#[test]
 fn client_packets_forward_only_when_every_condition_holds() {
     let now = Instant::now();
     let mut io = Mock::new();

@@ -93,19 +93,19 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
 | Field | Meaning (C# field today) | Packet rule |
 |---|---|---|
 | `link` | node endpoint the client is routed to (`session.Link`) | node-to-client relay frames are forwarded only from this link |
-| `attached` | the node acknowledged this link (`AttachedLink == Link`) | client-to-node forwarding needs attached, routable, not switching, not paused, link connected; otherwise the packet goes to the client backlog |
+| `attached` | the node acknowledged this link (`AttachedLink == Link`) | client-to-node forwarding needs attached, routable, not switching, not paused, link connected |
 | `routable` | `AttachedBindingRoutable(session)`, recomputed by C# when its inputs change | as above |
-| `switching` | `SwitchingBackend` | client-to-node packets go to the backlog; the backlog's age bound is waived |
+| `switching` | `SwitchingBackend` | forwarding stops and the client backlog's age bound is waived |
 | `attachPending` | the session is admitted and ClusterRegistry is still retrying its Attach (`RetryPlayerAttach`, bounded there by a 90 s deadline) | the client backlog's age bound is waived, as under the pause and a switch; the waiver holds for as long as the hold stands, not only when a packet arrives in it (T-0357) |
 | `bufferServer` | `BufferServerPackets` | node-to-client packets go to the server backlog; overflow reports `backlogOverflow` |
 | `suppressJoin` | `SuppressJoinMessages` | after the type table, game messages 2/12/13/20 from the node are dropped |
 | `validationLink` | `ValidationLink` | a message-7 packet from it reports `targetReady`, once per arming: every `SessionUpdate` that carries a non-null `validationLink` re-arms it (C# pushes the full state, so also its 1 Hz refresh) |
 
 - gateway-rs keeps `typeTableSent`, the duplicate SERVER_DATA count, credit and the backlogs itself.
-- Client-to-node order is kept unconditionally: a client packet is forwarded directly only while the
-  client backlog is empty, and the backlog drains by itself whenever forwarding becomes allowed (a
-  `SessionUpdate`, the pause lifting, the link connecting). `flushClient` is therefore implied. The
-  in-process relay could let a fresh packet overtake a backlog no `FlushClientBacklog` had drained yet.
+- While forwarding is blocked, gateway-rs discards single-part `CLIENT_UPDATE` frames (channel 2,
+  message 9). Replaying old steering after a switch would move the ship long after the pilot let go.
+  Other packets wait in the client backlog. It drains in order before new packets go to the node
+  when the route reopens. `flushClient` is therefore implied.
 - Standing conditions (`backlogOverflow`, `backlogExpired`, `ackBacklog`) are re-reported at most once
   a second while they hold, because C# may legitimately ignore one: a join still waiting for its
   ticket verdict is exempt from the age bound (`Credential == null`).
@@ -172,9 +172,10 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
 
 - One GameServer identity (`GameServer.Init` on the Steam port, VAC-secure, anonymous logon, shared
   query port). Master-server queries on that port are answered by the SDK from a query thread.
-- P2P on the vanilla channels {0, 2}, every packet taken as ReliableOrdered; sends are Reliable
-  unless the delivery is Unreliable. The P2P session is accepted only after C# accepts the join;
-  packets that arrive meanwhile wait, in order, up to 1 MiB.
+- P2P uses vanilla channels 0 and 2. Steam reads omit the send mode. For plain packets the relay
+  forwards single-part `CLIENT_UPDATE` as Unreliable and everything else as ReliableOrdered.
+  [Network Stabilizer](NetworkStabilizer.md) supplies the mode for wrapped packets. While Steam
+  admission is pending, the relay discards single-part inputs and buffers up to 1 MiB of other traffic.
 - The session enters TicketPending with no node: C# sends `SteamAuth begin` when CLIENT_CONNECTED
   arrives, then admits or rejects on `SteamEvent`, exactly as with the in-process frontend.
 - `Disconnect` ends the auth session and the relay session (`disconnected` follows) but leaves the

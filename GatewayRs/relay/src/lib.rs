@@ -4,10 +4,8 @@
 //! checks - without any I/O. The transport layer owns sockets and threads and implements [`Io`];
 //! ClusterRegistry (C#) makes every session decision and drives this state with [`SessionUpdate`].
 //!
-//! One deliberate difference from the in-process relay: a client packet is forwarded directly only
-//! while the client backlog is empty, and the backlog drains by itself the moment forwarding becomes
-//! allowed. The C# relay could let a fresh packet overtake a backlog that no `FlushClientBacklog` had
-//! drained yet; here client-to-node order is kept unconditionally.
+//! While forwarding is blocked, discard single-part CLIENT_UPDATE frames and queue the rest.
+//! Drain that backlog before forwarding new traffic when the route reopens.
 
 pub mod backlog;
 pub mod frame;
@@ -49,6 +47,14 @@ pub struct Packet {
     pub channel: u8,
     pub delivery: Delivery,
     pub payload: Vec<u8>,
+}
+
+impl Packet {
+    /// Only a complete, single-part input can be dropped independently. Session validates the CRC.
+    pub fn is_client_update(&self) -> bool {
+        self.channel == frame::GAME_CHANNEL
+            && matches!(self.payload.as_slice(), [0xCE, _, _, _, _, _, 0, 1, message::CLIENT_UPDATE, _, ..])
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,6 +299,10 @@ impl Session {
         if let Some(link) = self.forwardable(io) {
             self.drain_client_backlog(link, io);
             io.send_to_node(link, self.client_id, packet);
+            return;
+        }
+        // A switch or a region hold can last seconds. Only the next live input is useful.
+        if packet.is_client_update() {
             return;
         }
         // A deliberate hold is exempt from the age bound; the byte cap still catches a wedged
