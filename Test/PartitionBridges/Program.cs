@@ -8,6 +8,46 @@ using Member = ClusterPlugin.PartitionMembership.Member;
 // "post-commit partitions" log lines carry) and prints the bridge of every partition over 150 members or
 // 300k sim-us/s, cut at 4000 m (members) or 12000 m (load). The reports have no atomic groups or per-member
 // cost, so the cores are the densest members.
+
+// The same flow network serves multiple sinks and eligibility passes. Compare
+// all result fields against the original solver on tied and mixed-cost graphs.
+if (args.Length == 1 && args[0] == "--replay")
+{
+    var rng = new Random(2777);
+    for (int i = 0; i < 2500; i++)
+    {
+        int n = i % 23 == 0 ? 224 : rng.Next(2, 60);
+        var points = Enumerable
+            .Range(1, n)
+            .Select(j => new Member(
+                j,
+                j * 100 + rng.Next(60),
+                rng.Next(110),
+                0,
+                10,
+                0,
+                j % 9 == 0 ? j - 1
+                    : j % 9 == 8 ? j
+                    : 0
+            ))
+            .ToList();
+        var kindsById = Enumerable
+            .Range(0, n + 1)
+            .Select(_ => (PartitionBridges.CutKind)rng.Next(4))
+            .ToArray();
+        var r = PartitionBridges.Find(
+            points,
+            id => i % 3 == 0 ? 0 : id % 5,
+            rng.Next(90, 600),
+            i % 2 == 0,
+            i % 4 == 0 ? null : id => kindsById[id]
+        );
+        Console.WriteLine(
+            $"{string.Join(",", r.Members)};{string.Join(",", r.Cores)};{r.Keep};{r.Shed};{string.Join(",", r.Move)};{string.Join(",", r.Unpowered)}"
+        );
+    }
+    return 0;
+}
 if (args.Length == 1)
 {
     using System.Text.Json.JsonDocument document = System.Text.Json.JsonDocument.Parse(
@@ -438,6 +478,31 @@ double moonWarmMs = watch.Elapsed.TotalMilliseconds / 20;
 Console.WriteLine(
     $"TIME moon 224 members: first {moonMs:F2} ms, warm {moonWarmMs:F2} ms; 1000 members: first {bigMs:F2} ms, again {bigWarmMs:F2} ms (cut {bigResult.Members.Length})"
 );
+
+// The same eight candidates used to allocate a fresh split graph for each sink.
+void MeasureGraph(string shape, List<Member> rows, int gap)
+{
+    PartitionBridges.Result Solve() => PartitionBridges.Find(rows, id => id % 7, gap, true);
+    for (int i = 0; i < 10; i++)
+        Solve();
+    const int iterations = 40;
+    long startBytes = GC.GetAllocatedBytesForCurrentThread();
+    watch.Restart();
+    for (int i = 0; i < iterations; i++)
+        Solve();
+    watch.Stop();
+    long perCall = (GC.GetAllocatedBytesForCurrentThread() - startBytes) / iterations;
+    Console.WriteLine(
+        $"FLOW {shape} {perCall} bytes/find {watch.Elapsed.TotalMilliseconds / iterations:F3} ms/find"
+    );
+    if (shape == "moon")
+        Check(perCall < 2000000, "Moon flow searches allocate less than 2 MB per Find");
+}
+MeasureGraph("moon", moon, 4000);
+var lane = Enumerable.Range(1, 224).Select(i => At(i, i * 100)).ToList();
+MeasureGraph("sparse", lane, 100);
+MeasureGraph("dense", lane, 8000);
+MeasureGraph("disconnected", lane, 50);
 
 // 5. Per-member cost (MemberCosts): physics shares go to active bodies only, the EMA moves by alpha, a member that left
 // is dropped, and the report rows are the costliest first, at 1 us/s or more, at most top.
