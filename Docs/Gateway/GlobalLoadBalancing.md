@@ -294,24 +294,34 @@ The next tie breaker, `ProjectedLoad`, counts members. A single station can have
 many clients and still count as just one partition.
 
 Set `CLUSTER_JOIN_RESERVATIONS=1` on a test Gateway to compare a different rule.
-For joins with no named destination, rank eligible nodes by expected work first.
-Keep the usual count, member and node ID tie breakers. Host preference, heavy
-node exclusions, approaches, radio and laser requests, recovery claims and
-migration policy stay the same.
+For joins with no named destination, keep only nodes tied at the lowest total
+expected work. Even a difference of 1 sim-us/s decides placement. Partition
+count, member count and node ID break exact ties, in that order. Host preference,
+heavy node exclusions, approaches, radio and laser requests, recovery claims
+and migration policy stay the same.
 
-For each owned partition or pending request, use the latest complete report
-(up to 15 seconds old), then the last simulation cost recorded at offlining.
-When both are missing or zero, estimate 1,000 sim-us/s per member. Reserve at
-least 10,000 sim-us/s per distinct client, including retries still waiting for
-their home. The two estimates are experimental. A fresh request with no client
-ID still counts as one join. A claim takes over its request's charge. An
-unclaimed request expires after 60 seconds without a refresh.
+For each owned partition or pending request, use a positive simulation cost
+from the latest complete report (up to 15 seconds old). Otherwise use
+`LastSimLoadUs`, which the Gateway saves only when it creates the offline
+row, from a report subject to the same age limit. Any positive cost replaces
+the estimate of 1,000 sim-us/s per member (minimum one member). The saved
+cost can reflect an idle partition and fall well below that estimate.
+
+Reserve at least 10,000 sim-us/s per distinct client, including retries still
+waiting for their home. A fresh join request counts as at least one client
+even without a client ID. A pending load for another reason with no clients
+has no such floor, so the idle cost can understate its work. Both estimates
+are experimental. A claim takes over its request's charge. An unclaimed
+request expires after 60 seconds without a refresh.
 
 Each `NoteJoin` poll while the home is offline renews that client's entry
 for 60 seconds. Loading, disconnecting or giving up after a failed claim
 doesn't clear it early. The entry can still raise the client floor on an
 owned or requested partition. A client already in the report counts once.
 The Gateway charges nothing for a partition without an owner or a fresh request.
+The Gateway keeps `_waitingJoins` in memory only. A restart or failover can
+undercount waiting clients until they retry, appear in a report or reach the
+end of their original 60-second window.
 
 The first heartbeat with members removes the offline row and its stored cost.
 If that heartbeat precedes the next complete report, the Gateway uses the
