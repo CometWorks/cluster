@@ -50,6 +50,26 @@ internal static partial class SelfTest
         );
         Check(sent == 2 && rejected == 1, "a link lost mid-thaw rejects only what could not go");
 
+        var reports = new FrozenReports();
+        for (int i = 0; i < 30; i++)
+        {
+            Check(
+                reports.Repeated("a", 1, "Request", "respawns", [1]) == (i > 0),
+                "unchanged periodic report"
+            );
+            Check(reports.Repeated("a", 1, "Resync", "respawns", [1]) == (i > 0), "snapshot retry");
+            Check(!reports.Repeated("a", 1, "Command", "respawns", [1]), "every command");
+            Check(!reports.Repeated("a", 1, "Request", "antennas", [1]), "every delta");
+            Check(!reports.Repeated("a", 1, "Request", "chat", [1]), "every chat");
+        }
+        Check(reports.Count == 58, "only identical reports and resyncs coalesce");
+        Check(
+            !reports.Repeated("a", 1, "Request", "respawns", [2])
+                && !reports.Repeated("a", 1, "Request", "respawns", [1])
+                && !reports.Repeated("b", 1, "Request", "respawns", [1])
+                && !reports.Repeated("a", 2, "Request", "respawns", [1]),
+            "changed, reverted, different source or epoch"
+        );
         int pauses = 0,
             delivered = 0;
         var backlog = new Queue<(byte[], string)>();

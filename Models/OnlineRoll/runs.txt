@@ -13,3 +13,7 @@ Thaw.cfg                    Thaw.tla pass                       ci
 ThawBefore.cfg              Thaw.tla violates:Complete          ci
 Serving.cfg                 Serving.tla pass                    ci
 ServingBefore.cfg           Serving.tla violates:Ready          ci
+Reports.cfg                 Reports.tla pass                    ci
+ReportsBefore.cfg           Reports.tla violates:Distinct       ci
+RetentionStart.cfg          RetentionStart.tla pass               ci
+RetentionStartBefore.cfg    RetentionStart.tla violates:Admitted  ci

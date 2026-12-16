@@ -390,6 +390,13 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    // A previous incarnation's Empty row can pass the holder check before any regular slot serves.
+    internal bool ReadyForFirstRetention()
+    {
+        lock (_lock)
+            return _state.ManagedDeployment is not { } deployment || ManagedStartServes(deployment);
+    }
+
     private void AdvanceManagedReadiness()
     {
         if (
