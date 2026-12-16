@@ -2,7 +2,7 @@
 
 An online roll-out (SE-2093) replaces the World Authority (WA) by a new process on the new build. A cold
 restart costs a lease lapse plus a full start, and every global command fails meanwhile. A swap onto a
-warm standby costs a short global freeze instead: global commands wait and none fails.
+warm standby holds global commands during the freeze. A swap can still fail after promotion.
 
 ## The standby
 
@@ -53,7 +53,11 @@ operation:
 
 The freeze lasts from step 1 to step 5. The operation's result lists the time of each phase in ms
 since the freeze (`settledMs`, `askedMs`, `finalMs`, `replicatedMs`, `registeredMs`, `servingMs`, `thawedMs`), the
-Final's save id and how many frames were queued; the Gateway logs it as `wa_swap thawed ...`. A timeout before the old WA closes can abort the swap and resume play. After close, the
+Final's save id, the number of frames submitted to the link (`queued`) and the number rejected
+(`rejected`); the Gateway logs it as `wa_swap thawed ...`. The Gateway paces batches to avoid overflowing the
+relay's reliable channel. If draining takes more than four seconds it rejects the remaining backlog at the next
+batch boundary. Even one rejection fails the operation. Submission alone cannot prove delivery. A timeout before
+the old WA closes can abort the swap and resume play. After close, the
 operation reports failure and holds simulation until failover restores a serving WA and the
 nodes acknowledge the pause. The [maintenance countdown](Maintenance.md) tells players to
 stay connected and gives an estimated pause duration.
