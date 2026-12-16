@@ -390,6 +390,20 @@ internal sealed partial class DirectGateway
         }
         string Line() => string.Join(" ", phases.Select(phase => phase.Key + "=" + phase.Value));
         bool recovering = false;
+        string failure = "";
+        // SE-2475: a swap that fails after it closed the old World Authority still ends with one, the standby or the old
+        // slot. The operation runs until then and names it, so a caller does not take the old one for granted.
+        void Failed()
+        {
+            WorldAuthority now = _registry!.WorldAuthority();
+            phases["authority"] = now.Node ?? "none";
+            phases["authorityGeneration"] = now.Generation.ToString();
+            _registry.FailAdminOperation(
+                record.OperationId,
+                "swap_failed",
+                failure + " (" + Line() + ")"
+            );
+        }
         try
         {
             _registry!.HoldStandby(true);
@@ -492,25 +506,28 @@ internal sealed partial class DirectGateway
         {
             recovering =
                 _registry!.MaintenanceId != null && (_swapClosing != null || !SwapLinksBack());
-            if (!recovering)
+            if (!recovering && !phases.ContainsKey("thawedMs"))
             {
                 Thaw(phases);
                 ReleaseWorld();
                 Mark("thawed");
+                phases["freezeMs"] = phases["thawedMs"];
             }
             Console.Error.WriteLine("wa_swap failed: " + exception.Message + " " + Line());
-            _registry!.FailAdminOperation(
-                record.OperationId,
-                "swap_failed",
-                exception.Message + " (" + Line() + ")"
-            );
+            failure = exception.Message;
+            if (!recovering)
+                Failed();
         }
         finally
         {
             _registry!.HoldStandby(false);
             _swapClosing = null;
             if (recovering)
-                RecoverPause();
+                RecoverPause(() =>
+                {
+                    Mark("recovered");
+                    Failed();
+                });
             else
                 Volatile.Write(ref _swapRunning, 0);
         }

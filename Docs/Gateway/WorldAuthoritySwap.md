@@ -60,8 +60,9 @@ chat and delta reports always keep their own queue entries. The Gateway logs it 
 It paces batches to avoid overflowing the relay's reliable channel. If draining takes more than four seconds it
 rejects the remaining backlog at the next batch boundary. Even one rejection fails the operation. Submission alone
 cannot prove delivery. A timeout before the old WA closes can abort the swap and resume play. After close, the
-operation reports failure and holds simulation until failover restores a serving WA and the
-nodes acknowledge the pause. The [maintenance countdown](Maintenance.md) tells players to
+simulation is held until failover restores a serving WA and the nodes acknowledge the pause. Only then does the
+operation report `swap_failed`; its message names the slot that serves now (`authority=`, `authorityGeneration=`),
+which may be the standby (SE-2475). The [maintenance countdown](Maintenance.md) tells players to
 stay connected and gives an estimated pause duration.
 
 ## The old World Authority
