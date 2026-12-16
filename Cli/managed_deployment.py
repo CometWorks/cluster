@@ -33,12 +33,8 @@ NODE_GC_ENVIRONMENT = {
     "workstation": {"DOTNET_gcServer": "0"},
 }
 
-# Havok worker threads of the Performance plugin's server half (SE-718). Its default, Auto, gives every node
-# one worker per physical core minus one. The workers spin between jobs, so the nodes of one host fight over
-# the same cores, and a jointed scene on Linux ran faster with 2 workers than with 7. A host with several
-# nodes therefore splits its cores between them, 2 to 4 workers each. An operator's Manual or Game is kept.
+# The game thread also processes Havok jobs. Extra spinning workers compete with other nodes.
 PERFORMANCE_ID = "454B0F55-C727-4DAB-B1A9-5AE6050A0932"
-HAVOK_WORKERS = (2, 4)
 
 # SE-2727: the Host kills a node that has not reported ready (Serving) within readyTimeoutSeconds. A regular node
 # serves only after its voxel replica caught up, a wait it ends by itself after VOXEL_CATCHUP_MAX_SECONDS. So the
@@ -51,23 +47,13 @@ NODE_READY_TIMEOUT_SECONDS = NODE_START_SECONDS + VOXEL_CATCHUP_MAX_SECONDS
 assert NODE_READY_TIMEOUT_SECONDS <= 1800
 
 
-def physical_cores() -> int:
-    """Hyper-threading sibling groups, the count the Performance plugin's Auto mode starts from."""
-    siblings = {path.read_text().strip() for path in
-                Path("/sys/devices/system/cpu").glob("cpu[0-9]*/topology/thread_siblings_list")}
-    return len(siblings) or os.cpu_count() or 1
-
-
-def shared_host_havok(values: dict, nodes_on_host: int, cores: int) -> dict:
-    """The Performance configuration with Manual Havok workers when several nodes share the host."""
-    if nodes_on_host < 2:
-        return values
-    workers = max(HAVOK_WORKERS[0], min(HAVOK_WORKERS[1], cores // nodes_on_host - 1))
+def node_havok(values: dict) -> dict:
+    """Resolve Auto for managed nodes, including versions of Performance that size for the whole host."""
     values = json.loads(json.dumps(values))
     for entry in values.get("configurations", [values] if values else []):
         settings = entry["configuration"].get("values", {})
         if settings.get("havokThreadCountMode") == "Auto":
-            settings.update(havokThreadCountMode="Manual", havokThreadCount=workers)
+            settings.update(havokThreadCountMode="Manual", havokThreadCount=2)
     return values
 
 
@@ -549,6 +535,12 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
         for network in spec["internalNetworks"]:
             ipaddress.ip_network(network)
         descriptions = []
+        regular_slots = sorted(
+            n["catalogSlot"]
+            for n in nodes
+            if n["host"] == host_id and n["role"] == "regular"
+        )
+        local_indices = {slot: str(i) for i, slot in enumerate(regular_slots)}
         for node in nodes:
             if node["host"] != host_id:
                 continue
@@ -572,7 +564,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                     values = read_json(folder / "canonical-configuration.json")
                 values = plugin_configuration(values or {})
                 if plugin_id == PERFORMANCE_ID:
-                    values = shared_host_havok(values, sum(n["host"] == host_id for n in nodes), physical_cores())
+                    values = node_havok(values)
                 entries.append({"id": plugin_id, "assemblySha256": digest(folder / (folder.name + ".dll")), **values})
             canonical = config / "canonical.json"
             write_json(canonical, {"schemaVersion": 2 if any("configurations" in entry for entry in entries) else 1,
@@ -625,6 +617,10 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                 "reservedPorts": [endpoint(node["backend"]), endpoint(node["control"])],
                 # Only a regular node waits for the voxel catch-up; a World Authority that hangs must die as before.
                 "readyTimeoutSeconds": NODE_START_SECONDS if role == "wa" else NODE_READY_TIMEOUT_SECONDS})
+            if role == "node":
+                descriptions[-1]["environment"]["CLUSTER_NODE_LOCAL_INDEX"] = (
+                    local_indices[node["catalogSlot"]]
+                )
         gateway = None
         if host_id == spec["gatewayHost"]:
             write_json(staging / "managed.json", {"revision": revision, "slots": [

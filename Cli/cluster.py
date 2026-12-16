@@ -1542,6 +1542,17 @@ class Cluster:
         }
         if node.role == "WA":
             env["CLUSTER_NODE_ROLE"] = "WA"
+            env.pop("CLUSTER_NODE_LOCAL_INDEX", None)
+        else:
+            env.pop("CLUSTER_NODE_ROLE", None)
+            # Retired slots keep their rank until reused, so a restart cannot shift a peer.
+            slot = self.config.slot_of(node)
+            regular_slots = {
+                self.config.slot_of(peer)
+                for peer in [*self.config.nodes, *self.config.retired_nodes]
+                if peer.role == "regular"
+            }
+            env["CLUSTER_NODE_LOCAL_INDEX"] = str(sum(s < slot for s in regular_slots))
         # SE-2282: plugins' SharedStore calls go to the storage service on the Gateway host, from every host.
         # A standalone prewarm node has no service to talk to and keeps the plain directory.
         if storage_service_on() and not standalone:

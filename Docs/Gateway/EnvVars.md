@@ -19,6 +19,7 @@ Every variable read by the node plugins, the Gateway, and the cluster CLI.
 | --- | --- |
 | `SE_DIRECT_TRANSPORT` | `1` enables the Direct Transport server transport |
 | `CLUSTER_NODE_ID` / `CLUSTER_NODE_EPOCH` / `CLUSTER_NODE_ROLE` | node name, epoch, `Regular` or `WA` |
+| `CLUSTER_NODE_LOCAL_INDEX` | Zero-based index among regular slots on this host, including spares. Managed deployments order by catalog slot. The CLI orders by local port slot and keeps retired regular slots in the order for reuse. World Authorities receive no index. |
 | `CLUSTER_WA_STANDBY` | SE-2096, World Authority: `1` = start as the warm standby. The process boots and waits before it registers, so before its world load, until a swap promotes it ([WorldAuthoritySwap.md](WorldAuthoritySwap.md)). A managed deployment with two World Authority slots sets it on both (SE-2155) |
 | `CLUSTER_NODE_HOST` | the host name the node reports at registration (T-0320 node control matches nodes to hosts-file hosts by it); set by the launcher to the hosts-file host, else the machine name. In the CLI's own environment it overrides this host's name (default: the short hostname) |
 | `CLUSTER_NODE_ENDPOINT` | backend endpoint the Gateway relays to |

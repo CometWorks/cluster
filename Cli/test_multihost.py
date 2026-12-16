@@ -283,6 +283,7 @@ class NodeEnvironmentTest(Fixture):
         instance = self.make("ai")
         instance.config.nodes, instance.config.retired_nodes = [], []
         env = self.env_of(instance)
+        self.assertEqual(env["CLUSTER_NODE_LOCAL_INDEX"], "0")
         self.assertEqual(env["CLUSTER_NODE_ENDPOINT"], "192.168.1.80:28417")
         self.assertEqual(env["CLUSTER_CONTROL_BIND"], "192.168.1.80")
         self.assertEqual(env["CLUSTER_NODE_CONTROL_ENDPOINT"], "http://192.168.1.80:29417")
