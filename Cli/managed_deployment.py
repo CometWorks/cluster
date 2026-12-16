@@ -535,6 +535,12 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
         for network in spec["internalNetworks"]:
             ipaddress.ip_network(network)
         descriptions = []
+        regular_slots = sorted(
+            n["catalogSlot"]
+            for n in nodes
+            if n["host"] == host_id and n["role"] == "regular"
+        )
+        local_indices = {slot: str(i) for i, slot in enumerate(regular_slots)}
         for node in nodes:
             if node["host"] != host_id:
                 continue
@@ -611,6 +617,10 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                 "reservedPorts": [endpoint(node["backend"]), endpoint(node["control"])],
                 # Only a regular node waits for the voxel catch-up; a World Authority that hangs must die as before.
                 "readyTimeoutSeconds": NODE_START_SECONDS if role == "wa" else NODE_READY_TIMEOUT_SECONDS})
+            if role == "node":
+                descriptions[-1]["environment"]["CLUSTER_NODE_LOCAL_INDEX"] = (
+                    local_indices[node["catalogSlot"]]
+                )
         gateway = None
         if host_id == spec["gatewayHost"]:
             write_json(staging / "managed.json", {"revision": revision, "slots": [

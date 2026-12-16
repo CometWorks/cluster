@@ -244,9 +244,19 @@ class ManagedPreparationTest(unittest.TestCase):
                     self.assertEqual(result, managed.prepare(root, spec_path, sha, host, world, manifest.parent))
                 self.assertEqual({"WorldAuthority", "Regular"}, roles)
                 shared_spec = json.loads(json.dumps(spec))
-                shared_spec["nodes"].append({"slotKey": "node-2", "nodeId": "node-2", "host": "host-1",
-                    "role": "regular", "catalogSlot": 3, "backend": "127.0.0.1:28419",
-                    "control": "127.0.0.1:29419"})
+                for slot, host in [(5, "host-1"), (3, "host-2")]:
+                    shared_spec["nodes"].insert(
+                        0,
+                        {
+                            "slotKey": f"node-{slot}",
+                            "nodeId": f"node-{slot}",
+                            "host": host,
+                            "role": "regular",
+                            "catalogSlot": slot,
+                            "backend": f"127.0.0.1:{28416 + slot}",
+                            "control": f"127.0.0.1:{29416 + slot}",
+                        },
+                    )
                 shared_path = base / "shared-spec.json"
                 managed.write_json(shared_path, shared_spec)
                 shared_sha = managed.digest(shared_path)
@@ -260,6 +270,16 @@ class ManagedPreparationTest(unittest.TestCase):
                         base / (host + "-shared-config"),
                     )
                     bundle = managed.read_json(Path(result["manifest"]))
+                    indices = {
+                        n["nodeId"]: n["environment"].get("CLUSTER_NODE_LOCAL_INDEX")
+                        for n in bundle["nodes"]
+                    }
+                    expected = (
+                        {"node-1": "0", "node-5": "1"}
+                        if host == "host-1"
+                        else {"wa-1": None, "node-3": "0"}
+                    )
+                    self.assertEqual(expected, indices)
                     for node in bundle["nodes"]:
                         canonical = managed.read_json(
                             Path(result["manifest"]).parent

@@ -672,6 +672,28 @@ class NodeConfigSeedTest(Fixture):
         self.assertEqual(seen[0]["CLUSTER_NODE_HOST"], "polaris-lan")
         self.assertEqual(seen[0]["CLUSTER_NODE_ID"], "node-30")
 
+    def test_local_index_tracks_regular_port_slots_across_replacement(self):
+        instance = self.make()
+        config = instance.config
+        first = config.node_spec("node-7", 1)
+        wa = config.node_spec("wa-1", 2, role="WA")
+        second = config.node_spec("node-13", 3)
+        config.nodes = [second, wa, first]
+        key = "CLUSTER_NODE_LOCAL_INDEX"
+        with patch.dict(os.environ, {key: "91", "CLUSTER_NODE_ROLE": "WA"}):
+            self.assertNotIn(key, instance._node_env(wa))
+            self.assertNotIn("CLUSTER_NODE_ROLE", instance._node_env(first))
+            self.assertEqual(instance._node_env(first)[key], "0")
+            self.assertEqual(instance._node_env(second)[key], "1")
+            instance._retire_spec(first)
+            self.assertEqual(instance._node_env(second)[key], "1")
+            with patch.object(
+                instance, "_node_running", return_value=False
+            ), patch.object(cluster, "port_open", return_value=False):
+                replacement = instance._new_regular_node("replacement")
+            self.assertEqual(instance._node_env(replacement)[key], "0")
+            self.assertEqual(instance._node_env(second)[key], "1")
+
     def test_node_command_line_carries_the_log_retention(self):
         # SE-1830: Magnetar's defaults when unset, the configured limits otherwise; an older Magnetar gets
         # no flags, and configured limits on one are refused instead of silently dropped.

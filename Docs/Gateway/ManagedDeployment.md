@@ -448,6 +448,12 @@ selected slot and attempt. Quasar implements this in `Quasar.Host/NodeActualizer
 These values must not be supplied independently by plugin configuration or copied from
 another attempt. Missing/wrong revisions fail managed readiness.
 
+Preparation sets `CLUSTER_NODE_LOCAL_INDEX` in each regular slot's launch environment.
+Each host numbers its own regular slots from zero in ascending catalog slot order,
+including spares and excluding World Authorities. The index stays fixed across
+restarts of that slot within the deployment. Performance uses it for CPU placement.
+A new deployment can renumber slots when the host layout changes.
+
 A restarted Host with a new executor session may wait up to the previous 60-second
 lease expiry. This fences the prior executor during partitions; restart does not
 implicitly revoke its authority.
