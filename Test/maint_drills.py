@@ -149,7 +149,8 @@ def _serving_wa(bench) -> str | None:
 
 
 def _held_standby(bench, seconds: float, label: str) -> None:
-    """Request the swap and stop the standby process for ``seconds``; check what the fleet does meanwhile."""
+    """Request the swap and stop the standby process for ``seconds`` once wa-1 has closed, so the fleet holds with no
+    serving World Authority; check what it does meanwhile."""
     api, source, sink = _wa_setup(bench)
     cluster = bench.cluster
     pids = {node: cluster.processes[node].pid for node in REGULARS}
@@ -159,7 +160,13 @@ def _held_standby(bench, seconds: float, label: str) -> None:
         time.sleep(3)
         started = time.time()
         operation = mb._admin(bench, "POST", "/world-authority/swap", {"standby": "wa-2"})
-        time.sleep(1)
+        # After wa-1 closes: a standby gone before the close only aborts the swap (it must poll since the freeze).
+        wait_until(
+            lambda: _node_states(bench).get("wa-1") in ("Closed", "Empty") or None,
+            60,
+            "wa-1 to close for the swap",
+            interval=0.1,
+        )
         for pid in standby:
             os.kill(pid, signal.SIGSTOP)
         states = []
