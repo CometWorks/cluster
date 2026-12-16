@@ -4605,7 +4605,7 @@ internal sealed partial class ClusterControlServer
                 MySessionComponentTrashPatch.ProtectArrival(entity.EntityId); // T-0254: no trash sweep mid-import
                 if (transfer != null)
                 {
-                    RecordActivatedModStorage(transfer, createdEntity);
+                    RecordActivatedState(transfer, createdEntity);
                     Freeze(transfer, new[] { createdEntity });
                 }
                 ReseatImported(createdEntity, entity);
@@ -4910,7 +4910,9 @@ internal sealed partial class ClusterControlServer
                     + transfer.Partition
             );
         int storageKept = 0,
-            itemsKept = 0;
+            itemsKept = 0,
+            autopilotsKept = 0,
+            blocksDropped = 0;
         MyObjectBuilder_EntityBase[] imported = gatedSource
             .Select(expected =>
             {
@@ -4938,15 +4940,31 @@ internal sealed partial class ClusterControlServer
                 itemsKept += ImportRoundTrip
                     .KeepSourcePlayerItems(expected, builder, RebuildsVendingItems)
                     .Count;
+                autopilotsKept += ImportRoundTrip
+                    .KeepSourceAutopilot(expected, builder, LoadResetsAutopilot)
+                    .Count;
+                blocksDropped += ImportRoundTrip
+                    .DropBlocksAddedAfterActivation(
+                        expected,
+                        builder,
+                        transfer.ActivatedBlockCounts.TryGetValue(entity.EntityId, out int blocks)
+                            ? blocks
+                            : null
+                    )
+                    .Count;
                 return builder;
             })
             .ToArray();
-        if (storageKept + itemsKept > 0)
+        if (storageKept + itemsKept + autopilotsKept + blocksDropped > 0)
             Log(
                 "handover gate compares as loaded: modStorageValues="
                     + storageKept
                     + " vendingItemLists="
                     + itemsKept
+                    + " autopilots="
+                    + autopilotsKept
+                    + " blocksAddedSince="
+                    + blocksDropped
                     + " transferId="
                     + transfer.Id
                     + " partition="
@@ -4984,8 +5002,33 @@ internal sealed partial class ClusterControlServer
     /// may rewrite it later from its own update loop: Defense Shields' controllers save their state from
     /// SaveAndSendAll on the first sync after a load, which bumps the client-sync counter MId by one.
     /// </summary>
-    private static void RecordActivatedModStorage(Transfer transfer, MyEntity entity) =>
+    /// <remarks>
+    /// SE-2473: a grid's block count is recorded at the same moment, for
+    /// <see cref="ImportRoundTrip.DropBlocksAddedAfterActivation"/>.
+    /// </remarks>
+    private static void RecordActivatedState(Transfer transfer, MyEntity entity)
+    {
         transfer.ActivatedModStorage[entity.EntityId] = ModStorageOf(entity);
+        if (entity is MyCubeGrid grid)
+            transfer.ActivatedBlockCounts[entity.EntityId] = grid.BlocksCount;
+    }
+
+    /// <summary>
+    /// SE-2472: true when no container definition creates the block's autopilot component ahead of its builder,
+    /// so the load applies defaults (see <see cref="ImportRoundTrip.KeepSourceAutopilot"/>). The lookup is the
+    /// one <c>InitComponents</c> makes.
+    /// </summary>
+    private static bool LoadResetsAutopilot(MyObjectBuilder_RemoteControl block) =>
+        !(
+            MyComponentContainerExtension.TryGetContainerDefinition(
+                block.TypeId,
+                block.SubtypeId,
+                out var container
+            )
+            && container.DefaultComponents?.Any(component =>
+                component.BuilderType == typeof(MyObjectBuilder_AutopilotComponent)
+            ) == true
+        );
 
     private static bool RebuildsVendingItems(MyObjectBuilder_VendingMachine block) =>
         Sandbox.Definitions.MyDefinitionManager.Static.GetCubeBlockDefinition(block.GetId())
@@ -7030,9 +7073,12 @@ internal sealed partial class ClusterControlServer
         /// <summary>SE-2180: frozen members without an entity id (see <see cref="RecordFrozen"/>).</summary>
         public List<(MyEntity Entity, FrozenState State)> FrozenWithoutId = new();
 
-        /// <summary>SE-2180, target: per created entity, its mod storage at activation (see <see cref="RecordActivatedModStorage"/>).</summary>
+        /// <summary>SE-2180, target: per created entity, its mod storage at activation (see <see cref="RecordActivatedState"/>).</summary>
         public Dictionary<long, Dictionary<long, Dictionary<Guid, string>>> ActivatedModStorage =
             new();
+
+        /// <summary>SE-2473, target: per created grid, its block count at activation.</summary>
+        public Dictionary<long, int> ActivatedBlockCounts = new();
         public ulong BodyChecksum;
         public int ImportCount;
 

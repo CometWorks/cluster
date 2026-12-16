@@ -22,6 +22,8 @@ internal static partial class ClusterSelfTest
         HandoverModStorageToolCore();
         HandoverVendingItems();
         HandoverFrozenWithoutId();
+        HandoverAutopilotReset();
+        HandoverBlocksAddedAfterActivation();
     }
 
     private static MyObjectBuilder_CubeGrid ModGrid(

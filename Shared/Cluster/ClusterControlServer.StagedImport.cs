@@ -868,7 +868,7 @@ internal sealed partial class ClusterControlServer
             steps?.Step("activate_freeze");
             if (transfer != null)
             {
-                RecordActivatedModStorage(transfer, entity);
+                RecordActivatedState(transfer, entity);
                 Freeze(transfer, new[] { entity }, deferred);
             }
             steps?.Step("activate_reseat");
