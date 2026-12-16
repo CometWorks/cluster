@@ -202,12 +202,18 @@ internal static partial class SelfTest
                 "a standby of a build that cannot copy is refused"
             );
             Check(
-                Refusal(Asks("wa-2", "/data/2", "host-2")) != null,
-                "a standby on another host is refused"
-            );
-            Check(
                 Refusal(Asks("wa-2", "/data/2")) is null,
                 "a standby that can copy is not refused"
+            );
+            Check(
+                Refusal(Asks("wa-2", "/data/2", "machine")) is null,
+                "the slot's host counts, not the machine name a process reports"
+            );
+            Check(
+                fleet.Registry.StandbyDataRefusal(
+                    new("wa-2", Guid.NewGuid(), "", null, default, null, "host-2", "/data/2")
+                ) != null,
+                "a standby on another host is refused"
             );
 
             StopWorldAuthority();

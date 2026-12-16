@@ -17,3 +17,5 @@ Reports.cfg                 Reports.tla pass                    ci
 ReportsBefore.cfg           Reports.tla violates:Distinct       ci
 RetentionStart.cfg          RetentionStart.tla pass               ci
 RetentionStartBefore.cfg    RetentionStart.tla violates:Admitted  ci
+ManagedHosts.cfg            ManagedHosts.tla pass                  ci
+ManagedHostsBefore.cfg      ManagedHosts.tla violates:LocalHold    ci
