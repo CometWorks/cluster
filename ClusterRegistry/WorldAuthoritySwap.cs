@@ -283,6 +283,15 @@ internal sealed partial class DirectGateway
                 + string.Join(", ", unable);
     }
 
+    // A standby polls every second; a swap waits this long for its poll before it closes the old World Authority.
+    internal static readonly TimeSpan StandbyAskTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>When this standby process last asked, or null once it is gone or replaced.</summary>
+    private DateTimeOffset? StandbyAsked(WorldAuthorityStandby standby) =>
+        _registry!.Standby() is { } now && now.Node == standby.Node && now.Instance == standby.Instance
+            ? now.Seen
+            : null;
+
     private void RunWorldAuthoritySwap(
         AdminOperationRecord record,
         WorldAuthority from,
@@ -320,6 +329,7 @@ internal sealed partial class DirectGateway
             Await(ReadyToResume, "All simulation nodes and the authority pausing");
             Mark("paused");
             Freeze(from.Generation);
+            DateTimeOffset? askedBefore = StandbyAsked(standby);
             Console.WriteLine(
                 $"wa_swap freeze from={from.Node} generation={from.Generation} standby={standby.Node}"
             );
@@ -332,6 +342,19 @@ internal sealed partial class DirectGateway
                 throw new TimeoutException("Maintenance budget expired before the handoff.");
             if (!ReadyToResume() || _registry.WorldAuthority().Generation != from.Generation)
                 throw new InvalidOperationException("The paused membership or authority changed.");
+            // Closing the old World Authority for a dead standby leaves no authority until a new one loads the
+            // world. The standby polls every second: without a poll since the freeze, abort while the old one
+            // can still serve.
+            var asking = Stopwatch.StartNew();
+            while (askedBefore == null || StandbyAsked(standby) is not { } asked || asked <= askedBefore)
+            {
+                if (askedBefore == null || asking.Elapsed >= StandbyAskTimeout)
+                    throw new InvalidOperationException(
+                        $"The standby World Authority '{standby.Node}' stopped asking; the old one keeps serving."
+                    );
+                Thread.Sleep(50);
+            }
+            Mark("asked");
             _swapClosing = from.Node;
             _registry.CloseNode(from.Node!, from.Epoch, maxFreeze - clock.Elapsed);
             // Empty = its Final is registered.

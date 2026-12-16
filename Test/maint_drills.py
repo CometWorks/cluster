@@ -226,8 +226,9 @@ def link_130(bench) -> None:
 
 
 def promote_fail(bench) -> None:
-    """The standby dies 1 s into the swap. Either the swap aborts and the old WA keeps serving, or, once the old
-    WA has closed, simulation stays held with no authority until the operator starts a WA (here wa-1 again)."""
+    """The standby dies 1 s into the swap. The swap must see no standby poll since its freeze and abort while wa-1
+    can still serve. If it closes wa-1 anyway, simulation stays held with no authority; the drill then starts wa-1
+    by hand so the run ends cleanly, and fails."""
     api, source, sink = _wa_setup(bench)
     cluster = bench.cluster
     moved = sum(_transfer(bench, "node-1", source, sink) for _ in range(3))
@@ -265,6 +266,14 @@ def promote_fail(bench) -> None:
         },
     )
     bench.check("promote-fail: the swap failed", result["state"] == "Failed", json.dumps(result)[:400])
+    bench.check(
+        "promote-fail: the swap aborted before closing wa-1, within 10 s of the kill",
+        recovered is None and ended - killed <= 10 and "stopped asking" in json.dumps(result),
+        f"ended {ended - killed:.1f} s after the kill, WA {'started by hand' if recovered else 'kept serving'}",
+    )
+    bench.check(
+        "promote-fail: play resumed within 15 s of the kill", resumed - killed <= 15, f"{resumed - killed:.1f} s"
+    )
     bench.check("promote-fail: one World Authority serves at the end", wa in ("wa-1",), str(wa))
     bench.check(
         "promote-fail: play resumed only under a serving World Authority",

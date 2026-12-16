@@ -33,6 +33,9 @@ operation:
    retries after the thaw. Player bindings wait for the thaw as well.
 2. **Settle**, 1 s: the commands already at the WA are answered, so their results go into its Final
    or the journal.
+   The standby must also have polled since the freeze began (it polls every second). If 3 s pass
+   without a poll, it is taken as dead and the swap aborts. The old WA keeps serving, so play resumes
+   within seconds instead of waiting with no authority for a replacement to load the world.
 3. **Final.** The Gateway closes the WA. Its heartbeat says `WaSwap`, so after the Final global save
    it reports Empty but keeps its process and node link until the swap ends: a regular node whose
    game thread waits on a frozen command cannot serve its copy of the Final, so the promoted WA may
@@ -46,7 +49,7 @@ operation:
    an answer under the generation its last heartbeat announced.
 
 The freeze lasts from step 1 to step 5. The operation's result lists the time of each phase in ms
-since the freeze (`settledMs`, `finalMs`, `replicatedMs`, `registeredMs`, `servingMs`, `thawedMs`), the
+since the freeze (`settledMs`, `askedMs`, `finalMs`, `replicatedMs`, `registeredMs`, `servingMs`, `thawedMs`), the
 Final's save id and how many frames were queued; the Gateway logs it as `wa_swap thawed ...`. A timeout before the old WA closes can abort the swap and resume play. After close, the
 operation reports failure and holds simulation until failover restores a serving WA and the
 nodes acknowledge the pause. The [maintenance countdown](Maintenance.md) tells players to

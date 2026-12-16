@@ -13,10 +13,15 @@ cannot clear it during recovery.
 | `Block(n)`, `blocked` | A plugin on a held game thread sends a global command. `GlobalStateChannel.WaitThroughFreeze` waits until the thaw. |
 | `Stall(n)`, `drained` | `GatewayRegistry` stall detection drains a node whose game thread sends no new pulse. `WaitAcks` is `MaintenancePause.WhileWaiting`, called from the wait. |
 | `Cut`, `changed` | `RunWorldAuthoritySwap` closes the old WA or `RunGatewaySwap` hands off the Gateway. |
+| `standby`, `Poll`, `StandbyDies`, `asked`, `CheckStandby` | `WorldAuthoritySwap.StandbyAsked`: before `CloseNode`, `RunWorldAuthoritySwap` waits up to `StandbyAskTimeout` (3 s) for a `StandbyPoll` newer than the one before the freeze, else aborts. |
 | `Crash`, `Boot`, `up` | `ResumeGatewaySwap` restores the marker, starts frozen and requires fresh reports. |
 | `Promote`, `serving` | The replacement WA restores the replicated Final, replays its journal and reports Serving. |
 | `Finish`, `Resume(n)` | An abort before the change, or `ReadyToResume` after recovery. The Gateway thaws commands, deletes the marker and clears the hold through heartbeats. |
 
+`NoBlindCut` forbids closing the old WA for a standby that died before it polled after the freeze.
+`AuthorityNoCheck.cfg` sets `CheckStandby` to FALSE, the code before the check, and must violate it:
+the fault drill `DRILL-PROMOTE-FAIL` showed that case, a world held with no authority for 2.5 min. A
+standby that dies after its last poll and before the close is a window no check closes.
 `Barrier` checks that every slot has stopped before replacement. `NoStallDrain` requires that a
 game thread blocked on a frozen command can still acknowledge. The `*Blocked.cfg` runs set
 `WaitAcks` to FALSE and must violate it. The first mixed bench drained both nodes this way. `SafeRelease` requires
@@ -28,5 +33,5 @@ The Registry self-test covers stale reports and stall detection with a simulated
 NodeLifecycle covers leases, WaLedger covers command replay and OnlineRoll covers revisions.
 
 Run `Models/check.sh Maintenance --all`. On Linux both configurations passed with three
-participants, 267 distinct states for Gateway and 339 for Authority, and both `*Blocked.cfg`
-runs violated `NoStallDrain`.
+participants, 267 distinct states for Gateway and 966 for Authority, both `*Blocked.cfg`
+runs violated `NoStallDrain`, and `AuthorityNoCheck.cfg` violated `NoBlindCut`.

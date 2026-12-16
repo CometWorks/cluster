@@ -2,3 +2,4 @@ Gateway.cfg Maintenance pass ci
 Authority.cfg Maintenance pass ci
 GatewayBlocked.cfg Maintenance violates:NoStallDrain ci
 AuthorityBlocked.cfg Maintenance violates:NoStallDrain ci
+AuthorityNoCheck.cfg Maintenance violates:NoBlindCut ci
