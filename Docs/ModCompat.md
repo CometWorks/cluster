@@ -11,17 +11,25 @@ applies overrides, enforces the placement and logs the result.
 |---|---|---|
 | A | no compiled scripts (blocks, definitions, textures) | everywhere |
 | B | entity-local scripts: game-logic components, no world scans, no client messaging | everywhere |
-| C | global logic in session components only, keeping world state (SetVariable, world storage writes, a session object builder) | wa-only |
+| C | global logic in session components only, keeping world state (SetVariable, world storage writes, a session object builder), with no node-local effects | wa-only |
 | D | needs the cluster: world scans or physics queries (grid reach), or client messaging (multiplayer sends, VSL notifications); correct only when adapted to the mod channel | everywhere, or adapted when the mod uses the channel |
 
 The scan reads the IL of every compiled mod assembly (one per `Data/Scripts` subfolder, and one per file directly
 in that folder) and counts call
 sites per API group: `session-components`, `game-logic-components`, `session-state-persisted`,
 `entity-world-scans`, `physics-queries`, `client-messaging`, `set-variable`, `file-storage-reads`,
-`file-storage-writes`, `damage-system`, `vsl-notifications`, `mod-channel-handshake`. The rules, first match
+`file-storage-writes`, `damage-system`, `vsl-notifications`, `mod-channel-handshake`, `node-local-effects`. The rules, first match
 wins: no scripts is A; the mod channel ids is D adapted; grid reach or client messaging is D; game-logic
-components is B; session components with world state is C; anything else is B. A mod with game-logic
-components is never C by default, because they may expect the session component that WA-only placement skips.
+components is B; node-local effects or damage handlers is B; session components with world state is C;
+anything else is B. A mod with game-logic components is never C by default, because they may expect the
+session component that WA-only placement skips.
+
+`node-local-effects` counts what only has an effect in the process that does it: any `MyDefinitionManager`
+use (every process has its own definitions), entity lookups and entity events (`GetEntityById`,
+`OnEntityAdd`, ...), and VSL event handlers (`MyVisualScriptLogicProvider.PrefabSpawnedDetailed += ...`).
+Grids, damage and spawns happen on the nodes, and the WA holds no grids, so a session component doing any of
+this has to run on the nodes too. SE-2471: the 9 catalog mods the scan used to place `wa-only` all edit
+definitions or hook entities, and all 8 that ran broke on the cluster until they were placed `everywhere`.
 
 Local and global storage are per machine, which here means per node, and mostly hold logs and client settings.
 They are reported and counted but do not make a mod C.
