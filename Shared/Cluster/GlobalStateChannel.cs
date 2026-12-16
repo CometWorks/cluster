@@ -137,9 +137,9 @@ public static class GlobalStateChannel
             long left = timeoutMilliseconds - clock.ElapsedMilliseconds;
             if (task.Wait((int)Math.Clamp(left, 0, 100)))
                 return true;
+            ClusterRuntime.MaintenanceWaiting();
             if (left <= 100)
                 return false;
-            ClusterRuntime.MaintenanceWaiting();
         }
     }
 
