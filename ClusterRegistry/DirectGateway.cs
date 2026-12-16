@@ -3556,7 +3556,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 System.Text.Json.Nodes.JsonObject registration = (System.Text.Json.Nodes.JsonObject)
                     System.Text.Json.JsonSerializer.SerializeToNode(registered)!;
                 registration["HandoverConfig"] = System.Text.Json.JsonSerializer.SerializeToNode(
-                    _registry.HandoverConfig()
+                    _registry.HandoverConfig().ForNode()
                 );
                 registration["MaintenanceId"] = _registry.MaintenanceId ?? string.Empty;
                 if (_registry.WorldAuthorityDataSource(registered) is { } source)
@@ -3870,7 +3870,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/handover-config", StringComparison.OrdinalIgnoreCase)
             )
             {
-                WriteJson(context, 200, _registry.HandoverConfig());
+                WriteJson(context, 200, _registry.HandoverConfig().ForNode());
                 return;
             }
             if (
