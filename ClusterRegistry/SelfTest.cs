@@ -1868,6 +1868,29 @@ internal static partial class SelfTest
                         && document.Values.Count == 2
                         && document.Values["tee.async"] == "true"
                 );
+                var mixed = reopened.SetHandoverConfig(
+                    new Dictionary<string, string?>
+                    {
+                        ["roll.settleSeconds"] = "5",
+                        ["roll.stepTimeoutSeconds"] = "120",
+                        ["roll.minSimSpeed"] = "0.9",
+                        ["roll.maxHandoverAborts"] = "0",
+                        ["rotation.lifetimeSeconds"] = "0",
+                        ["roll.typo"] = "1",
+                    }
+                );
+                var node = mixed.ForNode();
+                Assert(node.Revision == mixed.Revision && mixed.Revision == 3);
+                Assert(
+                    node.Values.Count == 3
+                        && node.Values["tee.async"] == "true"
+                        && node.Values["rotation.lifetimeSeconds"] == "0"
+                        && node.Values["roll.typo"] == "1"
+                );
+                Assert(
+                    mixed.Values.Count == 7
+                        && reopened.HandoverConfig().Values["roll.settleSeconds"] == "5"
+                );
             }
         }
         finally
