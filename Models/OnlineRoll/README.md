@@ -107,3 +107,11 @@ selection in `StartRollStep`. `last` records the decision at that instant,
 so a later outage cannot invalidate a legal choice. RegionalBefore allows
 the former remote fallback. Regional requires all links and a local spare.
 The model does not predict failures after the drain starts.
+
+`SpareRecovery.tla` covers a serving node crash during a spare restart.
+`ready` tracks available spares. `designated` counts the fixed managed slots
+reserved as spares per host, including those restarting. `Promote` maps to
+`GatewayRegistry.PromoteSparesForDeadNodes`. The old fallback could take
+the other region's spare and return the dead slot as a second local spare.
+`LocalCapacity` checks that each host keeps its original count. When the
+local spare is unavailable, normal recovery claims handle the lost partitions.

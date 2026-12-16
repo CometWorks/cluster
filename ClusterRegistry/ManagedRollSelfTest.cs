@@ -106,6 +106,12 @@ internal static partial class SelfTest
                 Check(error.Message.Contains("host-2 has no local hot spare"), error.Message);
             }
             Check(regional.Registry.RollStatus().Candidate == null, "refusal leaves no candidate");
+            regional.Own(7, "r2");
+            NodeRegistration restarted = regional.Register("r2", current);
+            Check(
+                !restarted.Spare && regional.Live("s1").Spare,
+                "a crash without a local spare must not take another region's spare"
+            );
         }
         finally
         {

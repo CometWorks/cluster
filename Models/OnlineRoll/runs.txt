@@ -7,3 +7,5 @@ GatewayOnly.cfg             OnlineRoll.tla pass                  ci
 GatewayOnlyNoFrom.cfg       OnlineRoll.tla violates:NodesAdmitted ci
 Regional.cfg                Regional.tla pass                  ci
 RegionalBefore.cfg          Regional.tla violates:LocalDrain   ci
+SpareRecovery.cfg           SpareRecovery.tla pass               ci
+SpareRecoveryBefore.cfg     SpareRecovery.tla violates:LocalCapacity ci
