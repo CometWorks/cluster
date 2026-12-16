@@ -11,3 +11,7 @@ SpareRecovery.cfg           SpareRecovery.tla pass               ci
 SpareRecoveryBefore.cfg     SpareRecovery.tla violates:LocalCapacity ci
 Thaw.cfg                    Thaw.tla pass                       ci
 ThawBefore.cfg              Thaw.tla violates:Complete          ci
+SwapTail.cfg                SwapTail.tla pass                   ci
+SwapTailBefore.cfg          SwapTail.tla violates:Covered       ci
+Serving.cfg                 Serving.tla pass                    ci
+ServingBefore.cfg           Serving.tla violates:Ready          ci

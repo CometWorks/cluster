@@ -134,6 +134,60 @@ internal static partial class SelfTest
                 "nothing to roll back without a roll"
             );
 
+            var wa = fleet.Live("wa-1");
+            fleet.Registry.RegisterVoxelBase(
+                "EarthLike",
+                1,
+                308305,
+                wa.Node,
+                wa.Epoch,
+                wa.AuthorityGeneration,
+                10,
+                "SUM",
+                "wa/base"
+            );
+            fleet.Registry.ReportVoxelJournal(
+                new("EarthLike", 1, 308305),
+                wa.Node,
+                wa.Epoch,
+                wa.AuthorityGeneration
+            );
+            Check(fleet.Registry.SwapVoxelProblem() == null, "the base covers the journal");
+            var from = fleet.Registry.WorldAuthority();
+            fleet.Registry.ReportVoxelJournal(
+                new("EarthLike", 1, 308329),
+                wa.Node,
+                wa.Epoch,
+                wa.AuthorityGeneration
+            );
+            Check(
+                Conflicts(() => fleet.Registry.StartRoll(new(candidate), "self-test"))
+                    && fleet.Registry.RollStatus().Candidate == null,
+                "no rotation with edits only in the serving slot"
+            );
+            Check(
+                Conflicts(() => fleet.Registry.CloseForSwap(from, TimeSpan.FromSeconds(30)))
+                    && fleet.Live("wa-1").State == NodeState.Active,
+                "an edit during settling leaves the serving authority active"
+            );
+            fleet.Registry.RegisterVoxelBase(
+                "EarthLike",
+                2,
+                308329,
+                wa.Node,
+                wa.Epoch,
+                wa.AuthorityGeneration,
+                12,
+                "SUM2",
+                "wa/base2"
+            );
+            fleet.Registry.ReportVoxelJournal(
+                new("EarthLike", 2, 308329),
+                wa.Node,
+                wa.Epoch,
+                wa.AuthorityGeneration
+            );
+
             // Forward, then back.
             fleet.Registry.StartRoll(new(candidate), "self-test");
             Admin.RollStatus status = Drive(fleet, candidate);
@@ -242,6 +296,23 @@ internal static partial class SelfTest
                 fleet.Registry.RollStatus().StandbyRevision == current,
                 "the rollback target is parked"
             );
+            fleet.Registry.Heartbeat(
+                wa.Node,
+                wa.Epoch,
+                [],
+                serving: false,
+                deploymentRevision: candidate,
+                configurationVerified: true
+            );
+            Check(
+                fleet
+                    .Registry.RollStatus()
+                    .Slots.All(slot =>
+                        slot.Role != Admin.NodeRole.WorldAuthority || slot.Running == null
+                    ) && Conflicts(() => fleet.Registry.ConfirmRoll("self-test")),
+                "proof alone cannot confirm a loading authority"
+            );
+            fleet.Beat();
             fleet.Registry.RegionLinkHosts = links;
             fleet.Registry.RegionRelayDownSince = _ => DateTimeOffset.UnixEpoch;
             Check(

@@ -55,6 +55,7 @@ internal sealed partial class DirectGateway
         ["regions"] = "v1",
         ["gatewaySwap"] = "v1",
         ["rollBack"] = "v1",
+        ["waSwapChecks"] = "v1",
     };
 
     /// <summary>

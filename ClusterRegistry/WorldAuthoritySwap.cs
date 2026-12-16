@@ -284,6 +284,8 @@ internal sealed partial class DirectGateway
             return "A World Authority swap is already running.";
         if (_registry!.RollLinkProblem() is { } problem)
             return problem;
+        if (_registry.SwapVoxelProblem() is { } uncovered)
+            return uncovered;
         if (standby == null)
             return "No standby World Authority is waiting.";
         if (expected != null && standby.Node != expected)
@@ -352,7 +354,7 @@ internal sealed partial class DirectGateway
             Thread.Sleep(1000);
             Mark("settled");
             _swapClosing = from.Node;
-            _registry.CloseNode(from.Node!, from.Epoch, maxFreeze);
+            _registry.CloseForSwap(from, maxFreeze);
             // Empty = its Final is registered.
             Await(
                 () =>
@@ -425,6 +427,41 @@ internal sealed partial class DirectGateway
             _registry!.HoldStandby(false);
             _swapClosing = null;
             Volatile.Write(ref _swapRunning, 0);
+        }
+    }
+}
+
+internal sealed partial class GatewayRegistry
+{
+    // Each authority slot has a private journal. The Final global save does not transfer it.
+    internal string? SwapVoxelProblem()
+    {
+        lock (_lock)
+        {
+            foreach (var journal in _state.VoxelJournals.Values)
+            {
+                if (
+                    !_state.VoxelBases.TryGetValue(
+                        VoxelBaseKey(journal.StorageName, journal.BaseVersion),
+                        out var basis
+                    )
+                )
+                    return $"No voxel base for {journal.StorageName} version {journal.BaseVersion}.";
+                if (journal.TailSeq > basis.TailSequence)
+                    return $"World Authority swap unsafe for {journal.StorageName}: journal tail {journal.TailSeq} exceeds base tail {basis.TailSequence}. Use a stopped update.";
+            }
+            return null;
+        }
+    }
+
+    internal void CloseForSwap(WorldAuthority from, TimeSpan maxFreeze)
+    {
+        lock (_lock)
+        {
+            RequireWorldAuthority(from.Node!, from.Epoch, from.Generation);
+            if (SwapVoxelProblem() is { } problem)
+                throw new RegistryConflictException(problem);
+            CloseNode(from.Node!, from.Epoch, maxFreeze);
         }
     }
 }
