@@ -24,8 +24,15 @@ Final) and not while a swap runs, which promotes it itself once the Final is saf
 `POST /admin/v1/world-authority/swap` (`{standby?, maxFreezeSeconds?}`, default 30 s, at most 40 s so a
 node stalled by the freeze stays below the 45 s simulation-stall drain) refuses with
 409 unless a standby waits, the WA serves, and every regular node holds its commands through a
-freeze (`global-freeze` in its contract, [Compatibility.md](../Compatibility.md)). Then it runs as an
-operation:
+freeze (`global-freeze` in its contract, [Compatibility.md](../Compatibility.md)).
+
+`waSwapChecks=v1` advertises the voxel check and thaw accounting. A managed roll with a standby and
+a planned swap both refuse a reported voxel journal tail beyond its catalogued base. The Registry
+checks again under its lock when closing the serving slot. The next slot cannot recover those
+edits from the Final global save. Use a stopped update if this happens. The check cannot detect
+unreported edits, changes after close or a stale standby directory. It does not change crash recovery.
+
+An admitted swap runs as an operation.
 
 1. **Freeze.** The Gateway queues the regular nodes' `Command`, `Request` and `Resync` frames for the
    WA instead of forwarding them. The heartbeat says `GlobalFreeze`; a node then holds its pending

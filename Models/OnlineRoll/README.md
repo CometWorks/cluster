@@ -120,3 +120,18 @@ Submission to the link can fail at any point, including after a burst.
 completion decision in `RunWorldAuthoritySwap`. Before the check, even
 a partial drain could report success. The model checks local submission
 and elapsed time. It makes no claim about delivery after submission.
+
+`SwapTail.tla` follows a storage from roll admission to the Registry's
+decision to close the serving World Authority. `Edit` advances the
+reported journal tail. `Compact` publishes a base covering that tail.
+`Advance` checks the catalog in `StartRoll`, `SwapRefusal` and again
+under the Registry lock at close. An edit during rotation or settling
+can invalidate an earlier check. The model ends at the close decision.
+It does not cover unreported writes, changes after close, stale files
+in a previously used standby, or crash failover.
+
+`Serving.tla` expands the interval between a promoted authority proving
+its revision and its first serving heartbeat. The previous slot can park
+during that interval. `accepted` represents acting on the revision in
+`RollBack` or `ConfirmRoll`. Both use `WorldAuthorityRevision`, which
+also supplies the authority's running revision in `RollStatusCore`.
