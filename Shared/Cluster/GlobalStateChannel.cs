@@ -116,13 +116,31 @@ public static class GlobalStateChannel
     /// timeout runs again from the thaw.</summary>
     internal static bool WaitThroughFreeze(Task task, int timeoutMilliseconds)
     {
-        if (task.Wait(timeoutMilliseconds))
+        bool gameThread = Sandbox.MySandboxGame.Static?.UpdateThread == Thread.CurrentThread;
+        if (Wait(task, timeoutMilliseconds, gameThread))
             return true;
         var held = System.Diagnostics.Stopwatch.StartNew();
         while (m_frozen && held.Elapsed < MaxFreezeHold)
-            if (task.Wait(100))
+            if (Wait(task, 100, gameThread))
                 return true;
-        return FreezeHolds && task.Wait(timeoutMilliseconds);
+        return FreezeHolds && Wait(task, timeoutMilliseconds, gameThread);
+    }
+
+    // The game thread waits in slices to acknowledge a planned maintenance pause while it waits.
+    private static bool Wait(Task task, int timeoutMilliseconds, bool gameThread)
+    {
+        if (!gameThread || timeoutMilliseconds < 0)
+            return task.Wait(timeoutMilliseconds);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            long left = timeoutMilliseconds - clock.ElapsedMilliseconds;
+            if (task.Wait((int)Math.Clamp(left, 0, 100)))
+                return true;
+            if (left <= 100)
+                return false;
+            ClusterRuntime.MaintenanceWaiting();
+        }
     }
 
     public static void Start(string node)

@@ -29,4 +29,15 @@ internal sealed class MaintenancePause
         m_held = id;
         return true;
     }
+
+    // A held game thread waiting out a command freeze is alive and simulates nothing, so it acknowledges the
+    // current phase from the wait. Otherwise the freeze's fresh ID would go unanswered until stall detection drains it.
+    internal void WhileWaiting()
+    {
+        string? id = m_requested;
+        if (id == null || m_held == null)
+            return;
+        Interlocked.Increment(ref m_pulse);
+        m_held = id;
+    }
 }

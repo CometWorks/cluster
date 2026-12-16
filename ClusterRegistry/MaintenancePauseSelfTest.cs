@@ -15,8 +15,18 @@ internal static partial class SelfTest
         Assert(gate.BeforeFrame(true) && gate.Held == "first");
         long pulse = gate.Pulse;
         Assert(gate.BeforeFrame(true) && gate.Pulse > pulse);
+        // A held game thread waiting out the command freeze acknowledges the renewed ID from its wait.
+        gate.Request("frozen");
+        pulse = gate.Pulse;
+        gate.WhileWaiting();
+        Assert(gate.Held == "frozen" && gate.Pulse > pulse);
         gate.Request(null);
         Assert(!gate.BeforeFrame(true) && gate.Held == null);
+        // A thread that was not held in this frame cannot acknowledge.
+        gate.Request("late");
+        pulse = gate.Pulse;
+        gate.WhileWaiting();
+        Assert(gate.Held == null && gate.Pulse == pulse);
 
         string directory = Directory.CreateTempSubdirectory("maintenance-pause-").FullName;
         DateTimeOffset now = DateTimeOffset.UnixEpoch;

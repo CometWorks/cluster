@@ -147,6 +147,9 @@ public static class ClusterRuntime
     private static readonly MaintenancePause Maintenance = new();
     internal static string MaintenanceId => Maintenance.Held;
 
+    /// <summary>Game thread only: called while it waits out a global command freeze.</summary>
+    internal static void MaintenanceWaiting() => Maintenance.WhileWaiting();
+
     /// <summary>Reported on every heartbeat so the gateway only targets nodes whose world is loaded (T-0059).</summary>
     public static bool IsServing => m_nodeState == "Serving";
     public static string NodeStateDetail => m_nodeStateDetail;
@@ -1929,8 +1932,10 @@ public static class ClusterRuntime
         if (Maintenance.Held != null && IsServing)
         {
             // Keep final captures, recovery, save replication and fencing alive during the hold.
-            m_persistence?.Update();
-            m_worldAuthorityPersistence?.Update();
+            if (IsWorldAuthority)
+                m_worldAuthorityPersistence?.Update();
+            else
+                m_persistence?.Update();
             return;
         }
         GpsAuthorityPatch.Update();
