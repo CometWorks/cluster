@@ -94,7 +94,15 @@ internal static partial class SelfTest
                 }
             );
             regional.Revisions["wa"] = current;
+            Check(
+                !regional.Registry.ReadyForFirstRetention(),
+                "registration alone cannot start scheduled retention"
+            );
             regional.Tick(2);
+            Check(
+                regional.Registry.ReadyForFirstRetention(),
+                "start scheduled retention on current proofs"
+            );
             Check(regional.Registry.Lifecycle().Phase == ClusterPhase.Serving, "both hosts serve");
             try
             {

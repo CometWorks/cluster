@@ -629,6 +629,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     {
         if (_registry == null || (DateTime.UtcNow - _lastCatalogGc).TotalSeconds < CatalogGcSeconds)
             return;
+        if (
+            Volatile.Read(ref _swapRunning) != 0
+            || (_lastCatalogGc == DateTime.MinValue && !_registry.ReadyForFirstRetention())
+        )
+            return;
         _lastCatalogGc = DateTime.UtcNow;
         try
         {
@@ -1616,7 +1621,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 // SE-2096: a World Authority swap holds the regular nodes' frames for it.
                 if (
                     origin == source.Node
-                    && HoldFrozenFrame(ref payload, ref generation, kind, authority.Generation)
+                    && HoldFrozenFrame(
+                        ref payload,
+                        ref generation,
+                        kind,
+                        authority.Generation,
+                        origin,
+                        source.Epoch,
+                        root
+                    )
                 )
                 {
                     Interlocked.Increment(ref _globalMessages);

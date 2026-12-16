@@ -29,6 +29,9 @@ internal sealed partial class DirectGateway
     private TaskCompletionSource _thawed = Thawed();
     private readonly Queue<(byte[] Payload, string Kind)> _frozenFrames = new();
 
+    private FrozenReports _frozenReports = new();
+    private int _freezeOverflow;
+
     // After a thaw, a frame a node still sends under a generation the swap replaced is carried to the new one.
     private long _thawedFrom;
     private long _thawedTo;
@@ -66,7 +69,15 @@ internal sealed partial class DirectGateway
     /// queued it. Otherwise <paramref name="payload"/> and <paramref name="generation"/> may come back carried to
     /// the current generation, for a frame sent under a generation a swap just replaced.
     /// </summary>
-    private bool HoldFrozenFrame(ref byte[] payload, ref long generation, string kind, long current)
+    private bool HoldFrozenFrame(
+        ref byte[] payload,
+        ref long generation,
+        string kind,
+        long current,
+        string origin,
+        long epoch,
+        JsonElement frame
+    )
     {
         if (kind is not ("Request" or "Resync" or "Command"))
             return false;
@@ -78,7 +89,22 @@ internal sealed partial class DirectGateway
                     if (generation < _frozenGeneration || generation > current)
                         return false;
                     if (_frozenFrames.Count >= MaxFrozenFrames)
+                    {
+                        _freezeOverflow++;
                         throw new InvalidDataException("Global freeze queue is full");
+                    }
+                    if (
+                        frame.TryGetProperty("Subsystem", out var subsystem)
+                        && subsystem.ValueKind == JsonValueKind.String
+                        && _frozenReports.Repeated(
+                            origin,
+                            epoch,
+                            kind,
+                            subsystem.GetString(),
+                            payload
+                        )
+                    )
+                        return true;
                     _frozenFrames.Enqueue((payload, kind));
                     return true;
                 }
@@ -158,7 +184,12 @@ internal sealed partial class DirectGateway
             _carryUntil = DateTimeOffset.UtcNow + FrozenCarryWindow;
             _globalFrozen = false;
             _thawed.TrySetResult();
+            phases["coalesced"] = _frozenReports.Count.ToString();
+            _frozenReports = new();
             phases["queued"] = sent.ToString();
+            // RouteGlobalMessage counted overflow at enqueue time.
+            rejected += _freezeOverflow;
+            _freezeOverflow = 0;
             phases["rejected"] = rejected.ToString();
             return rejected;
         }
@@ -483,5 +514,46 @@ internal sealed partial class DirectGateway
             else
                 Volatile.Write(ref _swapRunning, 0);
         }
+    }
+}
+
+// Only whole periodic reports and snapshot requests. Deltas and commands must keep every occurrence.
+internal sealed class FrozenReports
+{
+    private readonly Dictionary<(string, long, string, string), byte[]> _latest = new();
+    public int Count { get; private set; }
+
+    internal bool Repeated(
+        string origin,
+        long epoch,
+        string kind,
+        string? subsystem,
+        byte[] payload
+    )
+    {
+        if (
+            string.IsNullOrEmpty(subsystem)
+            || !(
+                kind == "Resync"
+                || kind == "Request"
+                    && subsystem
+                        is "igc"
+                            or "respawns"
+                            or "pcu"
+                            or "safezones"
+                            or "positions"
+                            or "online-players"
+                            or "concealable"
+            )
+        )
+            return false;
+        var key = (origin, epoch, kind, subsystem);
+        if (_latest.TryGetValue(key, out var previous) && payload.AsSpan().SequenceEqual(previous))
+        {
+            Count++;
+            return true;
+        }
+        _latest[key] = payload;
+        return false;
     }
 }

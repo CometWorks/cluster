@@ -54,10 +54,12 @@ operation:
 The freeze lasts from step 1 to step 5. The operation's result lists the time of each phase in ms
 since the freeze (`settledMs`, `askedMs`, `finalMs`, `replicatedMs`, `registeredMs`, `servingMs`, `thawedMs`), the
 Final's save id, the number of frames submitted to the link (`queued`) and the number rejected
-(`rejected`); the Gateway logs it as `wa_swap thawed ...`. The Gateway paces batches to avoid overflowing the
-relay's reliable channel. If draining takes more than four seconds it rejects the remaining backlog at the next
-batch boundary. Even one rejection fails the operation. Submission alone cannot prove delivery. A timeout before
-the old WA closes can abort the swap and resume play. After close, the
+(`rejected`, including queue overflow). `coalesced` counts identical snapshot retries and periodic
+full reports represented by an earlier queued frame from the same origin and epoch. Commands,
+chat and delta reports always keep their own queue entries. The Gateway logs it all as `wa_swap thawed ...`.
+It paces batches to avoid overflowing the relay's reliable channel. If draining takes more than four seconds it
+rejects the remaining backlog at the next batch boundary. Even one rejection fails the operation. Submission alone
+cannot prove delivery. A timeout before the old WA closes can abort the swap and resume play. After close, the
 operation reports failure and holds simulation until failover restores a serving WA and the
 nodes acknowledge the pause. The [maintenance countdown](Maintenance.md) tells players to
 stay connected and gives an estimated pause duration.
