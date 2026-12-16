@@ -444,8 +444,12 @@ internal sealed partial class DirectGateway
         }
         catch (Exception exception)
         {
-            Thaw(phases);
-            Mark("thawed");
+            if (!phases.ContainsKey("thawedMs"))
+            {
+                Thaw(phases);
+                Mark("thawed");
+                phases["freezeMs"] = phases["thawedMs"];
+            }
             Console.Error.WriteLine("wa_swap failed: " + exception.Message + " " + Line());
             _registry!.FailAdminOperation(
                 record.OperationId,
