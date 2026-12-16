@@ -21,6 +21,7 @@ back with the handover (SE-2466, fixed).
   `RequireNewerSequence`, `ApplyLineage`,
   `IsTransfer`, `ResolveCover`, `EnterCoverHop`, `Newest`, `NewestForRecovery`, `OutputGeneration`,
   `ClaimRecoveries`, `PlanRetention`, `AcknowledgeDelete`, `ReleaseOwnership`, `RegisterHolder`
+- `ClusterRegistry/CoverHistory.cs` and `GatewayRegistry.HistoryFor` provide the split and merge ranges for `EnterCoverHop`.
 - `ClusterRegistry/DirectGateway.cs`: `TeeCatalogued`
 - `Shared/Cluster/PartitionPersistence.cs`: `QueueCaptured`, `QueueHandoverTeeAsync`, `WriteLoop`,
   `ReconcileSaveState`, `ApplyTopology`, `LoadRecovery`, `RecoveryLoading`
@@ -91,6 +92,12 @@ it at the copy's generation.
 | `NodeDeclaredDead` | The registry releases every row of a node, one generation on. If the node still runs it is a zombie | `ExpireLeases`, `ReleaseOwnership` |
 | `FencedExit` | The zombie notices and drops what it held | fenced exit of the node |
 | `GatewayLosesSave` (step `GatewayRestart`) | An unclean Gateway stop forgets the newest save row of a partition; the file stays on the node | StateDurability.md |
+
+The Registry indexes partition histories by output generation. `Before` models the exclusive upper
+bound on each list of splits or merges. `MergeRange` excludes every generation through the anchor
+and every generation at or beyond the input cut. Equal generations keep their lineage order.
+The index is derived from the records, so adding a producer invalidates that partition's cached
+index. Rebuilding the catalog discards the cache.
 
 `Cover` is `ResolveCover` with `EnterCoverHop`: the newest reachable save of the partition before
 the bound, dropped when it is from before a split that kept the id; without one, the inputs of the

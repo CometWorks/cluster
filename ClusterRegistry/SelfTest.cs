@@ -493,6 +493,7 @@ internal static partial class SelfTest
         ("shutdown-unsaved-split-output", TestShutdownUnsavedSplitOutput),
         ("shutdown-memberless-unsaved", TestShutdownMemberlessUnsaved),
         ("save-response-isolation", TestSaveResponseIsolation),
+        ("cover-history", TestCoverHistory),
         ("lineage-cover-walk", TestLineageCoverWalk),
         ("lineage-same-pass", TestLineageSamePass),
         ("cover-ignores-stamps", TestCoverIgnoresStamps),
@@ -8331,6 +8332,56 @@ internal static partial class SelfTest
         finally
         {
             Directory.Delete(directory, true);
+        }
+    }
+
+    private static void TestCoverHistory()
+    {
+        var random = new Random(2093);
+        CoverHistory.Entry[] entries = Enumerable
+            .Range(0, 4418)
+            .Select(i => new CoverHistory.Entry(
+                random.Next(1, 1500),
+                i,
+                i % 2 == 0 ? LineageKind.Split : LineageKind.Merge
+            ))
+            .ToArray();
+        long[] cuts = [long.MinValue, 0, 1, 2, 9, 750, 751, 1499, 1500, long.MaxValue];
+        foreach (int count in new[] { 0, 1, 40, entries.Length })
+        {
+            var records = entries.Take(count).ToArray();
+            var history = new CoverHistory(records);
+            foreach (long until in cuts)
+            {
+                int? split = records
+                    .Where(x => x.Kind == LineageKind.Split && x.Generation < until)
+                    .OrderByDescending(x => x.Generation)
+                    .Select(x => (int?)x.Index)
+                    .FirstOrDefault();
+                if (split != history.SplitBefore(until))
+                    throw new Exception($"Wrong split before {until} of {count}");
+                foreach (long after in cuts)
+                {
+                    bool between = records.Any(x =>
+                        x.Kind == LineageKind.Split && x.Generation > after && x.Generation <= until
+                    );
+                    var merges = records
+                        .Where(x =>
+                            x.Kind == LineageKind.Merge
+                            && x.Generation > after
+                            && x.Generation < until
+                        )
+                        .OrderBy(x => x.Generation)
+                        .Select(x => x.Index);
+                    if (
+                        between != history.SplitBetween(after, until)
+                        || !merges.SequenceEqual(history.MergesBetween(after, until))
+                    )
+                        throw new Exception(
+                            $"Wrong history between {after} and {until} of {count}"
+                        );
+                }
+            }
         }
     }
 

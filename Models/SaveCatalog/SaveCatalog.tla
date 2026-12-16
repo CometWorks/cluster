@@ -83,6 +83,12 @@ LinPos(i, p) == OutGen(lineage[i], p)
 \* The bound under which an input <<P, g>> of a record is read: saves of P up to g.
 InputBound(in) == in[2] + 1
 
+\* Derived generation index. A bound excludes the generation at the cut.
+Before(p, kind, bound) ==
+    {i \in Producing(p) : lineage[i].kind = kind /\ LinPos(i, p) < bound}
+MergeRange(p, after, until) ==
+    Before(p, "M", until) \ Before(p, "M", after + 1)
+
 \* GatewayRegistry.Newest: the newest reachable save of p before `until`.
 Newest(S, p, until) == NewestOf({s \in SavesOf(S, p) : SavePos(s) < until /\ Reachable(s)})
 
@@ -93,8 +99,8 @@ Cover(S, p, until, filter) ==
     IF filter = {} THEN {}
     ELSE
         LET newest == Newest(S, p, until)
-            splits == {i \in Producing(p) : lineage[i].kind = "S" /\ LinPos(i, p) < until}
-            \* OrderByDescending(OutputGeneration).FirstOrDefault(): the latest
+            splits == Before(p, "S", until)
+            \* Latest generation below the cut, first producer on a tie.
             split == IF splits = {} THEN 0
                      ELSE CHOOSE i \in splits : \A j \in splits :
                             \/ j = i \/ LinPos(j, p) < LinPos(i, p)
@@ -111,9 +117,7 @@ Cover(S, p, until, filter) ==
                         THEN UNION {Cover(S, in[1], InputBound(in),
                                           lineage[split].mem[p] \cap filter) : in \in parents}
                         ELSE {}
-            merges == {i \in Producing(p) : /\ lineage[i].kind = "M"
-                                            /\ LinPos(i, p) > after
-                                            /\ LinPos(i, p) < until}
+            merges == MergeRange(p, after, until)
             viaMerges == UNION {UNION {Cover(S, in[1], InputBound(in), filter)
                                        : in \in {x \in lineage[m].ins : x[1] # p}} : m \in merges}
         IN (IF anchor = NoSave THEN {} ELSE {<<anchor, filter>>}) \cup viaSplit \cup viaMerges

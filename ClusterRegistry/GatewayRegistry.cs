@@ -8170,11 +8170,28 @@ internal sealed partial class GatewayRegistry : IDisposable
         _store.Dispose();
     }
 
-    /// <summary>The records that produced <paramref name="partition"/> at any generation, in lineage order.</summary>
-    private IEnumerable<LineageRecord> LineageProducing(ulong partition) =>
-        _lineageByOutputPartition.TryGetValue(partition, out List<int>? producers)
-            ? producers.Select(index => _state.Lineage[index])
-            : [];
+    private static readonly CoverHistory EmptyHistory = new([]);
+    private readonly Dictionary<ulong, CoverHistory> _coverHistories = [];
+
+    private CoverHistory HistoryFor(ulong partition)
+    {
+        if (_coverHistories.TryGetValue(partition, out CoverHistory? history))
+            return history;
+        if (!_lineageByOutputPartition.TryGetValue(partition, out List<int>? producers))
+            return EmptyHistory;
+
+        return _coverHistories[partition] = new CoverHistory(
+            producers.Select(index =>
+            {
+                LineageRecord record = _state.Lineage[index];
+                return new CoverHistory.Entry(
+                    OutputGeneration(record, partition),
+                    index,
+                    record.Kind
+                );
+            })
+        );
+    }
 
     /// <summary>
     /// The saves that make up <paramref name="partition"/>'s state below generation <paramref name="until"/>: its
@@ -8318,10 +8335,10 @@ internal sealed partial class GatewayRegistry : IDisposable
         SaveRegistration? anchor = catalogOnly
             ? NewestForRecovery(partition, until)
             : Newest(partition, until);
-        LineageRecord? split = LineageProducing(partition)
-            .Where(x => x.Kind == LineageKind.Split && OutputGeneration(x, partition) < until)
-            .OrderByDescending(x => OutputGeneration(x, partition))
-            .FirstOrDefault();
+        CoverHistory history = HistoryFor(partition);
+        LineageRecord? split = history.SplitBefore(until) is int index
+            ? _state.Lineage[index]
+            : null;
         // T-0339: a split may keep its input's id for one output. A save of that id from before the split holds
         // the members that left as well, so it is not the partition's state: it is the PARENT's, and is read
         // through the split like any other parent's (cut to the members the split left under the id). Judged on
@@ -8355,17 +8372,10 @@ internal sealed partial class GatewayRegistry : IDisposable
                 steps.Add((parent.Partition, parent.Generation + 1, child));
             after = OutputGeneration(split, partition);
         }
-        foreach (
-            LineageRecord merge in LineageProducing(partition)
-                .Where(x =>
-                    x.Kind == LineageKind.Merge
-                    && OutputGeneration(x, partition) > after
-                    && OutputGeneration(x, partition) < until
-                )
-                .OrderBy(x => OutputGeneration(x, partition))
-        )
-        foreach (PartitionVersion input in merge.Inputs.Where(x => x.Partition != partition))
-            steps.Add((input.Partition, input.Generation + 1, filter));
+        foreach (int merge in history.MergesBetween(after, until))
+        foreach (PartitionVersion input in _state.Lineage[merge].Inputs)
+            if (input.Partition != partition)
+                steps.Add((input.Partition, input.Generation + 1, filter));
         visiting.Add((partition, until));
         return new CoverHop(partition, until, key, steps, result);
     }
@@ -8413,13 +8423,8 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// has, and it is no substitute for the newer one under the newer one's entity filter.
     /// </summary>
     private bool SplitBetween(SaveRegistration older, SaveRegistration newer) =>
-        LineageProducing(older.SaveId.Partition)
-            .Any(x =>
-                x.Kind == LineageKind.Split
-                && OutputGeneration(x, older.SaveId.Partition) is long generation
-                && generation > older.SaveId.Generation
-                && generation <= newer.SaveId.Generation
-            );
+        HistoryFor(older.SaveId.Partition)
+            .SplitBetween(older.SaveId.Generation, newer.SaveId.Generation);
 
     /// <summary>Whether this save can still be fetched from somewhere: the holder test Newest()
     /// applies, asked of one save. A save whose every holder is gone is a catalogue row and
@@ -9371,6 +9376,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         _retirement.Clear();
         _lineageByOutput.Clear();
         _lineageByOutputPartition.Clear();
+        _coverHistories.Clear();
         _collapsedInputs.Clear();
         _lineageByOpId.Clear();
         for (int index = 0; index < _state.Lineage.Count; index++)
@@ -9413,6 +9419,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             if (!_lineageByOutputPartition.TryGetValue(outputPartition, out List<int>? byPartition))
                 _lineageByOutputPartition[outputPartition] = byPartition = [];
             byPartition.Add(index);
+            _coverHistories.Remove(outputPartition);
         }
         if (record.Collapsed)
             foreach (PartitionVersion input in record.Inputs)
