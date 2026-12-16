@@ -49,5 +49,41 @@ internal static partial class SelfTest
             }
         );
         Check(sent == 2 && rejected == 1, "a link lost mid-thaw rejects only what could not go");
+
+        int pauses = 0,
+            delivered = 0;
+        var backlog = new Queue<(byte[], string)>();
+        for (int i = 0; i < 4524; i++)
+            backlog.Enqueue((new byte[3500], i.ToString()));
+        (sent, rejected) = DirectGateway.SendFrozenFrames(
+            backlog,
+            (_, kind) => Check(kind == (delivered++).ToString(), "drain reordered frames"),
+            ms =>
+            {
+                Check(ms == 10, "unexpected pause");
+                pauses++;
+            }
+        );
+        Check(sent == 4524 && rejected == 0 && pauses == 141, "pace fragmented frames");
+        var limit = TimeSpan.FromSeconds(30);
+        DirectGateway.CheckThaw(0, limit, limit);
+        try
+        {
+            DirectGateway.CheckThaw(2268, limit, limit);
+            throw new InvalidOperationException("partial thaw reported success");
+        }
+        catch (IOException error)
+        {
+            Check(error.Message.Contains("2268"), "missing rejection count");
+        }
+        try
+        {
+            DirectGateway.CheckThaw(0, limit + TimeSpan.FromMilliseconds(1), limit);
+            throw new InvalidOperationException("late thaw reported success");
+        }
+        catch (TimeoutException error)
+        {
+            Check(error.Message.Contains("30 s"), "missing freeze limit");
+        }
     }
 }

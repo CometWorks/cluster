@@ -256,7 +256,7 @@ internal sealed partial class DirectGateway
                     File.Delete(marker);
             }
             catch (IOException) { }
-            phases["queued"] = Thaw().ToString();
+            Thaw(phases);
             Mark("thawed");
             Console.Error.WriteLine("gateway_swap failed: " + exception.Message + " " + Line());
             _registry!.FailAdminOperation(
@@ -361,7 +361,7 @@ internal sealed partial class DirectGateway
                 while (DateTimeOffset.UtcNow < deadline && !SwapLinksBack())
                     Thread.Sleep(100);
                 phases["linksBack"] = SwapLinksBack().ToString().ToLowerInvariant();
-                phases["queued"] = Thaw().ToString();
+                Thaw(phases);
                 phases["thawedMs"] = Since().ToString();
                 phases["freezeMs"] = phases["thawedMs"];
                 _lastGatewaySwap = phases;

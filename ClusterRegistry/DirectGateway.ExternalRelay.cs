@@ -1508,7 +1508,11 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>A control frame toward a node through gateway-rs (the external half of SendNodeLink).</summary>
-    private static void SendExternalNodeLink(NodeLink link, NodeLinkPacket packet)
+    private static void SendExternalNodeLink(
+        NodeLink link,
+        NodeLinkPacket packet,
+        bool requireRelay = false
+    )
     {
         // A client's frames go through the relay that terminates it (SE-2194); Global and Plugin
         // frames through the main relay.
@@ -1519,7 +1523,11 @@ internal sealed partial class DirectGateway
             ? link.RelayFor?.Invoke(packet.ClientId) ?? link.Relay
             : link.Relay;
         if (relay == null)
+        {
+            if (requireRelay)
+                throw new IOException("Missing relay for " + link.Endpoint);
             return;
+        }
         try
         {
             switch (packet.Kind)
@@ -1595,7 +1603,12 @@ internal sealed partial class DirectGateway
                     return;
             }
         }
-        catch (IOException) { }
+        catch (IOException error) when (!requireRelay)
+        {
+            Console.Error.WriteLine(
+                $"relay: failed to send {packet.Kind} to {link.Endpoint}: {error.Message}"
+            );
+        }
     }
 
     /// <summary>SE-2220: the smallest cap any region's path MTU asks for, 0 when none does.</summary>

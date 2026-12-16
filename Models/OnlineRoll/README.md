@@ -112,3 +112,11 @@ reserved as spares per host, including those restarting. `Promote` maps to
 the other region's spare and return the dead slot as a second local spare.
 `LocalCapacity` checks that each host keeps its original count. When the
 local spare is unavailable, normal recovery claims handle the lost partitions.
+
+`Thaw.tla` expands the end of a World Authority swap. In
+`DirectGateway.SendFrozenFrames`, each `Drain` takes one queued frame.
+Submission to the link can fail at any point, including after a burst.
+`late` records crossing the freeze deadline. `Finish` maps to the
+completion decision in `RunWorldAuthoritySwap`. Before the check, even
+a partial drain could report success. The model checks local submission
+and elapsed time. It makes no claim about delivery after submission.
