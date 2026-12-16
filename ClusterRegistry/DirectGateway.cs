@@ -1694,7 +1694,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private static void SendGlobal(
         NodeLink link,
         byte[] payload,
-        DeliveryMethod delivery = DeliveryMethod.ReliableOrdered
+        DeliveryMethod delivery = DeliveryMethod.ReliableOrdered,
+        bool requireRelay = false
     )
     {
         lock (link.Sync)
@@ -1705,7 +1706,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 );
             var packet = new NodeLinkPacket(NodeLinkMessage.Global, 0, 0, payload, delivery);
             if (link.External)
-                SendExternalNodeLink(link, packet); // T-0229: gateway-rs holds the link
+                SendExternalNodeLink(link, packet, requireRelay: requireRelay); // T-0229: gateway-rs holds the link
             else
                 link.Peer.Send(DirectTransportCodec.EncodeNodeLink(packet), 0, packet.Delivery);
         }

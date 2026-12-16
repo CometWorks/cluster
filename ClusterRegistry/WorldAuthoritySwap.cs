@@ -114,15 +114,14 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>Ends the freeze: the queued frames go to the current World Authority under its generation, in
-    /// the order they came. Returns how many; without a World Authority they are dropped and counted as
+    /// the order they came. Without a World Authority they are dropped and counted as
     /// rejected, as RouteGlobalMessage would.</summary>
-    private int Thaw()
+    private int Thaw(Dictionary<string, string> phases)
     {
         lock (_freezeLock)
         {
             if (!_globalFrozen)
                 return 0;
-            int sent = 0;
             WorldAuthority authority = _registry!.WorldAuthority();
             NodeRegistration? wa = _registry
                 .Nodes()
@@ -137,7 +136,7 @@ internal sealed partial class DirectGateway
                     : GetNodeLink(
                         EndpointParser.Parse(wa.Endpoint, DirectTransportConstants.DefaultPort)
                     );
-            (sent, int rejected) = SendFrozenFrames(
+            (int sent, int rejected) = SendFrozenFrames(
                 _frozenFrames,
                 link == null
                     ? null
@@ -145,20 +144,23 @@ internal sealed partial class DirectGateway
                         SendGlobal(
                             link,
                             WithGeneration(payload, authority.Generation),
-                            GlobalDelivery(kind)
+                            GlobalDelivery(kind),
+                            requireRelay: true
                         )
             );
             Interlocked.Add(ref _rejectedGlobalMessages, rejected);
             if (link != null && rejected > 0)
                 Console.Error.WriteLine(
-                    $"global thaw: {rejected} queued frame(s) rejected, the World Authority link {link.Endpoint} is not connected"
+                    $"global thaw: {rejected} queued frame(s) rejected, could not drain to World Authority link {link.Endpoint}"
                 );
             _thawedFrom = _frozenGeneration;
             _thawedTo = authority.Generation;
             _carryUntil = DateTimeOffset.UtcNow + FrozenCarryWindow;
             _globalFrozen = false;
             _thawed.TrySetResult();
-            return sent;
+            phases["queued"] = sent.ToString();
+            phases["rejected"] = rejected.ToString();
+            return rejected;
         }
     }
 
@@ -167,11 +169,17 @@ internal sealed partial class DirectGateway
     /// and counted as rejected, as RouteGlobalMessage would, instead of ending the process with an IOException.</summary>
     internal static (int Sent, int Rejected) SendFrozenFrames(
         Queue<(byte[] Payload, string Kind)> frames,
-        Action<byte[], string>? send
+        Action<byte[], string>? send,
+        Action<int>? delay = null
     )
     {
         int sent = 0,
             rejected = 0;
+        // gateway-rs disconnects a reliable channel at 8192 outstanding fragments.
+        // Leave room for concurrent traffic and bound the extra time under _freezeLock.
+        const int burst = 128;
+        int remaining = burst;
+        var elapsed = Stopwatch.StartNew();
         while (frames.TryDequeue(out (byte[] Payload, string Kind) frame))
         {
             if (send == null)
@@ -181,7 +189,20 @@ internal sealed partial class DirectGateway
             }
             try
             {
+                int fragments = 1 + frame.Payload.Length / 1000;
+                if (remaining < fragments && remaining != burst)
+                {
+                    if (elapsed.ElapsedMilliseconds >= 4000)
+                    {
+                        rejected += 1 + frames.Count;
+                        frames.Clear();
+                        break;
+                    }
+                    (delay ?? Thread.Sleep)(10);
+                    remaining = burst;
+                }
                 send(frame.Payload, frame.Kind);
+                remaining -= fragments;
                 sent++;
             }
             catch (IOException)
@@ -190,6 +211,16 @@ internal sealed partial class DirectGateway
             }
         }
         return (sent, rejected);
+    }
+
+    internal static void CheckThaw(int rejected, TimeSpan elapsed, TimeSpan limit)
+    {
+        if (rejected != 0)
+            throw new IOException($"World Authority thaw rejected {rejected} queued frame(s)");
+        if (elapsed > limit)
+            throw new TimeoutException(
+                $"Thaw exceeded the freeze limit of {limit.TotalSeconds:F0} s"
+            );
     }
 
     private void AdminWorldAuthoritySwap(HttpListenerContext context, AdminActor actor)
@@ -418,10 +449,11 @@ internal sealed partial class DirectGateway
             );
             Mark("serving");
             Await(ReadyToResume, "The replacement authority and all paused nodes");
-            phases["queued"] = Thaw().ToString();
+            int rejected = Thaw(phases);
             ReleaseWorld();
             Mark("thawed");
             phases["freezeMs"] = phases["thawedMs"];
+            CheckThaw(rejected, clock.Elapsed, maxFreeze);
             Console.WriteLine("wa_swap thawed " + Line());
             _registry.CompleteAdminOperation(record.OperationId, phases);
         }
@@ -431,7 +463,7 @@ internal sealed partial class DirectGateway
                 _registry!.MaintenanceId != null && (_swapClosing != null || !SwapLinksBack());
             if (!recovering)
             {
-                phases["queued"] = Thaw().ToString();
+                Thaw(phases);
                 ReleaseWorld();
                 Mark("thawed");
             }

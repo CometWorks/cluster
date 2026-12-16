@@ -5182,12 +5182,12 @@ internal sealed record HandoverConfigDocument(long Revision, IDictionary<string,
     // Older nodes reject the entire PUT if it contains a Registry-only roll setting.
     public HandoverConfigDocument ForNode()
     {
-        var values = new SortedDictionary<string, string>(Values);
-        values.Remove(GatewayRegistry.RollSettleKey);
-        values.Remove(GatewayRegistry.RollStepTimeoutKey);
-        values.Remove(GatewayRegistry.RollMinSimSpeedKey);
-        values.Remove(GatewayRegistry.RollMaxHandoverAbortsKey);
-        return new(Revision, values);
+        return new(
+            Revision,
+            Values
+                .Where(x => !x.Key.StartsWith("roll.", StringComparison.Ordinal))
+                .ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal)
+        );
     }
 }
 

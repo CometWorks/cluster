@@ -214,7 +214,7 @@ internal sealed partial class DirectGateway
                 Thread.Sleep(250);
             if (_stop.IsSet)
                 return;
-            Thaw();
+            Thaw([]);
             ReleaseWorld();
             Volatile.Write(ref _swapRunning, 0);
         })

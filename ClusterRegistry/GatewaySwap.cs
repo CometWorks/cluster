@@ -286,7 +286,7 @@ internal sealed partial class DirectGateway
             }
             else
             {
-                phases["queued"] = Thaw().ToString();
+                Thaw(phases);
                 ReleaseWorld();
                 Mark("thawed");
             }
@@ -424,7 +424,7 @@ internal sealed partial class DirectGateway
                     Thread.Sleep(100);
                 }
                 phases["linksBack"] = SwapLinksBack().ToString().ToLowerInvariant();
-                phases["queued"] = Thaw().ToString();
+                Thaw(phases);
                 File.Delete(path);
                 ReleaseWorld();
                 phases["thawedMs"] = Since().ToString();
