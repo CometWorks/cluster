@@ -15,7 +15,7 @@ namespace ClusterProtocol;
 
 internal static class ControlBody
 {
-    // A v1 sender supplies a query parameter. New senders use UTF-8 without URL escaping.
+    // Read once per request. The whole UTF-8 body is one value, and field only names the v1 query fallback.
     public static string? Read(HttpListenerContext context, string field)
     {
         if (!context.Request.HasEntityBody)

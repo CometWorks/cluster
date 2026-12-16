@@ -2452,7 +2452,7 @@ internal sealed partial class ClusterControlServer
                 // SE-2192 §9: the target fetches the sector from here; the gateway gets the rest.
                 if (transferId.HasValue && context.Request.QueryString["keep"] == "true")
                     body = KeepCapture(context, transferId.Value, body);
-                // SE-2237: a gateway on another host asks for it gzipped (see DirectGateway.FencedCapture).
+                // SE-2237: a gateway on another host asks for it gzipped (see DirectGateway.CaptureFromSource).
                 int plainBytes = body.Length;
                 if (context.Request.QueryString["encoding"] == "gzip")
                 {

@@ -11000,25 +11000,24 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         try
         {
             string query = "?partition=" + partition;
-            byte[] capture = await _http.GetByteArrayAsync(
-                ClusterUrl(source, "capture") + query + "&clients=" + session.ClientId
+            string client = session.ClientId.ToString(CultureInfo.InvariantCulture);
+            HandoverCapture handover = await CaptureFromSource(
+                ClusterUrl(source, "capture") + query,
+                partition,
+                keep: false,
+                gzip: false,
+                clients: client
             );
-            HandoverCapture handover = HandoverCapture.Parse(capture);
-
-            using (StringContent state = new(handover.NetworkState))
+            string state = handover.StateFor(session.ClientId);
+            using (
+                var request = ImportRequest(
+                    ClusterUrl(target, "import") + query + "&clients=body",
+                    handover.Sector,
+                    PrepareBody(client + "\n" + handover.NetworkState)
+                )
+            )
+            using (HttpResponseMessage import = await _http.SendAsync(request))
             {
-                HttpResponseMessage prepare = await _http.PostAsync(
-                    ClusterUrl(target, "prepare-import"),
-                    state
-                );
-                prepare.EnsureSuccessStatusCode();
-            }
-            using (ByteArrayContent content = new(handover.Sector))
-            {
-                HttpResponseMessage import = await _http.PostAsync(
-                    ClusterUrl(target, "import") + query,
-                    content
-                );
                 import.EnsureSuccessStatusCode();
                 Console.WriteLine((await import.Content.ReadAsStringAsync()).Trim());
             }
@@ -11035,9 +11034,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 session.ValidationLink = session.Link;
             AttachBackend(session);
 
-            HttpResponseMessage adopt = await _http.PostAsync(
+            using HttpResponseMessage adopt = await _http.PostAsync(
                 ClusterUrl(target, "adopt") + "?client=" + session.ClientId,
-                new StringContent(handover.StateFor(session.ClientId))
+                new StringContent(state)
             );
             adopt.EnsureSuccessStatusCode();
             Console.WriteLine((await adopt.Content.ReadAsStringAsync()).Trim());
@@ -11047,7 +11046,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     "Target backend disconnected before handover completion " + backend
                 );
 
-            HttpResponseMessage remove = await _http.PostAsync(
+            using HttpResponseMessage remove = await _http.PostAsync(
                 ClusterUrl(source, "remove") + query,
                 null
             );
@@ -11281,7 +11280,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             );
 
             captured = true;
-            HandoverCapture handover = await FencedCapture(
+            HandoverCapture handover = await CaptureFromSource(
                 ClusterUrl(source, "capture") + fence + presyncQuery,
                 partition,
                 DirectFetch(source, target),
@@ -12050,18 +12049,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
     }
 
-    /// <summary>
-    /// T-0354b: the fenced capture. A node answers 409 when a registry request about the partition is unanswered - the
-    /// claim of a layout it made a frame ago, a topology apply - and nothing is frozen yet (ClusterControlServer.Capture);
-    /// that becomes a <see cref="RegistryApplyPendingRefusal"/>, which a requested move retries.
-    /// </summary>
     /// <summary>SE-2577: whether a source's capture answer crosses the region link: its host's region (hosts file) is
     /// not the Gateway's. Its address can't say (the one-host delay bench runs region nodes on loopback), and gzip on
     /// a local handover only adds to the freeze.</summary>
     internal bool CaptureAcrossRegions(string sourceNode) =>
         RegionOfNode(sourceNode) != _options.Region;
 
-    private async Task<HandoverCapture> FencedCapture(
+    private async Task<HandoverCapture> CaptureFromSource(
         string url,
         ulong partition,
         bool keep,
@@ -12121,7 +12115,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     ),
                 };
             }
-            catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Conflict)
+            // Only a registry-backed move can retry a pending partition claim.
+            catch (HttpRequestException e)
+                when (_registry != null && e.StatusCode == HttpStatusCode.Conflict)
             {
                 throw new RegistryApplyPendingRefusal(
                     $"Partition {partition} capture refused: a registry request about it is unanswered on the source",
@@ -12375,7 +12371,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             );
 
             captured = true;
-            HandoverCapture handover = await FencedCapture(
+            HandoverCapture handover = await CaptureFromSource(
                 ClusterUrl(source, "capture")
                     + fence
                     + "&clientless=true"
@@ -13443,10 +13439,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// and verifying every entity, which grows with the partition's content: a 60,000-block grid took 10.6 s and
     /// was cancelled at 10 s, and the target then discarded the import, so the partition could never move.
     /// </summary>
-    /// <summary>
-    /// SE-2221: the network state that rides in the import, gzipped (the node reads prepareEncoding=gzip). It is text;
-    /// raw it took the import body past the initial TCP window, a round trip more across a region link.
-    /// </summary>
     /// <summary>SE-2237: the capture answer as the node wrote it, gunzipped when it says it gzipped it.</summary>
     internal static byte[] CaptureBody(HttpResponseMessage response, byte[] body)
     {
@@ -13461,6 +13453,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         return plain.ToArray();
     }
 
+    /// <summary>
+    /// SE-2221: the network state that rides in the import, gzipped (the node reads prepareEncoding=gzip). It is text;
+    /// raw it took the import body past the initial TCP window, a round trip more across a region link.
+    /// </summary>
     private static byte[] PrepareBody(string state)
     {
         using var buffer = new MemoryStream();
@@ -13468,6 +13464,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             gzip.Write(Encoding.UTF8.GetBytes(state));
         return buffer.ToArray();
     }
+
+    private static HttpRequestMessage ImportRequest(string url, byte[] sector, byte[]? prepare) =>
+        new HttpRequestMessage(
+            HttpMethod.Post,
+            prepare == null ? url : url + "&prepareEncoding=gzip&prepareBytes=" + prepare.Length
+        )
+        {
+            Content = new ByteArrayContent(prepare == null ? sector : [.. prepare, .. sector]),
+        };
 
     private async Task<HttpResponseMessage> PostImport(
         string url,
@@ -13477,13 +13482,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     )
     {
         TimeSpan timeout = ImportTimeout(sector);
-        using var request = new HttpRequestMessage(
-            HttpMethod.Post,
-            prepare == null ? url : url + "&prepareEncoding=gzip&prepareBytes=" + prepare.Length
-        )
-        {
-            Content = new ByteArrayContent(prepare == null ? sector : [.. prepare, .. sector]),
-        };
+        using var request = ImportRequest(url, sector, prepare);
         request.Headers.Authorization = new("Bearer", token);
         using CancellationTokenSource deadline = new(timeout);
         try

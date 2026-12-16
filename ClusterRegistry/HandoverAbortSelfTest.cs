@@ -486,6 +486,27 @@ internal static partial class SelfTest
         /// <summary>Runs the client-bearing handover source -> target; returns its failure, or null when it committed.</summary>
         public Exception? Handover() => Handover(Partition, null);
 
+        public void UnfencedHandover()
+        {
+            const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+            var sessions = (IDictionary)
+                typeof(DirectGateway).GetField("_clients", flags)!.GetValue(_gateway)!;
+            var move = (Task)
+                typeof(DirectGateway)
+                    .GetMethod("UnfencedHandover", flags)!
+                    .Invoke(
+                        _gateway,
+                        [
+                            sessions[Client],
+                            _sourceControl,
+                            _targetControl,
+                            IPEndPoint.Parse(_targetEndpoint),
+                            Partition,
+                        ]
+                    )!;
+            move.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+        }
+
         /// <summary>
         /// T-0354b: the client-bearing handover of <paramref name="partition"/>, and with <paramref name="delay"/> set as a
         /// requested move does it (DirectGateway.WhenRegistryApplied, its waits replaced by <paramref name="delay"/>).
@@ -1211,6 +1232,26 @@ internal static partial class SelfTest
                     updates.Select(x => $"{x.Link} sw={x.Switching} flush={x.FlushClient}")
                 )
         );
+    }
+
+    private static void TestUnfencedHandover()
+    {
+        using var scripted = new ScriptedHandover((_, _) => 200);
+        scripted.UnfencedHandover();
+        var requests = scripted.Requests.ToArray();
+        Assert(
+            requests
+                .Select(r => r.Call)
+                .SequenceEqual(["source capture", "target import", "target adopt", "source remove"])
+        );
+        string client = ScriptedHandover.Client.ToString(
+            System.Globalization.CultureInfo.InvariantCulture
+        );
+        Assert(requests[0].Query["clients"] == client);
+        Assert(
+            requests[1].Query["clients"] == client && requests[1].Query["prepareEncoding"] == "gzip"
+        );
+        Assert(requests[2].Query["state"] == ScriptedHandover.StateOf(ScriptedHandover.Client));
     }
 
     /// <summary>
