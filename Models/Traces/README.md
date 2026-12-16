@@ -178,13 +178,24 @@ loses an answer becomes a late request, which is what a rig can do.
 
 ## Samples
 
-`samples/` holds the handover lines of three runs, cut down to what the converter reads:
+The validator uses the current handover rules for all three recorded examples.
+`test.sh` sets the failure budget to zero. A node log with a successful capture
+and no intervening crash must still have the transfer when cleanup arrives.
 
-| Folder | From | Verdict |
+| Folder | Source | Current verdict |
 | --- | --- | --- |
-| `accepted` | rig scenario P3-HND-DRIFT, two aborted handovers | accepted |
-| `rejected` | written by hand: `released` before `committed` | REJECTED at `released` |
-| `late-thaw` | rig scenario P2-REGION-DEAD-HANDOVER, 2026-12-04 | UNSAFE, see Results |
+| `drift` | P3-HND-DRIFT | Reject the first abort at `source-thaw-not-found` after a logged capture. Accept the second abort. |
+| `rejected` | Handwritten sequence | Reject `released` before `committed`. |
+| `late-thaw` | P2-REGION-DEAD-HANDOVER, 2026-12-04 | Accept the first move. Reject the second at `restart-recover` with a pending source thaw. |
+
+A thaw for an unknown transfer leaves a tombstone that refuses a later capture.
+After another node recovers the partition, cleanup must release the stale copy.
+The older model could follow the stale thaw through an unsafe state. The current
+model rules it out. The results below describe the older model.
+
+The test also checks two temporary copies. It changes only the first abort's
+gateway result to `source-thawed` in one copy and the stale node's `thaw` to
+`release` in the other. All four handovers in those copies must pass safely.
 
 ## Results
 
