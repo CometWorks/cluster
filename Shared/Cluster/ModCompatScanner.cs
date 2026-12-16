@@ -93,6 +93,11 @@ public static class ModCompatScanner
     public const string VslNotifications = "vsl-notifications";
     public const string ModChannel = "mod-channel-handshake";
 
+    /// <summary>Effects that only exist in the process that has them (SE-2471): definition manager use (every
+    /// process has its own definitions), entity lookups and entity events, damage handlers and VSL event
+    /// handlers (they fire where the grid is). A session component doing any of these is needed on the nodes.</summary>
+    public const string NodeLocalEffects = "node-local-effects";
+
     public static readonly string[] AllGroups =
     {
         SessionComponents,
@@ -107,6 +112,7 @@ public static class ModCompatScanner
         DamageSystem,
         VslNotifications,
         ModChannel,
+        NodeLocalEffects,
     };
 
     /// <summary>Author declaration inside the mod: <c>const string ClusterModCompat = "C wa-only";</c> on any type.</summary>
@@ -126,6 +132,18 @@ public static class ModCompatScanner
         "GetElementsInBox",
         "GetIntersectionWithSphere",
         "GetIntersectionWithLine",
+    };
+
+    private static readonly HashSet<string> EntityHookMethods = new(StringComparer.Ordinal)
+    {
+        "GetEntityById",
+        "TryGetEntityById",
+        "GetEntityByName",
+        "TryGetEntityByName",
+        "EntityExists",
+        "add_OnEntityAdd",
+        "add_OnEntityRemove",
+        "add_OnCloseAll",
     };
 
     private static readonly HashSet<string> VslMarkers = new(StringComparer.Ordinal)
@@ -302,7 +320,7 @@ public static class ModCompatScanner
                 case OperandType.InlineSwitch:
                     position += 4 + 4 * BitConverter.ToInt32(il, position);
                     break;
-                case OperandType.InlineField when evidence != null:
+                case OperandType.InlineField:
                     int fieldToken = BitConverter.ToInt32(il, position);
                     position += 4;
                     FieldInfo field;
@@ -316,10 +334,17 @@ public static class ModCompatScanner
                     }
                     catch (Exception)
                     {
-                        evidence.UnresolvedFields++;
+                        if (evidence != null)
+                            evidence.UnresolvedFields++;
                         break;
                     }
-                    evidence.Site(field, method, sessionComponent, code);
+                    evidence?.Site(field, method, sessionComponent, code);
+                    // VSL events are static delegate fields: "+=" stores the combined delegate
+                    if (
+                        code == OpCodes.Stsfld
+                        && field.DeclaringType?.Name == "MyVisualScriptLogicProvider"
+                    )
+                        Add(result, NodeLocalEffects, site);
                     break;
                 case OperandType.InlineMethod:
                     int token = BitConverter.ToInt32(il, position);
@@ -393,6 +418,11 @@ public static class ModCompatScanner
             case "IMySession" when name == "get_DamageSystem":
                 Add(result, DamageSystem, site);
                 break;
+            case "MyDefinitionManager":
+            case "MyDefinitionManagerBase":
+            case "IMyEntities" or "MyEntities" when EntityHookMethods.Contains(name):
+                Add(result, NodeLocalEffects, site);
+                break;
             case "MyVisualScriptLogicProvider"
                 when VslMarkers.Any(marker => name.Contains(marker, StringComparison.Ordinal)):
                 Add(result, VslNotifications, site);
@@ -405,7 +435,8 @@ public static class ModCompatScanner
     /// client messaging (multiplayer sends, VSL notifications) narrows to the node, so a mod that needs either is D.
     /// A session-only mod that persists world state (SetVariable, world-storage writes, a session object builder)
     /// is C: only the WA's copy persists. Everything else is B. C is never chosen for a mod with game-logic components,
-    /// because they may expect the session component that WA-only placement would skip on the nodes.
+    /// because they may expect the session component that WA-only placement would skip on the nodes, nor for one with
+    /// node-local effects or damage handlers (SE-2471): its session component must run where the grids are.
     /// </summary>
     private static ModScanResult Classify(ModScanResult result, bool hasScripts)
     {
@@ -434,6 +465,12 @@ public static class ModCompatScanner
                 )
             : result.Count(GameLogicComponents) > 0
                 ? (ModCompatClass.B, ModPlacement.Everywhere, "entity-local game logic")
+            : result.Count(NodeLocalEffects) + result.Count(DamageSystem) > 0
+                ? (
+                    ModCompatClass.B,
+                    ModPlacement.Everywhere,
+                    "session logic with node-local effects (definitions, entities, damage or VSL events)"
+                )
             : result.Count(SessionComponents) > 0 && global
                 ? (
                     ModCompatClass.C,

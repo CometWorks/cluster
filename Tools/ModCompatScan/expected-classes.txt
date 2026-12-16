@@ -5,6 +5,8 @@ fixture-a-data          A
 fixture-b-gamelogic     B
 fixture-b-client-half   B
 fixture-c-setvariable   C
+fixture-b-definition-edit B
+fixture-b-vsl-event     B
 fixture-d-scan          D
 fixture-d-adapted       D
 fixture-d-reference     D

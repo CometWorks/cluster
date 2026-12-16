@@ -178,11 +178,18 @@ def check(tool: Path) -> int:
         verdict == "U" and not breaks and unknown == 1,
         'verdict == "U" and not breaks and unknown == 1',
     )
+    # every fixture's automatic class, as pinned in expected-classes.txt (SE-2471: wa-only stays for state only)
+    pinned = Path(__file__).parent / "expected-classes.txt"
+    for line in pinned.read_text().splitlines():
+        parts = line.split("#")[0].split()
+        if parts and parts[0].startswith("fixture-"):
+            got = scans[parts[0]]["class"]
+            expect(got == parts[1], f"{parts[0]} class {got} == {parts[1]}")
     if failures:
         print(f"FAIL ({len(failures)} checks)")
         return 1
     print(
-        "PASS archive parity, root scripts, overload policy, field and delegate mutation, B1/B2/B4/B6/B7/B8, incomplete IL"
+        "PASS fixture classes, archive parity, root scripts, overload policy, field and delegate mutation, B1/B2/B4/B6/B7/B8, incomplete IL"
     )
     return 0
 
