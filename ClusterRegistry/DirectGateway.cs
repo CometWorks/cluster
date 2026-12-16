@@ -3551,8 +3551,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 );
                 registration["MaintenanceId"] = _registry.MaintenanceId ?? string.Empty;
                 if (_registry.WorldAuthorityDataSource(registered) is { } source)
-                    registration["DataSource"] =
-                        System.Text.Json.JsonSerializer.SerializeToNode(source);
+                    registration["DataSource"] = System.Text.Json.JsonSerializer.SerializeToNode(
+                        source
+                    );
                 WriteJson(context, 200, registration);
                 return;
             }

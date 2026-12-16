@@ -38,7 +38,10 @@ try
 
     int files = WorldAuthorityData.Copy(a, b, "world");
     Check(files == 5, "journal files: " + files);
-    Check(Text(b, "cluster/voxel/planet/1.vjr") == "new", "the source's journal replaces the old one");
+    Check(
+        Text(b, "cluster/voxel/planet/1.vjr") == "new",
+        "the source's journal replaces the old one"
+    );
     Check(Text(b, "cluster/voxel/planet/2.vjr") == "newer", "with every entry");
     Check(Text(b, "cluster/voxel/planet/9.vjr") == null, "a copy cut short leaves nothing");
     Check(Text(b, "cluster/voxel/planet/3.vjr.tmp") == null, "a torn write is not copied");
@@ -47,7 +50,8 @@ try
     Check(Text(b, "cluster/voxel/reset/ledger.json") == "ledger", "and the reset ledger");
     foreach (string folder in new[] { "premade-world/Storage", "Saves/world/Storage" })
         Check(
-            Text(b, folder + "/mod/a.xml") == "saved" && Text(b, folder + "/mod/b.xml") == "premade",
+            Text(b, folder + "/mod/a.xml") == "saved"
+                && Text(b, folder + "/mod/b.xml") == "premade",
             "saved mod Storage over premade in " + folder
         );
     Check(Text(b, "Saves/world/Storage/mod/gone.xml") == null, "old mod Storage goes");
@@ -63,7 +67,10 @@ try
         true
     );
     File.AppendAllText(Path.Combine(b, "Storage/mod/local.xml"), "+1");
-    Check(Text(a, "cluster/voxel/operations.oplog") == "ids", "the source's operation log is untouched");
+    Check(
+        Text(a, "cluster/voxel/operations.oplog") == "ids",
+        "the source's operation log is untouched"
+    );
     Check(Text(a, "cluster/voxel/planet/2.vjr") == "newer", "and its journal");
     Check(Text(a, "Storage/mod/local.xml") == "local", "and its mod Storage");
 

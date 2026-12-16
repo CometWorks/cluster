@@ -659,7 +659,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                     request.Compatibility,
                     now,
                     request.DeploymentRevision,
-                    request.Host,
+                    JoiningHost(request),
                     request.DataRoot
                 );
                 Emit("wa.standby", request.Node, new Dictionary<string, string>());
@@ -866,6 +866,12 @@ internal sealed partial class GatewayRegistry : IDisposable
         }
     }
 
+    /// <summary>The host of a joining process: a managed node may report the OS machine name, but link-loss windows,
+    /// spares and the World Authority's data use the slot's host.</summary>
+    private string? JoiningHost(NodeJoinRequest request) =>
+        _state.ManagedDeployment?.Slots.SingleOrDefault(slot => slot.Node == request.Node)?.Host
+        ?? (string.IsNullOrWhiteSpace(request.Host) ? null : request.Host);
+
     public NodeRegistration RegisterNode(NodeJoinRequest request)
     {
         lock (_lock)
@@ -942,7 +948,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             )
             {
                 Spare = _state.SpareNodes.Contains(node),
-                Host = string.IsNullOrWhiteSpace(request.Host) ? controlled?.Host : request.Host,
+                Host = JoiningHost(request) ?? controlled?.Host,
                 Pid = request.Pid,
                 Compatibility = request.Compatibility,
                 // SE-2445: an epoch that was Dead or is replaced while live keeps being known as such after the
@@ -4499,6 +4505,15 @@ internal sealed partial class GatewayRegistry : IDisposable
         _state.ManagedProofs.Clear();
         foreach (var node in _state.Nodes.Values)
             node.Serving = false;
+        // A Gateway-only restart can retain registrations from before managed hosts were authoritative.
+        if (_state.ManagedDeployment is { } managed)
+            foreach (var slot in managed.Slots)
+                if (
+                    _state.Nodes.TryGetValue(slot.Node, out var registered)
+                    && registered.Endpoint == slot.Endpoint
+                    && registered.Role == slot.Role
+                )
+                    registered.Host = slot.Host;
         MigrateEntityIdRangeLayout();
         // Range 0 is never issued (EntityId unique bits must never be all zero) and a range is
         // never re-issued: the counter is floored by the highest persisted range.

@@ -142,3 +142,11 @@ state. `Distinct` rejects repeated identical reports between changes.
 `GatewayRegistry.ReadyForFirstRetention` and `swapping` samples the
 swap flag at dispatch. A swap can still start during a running pass.
 Manual collection and the retention policy itself are outside this model.
+
+`ManagedHosts.tla` checks the input to the regional hold and spare
+models. Two slots report the same machine name. `Join` maps to
+`GatewayRegistry.RegisterNode` or loading the same managed generation.
+`registered` holds the host IDs used by `LinkLossHeld` and
+`PromoteSparesForDeadNodes`. `Lapse` is a cut inside the far host's
+hold window with a spare available only at home. Using the machine name
+loses the hold and makes the home spare look local to the far slot.
