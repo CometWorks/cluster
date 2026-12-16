@@ -117,15 +117,22 @@ class ManagedPreparationTest(unittest.TestCase):
 
     def test_node_havok_workers(self):
         def config(mode):
-            return {"configType": "ServerPlugin.Config.PerformanceConfig", "configuration": {
-                "values": {"havokThreadCountMode": mode, "havokThreadCount": 15}}}
+            return {
+                "configType": "ServerPlugin.Config.PerformanceConfig",
+                "configuration": {
+                    "values": {"havokThreadCountMode": mode, "havokThreadCount": 15}
+                },
+            }
 
         def workers(values):
             settings = values["configuration"]["values"]
             return settings["havokThreadCountMode"], settings["havokThreadCount"]
 
         auto = config("Auto")
-        self.assertEqual(("Manual", 2), workers(managed.node_havok(auto)))
+        auto["configuration"]["values"]["pinHavokThreads"] = False
+        resolved = managed.node_havok(auto)
+        self.assertEqual(("Manual", 2), workers(resolved))
+        self.assertIs(resolved["configuration"]["values"]["pinHavokThreads"], False)
         self.assertEqual(("Auto", 15), workers(auto))
         for mode in ("Manual", "Game"):
             self.assertEqual((mode, 15), workers(managed.node_havok(config(mode))))
@@ -275,7 +282,13 @@ class ManagedPreparationTest(unittest.TestCase):
                             },
                         )
                         settings = performance["configuration"]["values"]
-                        self.assertEqual(("Manual", 2), (settings["havokThreadCountMode"], settings["havokThreadCount"]))
+                        self.assertEqual(
+                            ("Manual", 2),
+                            (
+                                settings["havokThreadCountMode"],
+                                settings["havokThreadCount"],
+                            ),
+                        )
                 # SE-2205: a two-region layout as Quasar writes it (SE-2198): the Gateway runs its main relay as
                 # gateway-rs beside it, the region host runs its region's relay over TCP to the Registry.
                 region_spec = json.loads(json.dumps(spec))
