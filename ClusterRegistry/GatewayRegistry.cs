@@ -10103,7 +10103,19 @@ internal readonly record struct GlobalSaveId(long Generation, long Sequence)
 
 internal readonly record struct VoxelRef(string StorageName, long BaseVersion, long TailSeq);
 
-internal sealed record HandoverConfigDocument(long Revision, IDictionary<string, string> Values);
+internal sealed record HandoverConfigDocument(long Revision, IDictionary<string, string> Values)
+{
+    // Older nodes reject the entire PUT if it contains a Registry-only roll setting.
+    public HandoverConfigDocument ForNode()
+    {
+        var values = new SortedDictionary<string, string>(Values);
+        values.Remove(GatewayRegistry.RollSettleKey);
+        values.Remove(GatewayRegistry.RollStepTimeoutKey);
+        values.Remove(GatewayRegistry.RollMinSimSpeedKey);
+        values.Remove(GatewayRegistry.RollMaxHandoverAbortsKey);
+        return new(Revision, values);
+    }
+}
 
 internal enum SaveKind
 {
