@@ -205,7 +205,7 @@ internal sealed partial class DirectGateway
         SwapLinksBack() && _registry!.AllPaused() && Volatile.Read(ref _bodyMoves) == 0;
 
     // A timeout cannot authorize play under an absent authority. Failover still runs while we wait.
-    private void RecoverPause()
+    private void RecoverPause(Action? recovered = null)
     {
         Console.Error.WriteLine("maintenance waiting for a serving authority and paused nodes");
         new Thread(() =>
@@ -216,6 +216,7 @@ internal sealed partial class DirectGateway
                 return;
             Thaw([]);
             ReleaseWorld();
+            recovered?.Invoke();
             Volatile.Write(ref _swapRunning, 0);
         })
         {
