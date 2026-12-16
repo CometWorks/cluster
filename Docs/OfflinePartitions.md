@@ -366,7 +366,7 @@ records on a holder host. It does not claim a recovery or instantiate entities.
 on that holder host and return modeled results without loading/applying/saving it.
 - `POST /cluster/compensate-dry-run?hours=H`: same model for an uploaded MPS file, capped at
 512 MiB input and 0..168 authority hours. No caller-supplied file path is opened.
-- `POST /cluster/profiles/cache/clear?key=...`: journaled WA cache invalidation for that key.
+- Send the cache key as the UTF-8 body of `POST /cluster/profiles/cache/clear` to journal a WA cache invalidation.
 
 `python3 Tools/offline-compensate.py http://NODE:PORT/cluster --partition N --hours 6` or `--save
 exact-final.mps` uses that dry-run API. It reads `CLUSTER_ADMIN_TOKEN` from the environment and

@@ -2,9 +2,12 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
+using System.Globalization;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web;
 
@@ -17,15 +20,70 @@ internal static class ControlBody
     {
         if (!context.Request.HasEntityBody)
             return context.Request.QueryString[field];
-        return ReadText(context);
+        return HttpListenerBodyRead.ReadText(context);
     }
 
-    private static string ReadText(HttpListenerContext context)
+    public static bool DispatchAdoption(
+        HttpListenerContext context,
+        Action serve,
+        Action<Exception> failed
+    )
     {
-        byte[] bytes = HttpListenerBodyRead.ReadAll(context);
-        if (context.Request.ContentLength64 >= 0 && bytes.Length != context.Request.ContentLength64)
-            throw new System.IO.EndOfStreamException("Incomplete control request");
-        return Encoding.UTF8.GetString(bytes);
+        if (context.Request.HttpMethod != "POST" || !context.Request.HasEntityBody)
+            return false;
+        string path = context.Request.Url!.AbsolutePath.TrimEnd('/');
+        if (
+            !path.EndsWith("/adopt-ready", StringComparison.OrdinalIgnoreCase)
+            && !path.EndsWith("/adopt", StringComparison.OrdinalIgnoreCase)
+        )
+            return false;
+        return ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                serve();
+            }
+            catch (Exception error)
+            {
+                failed(error);
+            }
+        });
+    }
+
+    public readonly record struct ZoneOptions(
+        long GridId,
+        string? Name,
+        double Margin,
+        bool DryRun,
+        HashSet<long> Exclude
+    );
+
+    public static ZoneOptions ReadZoneOptions(HttpListenerContext context)
+    {
+        var fields = new NameValueCollection(context.Request.QueryString);
+        if (context.Request.HasEntityBody)
+            fields.Add(Metadata(context));
+        if (fields.GetValues(null) is not null)
+            throw new ArgumentException("Expected name=value for each zone parameter");
+        foreach (string key in new[] { "gridId", "name", "margin", "dryRun", "exclude" })
+            if (fields.GetValues(key) is { Length: > 1 })
+                throw new ArgumentException("Duplicate zone parameter " + key);
+        bool dryRun = fields["dryRun"]?.ToLowerInvariant() switch
+        {
+            "1" or "true" => true,
+            null or "0" or "false" => false,
+            _ => throw new ArgumentException("Invalid dryRun value"),
+        };
+        long gridId = long.Parse(fields["gridId"] ?? "0", CultureInfo.InvariantCulture);
+        string? name = fields["name"];
+        if (gridId == 0 && string.IsNullOrEmpty(name))
+            throw new ArgumentException("Missing gridId or name");
+        double margin = double.Parse(fields["margin"] ?? "25", CultureInfo.InvariantCulture);
+        var exclude = (fields["exclude"] ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(id => long.Parse(id, CultureInfo.InvariantCulture))
+            .ToHashSet();
+        return new ZoneOptions(gridId, name, margin, dryRun, exclude);
     }
 
     public static string TakeCrew(ref string state)
@@ -70,7 +128,7 @@ internal static class ControlBody
     {
         if (!context.Request.HasEntityBody)
             return context.Request.QueryString;
-        return HttpUtility.ParseQueryString(ReadText(context));
+        return HttpUtility.ParseQueryString(HttpListenerBodyRead.ReadText(context));
     }
 
     public static string Required(NameValueCollection fields, string key) =>

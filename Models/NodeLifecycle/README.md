@@ -487,3 +487,8 @@ and checks that the probe finds a seed id collision before Serving; its red,
   Authority or other nodes has everything it sends there refused.
 - Models 5: `GatewayStart` renews every lease for one TTL. A Registry that comes back without its
   last writes can meet nodes that hold copies at generations it does not know.
+
+The [handover control model](../Handover/README.md#client-state-on-the-control-connection)
+checks that a stalled adoption upload leaves the listener available for other
+requests. The same progress watchdog in `HttpListenerBodyRead` covers binary
+and text uploads. A timeout ends that request without changing the node lease.

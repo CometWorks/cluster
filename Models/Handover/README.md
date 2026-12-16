@@ -314,3 +314,8 @@ adoption fallback. `restore-ready` and `restore` send the captured view back to
 the source before thaw. The node reads the view from the POST body in
 `ClusterControlServer`. The model checks the placement and size of the view.
 The scripted handover tests check its contents over HTTP.
+
+`remaining` counts unread chunks. Stuttering while it is positive models a
+paused sender. `ListenerAvailable` requires both adoption routes, including
+their rollback calls, to dispatch the upload away from the node listener.
+`ControlBody.DispatchAdoption` makes that choice before `Handle` reads the body.

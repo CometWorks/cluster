@@ -312,23 +312,8 @@ internal sealed partial class ClusterControlServer
                 // SE-2192 test knob: a request from beyond the simulated region link is served a round trip later.
                 if (TestLinkDelay.DeferRequest(context, () => Serve(context, started)))
                     continue;
-                // T-0340 step 5: a save file read (grant validation and the copy to the requester) runs on the save-file
-                // worker; this thread goes back to accepting, so the node's other control requests do not wait behind it.
-                if (
-                    m_saveFiles.Dispatch(
-                        context.Request.HttpMethod,
-                        context.Request.Url.AbsolutePath,
-                        () =>
-                        {
-                            Handle(context);
-                            CountServed(context, started);
-                        }
-                    )
-                )
-                    continue;
-                Handle(context);
-                CountServed(context, started);
-                m_lastHandled = Stopwatch.GetTimestamp();
+                if (Serve(context, started))
+                    m_lastHandled = Stopwatch.GetTimestamp();
             }
             catch (HttpListenerException)
             {
@@ -341,22 +326,33 @@ internal sealed partial class ClusterControlServer
         }
     }
 
-    private void Serve(HttpListenerContext context, long started)
+    // Only an inline response counts toward the listener's busy time.
+    private bool Serve(HttpListenerContext context, long started)
     {
+        void Respond()
+        {
+            Handle(context);
+            CountServed(context, started);
+        }
+
+        if (
+            ClusterProtocol.ControlBody.DispatchAdoption(
+                context,
+                Respond,
+                e => Log("ERROR: Cluster adoption failed: " + e)
+            )
+        )
+            return false;
         if (
             m_saveFiles.Dispatch(
                 context.Request.HttpMethod,
                 context.Request.Url.AbsolutePath,
-                () =>
-                {
-                    Handle(context);
-                    CountServed(context, started);
-                }
+                Respond
             )
         )
-            return;
-        Handle(context);
-        CountServed(context, started);
+            return false;
+        Respond();
+        return true;
     }
 
     private static Func<HttpListenerContext, string, bool>[] m_routeExtensions = Array.Empty<
@@ -908,19 +904,18 @@ internal sealed partial class ClusterControlServer
             {
                 // SE-1417: move the ships and characters out of a station's admin safe zone, docked ships
                 // released first. gridId or name picks the station; dryRun=1 only lists what would happen.
-                var query = context.Request.QueryString;
-                var selection = ClusterProtocol.ControlBody.Metadata(context);
-                long stationId = long.Parse(query["gridId"] ?? "0", CultureInfo.InvariantCulture);
-                string stationName = selection["name"];
-                if (stationId == 0 && string.IsNullOrEmpty(stationName))
-                    throw new ArgumentException("Missing gridId or name query parameter");
-                double margin = double.Parse(query["margin"] ?? "25", CultureInfo.InvariantCulture);
-                bool dryRun = query["dryRun"] is "1" or "true";
-                var exclude = new HashSet<long>(
-                    (selection["exclude"] ?? "")
-                        .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-                        .Select(id => long.Parse(id, CultureInfo.InvariantCulture))
-                );
+                ClusterProtocol.ControlBody.ZoneOptions options;
+                try
+                {
+                    options = ClusterProtocol.ControlBody.ReadZoneOptions(context);
+                }
+                catch (Exception error)
+                    when (error is ArgumentException or FormatException or OverflowException)
+                {
+                    WriteText(context, 400, error.Message);
+                    return;
+                }
+                var (stationId, stationName, margin, dryRun, exclude) = options;
                 var plan = Invoke(() => ZoneEvacuateService.Find(stationId, stationName, exclude));
                 object outcome = plan.Error;
                 if (outcome == null)
@@ -996,7 +991,7 @@ internal sealed partial class ClusterControlServer
                 );
                 string deleteName =
                     ClusterProtocol.ControlBody.Read(context, "name")
-                    ?? throw new ArgumentException("Missing name query parameter");
+                    ?? throw new ArgumentException("Missing grid name");
                 string result = Invoke(() =>
                     JsonSerializer.Serialize(
                         GridDeleteService.Delete(
@@ -2064,7 +2059,7 @@ internal sealed partial class ClusterControlServer
             {
                 string storage =
                     ClusterProtocol.ControlBody.Read(context, "storage")
-                    ?? throw new ArgumentException("Missing storage query parameter");
+                    ?? throw new ArgumentException("Missing storage name");
                 long after = long.Parse(
                     context.Request.QueryString["after"] ?? "0",
                     CultureInfo.InvariantCulture
@@ -2189,7 +2184,7 @@ internal sealed partial class ClusterControlServer
             {
                 string storage =
                     ClusterProtocol.ControlBody.Read(context, "storage")
-                    ?? throw new ArgumentException("Missing storage query parameter");
+                    ?? throw new ArgumentException("Missing storage name");
                 long version = long.Parse(
                     context.Request.QueryString["version"]
                         ?? throw new ArgumentException("Missing version query parameter"),
@@ -2236,7 +2231,7 @@ internal sealed partial class ClusterControlServer
             {
                 string entriesStorage =
                     ClusterProtocol.ControlBody.Read(context, "storage")
-                    ?? throw new ArgumentException("Missing storage query parameter");
+                    ?? throw new ArgumentException("Missing storage name");
                 Write(
                     context,
                     200,
@@ -2265,7 +2260,7 @@ internal sealed partial class ClusterControlServer
             {
                 string storage =
                     ClusterProtocol.ControlBody.Read(context, "storage")
-                    ?? throw new ArgumentException("Missing storage query parameter");
+                    ?? throw new ArgumentException("Missing storage name");
                 Vector3I min = QueryVector(context);
                 int size = int.Parse(
                     context.Request.QueryString["size"] ?? "4",
@@ -4348,7 +4343,7 @@ internal sealed partial class ClusterControlServer
         }
     }
 
-    /// <summary>Parses the comma-separated `clients` query parameter; null or empty means none.</summary>
+    /// <summary>Parses the comma-separated client IDs; null or empty means none.</summary>
     private static ulong[] ParseClients(string value)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -4358,7 +4353,7 @@ internal sealed partial class ClusterControlServer
             .Select(part => ulong.Parse(part.Trim(), CultureInfo.InvariantCulture))
             .ToArray();
         if (clients.Distinct().Count() != clients.Length)
-            throw new ArgumentException("Duplicate client in clients query parameter");
+            throw new ArgumentException("Duplicate client in client list");
         return clients;
     }
 
