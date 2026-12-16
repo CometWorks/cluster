@@ -57,7 +57,9 @@ An admitted swap runs as an operation.
 The freeze lasts from step 1 to step 5. The operation's result lists the time of each phase in ms
 since the freeze (`settledMs`, `finalMs`, `replicatedMs`, `registeredMs`, `servingMs`, `thawedMs`), the
 Final's save id, the number of frames submitted to the link (`queued`) and the number rejected
-(`rejected`). The Gateway paces batches to avoid overflowing the relay's reliable channel. If draining
+(`rejected`, including queue overflow). `coalesced` counts identical snapshot retries and periodic
+full reports represented by an earlier queued frame from the same origin and epoch. Commands,
+chat and delta reports always retain their own queue entries. The Gateway paces batches to avoid overflowing the relay's reliable channel. If draining
 takes more than four seconds it rejects the remaining backlog at the next batch boundary. Even one
 rejection fails the swap. Submission alone cannot prove delivery. Past
 `maxFreezeSeconds` the swap thaws and fails. Once the WA was closed there is no way back to it: the
