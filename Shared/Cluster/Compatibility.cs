@@ -25,11 +25,11 @@ internal static class Compatibility
     internal static readonly Surface[] Surfaces =
     {
         // Join request and reply, heartbeat and the other JSON calls of a node on the registry.
-        new("registry-api", 1, 1, 1),
+        new("registry-api", 2, 1, 2),
         // Gateway to node link: connect key SE-ClusterNodeLink-v2 and the NodeLinkMessage kinds.
         new("node-link", 2, 2, 2),
         // Node control server routes the Gateway and peer nodes call: capture, import, adopt, snapshot.
-        new("node-control", 1, 1, 1),
+        new("node-control", 2, 1, 2),
         // Handover capture frame (HandoverCapture.Format).
         new("handover-capture", 2, 2, 2),
         // Client state inside a handover (ClientHandoverCodec, magic CHV1).

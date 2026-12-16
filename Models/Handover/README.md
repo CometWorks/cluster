@@ -61,7 +61,7 @@ one partition.
 
 | Action | Meaning | Code |
 | --- | --- | --- |
-| `GwBegin` | Record the handover as Begun, ask the source to capture. Which partition moves where and when (balancing, co-location and its load-floor hold, no move of the lobby partition or of a partition whose offline row stands) is left open: any owned partition may move to any Active node | `GatewayRegistry.Begin`, `FencedCapture` |
+| `GwBegin` | Record the handover as Begun, ask the source to capture. Which partition moves where and when (balancing, co-location and its load-floor hold, no move of the lobby partition or of a partition whose offline row stands) is left open: any owned partition may move to any Active node | `GatewayRegistry.Begin`, `CaptureFromSource` |
 | `GwCaptured`, `GwPrepared` | Issue a grant, send prepare-import, then import | `IssueGrant`, `PostGranted`, `ImportWithFallback` |
 | `GwImported`, `GwCommit` | `Activate`, then `Commit`: the row moves to the target at generation + 1 | `GatewayRegistry.Activate`, `Commit` |
 | `GwTargetCommitted`, `GwReleased` | Target commit answered, source release answered, record finalized | `PostCommittedWithRetry`, `FinalizeReconciliation` |
@@ -304,3 +304,21 @@ takes the Gateway-restart path of the trace.
 
 - `ValidateGrant` accepts a handover grant from a new incarnation of the target (see
   Simplifications). Comparing the receiver's epoch with the record's `TargetEpoch` would close it.
+
+### Client state on the control connection
+
+`ControlBody.tla` documents the routing choices in `ControlBody.cfg`.
+`BodyRoutes` specifies which calls carry data in the body. `WorkerRoutes` lists
+the calls dispatched by `ControlBody.DispatchAdoption`. The invariants check
+these settings against the modeled request sizes and routes. They assume the
+configured dispatch happens. The model omits thread scheduling and the order
+in which adoption, commit and discard run on the node.
+
+| Route | Code |
+| --- | --- |
+| `capture`, `import`, `direct-adopt` | `DirectGateway.UnfencedHandover` sends the client ID in the capture body and the compressed prepare, then sends the captured view to the target. |
+| `ready`, `adopt` | `DirectGateway.AdoptWhenReady` and the separate adoption call send the captured view to the target. |
+| `restore-ready`, `restore` | The rollback path sends the same view to the source before thaw. |
+
+The `control-payload` self-test pauses each adoption upload on a loopback
+connection and checks that the listener can answer a second request.

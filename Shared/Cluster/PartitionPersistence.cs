@@ -5297,8 +5297,8 @@ internal sealed partial class PartitionPersistence
     {
         try
         {
-            using HttpResponseMessage response = client
-                .PostAsync(m_gateway + path, null)
+            using HttpResponseMessage response = ClusterProtocol
+                .ControlBody.PostMetadataAsync(client, m_gateway + path)
                 .GetAwaiter()
                 .GetResult();
             return ClusterRuntime.ReadRegistryResponse(response);
@@ -6309,7 +6309,7 @@ internal sealed partial class PartitionPersistence
             }
         );
         using HttpRequestMessage request = new HttpRequestMessage(
-            HttpMethod.Get,
+            location == null ? HttpMethod.Get : HttpMethod.Post,
             endpoint.TrimEnd('/')
                 + "/cluster/save-file?partition="
                 + partition
@@ -6319,8 +6319,9 @@ internal sealed partial class PartitionPersistence
                 + sequence
                 + "&offset="
                 + offset
-                + (location == null ? string.Empty : "&location=" + Uri.EscapeDataString(location))
         );
+        if (location != null)
+            request.Content = new StringContent(location);
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
             "Bearer",
             grant.RootElement.GetProperty("Token").GetString()

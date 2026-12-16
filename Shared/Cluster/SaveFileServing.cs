@@ -50,7 +50,7 @@ public sealed class SaveFileWorker : IDisposable
 
     /// <summary>Whether the request is one this worker serves: a save file read.</summary>
     public static bool Serves(string method, string path) =>
-        method == "GET"
+        method is "GET" or "POST"
         && path.TrimEnd('/').EndsWith("/save-file", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Queues <paramref name="handle"/> when the request is a save file read (true); else the caller handles it inline.</summary>

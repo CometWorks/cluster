@@ -85,7 +85,7 @@ internal static partial class SelfTest
                 );
             }
             Check(
-                !SaveFileWorker.Serves("POST", "/cluster/save-file")
+                SaveFileWorker.Serves("POST", "/cluster/save-file")
                     && !SaveFileWorker.Serves("GET", "/cluster/global-save-file")
                     && SaveFileWorker.Serves("GET", "/cluster/save-file/"),
                 "only a save file read goes to the worker"

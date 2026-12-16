@@ -8,3 +8,4 @@ FixedThreeNodes.cfg        Handover.tla pass                      manual
 FixedTwoTransfers.cfg      Handover.tla pass                      manual
 FixedLiveLarge.cfg         Handover.tla pass                      manual
 FixedLiveTwoTransfers.cfg  Handover.tla pass                      manual
+ControlBody.cfg            ControlBody.tla pass                   ci

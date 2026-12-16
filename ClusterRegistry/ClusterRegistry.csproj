@@ -59,6 +59,7 @@
     <Compile Include="../Shared/Cluster/HttpListenerLengthRequired.cs" Link="Protocol/HttpListenerLengthRequired.cs" />
     <!-- SE-2330: the node control server's request body read that closes a stalled connection, under self-test here. -->
     <Compile Include="../Shared/Cluster/HttpListenerBodyRead.cs" Link="Protocol/HttpListenerBodyRead.cs" />
+    <Compile Include="../Shared/Cluster/ControlBody.cs" Link="Protocol/ControlBody.cs" />
     <!-- SE-796: the world settings hash of node admission, shared with the node's registration. -->
     <Compile Include="../Shared/Cluster/WorldSettingsHash.cs" Link="Protocol/WorldSettingsHash.cs" />
     <!-- SE1-0018: the PluginSdk contract the cluster needs, shared with the plugins' runtime check. -->

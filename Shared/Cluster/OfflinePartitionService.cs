@@ -576,10 +576,8 @@ public static class OfflinePartitionService
                             + "/registry/partitions/offline/load?partition="
                             + partition.ToString(CultureInfo.InvariantCulture)
                             + "&node="
-                            + Uri.EscapeDataString(node ?? string.Empty)
-                            + "&reason="
-                            + Uri.EscapeDataString(reason),
-                        null
+                            + Uri.EscapeDataString(node ?? string.Empty),
+                        new StringContent(reason)
                     )
                     .GetAwaiter()
                     .GetResult();

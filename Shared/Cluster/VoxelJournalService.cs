@@ -2914,16 +2914,17 @@ internal sealed partial class VoxelJournalService
         endpoint ??= RefreshHolder(storage, basis.BaseVersion);
         if (endpoint == null)
             return false;
-        byte[] bytes = m_baseHttp
-            .GetByteArrayAsync(
+        using HttpResponseMessage response = m_baseHttp
+            .PostAsync(
                 endpoint.TrimEnd('/')
-                    + "/cluster/voxel-base-file?storage="
-                    + Uri.EscapeDataString(storage)
-                    + "&version="
-                    + basis.BaseVersion.ToString(CultureInfo.InvariantCulture)
+                    + "/cluster/voxel-base-file?version="
+                    + basis.BaseVersion.ToString(CultureInfo.InvariantCulture),
+                new StringContent(storage)
             )
             .GetAwaiter()
             .GetResult();
+        response.EnsureSuccessStatusCode();
+        byte[] bytes = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
         if (
             bytes.LongLength != basis.SizeBytes
             || !Convert
@@ -3019,8 +3020,8 @@ internal sealed partial class VoxelJournalService
 
     private JsonDocument Post(string path)
     {
-        using HttpResponseMessage response = m_http
-            .PostAsync(m_gateway + path, null)
+        using HttpResponseMessage response = ClusterProtocol
+            .ControlBody.PostMetadataAsync(m_http, m_gateway + path)
             .GetAwaiter()
             .GetResult();
         response.EnsureSuccessStatusCode();
@@ -3452,15 +3453,14 @@ internal sealed partial class VoxelJournalService
             if (max <= 0)
                 break; // the other storages' workers filled the queue meanwhile
             using HttpResponseMessage response = m_http
-                .GetAsync(
+                .PostAsync(
                     endpoint
-                        + "/cluster/voxel-journal?storage="
-                        + Uri.EscapeDataString(storage)
-                        + "&after="
+                        + "/cluster/voxel-journal?after="
                         + cursor.ToString(CultureInfo.InvariantCulture)
                         + "&max="
                         + max.ToString(CultureInfo.InvariantCulture)
-                        + "&z=1&vjr=3"
+                        + "&z=1&vjr=3",
+                    new StringContent(storage)
                 )
                 .GetAwaiter()
                 .GetResult();

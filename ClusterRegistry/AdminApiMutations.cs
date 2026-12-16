@@ -1263,10 +1263,12 @@ internal sealed partial class DirectGateway
             try
             {
                 string url =
-                    ClusterUrl(authority.Control, "chat-send")
-                    + $"?sender={request.Sender}&text={Uri.EscapeDataString(request.Message)}";
+                    ClusterUrl(authority.Control, "chat-send") + $"?sender={request.Sender}";
                 using HttpResponseMessage response = _http.Send(
                     new HttpRequestMessage(HttpMethod.Post, url)
+                    {
+                        Content = new StringContent(request.Message),
+                    }
                 );
                 response.EnsureSuccessStatusCode();
                 _registry!.CompleteAdminOperation(

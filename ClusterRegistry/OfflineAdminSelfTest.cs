@@ -234,6 +234,8 @@ internal static partial class SelfTest
                 }
                 else if (path.EndsWith("/profiles/cache/clear"))
                 {
+                    Assert(c.Request.QueryString["key"] == null);
+                    Assert(ClusterProtocol.ControlBody.Read(c, "key") == "key");
                     Assert(Guid.TryParse(c.Request.QueryString["operation"], out _));
                     Interlocked.Increment(ref clears);
                     string id = c.Request.QueryString["operation"]!;

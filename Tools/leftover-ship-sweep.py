@@ -4,7 +4,7 @@
 A fleet names each pilot's ship after the pilot ('Ion Pilot-N'). Ships of recycled or killed clients stay
 where they stopped and block the corridors the next pilots fly. This sweep reads every node's
 GET /cluster/partitions, picks the grids whose name matches --pattern and whose number is not an active
-pilot, and asks the node that holds each one to remove it (POST /cluster/grid-delete?entityId=&name=).
+pilot, and asks the node that holds each one to remove it (POST /cluster/grid-delete?entityId= with the name in the body).
 The node refuses a grid that has a seated pilot, a player controlling it, mechanical links, a handover in
 progress or an import grace running; refusals are counted, not retried. Grids in offline partitions are
 on no node and are not seen.
@@ -22,7 +22,6 @@ import json
 import os
 import re
 import sys
-import urllib.parse
 import urllib.request
 
 
@@ -44,8 +43,8 @@ def controls(spec: str) -> list:
     return out
 
 
-def call(control: str, path: str, token: str, method: str = "GET") -> dict:
-    request = urllib.request.Request(f"http://{control}/cluster/{path}", method=method)
+def call(control: str, path: str, token: str, data: bytes | None = None) -> dict:
+    request = urllib.request.Request(f"http://{control}/cluster/{path}", data=data)
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -88,9 +87,13 @@ def main() -> int:
                 if not args.delete:
                     deleted.append(member["name"])
                     continue
-                query = urllib.parse.urlencode({"entityId": member["id"], "name": member["name"]})
                 try:
-                    result = call(control, f"grid-delete?{query}", token, "POST")
+                    result = call(
+                        control,
+                        f"grid-delete?entityId={member['id']}",
+                        token,
+                        member["name"].encode(),
+                    )
                 except OSError as error:
                     refused[f"request failed: {error}"] += 1
                     continue

@@ -135,6 +135,16 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   node (base64), and answers `{skins}`, the armor and block skins Steam says are in it. Only for a player the Steam
   frontend admitted; 503 without a Steam frontend, 422 when Steam refuses the blob.
 
+### Registry request bodies
+
+Version 2 of `registry-api` sends save and voxel metadata as
+`application/x-www-form-urlencoded` in the POST body. This covers `location`,
+`homes`, `partitions` and `storage` on registrations, holder changes, amendments,
+deletion acknowledgments and journal watermarks. Scalar routing fields stay in the URL.
+For `POST /registry/saves/cover` send comma-separated partition IDs as plain UTF-8.
+For `POST /registry/partitions/offline/load` send the reason as plain UTF-8.
+Version 1 calls without bodies still read the corresponding query fields.
+
 ### Reporting voxel progress
 
 A regular node sends one `POST /registry/voxel-replicas?node=NODE&epoch=EPOCH` per pass

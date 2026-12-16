@@ -226,6 +226,7 @@ internal static partial class SelfTest
         ("managed-recovery", TestManagedRecovery),
         ("managed-recovery-update", TestManagedRecoveryUpdate),
         ("plugin-sdk-requirement", TestPluginSdkRequirement),
+        ("control-payload", TestControlPayload),
         ("control-body-stall", TestControlBodyStall),
         ("admin-auth", TestAdminAuth),
         ("admin-events", TestAdminEvents),
@@ -403,6 +404,7 @@ internal static partial class SelfTest
         ("handover-balance-readiness-budget", TestHandoverBalanceReadinessBudget),
         ("handover-abort-readopts-on-source", TestHandoverAbortReadoptsOnSource),
         ("handover-late-import", TestHandoverLateImportFenced),
+        ("handover-unfenced", TestUnfencedHandover),
         ("handover-adopt-on-ready", TestHandoverAdoptOnReady),
         ("handover-cut-keeps-client", TestHandoverCutKeepsClient),
         ("handover-persistence-fail-closed", TestHandoverPersistenceFailClosed),
@@ -11495,6 +11497,18 @@ internal static partial class SelfTest
                 // A surface the other side lacks, which this build writes.
                 Assert(ClusterProtocol.Compatibility.Refusal("registry-api=1:1-1") != null);
                 // The contract follows the constants it describes.
+                foreach (string route in new[] { "registry-api", "node-control" })
+                {
+                    Assert(Surface(route).Writes == 2);
+                    Assert(
+                        ClusterProtocol.Compatibility.Refusal(
+                            ClusterProtocol.Compatibility.Own.Replace(
+                                route + "=2:1-2",
+                                route + "=1:1-1"
+                            )
+                        ) != null
+                    );
+                }
                 Assert(Surface("handover-capture").Writes == HandoverCapture.Format);
                 Assert(
                     Surface("plugin-bus").Writes
