@@ -135,3 +135,16 @@ its revision and its first serving heartbeat. The previous slot can park
 during that interval. `accepted` represents acting on the revision in
 `RollBack` or `ConfirmRoll`. Both use `WorldAuthorityRevision`, which
 also supplies the authority's running revision in `RollStatusCore`.
+
+`Reports.tla` follows one origin and subsystem during a freeze.
+`Report` is a full periodic report in `FrozenReports`. Values 1 and
+2 represent distinct wire frames. A repeated value has no effect on
+the reported state. `Command` represents all traffic outside the list,
+including deltas. `Accurate` preserves every command and the latest
+state. `Distinct` rejects repeated identical reports between changes.
+
+`RetentionStart.tla` models scheduling in `DirectGateway.CollectSaveCatalog`.
+`first` is true until the first scheduled pass. `ready` represents
+`GatewayRegistry.ReadyForFirstRetention` and `swapping` samples the
+swap flag at dispatch. A swap can still start during a running pass.
+Manual collection and the retention policy itself are outside this model.
