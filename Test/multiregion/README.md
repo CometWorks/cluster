@@ -87,6 +87,21 @@ three-region run in the bed, from `Test/` on any host whose `host.env` has the s
 CLUSTER_MR_BED_HOSTS=3 CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py --bed netns --delay on P2-REGION-JOIN
 ```
 
+## World Authority swap under load
+
+Run this scenario on its own with two regions and one unpacked package. From `Test/`:
+
+```sh
+CLUSTER_MR_REGIONS=1 CLUSTER_MR_CLIENT_REGION=far .venv/bin/python multiregion/rig.py --bed netns --delay on MIX-WA-STANDBY
+```
+
+The client joins through the far relay. Omit `CLUSTER_MR_CLIENT_REGION` to join at home. The two
+regular nodes issue commands while the standby takes over and the original World Authority takes
+over again. Check both freeze durations, command failures, account balances and client continuity
+in `suite.log`. The rig uses the same package for both roles. The result has `complete: false`
+and cannot qualify a release pair for an online update. This scenario uses Direct Transport and
+cluster-hostd. Quasar promotion and Steam reconnects need separate tests.
+
 ## The delay
 
 On each host the interface towards the other gets a `prio` root qdisc with a fourth band that holds
