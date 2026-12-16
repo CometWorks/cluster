@@ -54,6 +54,8 @@ internal sealed partial class GatewayRegistry
     {
         if (_state.ManagedRotation is { } recycle)
             return AdvanceManagedRecycle(recycle, now);
+        if (MaintenanceId != null)
+            return false;
         double lifetime = RotationSeconds(RotationLifetimeKey, 7200);
         if (lifetime <= 0 || _state.Phase != ClusterPhase.Serving)
             return false;

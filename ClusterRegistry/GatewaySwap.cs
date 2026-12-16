@@ -43,11 +43,9 @@ internal sealed partial class DirectGateway
     {
         var request =
             ReadAdminBody<Admin.GatewaySwapRequest>(context) ?? new Admin.GatewaySwapRequest();
-        // A node's game thread waiting on a World Authority command waits out the freeze, which stays below the 45 s
-        // simulation-stall drain, as for a World Authority swap.
-        if (request.MaxFreezeSeconds is <= 0 or > 40)
+        if (request.MaxFreezeSeconds is <= 0 or > 120)
         {
-            WriteAdminError(context, 400, "invalid_arguments", "maxFreezeSeconds must be 1-40.");
+            WriteAdminError(context, 400, "invalid_arguments", "maxFreezeSeconds must be 1-120.");
             return;
         }
         string? refusal = GatewaySwapRefusal(request);
@@ -81,7 +79,7 @@ internal sealed partial class DirectGateway
                         record,
                         authority,
                         request.Revision,
-                        TimeSpan.FromSeconds(request.MaxFreezeSeconds ?? 30)
+                        TimeSpan.FromSeconds(request.MaxFreezeSeconds ?? 120)
                     )
                 );
         }
@@ -95,6 +93,16 @@ internal sealed partial class DirectGateway
             return "A Gateway swap needs a registry.";
         if (Volatile.Read(ref _swapRunning) != 0 || _globalFrozen)
             return "A World Authority or Gateway swap is already running.";
+        if (PauseRefusal() is { } refusal)
+            return refusal;
+        if (
+            (
+                request.Compatibility != null
+                || request.Revision != null
+                    && request.Revision != _registry.ManagedDeploymentRevision
+            ) && !ClusterProtocol.Compatibility.CanPause(request.Compatibility)
+        )
+            return "The candidate Gateway does not support maintenance pauses.";
         if (request.Revision != null && _registry.ManagedDeploymentRevision == null)
             return "A revision needs a managed deployment.";
         WorldAuthority authority = _registry.WorldAuthority();
@@ -168,12 +176,14 @@ internal sealed partial class DirectGateway
         void Mark(string phase) => phases[phase + "Ms"] = clock.ElapsedMilliseconds.ToString();
         void Await(Func<bool> done, string what)
         {
-            while (!done())
+            while (true)
             {
                 if (clock.Elapsed >= maxFreeze)
                     throw new TimeoutException(
                         $"{what} did not happen within the freeze limit of {maxFreeze.TotalSeconds:F0} s"
                     );
+                if (done())
+                    return;
                 Thread.Sleep(50);
             }
         }
@@ -181,12 +191,16 @@ internal sealed partial class DirectGateway
         bool exiting = false;
         try
         {
+            PauseWorld();
+            Await(ReadyToResume, "All simulation nodes and the authority pausing");
+            Mark("paused");
             Freeze(authority.Generation);
             Console.WriteLine(
                 $"gateway_swap freeze generation={authority.Generation} revision={revision ?? "same"}"
             );
             // The commands at the World Authority are answered first; the heartbeat tells every node to hold.
             Thread.Sleep(1000);
+            Await(ReadyToResume, "All nodes acknowledging the global freeze");
             Mark("settled");
             NodeRegistration wa = _registry!
                 .Nodes()
@@ -199,6 +213,8 @@ internal sealed partial class DirectGateway
                 () =>
                     (save = _registry.GlobalSaves().LastOrDefault()) is { } newest
                     && newest.Node == wa.Node
+                    && newest.Epoch == wa.Epoch
+                    && newest.Generation == authority.Generation
                     && !Equals(newest.SaveId, before),
                 "The World Authority's global save"
             );
@@ -212,6 +228,10 @@ internal sealed partial class DirectGateway
             Mark("replicated");
             // Answers the World Authority held for that save go out before this process does.
             Thread.Sleep(300);
+            if (clock.Elapsed >= maxFreeze)
+                throw new TimeoutException("Maintenance budget expired before the handoff.");
+            if (!ReadyToResume() || _registry.WorldAuthority().Generation != authority.Generation)
+                throw new InvalidOperationException("The paused membership or authority changed.");
             AuthorizedExit(
                 _registry,
                 revision,
@@ -253,9 +273,21 @@ internal sealed partial class DirectGateway
                 if (SwapMarkerPath is { } marker)
                     File.Delete(marker);
             }
-            catch (IOException) { }
-            phases["queued"] = Thaw().ToString();
-            Mark("thawed");
+            catch (IOException error)
+            {
+                Console.Error.WriteLine(error);
+            }
+            if (_registry!.MaintenanceId != null && !SwapLinksBack())
+            {
+                exiting = true;
+                RecoverPause();
+            }
+            else
+            {
+                phases["queued"] = Thaw().ToString();
+                ReleaseWorld();
+                Mark("thawed");
+            }
             Console.Error.WriteLine("gateway_swap failed: " + exception.Message + " " + Line());
             _registry!.FailAdminOperation(
                 record.OperationId,
@@ -322,13 +354,27 @@ internal sealed partial class DirectGateway
 
     /// <summary>
     /// At start, before any node link: a Gateway swap's marker means this process replaces the one that wrote it, so it
-    /// starts frozen and thaws once the World Authority serves and every regular node that ran is linked again, at the
-    /// latest when the freeze limit the swap began with runs out.
+    /// starts frozen and thaws once the World Authority serves and every regular node that ran is linked again,
+    /// even if the maintenance budget expired while the Gateway was away.
     /// </summary>
     private void ResumeGatewaySwap()
     {
-        if (SwapMarkerPath is not { } path || !File.Exists(path) || _registry == null)
+        if (SwapMarkerPath is not { } path || _registry == null)
             return;
+        if (File.Exists(PausePath))
+            _registry.SetMaintenance(
+                Guid.ParseExact(File.ReadAllText(PausePath), "N").ToString("N")
+            );
+        if (!File.Exists(path))
+        {
+            if (_registry.MaintenanceId != null)
+            {
+                Interlocked.Exchange(ref _swapRunning, 1);
+                Freeze(_registry.WorldAuthority().Generation);
+                RecoverPause();
+            }
+            return;
+        }
         GatewaySwapResume? resume;
         try
         {
@@ -336,12 +382,17 @@ internal sealed partial class DirectGateway
         }
         catch (Exception error) when (error is JsonException or IOException)
         {
+            if (_registry.MaintenanceId != null)
+                throw new InvalidDataException(
+                    "Unreadable Gateway swap marker during maintenance",
+                    error
+                );
             Console.Error.WriteLine("gateway_swap marker unreadable, not frozen: " + error.Message);
             File.Delete(path);
             return;
         }
         if (resume == null)
-            return;
+            throw new InvalidDataException("Empty Gateway swap marker");
         Freeze(resume.Generation);
         Interlocked.Exchange(ref _swapRunning, 1);
         Dictionary<string, string> phases = resume.Phases;
@@ -356,10 +407,24 @@ internal sealed partial class DirectGateway
         {
             try
             {
-                while (DateTimeOffset.UtcNow < deadline && !SwapLinksBack())
+                bool warned = false;
+                while (_registry.MaintenanceId != null ? !ReadyToResume() : !SwapLinksBack())
+                {
+                    if (_stop.IsSet)
+                        return;
+                    if (!warned && DateTimeOffset.UtcNow >= deadline)
+                    {
+                        Console.Error.WriteLine(
+                            "gateway_swap overdue, still waiting for healthy node links"
+                        );
+                        warned = true;
+                    }
                     Thread.Sleep(100);
+                }
                 phases["linksBack"] = SwapLinksBack().ToString().ToLowerInvariant();
                 phases["queued"] = Thaw().ToString();
+                File.Delete(path);
+                ReleaseWorld();
                 phases["thawedMs"] = Since().ToString();
                 phases["freezeMs"] = phases["thawedMs"];
                 _lastGatewaySwap = phases;
@@ -370,11 +435,6 @@ internal sealed partial class DirectGateway
             }
             finally
             {
-                try
-                {
-                    File.Delete(path);
-                }
-                catch (IOException) { }
                 Volatile.Write(ref _swapRunning, 0);
             }
         })

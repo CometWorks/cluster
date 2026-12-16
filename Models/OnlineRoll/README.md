@@ -1,5 +1,8 @@
 # OnlineRoll
 
+[Maintenance](../Maintenance/README.md) models the planned pause around WA and Gateway swaps.
+It covers game-thread acknowledgments, the restart marker and the conditions for resuming play.
+
 The online roll of a managed deployment (SE-2095) with its rollback and confirm (SE-2097, PR 326). The regular slots
 move to a candidate one at a time. The World Authority moves by a swap onto the warm standby (SE-2096). The Registry
 admits a node only on a revision it admits. Two revisions: `old`, the deployment's at the start, and `new`, the

@@ -1,5 +1,8 @@
 # WaLedger model
 
+[Maintenance](../Maintenance/README.md) models the planned pause around WA and Gateway swaps.
+It covers game-thread acknowledgments, the restart marker and the conditions for resuming play.
+
 Two modules about what the World Authority (WA) arbitrates for the nodes:
 
 - `WaLedger.tla`: money. One payer account and one payee, the WA's banking handler behind its

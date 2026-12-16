@@ -144,6 +144,9 @@ public static class ClusterRuntime
     private static volatile string m_nodeStateDetail = "";
     public static string NodeState => m_nodeState;
 
+    private static readonly MaintenancePause Maintenance = new();
+    internal static string MaintenanceId => Maintenance.Held;
+
     /// <summary>Reported on every heartbeat so the gateway only targets nodes whose world is loaded (T-0059).</summary>
     public static bool IsServing => m_nodeState == "Serving";
     public static string NodeStateDetail => m_nodeStateDetail;
@@ -733,8 +736,16 @@ public static class ClusterRuntime
         ReplicationTypeTablePatch.Enabled = true;
         MyMultiplayerServerBaseSeams.ClusterAdjustUpdateTime = vanilla =>
             MyTimeSpan.FromMilliseconds(ClusterMilliseconds(vanilla.Milliseconds));
-        MySessionSeams.ClusterAdjustElapsedGameTime = SessionClockPatch.Postfix;
-        MySessionSeams.ClusterHoldSimulation = () => m_persistence?.SimulationHeld() == true;
+        MySessionSeams.ClusterAdjustElapsedGameTime = session =>
+        {
+            if (Maintenance.Held == null)
+                SessionClockPatch.Postfix(session);
+        };
+        MySessionSeams.ClusterHoldSimulation = () =>
+        {
+            bool leaseHeld = m_persistence?.SimulationHeld() == true;
+            return Maintenance.BeforeFrame(MySession.Static?.Ready == true) || leaseHeld;
+        };
         // The control server binds BEFORE registration (Orchestration §4.2): it must stay responsive
         // through any registration failure, so a Failed node is diagnosable from one /cluster/node-state
         // probe instead of from a wedged half-dead process. Routes needing the partition services answer
@@ -1013,6 +1024,8 @@ public static class ClusterRuntime
                     endpoint
                 );
                 RegistryNodeEpoch = registration.RootElement.GetProperty("Epoch").GetInt64();
+                if (registration.RootElement.TryGetProperty("MaintenanceId", out var initialPause))
+                    Maintenance.Request(initialPause.GetString());
                 IdentifySharedStore(RegistryNodeEpoch);
                 HostStore = HostStoreFrom(
                     registration.RootElement,
@@ -1153,6 +1166,8 @@ public static class ClusterRuntime
                             Epoch = epoch,
                             Ownerships = Array.Empty<object>(),
                             Liveness = true,
+                            MaintenanceId = Maintenance.Held,
+                            MaintenancePulse = Maintenance.Pulse,
                             // SE-2509: the frame too, so the Registry's stall clock reads the game thread from any
                             // heartbeat that gets through. Only the persistence heartbeat carried it, and that one
                             // can sit in a request timeout through a link-loss return or miss the one heartbeat
@@ -1283,6 +1298,8 @@ public static class ClusterRuntime
                     && waGateway.ValueKind == JsonValueKind.String
                 )
                     GlobalCommandJournal.GatewaySeen(waGateway.GetString());
+                if (heartbeat.RootElement.TryGetProperty("MaintenanceId", out JsonElement pause))
+                    Maintenance.Request(pause.GetString());
                 // SE-2197: the Registry's link-loss window for this node; its node links hold clients that long.
                 DirectTransportNodeLinkPatch.LinkLossHoldSeconds =
                     heartbeat.RootElement.TryGetProperty(
@@ -1318,7 +1335,10 @@ public static class ClusterRuntime
                 )
                 {
                     if (IsWorldAuthority)
-                        AdvanceAuthorityClock(authorityClock.GetDouble());
+                    {
+                        if (Maintenance.Held == null)
+                            AdvanceAuthorityClock(authorityClock.GetDouble());
+                    }
                     else
                         AcceptClockSample(clockSend, clockReceive, authorityClock.GetDouble());
                 }
@@ -1796,6 +1816,7 @@ public static class ClusterRuntime
         if (
             m_partitions == null
             || m_isWorldAuthority
+            || Maintenance.Held != null
             || IsAuthorityFenced
             || MySession.Static?.Ready != true
         )
@@ -1904,6 +1925,13 @@ public static class ClusterRuntime
             if (IsServing)
                 NodeProcessIdentity.Ready();
             GlobalStateChannel.Update();
+        }
+        if (Maintenance.Held != null && IsServing)
+        {
+            // Keep final captures, recovery, save replication and fencing alive during the hold.
+            m_persistence?.Update();
+            m_worldAuthorityPersistence?.Update();
+            return;
         }
         GpsAuthorityPatch.Update();
         MyPlayerCollectionPatch.Update();

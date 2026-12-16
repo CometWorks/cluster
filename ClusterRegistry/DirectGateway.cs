@@ -1077,7 +1077,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     ReconcileHandovers().GetAwaiter().GetResult();
                 CollectSaveCatalog();
                 _registry?.SweepHandoverBlocks();
-                if (!_automaticSuspended)
+                if (!_automaticSuspended && _registry?.MaintenanceId == null)
                 {
                     ServedNode[] served = ServedNodes();
                     // T-0296 r4: a node that does not answer no longer ends the pass for every other node (CollectReports).
@@ -7655,6 +7655,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 registration["HandoverConfig"] = System.Text.Json.JsonSerializer.SerializeToNode(
                     _registry.HandoverConfig()
                 );
+                registration["MaintenanceId"] = _registry.MaintenanceId ?? string.Empty;
                 WriteJson(context, 200, registration);
                 return;
             }
@@ -8095,6 +8096,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 WaitRotation("pull", pullPartition, true);
                 try
                 {
+                    if (_registry?.MaintenanceId != null)
+                        throw new RegistryBusyException("Maintenance pause in progress");
                     WhenRegistryApplied(
                             pullPartition,
                             () =>
@@ -8343,7 +8346,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.Liveness,
                     request.AccessLobby,
                     request.LobbySpawn,
-                    request.RecoveryClaimsLoading
+                    request.RecoveryClaimsLoading,
+                    request.MaintenanceId,
+                    request.MaintenancePulse
                 );
                 if (request.VoxelBehind is bool voxelBehind)
                     _voxelBehind[node.Node] = voxelBehind;
@@ -8389,6 +8394,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         }
                     }
                 }
+                string? pause = _registry.MaintenanceId;
                 WorldAuthority authority = _registry.WorldAuthority();
                 double? currentAuthorityMilliseconds = null;
                 lock (_authorityClockLock)
@@ -8431,6 +8437,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         Lobby: node.Role == NodeRole.WA ? _registry.LobbyStatus().Anchor : null,
                         LobbyPartition: _registry.LobbyPartition(),
                         GlobalFreeze: _globalFrozen,
+                        MaintenanceId: pause ?? string.Empty,
                         WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
                         GatewayInstance: GatewayInstanceId,
                         LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(node.Host),
@@ -9642,6 +9649,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 WaitRotation("forced", partition, true);
                 try
                 {
+                    if (_registry?.MaintenanceId != null)
+                        throw new RegistryBusyException("Maintenance pause in progress");
                     // T-0354b: a partition a node made a moment ago is refused until its id claim is answered; a requested
                     // move waits that out (bounded) instead of failing, as on df where the claim was answered at once.
                     if (clientless)
@@ -10265,6 +10274,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         await WaitRotationAsync("close", true);
         try
         {
+            if (_registry.MaintenanceId != null)
+                throw new RegistryBusyException("Maintenance pause in progress");
             NodeRegistration source =
                 nodeName == null
                     ? _registry.GetNodeByEndpoint(_options.Backend.ToString())
@@ -16113,7 +16124,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         LobbySpawnReport? LobbySpawn = null,
         ulong[]? RecoveryClaimsLoading = null,
         // SE-2326: the node's voxel replica is behind the World Authority (VoxelJournalService.Behind).
-        bool? VoxelBehind = null
+        bool? VoxelBehind = null,
+        string? MaintenanceId = null,
+        long MaintenancePulse = 0
     );
 
     /// <summary>A game-thread frame over the node's hitch threshold, with the handover phase that held it (§3).</summary>
@@ -16171,7 +16184,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         int RegionFetchShare = 1,
         // SE-2340: the lease the node holds from this answer on (GatewayRegistry.LeaseGuarantee); it holds its
         // simulation shortly before that runs out without another answer. A node never sees it from an older Gateway.
-        long? LeaseMilliseconds = null
+        long? LeaseMilliseconds = null,
+        string? MaintenanceId = null
     );
 
     /// <summary>SE-2326: the last voxel replica state each node reported (VoxelBehind in its heartbeat).</summary>

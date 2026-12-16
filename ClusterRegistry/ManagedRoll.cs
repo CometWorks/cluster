@@ -183,6 +183,8 @@ internal sealed partial class GatewayRegistry
         {
             if (_state.ManagedDeployment is not { } deployment)
                 throw new RegistryConflictException("A roll needs a managed deployment.");
+            if (MaintenanceId != null)
+                throw new RegistryBusyException("Maintenance pause in progress");
             string candidate = request.Candidate?.Trim() ?? "";
             if (candidate.Length is 0 or > 128)
                 throw new ArgumentException("A candidate revision is required.");
