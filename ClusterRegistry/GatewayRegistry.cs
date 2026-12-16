@@ -2198,6 +2198,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 continue;
             // T-0320: a spare on the dead node's host first. With per-host targets a spare from another host would
             // leave that host one serving node over its target (and the planner would drain its oldest to match).
+            // In a regional deployment a remote promotion would return the spare on the
+            // wrong host and leave that region unable to rotate or roll back.
             string? deadHost = HostOfNode(deadNode);
             NodeRegistration? spare =
                 spares.FirstOrDefault(x =>
@@ -2207,7 +2209,13 @@ internal sealed partial class GatewayRegistry : IDisposable
                         deadHost,
                         StringComparison.OrdinalIgnoreCase
                     )
-                ) ?? (NodeControlActive ? null : spares[0]);
+                )
+                ?? (
+                    NodeControlActive
+                    || (_state.ManagedDeployment != null && RegionLinkHosts.Count > 0)
+                        ? null
+                        : spares[0]
+                );
             if (spare == null)
                 continue;
             spares.Remove(spare);
