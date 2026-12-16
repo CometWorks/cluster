@@ -89,7 +89,7 @@ internal static partial class SelfTest
             using var regional = new RollFleet(regionalRoot, split);
             regional.Registry.RegionLinkHosts = new Dictionary<string, double> { ["host-2"] = 60 };
             foreach (string node in regulars)
-                regional.Register(node, current);
+                regional.Register(node, current, "same-machine");
             regional.Registry.RegisterNode(
                 Join("wa", "127.0.0.1:28539", Guid.NewGuid()) with
                 {
@@ -97,6 +97,17 @@ internal static partial class SelfTest
                 }
             );
             regional.Revisions["wa"] = current;
+            Check(
+                regional.Live("r2").Host == "host-2" && regional.Live("s1").Host == "host-1",
+                "a shared machine name must not hide a managed region"
+            );
+            regional.Live("r2").Host = "same-machine";
+            regional.Registry.SetHandoverConfig(
+                new Dictionary<string, string?> { [GatewayRegistry.RollSettleKey] = "2" }
+            );
+            regional.Restart();
+            regional.Registry.RegionLinkHosts = new Dictionary<string, double> { ["host-2"] = 60 };
+            Check(regional.Live("r2").Host == "host-2", "repair pre-upgrade rows at restart");
             Check(
                 !regional.Registry.ReadyForFirstRetention(),
                 "registration alone cannot start scheduled retention"
@@ -485,12 +496,13 @@ internal static partial class SelfTest
         private string Endpoint(string node) =>
             _deployment.Slots.Single(slot => slot.Node == node).Endpoint;
 
-        public NodeRegistration Register(string node, string revision)
+        public NodeRegistration Register(string node, string revision, string? reportedHost = null)
         {
             Revisions[node] = revision;
             return Registry.RegisterNode(
                 Join(node, Endpoint(node), Guid.NewGuid()) with
                 {
+                    Host = reportedHost,
                     ClusterConfigHash = revision,
                 }
             );

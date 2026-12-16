@@ -1225,7 +1225,10 @@ internal sealed partial class GatewayRegistry : IDisposable
             )
             {
                 Spare = _state.SpareNodes.Contains(node),
-                Host = string.IsNullOrWhiteSpace(request.Host) ? controlled?.Host : request.Host,
+                // A managed node may report the OS machine name. Link-loss windows and spares use the slot host.
+                Host =
+                    _state.ManagedDeployment?.Slots.Single(slot => slot.Node == node).Host
+                    ?? (string.IsNullOrWhiteSpace(request.Host) ? controlled?.Host : request.Host),
                 Pid = request.Pid,
                 Compatibility = request.Compatibility,
                 // SE-2445: an epoch that was Dead or is replaced while live keeps being known as such after the
@@ -9307,6 +9310,15 @@ internal sealed partial class GatewayRegistry : IDisposable
         _state.ManagedProofs.Clear();
         foreach (var node in _state.Nodes.Values)
             node.Serving = false;
+        // A Gateway-only restart can retain registrations from before managed hosts were authoritative.
+        if (_state.ManagedDeployment is { } managed)
+            foreach (var slot in managed.Slots)
+                if (
+                    _state.Nodes.TryGetValue(slot.Node, out var registered)
+                    && registered.Endpoint == slot.Endpoint
+                    && registered.Role == slot.Role
+                )
+                    registered.Host = slot.Host;
         if (_state.NextPartitionId == 0)
             _state.NextPartitionId =
                 _state
