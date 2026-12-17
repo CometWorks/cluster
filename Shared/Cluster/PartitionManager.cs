@@ -1703,8 +1703,14 @@ internal sealed class PartitionManager
             .Where(player => player.IsRealPlayer)
             .Select(player =>
             {
-                long entity =
-                    player.Controller?.ControlledEntity?.Entity?.GetTopMostParent()?.EntityId ?? 0;
+                // DIS-0205: the client lives where its body is. A remote control (or a turret taken over from a
+                // terminal) makes the controlled entity another grid, which put the client on that grid's
+                // partition: the body's partition then counted as clientless and could leave the node under the
+                // player, and the remote grid's handover took the session to a node without the body. Seated or
+                // walking, the body's top-most parent is the controlled entity's, so only remote control changes.
+                MyEntity body =
+                    (MyEntity)player.Character ?? player.Controller?.ControlledEntity?.Entity;
+                long entity = body?.GetTopMostParent()?.EntityId ?? 0;
                 owners.TryGetValue(entity, out ulong partition);
                 return new ClientPartition(player.Id.SteamId, partition, entity);
             })

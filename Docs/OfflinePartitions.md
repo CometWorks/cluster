@@ -341,7 +341,9 @@ two seconds, repeat every ten, and report failure at denial/timeout. Default tim
 Permanent replicables, remote controllers and admitted pending wakes count as presence. Reports and
 ownership-fenced heartbeats carry `remoteUsers`. Sweep/offline admission, balancing and clientless
 pulls respect it; conflicting pulls return `remote-use`. Co-location is allowed to end a remote
-session when the spatial invariant requires moving that content. No Plan B client reattachment was
+session when the spatial invariant requires moving that content. A client is placed on its body's
+partition, never on the remote grid it steers, and the source releases a departing remote control
+before the handover closes it, so the client is back in its body (DIS-0205, `P2-WA-RC-HOME`). No Plan B client reattachment was
 introduced.
 
 The existing GPS proxy/point-back fixes on main were retained. An explicit id/GPS connection queues
