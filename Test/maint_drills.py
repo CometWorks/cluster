@@ -505,7 +505,16 @@ def _no_pause(bench, frames: _Frames, label: str) -> None:
 def _close_and_restart(bench, node: str, query: str) -> float:
     cluster = bench.cluster
     started = time.time()
-    cluster.post(f"/close-node?node={node}&{query}", timeout=30)  # the Gateway closes it, as Quasar does
+
+    def close():  # the Gateway closes it, as Quasar does; it refuses while no other node can take its partitions
+        try:
+            return cluster.post(f"/close-node?node={node}&{query}", timeout=30)
+        except ClusterError as error:
+            if "No active replacement" not in str(error):
+                raise
+            return None
+
+    wait_until(close, 300, f"the Gateway to accept closing {node}", interval=5)
     cluster.processes[node].wait(timeout=300)
     cluster.restart_node(node)
     wait_until(lambda: _node_states(bench).get(node) == "Active" or None, 600, f"{node} back", interval=2)
