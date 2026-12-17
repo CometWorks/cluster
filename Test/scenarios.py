@@ -550,8 +550,11 @@ def p1_chr_silent(bench) -> None:
 
     repair = bench.cluster.node(node, f"/reassert-control?client={CLIENT_ID}", "POST")
     bench.record("break", repair)
-    view = wait_until(lambda: (v := api.get_view()) if not v.get("controlledEntityId") else None, 30,
-                      "the client to lose its control assignment")
+    def lost() -> dict | None:
+        view = api.get_view()
+        return view if not view.get("controlledEntityId") else None
+
+    view = wait_until(lost, 30, "the client to lose its control assignment")
     bench.record("stuck-view", view)
     bench.check("the client is stuck controlling nothing", not view.get("controlledEntityId"), json.dumps(view))
 
