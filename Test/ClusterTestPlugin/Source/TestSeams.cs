@@ -5,9 +5,7 @@ using System.Threading;
 using System.Xml.Linq;
 using ClusterPlugin;
 using Sandbox;
-using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
-using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
 using VRage.Game;
 using VRage.Game.Entity;
@@ -183,36 +181,21 @@ internal static class TestSeams
         return new { client, brokenForSeconds = seconds };
     }
 
+    private static ulong m_silentClient;
+    private static double m_silentUntil;
+
     /// <summary>
-    /// P1-CHR-SILENT (SE-2836): tell one client that its body now belongs to a player that does not exist. The
-    /// client's handler of that vanilla control-change message drops its own control-map entry for the body
-    /// and adds none, so the client reports controlling nothing and falls back to the spectator camera, while
-    /// the server still holds the body and its map: the state the DIS-0205 players were stranded in.
-    /// (OnControlReleased would be closer to the DIS-0205 release, but it is a [Server] event: raised here it
-    /// runs on the node and never reaches the client.)
+    /// P1-CHR-SILENT (SE-2836): record one client's state packets as naming nothing it controls for the given
+    /// seconds, the state a client stuck in the spectator camera sends, while its body, controller and the
+    /// server's control map stay healthy.
     /// </summary>
-    public static object ReleaseClientControl(ulong client)
+    public static object ForceClientSilent(ulong client, double seconds)
     {
-        if (
-            MySession.Static?.Players == null
-            || !MySession.Static.Players.TryGetPlayerBySteamId(client, out MyPlayer player)
-            || player.Controller?.ControlledEntity?.Entity is not MyEntity held
-        )
-            return new { client, released = false };
-        MyMultiplayer.RaiseStaticEvent(
-            (IMyEventOwner s) => MyPlayerCollection.OnControlChangedSuccess,
-            1UL,
-            0,
-            held.EntityId,
-            false,
-            new EndpointId(client)
-        );
-        return new
-        {
-            client,
-            released = true,
-            entityId = held.EntityId,
-        };
+        m_silentClient = client;
+        m_silentUntil = ClusterRuntime.LocalMilliseconds + seconds * 1000;
+        ClusterSeams.ForceClientSilent = id =>
+            id == m_silentClient && ClusterRuntime.LocalMilliseconds < m_silentUntil;
+        return new { client, silentForSeconds = seconds };
     }
 
     private static bool IsRebindBroken(ulong client) =>

@@ -75,6 +75,8 @@ public static class MyClientStateSeams
                 : controllingPlayer.Client.SteamUserId != self.EndpointId.Id.Value
                     ? "steam-mismatch"
                 : "applied";
+            if (ClusterSeams.ForceClientSilent?.Invoke(self.EndpointId.Id.Value) == true)
+                Of(self).Gate = "unresolved";
         }
         return controllingPlayer;
     }

@@ -50,6 +50,13 @@ public static class ClusterSeams
     public static volatile Func<ulong, bool> SuppressControlRebind;
 
     /// <summary>
+    /// P1-CHR-SILENT (SE-2836): answers true for a client whose state packets must be recorded as naming no entity
+    /// the server agrees it controls, the stuck-in-spectator state, so the control watchdog's client half can be
+    /// proven to reconnect it. Read once per state packet. Null or false in production.
+    /// </summary>
+    public static volatile Func<ulong, bool> ForceClientSilent;
+
+    /// <summary>
     /// #1270: runs on the World Authority's global-save thread after a save is written and before it is registered
     /// (generation, sequence). A bench that blocks here holds the save, and every answer waiting for it, out of the
     /// catalogue for as long as it wants, so a World Authority can be killed inside that window.
