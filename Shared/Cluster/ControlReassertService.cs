@@ -1,10 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using Sandbox.Engine.Multiplayer;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
 using VRage.Game.Entity;
+using VRage.Game.ModAPI;
+using VRage.Network;
 using VRage.Utils;
 
 namespace ClusterPlugin;
@@ -77,9 +83,26 @@ public static class ControlReassertService
     );
     private static readonly List<string> Alarms = new List<string>();
 
+    /// <summary>SE-2836: per client, the last verdict of the client-silent check, for <see cref="LivenessStatus"/>.</summary>
+    private static readonly Dictionary<ulong, string> SilentVerdict =
+        new Dictionary<ulong, string>();
+
+    /// <summary>SE-2836: since when each client has reported controlling nothing, and whether it was told.</summary>
+    private static readonly Dictionary<ulong, (double Since, bool Told)> SilentSince =
+        new Dictionary<ulong, (double Since, bool Told)>();
+
     public static object LivenessStatus()
     {
-        return new { unhealthy = UnhealthySince.Keys.ToArray(), alarms = Alarms.ToArray() };
+        return new
+        {
+            unhealthy = UnhealthySince.Keys.ToArray(),
+            alarms = Alarms.ToArray(),
+            // SE-2836: per client, the last verdict of the client-silent check: "silent ..." or why it does not apply.
+            clientSilent = SilentVerdict.ToDictionary(
+                pair => pair.Key.ToString(CultureInfo.InvariantCulture),
+                pair => pair.Value
+            ),
+        };
     }
 
     private sealed class Pending
@@ -243,6 +266,7 @@ public static class ControlReassertService
             if (ClusterRuntime.IsFrozen(root.EntityId))
             {
                 UnhealthySince.Remove(player.Id.SteamId);
+                SilentSince.Remove(player.Id.SteamId);
                 continue;
             }
             bool healthy =
@@ -253,8 +277,10 @@ public static class ControlReassertService
             if (healthy)
             {
                 UnhealthySince.Remove(player.Id.SteamId);
+                CheckClientSilent(player, held, now);
                 continue;
             }
+            SilentSince.Remove(player.Id.SteamId);
             if (!UnhealthySince.TryGetValue(player.Id.SteamId, out double since))
             {
                 UnhealthySince[player.Id.SteamId] = now;
@@ -269,7 +295,87 @@ public static class ControlReassertService
             ulong gone in UnhealthySince.Keys.Where(client => !seen.Contains(client)).ToArray()
         )
             UnhealthySince.Remove(gone);
+        foreach (ulong gone in SilentSince.Keys.Where(client => !seen.Contains(client)).ToArray())
+            SilentSince.Remove(gone);
+        foreach (ulong gone in SilentVerdict.Keys.Where(client => !seen.Contains(client)).ToArray())
+            SilentVerdict.Remove(gone);
     }
+
+    /// <summary>
+    /// SE-2836: the client half of control liveness. Everything server-side is healthy, but the client's own
+    /// state packets keep claiming no entity the server agrees it controls (<c>ClusterLastGate</c> is not
+    /// "applied"): it lost its control assignment and sits in the spectator camera, able to look around and
+    /// unable to play, until the player reconnects by hand (DIS-0205, SE-2801). Vanilla stops reporting control
+    /// only for a client with creative rights in its spectator camera, so a player without them who reports
+    /// nothing is stuck, not spectating. After half the window the player is told; at the window, reconnected.
+    /// </summary>
+    private static void CheckClientSilent(MyPlayer player, MyEntity held, double now)
+    {
+        ulong client = player.Id.SteamId;
+        double window = ClusterConfig.GetInt("control.clientSilentSeconds") * 1000.0;
+        MyClientState state =
+            (MyMultiplayer.Static?.ReplicationLayer as MyReplicationServer)?.GetClientData(
+                new Endpoint(new EndpointId(client), 0)
+            ) as MyClientState;
+        string skip =
+            window <= 0 ? "off"
+            : MySession.Static.Settings.EnableSpectator ? "spectator-enabled"
+            : HasCreativeRights(client) ? "creative-rights"
+            : held is MyCharacter { IsDead: true } ? "dead"
+            // An adopt still settling has its own re-assert in flight.
+            : Queue.Any(pending => pending.Client == client) ? "reassert-pending"
+            // Packets still arrive (the transport's own timeouts cover a client that went quiet) ...
+            : state == null || state.ClusterLastReadFrame < 0 ? "no-client-state"
+            : MySession.Static.GameplayFrameCounter - state.ClusterLastReadFrame >= 60
+                ? "no-recent-packets"
+            // ... and none of them names what the server says the client controls.
+            : state.ClusterLastGate == "applied" ? "applied"
+            : null;
+        SilentVerdict[client] = skip ?? "silent gate=" + state.ClusterLastGate;
+        if (skip != null)
+        {
+            SilentSince.Remove(client);
+            return;
+        }
+        if (!SilentSince.TryGetValue(client, out (double Since, bool Told) entry))
+        {
+            SilentSince[client] = (now, false);
+            return;
+        }
+        if (!entry.Told && now - entry.Since >= window / 2)
+        {
+            SilentSince[client] = (entry.Since, true);
+            MyVisualScriptLogicProvider.ShowNotification(
+                "Your game lost track of your character. Reconnecting you in a few seconds...",
+                (int)(window / 2) + 2000,
+                "Red",
+                player.Identity.IdentityId
+            );
+            MyLog.Default?.WriteLine(
+                $"[ClusterPlugin] control_client_silent client={client} entity={held.EntityId} gate={state.ClusterLastGate} action=notified"
+            );
+            return;
+        }
+        if (now - entry.Since < window)
+            return;
+        SilentSince.Remove(client);
+        ForceReconnect(
+            client,
+            held.EntityId,
+            "client-controls-nothing gate=" + state.ClusterLastGate
+        );
+    }
+
+    /// <summary>
+    /// HasPlayerCreativeRights from the promotions the world grants. Vanilla's own answer is Owner for every player
+    /// when OnlineMode is OFFLINE, as on the headless test cluster, which would exempt everyone there.
+    /// </summary>
+    private static bool HasCreativeRights(ulong client) =>
+        MySession.Static.CreativeMode
+        || (
+            MySession.Static.PromotedUsers.TryGetValue(client, out MyPromoteLevel level)
+            && level >= MyPromoteLevel.SpaceMaster
+        );
 
     /// <summary>
     /// The §6.6 fallback: put the client through the normal join flow, which rebinds control the vanilla
@@ -279,10 +385,10 @@ public static class ControlReassertService
     /// The Gateway's kick verb already IS a forced reconnect through the join flow, so this reuses it
     /// rather than inventing a second path a node can use to move a client.
     /// </remarks>
-    private static void ForceReconnect(ulong client, long entityId)
+    private static void ForceReconnect(ulong client, long entityId, string why = "server")
     {
         string alarm =
-            $"control_liveness_failed client={client} entity={entityId} action=forced-reconnect";
+            $"control_liveness_failed client={client} entity={entityId} why={why} action=forced-reconnect";
         MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] ALARM " + alarm);
         Alarms.Add(alarm);
         if (Alarms.Count > 256)

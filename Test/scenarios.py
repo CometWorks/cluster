@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime
 import json
 import math
+import os
 import subprocess
 import sys
 import time
@@ -22,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from cluster import ClusterError, wait_until  # noqa: E402
 from scenarios_core import _lines  # noqa: E402
+from bench import survival_template  # noqa: E402
 from scenarios_offline import _put_config  # noqa: E402
 
 CLIENT_ID = 1234567890
@@ -526,6 +528,67 @@ def p1_chr_03(bench) -> None:
     bench.standing_audits(bench.quiesce(), "after the forced reconnect")
     bench.screenshot(CLIENT_ID, "01-after-forced-reconnect")
     bench.exercised(brokenOn=node, rejoin="vanilla join path after the kick")
+
+
+def p1_chr_silent(bench) -> None:
+    """SE-2836: a client that controls nothing while the server holds its live body is reconnected.
+
+    The test plugin makes the node record one client's state packets as naming nothing it controls, the
+    packets a client stuck in the spectator camera sends (DIS-0205, SE-2801), while its body, controller and
+    the server's control map stay healthy. Within control.clientSilentSeconds (default 10) the player is
+    told, then put through a reconnect. CLUSTER_TEST_CLIENT_SILENT_SECONDS sets the knob first; 0 is the
+    red run, the trigger switched off."""
+    knob = os.environ.get("CLUSTER_TEST_CLIENT_SILENT_SECONDS")
+    # Survival: in the Creative bench world every player has creative rights and may use spectator, which the
+    # trigger leaves alone.
+    bench.cluster.config.world_template = survival_template(bench)
+    bench.start_cluster()
+    if knob is not None:
+        bench.cluster.handover_config({"control.clientSilentSeconds": knob})
+    bench.start_client(CLIENT_ID)
+    bench.wait_spawned(CLIENT_ID)
+    node = _node_of_entity(bench, bench._server_character(CLIENT_ID))
+
+    def silent_alarms() -> list[str]:
+        return [line for line in bench.cluster.node(node, "/control-liveness")["alarms"]
+                if str(CLIENT_ID) in line and "client-controls-nothing" in line]
+
+    bench.assert_move_probe(CLIENT_ID, "positive-control", legs=("jetpack",))
+
+    # Negative control: two windows of a healthy, idle client raise nothing.
+    time.sleep(20)
+    bench.check("a healthy client raises no client-silent alarm", not silent_alarms(), str(silent_alarms()))
+
+    bench.record("break", bench.cluster.node(node, f"/debug/force-client-silent?client={CLIENT_ID}&seconds=40", "POST"))
+
+    def stuck() -> dict | None:
+        # The node's census: the server still maps the body to the player, the packets name nothing.
+        for row in bench.cluster.node(node, "/characters")["characters"]:
+            if row.get("controllingSteamId") == CLIENT_ID and "gate=unresolved" in str(row.get("clientGate")):
+                return row
+        return None
+
+    row = wait_until(stuck, 30, "the client's packets to name nothing it controls")
+    bench.record("stuck-census", row)
+    bench.check("the server holds the body while the client's packets name nothing", row is not None, json.dumps(row))
+
+    try:
+        alarm = wait_until(lambda: next(iter(silent_alarms()), None), 60, "the client-silent alarm")
+    finally:
+        bench.record("liveness", bench.cluster.node(node, "/control-liveness"))
+    bench.record("alarm", alarm)
+    bench.check("the stuck client gets a forced reconnect", "forced-reconnect" in (alarm or ""), str(alarm))
+    bench.check("the player was told before the reconnect",
+                bool(_lines(bench, node, rf"control_client_silent client={CLIENT_ID} .*action=notified")))
+    dropped = wait_until(lambda: True if not _session(bench, CLIENT_ID) else None, 180,
+                         "the forced reconnect to drop the Gateway session")
+    bench.check("the forced reconnect drops the stuck client's session", bool(dropped))
+
+    bench.kill_client(CLIENT_ID)
+    bench.apis.pop(CLIENT_ID, None)
+    bench.start_client(CLIENT_ID, label="rejoin")
+    bench.wait_spawned(CLIENT_ID)
+    bench.assert_move_probe(CLIENT_ID, "after-client-silent-reconnect", legs=("jetpack",))
 
 
 def _leave(bench, client_id: int, timeout: float = 180) -> None:
@@ -1627,6 +1690,7 @@ SCENARIOS = {
     "P1-CHR-01": (p1_chr_01, "login/reconnect never duplicates a character", "3"),
     "P1-CHR-02": (p1_chr_02, "on-foot cross-node handover: no dup, settings intact, controls live", "3"),
     "P1-CHR-03": (p1_chr_03, "control-liveness fallback", "4"),
+    "P1-CHR-SILENT": (p1_chr_silent, "SE-2836: a client controlling nothing is reconnected", "4"),
     "P1-CHR-04": (p1_chr_04, "cross-node transition corner-case matrix", "3/4"),
     "P1-BAL-01": (p1_bal_01, "automatic balancing exists and converges", "3"),
     "P1-BAL-RATIO": (p1_bal_ratio, "a single sim-ratio dip moves nothing, a lasting overload does", "3"),

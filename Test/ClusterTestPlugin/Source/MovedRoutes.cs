@@ -3591,6 +3591,32 @@ internal static class MovedRoutes
                 return;
             }
         );
+        // P1-CHR-SILENT: make one client's packets read as controlling nothing, server side of control intact.
+        TestRoutes.Add(
+            "POST",
+            "/debug/force-client-silent",
+            (context, path) =>
+            {
+                ulong silentClient = ulong.Parse(
+                    context.Request.QueryString["client"]
+                        ?? throw new ArgumentException("Missing client query parameter"),
+                    CultureInfo.InvariantCulture
+                );
+                double silentSeconds = double.TryParse(
+                    context.Request.QueryString["seconds"],
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double parsed
+                )
+                    ? parsed
+                    : 60;
+                string result = Invoke(() =>
+                    JsonSerializer.Serialize(ForceClientSilent(silentClient, silentSeconds))
+                );
+                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
+                return;
+            }
+        );
         // -- moved routes end --
     }
 

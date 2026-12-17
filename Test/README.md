@@ -126,7 +126,7 @@ Nothing here names a host, a user or a path outside the repository: everything h
 | `clients.py` | headless Pulsar client launcher (own HOME per client, Remote API port per client) |
 | `testplugin.py`, `ClusterTestPlugin/` | test utility plugin: test-only node control routes, built per package |
 | `scenarios_core.py` | Phase 1 core: control run, manual, clientless and fly-through handovers, automatic co-location |
-| `scenarios.py`, `scenarios_ext.py` | membership, characters, balancing, recovery, security, Gateway self-tests; admin time of day (P3-SUN-01) and a dragged time-of-day slider, from the client and as bursts of values on the node (SE-1596, P3-SUN-DRAG) |
+| `scenarios.py`, `scenarios_ext.py` | membership, characters (a client stuck controlling nothing is told and reconnected, SE-2836, P1-CHR-SILENT; with CLUSTER_TEST_CLIENT_SILENT_SECONDS=0 the red run), balancing, recovery, security, Gateway self-tests; admin time of day (P3-SUN-01) and a dragged time-of-day slider, from the client and as bursts of values on the node (SE-1596, P3-SUN-DRAG) |
 | `scenarios_admin.py` | admin API parity, scoped tokens, durable operations (a self-hosted Gateway, no nodes) |
 | `scenarios_player.py` | player settings across a node rotation and a relog |
 | `scenarios_recovery.py` | drain, rotation, node-kill recovery, bounded rollback, save round-trip fidelity, a hung node's stacks before its exit watchdog (SE-883, P2-HANG-01), a MyStringHash collision that throws instead of hanging the game thread with DotNetCompat's fix (SE-1606, P1-STRHASH-01) |
@@ -275,9 +275,10 @@ live nodes (`AntennaGraphService.SetAntennaEnabled`).
 
 Hooks that are not routes reach the product through a **seam**: a static field of
 `Shared/Cluster/Seams/ClusterSeams.cs` that only this plugin sets, inert while it is null, in the
-convention of the game seams next to it. There are three (T-0171): `CorruptImportedDocument`
+convention of the game seams next to it. There are four (T-0171, SE-2836): `CorruptImportedDocument`
 (P3-HND-03 perturbs the import round-trip gate), `SuppressControlRebind` (P1-CHR-03 breaks one
-client's controller rebinding) and `OnServicesInstalled` (a latched session-init callback, which is where
+client's controller rebinding), `ForceClientSilent` (P1-CHR-SILENT makes one client's state packets name
+nothing it controls) and `OnServicesInstalled` (a latched session-init callback, which is where
 `ModChannelTestHarness` registers the handler a mod would register). Their state lives in
 `Source/TestSeams.cs`; the product side is a null check on a path that already exists. Add a seam
 only when the behaviour cannot be a moved route, and never one that makes the product do test-only

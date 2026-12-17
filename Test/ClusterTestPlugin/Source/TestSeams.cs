@@ -181,6 +181,23 @@ internal static class TestSeams
         return new { client, brokenForSeconds = seconds };
     }
 
+    private static ulong m_silentClient;
+    private static double m_silentUntil;
+
+    /// <summary>
+    /// P1-CHR-SILENT (SE-2836): record one client's state packets as naming nothing it controls for the given
+    /// seconds, the state a client stuck in the spectator camera sends, while its body, controller and the
+    /// server's control map stay healthy.
+    /// </summary>
+    public static object ForceClientSilent(ulong client, double seconds)
+    {
+        m_silentClient = client;
+        m_silentUntil = ClusterRuntime.LocalMilliseconds + seconds * 1000;
+        ClusterSeams.ForceClientSilent = id =>
+            id == m_silentClient && ClusterRuntime.LocalMilliseconds < m_silentUntil;
+        return new { client, silentForSeconds = seconds };
+    }
+
     private static bool IsRebindBroken(ulong client) =>
         client == m_breakClient && ClusterRuntime.LocalMilliseconds < m_breakUntil;
 }
