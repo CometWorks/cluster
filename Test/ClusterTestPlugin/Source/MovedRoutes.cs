@@ -3591,6 +3591,24 @@ internal static class MovedRoutes
                 return;
             }
         );
+        // P1-CHR-SILENT: strand one client in the spectator camera with the server's side of control intact.
+        TestRoutes.Add(
+            "POST",
+            "/debug/release-client-control",
+            (context, path) =>
+            {
+                ulong releaseClient = ulong.Parse(
+                    context.Request.QueryString["client"]
+                        ?? throw new ArgumentException("Missing client query parameter"),
+                    CultureInfo.InvariantCulture
+                );
+                string result = Invoke(() =>
+                    JsonSerializer.Serialize(ReleaseClientControl(releaseClient))
+                );
+                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
+                return;
+            }
+        );
         // -- moved routes end --
     }
 

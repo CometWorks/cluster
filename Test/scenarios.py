@@ -531,12 +531,12 @@ def p1_chr_03(bench) -> None:
 def p1_chr_silent(bench) -> None:
     """SE-2836: a client that controls nothing while the server holds its live body is reconnected.
 
-    The node's manual control re-assert is destructive to a healthy client (it deletes the client's own
-    control-map entry, ControlReassertService.RepairClient), so it puts a real client into the stuck state
-    of DIS-0205 and SE-2801: the spectator camera, every server-side field healthy. Within
+    The test plugin sends the client the vanilla release of its own body, the stray release that stranded
+    the DIS-0205 players, which puts a real client into their stuck state: the spectator camera, every
+    server-side field healthy. Within
     control.clientSilentSeconds (default 10) the player is told, then put through a reconnect."""
     bench.start_cluster()
-    api = bench.start_client(CLIENT_ID)
+    bench.start_client(CLIENT_ID)
     bench.wait_spawned(CLIENT_ID)
     node = _node_of_entity(bench, bench._server_character(CLIENT_ID))
 
@@ -548,15 +548,20 @@ def p1_chr_silent(bench) -> None:
     time.sleep(20)
     bench.check("a healthy client raises no client-silent alarm", not silent_alarms(), str(silent_alarms()))
 
-    repair = bench.cluster.node(node, f"/reassert-control?client={CLIENT_ID}", "POST")
-    bench.record("break", repair)
-    def lost() -> dict | None:
-        view = api.get_view()
-        return view if not view.get("controlledEntityId") else None
+    release = bench.cluster.node(node, f"/debug/release-client-control?client={CLIENT_ID}", "POST")
+    bench.record("break", release)
+    bench.check("the test release reached the client's body", release.get("released") is True, json.dumps(release))
+    def stuck() -> dict | None:
+        # The node's census: the server still maps the body to the player, the client reports nothing.
+        for row in bench.cluster.node(node, "/characters")["characters"]:
+            if row.get("controllingSteamId") == CLIENT_ID and row.get("clientControl") == "none":
+                return row
+        return None
 
-    view = wait_until(lost, 30, "the client to lose its control assignment")
-    bench.record("stuck-view", view)
-    bench.check("the client is stuck controlling nothing", not view.get("controlledEntityId"), json.dumps(view))
+    row = wait_until(stuck, 30, "the client to report controlling nothing")
+    bench.record("stuck-census", row)
+    bench.check("the client reports controlling nothing while the server holds its body", row is not None,
+                json.dumps(row))
 
     alarm = wait_until(lambda: next(iter(silent_alarms()), None), 60, "the client-silent alarm")
     bench.record("alarm", alarm)

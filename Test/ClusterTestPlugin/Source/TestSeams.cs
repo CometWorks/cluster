@@ -5,7 +5,9 @@ using System.Threading;
 using System.Xml.Linq;
 using ClusterPlugin;
 using Sandbox;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
 using VRage.Game;
 using VRage.Game.Entity;
@@ -179,6 +181,33 @@ internal static class TestSeams
         )
             MySession.Static.Players.ClusterForgetControlledEntity(held);
         return new { client, brokenForSeconds = seconds };
+    }
+
+    /// <summary>
+    /// P1-CHR-SILENT (SE-2836): send one client the vanilla release of the body it controls, the message a
+    /// remote control's release broadcasts. Its handler removes the client's own control-map entry, so the
+    /// client reports controlling nothing and falls back to the spectator camera, while the server still holds
+    /// the body and its map. The same stray release stranded the DIS-0205 players.
+    /// </summary>
+    public static object ReleaseClientControl(ulong client)
+    {
+        if (
+            MySession.Static?.Players == null
+            || !MySession.Static.Players.TryGetPlayerBySteamId(client, out MyPlayer player)
+            || player.Controller?.ControlledEntity?.Entity is not MyEntity held
+        )
+            return new { client, released = false };
+        MyMultiplayer.RaiseStaticEvent(
+            (IMyEventOwner s) => MyPlayerCollection.OnControlReleased,
+            held.EntityId,
+            new EndpointId(client)
+        );
+        return new
+        {
+            client,
+            released = true,
+            entityId = held.EntityId,
+        };
     }
 
     private static bool IsRebindBroken(ulong client) =>
