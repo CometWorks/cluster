@@ -47,4 +47,4 @@ With the barrier counting every slot, as before SE-2830, TLC finds no such viola
 
 Run `Models/check.sh Maintenance --all`. On Linux (2026-12-17) all seven runs ended as expected with three
 participants: Gateway 267 distinct states, Authority 966, Spare 2444, SpareGateway 670, Idle 2122,
-IdleGateway 573, and SpareCut found its violation after 253.
+IdleGateway 573, and SpareCut finds its violation within a few hundred.
