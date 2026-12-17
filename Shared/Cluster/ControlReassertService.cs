@@ -83,9 +83,11 @@ public static class ControlReassertService
     );
     private static readonly List<string> Alarms = new List<string>();
 
-    /// <summary>SE-2836: since when each client has reported controlling nothing, and whether it was told.</summary>
+    /// <summary>SE-2836: per client, the last verdict of the client-silent check, for <see cref="LivenessStatus"/>.</summary>
     private static readonly Dictionary<ulong, string> SilentVerdict =
         new Dictionary<ulong, string>();
+
+    /// <summary>SE-2836: since when each client has reported controlling nothing, and whether it was told.</summary>
     private static readonly Dictionary<ulong, (double Since, bool Told)> SilentSince =
         new Dictionary<ulong, (double Since, bool Told)>();
 

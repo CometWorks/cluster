@@ -59,7 +59,8 @@ public static class MyClientStateSeams
 
     /// <summary>
     /// Transpiler target: stands in for the single <c>GetControllingPlayer</c> call inside Read, so the gate
-    /// verdict is recorded from exactly the values vanilla decides on. Vanilla behaviour is unchanged.
+    /// verdict is recorded from exactly the values vanilla decides on. Vanilla behaviour is unchanged; only the
+    /// recorded verdict can be overridden, by the P1-CHR-SILENT test seam <see cref="ClusterSeams.ForceClientSilent"/>.
     /// </summary>
     public static MyPlayer GateControllingPlayer(
         MyPlayerCollection players,
