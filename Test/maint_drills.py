@@ -505,7 +505,7 @@ def _no_pause(bench, frames: _Frames, label: str) -> None:
 def _close_and_restart(bench, node: str, query: str) -> float:
     cluster = bench.cluster
     started = time.time()
-    cluster.node(node, f"/close-node?{query}", "POST", timeout=30)
+    cluster.post(f"/close-node?node={node}&{query}", timeout=30)  # the Gateway closes it, as Quasar does
     cluster.processes[node].wait(timeout=300)
     cluster.restart_node(node)
     wait_until(lambda: _node_states(bench).get(node) == "Active" or None, 600, f"{node} back", interval=2)
@@ -619,9 +619,11 @@ def repl_delay(bench) -> None:
     phases = (result or {}).get("result") or {}
     bench.record("drill-repl-delay", {"operation": result, "states": states, "frames": frames.rows})
     bench.check("repl-delay: the swap succeeded", (result or {}).get("state") == "Succeeded", json.dumps(result)[:300])
-    replicated = int(phases.get("replicatedMs", 0)) - int(phases.get("finalMs", 0))
+    # The copy starts once the Final is written, before the Registry records the WA Empty (finalMs): count from
+    # the close.
+    replicated = int(phases.get("replicatedMs", 0)) - int(phases.get("askedMs", 0))
     bench.check(
-        f"repl-delay: the swap waited for the late copy (replicated {replicated} ms after the Final)",
+        f"repl-delay: the swap waited for the late copy (replicated {replicated} ms after the close)",
         replicated >= (REPLICA_DELAY_S - 5) * 1000,
         json.dumps(phases),
     )
