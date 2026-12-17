@@ -9,6 +9,7 @@ using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
 using VRage.Game.Entity;
+using VRage.Game.ModAPI;
 using VRage.Network;
 using VRage.Utils;
 
@@ -317,7 +318,7 @@ public static class ControlReassertService
         string skip =
             window <= 0 ? "off"
             : MySession.Static.Settings.EnableSpectator ? "spectator-enabled"
-            : MySession.Static.HasPlayerCreativeRights(client) ? "creative-rights"
+            : HasCreativeRights(client) ? "creative-rights"
             : held is MyCharacter { IsDead: true } ? "dead"
             // An adopt still settling has its own re-assert in flight.
             : Queue.Any(pending => pending.Client == client) ? "reassert-pending"
@@ -362,6 +363,17 @@ public static class ControlReassertService
             "client-controls-nothing gate=" + state.ClusterLastGate
         );
     }
+
+    /// <summary>
+    /// HasPlayerCreativeRights from the promotions the world grants. Vanilla's own answer is Owner for every player
+    /// when OnlineMode is OFFLINE, as on the headless test cluster, which would exempt everyone there.
+    /// </summary>
+    private static bool HasCreativeRights(ulong client) =>
+        MySession.Static.CreativeMode
+        || (
+            MySession.Static.PromotedUsers.TryGetValue(client, out MyPromoteLevel level)
+            && level >= MyPromoteLevel.SpaceMaster
+        );
 
     /// <summary>
     /// The §6.6 fallback: put the client through the normal join flow, which rebinds control the vanilla
