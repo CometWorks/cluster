@@ -1,6 +1,6 @@
 ---------------------------- MODULE Maintenance ----------------------------
 EXTENDS Naturals
-CONSTANTS Nodes, Gateway, WaitAcks, CheckStandby
+CONSTANTS Nodes, Gateway
 VARIABLES phase, held, ack, marker, serving, up, changed, frozen, blocked, drained,
           standby, asked, lost, blind
 v == <<phase, held, ack, marker, serving, up, changed, frozen, blocked, drained, standby, asked, lost, blind>>
@@ -12,9 +12,8 @@ Init == /\ phase = "prepare" /\ held = {} /\ ack = {} /\ marker = TRUE
         /\ frozen = FALSE /\ blocked = {} /\ drained = FALSE
         /\ standby = ~Gateway /\ asked = FALSE /\ lost = FALSE /\ blind = FALSE
 
-\* A game thread blocked on a frozen command acknowledges from its wait only with WaitAcks.
+\* A game thread blocked on a frozen command acknowledges from its wait (MaintenancePause.WhileWaiting).
 Pause(n) == /\ up = TRUE /\ marker = TRUE /\ n \notin ack
-            /\ (n \notin blocked \/ WaitAcks)
             /\ held' = held \cup {n} /\ ack' = ack \cup {n}
             /\ UNCHANGED <<phase, marker, serving, up, changed, frozen, blocked, drained>> /\ UNCHANGED sv
 \* The command freeze renews the pause ID, so every slot must acknowledge again.
@@ -29,9 +28,9 @@ Block(n) == /\ frozen /\ n \in held /\ n \notin blocked
 Stall(n) == /\ marker = TRUE /\ n \in held /\ n \notin ack /\ ~ENABLED Pause(n) /\ up = TRUE
             /\ drained' = TRUE
             /\ UNCHANGED <<phase, held, ack, marker, serving, up, changed, frozen, blocked>> /\ UNCHANGED sv
-\* With CheckStandby, the old WA is closed only once the standby has asked since the freeze.
+\* The old WA is closed only once the standby has asked since the freeze.
 Cut == /\ up = TRUE /\ phase = "prepare" /\ frozen /\ ack = Nodes
-       /\ (Gateway \/ ~CheckStandby \/ asked)
+       /\ (Gateway \/ asked)
        /\ phase' = "recover" /\ changed' = TRUE
        /\ up' = ~Gateway /\ serving' = Gateway /\ ack' = {}
        /\ blind' = (~Gateway /\ lost)
@@ -61,6 +60,9 @@ Next == Freeze \/ Cut \/ Poll \/ StandbyDies \/ Crash \/ Boot \/ Promote \/ Fini
 Spec == Init /\ [][Next]_v /\ SF_v(Boot) /\ SF_v(Promote) /\ SF_v(Finish)
         /\ (\A n \in Nodes: SF_v(Pause(n)) /\ WF_v(Resume(n)))
         /\ <>[]up
+TypeOK == /\ phase \in {"prepare", "recover", "done"} /\ held \subseteq Nodes /\ ack \subseteq Nodes
+          /\ blocked \subseteq Nodes
+          /\ \A b \in {marker, serving, up, changed, frozen, drained, standby, asked, lost, blind}: b \in BOOLEAN
 Barrier == changed /\ marker = TRUE => held = Nodes
 SafeRelease == ~marker => serving /\ up = TRUE
 Fresh == ack \subseteq held
