@@ -474,7 +474,7 @@ fn reliable_originals_cannot_bypass_reorder_limits() {
 fn a_late_original_cannot_release_an_expired_gap_between_ticks() {
     let mut session = crate::session::Session::new(1, 1, Settings::default(), 0.0);
     let mut tx = Calls::default();
-    for (seq, at) in [(0, 0.0), (2, 1.0), (1, 10001.0)] {
+    for (seq, at) in [(0, 0.0), (2, 1.0), (1, 60001.0)] {
         session.on_packet(&[MAGIC, wire::RELIABLE, seq, 0, 0, 0, 1], 2, at, &mut tx, 1100);
     }
     assert!(session.needs_reconnect());
