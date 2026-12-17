@@ -507,6 +507,7 @@ internal static partial class SelfTest
         ("partition-at", TestPartitionAt),
         ("partition-cost-bridge", TestPartitionCostBridge),
         ("offline-grids", TestOfflineGrids),
+        ("grid-census", TestGridCensus),
         ("drain-offline", TestDrainOffline),
         ("recovery-homed-elsewhere", TestRecoveryHomedElsewhere),
         ("recovery-home-versions", TestRecoveryHomeVersions),

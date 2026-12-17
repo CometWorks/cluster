@@ -53,3 +53,8 @@ Package `0.19.0` adds capability `partitionAt=v1`: `PartitionAtPosition` for `GE
 the partition (online or offline) whose envelope holds a world position, or the nearest one, with its
 node, the distance to the envelope, whether the occupancy it searched is complete, and why the newest report pass was
 partial. See `Docs/Gateway/AdminAPI.md` "Partition at a position".
+
+Package `0.20.0` adds `GridCensusContract.cs` and capability `gridCensus=v1`: `GET /admin/v1/grids?owner=&partition=&limit=&cursor=`
+answers `GridCensus`, every partition member grid online (from the Gateway's census poll of the nodes) and in offline
+partitions (as at their freeze), one `GridCensusRow` per grid, with the `unknown` partitions and a `nextCursor`. See
+`Docs/Gateway/AdminAPI.md` "Grid census".
