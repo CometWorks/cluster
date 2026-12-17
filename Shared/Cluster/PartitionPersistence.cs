@@ -5582,7 +5582,9 @@ internal sealed partial class PartitionPersistence
                     // Bench seam only: CLUSTER_TEST_GLOBAL_REPLICA_DELAY_MS stands in for a slow global save copy.
                     if (
                         int.TryParse(
-                            Environment.GetEnvironmentVariable("CLUSTER_TEST_GLOBAL_REPLICA_DELAY_MS"),
+                            Environment.GetEnvironmentVariable(
+                                "CLUSTER_TEST_GLOBAL_REPLICA_DELAY_MS"
+                            ),
                             out int replicaDelay
                         )
                         && replicaDelay > 0

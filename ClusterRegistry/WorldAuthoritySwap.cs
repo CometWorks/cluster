@@ -288,7 +288,9 @@ internal sealed partial class DirectGateway
 
     /// <summary>When this standby process last asked, or null once it is gone or replaced.</summary>
     private DateTimeOffset? StandbyAsked(WorldAuthorityStandby standby) =>
-        _registry!.Standby() is { } now && now.Node == standby.Node && now.Instance == standby.Instance
+        _registry!.Standby() is { } now
+        && now.Node == standby.Node
+        && now.Instance == standby.Instance
             ? now.Seen
             : null;
 
@@ -346,7 +348,11 @@ internal sealed partial class DirectGateway
             // world. The standby polls every second: without a poll since the freeze, abort while the old one
             // can still serve.
             var asking = Stopwatch.StartNew();
-            while (askedBefore == null || StandbyAsked(standby) is not { } asked || asked <= askedBefore)
+            while (
+                askedBefore == null
+                || StandbyAsked(standby) is not { } asked
+                || asked <= askedBefore
+            )
             {
                 if (askedBefore == null || asking.Elapsed >= StandbyAskTimeout)
                     throw new InvalidOperationException(
