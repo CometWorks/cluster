@@ -329,6 +329,9 @@ def p2_wa_rc_home(bench) -> None:
 
     view = _poll(back_in_body, 60)
     bench.record("rc-home-view", view or _try(api.get_view))
+    bench.record("rc-home-characters", _try(bench.cluster.node, "node-1", "/characters"))
+    bench.check("node-1 released the remote control before closing the departing grid",
+                bool(_lines(bench, "node-1", rf"remote control released before handover close: block={block}\b")))
     bench.check("the client controls its own body again, not spectator", view is not None,
                 json.dumps(_try(api.get_view))[:300])
     bench.check("the client is still placed on its body's partition on node-1",

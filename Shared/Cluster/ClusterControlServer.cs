@@ -5980,7 +5980,36 @@ internal sealed partial class ClusterControlServer
             throw new InvalidOperationException("Transfer release is in progress");
         }
         transfer.Releasing = true;
+        ReleaseRemoteControls(transfer);
         return transfer;
+    }
+
+    /// <summary>
+    /// DIS-0205: a remote control leaving with its grid while a player on this node steers it from a body that
+    /// stays. Vanilla releases it in Closing, but its broadcast is raised while the block is already leaving
+    /// replication, so the client never hears it and keeps steering a block that is gone: spectator until a
+    /// reconnect. Releasing before the close sends the event while the client still has the block. Game thread.
+    /// </summary>
+    private static void ReleaseRemoteControls(Transfer transfer)
+    {
+        foreach (long id in transfer.Members)
+            if (MyEntities.TryGetEntityById(id, out MyEntity entity) && entity is MyCubeGrid grid)
+                foreach (MyRemoteControl remote in grid.GetFatBlocks<MyRemoteControl>())
+                {
+                    MyCharacter body = remote.ControllerInfo.Controller?.Player?.Character;
+                    long home = body?.GetTopMostParent()?.EntityId ?? 0;
+                    if (body == null || transfer.Members.Contains(home))
+                        continue;
+                    remote.ForceReleaseControl();
+                    Log(
+                        "remote control released before handover close: block="
+                            + remote.EntityId
+                            + " body="
+                            + body.EntityId
+                            + " transferId="
+                            + transfer.Id
+                    );
+                }
     }
 
     /// <summary>Game thread: everything after the closes.</summary>
