@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Sandbox.Engine.Multiplayer;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
 using VRage.Game.Entity;
+using VRage.Network;
 using VRage.Utils;
 
 namespace ClusterPlugin;
@@ -76,6 +80,10 @@ public static class ControlReassertService
         TimeSpan.FromSeconds(10)
     );
     private static readonly List<string> Alarms = new List<string>();
+
+    /// <summary>SE-2836: since when each client has reported controlling nothing, and whether it was told.</summary>
+    private static readonly Dictionary<ulong, (double Since, bool Told)> SilentSince =
+        new Dictionary<ulong, (double Since, bool Told)>();
 
     public static object LivenessStatus()
     {
@@ -243,6 +251,7 @@ public static class ControlReassertService
             if (ClusterRuntime.IsFrozen(root.EntityId))
             {
                 UnhealthySince.Remove(player.Id.SteamId);
+                SilentSince.Remove(player.Id.SteamId);
                 continue;
             }
             bool healthy =
@@ -253,8 +262,10 @@ public static class ControlReassertService
             if (healthy)
             {
                 UnhealthySince.Remove(player.Id.SteamId);
+                CheckClientSilent(player, held, now);
                 continue;
             }
+            SilentSince.Remove(player.Id.SteamId);
             if (!UnhealthySince.TryGetValue(player.Id.SteamId, out double since))
             {
                 UnhealthySince[player.Id.SteamId] = now;
@@ -269,6 +280,71 @@ public static class ControlReassertService
             ulong gone in UnhealthySince.Keys.Where(client => !seen.Contains(client)).ToArray()
         )
             UnhealthySince.Remove(gone);
+        foreach (ulong gone in SilentSince.Keys.Where(client => !seen.Contains(client)).ToArray())
+            SilentSince.Remove(gone);
+    }
+
+    /// <summary>
+    /// SE-2836: the client half of control liveness. Everything server-side is healthy, but the client's own
+    /// state packets keep claiming no entity the server agrees it controls (<c>ClusterLastGate</c> is not
+    /// "applied"): it lost its control assignment and sits in the spectator camera, able to look around and
+    /// unable to play, until the player reconnects by hand (DIS-0205, SE-2801). Vanilla stops reporting control
+    /// only for a client with creative rights in its spectator camera, so a player without them who reports
+    /// nothing is stuck, not spectating. After half the window the player is told; at the window, reconnected.
+    /// </summary>
+    private static void CheckClientSilent(MyPlayer player, MyEntity held, double now)
+    {
+        ulong client = player.Id.SteamId;
+        double window = ClusterConfig.GetInt("control.clientSilentSeconds") * 1000.0;
+        MyClientState state =
+            (MyMultiplayer.Static?.ReplicationLayer as MyReplicationServer)?.GetClientData(
+                new Endpoint(new EndpointId(client), 0)
+            ) as MyClientState;
+        bool silent =
+            window > 0
+            && !MySession.Static.Settings.EnableSpectator
+            && !MySession.Static.HasPlayerCreativeRights(client)
+            && held is not MyCharacter { IsDead: true }
+            // An adopt still settling has its own re-assert in flight.
+            && !Queue.Any(pending => pending.Client == client)
+            // Packets still arrive (the transport's own timeouts cover a client that went quiet) ...
+            && state != null
+            && state.ClusterLastReadFrame >= 0
+            && MySession.Static.GameplayFrameCounter - state.ClusterLastReadFrame < 60
+            // ... and none of them names what the server says the client controls.
+            && state.ClusterLastGate != "applied";
+        if (!silent)
+        {
+            SilentSince.Remove(client);
+            return;
+        }
+        if (!SilentSince.TryGetValue(client, out (double Since, bool Told) entry))
+        {
+            SilentSince[client] = (now, false);
+            return;
+        }
+        if (!entry.Told && now - entry.Since >= window / 2)
+        {
+            SilentSince[client] = (entry.Since, true);
+            MyVisualScriptLogicProvider.ShowNotification(
+                "Your game lost track of your character. Reconnecting you in a few seconds...",
+                (int)(window / 2) + 2000,
+                "Red",
+                player.Identity.IdentityId
+            );
+            MyLog.Default?.WriteLine(
+                $"[ClusterPlugin] control_client_silent client={client} entity={held.EntityId} gate={state.ClusterLastGate} action=notified"
+            );
+            return;
+        }
+        if (now - entry.Since < window)
+            return;
+        SilentSince.Remove(client);
+        ForceReconnect(
+            client,
+            held.EntityId,
+            "client-controls-nothing gate=" + state.ClusterLastGate
+        );
     }
 
     /// <summary>
@@ -279,10 +355,10 @@ public static class ControlReassertService
     /// The Gateway's kick verb already IS a forced reconnect through the join flow, so this reuses it
     /// rather than inventing a second path a node can use to move a client.
     /// </remarks>
-    private static void ForceReconnect(ulong client, long entityId)
+    private static void ForceReconnect(ulong client, long entityId, string why = "server")
     {
         string alarm =
-            $"control_liveness_failed client={client} entity={entityId} action=forced-reconnect";
+            $"control_liveness_failed client={client} entity={entityId} why={why} action=forced-reconnect";
         MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] ALARM " + alarm);
         Alarms.Add(alarm);
         if (Alarms.Count > 256)

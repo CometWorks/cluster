@@ -528,6 +528,49 @@ def p1_chr_03(bench) -> None:
     bench.exercised(brokenOn=node, rejoin="vanilla join path after the kick")
 
 
+def p1_chr_silent(bench) -> None:
+    """SE-2836: a client that controls nothing while the server holds its live body is reconnected.
+
+    The node's manual control re-assert is destructive to a healthy client (it deletes the client's own
+    control-map entry, ControlReassertService.RepairClient), so it puts a real client into the stuck state
+    of DIS-0205 and SE-2801: the spectator camera, every server-side field healthy. Within
+    control.clientSilentSeconds (default 10) the player is told, then put through a reconnect."""
+    bench.start_cluster()
+    api = bench.start_client(CLIENT_ID)
+    bench.wait_spawned(CLIENT_ID)
+    node = _node_of_entity(bench, bench._server_character(CLIENT_ID))
+
+    def silent_alarms() -> list[str]:
+        return [line for line in bench.cluster.node(node, "/control-liveness")["alarms"]
+                if str(CLIENT_ID) in line and "client-controls-nothing" in line]
+
+    # Negative control: two windows of a healthy, idle client raise nothing.
+    time.sleep(20)
+    bench.check("a healthy client raises no client-silent alarm", not silent_alarms(), str(silent_alarms()))
+
+    repair = bench.cluster.node(node, f"/reassert-control?client={CLIENT_ID}", "POST")
+    bench.record("break", repair)
+    view = wait_until(lambda: (v := api.get_view()) if not v.get("controlledEntityId") else None, 30,
+                      "the client to lose its control assignment")
+    bench.record("stuck-view", view)
+    bench.check("the client is stuck controlling nothing", not view.get("controlledEntityId"), json.dumps(view))
+
+    alarm = wait_until(lambda: next(iter(silent_alarms()), None), 60, "the client-silent alarm")
+    bench.record("alarm", alarm)
+    bench.check("the stuck client gets a forced reconnect", "forced-reconnect" in (alarm or ""), str(alarm))
+    bench.check("the player was told before the reconnect",
+                bool(_lines(bench, node, rf"control_client_silent client={CLIENT_ID} .*action=notified")))
+    dropped = wait_until(lambda: True if not _session(bench, CLIENT_ID) else None, 180,
+                         "the forced reconnect to drop the Gateway session")
+    bench.check("the forced reconnect drops the stuck client's session", bool(dropped))
+
+    bench.kill_client(CLIENT_ID)
+    bench.apis.pop(CLIENT_ID, None)
+    bench.start_client(CLIENT_ID, label="rejoin")
+    bench.wait_spawned(CLIENT_ID)
+    bench.assert_move_probe(CLIENT_ID, "after-client-silent-reconnect")
+
+
 def _leave(bench, client_id: int, timeout: float = 180) -> None:
     """Leave the way a player does, and wait until the cluster has really let go of the session.
 
@@ -1627,6 +1670,7 @@ SCENARIOS = {
     "P1-CHR-01": (p1_chr_01, "login/reconnect never duplicates a character", "3"),
     "P1-CHR-02": (p1_chr_02, "on-foot cross-node handover: no dup, settings intact, controls live", "3"),
     "P1-CHR-03": (p1_chr_03, "control-liveness fallback", "4"),
+    "P1-CHR-SILENT": (p1_chr_silent, "SE-2836: a client controlling nothing is reconnected", "4"),
     "P1-CHR-04": (p1_chr_04, "cross-node transition corner-case matrix", "3/4"),
     "P1-BAL-01": (p1_bal_01, "automatic balancing exists and converges", "3"),
     "P1-BAL-RATIO": (p1_bal_ratio, "a single sim-ratio dip moves nothing, a lasting overload does", "3"),
