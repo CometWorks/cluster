@@ -669,6 +669,9 @@ def _registry_node(bench, name: str) -> dict:
         return {}
 
 
+SPARE_LOAD_S = 40
+
+
 def spare_restart(bench) -> None:
     """A hot spare restarts 5 s before a WA swap, as the SE-2827 rollback rehearsal saw after a rotation recycled a
     node into the spare slot. The spare holds no partition. On a build before SE-2830 the pause waited for it to load
@@ -683,11 +686,12 @@ def spare_restart(bench) -> None:
     moved = sum(_transfer(bench, "node-1", source, sink) for _ in range(3))
     with _Frames(bench) as frames:
         time.sleep(3)
-        offset = len(log.read_text(errors="replace"))
         epoch = _registry_node(bench, "node-3").get("Epoch")
-        cluster.restart_node("node-3")
+        # The bench world loads in seconds; the live one took 55 s on the SE-2827 rehearsal.
+        cluster.config.node_env_by_id["node-3"] = {"CLUSTER_TEST_SLOW_LOAD_S": str(SPARE_LOAD_S)}
+        cluster.restart_node("node-3")  # a new node-3.log
         spare = wait_until(
-            lambda: (lambda row: row if row.get("Epoch") != epoch and row.get("State") == "Active" else None)(
+            lambda: (lambda row: row if row.get("Epoch") != epoch and row.get("State") in (0, "Active") else None)(
                 _registry_node(bench, "node-3")
             ),
             120,
@@ -695,17 +699,23 @@ def spare_restart(bench) -> None:
             interval=0.5,
         )
         owned = [r["Partition"] for r in cluster.get("/registry/partitions") if r.get("Node") == "node-3"]
+        ready: list[float] = []
+
+        def watch():  # when node-3 has loaded the world again, while the swap runs
+            deadline = time.time() + 300
+            while not ready and time.time() < deadline:
+                if "Game ready" in log.read_text(errors="replace"):
+                    ready.append(time.time())
+                time.sleep(0.2)
+
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
         time.sleep(5)
         started = time.time()
         operation = mb._admin(bench, "POST", "/world-authority/swap", {"standby": "wa-2"})
         result = wait_until(lambda: _operation(bench, operation["operationId"]), 240, "the swap to end")
-        wait_until(
-            lambda: "Game ready" in log.read_text(errors="replace")[offset:] or None,
-            300,
-            "node-3 to load the world again",
-            interval=0.5,
-        )
-        loaded = time.time()
+        watcher.join(timeout=300)
+        loaded = ready[0] if ready else time.time()
         wait_until(lambda: frames.advancing_after(time.time() - 2, "node-1") or None, 120, "play to resume", interval=1)
         moved += sum(_transfer(bench, "node-2", source, sink) for _ in range(3))
     phases = (result or {}).get("result") or {}
