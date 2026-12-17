@@ -403,7 +403,10 @@ def p2_wa_04(bench) -> None:
     # Freeze the station partition deterministically: paused clientless handover.
     denied_before = _game_count(bench, "node-1", r"remote control denied")
     allow_before = _game_count(bench, "node-1", r"rpc_allow reason=frozen-control-denial")
-    url = _handover_url(bench, rc_partition, clientless=True) + "&pauseAfterCapture=true"
+    # The client still pins the station for a few seconds after the release (vanilla drops the pin when the
+    # release reaches it), and a pinned partition is remote-used: move it as co-location does, at once, while
+    # the client still has the grid to send the frozen-window take against (DIS-0205).
+    url = _handover_url(bench, rc_partition, clientless=True) + "&pauseAfterCapture=true&allowRemoteUse=true"
     request: dict = {}
 
     def fire():
@@ -512,13 +515,14 @@ def p2_wa_04(bench) -> None:
     # terminal screen opens on the remote antenna.
     # The release above clears the client's control, but the Gateway keeps the client routed to the
     # station partition until its next route refresh; a clientless handover refuses it until then
-    # ("routed to a connected client", bench run 20260917-055254Z). Retry only that refusal.
+    # ("routed to a connected client", bench run 20260917-055254Z). Retry only the transient refusals.
     def terminal_handover():
         try:
             # Wrapped: an empty answer must not read as "not yet" and trigger a second handover.
             return {"response": bench.cluster.post(_handover_url(bench, rc_partition, clientless=True), timeout=300)}
         except ClusterError as error:
-            if "routed to a connected client" in str(error):
+            # "remote-use": the client's pin on the station outlives the release by a few seconds (DIS-0205).
+            if "routed to a connected client" in str(error) or "remote-use" in str(error):
                 return None
             raise
     moved = _poll(terminal_handover, 60, interval=2)
