@@ -6,9 +6,10 @@ a forced rotation and an ordinary Gateway restart do not start a countdown or pa
 The Octahedron deploy script sends chat warnings 5, 3 and 1 minutes before each swap
 and again when it starts. Every warning gives the expected duration and impact.
 Players stay connected for a WA swap. A Gateway swap can return them to the menu
-while the game reconnects. The estimates allow about 15 seconds for the WA and
-about a minute including reconnect for the Gateway. Allow two minutes for either.
-These estimates use earlier swap measurements. New builds need a rehearsal.
+while the game reconnects. Both estimates say about a minute: a WA swap onto a
+parked standby waits for its world load (67.7 s on Octahedron, 2026-12-16), and a
+Gateway swap pauses for about 8 s but players take about 50 s to reconnect. Allow
+two minutes for either. New builds need a rehearsal.
 Direct API callers must arrange their own warnings. Test deployments send only the
 start notice unless the operator sets `--warn-minutes`.
 

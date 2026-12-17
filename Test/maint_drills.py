@@ -17,6 +17,10 @@ one as the replacement:
                            reads the marker and thaws with every node linked, no node restarted.
   * ``DRILL-GW-START-FAIL`` the replacement Gateway fails to start; the old build's Gateway (the restored spec)
                            reads the marker and thaws.
+  * ``DRILL-REPL-DELAY``   the regular nodes report the Final's copy 50 s late (CLUSTER_TEST_GLOBAL_REPLICA_DELAY_MS):
+                           the fleet holds without a drain and the swap succeeds.
+  * ``SCOPE-RESTARTS``     an ordinary node restart, a forced rotation and a plain Gateway restart start no pause.
+  * ``SCOPE-EMPTY``        a WA swap and a Gateway swap with no player connected.
 
     uv run python maint_drills.py --old A --new B [DRILL-...]
 """
@@ -486,6 +490,160 @@ def gw_start_fail(bench) -> None:
     _gw_drill(bench, "gw-start-fail", argv)
 
 
+def _no_pause(bench, frames: _Frames, label: str) -> None:
+    """Nothing started the maintenance pause: no node reported a pause ID or a held simulation, the Gateway
+    logged no maintenance request and wrote no marker."""
+    root = bench.cluster.config.root
+    held = [r for r in frames.rows for n in frames.nodes if r.get(n) and (r[n][1] or r[n][2])]
+    bench.check(f"{label}: no node reported a maintenance pause", not held, json.dumps(held[:2]))
+    logs = [f for f in root.glob("gateway.log*") if "maintenance requested" in f.read_text(errors="replace")]
+    bench.check(f"{label}: the Gateway logged no maintenance request", not logs, str(logs[:2]))
+    markers = list(root.rglob("maintenance-pause.id"))
+    bench.check(f"{label}: no pause marker was written", not markers, str(markers[:2]))
+
+
+def _close_and_restart(bench, node: str, query: str) -> float:
+    cluster = bench.cluster
+    started = time.time()
+    cluster.node(node, f"/close-node?{query}", "POST", timeout=30)
+    cluster.processes[node].wait(timeout=300)
+    cluster.restart_node(node)
+    wait_until(lambda: _node_states(bench).get(node) == "Active" or None, 600, f"{node} back", interval=2)
+    return round(time.time() - started, 1)
+
+
+def scope_restarts(bench) -> None:
+    """An ordinary node restart, a forced node rotation and a plain Gateway restart start no maintenance pause."""
+    api, launch, source, sink = _gw_setup(bench)
+    cluster = bench.cluster
+    timings = {}
+    with _Frames(bench, ("wa-1",) + REGULARS) as frames:
+        timings["restart"] = _close_and_restart(bench, "node-2", "forceAfterSeconds=60")
+        timings["forcedRotation"] = _close_and_restart(bench, "node-1", "forceAfterSeconds=2&forceOnly=true")
+        started = time.time()
+        cluster.processes["gateway"].terminate()
+        cluster.processes["gateway"].wait(timeout=120)
+        cluster._spawn("gateway", _gw_argv(launch, NEW), launch["env"])
+        wait_until(lambda: _node_states(bench).get("node-1") == "Active" or None, 180, "the Gateway back", interval=1)
+        timings["gatewayRestart"] = round(time.time() - started, 1)
+        bench.wait_spawned(CLIENT_ID, timeout=600)
+        moved = sum(_transfer(bench, n, source, sink) for n in REGULARS)
+        time.sleep(3)
+    bench.record("drill-scope-restarts", {"timings": timings, "frames": frames.rows})
+    _no_pause(bench, frames, "scope")
+    for node in REGULARS:
+        bench.check(f"scope: {node} simulates afterwards", frames.advancing_after(time.time() - 5, node))
+    bench.check("scope: transfers still work", moved == 2, str(moved))
+    bench.check("scope: the client is back in its character", _character(api) is not None)
+    bench.exercised(**timings)
+
+
+def scope_empty(bench) -> None:
+    """A WA swap and a Gateway swap on a cluster with no player: both succeed and simulation resumes."""
+    cluster = bench.cluster
+    mb.assign(bench, {"wa-1": OLD, "wa-2": NEW, "node-1": NEW, "node-2": NEW})
+    launch: dict = {}
+    spawn = cluster._spawn
+
+    def capture(name, argv, env, cwd=None):
+        if name == "gateway" and not launch:
+            launch.update(argv=list(argv), env=dict(env))
+        return spawn(name, argv, env, cwd)
+
+    cluster._spawn = capture
+    bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
+    spec = cluster.config.node_spec("wa-2", max(node.epoch for node in cluster.config.nodes) + 1, role="WA")
+    cluster.config.nodes.append(spec)
+    cluster.config.node_env_by_id["wa-2"] = {"CLUSTER_WA_STANDBY": "1"}
+    cluster.start_node("wa-2")
+    wait_until(lambda: mb._standby(bench) == "wa-2", 300, "wa-2 waiting as the standby World Authority")
+    with _Frames(bench) as frames:
+        operation = mb._admin(bench, "POST", "/world-authority/swap", {"standby": "wa-2"})
+        wa = wait_until(lambda: _operation(bench, operation["operationId"]), 240, "the WA swap")
+        before = mb._admin(bench, "GET", "/gateway/swap")
+        package = Path(mb.BUILDS[NEW][0]).parent
+        mb._admin(bench, "POST", "/gateway/swap", {"compatibility": mb._contract_text(package)})
+        code = cluster.processes["gateway"].wait(timeout=130)
+        cluster._spawn("gateway", _gw_argv(launch, NEW), launch["env"])
+
+        def thawed():
+            try:
+                row = mb._admin(bench, "GET", "/gateway/swap")
+            except Exception:  # noqa: BLE001
+                return None
+            return row if row["instance"] != before["instance"] and not row["frozen"] and not row["running"] else None
+
+        gateway = wait_until(thawed, 180, "the Gateway swap to thaw", interval=0.5)
+        time.sleep(5)
+    bench.record("drill-scope-empty", {"wa": wa, "gateway": gateway, "frames": frames.rows})
+    bench.check("empty: the WA swap succeeded", wa["state"] == "Succeeded", json.dumps(wa)[:300])
+    bench.check("empty: wa-2 serves", _serving_wa(bench) == "wa-2", str(_serving_wa(bench)))
+    bench.check("empty: the old Gateway exited with 0 for the swap", code == 0, str(code))
+    bench.check(
+        "empty: the Gateway swap thawed with every node linked",
+        (gateway.get("lastSwap") or {}).get("linksBack") == "true",
+        json.dumps(gateway.get("lastSwap")),
+    )
+    for node in REGULARS:
+        bench.check(f"empty: {node} simulates afterwards", frames.advancing_after(time.time() - 4, node))
+    bench.exercised(wa=wa.get("result"), gateway=gateway.get("lastSwap"))
+
+
+REPLICA_DELAY_S = 50
+
+
+def repl_delay(bench) -> None:
+    """Both regular nodes report their copy of a global save 50 s late, so the Final's copy, which the swap waits
+    for before it promotes the standby, comes late: the fleet holds, nothing is drained, the swap succeeds."""
+    for node in REGULARS:
+        bench.cluster.config.node_env_by_id.setdefault(node, {})["CLUSTER_TEST_GLOBAL_REPLICA_DELAY_MS"] = str(
+            REPLICA_DELAY_S * 1000
+        )
+    api, source, sink = _wa_setup(bench)
+    cluster = bench.cluster
+    pids = {node: cluster.processes[node].pid for node in REGULARS}
+    moved = sum(_transfer(bench, "node-1", source, sink) for _ in range(3))
+    with _Frames(bench) as frames:
+        time.sleep(3)
+        started = time.time()
+        operation = mb._admin(bench, "POST", "/world-authority/swap", {"standby": "wa-2"})
+        states = []
+        while not (result := _operation(bench, operation["operationId"])):
+            states.append({"t": round(time.time() - started), **_node_states(bench)})
+            time.sleep(3)
+            if time.time() > started + 240:
+                break
+        ended = time.time()
+        wait_until(lambda: frames.advancing_after(ended, "node-1") or None, 120, "play to resume", interval=1)
+        moved += sum(_transfer(bench, "node-2", source, sink) for _ in range(3))
+    phases = (result or {}).get("result") or {}
+    bench.record("drill-repl-delay", {"operation": result, "states": states, "frames": frames.rows})
+    bench.check("repl-delay: the swap succeeded", (result or {}).get("state") == "Succeeded", json.dumps(result)[:300])
+    replicated = int(phases.get("replicatedMs", 0)) - int(phases.get("finalMs", 0))
+    bench.check(
+        f"repl-delay: the swap waited for the late copy (replicated {replicated} ms after the Final)",
+        replicated >= (REPLICA_DELAY_S - 5) * 1000,
+        json.dumps(phases),
+    )
+    for node in REGULARS:
+        ok, detail = frames.held_between(started + 8, started + 8 + REPLICA_DELAY_S - 5, node)
+        bench.check(f"repl-delay: {node} held its frame while the copy was late", ok, detail)
+    bench.check(
+        "repl-delay: no regular node was drained, killed or restarted",
+        all(s.get(n) == "Active" for s in states for n in REGULARS)
+        and all(cluster.processes[n].pid == pid and cluster.processes[n].poll() is None for n, pid in pids.items()),
+        json.dumps(states[-2:]),
+    )
+    try:
+        wait_until(lambda: mb._balance(bench, "wa-2", sink) == 1 + moved, 60, "every transfer on wa-2")
+        exact = True
+    except ClusterError:
+        exact = False
+    bench.check(f"repl-delay: wa-2 holds every transfer exactly once ({moved})", exact)
+    bench.check("repl-delay: the client's character is alive", _character(api) is not None)
+    bench.exercised(phases=phases)
+
+
 DRILLS = {
     "DRILL-HOLD-95": (hold_95, "A healthy WA swap hold past 45 and 90 s", "mix"),
     "DRILL-LINK-130": (link_130, "The standby away past the 120 s budget", "mix"),
@@ -493,6 +651,9 @@ DRILLS = {
     "DRILL-ACK-STALL": (ack_stall, "A node's game thread never acknowledges the pause", "mix"),
     "DRILL-GW-INTERRUPT": (gw_interrupt, "The replacement Gateway dies while it holds the freeze", "mix"),
     "DRILL-GW-START-FAIL": (gw_start_fail, "The replacement Gateway fails to start", "mix"),
+    "DRILL-REPL-DELAY": (repl_delay, "The Final's copy on the regular nodes comes 50 s late", "mix"),
+    "SCOPE-RESTARTS": (scope_restarts, "A node restart, a forced rotation and a Gateway restart start no pause", "mix"),
+    "SCOPE-EMPTY": (scope_empty, "A WA swap and a Gateway swap with no player", "mix"),
 }
 
 if __name__ == "__main__":
