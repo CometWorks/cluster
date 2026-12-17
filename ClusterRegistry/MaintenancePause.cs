@@ -38,6 +38,10 @@ internal sealed partial class GatewayRegistry
         node.SimulationProgress = now;
     }
 
+    // SE-2830: a regular node with no partition row has nothing to simulate, so the pause does not wait for it. A
+    // hot spare that a rotation restarted just before the request held every player for its world load. Such a node
+    // takes no recovery claim until it has acknowledged (ClaimRecoveries), so it cannot start simulating a partition
+    // behind the barrier.
     internal bool AllPaused()
     {
         lock (_lock)
@@ -49,13 +53,24 @@ internal sealed partial class GatewayRegistry
                     .Nodes.Values.Where(n => n.State is NodeState.Active or NodeState.Closed)
                     .All(n =>
                         n.State == NodeState.Active
-                        && (n.Serving || n.Spare)
-                        && _pausedNodes.TryGetValue((n.Node, n.Epoch), out var report)
-                        && now - report.Seen < _leaseTtl
-                        && now < n.LeaseExpires
+                            && (n.Serving || n.Spare)
+                            && PauseAcknowledged(n, now)
+                        || n.Role == NodeRole.Regular && !HoldsPartitions(n)
                     );
         }
     }
+
+    private bool PauseAcknowledged(NodeRegistration node, DateTimeOffset now) =>
+        _pausedNodes.TryGetValue((node.Node, node.Epoch), out var report)
+        && now - report.Seen < _leaseTtl
+        && now < node.LeaseExpires;
+
+    private bool HoldsPartitions(NodeRegistration node) =>
+        _state.Partitions.Values.Any(p => p.Node == node.Node && p.Epoch == node.Epoch);
+
+    // A node the barrier does not count takes no partition while the pause holds.
+    private bool UncountedDuringPause(NodeRegistration node) =>
+        _maintenanceId != null && !PauseAcknowledged(node, _clock()) && !HoldsPartitions(node);
 }
 
 internal sealed partial class DirectGateway
