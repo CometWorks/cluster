@@ -4111,7 +4111,7 @@ internal sealed partial class ClusterControlServer
                     + " is still loading from its recovery claim: capture refused, retry"
             );
         PartitionManager.Partition partition = m_partitions.Get(partitionId);
-        // ClientPartitions lists every ONLINE player controlling an entity here, and a disconnected
+        // ClientPartitions lists every ONLINE player whose body is here, and a disconnected
         // player's body re-binds as an online player on every warm boot - which made any partition
         // holding an abandoned character permanently uncapturable clientlessly. Only a player with a
         // live connection (Sync.Clients) has session state to lose; a resident body is cargo.

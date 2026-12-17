@@ -9643,6 +9643,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     && parsedPause;
                 if (pauseValue != null && !bool.TryParse(pauseValue, out _))
                     throw new ArgumentException("Invalid query parameter 'pauseAfterCapture'");
+                // DIS-0205: a clientless move of a remotely used partition, as co-location makes one.
+                string? remoteUseValue = context.Request.QueryString["allowRemoteUse"];
+                if (remoteUseValue != null && !bool.TryParse(remoteUseValue, out _))
+                    throw new ArgumentException("Invalid query parameter 'allowRemoteUse'");
+                bool allowRemoteUse = remoteUseValue != null && bool.Parse(remoteUseValue);
                 // T-0235: before the move, so the balancer pass waiting on _rotation sees the drain.
                 if (DrainRequested(context.Request.QueryString["drain"]))
                     NoteDrainSource(source);
@@ -9662,7 +9667,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         target,
                                         backend,
                                         partition,
-                                        pauseAfterCapture
+                                        pauseAfterCapture,
+                                        allowRemoteUse
                                     ),
                                 roundTrip: LinkRoundTrip()
                             )
@@ -12264,7 +12270,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         PartitionInfo sourcePartition =
             GetPartitions(source).Partitions.SingleOrDefault(x => x.Id == partition)
             ?? throw new InvalidOperationException($"Source did not report partition {partition}");
-        // A node reports a client for every ONLINE player controlling an entity in the partition -
+        // A node reports a client for every ONLINE player whose body is in the partition -
         // and a disconnected player's body re-binds as such on every warm boot, which made any
         // partition holding an abandoned character permanently unmovable ("not clientless",
         // partition 74's spawn-point pulls, 2026-08-11). Only a client with a live gateway session
