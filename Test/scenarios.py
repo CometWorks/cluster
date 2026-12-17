@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from cluster import ClusterError, wait_until  # noqa: E402
 from scenarios_core import _lines  # noqa: E402
+from bench import survival_template  # noqa: E402
 from scenarios_offline import _put_config  # noqa: E402
 
 CLIENT_ID = 1234567890
@@ -538,6 +539,9 @@ def p1_chr_silent(bench) -> None:
     told, then put through a reconnect. CLUSTER_TEST_CLIENT_SILENT_SECONDS sets the knob first; 0 is the
     red run, the trigger switched off."""
     knob = os.environ.get("CLUSTER_TEST_CLIENT_SILENT_SECONDS")
+    # Survival: in the Creative bench world every player has creative rights and may use spectator, which the
+    # trigger leaves alone.
+    bench.cluster.config.world_template = survival_template(bench)
     bench.start_cluster()
     if knob is not None:
         bench.cluster.handover_config({"control.clientSilentSeconds": knob})
