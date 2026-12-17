@@ -728,6 +728,12 @@ def spare_restart(bench) -> None:
         paused < load,
         f"paused {paused:.1f} s, node-3 ready {load:.1f} s after the request, freeze {phases.get('freezeMs')} ms",
     )
+    freeze = int(phases.get("freezeMs", 0))
+    bench.check(
+        f"spare-restart: the freeze took {freeze} ms, within the bench's WA swap limit",
+        0 < freeze <= 30000,
+        json.dumps(phases),
+    )
     try:
         wait_until(lambda: mb._balance(bench, "wa-2", sink) == 1 + moved, 60, "every transfer on wa-2")
         exact = True
