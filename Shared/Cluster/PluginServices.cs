@@ -21,7 +21,7 @@ internal sealed class PluginServices
         IPluginClusterOfflineProvider,
         IPluginClusterClockProvider,
         IPluginClusterEventProvider,
-        IPluginGlobalCommandLedger,
+        IPluginDurableGlobalCommandLedger,
         IClusterLifecycleProvider,
         IClusterNodeLink,
         IDisposable
@@ -396,6 +396,22 @@ internal sealed class PluginServices
         };
     }
 
+    // The second signal of a global command (UntilGlobalCommandSavedAsync): Success once a recoverable global save holds
+    // its ledger entry (GlobalSaveWaits); NotFound when the ledger keeps none.
+    public async Task<PluginResultCode> UntilSavedAsync(
+        string plugin,
+        string command,
+        Guid operationId,
+        CancellationToken cancellationToken
+    )
+    {
+        long order = GlobalCommandLedger.OrderOf(Subsystem(plugin, command), operationId);
+        if (order == 0)
+            return PluginResultCode.NotFound;
+        await GlobalSaveWaits.Instance.UntilDurable(order, cancellationToken).ConfigureAwait(false);
+        return PluginResultCode.Success;
+    }
+
     private static string Subsystem(string plugin, string command) =>
         "plugin/"
         + Convert.ToHexString(
@@ -422,7 +438,7 @@ internal sealed class PluginServices
             () => new GlobalCommandResult(true, string.Empty, string.Empty),
             out long order
         );
-        await GlobalStateChannel.UntilDurable(order).ConfigureAwait(false);
+        await GlobalSaveWaits.Instance.UntilDurableLatest(order).ConfigureAwait(false);
         return new PluginResult { Code = PluginResultCode.Success, Payload = new byte[1] }; // What PluginGlobalCommands.Decode reads as Success, no result.
     }
 
@@ -900,7 +916,10 @@ internal sealed class PluginServices
                 RaiseOwnershipEvents(previousContext, context);
             previousContext = context;
             if (!context.Available)
+            {
                 FailPending();
+                GlobalSaveWaits.Instance.Fail();
+            }
             if (ownershipChanged)
                 diagnostics.OwnershipChanged();
             ContextChanged?.Invoke();
@@ -920,6 +939,7 @@ internal sealed class PluginServices
     {
         disposed = true;
         FailPending();
+        GlobalSaveWaits.Instance.Fail();
         handlers.Dispose();
         client.Dispose();
         DirectTransportNodeLinkPatch.PluginMessageReceived -= Receive;

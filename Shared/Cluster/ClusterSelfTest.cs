@@ -90,6 +90,7 @@ internal static partial class ClusterSelfTest
         ("heap-watch", HeapWatchDecide),
         ("command-in-flight", CommandInFlight),
         ("contract-orphans", ContractOrphans),
+        ("plugin-command-saved", PluginCommandSaved),
         ("string-hash-collision", StringHashCollision),
         ("resync-backlog", ResyncBacklog),
         ("global-scrub", GlobalScrub),
