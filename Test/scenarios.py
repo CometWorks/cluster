@@ -553,6 +553,8 @@ def p1_chr_silent(bench) -> None:
         return [line for line in bench.cluster.node(node, "/control-liveness")["alarms"]
                 if str(CLIENT_ID) in line and "client-controls-nothing" in line]
 
+    bench.assert_move_probe(CLIENT_ID, "positive-control", legs=("jetpack",))
+
     # Negative control: two windows of a healthy, idle client raise nothing.
     time.sleep(20)
     bench.check("a healthy client raises no client-silent alarm", not silent_alarms(), str(silent_alarms()))
@@ -586,7 +588,7 @@ def p1_chr_silent(bench) -> None:
     bench.apis.pop(CLIENT_ID, None)
     bench.start_client(CLIENT_ID, label="rejoin")
     bench.wait_spawned(CLIENT_ID)
-    bench.assert_move_probe(CLIENT_ID, "after-client-silent-reconnect")
+    bench.assert_move_probe(CLIENT_ID, "after-client-silent-reconnect", legs=("jetpack",))
 
 
 def _leave(bench, client_id: int, timeout: float = 180) -> None:
