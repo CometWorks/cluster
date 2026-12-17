@@ -3522,8 +3522,8 @@ internal sealed partial class GatewayRegistry : IDisposable
 
     /// <summary>
     /// T-0234: where a client that joined by its character home is headed, until a node reports it. The node
-    /// reports a client's partition only once the client controls something, so for the whole join window the
-    /// gateway's "routed to connected client" offline and release guards had nothing to match: w32 2026-09-24
+    /// reports a client's partition only once the client has a body or controls something, so for the whole
+    /// join window the gateway's "routed to connected client" offline and release guards had nothing to match: w32 2026-09-24
     /// 06:57:32 pilot-58 resolved 204479 by its home and node-2 committed 204479 offline 8 s later, 3 s before
     /// the client was world-ready. Transient on purpose: writing ClientPartitions instead would turn the home
     /// path's soft fallback (null, join held by PendingHomeRecovery) into the live placement's hard refusal on

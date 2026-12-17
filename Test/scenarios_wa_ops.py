@@ -513,9 +513,9 @@ def p2_wa_04(bench) -> None:
     # through the vanilla remote access flow - the client re-requests replication until the second
     # pull (gated by the Gateway's 60 s per-partition cooldown) brings the grid back and the REAL
     # terminal screen opens on the remote antenna.
-    # The release above clears the client's control, but the Gateway keeps the client routed to the
-    # station partition until its next route refresh; a clientless handover refuses it until then
-    # ("routed to a connected client", bench run 20260917-055254Z). Retry only the transient refusals.
+    # The release above clears the client's control, but the client's pin on the station outlives it by a
+    # few seconds ("remote-use"), and a stale route to the station refuses the move until the next route
+    # refresh ("routed to a connected client", bench run 20260917-055254Z). Retry only those refusals.
     def terminal_handover():
         try:
             # Wrapped: an empty answer must not read as "not yet" and trigger a second handover.
