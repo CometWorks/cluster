@@ -531,8 +531,8 @@ def p1_chr_03(bench) -> None:
 def p1_chr_silent(bench) -> None:
     """SE-2836: a client that controls nothing while the server holds its live body is reconnected.
 
-    The test plugin sends the client the vanilla release of its own body, the stray release that stranded
-    the DIS-0205 players, which puts a real client into their stuck state: the spectator camera, every
+    The test plugin tells the client that its body belongs to a player that does not exist, which puts a
+    real client into the stuck state of the DIS-0205 players: the spectator camera, every
     server-side field healthy. Within
     control.clientSilentSeconds (default 10) the player is told, then put through a reconnect."""
     bench.start_cluster()

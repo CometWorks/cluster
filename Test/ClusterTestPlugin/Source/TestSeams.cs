@@ -184,10 +184,12 @@ internal static class TestSeams
     }
 
     /// <summary>
-    /// P1-CHR-SILENT (SE-2836): send one client the vanilla release of the body it controls, the message a
-    /// remote control's release broadcasts. Its handler removes the client's own control-map entry, so the
-    /// client reports controlling nothing and falls back to the spectator camera, while the server still holds
-    /// the body and its map. The same stray release stranded the DIS-0205 players.
+    /// P1-CHR-SILENT (SE-2836): tell one client that its body now belongs to a player that does not exist. The
+    /// client's handler of that vanilla control-change message drops its own control-map entry for the body
+    /// and adds none, so the client reports controlling nothing and falls back to the spectator camera, while
+    /// the server still holds the body and its map: the state the DIS-0205 players were stranded in.
+    /// (OnControlReleased would be closer to the DIS-0205 release, but it is a [Server] event: raised here it
+    /// runs on the node and never reaches the client.)
     /// </summary>
     public static object ReleaseClientControl(ulong client)
     {
@@ -198,8 +200,11 @@ internal static class TestSeams
         )
             return new { client, released = false };
         MyMultiplayer.RaiseStaticEvent(
-            (IMyEventOwner s) => MyPlayerCollection.OnControlReleased,
+            (IMyEventOwner s) => MyPlayerCollection.OnControlChangedSuccess,
+            1UL,
+            0,
             held.EntityId,
+            false,
             new EndpointId(client)
         );
         return new
