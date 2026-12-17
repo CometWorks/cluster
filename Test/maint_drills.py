@@ -19,6 +19,8 @@ one as the replacement:
                            reads the marker and thaws.
   * ``DRILL-REPL-DELAY``   the regular nodes report the Final's copy 50 s late (CLUSTER_TEST_GLOBAL_REPLICA_DELAY_MS):
                            the fleet holds without a drain and the swap succeeds.
+  * ``DRILL-SPARE-RESTART`` SE-2830: a hot spare with no partition restarts (as a rotation recycles a node into
+                           the spare slot) 5 s before a WA swap: the pause holds no player for its world load.
   * ``SCOPE-RESTARTS``     an ordinary node restart, a forced rotation and a plain Gateway restart start no pause.
   * ``SCOPE-EMPTY``        a WA swap and a Gateway swap with no player connected.
 
@@ -100,10 +102,11 @@ def _node_states(bench) -> dict:
         return {"error": str(error)[:120]}
 
 
-def _wa_setup(bench):
-    """As the mixed bench's WA standby scenario: wa-1 on the old build serves, wa-2 on the new one waits."""
+def _wa_setup(bench, extra: dict | None = None):
+    """As the mixed bench's WA standby scenario: wa-1 on the old build serves, wa-2 on the new one waits.
+    ``extra`` names the builds of nodes the drill adds later."""
     cluster = bench.cluster
-    mb.assign(bench, {"wa-1": OLD, "wa-2": NEW, "node-1": NEW, "node-2": NEW})
+    mb.assign(bench, {"wa-1": OLD, "wa-2": NEW, "node-1": NEW, "node-2": NEW, **(extra or {})})
     api = _join(bench)
     source = mb._account(bench, "drill source", "node-1", REGULARS, 1_000_000)
     sink = mb._account(bench, "drill sink", "node-2", REGULARS, 1)
@@ -659,6 +662,98 @@ def repl_delay(bench) -> None:
     bench.exercised(phases=phases)
 
 
+def _registry_node(bench, name: str) -> dict:
+    try:
+        return next((row for row in bench.cluster.get("/registry/nodes") if row.get("Node") == name), {})
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+SPARE_LOAD_S = 40
+
+
+def spare_restart(bench) -> None:
+    """A hot spare restarts 5 s before a WA swap, as the SE-2827 rollback rehearsal saw after a rotation recycled a
+    node into the spare slot. The spare holds no partition. On a build before SE-2830 the pause waited for it to load
+    the world and acknowledge, which froze every player for that load; now the pause completes while it loads."""
+    api, source, sink = _wa_setup(bench, {"node-3": NEW})
+    cluster = bench.cluster
+    cluster.post("/registry/nodes/spare?node=node-3&spare=true")
+    cluster.config.nodes.append(cluster.config.node_spec("node-3", max(n.epoch for n in cluster.config.nodes) + 1))
+    cluster.start_node("node-3")
+    cluster.wait_node_log("node-3", "Game ready", timeout=300)
+    log = cluster.config.root / "node-3.log"
+    moved = sum(_transfer(bench, "node-1", source, sink) for _ in range(3))
+    with _Frames(bench) as frames:
+        time.sleep(3)
+        epoch = _registry_node(bench, "node-3").get("Epoch")
+        # The bench world loads in seconds; the live one took 55 s on the SE-2827 rehearsal.
+        cluster.config.node_env_by_id["node-3"] = {"CLUSTER_TEST_SLOW_LOAD_S": str(SPARE_LOAD_S)}
+        cluster.restart_node("node-3")  # a new node-3.log
+        spare = wait_until(
+            lambda: (lambda row: row if row.get("Epoch") != epoch and row.get("State") in (0, "Active") else None)(
+                _registry_node(bench, "node-3")
+            ),
+            120,
+            "node-3 registered again as the spare",
+            interval=0.5,
+        )
+        owned = [r["Partition"] for r in cluster.get("/registry/partitions") if r.get("Node") == "node-3"]
+        ready: list[float] = []
+
+        def watch():  # when node-3 has loaded the world again, while the swap runs
+            deadline = time.time() + 300
+            while not ready and time.time() < deadline:
+                if "Game ready" in log.read_text(errors="replace"):
+                    ready.append(time.time())
+                time.sleep(0.2)
+
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        time.sleep(5)
+        started = time.time()
+        operation = mb._admin(bench, "POST", "/world-authority/swap", {"standby": "wa-2"})
+        result = wait_until(lambda: _operation(bench, operation["operationId"]), 240, "the swap to end")
+        watcher.join(timeout=300)
+        loaded = ready[0] if ready else time.time()
+        wait_until(lambda: frames.advancing_after(time.time() - 2, "node-1") or None, 120, "play to resume", interval=1)
+        moved += sum(_transfer(bench, "node-2", source, sink) for _ in range(3))
+    phases = (result or {}).get("result") or {}
+    paused = int(phases.get("pausedMs", 0)) / 1000
+    load = round(loaded - started, 1)
+    bench.record(
+        "drill-spare-restart",
+        {"operation": result, "spare": spare, "owned": owned, "frames": frames.rows, "spareLoadedS": load},
+    )
+    bench.check(
+        "spare-restart: the swap succeeded", (result or {}).get("state") == "Succeeded", json.dumps(result)[:300]
+    )
+    bench.check(
+        "spare-restart: node-3 came back as a spare holding no partition",
+        spare.get("Spare") is True and not owned,
+        json.dumps({"spare": spare.get("Spare"), "owned": owned}),
+    )
+    bench.check(
+        "spare-restart: every node paused while node-3 was still loading the world",
+        paused < load,
+        f"paused {paused:.1f} s, node-3 ready {load:.1f} s after the request, freeze {phases.get('freezeMs')} ms",
+    )
+    freeze = int(phases.get("freezeMs", 0))
+    bench.check(
+        f"spare-restart: the freeze took {freeze} ms, within the bench's WA swap limit",
+        0 < freeze <= 30000,
+        json.dumps(phases),
+    )
+    try:
+        wait_until(lambda: mb._balance(bench, "wa-2", sink) == 1 + moved, 60, "every transfer on wa-2")
+        exact = True
+    except ClusterError:
+        exact = False
+    bench.check(f"spare-restart: wa-2 holds every transfer exactly once ({moved})", exact)
+    bench.check("spare-restart: the client's character is alive", _character(api) is not None)
+    bench.exercised(phases=phases, spareLoadedS=load)
+
+
 DRILLS = {
     "DRILL-HOLD-95": (hold_95, "A healthy WA swap hold past 45 and 90 s", "mix"),
     "DRILL-LINK-130": (link_130, "The standby away past the 120 s budget", "mix"),
@@ -667,6 +762,7 @@ DRILLS = {
     "DRILL-GW-INTERRUPT": (gw_interrupt, "The replacement Gateway dies while it holds the freeze", "mix"),
     "DRILL-GW-START-FAIL": (gw_start_fail, "The replacement Gateway fails to start", "mix"),
     "DRILL-REPL-DELAY": (repl_delay, "The Final's copy on the regular nodes comes 50 s late", "mix"),
+    "DRILL-SPARE-RESTART": (spare_restart, "A hot spare restarts 5 s before a WA swap", "mix"),
     "SCOPE-RESTARTS": (scope_restarts, "A node restart, a forced rotation and a Gateway restart start no pause", "mix"),
     "SCOPE-EMPTY": (scope_empty, "A WA swap and a Gateway swap with no player", "mix"),
 }

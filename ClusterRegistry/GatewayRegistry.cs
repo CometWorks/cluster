@@ -2649,6 +2649,9 @@ internal sealed partial class GatewayRegistry : IDisposable
             // T-0312: a node retiring for a scale-in takes no new content either (same no-error answer).
             if (_state.Scale.Retiring.Contains(node))
                 return [];
+            // SE-2830: nor does a node the maintenance pause does not wait for, until it has acknowledged.
+            if (UncountedDuringPause(_state.Nodes[node]))
+                return [];
             DateTimeOffset expires = _clock() + _leaseTtl;
             List<RecoveryClaim> claims = [];
             // Host-loss triage order (Orchestration §9.3): player-attached partitions

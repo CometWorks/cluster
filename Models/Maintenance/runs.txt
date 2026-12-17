@@ -1,2 +1,7 @@
 Gateway.cfg Maintenance pass ci
 Authority.cfg Maintenance pass ci
+Spare.cfg Maintenance pass ci
+SpareGateway.cfg Maintenance pass ci
+Idle.cfg Maintenance pass ci
+IdleGateway.cfg Maintenance pass ci
+SpareCut.cfg Maintenance violates:SpareLoadsFirst ci
