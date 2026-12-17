@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game;
@@ -82,12 +83,23 @@ public static class ControlReassertService
     private static readonly List<string> Alarms = new List<string>();
 
     /// <summary>SE-2836: since when each client has reported controlling nothing, and whether it was told.</summary>
+    private static readonly Dictionary<ulong, string> SilentVerdict =
+        new Dictionary<ulong, string>();
     private static readonly Dictionary<ulong, (double Since, bool Told)> SilentSince =
         new Dictionary<ulong, (double Since, bool Told)>();
 
     public static object LivenessStatus()
     {
-        return new { unhealthy = UnhealthySince.Keys.ToArray(), alarms = Alarms.ToArray() };
+        return new
+        {
+            unhealthy = UnhealthySince.Keys.ToArray(),
+            alarms = Alarms.ToArray(),
+            // SE-2836: per client, the last verdict of the client-silent check: "silent ..." or why it does not apply.
+            clientSilent = SilentVerdict.ToDictionary(
+                pair => pair.Key.ToString(CultureInfo.InvariantCulture),
+                pair => pair.Value
+            ),
+        };
     }
 
     private sealed class Pending
@@ -282,6 +294,8 @@ public static class ControlReassertService
             UnhealthySince.Remove(gone);
         foreach (ulong gone in SilentSince.Keys.Where(client => !seen.Contains(client)).ToArray())
             SilentSince.Remove(gone);
+        foreach (ulong gone in SilentVerdict.Keys.Where(client => !seen.Contains(client)).ToArray())
+            SilentVerdict.Remove(gone);
     }
 
     /// <summary>
@@ -300,20 +314,22 @@ public static class ControlReassertService
             (MyMultiplayer.Static?.ReplicationLayer as MyReplicationServer)?.GetClientData(
                 new Endpoint(new EndpointId(client), 0)
             ) as MyClientState;
-        bool silent =
-            window > 0
-            && !MySession.Static.Settings.EnableSpectator
-            && !MySession.Static.HasPlayerCreativeRights(client)
-            && held is not MyCharacter { IsDead: true }
+        string skip =
+            window <= 0 ? "off"
+            : MySession.Static.Settings.EnableSpectator ? "spectator-enabled"
+            : MySession.Static.HasPlayerCreativeRights(client) ? "creative-rights"
+            : held is MyCharacter { IsDead: true } ? "dead"
             // An adopt still settling has its own re-assert in flight.
-            && !Queue.Any(pending => pending.Client == client)
+            : Queue.Any(pending => pending.Client == client) ? "reassert-pending"
             // Packets still arrive (the transport's own timeouts cover a client that went quiet) ...
-            && state != null
-            && state.ClusterLastReadFrame >= 0
-            && MySession.Static.GameplayFrameCounter - state.ClusterLastReadFrame < 60
+            : state == null || state.ClusterLastReadFrame < 0 ? "no-client-state"
+            : MySession.Static.GameplayFrameCounter - state.ClusterLastReadFrame >= 60
+                ? "no-recent-packets"
             // ... and none of them names what the server says the client controls.
-            && state.ClusterLastGate != "applied";
-        if (!silent)
+            : state.ClusterLastGate == "applied" ? "applied"
+            : null;
+        SilentVerdict[client] = skip ?? "silent gate=" + state.ClusterLastGate;
+        if (skip != null)
         {
             SilentSince.Remove(client);
             return;

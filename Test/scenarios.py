@@ -570,7 +570,10 @@ def p1_chr_silent(bench) -> None:
     bench.record("stuck-census", row)
     bench.check("the server holds the body while the client's packets name nothing", row is not None, json.dumps(row))
 
-    alarm = wait_until(lambda: next(iter(silent_alarms()), None), 60, "the client-silent alarm")
+    try:
+        alarm = wait_until(lambda: next(iter(silent_alarms()), None), 60, "the client-silent alarm")
+    finally:
+        bench.record("liveness", bench.cluster.node(node, "/control-liveness"))
     bench.record("alarm", alarm)
     bench.check("the stuck client gets a forced reconnect", "forced-reconnect" in (alarm or ""), str(alarm))
     bench.check("the player was told before the reconnect",
