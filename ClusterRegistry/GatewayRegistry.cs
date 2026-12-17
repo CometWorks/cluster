@@ -1108,6 +1108,11 @@ internal sealed partial class GatewayRegistry : IDisposable
             EnsurePersistenceHealthy();
             RequireNotTestRejected(request.Node);
             RequireAdmissible(request);
+            if (
+                MaintenanceId != null
+                && !ClusterProtocol.Compatibility.CanPause(request.Compatibility)
+            )
+                throw new RegistryBusyException("Node cannot join during a maintenance pause");
             string node = request.Node;
             string endpoint = request.Endpoint;
             Guid instance = request.Instance;
@@ -1397,7 +1402,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         bool liveness = false,
         AccessLobbyReport? accessLobby = null,
         LobbySpawnReport? lobbySpawn = null,
-        ulong[]? recoveryClaimsLoading = null
+        ulong[]? recoveryClaimsLoading = null,
+        string? maintenanceId = null,
+        long maintenancePulse = 0
     )
     {
         lock (_lock)
@@ -1481,6 +1488,8 @@ internal sealed partial class GatewayRegistry : IDisposable
             // often comes first.
             ForgiveFrozenSilence(current, now);
             current.Heard = now;
+            if (liveness)
+                ObservePause(current, maintenanceId, maintenancePulse, now);
             if (simulationFrame >= 0)
             {
                 if (current.SimulationFrame != simulationFrame.Value)

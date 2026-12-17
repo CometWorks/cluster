@@ -183,7 +183,8 @@ public sealed record WorldAuthorityMoveRequest(double? ForceAfterSeconds = null)
 
 /// <summary>
 /// SE-2096: hand the World Authority to the warm standby. <c>Standby</c> names the expected standby node (any
-/// when null). The Gateway freezes the global commands for at most <c>MaxFreezeSeconds</c> (default 30, at most 40).
+/// when null). <c>MaxFreezeSeconds</c> sets the swap budget (1-120 seconds, default 120).
+/// Recovery can extend the pause until the authority is serving again.
 /// </summary>
 public sealed record WorldAuthoritySwapRequest(
     string? Standby = null,
@@ -194,8 +195,8 @@ public sealed record WorldAuthoritySwapRequest(
 /// SE-2104: replace the Gateway process by another build with a short global freeze. <c>Revision</c> is the managed
 /// deployment revision of the bundle the next Gateway starts from (null: the same one); <c>Compatibility</c> its build's
 /// contract (<c>ClusterRegistry --compatibility</c>), checked against this Gateway and every live node before anything
-/// changes. The global commands are frozen for at most <c>MaxFreezeSeconds</c> (default 30, at most 40), counted from the
-/// freeze to the new Gateway's thaw.
+/// changes. <c>MaxFreezeSeconds</c> sets the swap budget (1-120 seconds, default 120). The replacement
+/// waits for healthy links and pause acknowledgments even if this budget expires.
 /// </summary>
 public sealed record GatewaySwapRequest(
     string? Revision = null,

@@ -340,6 +340,44 @@ def _register_plugin_command(bench, node: str) -> bool:
         return False
 
 
+def _check_pause(bench, nodes, label):
+    # Older release pairs use this bench too. Their Gateway only freezes global commands.
+    if "maintenance-pause" not in (contract(Path(ARGS.old).expanduser()) or {}).get(
+        "surfaces", {}
+    ):
+        return None
+
+    def sample():
+        rows = [bench.cluster.node(node, "/node-state", timeout=3) for node in nodes]
+        if all(row.get("maintenanceId") and row["simulationHeld"] for row in rows):
+            return [row["frame"] for row in rows]
+        return None
+
+    first = wait_until(sample, 10, f"{label} simulation pause", interval=0.1)
+    time.sleep(0.25)
+    second = sample()
+    bench.check(
+        f"{label}: gameplay frames stopped on {nodes}",
+        first == second,
+        f"{first} -> {second}",
+    )
+    return first
+
+
+def _check_resumed(bench, nodes, frames, label):
+    if frames is None:
+        return
+
+    def resumed():
+        rows = [bench.cluster.node(node, "/node-state", timeout=3) for node in nodes]
+        return all(
+            not row["simulationHeld"] and row["frame"] > frame
+            for row, frame in zip(rows, frames)
+        )
+
+    wait_until(resumed, 15, f"{label} simulation resume", interval=0.2)
+
+
 def _swap(bench, old: str, new: str, source: int, sink: int, burst: int, moved: int, label: str) -> int:
     """One swap from the serving World Authority ``old`` to the standby ``new`` under load; returns how many
     units the transfers have moved in all."""
@@ -348,6 +386,8 @@ def _swap(bench, old: str, new: str, source: int, sink: int, burst: int, moved: 
     with _Load(bench, source, sink, burst) as load:
         time.sleep(3)
         operation = _admin(bench, "POST", "/world-authority/swap", {"standby": new})
+        regulars = ("node-1", "node-2")
+        frames = _check_pause(bench, regulars, label)
         # The test plugin registers its global command at runtime: register it on the new World Authority as
         # soon as its control server answers, before the thaw sends it the queued commands.
         registered = False
@@ -357,6 +397,7 @@ def _swap(bench, old: str, new: str, source: int, sink: int, burst: int, moved: 
             row = _admin(bench, "GET", f"/operations/{operation['operationId']}")
             return row if row["state"] in ("Succeeded", "Failed") else None
         result = wait_until(done, 180, f"the swap {label}")
+        _check_resumed(bench, regulars, frames, label)
         time.sleep(5)
     rows = load.rows
     bursts = load.bursts()
@@ -500,10 +541,15 @@ def _gateway_swap(bench, launch: dict, source: int, sink: int, burst: int, moved
     started = time.time()
     with _Watch(bench, clients) as watch, _Load(bench, source, sink, burst) as load:
         time.sleep(3)
-        operation = _admin(bench, "POST", "/gateway/swap", {"compatibility": _contract_text(package)})
-        code = cluster.processes["gateway"].wait(timeout=60)
+        operation = _admin(
+            bench, "POST", "/gateway/swap", {"compatibility": _contract_text(package)}
+        )
+        code = cluster.processes["gateway"].wait(timeout=130)
         exited = time.time()
-        cluster._spawn("gateway", argv, launch["env"])
+        try:
+            frames = _check_pause(bench, nodes, label)
+        finally:
+            cluster._spawn("gateway", argv, launch["env"])
         def thawed():
             try:
                 row = _admin(bench, "GET", "/gateway/swap")
@@ -511,7 +557,8 @@ def _gateway_swap(bench, launch: dict, source: int, sink: int, burst: int, moved
                 return None
             return row if row["instance"] != before["instance"] and not row["frozen"] and not row["running"] else None
 
-        status = wait_until(thawed, 60, f"the {label} Gateway to thaw", interval=0.2)
+        status = wait_until(thawed, 130, f"the {label} Gateway to thaw", interval=0.2)
+        _check_resumed(bench, nodes, frames, label)
         respawned = time.time()
         result = _admin(bench, "GET", f"/operations/{operation['operationId']}")
         try:

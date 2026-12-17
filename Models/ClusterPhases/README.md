@@ -1,5 +1,8 @@
 # ClusterPhases model
 
+[Maintenance](../Maintenance/README.md) models the planned pause around WA and Gateway swaps.
+It covers game-thread acknowledgments, the restart marker and the conditions for resuming play.
+
 `ClusterPhases.tla` models the cluster as a whole: its phases (Bootstrapping, Serving, Draining,
 Down), the warm and the recovery start, the graceful and the emergency stop with the clean-shutdown
 marker, and what a restarted Gateway finds, after a kill and after a Gateway swap (SE-2104). The

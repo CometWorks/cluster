@@ -5579,6 +5579,17 @@ internal sealed partial class PartitionPersistence
                         size,
                         checksum
                     );
+                    // Bench seam only: CLUSTER_TEST_GLOBAL_REPLICA_DELAY_MS stands in for a slow global save copy.
+                    if (
+                        int.TryParse(
+                            Environment.GetEnvironmentVariable(
+                                "CLUSTER_TEST_GLOBAL_REPLICA_DELAY_MS"
+                            ),
+                            out int replicaDelay
+                        )
+                        && replicaDelay > 0
+                    )
+                        Thread.Sleep(replicaDelay);
                     // T-0377: the node closed during the download; the registry refuses a holder on an Empty node.
                     if (m_closed || m_exitRequested)
                         return false;

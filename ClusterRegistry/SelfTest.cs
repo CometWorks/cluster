@@ -240,6 +240,7 @@ internal static partial class SelfTest
         ("voxel-epoch-fence", TestVoxelEpochFence),
         ("wa-standby", TestStandby),
         ("gateway-swap", TestGatewaySwap),
+        ("maintenance-pause", TestMaintenancePause),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
         ("client-placement", TestClientPlacement),
         ("plugin-persistence", TestPluginPersistence),

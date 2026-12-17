@@ -1,5 +1,8 @@
 # NodeLifecycle model
 
+[Maintenance](../Maintenance/README.md) models the planned pause around WA and Gateway swaps.
+It covers game-thread acknowledgments, the restart marker and the conditions for resuming play.
+
 `NodeLifecycle.tla` models the life of a regular node as the Registry sees it and as the node process
 sees it: registration and epochs, the two heartbeats, the node lease and the partition lease, the
 lease sweep, what a node does when the Registry stops answering or refuses it, close and drain, and

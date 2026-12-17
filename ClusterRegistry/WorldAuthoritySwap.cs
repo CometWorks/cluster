@@ -109,6 +109,7 @@ internal sealed partial class DirectGateway
             _frozenGeneration = generation;
             _thawed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _globalFrozen = true;
+            RenewPause();
         }
     }
 
@@ -196,11 +197,9 @@ internal sealed partial class DirectGateway
         var request =
             ReadAdminBody<Admin.WorldAuthoritySwapRequest>(context)
             ?? new Admin.WorldAuthoritySwapRequest();
-        // A node's game thread waiting on a World Authority command waits out the freeze; past 45 s without a frame
-        // the Gateway drains the node as stalled (SimulationStallDrain), so the freeze stays well below that.
-        if (request.MaxFreezeSeconds is <= 0 or > 40)
+        if (request.MaxFreezeSeconds is <= 0 or > 120)
         {
-            WriteAdminError(context, 400, "invalid_arguments", "maxFreezeSeconds must be 1-40.");
+            WriteAdminError(context, 400, "invalid_arguments", "maxFreezeSeconds must be 1-120.");
             return;
         }
         // Checked before the operation starts: a swap that cannot run is refused and changes nothing.
@@ -236,7 +235,7 @@ internal sealed partial class DirectGateway
                         record,
                         authority,
                         standby!,
-                        TimeSpan.FromSeconds(request.MaxFreezeSeconds ?? 30)
+                        TimeSpan.FromSeconds(request.MaxFreezeSeconds ?? 120)
                     )
                 );
         }
@@ -251,6 +250,10 @@ internal sealed partial class DirectGateway
     {
         if (Volatile.Read(ref _swapRunning) != 0)
             return "A World Authority swap is already running.";
+        if (PauseRefusal() is { } refusal)
+            return refusal;
+        if (standby != null && !ClusterProtocol.Compatibility.CanPause(standby.Compatibility))
+            return "The standby does not support maintenance pauses.";
         if (standby == null)
             return "No standby World Authority is waiting.";
         if (expected != null && standby.Node != expected)
@@ -280,6 +283,17 @@ internal sealed partial class DirectGateway
                 + string.Join(", ", unable);
     }
 
+    // A standby polls every second; a swap waits this long for its poll before it closes the old World Authority.
+    internal static readonly TimeSpan StandbyAskTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>When this standby process last asked, or null once it is gone or replaced.</summary>
+    private DateTimeOffset? StandbyAsked(WorldAuthorityStandby standby) =>
+        _registry!.Standby() is { } now
+        && now.Node == standby.Node
+        && now.Instance == standby.Instance
+            ? now.Seen
+            : null;
+
     private void RunWorldAuthoritySwap(
         AdminOperationRecord record,
         WorldAuthority from,
@@ -297,29 +311,58 @@ internal sealed partial class DirectGateway
         void Mark(string phase) => phases[phase + "Ms"] = clock.ElapsedMilliseconds.ToString();
         void Await(Func<bool> done, string what)
         {
-            while (!done())
+            while (true)
             {
                 if (clock.Elapsed >= maxFreeze)
                     throw new TimeoutException(
                         $"{what} did not happen within the freeze limit of {maxFreeze.TotalSeconds:F0} s"
                     );
+                if (done())
+                    return;
                 Thread.Sleep(50);
             }
         }
         string Line() => string.Join(" ", phases.Select(phase => phase.Key + "=" + phase.Value));
+        bool recovering = false;
         try
         {
             _registry!.HoldStandby(true);
+            PauseWorld();
+            Await(ReadyToResume, "All simulation nodes and the authority pausing");
+            Mark("paused");
             Freeze(from.Generation);
+            DateTimeOffset? askedBefore = StandbyAsked(standby);
             Console.WriteLine(
                 $"wa_swap freeze from={from.Node} generation={from.Generation} standby={standby.Node}"
             );
             // The commands already at the World Authority are answered before it captures its Final, so their
             // results are in it or in the journal; the heartbeat tells every node to hold within a second.
             Thread.Sleep(1000);
+            Await(ReadyToResume, "All nodes acknowledging the global freeze");
             Mark("settled");
+            if (clock.Elapsed >= maxFreeze)
+                throw new TimeoutException("Maintenance budget expired before the handoff.");
+            if (!ReadyToResume() || _registry.WorldAuthority().Generation != from.Generation)
+                throw new InvalidOperationException("The paused membership or authority changed.");
+            // Closing the old World Authority for a dead standby leaves no authority until a new one loads the
+            // world. The standby polls every second: without a poll since the freeze, abort while the old one
+            // can still serve.
+            var asking = Stopwatch.StartNew();
+            while (
+                askedBefore == null
+                || StandbyAsked(standby) is not { } asked
+                || asked <= askedBefore
+            )
+            {
+                if (askedBefore == null || asking.Elapsed >= StandbyAskTimeout)
+                    throw new InvalidOperationException(
+                        $"The standby World Authority '{standby.Node}' stopped asking; the old one keeps serving."
+                    );
+                Thread.Sleep(50);
+            }
+            Mark("asked");
             _swapClosing = from.Node;
-            _registry.CloseNode(from.Node!, from.Epoch, maxFreeze);
+            _registry.CloseNode(from.Node!, from.Epoch, maxFreeze - clock.Elapsed);
             // Empty = its Final is registered.
             Await(
                 () =>
@@ -339,8 +382,11 @@ internal sealed partial class DirectGateway
             phases["finalSave"] = final?.SaveId.ToString() ?? "none";
             Await(
                 () =>
-                    final == null
-                    || _registry.NewestGlobalSaveForRecovery(from.Node)?.SaveId == final.SaveId,
+                    final is { Kind: SaveKind.Final }
+                    && final.Node == from.Node
+                    && final.Epoch == from.Epoch
+                    && final.Generation == from.Generation
+                    && _registry.NewestGlobalSaveForRecovery(from.Node)?.SaveId == final.SaveId,
                 "A copy of the Final global save on a node besides the World Authority"
             );
             Mark("replicated");
@@ -351,7 +397,7 @@ internal sealed partial class DirectGateway
                 "The standby's registration as the World Authority"
             );
             Mark("registered");
-            long registered = clock.ElapsedMilliseconds;
+            RenewPause();
             WorldAuthority to = _registry.WorldAuthority();
             phases["toGeneration"] = to.Generation.ToString();
             Await(
@@ -367,9 +413,9 @@ internal sealed partial class DirectGateway
                 "The new World Authority serving"
             );
             Mark("serving");
-            // Every regular node learns the new generation from its heartbeat (1 s) before the answers come.
-            Await(() => clock.ElapsedMilliseconds - registered >= 2000, "The generation spread");
+            Await(ReadyToResume, "The replacement authority and all paused nodes");
             phases["queued"] = Thaw().ToString();
+            ReleaseWorld();
             Mark("thawed");
             phases["freezeMs"] = phases["thawedMs"];
             Console.WriteLine("wa_swap thawed " + Line());
@@ -377,8 +423,14 @@ internal sealed partial class DirectGateway
         }
         catch (Exception exception)
         {
-            phases["queued"] = Thaw().ToString();
-            Mark("thawed");
+            recovering =
+                _registry!.MaintenanceId != null && (_swapClosing != null || !SwapLinksBack());
+            if (!recovering)
+            {
+                phases["queued"] = Thaw().ToString();
+                ReleaseWorld();
+                Mark("thawed");
+            }
             Console.Error.WriteLine("wa_swap failed: " + exception.Message + " " + Line());
             _registry!.FailAdminOperation(
                 record.OperationId,
@@ -390,7 +442,10 @@ internal sealed partial class DirectGateway
         {
             _registry!.HoldStandby(false);
             _swapClosing = null;
-            Volatile.Write(ref _swapRunning, 0);
+            if (recovering)
+                RecoverPause();
+            else
+                Volatile.Write(ref _swapRunning, 0);
         }
     }
 }

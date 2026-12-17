@@ -63,7 +63,12 @@ internal static class Compatibility
         // again on the new Gateway (the World Authority answers a repeated operation id once). Writes 0, so it never
         // refuses a peer; the Gateway refuses a swap while a node without it runs.
         new("gateway-swap", 0, 1, 1),
+        new("maintenance-pause", 0, 1, 1),
     };
+
+    internal static bool CanPause(string? text) =>
+        Parse(text) is { } surfaces
+        && surfaces.Any(x => x.Name == "maintenance-pause" && x.ReadsFrom <= 1 && 1 <= x.ReadsTo);
 
     internal static bool ReadsCompressedGlobals(string? text) =>
         Parse(text) is { } surfaces

@@ -434,7 +434,9 @@ internal sealed partial class ClusterControlServer
                                     ?? Array.Empty<object>(),
                                 // SE-2340: whether the session still advances (P1-SELF-FENCE reads it off-thread).
                                 frame = MySession.Static?.GameplayFrameCounter ?? -1,
-                                simulationHeld = m_persistence?.SimulationHeldNow == true,
+                                simulationHeld = ClusterRuntime.MaintenanceId != null
+                                    || m_persistence?.SimulationHeldNow == true,
+                                maintenanceId = ClusterRuntime.MaintenanceId,
                             }
                         )
                     )

@@ -3,12 +3,12 @@
 An online roll-out (SE-2093) moves the nodes onto a new build by rotation and the World Authority by a swap
 ([WorldAuthoritySwap.md](WorldAuthoritySwap.md)). The Gateway can't be handed over like that: it holds every
 client connection. A Gateway swap replaces the Gateway process by another build within seconds while the nodes and
-the World Authority keep running. Every client reconnects once, and its character waits in the world meanwhile.
+the World Authority keep their processes alive under a [maintenance pause](Maintenance.md). Every client reconnects once, and its character waits in the world meanwhile.
 
 ## What has to survive
 
 - **The nodes.** They already ride out a Gateway restart: the registry is on disk, the restarted Gateway reuses the
-  start generation and holds lease expiry for a lease TTL, and a node keeps simulating while the Gateway is away.
+  start generation and holds lease expiry for a lease TTL, and the new process restores the maintenance pause.
 - **The global commands.** The command journal lives in the Gateway's memory only, and a command in flight to the
   World Authority goes through the Gateway. A swap therefore freezes the commands, has the World Authority write a
   global save after the last one, and the nodes send their unanswered commands again to the new process.
@@ -20,13 +20,13 @@ the World Authority keep running. Every client reconnects once, and its characte
 
 ## The swap
 
-`POST /admin/v1/gateway/swap` (`{revision?, compatibility?, maxFreezeSeconds?}`, default 30 s, at most 40 s)
+`POST /admin/v1/gateway/swap` (`{revision?, compatibility?, maxFreezeSeconds?}`, default and maximum 120 s)
 refuses with 409, changing nothing, unless the World Authority serves and every regular node keeps its commands
 through a swap (`gateway-swap` in its contract, [Compatibility.md](../Compatibility.md)). With `compatibility`, the
 contract of the new build, it also refuses when that build would not run next to this Gateway's registry or next to
 any live node. Then it runs as an operation:
 
-1. **Freeze**, as in a World Authority swap: the regular nodes' frames for the World Authority are queued and the
+1. **Pause simulation** and collect game-thread acknowledgments. **Freeze commands**, as in a World Authority swap: the regular nodes' frames for the World Authority are queued and the
    heartbeat says `GlobalFreeze`, so the nodes hold their commands.
 2. **Settle**, 1 s: the commands at the World Authority are answered.
 3. **Save.** The Gateway asks the World Authority for a global save (`/cluster/global-save-capture`) and waits until
@@ -38,8 +38,8 @@ any live node. Then it runs as an operation:
 5. **Restart.** The supervisor starts the new build. Quasar.Host does that as soon as the old process exits, having
    verified the new bundle while the old one ran.
 6. **Resume.** The new Gateway reads `gateway-swap.json` before any node link comes up and starts frozen. It thaws
-   once the World Authority serves and every Active regular node is linked again, at the latest when the freeze limit,
-   counted from step 1, runs out. Then it deletes the marker.
+   once the World Authority serves, all active nodes have linked again and all have acknowledged the new pause ID.
+   The timeout alone never releases the hold. It deletes both markers on success.
 
 A node sees the new process by its `GatewayInstance` in the heartbeat. While the freeze holds, it sends its
 unanswered commands again at every heartbeat of the new Gateway and whenever its link comes back. A command it
@@ -77,8 +77,7 @@ Every client drops back to the main menu and joins again by itself:
 Behind gateway-rs (`--relay external`) the clients' connections and the GameServer live in gateway-rs, which a
 swap of ClusterRegistry alone does not restart.
 
-The players hear of it from the caller before the swap: on production the 5, 2 and 1 minute warnings and the
-"happening now" message of SE-2112, announcing a quick reconnect, not a downtime.
+The [maintenance countdown](Maintenance.md) explains the reconnect and its expected duration.
 
 ## Test
 
