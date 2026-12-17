@@ -11,7 +11,9 @@ use crate::session::{Core, MAX_QUEUED};
 use crate::wire::*;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
-const TIMEOUT_MS: f64 = 10_000.0;
+/// A gap waits on the transport's own resends, which can stall for many seconds on a lossy link
+/// that is still alive. The packet and byte caps usually end a long wait first.
+const TIMEOUT_MS: f64 = 60_000.0;
 const RESEND_INTERVAL_MS: f64 = 60.0;
 const MAX_RESEND: u32 = 64;
 const MAX_ASSEMBLIES: usize = 64;

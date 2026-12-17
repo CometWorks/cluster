@@ -43,7 +43,8 @@ the thread that already owns them.
   event recovered from a racing copy stays reliable ordered. Movement updates travel independently
   of reliable retransmissions. For plain Steam packets see [Relay IPC](RelayIpc.md#steam).
 - Each peer and channel can hold up to 4,096 reliable packets or 16 MiB behind a gap. Originals
-  and raced copies share the limit. A full queue or 10 seconds of waiting triggers a reconnect.
+  and raced copies share the limit. A full queue or 60 seconds of waiting triggers a reconnect.
+  The wait covers the transport's own resends, which can stall for many seconds on a lossy link.
   The receiver checks the deadline before releasing a gap, even if the worker missed a timer tick.
 - Playout waits at most 450 ms. Unreliable state expires after 500 ms of local waiting. Each
   session can schedule up to 4,096 duplicate datagrams. A delayed wakeup skips expired copies.
@@ -91,7 +92,7 @@ Tests:
   the plugin stays plain, and a Gateway with the switch off leaves the Hello unanswered.
 - The Steam worker tests check plain and wrapped delivery at the node mailbox. One holds back a
   reliable event for 9.5 simulated seconds and checks that all 600 inputs pass before the gap closes.
-  A second gap reaches 10 seconds and triggers an `ackBacklog` report.
+  A second gap is still waiting at 30 seconds and triggers an `ackBacklog` report at 60 seconds.
 - `GatewayRs/stabilizer/interop/run.sh [plugin checkout]`: the plugin's own C# client engine against
   the Rust server engine over loopback UDP with the same impairment. It checks the handshake, the
   round trip (about 98% stabilized against 81% plain), the rebuilt packets on both ends and the

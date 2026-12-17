@@ -474,7 +474,7 @@ fn reliable_originals_cannot_bypass_reorder_limits() {
 fn a_late_original_cannot_release_an_expired_gap_between_ticks() {
     let mut session = crate::session::Session::new(1, 1, Settings::default(), 0.0);
     let mut tx = Calls::default();
-    for (seq, at) in [(0, 0.0), (2, 1.0), (1, 10001.0)] {
+    for (seq, at) in [(0, 0.0), (2, 1.0), (1, 60001.0)] {
         session.on_packet(&[MAGIC, wire::RELIABLE, seq, 0, 0, 0, 1], 2, at, &mut tx, 1100);
     }
     assert!(session.needs_reconnect());
@@ -505,15 +505,15 @@ fn first_transport_packet_discards_obsolete_raced_copies_across_wrap() {
         let mut receiver = ReliableReceiver::new(2);
         session.core.now = 0.0;
         receiver.on_copy(&mut session.core, old, &[0], &mut out);
-        session.core.now = 8000.0;
+        session.core.now = 58000.0;
         receiver.on_copy(&mut session.core, first + 2, &[3], &mut out);
         receiver.on_transport(&mut session.core, first, &[1], &mut out);
-        receiver.tick(&mut session.core, &mut tx, 10001.0);
+        receiver.tick(&mut session.core, &mut tx, 60001.0);
         assert!(!receiver.needs_reconnect);
-        session.core.now = 10002.0;
+        session.core.now = 60002.0;
         receiver.on_transport(&mut session.core, first + 1, &[2], &mut out);
         assert_eq!(out, vec![vec![1], vec![2], vec![3]]);
-        receiver.tick(&mut session.core, &mut tx, 30000.0);
+        receiver.tick(&mut session.core, &mut tx, 80000.0);
         assert!(!receiver.needs_reconnect);
         out.clear();
     }

@@ -782,7 +782,14 @@ fn network_stabilizer_on_the_steam_link() {
     fake.with(|s| s.incoming.clear());
     assert!(plugin.try_send(1, &game(3, b"waiting"), false, 2, 9601.0, &mut tx));
     worker.step(now + Duration::from_millis(101));
-    let now = now + Duration::from_millis(10102);
+    // The pilot keeps steering, so the link stays alive until the gap times out.
+    let alive = game(9, b"alive");
+    assert!(plugin.try_send(1, &alive, true, 2, 40000.0, &mut tx));
+    worker.step(now + Duration::from_millis(30101));
+    expect_node(alive, Delivery::Unreliable);
+    let events = registry.drain(types::CLIENT_EVENT, Duration::from_millis(200));
+    assert!(!events.iter().any(|e| e["event"] == "ackBacklog"), "a 30 s gap still waits: {events:?}");
+    let now = now + Duration::from_millis(60102);
     worker.step(now);
     let events = registry.drain(types::CLIENT_EVENT, Duration::from_millis(200));
     assert!(events.iter().any(|e| e["event"] == "ackBacklog"), "{events:?}");
