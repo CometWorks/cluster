@@ -530,8 +530,12 @@ def scope_restarts(bench) -> None:
         timings["restart"] = _close_and_restart(bench, "node-2", "forceAfterSeconds=60")
         timings["forcedRotation"] = _close_and_restart(bench, "node-1", "forceAfterSeconds=2&forceOnly=true")
         started = time.time()
-        cluster.processes["gateway"].terminate()
-        cluster.processes["gateway"].wait(timeout=120)
+        # SIGTERM the Gateway itself (processes["gateway"] is its bash launch wrapper) and wait until it is gone.
+        pattern = f"Cluster(Registry|Gateway).*{re.escape(str(cluster.config.root))}/"
+        for pid in cluster._pgrep(pattern):
+            os.kill(pid, signal.SIGTERM)
+        wait_until(lambda: not cluster._pgrep(pattern) or None, 120, "the Gateway to exit", interval=0.5)
+        cluster.processes["gateway"].wait(timeout=30)
         cluster._spawn("gateway", _gw_argv(launch, NEW), launch["env"])
         wait_until(lambda: _node_states(bench).get("node-1") == "Active" or None, 180, "the Gateway back", interval=1)
         timings["gatewayRestart"] = round(time.time() - started, 1)
