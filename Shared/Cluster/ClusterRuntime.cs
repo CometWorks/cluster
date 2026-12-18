@@ -1829,6 +1829,7 @@ public static class ClusterRuntime
             if (m_partitions.Tick())
                 RequestGatewayPass();
             PartitionPhysics.Update(m_partitions);
+            GhostGrids.Tick(); // SE-2849
         }
         catch (Exception exception)
         {

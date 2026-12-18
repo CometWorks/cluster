@@ -141,6 +141,9 @@ public static class ClusterNet
                     or "mod-deliver"
                     or "mod-locate"
                     or "partition-of"
+                    or "ghost-feed"
+                    or "ghost-snapshot"
+                    or "ghost-subscribe"
             || route == "partitions"
                 && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             || route.EndsWith("-execute", StringComparison.Ordinal)
@@ -334,6 +337,8 @@ public static class ClusterNet
                 return "N10";
             if (route == "partition-of")
                 return "N11";
+            if (route.StartsWith("ghost-", StringComparison.Ordinal))
+                return "N12";
         }
         if (route == "partitions")
             return "C1";

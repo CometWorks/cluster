@@ -1,0 +1,976 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Multiplayer;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.GameSystems;
+using Sandbox.Game.Replication;
+using Sandbox.Game.Replication.StateGroups;
+using Sandbox.Game.World;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.Network;
+using VRage.ObjectBuilders;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-2849 (prototype of SE-2837): ghost grids. A ghost is a copy of a grid that another node simulates. The node that
+/// shows it builds the grid from the source's builder but never simulates it: its physics stays out of the Havok world,
+/// neither the grid nor its blocks get updates (<see cref="GhostGridPatches"/>), it is not saved and it is no partition
+/// member. Each frame it is put where the source's last movement record predicts it (<see cref="GhostPose"/>), and the
+/// game's replication shows it to this node's clients like any grid.
+///
+/// Source side: a node that is asked to feed a grid sends movement records to the subscribed node over its control
+/// endpoint, the same peer HTTP path cross-node IGC uses. A record goes out when the receiver's prediction would be
+/// <c>ghost.feedErrorCm</c> off, when the thrust or gyro input changed, or after <c>ghost.feedMaxMs</c>.
+///
+/// Detail: the shell of the grid (<see cref="GhostShell"/>) beyond <c>ghost.weaponRangeMeters</c> of every player on
+/// this node, the full block list inside it. Which grids to ghost is asked for with <c>POST /cluster/ghost-watch</c>;
+/// discovery from the Registry is part of the ownership work (SE-2850).
+/// </summary>
+internal static class GhostGrids
+{
+    internal enum Detail
+    {
+        Shell,
+        Full,
+    }
+
+    // ------------------------------------------------------------------ receiver state (game thread unless noted)
+
+    private sealed class Ghost
+    {
+        public string Source;
+        public long SourceGrid;
+        public bool Auto;
+        public Detail Built;
+        public MyCubeGrid Entity;
+        public int Blocks;
+        public int SnapshotBytes;
+        public GhostPose Pose;
+        public bool HasPose;
+        public float MaxSpeed;
+        public bool Placed;
+        public bool Rebuilding;
+        public int Phase;
+        public int Moves;
+
+        /// <summary>Read by the replication patches on any thread: swapped whole, never changed in place.</summary>
+        public volatile Motion Motion = Motion.Rest;
+    }
+
+    /// <summary>The last movement record of a ghost, for the replication patches.</summary>
+    internal sealed record Motion(GhostPose Pose, float MaxSpeed, double MaxAge, bool Moving)
+    {
+        internal static readonly Motion Rest = new(default, 0, 0, false);
+
+        /// <summary>The ghost's world matrix and velocities predicted for now.</summary>
+        internal MatrixD Predict(out Vector3 linear, out Vector3 angular)
+        {
+            double seconds =
+                (DateTime.UtcNow.Ticks - Pose.WallTicks) / (double)TimeSpan.TicksPerSecond;
+            return Pose.Predict(Math.Min(seconds, MaxAge), MaxSpeed, out linear, out angular);
+        }
+    }
+
+    private static readonly Dictionary<long, Ghost> Ghosts = new();
+    private static readonly List<Vector3D> m_players = new();
+    private static readonly Dictionary<long, GhostPose?> Measured = new();
+    private static double m_errorMeters;
+    private static double m_errorRadians;
+    private static float m_accelDelta;
+    private static long m_minTicks;
+    private static long m_maxTicks;
+    private static long m_sourceSampled;
+    private static int m_shellEvery;
+    private static int m_poseFrames;
+    private static int m_childrenEvery;
+    private static double m_maxAge;
+    private static long m_sampled;
+    private static int m_weaponRange;
+
+    /// <summary>Ghost entity id -> ghost; any thread (the patches read it).</summary>
+    private static readonly ConcurrentDictionary<long, Ghost> ByEntity = new();
+
+    /// <summary>Source grid id -> source node of every watched grid; any thread (the subscription loop reads it).</summary>
+    private static readonly ConcurrentDictionary<long, string> Watched = new();
+
+    private static readonly ConcurrentQueue<(long Due, GhostPose Pose)> Incoming = new();
+    private static long m_lastDue;
+    private static long m_frame;
+    private static readonly Random Jitter = new();
+
+    // ------------------------------------------------------------------ source state
+
+    private sealed class Subscriber
+    {
+        public string Node;
+        public long[] Grids = Array.Empty<long>();
+        public long ExpiresMs;
+        public string Control;
+        public readonly ConcurrentQueue<GhostPose> Out = new();
+        public int Sending;
+
+        /// <summary>Game thread: the last record sent per grid and when.</summary>
+        public readonly Dictionary<long, (GhostPose Pose, long Ts)> Sent = new();
+    }
+
+    private static readonly ConcurrentDictionary<string, Subscriber> Subscribers = new();
+
+    /// <summary>Game thread: the angular velocity of each fed grid a frame ago, and the smoothed angular acceleration.</summary>
+    private static readonly Dictionary<
+        long,
+        (Vector3 Angular, Vector3 Linear, long Ts, Vector3 Alpha, Vector3 Accel)
+    > Rates = new();
+
+    private static readonly HttpClient Http = ClusterHttp.Client(TimeSpan.FromSeconds(10));
+    private static int m_subscribing;
+    private static long m_nextSubscribeMs;
+
+    // ------------------------------------------------------------------ counters (any thread)
+
+    private static long m_receiverTicks;
+    private static long m_sourceTicks;
+    private static long m_feedBytesIn;
+    private static long m_feedPostsIn;
+    private static long m_feedRecordsIn;
+    private static long m_feedBytesOut;
+    private static long m_feedPostsOut;
+    private static long m_feedRecordsOut;
+    private static long m_feedErrors;
+    private static long m_snapshotBytesIn;
+    private static long m_snapshotBytesOut;
+    private static long m_placements;
+    private static long m_rebuilds;
+    private static readonly Stopwatch Since = Stopwatch.StartNew();
+
+    // ------------------------------------------------------------------ error samples (bench)
+
+    private static readonly List<(long WallTicks, Vector3D Origin)> GhostSamples = new();
+    private static readonly List<(long WallTicks, Vector3D Origin)> TruthSamples = new();
+    private const int MaxSamples = 40_000;
+
+    private static string NodeId => Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? "node";
+
+    // ================================================================== patches' queries
+
+    internal static bool Any => !ByEntity.IsEmpty;
+
+    /// <summary>True for a ghost grid and anything in its hierarchy (blocks, subparts).</summary>
+    internal static bool IsGhost(MyEntity entity)
+    {
+        if (ByEntity.IsEmpty || entity == null)
+            return false;
+        MyEntity root = entity.GetTopMostParent() ?? entity;
+        return ByEntity.ContainsKey(root.EntityId);
+    }
+
+    /// <summary>The velocities a ghost grid moves with now, for the replication snapshot; null when not a ghost.</summary>
+    internal static Motion MotionOf(long entityId) =>
+        ByEntity.TryGetValue(entityId, out Ghost ghost) ? ghost.Motion : null;
+
+    // ================================================================== frame
+
+    /// <summary>Every game frame on a regular node (ClusterRuntime.Tick).</summary>
+    internal static void Tick()
+    {
+        if (Ghosts.Count == 0 && Subscribers.IsEmpty && Incoming.IsEmpty)
+            return;
+        long started = Stopwatch.GetTimestamp();
+        long wall = DateTime.UtcNow.Ticks;
+        m_frame++;
+        if (Ghosts.Count > 0 || !Incoming.IsEmpty)
+        {
+            TickReceiver(started, wall);
+            Subscribe(); // renews the leases every 3 s, off the game thread
+            long split = Stopwatch.GetTimestamp();
+            Interlocked.Add(ref m_receiverTicks, split - started);
+            started = split;
+        }
+        if (!Subscribers.IsEmpty)
+        {
+            TickSource(started, wall);
+            Interlocked.Add(ref m_sourceTicks, Stopwatch.GetTimestamp() - started);
+        }
+    }
+
+    private static void TickReceiver(long now, long wall)
+    {
+        // The knobs and the players are read once a second: parsing them per frame costs more than the ghosts at rest.
+        bool evaluate = m_frame % 60 == 0 || m_poseFrames == 0;
+        if (evaluate)
+        {
+            m_poseFrames = Math.Max(1, ClusterConfig.GetInt("ghost.poseFrames"));
+            m_childrenEvery = Math.Max(1, ClusterConfig.GetInt("ghost.childrenEvery"));
+            m_shellEvery = Math.Max(1, ClusterConfig.GetInt("ghost.shellPoseFrames"));
+            m_maxAge = ClusterConfig.GetInt("ghost.maxExtrapolationMs") / 1000.0;
+            m_sampled = ClusterConfig.GetLong("ghost.sampleGrid");
+            m_weaponRange = ClusterConfig.GetInt("ghost.weaponRangeMeters");
+            m_players.Clear();
+            foreach (
+                MyPlayer player in MySession.Static?.Players?.GetOnlinePlayers()
+                    ?? Array.Empty<MyPlayer>()
+            )
+                if (player?.Character != null || player?.Controller?.ControlledEntity != null)
+                    m_players.Add(player.GetPosition());
+        }
+        while (Incoming.TryPeek(out (long Due, GhostPose Pose) item) && item.Due <= now)
+        {
+            Incoming.TryDequeue(out item);
+            if (
+                Ghosts.TryGetValue(item.Pose.Grid, out Ghost target)
+                && (!target.HasPose || item.Pose.WallTicks > target.Pose.WallTicks)
+            )
+            {
+                // A heartbeat of a grid at rest where it was needs no move.
+                target.Placed =
+                    target.Placed
+                    && target.Pose.AtRest
+                    && item.Pose.AtRest
+                    && Vector3D.DistanceSquared(target.Pose.Com, item.Pose.Com) < 1e-4;
+                target.Pose = item.Pose;
+                target.HasPose = true;
+                SetMotion(target, !item.Pose.AtRest);
+            }
+        }
+        long sampled = m_sampled;
+        foreach (Ghost ghost in Ghosts.Values)
+        {
+            if (ghost.Entity == null || ghost.Entity.MarkedForClose)
+                continue;
+            if (evaluate && ghost.Auto && !ghost.Rebuilding)
+                Reconsider(ghost);
+            if (!ghost.HasPose || ghost.Placed)
+                continue;
+            bool rest = ghost.Pose.AtRest;
+            // The clients see the predicted pose of every snapshot (GhostSnapshotPatch); the entity on this node only
+            // has to be near it for what happens here, so it moves every few frames.
+            if (
+                !rest
+                && (m_frame + ghost.Phase)
+                    % (ghost.Built == Detail.Full ? m_poseFrames : m_shellEvery)
+                    != 0
+            )
+                continue;
+            double seconds = (wall - ghost.Pose.WallTicks) / (double)TimeSpan.TicksPerSecond;
+            bool stale = seconds > m_maxAge;
+            MatrixD matrix = ghost.Pose.Predict(
+                Math.Min(seconds, m_maxAge),
+                ghost.MaxSpeed,
+                out _,
+                out _
+            );
+            // The blocks that keep their own world matrix (thrusters, lights, ...) are most of a move's cost: they follow
+            // every childrenEvery-th move.
+            ghost.Moves++;
+            ghost.Entity.PositionComp.SetWorldMatrix(
+                ref matrix,
+                updateChildren: rest || stale || ghost.Moves % m_childrenEvery == 0
+            );
+            m_placements++;
+            ghost.Placed = rest || stale;
+            if (stale)
+                SetMotion(ghost, false);
+            if (ghost.SourceGrid == sampled)
+                Sample(GhostSamples, wall, matrix.Translation);
+        }
+    }
+
+    /// <summary>The motion the replication patches read. A grid whose body is out of the world never marks its physics
+    /// state group dirty: while the ghost moves, GhostGridPatches keeps it dirty, and the starts and stops are pushed here.</summary>
+    private static void SetMotion(Ghost ghost, bool moving)
+    {
+        bool was = ghost.Motion.Moving;
+        ghost.Motion = new Motion(ghost.Pose, ghost.MaxSpeed, m_maxAge, moving);
+        if (was != moving && ghost.Entity != null)
+            MarkDirty(ghost.Entity);
+    }
+
+    private static void Sample(List<(long, Vector3D)> samples, long wall, Vector3D origin)
+    {
+        lock (samples)
+            if (samples.Count < MaxSamples)
+                samples.Add((wall, origin));
+    }
+
+    private static void MarkDirty(MyCubeGrid grid)
+    {
+        if (MyExternalReplicable.FindByObject(grid) is not MyExternalReplicable replicable)
+            return;
+        List<IMyStateGroup> groups = new List<IMyStateGroup>();
+        replicable.GetStateGroups(groups);
+        if (MyMultiplayer.GetReplicationServer() is not MyReplicationServer server)
+            return;
+        foreach (IMyStateGroup group in groups)
+            if (group is MyEntityPhysicsStateGroupBase)
+                server.AddToDirtyGroups(group);
+    }
+
+    private static void Reconsider(Ghost ghost)
+    {
+        Detail wanted =
+            NearestPlayer(ghost.Entity.PositionComp.GetPosition()) is double meters
+            && meters < m_weaponRange * (ghost.Built == Detail.Full ? 1.1 : 0.9)
+                ? Detail.Full
+                : Detail.Shell;
+        if (wanted == ghost.Built)
+            return;
+        ghost.Rebuilding = true;
+        string source = ghost.Source;
+        long grid = ghost.SourceGrid;
+        Task.Run(() =>
+        {
+            try
+            {
+                byte[] snapshot = FetchSnapshot(source, grid, wanted);
+                MySandboxGameInvoke(() => Install(source, grid, ghost.Auto, wanted, snapshot));
+                Interlocked.Increment(ref m_rebuilds);
+            }
+            catch (Exception exception)
+            {
+                Log("rebuild of ghost " + grid + " failed: " + exception.Message);
+                MySandboxGameInvoke(() => ghost.Rebuilding = false);
+            }
+        });
+    }
+
+    private static double? NearestPlayer(Vector3D position)
+    {
+        double? best = null;
+        foreach (Vector3D player in m_players)
+        {
+            double meters = Vector3D.Distance(player, position);
+            if (best == null || meters < best)
+                best = meters;
+        }
+        return best;
+    }
+
+    // ================================================================== receiver: watch, install, feed
+
+    /// <summary>Handler thread: POST /cluster/ghost-watch?source=&amp;grid=[&amp;detail=auto|full|shell].</summary>
+    internal static object Watch(string source, long grid, string detail)
+    {
+        if (string.IsNullOrWhiteSpace(source) || source == NodeId)
+            throw new ArgumentException("source must name another node");
+        bool auto = string.IsNullOrEmpty(detail) || detail == "auto";
+        Detail first = detail == "full" ? Detail.Full : Detail.Shell;
+        byte[] snapshot = FetchSnapshot(source, grid, first);
+        object installed = MySandboxGameInvoke(() => Install(source, grid, auto, first, snapshot));
+        Watched[grid] = source;
+        Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        Subscribe();
+        return installed;
+    }
+
+    /// <summary>Handler thread: DELETE /cluster/ghost-watch?grid= (all=true drops every ghost).</summary>
+    internal static object Unwatch(long? grid)
+    {
+        long[] grids = grid is long one ? new[] { one } : Watched.Keys.ToArray();
+        foreach (long id in grids)
+            Watched.TryRemove(id, out _);
+        int closed = MySandboxGameInvoke(() =>
+        {
+            int count = 0;
+            foreach (long id in grids)
+                if (Ghosts.TryGetValue(id, out Ghost ghost))
+                {
+                    Ghosts.Remove(id);
+                    Drop(ghost.Entity);
+                    count++;
+                }
+            return count;
+        });
+        Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        Subscribe();
+        return new { closed };
+    }
+
+    private static void Drop(MyCubeGrid entity)
+    {
+        if (entity == null)
+            return;
+        ByEntity.TryRemove(entity.EntityId, out _);
+        entity.Close();
+    }
+
+    private static byte[] FetchSnapshot(string source, long grid, Detail detail)
+    {
+        string control = SpawnDirectorService.ResolveNodeControl(source).Control;
+        using HttpResponseMessage response = Http.GetAsync(
+                control.TrimEnd('/')
+                    + "/cluster/ghost-snapshot?grid="
+                    + grid.ToString(CultureInfo.InvariantCulture)
+                    + "&detail="
+                    + (detail == Detail.Full ? "full" : "shell")
+            )
+            .GetAwaiter()
+            .GetResult();
+        byte[] body = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException(
+                source + " refused the snapshot of " + grid + ": " + Encoding.UTF8.GetString(body)
+            );
+        Interlocked.Add(ref m_snapshotBytesIn, body.Length);
+        return body;
+    }
+
+    /// <summary>Game thread: build the ghost from the source's builder, and replace the one it had, if any.</summary>
+    private static object Install(
+        string source,
+        long grid,
+        bool auto,
+        Detail detail,
+        byte[] snapshot
+    )
+    {
+        if (!Ghosts.TryGetValue(grid, out Ghost ghost))
+            ghost = Ghosts[grid] = new Ghost
+            {
+                Source = source,
+                SourceGrid = grid,
+                Phase = (int)(grid & 0xff),
+            };
+        ghost.Auto = auto;
+        ghost.Rebuilding = false;
+        if (MyEntities.GetEntityById(grid) != null)
+            throw new InvalidOperationException("Grid " + grid + " is simulated on this node");
+        MyObjectBuilder_CubeGrid builder =
+            PartitionSaveFile.DeserializeEntities(Unzip(snapshot), 1)[0] as MyObjectBuilder_CubeGrid
+            ?? throw new InvalidDataException("The snapshot of " + grid + " holds no grid");
+        Prepare(builder);
+        MyCubeGrid entity =
+            MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) as MyCubeGrid
+            ?? throw new InvalidOperationException("Could not build the ghost of " + grid);
+        // Out of the Havok world before the Add: the Add activates nothing, and nothing has to be torn down.
+        List<MyEntity> bodies = new List<MyEntity> { entity };
+        HashSet<VRage.ModAPI.IMyEntity> children = new HashSet<VRage.ModAPI.IMyEntity>();
+        entity.Hierarchy?.GetChildrenRecursive(children);
+        bodies.AddRange(children.OfType<MyEntity>().Where(child => child.Physics != null));
+        for (int index = bodies.Count - 1; index >= 0; index--)
+            if (bodies[index].Physics != null)
+                bodies[index].Physics.Enabled = false;
+        entity.Save = false;
+        ByEntity[entity.EntityId] = ghost;
+        MyEntities.Add(entity);
+        MyCubeGrid old = ghost.Entity;
+        ghost.Entity = entity;
+        ghost.Built = detail;
+        ghost.Blocks = entity.BlocksCount;
+        ghost.SnapshotBytes = snapshot.Length;
+        ghost.MaxSpeed = entity.IsStatic
+            ? 0
+            : MyGridPhysics.GetShipMaxLinearVelocity(entity.GridSizeEnum);
+        ghost.Placed = false;
+        ghost.Motion = Motion.Rest;
+        if (ghost.HasPose)
+            SetMotion(ghost, !ghost.Pose.AtRest);
+        Drop(old);
+        return new
+        {
+            grid,
+            ghost = entity.EntityId,
+            detail = detail.ToString().ToLowerInvariant(),
+            blocks = entity.BlocksCount,
+            snapshotBytes = snapshot.Length,
+        };
+    }
+
+    /// <summary>The ghost's builder: fresh entity ids (the real grid keeps its own), nothing that acts or can be changed.</summary>
+    private static void Prepare(MyObjectBuilder_CubeGrid builder)
+    {
+        MyEntities.RemapObjectBuilder(builder);
+        builder.Name = null;
+        builder.CreatePhysics = true;
+        builder.DestructibleBlocks = false;
+        builder.Editable = false;
+        builder.LinearVelocity = default;
+        builder.AngularVelocity = default;
+        foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
+            if (block is MyObjectBuilder_Cockpit cockpit)
+                cockpit.Pilot = null;
+    }
+
+    /// <summary>Handler thread: POST /cluster/ghost-feed, a batch of records from a source. Applied in arrival order, after
+    /// <c>ghost.testDelayMs</c> (± <c>ghost.testJitterMs</c>, a normal sample) when a test sets them.</summary>
+    internal static int OnFeed(byte[] body)
+    {
+        int count = body.Length / GhostPose.Size;
+        double delayMs = ClusterConfig.GetInt("ghost.testDelayMs");
+        int jitterMs = ClusterConfig.GetInt("ghost.testJitterMs");
+        if (jitterMs > 0)
+            lock (Jitter)
+            {
+                double u1 = 1 - Jitter.NextDouble(),
+                    u2 = Jitter.NextDouble();
+                delayMs += jitterMs * Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
+            }
+        long due =
+            Stopwatch.GetTimestamp() + (long)(Math.Max(0, delayMs) * Stopwatch.Frequency / 1000);
+        using BinaryReader reader = new BinaryReader(new MemoryStream(body));
+        lock (Incoming)
+        {
+            // In order, as on the one TCP stream the link is: a jittered batch never overtakes the one before it.
+            due = Math.Max(due, m_lastDue);
+            m_lastDue = due;
+            for (int i = 0; i < count; i++)
+                Incoming.Enqueue((due, GhostPose.Read(reader)));
+        }
+        Interlocked.Add(ref m_feedBytesIn, body.Length);
+        Interlocked.Increment(ref m_feedPostsIn);
+        Interlocked.Add(ref m_feedRecordsIn, count);
+        return count;
+    }
+
+    /// <summary>Renews the subscription of every watched grid with its source, at most every 3 s, off the game thread.</summary>
+    private static void Subscribe()
+    {
+        long now = Environment.TickCount64;
+        if (
+            now < Interlocked.Read(ref m_nextSubscribeMs)
+            || Interlocked.Exchange(ref m_subscribing, 1) == 1
+        )
+            return;
+        Interlocked.Exchange(ref m_nextSubscribeMs, now + 3000);
+        Task.Run(() =>
+        {
+            try
+            {
+                Dictionary<string, long[]> bySource = Watched
+                    .GroupBy(pair => pair.Value)
+                    .ToDictionary(
+                        group => group.Key,
+                        group => group.Select(pair => pair.Key).ToArray()
+                    );
+                foreach (string source in m_lastSources.ToArray())
+                    if (!bySource.ContainsKey(source))
+                        bySource[source] = Array.Empty<long>();
+                foreach (KeyValuePair<string, long[]> pair in bySource)
+                {
+                    string control = SpawnDirectorService.ResolveNodeControl(pair.Key).Control;
+                    using HttpResponseMessage response = Http.PostAsync(
+                            control.TrimEnd('/')
+                                + "/cluster/ghost-subscribe?node="
+                                + Uri.EscapeDataString(NodeId),
+                            new StringContent(string.Join(",", pair.Value))
+                        )
+                        .GetAwaiter()
+                        .GetResult();
+                    if (!response.IsSuccessStatusCode)
+                        Log("subscribe to " + pair.Key + " answered " + (int)response.StatusCode);
+                }
+                m_lastSources = bySource
+                    .Where(pair => pair.Value.Length > 0)
+                    .Select(pair => pair.Key)
+                    .ToArray();
+            }
+            catch (Exception exception)
+            {
+                Log("subscribe failed: " + exception.Message);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref m_subscribing, 0);
+            }
+        });
+    }
+
+    private static string[] m_lastSources = Array.Empty<string>();
+
+    // ================================================================== source: snapshot, subscribe, feed
+
+    /// <summary>Handler thread: GET /cluster/ghost-snapshot?grid=&amp;detail=full|shell -> the grid's builder, compressed.</summary>
+    internal static byte[] Snapshot(long grid, bool full)
+    {
+        byte[] body = MySandboxGameInvoke(() =>
+        {
+            MyCubeGrid entity =
+                MyEntities.GetEntityById(grid) as MyCubeGrid
+                ?? throw new InvalidOperationException("No grid " + grid + " on this node");
+            if (IsGhost(entity))
+                throw new InvalidOperationException("Grid " + grid + " is a ghost here");
+            entity.BeforeSave();
+            MyObjectBuilder_CubeGrid builder = (MyObjectBuilder_CubeGrid)entity.GetObjectBuilder();
+            if (!full)
+            {
+                HashSet<Vector3I> shell = ShellMins(entity);
+                builder.CubeBlocks = builder
+                    .CubeBlocks.Where(block => shell.Contains(block.Min))
+                    .ToList();
+            }
+            return PartitionSaveFile.SerializeEntities(
+                new MyObjectBuilder_EntityBase[] { builder }
+            );
+        });
+        byte[] zipped = Zip(body);
+        Interlocked.Add(ref m_snapshotBytesOut, zipped.Length);
+        return zipped;
+    }
+
+    private static HashSet<Vector3I> ShellMins(MyCubeGrid grid)
+    {
+        List<MySlimBlock> blocks = grid.GetBlocks().ToList();
+        List<(Vector3I, Vector3I)> cells = blocks.Select(block => (block.Min, block.Max)).ToList();
+        return GhostShell.Filter(blocks, cells).Select(block => block.Min).ToHashSet();
+    }
+
+    /// <summary>Handler thread: POST /cluster/ghost-subscribe?node= with the grid ids, comma separated: the set this node
+    /// feeds to that node from now on, for <c>ghost.leaseSeconds</c>. An empty set ends the subscription.</summary>
+    internal static object OnSubscribe(string node, string body)
+    {
+        long[] grids = body.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(id => long.Parse(id.Trim(), CultureInfo.InvariantCulture))
+            .ToArray();
+        if (grids.Length == 0)
+        {
+            Subscribers.TryRemove(node, out _);
+            return new { node, grids = 0 };
+        }
+        Subscriber subscriber = Subscribers.GetOrAdd(node, _ => new Subscriber { Node = node });
+        subscriber.Grids = grids;
+        subscriber.ExpiresMs =
+            Environment.TickCount64 + ClusterConfig.GetInt("ghost.leaseSeconds") * 1000L;
+        return new { node, grids = grids.Length };
+    }
+
+    private static void TickSource(long now, long wall)
+    {
+        long nowMs = Environment.TickCount64;
+        if (m_frame % 60 == 0 || m_maxTicks == 0)
+        {
+            m_errorMeters = ClusterConfig.GetInt("ghost.feedErrorCm") / 100.0;
+            m_errorRadians = ClusterConfig.GetInt("ghost.feedErrorMilliradians") / 1000.0;
+            m_accelDelta = ClusterConfig.GetInt("ghost.feedAccelDeltaCm") / 100f;
+            m_minTicks = ClusterConfig.GetInt("ghost.feedMinMs") * Stopwatch.Frequency / 1000;
+            m_maxTicks = Math.Max(
+                1,
+                ClusterConfig.GetInt("ghost.feedMaxMs") * Stopwatch.Frequency / 1000
+            );
+            m_sourceSampled = ClusterConfig.GetLong("ghost.sampleGrid");
+        }
+        double errorMeters = m_errorMeters;
+        double errorRadians = m_errorRadians;
+        float accelDelta = m_accelDelta;
+        long minTicks = m_minTicks;
+        long maxTicks = m_maxTicks;
+        long sampled = m_sourceSampled;
+        Dictionary<long, GhostPose?> measured = Measured;
+        measured.Clear();
+        foreach (Subscriber subscriber in Subscribers.Values)
+        {
+            if (nowMs > subscriber.ExpiresMs)
+            {
+                Subscribers.TryRemove(subscriber.Node, out _);
+                continue;
+            }
+            bool queued = false;
+            foreach (long grid in subscriber.Grids)
+            {
+                if (!measured.TryGetValue(grid, out GhostPose? current))
+                {
+                    current = measured[grid] = Measure(grid, now, wall);
+                    if (grid == sampled && current is GhostPose truth)
+                        Sample(
+                            TruthSamples,
+                            wall,
+                            truth.Predict(0, float.MaxValue, out _, out _).Translation
+                        );
+                }
+                if (current is not GhostPose pose)
+                    continue;
+                bool due;
+                if (!subscriber.Sent.TryGetValue(grid, out (GhostPose Pose, long Ts) sent))
+                    due = true;
+                else if (now - sent.Ts >= maxTicks)
+                    due = true;
+                else if (now - sent.Ts < minTicks)
+                    due = false;
+                else
+                {
+                    MatrixD predicted = sent.Pose.Predict(
+                        (wall - sent.Pose.WallTicks) / (double)TimeSpan.TicksPerSecond,
+                        float.MaxValue,
+                        out _,
+                        out _
+                    );
+                    MatrixD actual = pose.Predict(0, float.MaxValue, out _, out _);
+                    (double meters, double radians) = GhostPose.Difference(predicted, actual);
+                    due =
+                        meters > errorMeters
+                        || radians > errorRadians
+                        || (pose.LinearAcceleration - sent.Pose.LinearAcceleration).Length()
+                            > accelDelta
+                        || (pose.AngularAcceleration - sent.Pose.AngularAcceleration).Length()
+                            > accelDelta / 10
+                        || pose.AtRest != sent.Pose.AtRest;
+                }
+                if (!due)
+                    continue;
+                subscriber.Sent[grid] = (pose, now);
+                subscriber.Out.Enqueue(pose);
+                queued = true;
+            }
+            if (queued && Interlocked.Exchange(ref subscriber.Sending, 1) == 0)
+                Task.Run(() => Send(subscriber));
+        }
+        foreach (long gone in Rates.Keys.Where(grid => !measured.ContainsKey(grid)).ToArray())
+            Rates.Remove(gone);
+    }
+
+    /// <summary>Game thread: the record of a fed grid now: its state, and the acceleration of its thrust and gravity.</summary>
+    private static GhostPose? Measure(long grid, long now, long wall)
+    {
+        if (MyEntities.GetEntityById(grid) is not MyCubeGrid entity || entity.MarkedForClose)
+            return null;
+        MyGridPhysics physics = entity.Physics;
+        MatrixD world = entity.WorldMatrix;
+        Quaternion rotation = Quaternion.CreateFromRotationMatrix(world);
+        if (physics == null || entity.IsStatic)
+        {
+            Vector3 local = entity.PositionComp.LocalAABB.Center;
+            return new GhostPose(
+                grid,
+                wall,
+                Vector3D.Transform((Vector3D)local, world),
+                rotation,
+                local,
+                Vector3.Zero,
+                Vector3.Zero,
+                Vector3.Zero,
+                Vector3.Zero
+            );
+        }
+        // Asleep in Havok: at rest, with no need for the group's mass or the gravity.
+        if (physics.RigidBody is { IsActive: false })
+        {
+            Rates.Remove(grid);
+            return new GhostPose(
+                grid,
+                wall,
+                physics.CenterOfMassWorld,
+                rotation,
+                physics.CenterOfMassLocal,
+                Vector3.Zero,
+                Vector3.Zero,
+                Vector3.Zero,
+                Vector3.Zero
+            );
+        }
+        Vector3 linear = physics.LinearVelocity;
+        Vector3 angular = physics.AngularVelocity;
+        // The gyros' torque goes through the group's inertia and the game's own slowdown, so their effect is taken from
+        // the body (a smoothed angular acceleration). The thrust is the input itself: its force over the group's mass.
+        Rates.TryGetValue(grid, out var rate);
+        Vector3 alpha = Vector3.Zero,
+            accel = Vector3.Zero;
+        if (rate.Ts != 0 && now > rate.Ts)
+        {
+            float dt = (float)((now - rate.Ts) / (double)Stopwatch.Frequency);
+            float k = Math.Min(1f, dt / 0.1f);
+            alpha = rate.Alpha + ((angular - rate.Angular) / dt - rate.Alpha) * k;
+            accel = rate.Accel + ((linear - rate.Linear) / dt - rate.Accel) * k;
+        }
+        Rates[grid] = (angular, linear, now, alpha, accel);
+        Vector3 thrust = Vector3.Zero;
+        float mass = MyGridPhysicalGroupData.GetGroupSharedProperties(entity).Mass;
+        if (entity.Components.TryGet(out MyEntityThrustComponent thrusters) && mass > 0)
+            thrust = Vector3.TransformNormal(thrusters.FinalThrust, world) / mass;
+        Vector3 acceleration =
+            thrust
+            + MyGravityProviderSystem.CalculateTotalGravityInPoint(physics.CenterOfMassWorld);
+        // Resting on something: the thrust and gravity do not move it, and neither may the prediction.
+        if (linear.LengthSquared() < 0.01f && accel.LengthSquared() < 0.04f)
+            acceleration = Vector3.Zero;
+        if (angular.LengthSquared() < 1e-6f)
+            alpha = Vector3.Zero;
+        return new GhostPose(
+            grid,
+            wall,
+            physics.CenterOfMassWorld,
+            rotation,
+            physics.CenterOfMassLocal,
+            linear,
+            angular,
+            acceleration,
+            alpha
+        );
+    }
+
+    private static void Send(Subscriber subscriber)
+    {
+        try
+        {
+            while (!subscriber.Out.IsEmpty)
+            {
+                using MemoryStream stream = new MemoryStream();
+                using (
+                    BinaryWriter writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)
+                )
+                    while (stream.Length < 60_000 && subscriber.Out.TryDequeue(out GhostPose pose))
+                        pose.Write(writer);
+                byte[] body = stream.ToArray();
+                subscriber.Control ??= SpawnDirectorService
+                    .ResolveNodeControl(subscriber.Node)
+                    .Control;
+                using ByteArrayContent content = new ByteArrayContent(body);
+                using HttpResponseMessage response = Http.PostAsync(
+                        subscriber.Control.TrimEnd('/')
+                            + "/cluster/ghost-feed?source="
+                            + Uri.EscapeDataString(NodeId),
+                        content
+                    )
+                    .GetAwaiter()
+                    .GetResult();
+                if (!response.IsSuccessStatusCode)
+                    throw new HttpRequestException("answered " + (int)response.StatusCode);
+                Interlocked.Add(ref m_feedBytesOut, body.Length);
+                Interlocked.Increment(ref m_feedPostsOut);
+                Interlocked.Add(ref m_feedRecordsOut, body.Length / GhostPose.Size);
+            }
+        }
+        catch (Exception exception)
+        {
+            // The next record replaces what was lost: each one carries the whole state.
+            if (Interlocked.Increment(ref m_feedErrors) % 100 == 1)
+                Log("feed to " + subscriber.Node + " failed: " + exception.Message);
+            subscriber.Control = null;
+            while (subscriber.Out.TryDequeue(out _)) { }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref subscriber.Sending, 0);
+        }
+    }
+
+    // ================================================================== status
+
+    /// <summary>Handler thread: GET /cluster/ghosts[?reset=true][&amp;samples=true].</summary>
+    internal static object Status(bool reset, bool samples)
+    {
+        object ghosts = MySandboxGameInvoke(() =>
+            Ghosts
+                .Values.Select(ghost =>
+                    (object)
+                        new
+                        {
+                            grid = ghost.SourceGrid,
+                            source = ghost.Source,
+                            ghost = ghost.Entity?.EntityId ?? 0,
+                            detail = ghost.Built.ToString().ToLowerInvariant(),
+                            auto = ghost.Auto,
+                            blocks = ghost.Blocks,
+                            snapshotBytes = ghost.SnapshotBytes,
+                            poseAgeMs = ghost.HasPose
+                                ? (DateTime.UtcNow.Ticks - ghost.Pose.WallTicks)
+                                    / TimeSpan.TicksPerMillisecond
+                                : -1,
+                            moving = ghost.Motion.Moving,
+                            position = ghost.Entity == null
+                                ? null
+                                : Vec(ghost.Entity.PositionComp.GetPosition()),
+                        }
+                )
+                .ToArray()
+        );
+        double seconds = Since.Elapsed.TotalSeconds;
+        object result = new
+        {
+            node = NodeId,
+            seconds = Math.Round(seconds, 3),
+            ghosts,
+            subscribers = Subscribers
+                .Values.Select(sub => new { node = sub.Node, grids = sub.Grids.Length })
+                .ToArray(),
+            receiverUs = Ticks(Interlocked.Read(ref m_receiverTicks)),
+            sourceUs = Ticks(Interlocked.Read(ref m_sourceTicks)),
+            feedBytesIn = Interlocked.Read(ref m_feedBytesIn),
+            feedPostsIn = Interlocked.Read(ref m_feedPostsIn),
+            feedRecordsIn = Interlocked.Read(ref m_feedRecordsIn),
+            feedBytesOut = Interlocked.Read(ref m_feedBytesOut),
+            feedPostsOut = Interlocked.Read(ref m_feedPostsOut),
+            feedRecordsOut = Interlocked.Read(ref m_feedRecordsOut),
+            feedErrors = Interlocked.Read(ref m_feedErrors),
+            snapshotBytesIn = Interlocked.Read(ref m_snapshotBytesIn),
+            snapshotBytesOut = Interlocked.Read(ref m_snapshotBytesOut),
+            placements = Interlocked.Read(ref m_placements),
+            rebuilds = Interlocked.Read(ref m_rebuilds),
+            ghostSamples = samples ? Samples(GhostSamples) : null,
+            truthSamples = samples ? Samples(TruthSamples) : null,
+        };
+        if (reset)
+        {
+            Interlocked.Exchange(ref m_receiverTicks, 0);
+            Interlocked.Exchange(ref m_sourceTicks, 0);
+            Interlocked.Exchange(ref m_feedBytesIn, 0);
+            Interlocked.Exchange(ref m_feedPostsIn, 0);
+            Interlocked.Exchange(ref m_feedRecordsIn, 0);
+            Interlocked.Exchange(ref m_feedBytesOut, 0);
+            Interlocked.Exchange(ref m_feedPostsOut, 0);
+            Interlocked.Exchange(ref m_feedRecordsOut, 0);
+            Interlocked.Exchange(ref m_feedErrors, 0);
+            Interlocked.Exchange(ref m_placements, 0);
+            lock (GhostSamples)
+                GhostSamples.Clear();
+            lock (TruthSamples)
+                TruthSamples.Clear();
+            Since.Restart();
+        }
+        return result;
+    }
+
+    private static object Samples(List<(long WallTicks, Vector3D Origin)> samples)
+    {
+        lock (samples)
+            return samples
+                .Select(s => new double[] { s.WallTicks, s.Origin.X, s.Origin.Y, s.Origin.Z })
+                .ToArray();
+    }
+
+    private static double[] Vec(Vector3D v) =>
+        new[] { Math.Round(v.X, 3), Math.Round(v.Y, 3), Math.Round(v.Z, 3) };
+
+    private static long Ticks(long ticks) => ticks * 1_000_000 / Stopwatch.Frequency;
+
+    // ================================================================== helpers
+
+    private static T MySandboxGameInvoke<T>(Func<T> action) => ClusterControlServer.Invoke(action);
+
+    private static void MySandboxGameInvoke(Action action) =>
+        ClusterControlServer.Invoke(() =>
+        {
+            action();
+            return true;
+        });
+
+    private static byte[] Zip(byte[] data)
+    {
+        using MemoryStream output = new MemoryStream();
+        using (GZipStream zip = new GZipStream(output, CompressionLevel.Fastest, leaveOpen: true))
+            zip.Write(data, 0, data.Length);
+        return output.ToArray();
+    }
+
+    private static byte[] Unzip(byte[] data)
+    {
+        using GZipStream zip = new GZipStream(new MemoryStream(data), CompressionMode.Decompress);
+        using MemoryStream output = new MemoryStream();
+        zip.CopyTo(output);
+        return output.ToArray();
+    }
+
+    private static void Log(string message) =>
+        VRage.Utils.MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] ghost: " + message);
+}

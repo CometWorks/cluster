@@ -97,6 +97,30 @@ public static class ClusterConfig
         ["presync.enabled"] = "false",
         ["presync.ttlSeconds"] = "120",
         ["delta.appliers"] = "pose,component,scalar",
+        // SE-2849, ghost grids (GhostGrids.cs). The source sends a movement record when the receiver's prediction is off by
+        // feedErrorCm or feedErrorMilliradians, when the thrust (or gyro) acceleration changed by feedAccelDeltaCm per s^2
+        // (a tenth of it in rad/s^2), never more often than feedMinMs and at least every feedMaxMs. A subscription lasts
+        // leaseSeconds unless renewed (the receiver renews every 3 s). The receiver predicts at most maxExtrapolationMs past
+        // the last record and then holds the ghost. Its clients get the pose predicted for each snapshot, while the entity on
+        // the node moves every poseFrames frames (shellPoseFrames for a shell), its blocks that keep their own world matrix
+        // every childrenEvery-th move (each move when it comes to rest). A ghost gets its full block list within
+        // weaponRangeMeters of a player on this node (10 % hysteresis), the shell beyond.
+        // testDelayMs/testJitterMs (one way, a normal sample, 0 in production) hold each received batch back, in order;
+        // sampleGrid records the true and the ghost's position of that source grid id every frame for the bench.
+        ["ghost.feedErrorCm"] = "20",
+        ["ghost.feedErrorMilliradians"] = "5",
+        ["ghost.feedAccelDeltaCm"] = "50",
+        ["ghost.feedMinMs"] = "50",
+        ["ghost.feedMaxMs"] = "2000",
+        ["ghost.leaseSeconds"] = "10",
+        ["ghost.maxExtrapolationMs"] = "3000",
+        ["ghost.poseFrames"] = "10",
+        ["ghost.shellPoseFrames"] = "30",
+        ["ghost.childrenEvery"] = "6",
+        ["ghost.weaponRangeMeters"] = "2000",
+        ["ghost.testDelayMs"] = "0",
+        ["ghost.testJitterMs"] = "0",
+        ["ghost.sampleGrid"] = "0",
         ["release.closePerFrame"] = "0",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a
@@ -707,6 +731,8 @@ public static class ClusterConfig
 
     public static int GetInt(string key) => int.Parse(Get(key), CultureInfo.InvariantCulture);
 
+    public static long GetLong(string key) => long.Parse(Get(key), CultureInfo.InvariantCulture);
+
     /// <summary>
     /// Applies the gateway's document as the desired state: the given keys win, every knob the
     /// document does not mention returns to its default (that is what `config set key=` means, and
@@ -998,6 +1024,15 @@ public static class ClusterConfig
                 ? (b ? "true" : "false")
                 : throw new ArgumentException(
                     "Config key " + key + " expects true/false, got " + value
+                );
+        // SE-2849: an entity id does not fit an int.
+        if (key == "ghost.sampleGrid")
+            return
+                long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long l)
+                && l >= 0
+                ? l.ToString(CultureInfo.InvariantCulture)
+                : throw new ArgumentException(
+                    "Config key " + key + " expects an entity id, got " + value
                 );
         return
             int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int i)

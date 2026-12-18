@@ -78,6 +78,13 @@ as a client mod. Set `SE2534_MOD_DIR` to the `octahedron/octahedron-mod` folder 
 The client must receive every edited 16 m region of a 64 m pit, including the empty interior
 that the octree stores in parent nodes.
 
+Ghost grids (SE-2849, `Docs/GhostGrids.md`): `dotnet run -c Release --project Test/GhostGrids/GhostGridsChecks.csproj`
+checks the movement record's codec and prediction (thrust, the speed cap, braking, rotation about the centre of mass)
+and the shell filter. `python Test/ghost_cost_scenario.py` (P2-GHOST-COST, a benchmark: run it alone) measures what a
+ghost costs the node that shows it against the same grid simulated there, for a small ship, a large ship and a
+station, at rest and moving, and the ghost's position error at 0, 25 and 110 ms one-way link delay; `--quick` checks
+the rig with short windows.
+
 The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
 `dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on
 the SE-2456 Moon partition (`moon-153666.csv`, 224 members from a live report: the cut is the two parked drones
