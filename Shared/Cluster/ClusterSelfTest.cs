@@ -157,6 +157,7 @@ internal static partial class ClusterSelfTest
         ("admin-menu", AdminMenuRules),
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
         ("crew-commit", CrewCommitRules), // SE-2237
+        ("plugin-locate-wire", PluginLocateWireRules),
     };
 
     /// <summary>
