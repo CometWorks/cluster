@@ -119,6 +119,12 @@ switches are `probe`, `ResumeNewest`, `SaveAtStop` and `PreferPrevious` on unles
 | `DropAtStart` | 2, 1, 2, 2, 1; `SaveAtStop = FALSE` | S4 violated | 1,487,159, 331,864 | 4 s |
 | `AnyNodeOnLoss` | 2, 1, 2, 2, 1; `PreferPrevious = FALSE` | S4 violated | 3,306,970, 715,774 | 6 s |
 | `ValidatedTwoLosses` (manual) | 2, 1, 2, 2, 1 | S1 to S4 hold | 310,078,663, 57,236,392 | 919 s (4 workers, 10 GB) |
+| `ValidatedTwoGrantsNoLoss` (manual) | 1, 2, 1, 0, 1 | S1 to S4 hold | 401,531,453, 105,446,744 | 686 s (10 workers, 16 GB) |
+| `ValidatedLiveTwoAttempts` (manual) | 1, 1, 2, 1, 1 | L1 to L3 hold | 21,369,393, 5,304,760 | 1891 s (4 workers, 10 GB) |
+
+Two grants with a lost message do not finish in an hour and have no configuration. Stopped by
+their time limit without a violation: 2, 2, 2, 1, 1 after 444 million distinct states (depth 26,
+57 minutes, 8 workers) and 1, 2, 1, 1, 1 after 194 million (depth 29, 50 minutes, 4 workers).
 
 `PlanGrantee` and `PlanRow` check only S1, the others only S4, so each shows the property its
 switch carries.
