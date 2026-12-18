@@ -105,6 +105,10 @@ internal static class GhostGrids
     /// <summary>Ghost entity id -> ghost; any thread (the patches read it).</summary>
     private static readonly ConcurrentDictionary<long, Ghost> ByEntity = new();
 
+    /// <summary>ByEntity's size. ConcurrentDictionary.IsEmpty takes every lock when the dictionary is empty, and
+    /// the patches ask on each entity flag change of every grid: with no ghosts that cost real grids 0.7 ms/s.</summary>
+    private static int m_count;
+
     /// <summary>Source grid id -> source node of every watched grid; any thread (the subscription loop reads it).</summary>
     private static readonly ConcurrentDictionary<long, string> Watched = new();
 
@@ -167,12 +171,12 @@ internal static class GhostGrids
 
     // ================================================================== patches' queries
 
-    internal static bool Any => !ByEntity.IsEmpty;
+    internal static bool Any => Volatile.Read(ref m_count) != 0;
 
     /// <summary>True for a ghost grid and anything in its hierarchy (blocks, subparts).</summary>
     internal static bool IsGhost(MyEntity entity)
     {
-        if (ByEntity.IsEmpty || entity == null)
+        if (!Any || entity == null)
             return false;
         MyEntity root = entity.GetTopMostParent() ?? entity;
         return ByEntity.ContainsKey(root.EntityId);
@@ -403,7 +407,8 @@ internal static class GhostGrids
     {
         if (entity == null)
             return;
-        ByEntity.TryRemove(entity.EntityId, out _);
+        if (ByEntity.TryRemove(entity.EntityId, out _))
+            Interlocked.Decrement(ref m_count);
         entity.Close();
     }
 
@@ -464,7 +469,10 @@ internal static class GhostGrids
             if (bodies[index].Physics != null)
                 bodies[index].Physics.Enabled = false;
         entity.Save = false;
-        ByEntity[entity.EntityId] = ghost;
+        if (ByEntity.TryAdd(entity.EntityId, ghost))
+            Interlocked.Increment(ref m_count);
+        else
+            ByEntity[entity.EntityId] = ghost;
         MyEntities.Add(entity);
         MyCubeGrid old = ghost.Entity;
         ghost.Entity = entity;

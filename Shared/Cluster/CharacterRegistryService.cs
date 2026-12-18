@@ -246,6 +246,8 @@ public static class CharacterRegistryService
         IEnumerable<MyCharacter> seated = MyEntities
             .GetEntities()
             .OfType<MyCubeGrid>()
+            // A ghost's seats are its source node's (SE-2849); walking them cost a fat block scan per ghost.
+            .Where(grid => !GhostGrids.IsGhost(grid))
             .SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
             .Select(cockpit => cockpit.Pilot)
             .Where(pilot => pilot != null);
