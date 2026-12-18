@@ -126,6 +126,10 @@ def sample(bench, name: str, grids: list[int], seconds: float | None = None) -> 
             statistics.stdev(busy) / math.sqrt(len(busy)) if len(busy) > 1 else 0.0
         ),
         "physicsUsPerFrame": final["physicsUs"] / frames,
+        "gcPauseUsPerFrame": final["gcPauseUs"] / frames,
+        "gcGen0": final["gcGen0"],
+        "gcGen1": final["gcGen1"],
+        "gcGen2": final["gcGen2"],
         "replicationUsPerFrame": final["replicationUs"] / frames,
         "gridCostUsPerFrame": final["gridCostUs"] / frames,
         "ghostUsPerFrame": ghosts["receiverUs"] / frames,
@@ -189,6 +193,9 @@ def measure_class(bench, cls: str) -> dict:
         data["busyDeltaUsPerFrame"] = data["busyUsPerFrame"] - base["busyUsPerFrame"]
         data["physicsDeltaUsPerFrame"] = (
             data["physicsUsPerFrame"] - base["physicsUsPerFrame"]
+        )
+        data["gcDeltaUsPerFrame"] = (
+            data["gcPauseUsPerFrame"] - base["gcPauseUsPerFrame"]
         )
         if mem_before and mem_after:
             data["heapBytes"] = mem_after["heapBytes"] - mem_before["heapBytes"]
@@ -297,6 +304,8 @@ def ratios(result: dict) -> list[dict]:
                     / count
                     / 1024,
                     "ghostPrivateKiB": ghost.get("privateBytes", 0) / ghosts / 1024,
+                    "realGcUsPerTick": real["gcDeltaUsPerFrame"] / count,
+                    "ghostGcUsPerTick": ghost["gcDeltaUsPerFrame"] / ghosts,
                     "sourceUsPerTick": ghost["sourceUsPerFrame"] / ghosts,
                     "feedBytesPerSecondPerGrid": ghost["feedBytesPerSecond"] / ghosts,
                     "feedRecordsPerSecondPerGrid": ghost["feedRecordsPerSecond"]
@@ -407,7 +416,7 @@ def table(rows: list[dict], columns: list[tuple[str, str, str]]) -> str:
     return "\n".join(lines)
 
 
-def run(bench, classes: list[str]) -> None:
+def run(bench, classes: list[str], error: bool = True) -> None:
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config({"offline.enabled": "false"}))
     model = bench.cluster.post(
@@ -418,7 +427,10 @@ def run(bench, classes: list[str]) -> None:
     results = [measure_class(bench, cls) for cls in classes]
     rows = [row for result in results for row in ratios(result)]
     errors = [
-        row for cls in classes if CLASSES[cls][3] for row in position_error(bench, cls)
+        row
+        for cls in classes
+        if error and CLASSES[cls][3]
+        for row in position_error(bench, cls)
     ]
     bench.record("ratios", rows)
     bench.record("errors", errors)
@@ -441,6 +453,8 @@ def run(bench, classes: list[str]) -> None:
                 ("ghost heap KiB", "ghostHeapKiB", ".0f"),
                 ("real private KiB", "realPrivateKiB", ".0f"),
                 ("ghost private KiB", "ghostPrivateKiB", ".0f"),
+                ("real gc us/tick", "realGcUsPerTick", ".2f"),
+                ("ghost gc us/tick", "ghostGcUsPerTick", ".2f"),
                 ("source us/tick", "sourceUsPerTick", ".3f"),
                 ("feed B/s", "feedBytesPerSecondPerGrid", ".0f"),
                 ("records/s", "feedRecordsPerSecondPerGrid", ".2f"),
@@ -494,6 +508,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--classes", default="small,large,station")
     parser.add_argument(
+        "--skip-error", action="store_true", help="the cost phases only"
+    )
+    parser.add_argument(
         "--quick", action="store_true", help="short windows, for checking the rig"
     )
     args = parser.parse_args()
@@ -506,7 +523,7 @@ def main() -> int:
     results.mkdir(parents=True, exist_ok=True)
 
     def scenario(bench):
-        run(bench, classes)
+        run(bench, classes, not args.skip_error)
 
     scenario.regular_nodes = 2
     outcome = bench_module.run_scenario(

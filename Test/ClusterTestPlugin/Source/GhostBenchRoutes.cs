@@ -40,6 +40,8 @@ internal static class GhostBenchRoutes
     private static long m_busyTicks;
     private static long m_replicationTicks;
     private static long m_physicsStart;
+    private static TimeSpan m_gcPauseStart;
+    private static readonly int[] GcStart = new int[3];
     private static readonly Dictionary<long, long> CostStart = new();
     private static readonly Stopwatch Window = Stopwatch.StartNew();
     private static bool m_patched;
@@ -256,6 +258,10 @@ internal static class GhostBenchRoutes
             grids = cost.Count,
             blocks,
             heapBytes = heap,
+            gcPauseUs = (long)(GC.GetTotalPauseDuration() - m_gcPauseStart).TotalMicroseconds,
+            gcGen0 = GC.CollectionCount(0) - GcStart[0],
+            gcGen1 = GC.CollectionCount(1) - GcStart[1],
+            gcGen2 = GC.CollectionCount(2) - GcStart[2],
             privateBytes = self.PrivateMemorySize64,
             workingSetBytes = self.WorkingSet64,
         };
@@ -265,6 +271,9 @@ internal static class GhostBenchRoutes
             m_busyTicks = 0;
             m_replicationTicks = 0;
             m_physicsStart = physics;
+            m_gcPauseStart = GC.GetTotalPauseDuration();
+            for (int gen = 0; gen < 3; gen++)
+                GcStart[gen] = GC.CollectionCount(gen);
             CostStart.Clear();
             foreach (KeyValuePair<long, long> pair in cost)
                 CostStart[pair.Key] = pair.Value;
