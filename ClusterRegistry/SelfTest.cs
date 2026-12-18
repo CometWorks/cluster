@@ -481,6 +481,7 @@ internal static partial class SelfTest
         ("unit-target-lost", TestUnitTargetLost),
         ("unit-owner-lost-probes", TestUnitOwnerLostProbes),
         ("unit-reassign", TestUnitReassign),
+        ("unit-heartbeat-http", TestUnitHeartbeatHttp),
         ("claim-over-copy", TestClaimOverCopy),
         ("archive-retention", TestArchiveRetention),
         ("archive-retention-guards", TestArchiveRetentionGuards),

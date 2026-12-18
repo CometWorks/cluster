@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace ClusterRegistry;
 
 /// <summary>
@@ -499,6 +501,94 @@ internal static partial class SelfTest
                 "a restarted owner is replaced"
             );
             UnitAssert(bed.Row.Epoch == 2, "at a new epoch");
+        }
+    }
+
+    /// <summary>The heartbeat route carries the unit reports and messages as JSON: a grant reaches the owner and the
+    /// target's report of simulating at the grant's epoch commits it.</summary>
+    private static void TestUnitHeartbeatHttp()
+    {
+        TextWriter console = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        try
+        {
+            using var f = new MultiHostGateway();
+            long Join(string node)
+            {
+                (int status, string body) = f.Send(
+                    HttpMethod.Post,
+                    "/registry/nodes",
+                    CurrentToken,
+                    JoinJson(node, "http://127.0.0.1:1")
+                );
+                UnitAssert(status == 200, $"join {node}: {status} {body}");
+                return Prop(JsonDocument.Parse(body).RootElement, "epoch").GetInt64();
+            }
+            JsonElement Beat(string node, long epoch, object[] units)
+            {
+                (int status, string body) = f.Send(
+                    HttpMethod.Post,
+                    "/registry/nodes/heartbeat",
+                    CurrentToken,
+                    JsonSerializer.Serialize(
+                        new
+                        {
+                            Node = node,
+                            Epoch = epoch,
+                            Ownerships = Array.Empty<object>(),
+                            Units = units,
+                        }
+                    )
+                );
+                UnitAssert(status == 200, $"heartbeat {node}: {status} {body}");
+                return JsonDocument.Parse(body).RootElement;
+            }
+            static JsonElement Prop(JsonElement element, string name) =>
+                element
+                    .EnumerateObject()
+                    .FirstOrDefault(x =>
+                        x.NameEquals(name)
+                        || string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)
+                    )
+                    .Value;
+            long one = Join("one");
+            long two = Join("two");
+            GatewayRegistry registry = f.Gateway.RegistryForSelfTest!;
+            registry.CreateUnit(TestUnit, "one");
+            long grant = registry.GrantUnit(TestUnit, "two");
+            JsonElement answer = Beat("one", one, []);
+            UnitAssert(
+                Prop(answer, "units") is { ValueKind: JsonValueKind.Array } units
+                    && units
+                        .EnumerateArray()
+                        .Any(x =>
+                            Prop(x, "type").GetString() == UnitMessage.GrantType
+                            && Prop(x, "epoch").GetInt64() == grant
+                            && Prop(x, "node").GetString() == "two"
+                        ),
+                "the owner's heartbeat answer carries the grant: " + answer
+            );
+            Beat(
+                "two",
+                two,
+                [
+                    new
+                    {
+                        Unit = TestUnit,
+                        Role = UnitReport.Sim,
+                        Epoch = grant,
+                    },
+                ]
+            );
+            UnitRow row = registry.UnitOwner(TestUnit)!;
+            UnitAssert(
+                row.Owner.Node == "two" && row.Epoch == grant,
+                "the target's report commits the grant"
+            );
+        }
+        finally
+        {
+            Console.SetOut(console);
         }
     }
 

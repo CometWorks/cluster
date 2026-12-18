@@ -465,6 +465,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>Self-test: the first step of the graceful shutdown, alone.</summary>
     internal void CloseJoiningForSelfTest() => _joiningClosed = true;
 
+    internal GatewayRegistry? RegistryForSelfTest => _registry;
+
     private volatile bool _automaticSuspended;
     private long? _forceOnlyDrainEpoch;
     private long _clientPackets,
