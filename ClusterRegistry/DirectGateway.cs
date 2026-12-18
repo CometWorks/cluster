@@ -12816,6 +12816,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 CapHeldSource(registry, handover);
             return;
         }
+        // SE-2468: the pass checks for a persistence failure before each record, but a write can fail while this
+        // record's probes are in flight. Nothing is sent to its nodes then either.
+        if (registry.PersistenceFailed)
+            return;
         _heldSources.TryRemove(handover.Id, out _);
         _heldSourcesLogged.TryRemove(handover.Id, out _);
         SettleCutOffClients(handover.Id, action);
