@@ -21,8 +21,10 @@ internal static class BlueprintTestRoutes
 {
     public static void Register()
     {
-        // POST /blueprint-test-spawn?path=&x=&y=&z=[&owner=][&static=][&name=] - every grid of the blueprint's first
-        // ship, moved together so its first grid sits at (x, y, z) in the blueprint's own orientation.
+        // POST /blueprint-test-spawn?path=&x=&y=&z=[&owner=][&static=][&name=][&parallel=] - every grid of the
+        // blueprint's first ship, moved together so its first grid sits at (x, y, z) in the blueprint's own
+        // orientation. parallel=true creates them through MyEntities.CreateFromObjectBuilderParallel, as the cube
+        // builder and mods do, and returns before they are built (blocks is then empty).
         TestRoutes.Add(
             "POST",
             "/blueprint-test-spawn",
@@ -46,10 +48,15 @@ internal static class BlueprintTestRoutes
                     bool.TryParse(context.Request.QueryString["static"], out bool parsedStatic)
                     && parsedStatic;
                 string name = context.Request.QueryString["name"];
+                bool parallel =
+                    bool.TryParse(context.Request.QueryString["parallel"], out bool parsedParallel)
+                    && parsedParallel;
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Spawn(path, position, owner, isStatic, name))
+                    TestRoutes.OnGameThread(() =>
+                        Spawn(path, position, owner, isStatic, name, parallel)
+                    )
                 );
             }
         );
@@ -60,7 +67,8 @@ internal static class BlueprintTestRoutes
         Vector3D position,
         long owner,
         bool isStatic,
-        string name
+        string name,
+        bool parallel
     )
     {
         if (
@@ -100,6 +108,20 @@ internal static class BlueprintTestRoutes
                 block.Owner = owner;
                 block.BuiltBy = owner;
             }
+        }
+        if (parallel)
+        {
+            foreach (MyObjectBuilder_CubeGrid grid in grids)
+                MyEntities.CreateFromObjectBuilderParallel(grid, addToScene: true);
+            return new
+            {
+                grids = grids.Select(grid => grid.EntityId).ToArray(),
+                blocks = Array.Empty<int>(),
+                builderBlocks = grids.Select(grid => grid.CubeBlocks.Count).ToArray(),
+                name = grids[0].DisplayName,
+                owner,
+                isStatic,
+            };
         }
         MyCubeGrid[] spawned = grids
             .Select(grid =>

@@ -15,6 +15,11 @@ handed over clientless node-1 -> node-2 -> node-1, HHB_ROUNDS times. Every game-
 the longest, the mean, the time over 16.7 ms, the activation frames, and the target's staging wall time from its
 handover_import line. A quiet window on each node before the first handover gives the frame time under the load
 alone. Results also go to the bench's result folder.
+
+HHB_STAGE_GATE=0 runs against a cluster without import.stageInitGate (before SE-2835): the arm then sets only
+BackgroundGridInit. HHB_SPAWN=parallel spawns the base through MyEntities.CreateFromObjectBuilderParallel, as the cube
+builder and mods do, so BackgroundGridInit builds it when on; the rig then also reports node-1's frames from the spawn
+until the base is in a partition. Each node's exception lines over the run are counted either way.
 """
 
 from __future__ import annotations
@@ -52,6 +57,8 @@ from cluster import ClusterError, wait_until  # noqa: E402
 from scenarios_core import _handover_url, _lines  # noqa: E402
 
 ARM = os.environ.get("HHB_ARM", "gate")
+STAGE_GATE = os.environ.get("HHB_STAGE_GATE", "1") != "0"
+SPAWN_PARALLEL = os.environ.get("HHB_SPAWN", "add") == "parallel"
 ROUNDS = int(os.environ.get("HHB_ROUNDS", "3"))
 LOAD_SHIPS = int(os.environ.get("HHB_LOAD_SHIPS", "24"))
 QUIET = float(os.environ.get("HHB_QUIET_SECONDS", "10"))
@@ -103,13 +110,18 @@ def blueprint(bench, prefab: str) -> Path:
 
 
 def spawn(
-    bench, node: str, path: Path, at: tuple[float, float, float], static: bool
+    bench,
+    node: str,
+    path: Path,
+    at: tuple[float, float, float],
+    static: bool,
+    parallel: bool = False,
 ) -> dict:
     x, y, z = at
     return bench.cluster.node(
         node,
         f"/blueprint-test-spawn?path={quote(str(path))}&x={x}&y={y}&z={z}"
-        f"&static={str(static).lower()}",
+        f"&static={str(static).lower()}&parallel={str(parallel).lower()}",
         "POST",
         timeout=300,
     )
@@ -202,15 +214,13 @@ def run(bench) -> None:
     bench.cluster.prepare = with_config
     bench.start_cluster()
     bench.cluster.post("/automatic/pause")
+    exceptions = {node: len(_lines(bench, node, "Exception")) for node in NODES}
     # Far grids with nobody near would go offline at once
-    bench.cluster.handover_config(
-        {
-            "offline.enabled": "false",
-            "import.stageInitGate": on,
-            "hitch.thresholdMs": "1",
-        }
-    )
-    for node in NODES:
+    config = {"offline.enabled": "false", "hitch.thresholdMs": "1"}
+    if STAGE_GATE:
+        config["import.stageInitGate"] = on
+    bench.cluster.handover_config(config)
+    for node in NODES if STAGE_GATE else ():
         wait_until(
             lambda n=node: bench.cluster.node(n, "/config")["values"].get(
                 "import.stageInitGate"
@@ -232,7 +242,11 @@ def run(bench) -> None:
                 (x + (index % 6) * 120, y + (index // 6) * 120, z),
                 False,
             )
-    base = spawn(bench, "node-1", blueprint(bench, PREFAB), BIG_AT, True)
+    path = blueprint(bench, PREFAB)
+    collector = Frames(bench)
+    time.sleep(SETTLE)
+    start = datetime.now(timezone.utc)
+    base = spawn(bench, "node-1", path, BIG_AT, True, SPAWN_PARALLEL)
     grid = int(base["grids"][0])
     bench.record("base", base)
     home = wait_until(
@@ -240,10 +254,15 @@ def run(bench) -> None:
         120,
         "the base in a node-1 partition",
     )
+    end = datetime.now(timezone.utc)
+    spawned = summary(
+        collector.window("node-1", start, end), (end - start).total_seconds()
+    )
+    bench.record("spawn", spawned)
+    print(f"[spawn] {json.dumps(spawned)}", flush=True)
     partition = home[1]
     time.sleep(SETTLE)
 
-    collector = Frames(bench)
     quiet = {}
     start = datetime.now(timezone.utc)
     time.sleep(QUIET)
@@ -306,14 +325,26 @@ def run(bench) -> None:
         json.dumps(rows)[:600],
     )
     gated = {r["stageInitGate"] for r in rows}
-    bench.check(
-        f"the staged builds ran in the {ARM} arm's mode",
-        gated == ({"on"} if ARM == "gate" else {"off"}),
-        json.dumps(sorted(map(str, gated))),
-    )
+    if STAGE_GATE:
+        bench.check(
+            f"the staged builds ran in the {ARM} arm's mode",
+            gated == ({"on"} if ARM == "gate" else {"off"}),
+            json.dumps(sorted(map(str, gated))),
+        )
+    exceptions = {
+        node: _lines(bench, node, "Exception")[exceptions[node] :] for node in NODES
+    }
+    bench.record("exceptions", exceptions)
+    for node, lines in exceptions.items():
+        print(f"[exceptions] {node} {len(lines)}", flush=True)
+        for line in lines[:20]:
+            print(f"[exception] {node} {line[:300]}", flush=True)
     later = rows[2:] or rows  # the first leg each way pays the JIT
     table = {
         "arm": ARM,
+        "spawnMaxMs": spawned["maxMs"],
+        "spawnOverBudgetMs": spawned["overBudgetMs"],
+        "exceptions": sum(len(lines) for lines in exceptions.values()),
         "quietMeanMs": {n: quiet[n]["meanMs"] for n in NODES},
         "targetMaxMs": statistics.median(r["target"]["maxMs"] for r in later),
         "targetActivateMaxMs": statistics.median(
