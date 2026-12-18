@@ -78,7 +78,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 `Test/ghost_cost_scenario.py` (P2-GHOST-COST) measures what a ghost costs the node that shows it against the same grid
 simulated there for real, for a small ship, a large ship and a station, at rest and moving, and the ghost's position
 error at EU and cross-region link delays. The results are in note
-[SE-2855](https://tasks.cometworks.se/tasks/SE-2855).
+[SE-2856](https://tasks.cometworks.se/tasks/SE-2856).
 
 ## Limits of the prototype
 
