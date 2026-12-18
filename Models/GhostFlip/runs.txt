@@ -1,0 +1,11 @@
+# <configuration> <module> <pass|violates:Property> <ci|manual>     (see ../README.md)
+Validated.cfg                 GhostFlip.tla pass                    ci
+ValidatedLive.cfg             GhostFlip.tla pass                    ci
+PlanGrantee.cfg               GhostFlip.tla violates:OneSimulating  ci
+PlanRow.cfg                   GhostFlip.tla violates:OneSimulating  ci
+ResumeOwnCopy.cfg             GhostFlip.tla violates:NoLostUpdate   ci
+DropAtStart.cfg               GhostFlip.tla violates:NoLostUpdate   ci
+AnyNodeOnLoss.cfg             GhostFlip.tla violates:NoLostUpdate   ci
+ValidatedTwoLosses.cfg        GhostFlip.tla pass                    manual
+ValidatedTwoGrants.cfg        GhostFlip.tla pass                    manual
+ValidatedLiveTwoAttempts.cfg  GhostFlip.tla pass                    manual
