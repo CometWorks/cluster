@@ -44,6 +44,10 @@ public static class ClusterConfig
         // Harmony ids, comma separated, of plugins whose patches may run on several builders at once. Performance:
         // its patch on MyCubeGrid.AddCubeBlock only invalidates a conveyor cache behind a reader-writer lock.
         ["import.stagePlainTrusted"] = "Performance",
+        // SE-2835, staged only: true = when the Performance plugin's BackgroundGridInit gate is active, the staged builds
+        // enter that gate and the entity update stays parallel while they run; false, or no such gate = the update is in
+        // serial mode while a plan builds, as before. Read once per plan; handover_import logs stageInitGate.
+        ["import.stageInitGate"] = "true",
         // T-0392, staged only: 0 = activate every staged entity in ONE game-thread frame (as before);
         // N>0 = at most N per frame (whole physical groups: rotor/piston/connector/landing gear never
         // split, a larger group is one frame), then a final frame for partition adopt, the remaining
