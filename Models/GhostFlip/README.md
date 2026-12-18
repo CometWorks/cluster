@@ -1,0 +1,176 @@
+# GhostFlip model
+
+`GhostFlip.tla` models who simulates one unit, a connected grid group, once units take the place of
+partitions ([SE-2837](https://tasks.cometworks.se/tasks/SE-2837)). It covers the Registry's owner
+row with its unit epoch, the handover grant, pre-sync into the target's full-state shadow, the
+flip announced for wall time T with its ack and end marker, the recovery of a group that a link
+drop left frozen, and node loss with the reload of the group's auto-save. Three nodes, one group.
+
+The design has no code yet. The model was written to check the plan in the ticket before any code
+exists. It found that the plan's recovery rule allows two owners and that a node loss right after
+a flip can roll the group back past it. The design decisions that close these gaps are under
+[Findings](#findings). Ghost visuals, hit relay, safe zones, voxels, characters and placement are
+out of scope; they do not change who owns a unit.
+
+## Sources
+
+- [SE-2837](https://tasks.cometworks.se/tasks/SE-2837), the sections "Design decisions",
+  "Tensions between the decisions", "The flip" and "Still open" as of 2026-12-18, and the decisions
+  logged on the ticket on 2026-12-18 after this model's first runs.
+- The partition handover the unit flip replaces: `Models/Handover` and its README.
+- Node leases and fencing: `Models/NodeLifecycle`, `Models/RegionLinkLoss`.
+
+There is no code to differ from. Where the ticket leaves a step open, the model takes the reading
+named in the table below; the variant constants keep the other readings checkable.
+
+| Ticket | Model |
+| --- | --- |
+| "Both nodes ask the Registry, which names the owner by epoch" | `Arbiter`: `"grantee"` (the grant is the new row) and `"row"` (the source's row, at a new epoch) are the two plain readings; both fail. `"probe"` is the decided rule |
+| "The Registry assigns the group to another node, which loads its last group auto-save" | `ResumeNewest = FALSE` is the plan's rule. The decided rule is `TRUE`: the newest of own copy, shadow and auto-save |
+| "The save copy ... prepared during pre-sync" | `SaveAtStop = TRUE`: the handover save is the source's final state at T |
+| Wall time T, "at least one link delay ahead", "the ack arrived before T" | No clock. No step depends on the time except the source's choice at T, which `AtT` makes from the ack it holds. Safety therefore does not depend on clock sync |
+| "The final state with an end marker on the delta stream" | One `end` message that carries the final version. The ordered stream is abstracted: the marker stands for "every delta before it has arrived" |
+
+## Actors and state
+
+| Model | Meaning | Ticket |
+| --- | --- | --- |
+| `reg.owner`, `reg.ep` | The Registry's owner row of the unit and its unit epoch | "Directory" |
+| `reg.grant` | A pending grant: target and the epoch it will own at | "Handover durability", "Prepared flip and link loss" |
+| `reg.next` | The next unit epoch; epochs are never reused | |
+| `reg.lost` | Nodes the Registry declared lost (lease lapsed) | "Node loss" |
+| `reg.rec` | A recovery of the pending grant is in progress (probe out) | Decision 1 |
+| `reg.prev` | The owner before the last flip | Decision 2 |
+| `alive` | Node process is up | |
+| `role` | `ghost` (no full state), `shadow` (full state that only follows deltas), `sim`, `stopped` (a source past T that still holds the final state) | "The flip" |
+| `ver` | Version of the full state a node holds; stands for the wall-time stamp of the state | "Time base for the rewind" |
+| `uep` | Unit epoch the node's role belongs to | |
+| `seen` | Newest epoch the node acted on; older decisions and grants are ignored | |
+| `refused` | Newest grant epoch the node promised never to start at | Decision 1 |
+| `flip` | The source's flip: target, grant epoch, attempt (stands for T), phase | "The flip" |
+| `msgs` | Messages on the wire. A handler may take one late, more than once, or never | |
+| `save` | Version of the group's newest auto-save (shared storage) | "Grid group auto-saves" |
+| `hi` | History: the newest version that still exists somewhere it can be resumed from | |
+
+## Actions
+
+| Action | Meaning | Ticket |
+| --- | --- | --- |
+| `Tick`, `AutoSave` | The owner simulates (and streams deltas when it holds a grant), and saves | |
+| `RegGrant` | Placement grants the next epoch to a target; the grant is only a permission | "Prepared flip and link loss" |
+| `RegResendGrant` | The Registry repeats the grant until the source takes it or gives it back | Decision 4 |
+| `OnGrant` | The source takes the grant once and sends the snapshot | "Pre-sync" |
+| `OnDelta` | The target's shadow applies the snapshot and the deltas | "The flip", step 1 |
+| `Announce`, `OnAnnounce`, `OnAck` | "I release at wall time T", the target's ack, which counts only for that T | steps 2, 3 |
+| `AtT` | At T the source stops if it holds the ack and sends the final state with the end marker; otherwise it keeps the group | steps 3, 4 |
+| `Abandon`, `RegOnAbandon` | Out of attempts, the source keeps the group and gives the grant back | Decision 4 |
+| `OnEnd` | The target starts on the end marker and tells the source and the Registry | step 5 |
+| `StopSave` | The stopped source writes its final state as the group's auto-save | Decision 2 |
+| `OnStarted` | The source drops its copy once the target started and the final state is saved | Decision 2 |
+| `Report`, `RegOnStarted` | The target repeats its start (heartbeat unit report); the Registry commits the grant | Decision 4 |
+| `Query`, `RegOnQuery` | A stopped source or a shadow without an end marker asks the Registry | "If the link drops after the source stopped" |
+| `RegReprobe`, `OnProbe`, `RegOnAnswer` | The Registry asks the target; its answer binds it and says whether it holds a shadow | Decision 1 |
+| `OnDecision`, `RegResend` | A node acts on a newer owner decision; the Registry repeats a lost one to the owner | |
+| `Lose` | A link drop loses a message | "Lost announcement, lost ack, link drop at each step" |
+| `Crash`, `RegLost`, `RegReassign` | A node is lost; the Registry declares it once its lease lapsed and gives its group to another node | "Node loss", decision 2 |
+
+## Simplifications and assumptions
+
+- A node whose lease lapsed has stopped simulating before the Registry declares it lost. That is
+  the lease rule `Models/NodeLifecycle` and `Models/RegionLinkLoss` check; here only a crashed node
+  is declared lost. A node cut off from the Registry but alive keeps whatever it holds frozen, which
+  in this model is a query that is not answered yet.
+- A lost node does not come back. A restarted process has no memory of the unit, so it would join as
+  a fresh ghost.
+- The Registry's writes are durable when made, and the Registry does not crash. Its restart and the
+  coalesced flush are `Models/ClusterPhases` and `Models/Handover`.
+- The heartbeat is abstracted into `Report` (the target's unit report) and `RegResend` (the
+  Registry's answer when the owner does not report the unit).
+- Clients, the relay's input switch and the skipped link delay of sim time are left out; they do
+  not change who simulates.
+- A grant is revoked only by the source (`Abandon`) or by a recovery. Placement does not take a grant
+  back by itself.
+
+## Properties
+
+| | Property | Promise |
+| --- | --- | --- |
+| S1 | `OneSimulating` | At most one node simulates the group |
+| S2 | `SimAuthorized` | A node simulates only as the Registry's owner or as the target of the pending grant at its epoch: a group the Registry gave to another node is fenced |
+| S3 | `RefusalHolds` | No node simulates at a grant epoch it promised the Registry to give up |
+| S4 | `NoLostUpdate` | The group never starts from a state older than one that still exists: the newest simulated state, or after the loss of every node holding it, the newest auto-save |
+| L1 | `KeepsSimulating` | Once failures stop, the group is simulated again: no lost group, no group frozen for good |
+| L2 | `StopResolves` | A stopped source does not hold the final state for good |
+| L3 | `GrantSettles` | Every grant is used or given back |
+
+## Runs
+
+Three nodes in every run. Constants in the order ticks, grants, attempts, losses, crashes; the
+switches are `probe`, `ResumeNewest`, `SaveAtStop` and `PreferPrevious` on unless named. On sirius
+(Linux, 2026-12-18), 6 workers and 8 GB heap for the `ci` runs.
+
+| Configuration | Constants | Expectation | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- |
+| `Validated` | 2, 1, 2, 1, 1 | S1 to S4 hold | 45,391,439, 10,693,200 | 123 s |
+| `ValidatedLive` | 0, 1, 1, 1, 1 | L1 to L3 hold | 926,049, 257,400 | 43 s |
+| `PlanGrantee` | 2, 1, 2, 2, 1; `Arbiter = "grantee"`, the other switches off | S1 violated | 6,498, 2,465 | 1 s |
+| `PlanRow` | same; `Arbiter = "row"` | S1 violated | 620,408, 153,116 | 5 s |
+| `ResumeOwnCopy` | 2, 1, 2, 2, 1; `ResumeNewest = FALSE` | S4 violated | 2,569,809, 560,085 | 5 s |
+| `DropAtStart` | 2, 1, 2, 2, 1; `SaveAtStop = FALSE` | S4 violated | 1,487,159, 331,864 | 4 s |
+| `AnyNodeOnLoss` | 2, 1, 2, 2, 1; `PreferPrevious = FALSE` | S4 violated | 3,306,970, 715,774 | 6 s |
+| `ValidatedTwoLosses` (manual) | 2, 1, 2, 2, 1 | S1 to S4 hold | 310,078,663, 57,236,392 | 919 s (4 workers, 10 GB) |
+| `ValidatedTwoGrantsNoLoss` (manual) | 1, 2, 1, 0, 1 | S1 to S4 hold | 401,531,453, 105,446,744 | 686 s (10 workers, 16 GB) |
+| `ValidatedLiveTwoAttempts` (manual) | 1, 1, 2, 1, 1 | L1 to L3 hold | 21,369,393, 5,304,760 | 1891 s (4 workers, 10 GB) |
+
+Two grants with a lost message do not finish in an hour and have no configuration. Stopped by
+their time limit without a violation: 2, 2, 2, 1, 1 after 444 million distinct states (depth 26,
+57 minutes, 8 workers) and 1, 2, 1, 1, 1 after 194 million (depth 29, 50 minutes, 4 workers).
+
+`PlanGrantee` and `PlanRow` check only S1, the others only S4, so each shows the property its
+switch carries.
+
+## Findings
+
+All found on 2026-12-18. The design has no code, so there are no tickets; the
+decisions are logged on [SE-2837](https://tasks.cometworks.se/tasks/SE-2837).
+
+1. **Two owners after a recovery (S1), either reading of the plan.**
+   - The Registry names the grant's target (`PlanGrantee`): the ack is late, so the source keeps the
+     group at T. The target times out without an end marker and asks. The Registry names it and it
+     starts from its shadow while the source simulates on.
+   - The Registry names its row's owner (`PlanRow`): the end marker reaches the target, which
+     starts. The source asks before "started" arrives, and the Registry gives the group back to it.
+
+   Decision 1: the Registry asks the grant's target and its answer binds it. "Started" commits the
+   grant. "Not started" is a promise never to start at that grant, so a late end marker is dropped,
+   and the source resumes at a new epoch. A target that cannot be reached keeps the group frozen
+   until it answers or its lease lapses.
+2. **Rollback past a flip (S4).** The target starts and crashes before its first auto-save. The
+   source drops its final state when it hears of the start (`DropAtStart`), or still holds it while
+   the Registry gives the group to a third node (`AnyNodeOnLoss`). Either way the group restarts
+   from an auto-save from before the flip. Decision 2: after T the source writes its final state as
+   the group's auto-save, asynchronously, and drops its copy only once that is written. A lost
+   owner's group goes to the owner before the last flip if that node is not lost. Each half alone
+   still fails.
+3. **Resume from the wrong copy (S4, `ResumeOwnCopy`).** The source gets the group back after the
+   target started, auto-saved and was lost, and resumes from its older final state. Decision 3: a
+   node the Registry names starts from the newest of its own copy, its shadow and the auto-save.
+4. **Groups that never settle (L1, L3).** Without decision 4: a lost grant leaves it pending
+   forever; a lost probe leaves the group frozen; a lost "started" keeps the grant pending
+   although the target simulates; a source lost while its grant was pending, then given back, is
+   never replaced.
+5. **A stale decision restarts a stopped source (S1, found with two grants).** The target of a
+   first grant is lost and the Registry tells the source it keeps the group. Before that message
+   arrives the source takes a second grant and stops at T. The old message then restarts it, and
+   the end marker makes the second target an owner too. Rule: a node ignores a decision that names
+   it at an epoch not newer than the grant it has taken (`OnDecision`).
+6. **A grant target without a shadow passes over the previous owner (S4, found with two grants).**
+   The new owner is lost right after a flip while its next grant is pending. The target of that
+   grant has no shadow yet and would load an auto-save from before the first flip, while the owner
+   before that flip still holds the final state. Rule: the target tells the Registry in its probe
+   answer whether it holds a shadow. Without one the grant ends and the lost-owner rule of
+   decision 2 applies (`RegOnAnswer`, `RegReassign`).
+
+Findings 5 and 6 refine decisions 1 to 3 and were not asked separately.
+
+A model finding still needs a rig test once the code exists (workspace `AGENTS.md`).

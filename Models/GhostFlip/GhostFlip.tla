@@ -1,0 +1,547 @@
+------------------------------ MODULE GhostFlip ------------------------------
+(***************************************************************************)
+(* Ownership of one simulation unit (a connected grid group) when units,   *)
+(* not partitions, are what a node simulates (SE-2837): the Registry's     *)
+(* owner row with its unit epoch and the handover grant, pre-sync into the *)
+(* target's full-state shadow, the flip announced for wall time T with its *)
+(* ack and the end marker, the recovery of a group frozen by a link drop,  *)
+(* and node loss with the reload of the group's auto-save.                 *)
+(*                                                                         *)
+(* README.md in this folder maps the variables and actions to the design   *)
+(* in the ticket and lists what is left out.                               *)
+(***************************************************************************)
+EXTENDS Naturals, FiniteSets, TLC
+
+CONSTANTS
+    Nodes,          \* nodes (model values)
+    First,          \* the node that simulates the group at the start
+    MaxTicks,       \* simulation steps that change the group's state
+    MaxGrants,      \* handovers the Registry may grant
+    MaxAttempts,    \* announcements of one flip before the source gives it up
+    MaxLosses,      \* messages lost (a link drop loses whatever was on the wire)
+    MaxCrashes,     \* node processes lost
+    Arbiter,        \* how the Registry decides a frozen group while a grant is pending:
+                    \*   "grantee": names the grant's target (the grant is the new row)
+                    \*   "row":     names its row's owner, the source, at a new epoch
+                    \*   "probe":   asks the target first; the target's answer is binding
+    ResumeNewest,   \* TRUE: a node the Registry names starts from the newest of its own copy,
+                    \* its shadow and the auto-save. FALSE: from its own simulated copy, and
+                    \* without one from the auto-save.
+    PreferPrevious, \* TRUE: a lost owner's group goes to the owner before the last flip, if that
+                    \* node is not lost (it holds the final state or has saved it). FALSE: to
+                    \* any node, by placement.
+    SaveAtStop      \* TRUE: the source writes its final state as the group's auto-save after T
+                    \* and drops its copy only once that is written. FALSE: it drops the copy as
+                    \* soon as it hears that the target started.
+
+ASSUME /\ First \in Nodes
+       /\ {MaxTicks, MaxGrants, MaxAttempts, MaxLosses, MaxCrashes} \subseteq Nat
+       /\ Arbiter \in {"grantee", "row", "probe"}
+       /\ ResumeNewest \in BOOLEAN /\ SaveAtStop \in BOOLEAN /\ PreferPrevious \in BOOLEAN
+
+VARIABLES
+    reg,        \* the Registry, durable: owner row and its epoch, pending grant, next epoch,
+                \* nodes it has declared lost, a recovery of the pending grant in progress,
+                \* the owner before the last flip
+    alive,      \* node -> process is up
+    role,       \* node -> "ghost" (no full state), "shadow" (full state, follows deltas),
+                \* "sim" (simulates the group), "stopped" (a source past T, holding the final state)
+    ver,        \* node -> version of the full state it holds (a shadow's, a sim's, a stopped's)
+    uep,        \* node -> unit epoch its role belongs to
+    seen,       \* node -> the newest epoch it has acted on (a decision, a start, a finished grant)
+    refused,    \* node -> the newest grant epoch it promised the Registry never to start at
+    flip,       \* node -> its flip as a source: target, grant epoch, attempt, phase
+    msgs,       \* messages on the wire; a handler may take one late, again, or never
+    save,       \* version of the group's newest auto-save (shared storage, durable)
+    hi,         \* history: the newest version that still exists somewhere it can be resumed from
+    ticks, grantsUsed, losses, crashes      \* budgets used
+
+vars == <<reg, alive, role, ver, uep, seen, refused, flip, msgs, save, hi,
+          ticks, grantsUsed, losses, crashes>>
+
+Reg == "registry"
+NoNode == "none"
+NoGrant == [to |-> NoNode, ep |-> 0]
+NoFlip == [to |-> NoNode, g |-> 0, att |-> 0, phase |-> "idle"]
+
+Max(a, b) == IF a >= b THEN a ELSE b
+
+\* All messages have one shape so that TLC can compare them.
+Msg(type, from, to, g, v, att, node, ok) ==
+    [type |-> type, from |-> from, to |-> to, g |-> g, v |-> v, att |-> att, node |-> node,
+     ok |-> ok]
+
+Send(m) == msgs' = msgs \cup {m}
+
+Simulating(n) == alive[n] /\ role[n] = "sim"
+
+-----------------------------------------------------------------------------
+(* The Registry's decisions *)
+
+\* The owner row names o at epoch e. A node acts on a decision only if it is newer than anything
+\* it acted on before.
+Dec(to, o, e) == Msg("decision", Reg, to, e, 0, 0, o, FALSE)
+
+\* The Registry writes its row and tells the nodes in tell and the new owner.
+SetOwner(o, e, tell) ==
+    /\ reg' = [reg EXCEPT !.owner = o, !.ep = e, !.grant = NoGrant, !.next = Max(@, e + 1),
+                          !.rec = FALSE]
+    /\ msgs' = msgs \cup {Dec(x, o, e) : x \in tell \cup {o}}
+
+\* The grant's target becomes the owner at the grant's epoch.
+Commit(tell) ==
+    /\ msgs' = msgs \cup {Dec(x, reg.grant.to, reg.grant.ep) : x \in tell \cup {reg.grant.to}}
+    /\ reg' = [reg EXCEPT !.owner = reg.grant.to, !.ep = reg.grant.ep, !.grant = NoGrant,
+                          !.next = Max(@, reg.grant.ep + 1), !.rec = FALSE, !.prev = reg.owner]
+
+\* The source keeps the group at a new epoch, which outdates the grant. A source the Registry
+\* has declared lost is replaced by any node it has not; that node loads what it has (Resume).
+Revert(tell) ==
+    IF reg.owner \notin reg.lost
+       THEN SetOwner(reg.owner, reg.next, tell)
+       ELSE \E o \in Nodes \ reg.lost : SetOwner(o, reg.next, tell)
+
+-----------------------------------------------------------------------------
+(* Simulation and auto-save *)
+
+Tick(n) ==
+    /\ Simulating(n)
+    /\ ticks < MaxTicks
+    /\ ticks' = ticks + 1
+    /\ ver' = [ver EXCEPT ![n] = @ + 1]
+    /\ hi' = Max(hi, ver[n] + 1)
+    \* With a grant in hand the source streams its deltas to the target's shadow.
+    /\ msgs' = IF flip[n].to # NoNode
+                  THEN msgs \cup {Msg("delta", n, flip[n].to, flip[n].g, ver[n] + 1, 0, NoNode,
+                                      FALSE)}
+                  ELSE msgs
+    /\ UNCHANGED <<reg, alive, role, uep, seen, refused, flip, save, grantsUsed, losses,
+                   crashes>>
+
+AutoSave(n) ==
+    /\ Simulating(n)
+    /\ save < ver[n]
+    /\ save' = ver[n]
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, msgs, hi, ticks,
+                   grantsUsed, losses, crashes>>
+
+-----------------------------------------------------------------------------
+(* Pre-sync *)
+
+\* Placement decides that t should simulate the group: the Registry grants it the next epoch and
+\* tells the owner. The grant is only a permission (ticket, "Prepared flip and link loss").
+RegGrant(t) ==
+    /\ grantsUsed < MaxGrants
+    /\ reg.grant = NoGrant
+    /\ t # reg.owner
+    /\ {t, reg.owner} \cap reg.lost = {}
+    /\ grantsUsed' = grantsUsed + 1
+    /\ reg' = [reg EXCEPT !.grant = [to |-> t, ep |-> reg.next], !.next = @ + 1]
+    /\ Send(Msg("grant", Reg, reg.owner, reg.next, 0, 0, t, FALSE))
+    /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, save, hi, ticks, losses,
+                   crashes>>
+
+\* The source takes a grant once and starts the target's shadow with a snapshot.
+OnGrant(m) ==
+    LET n == m.to IN
+    /\ m.type = "grant"
+    /\ alive[n] /\ role[n] = "sim"
+    /\ m.g > uep[n] /\ m.g > flip[n].g /\ m.g > seen[n]
+    /\ flip' = [flip EXCEPT ![n] = [to |-> m.node, g |-> m.g, att |-> 0, phase |-> "idle"]]
+    /\ Send(Msg("delta", n, m.node, m.g, ver[n], 0, NoNode, FALSE))
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, save, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
+\* The target's shadow applies the snapshot and the deltas; it does not simulate.
+OnDelta(m) ==
+    LET t == m.to IN
+    /\ m.type = "delta"
+    /\ alive[t]
+    /\ m.g > refused[t] /\ m.g > seen[t]
+    /\ \/ role[t] = "ghost"
+       \/ role[t] = "shadow" /\ (uep[t] < m.g \/ (uep[t] = m.g /\ ver[t] < m.v))
+    /\ role' = [role EXCEPT ![t] = "shadow"]
+    /\ uep' = [uep EXCEPT ![t] = m.g]
+    /\ ver' = [ver EXCEPT ![t] = m.v]
+    /\ UNCHANGED <<reg, alive, seen, refused, flip, msgs, save, hi, ticks, grantsUsed, losses,
+                   crashes>>
+
+-----------------------------------------------------------------------------
+(* The flip *)
+
+\* "I release at wall time T", at least one link delay ahead. The attempt number stands for T.
+Announce(n) ==
+    /\ Simulating(n)
+    /\ flip[n].to # NoNode /\ flip[n].phase = "idle" /\ flip[n].att < MaxAttempts
+    /\ flip' = [flip EXCEPT ![n].att = @ + 1, ![n].phase = "announced"]
+    /\ Send(Msg("announce", n, flip[n].to, flip[n].g, 0, flip[n].att + 1, NoNode, FALSE))
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, save, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
+OnAnnounce(m) ==
+    LET t == m.to
+        ack == Msg("ack", t, m.from, m.g, 0, m.att, NoNode, FALSE)
+    IN  /\ m.type = "announce"
+        /\ alive[t] /\ role[t] = "shadow" /\ uep[t] = m.g /\ refused[t] < m.g
+        /\ ack \notin msgs
+        /\ Send(ack)
+        /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks,
+                       grantsUsed, losses, crashes>>
+
+\* Only the ack of this T counts.
+OnAck(m) ==
+    LET n == m.to IN
+    /\ m.type = "ack"
+    /\ alive[n] /\ role[n] = "sim"
+    /\ flip[n].g = m.g /\ flip[n].att = m.att /\ flip[n].phase = "announced"
+    /\ flip' = [flip EXCEPT ![n].phase = "acked"]
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, msgs, save, hi, ticks,
+                   grantsUsed, losses, crashes>>
+
+\* Wall time T on the source. With the ack in hand it stops and sends the final state with the end
+\* marker; without it, it keeps the group and its deltas go on (the target sees deltas after T).
+AtT(n) ==
+    /\ Simulating(n)
+    /\ flip[n].phase \in {"announced", "acked"}
+    /\ IF flip[n].phase = "acked"
+          THEN /\ role' = [role EXCEPT ![n] = "stopped"]
+               /\ Send(Msg("end", n, flip[n].to, flip[n].g, ver[n], 0, NoNode, FALSE))
+               /\ UNCHANGED flip
+          ELSE /\ flip' = [flip EXCEPT ![n].phase = "idle"]
+               /\ UNCHANGED <<role, msgs>>
+    /\ UNCHANGED <<reg, alive, ver, uep, seen, refused, save, hi, ticks, grantsUsed, losses,
+                   crashes>>
+
+\* Out of attempts, the source keeps the group and gives the grant back. A grant is used once.
+Abandon(n) ==
+    /\ Simulating(n)
+    /\ flip[n].to # NoNode /\ flip[n].phase = "idle" /\ flip[n].att = MaxAttempts
+    /\ flip' = [flip EXCEPT ![n] = NoFlip]
+    /\ seen' = [seen EXCEPT ![n] = Max(@, flip[n].g)]
+    /\ Send(Msg("abandon", n, Reg, flip[n].g, 0, 0, NoNode, FALSE))
+    /\ UNCHANGED <<reg, alive, role, ver, uep, refused, save, hi, ticks, grantsUsed, losses,
+                   crashes>>
+
+RegOnAbandon(m) ==
+    /\ m.type = "abandon" /\ m.to = Reg
+    /\ reg.grant.ep = m.g
+    /\ reg' = [reg EXCEPT !.grant = NoGrant, !.rec = FALSE]
+    /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, msgs, save, hi, ticks,
+                   grantsUsed, losses, crashes>>
+
+\* The target starts simulating only when the end marker arrives, and tells the source (which may
+\* then drop its copy) and the Registry (which moves its row).
+OnEnd(m) ==
+    LET t == m.to IN
+    /\ m.type = "end"
+    /\ alive[t] /\ role[t] = "shadow" /\ uep[t] = m.g /\ refused[t] < m.g /\ seen[t] < m.g
+    /\ role' = [role EXCEPT ![t] = "sim"]
+    /\ ver' = [ver EXCEPT ![t] = m.v]
+    /\ seen' = [seen EXCEPT ![t] = m.g]
+    /\ msgs' = msgs \cup {Msg("started", t, m.from, m.g, 0, 0, NoNode, FALSE),
+                          Msg("started", t, Reg, m.g, 0, 0, NoNode, FALSE)}
+    /\ UNCHANGED <<reg, alive, uep, refused, flip, save, hi, ticks, grantsUsed, losses,
+                   crashes>>
+
+\* A stopped source may drop its final state: with SaveAtStop only once it is saved.
+MayDrop(n) == role[n] = "stopped" /\ SaveAtStop => save >= ver[n]
+
+\* With SaveAtStop the source writes its final state after T.
+StopSave(n) ==
+    /\ SaveAtStop
+    /\ alive[n] /\ role[n] = "stopped" /\ save < ver[n]
+    /\ save' = ver[n]
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, msgs, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
+OnStarted(m) ==
+    LET n == m.to IN
+    /\ m.type = "started" /\ m.to # Reg
+    /\ alive[n] /\ role[n] = "stopped" /\ flip[n].g = m.g /\ MayDrop(n)
+    /\ role' = [role EXCEPT ![n] = "ghost"]
+    /\ ver' = [ver EXCEPT ![n] = 0]
+    /\ flip' = [flip EXCEPT ![n] = NoFlip]
+    /\ seen' = [seen EXCEPT ![n] = Max(@, m.g)]
+    /\ UNCHANGED <<reg, alive, uep, refused, msgs, save, hi, ticks, grantsUsed, losses,
+                   crashes>>
+
+\* The target repeats its start to the Registry (the heartbeat's unit report, abstracted).
+Report(n) ==
+    LET m == Msg("started", n, Reg, uep[n], 0, 0, NoNode, FALSE) IN
+    /\ Simulating(n)
+    /\ m \notin msgs
+    /\ Send(m)
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
+RegOnStarted(m) ==
+    /\ m.type = "started" /\ m.to = Reg
+    /\ reg.grant.ep = m.g
+    /\ Commit({reg.owner})
+    /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
+-----------------------------------------------------------------------------
+(* A frozen group: the nodes ask the Registry *)
+
+\* A source past T without the target's start, or a shadow without an end marker, holds the group
+\* fenced and asks the Registry who owns it.
+Query(n) ==
+    LET g == IF role[n] = "stopped" THEN flip[n].g ELSE uep[n]
+        q == Msg("query", n, Reg, g, 0, 0, NoNode, FALSE)
+    IN  /\ alive[n] /\ role[n] \in {"stopped", "shadow"}
+        /\ q \notin msgs
+        /\ Send(q)
+        /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks,
+                       grantsUsed, losses, crashes>>
+
+Probe == Msg("probe", Reg, reg.grant.to, reg.grant.ep, 0, 0, NoNode, FALSE)
+
+RegOnQuery(m) ==
+    /\ m.type = "query"
+    /\ IF reg.grant # NoGrant
+          THEN CASE Arbiter = "grantee" -> Commit({reg.owner, m.from})
+                 [] Arbiter = "row"     -> Revert({m.from})
+                 [] Arbiter = "probe"   -> /\ Probe \notin msgs \/ ~reg.rec
+                                           /\ Send(Probe)
+                                           /\ reg' = [reg EXCEPT !.rec = TRUE]
+          ELSE /\ Dec(m.from, reg.owner, reg.ep) \notin msgs
+               /\ Send(Dec(m.from, reg.owner, reg.ep))
+               /\ UNCHANGED reg
+    /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
+\* The Registry repeats a grant until the source takes it or gives it back.
+RegResendGrant ==
+    LET m == Msg("grant", Reg, reg.owner, reg.grant.ep, 0, 0, reg.grant.to, FALSE) IN
+    /\ reg.grant # NoGrant /\ ~reg.rec /\ reg.owner \notin reg.lost
+    /\ m \notin msgs
+    /\ Send(m)
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
+\* The Registry asks again until the target answers.
+RegReprobe ==
+    /\ reg.rec /\ reg.grant # NoGrant /\ reg.grant.to \notin reg.lost
+    /\ Probe \notin msgs
+    /\ Send(Probe)
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
+\* The target's answer binds it: started, or a promise never to start at this grant.
+OnProbe(m) ==
+    LET t == m.to
+        started == role[t] = "sim" /\ uep[t] = m.g
+        \* v = 1: the target holds a shadow of this grant.
+        shadow == IF role[t] = "shadow" /\ uep[t] = m.g THEN 1 ELSE 0
+        a == Msg("answer", t, Reg, m.g, shadow, 0, NoNode, started)
+    IN  /\ m.type = "probe"
+        /\ alive[t]
+        /\ a \notin msgs \/ (~started /\ refused[t] < m.g)
+        /\ refused' = IF started THEN refused ELSE [refused EXCEPT ![t] = Max(@, m.g)]
+        /\ Send(a)
+        /\ UNCHANGED <<reg, alive, role, ver, uep, seen, flip, save, hi, ticks, grantsUsed,
+                       losses, crashes>>
+
+\* A refusal returns the group to the source at a new epoch. Without the source (lost) the target
+\* takes it at that epoch if it holds a shadow; if not, the grant ends and RegReassign decides.
+RegOnAnswer(m) ==
+    /\ m.type = "answer"
+    /\ reg.grant.ep = m.g
+    /\ IF m.ok
+          THEN Commit({reg.owner})
+          ELSE IF reg.owner \notin reg.lost
+                  THEN SetOwner(reg.owner, reg.next, {reg.grant.to})
+                  ELSE IF m.v = 1
+                          THEN SetOwner(reg.grant.to, reg.next, {})
+                          ELSE /\ reg' = [reg EXCEPT !.grant = NoGrant, !.rec = FALSE]
+                               /\ UNCHANGED msgs
+    /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
+\* What a node starts from when the Registry names it.
+Resume(n) ==
+    IF ResumeNewest
+       THEN Max(save, IF role[n] \in {"sim", "stopped", "shadow"} THEN ver[n] ELSE 0)
+       ELSE IF role[n] \in {"sim", "stopped"} THEN ver[n] ELSE save
+
+OnDecision(m) ==
+    LET n == m.to IN
+    /\ m.type = "decision"
+    /\ alive[n] /\ m.g > seen[n]
+    \* A decision that names n from before the grant n has taken is outdated by that grant.
+    /\ m.node = n => m.g > flip[n].g
+    /\ m.node # n => MayDrop(n)
+    /\ seen' = [seen EXCEPT ![n] = m.g]
+    /\ flip' = [flip EXCEPT ![n] = NoFlip]
+    /\ IF m.node = n
+          THEN /\ role' = [role EXCEPT ![n] = "sim"]
+               /\ uep' = [uep EXCEPT ![n] = m.g]
+               /\ ver' = [ver EXCEPT ![n] = Resume(n)]
+          ELSE /\ role' = [role EXCEPT ![n] = "ghost"]
+               /\ ver' = [ver EXCEPT ![n] = 0]
+               /\ UNCHANGED uep
+    /\ UNCHANGED <<reg, alive, refused, msgs, save, hi, ticks, grantsUsed, losses, crashes>>
+
+\* The owner's heartbeat, abstracted: the Registry tells the owner again when its decision was lost.
+RegResend ==
+    /\ reg.owner \notin reg.lost
+    /\ Dec(reg.owner, reg.owner, reg.ep) \notin msgs
+    /\ Send(Dec(reg.owner, reg.owner, reg.ep))
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
+-----------------------------------------------------------------------------
+(* Failures *)
+
+\* A link drop loses what was on the wire.
+Lose(m) ==
+    /\ losses < MaxLosses
+    /\ losses' = losses + 1
+    /\ msgs' = msgs \ {m}
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   crashes>>
+
+HoldsHi(n) == alive[n] /\ role[n] \in {"sim", "stopped"} /\ ver[n] = hi
+
+\* A node is lost with its memory. If it held the newest state alone, what survives is the
+\* auto-save (the design accepts that loss).
+Crash(n) ==
+    /\ crashes < MaxCrashes
+    /\ alive[n]
+    /\ crashes' = crashes + 1
+    /\ alive' = [alive EXCEPT ![n] = FALSE]
+    /\ role' = [role EXCEPT ![n] = "ghost"]
+    /\ ver' = [ver EXCEPT ![n] = 0]
+    /\ flip' = [flip EXCEPT ![n] = NoFlip]
+    /\ hi' = IF HoldsHi(n) /\ ~\E o \in Nodes \ {n} : HoldsHi(o) THEN save ELSE hi
+    /\ UNCHANGED <<reg, uep, seen, refused, msgs, save, ticks, grantsUsed, losses>>
+
+\* The Registry declares a node lost once its lease has lapsed. A lapsed node has stopped
+\* simulating (the lease rule, NodeLifecycle and RegionLinkLoss), so only a crashed node is.
+RegLost(n) ==
+    LET r == [reg EXCEPT !.lost = @ \cup {n}] IN
+    /\ ~alive[n] /\ n \notin reg.lost
+    /\ \/ \* The target of a pending grant: the source keeps the group at a new epoch.
+          /\ reg.grant # NoGrant /\ n = reg.grant.to
+          /\ IF reg.owner \notin r.lost
+                THEN /\ reg' = [r EXCEPT !.ep = reg.next, !.grant = NoGrant, !.next = @ + 1,
+                                         !.rec = FALSE]
+                     /\ Send(Dec(reg.owner, reg.owner, reg.next))
+                ELSE /\ reg' = [r EXCEPT !.grant = NoGrant, !.rec = FALSE]
+                     /\ UNCHANGED msgs
+       \/ \* The source of a pending grant: decided like a frozen group.
+          /\ reg.grant # NoGrant /\ n = reg.owner
+          /\ CASE Arbiter = "grantee" -> /\ reg' = [r EXCEPT !.owner = reg.grant.to,
+                                                             !.ep = reg.grant.ep,
+                                                             !.grant = NoGrant]
+                                         /\ Send(Dec(reg.grant.to, reg.grant.to, reg.grant.ep))
+               [] Arbiter = "row"     -> /\ reg' = [r EXCEPT !.grant = NoGrant]
+                                         /\ UNCHANGED msgs
+               [] Arbiter = "probe"   -> /\ reg' = [r EXCEPT !.rec = TRUE]
+                                         /\ Send(Probe)
+       \/ /\ reg.grant = NoGrant \/ n \notin {reg.owner, reg.grant.to}
+          /\ reg' = r
+          /\ UNCHANGED msgs
+    /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
+\* The owner is lost and no grant is pending: another node takes the group and loads the newest
+\* of what it has and the auto-save.
+RegReassign ==
+    LET others == Nodes \ reg.lost IN
+    /\ reg.owner \in reg.lost /\ reg.grant = NoGrant
+    /\ \E o \in others :
+          /\ PreferPrevious /\ reg.prev \in others => o = reg.prev
+          /\ SetOwner(o, reg.next, {})
+    /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
+-----------------------------------------------------------------------------
+
+Init ==
+    /\ reg = [owner |-> First, ep |-> 1, grant |-> NoGrant, next |-> 2, lost |-> {},
+              rec |-> FALSE, prev |-> First]
+    /\ alive = [n \in Nodes |-> TRUE]
+    /\ role = [n \in Nodes |-> IF n = First THEN "sim" ELSE "ghost"]
+    /\ ver = [n \in Nodes |-> 0]
+    /\ uep = [n \in Nodes |-> IF n = First THEN 1 ELSE 0]
+    /\ seen = [n \in Nodes |-> IF n = First THEN 1 ELSE 0]
+    /\ refused = [n \in Nodes |-> 0]
+    /\ flip = [n \in Nodes |-> NoFlip]
+    /\ msgs = {}
+    /\ save = 0
+    /\ hi = 0
+    /\ ticks = 0 /\ grantsUsed = 0 /\ losses = 0 /\ crashes = 0
+
+Deliver(m) ==
+    \/ OnGrant(m) \/ OnDelta(m) \/ OnAnnounce(m) \/ OnAck(m) \/ OnEnd(m) \/ OnStarted(m)
+    \/ OnProbe(m) \/ OnDecision(m)
+    \/ RegOnStarted(m) \/ RegOnQuery(m) \/ RegOnAnswer(m) \/ RegOnAbandon(m)
+
+Next ==
+    \/ \E m \in msgs : Deliver(m) \/ Lose(m)
+    \/ \E n \in Nodes : \/ Tick(n) \/ AutoSave(n) \/ RegGrant(n)
+                        \/ Announce(n) \/ AtT(n) \/ Abandon(n) \/ Query(n)
+                        \/ StopSave(n) \/ Report(n)
+                        \/ Crash(n) \/ RegLost(n)
+    \/ RegResend \/ RegResendGrant \/ RegReprobe \/ RegReassign
+
+Spec == Init /\ [][Next]_vars
+
+\* Fairness on what the system keeps doing by itself: delivery, the source's flip loop, the
+\* nodes' queries, the Registry's loss detection and resend. Ticks, saves, grants, losses and
+\* crashes carry none.
+FairSpec ==
+    /\ Spec
+    /\ WF_vars(\E m \in msgs : Deliver(m))
+    /\ \A n \in Nodes : /\ WF_vars(Announce(n)) /\ WF_vars(AtT(n)) /\ WF_vars(Abandon(n))
+                        /\ WF_vars(Query(n)) /\ WF_vars(RegLost(n))
+                        /\ WF_vars(StopSave(n)) /\ WF_vars(Report(n))
+    /\ WF_vars(RegResend) /\ WF_vars(RegResendGrant) /\ WF_vars(RegReprobe)
+    /\ WF_vars(RegReassign)
+
+NodeSymmetry == Permutations(Nodes \ {First})
+
+-----------------------------------------------------------------------------
+(* Properties *)
+
+Roles == {"ghost", "shadow", "sim", "stopped"}
+
+TypeOK ==
+    /\ reg.owner \in Nodes /\ reg.ep \in Nat /\ reg.next \in Nat /\ reg.lost \subseteq Nodes
+    /\ reg.grant \in [to : Nodes \cup {NoNode}, ep : Nat]
+    /\ reg.rec \in BOOLEAN /\ reg.prev \in Nodes
+    /\ alive \in [Nodes -> BOOLEAN]
+    /\ role \in [Nodes -> Roles]
+    /\ ver \in [Nodes -> Nat] /\ uep \in [Nodes -> Nat] /\ seen \in [Nodes -> Nat]
+    /\ refused \in [Nodes -> Nat]
+    /\ save \in Nat /\ hi \in Nat
+
+\* S1. At most one node simulates the group.
+OneSimulating == Cardinality({n \in Nodes : Simulating(n)}) <= 1
+
+\* S2. A node simulates the group only while the Registry lets it: as the owner, or as the target
+\* of the pending grant at that grant's epoch. A group the Registry gave to another is fenced.
+SimAuthorized ==
+    \A n \in Nodes : Simulating(n) =>
+        \/ reg.owner = n
+        \/ reg.grant.to = n /\ uep[n] = reg.grant.ep
+
+\* S3. No node simulates at a grant epoch it promised the Registry to give up.
+RefusalHolds == \A n \in Nodes : Simulating(n) => uep[n] # refused[n]
+
+\* S4. The group never goes back to an older state than one that survives: the newest simulated
+\* state, or after the loss of every node that held it, the newest auto-save.
+NoLostUpdate == \A n \in Nodes : Simulating(n) => ver[n] >= hi
+
+\* L1. The group is simulated again and again: no lost group, no group frozen for good.
+KeepsSimulating == []<>(\E n \in Nodes : Simulating(n))
+
+\* L2. A source past T does not hold the final state for good.
+StopResolves == \A n \in Nodes : role[n] = "stopped" ~> role[n] # "stopped"
+
+\* L3. A grant is used or given back.
+GrantSettles == reg.grant # NoGrant ~> reg.grant = NoGrant
+
+=============================================================================
