@@ -8403,6 +8403,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             _authorityClockMilliseconds
                             + gatewayMilliseconds
                             - _authorityClockObservedMilliseconds;
+                UnitMessage[] units = _registry.UnitHeartbeat(node.Node, node.Epoch, request.Units);
                 PartitionVersion[] accepted = _registry
                     .PartitionsOwnedBy(node.Node, node.Epoch)
                     .Select(x => new PartitionVersion(x.Partition, x.Generation))
@@ -8448,7 +8449,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             node.Host
                         ),
                         LeaseMilliseconds: (long)
-                            _registry.LeaseGuarantee(node.Node).TotalMilliseconds
+                            _registry.LeaseGuarantee(node.Node).TotalMilliseconds,
+                        Units: units.Length == 0 ? null : units
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -16132,7 +16134,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // SE-2326: the node's voxel replica is behind the World Authority (VoxelJournalService.Behind).
         bool? VoxelBehind = null,
         string? MaintenanceId = null,
-        long MaintenancePulse = 0
+        long MaintenancePulse = 0,
+        // SE-2850: the units the node holds anything of (UnitOwnership.cs).
+        UnitReport[]? Units = null
     );
 
     /// <summary>A game-thread frame over the node's hitch threshold, with the handover phase that held it (§3).</summary>
@@ -16191,7 +16195,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // SE-2340: the lease the node holds from this answer on (GatewayRegistry.LeaseGuarantee); it holds its
         // simulation shortly before that runs out without another answer. A node never sees it from an older Gateway.
         long? LeaseMilliseconds = null,
-        string? MaintenanceId = null
+        string? MaintenanceId = null,
+        // SE-2850: decisions, grants and probes for the node's units; null when there are none.
+        UnitMessage[]? Units = null
     );
 
     /// <summary>SE-2326: the last voxel replica state each node reported (VoxelBehind in its heartbeat).</summary>

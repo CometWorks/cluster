@@ -6,10 +6,12 @@ row with its unit epoch, the handover grant, pre-sync into the target's full-sta
 flip announced for wall time T with its ack and end marker, the recovery of a group that a link
 drop left frozen, and node loss with the reload of the group's auto-save. Three nodes, one group.
 
-The design has no code yet. The model was written to check the plan in the ticket before any code
-exists. The ghost copies themselves (`role` = `ghost`) came first, with
-[SE-2849](https://tasks.cometworks.se/tasks/SE-2849) (`Shared/Cluster/GhostGrids.cs`, `Docs/GhostGrids.md`); they
-show a grid another node simulates and change no owner, so no action of the model has code yet. It found that the plan's recovery rule allows two owners and that a node loss right after
+The model was written to check the plan in the ticket before any code existed. The ghost copies
+themselves (`role` = `ghost`) came first, with [SE-2849](https://tasks.cometworks.se/tasks/SE-2849)
+(`Shared/Cluster/GhostGrids.cs`, `Docs/GhostGrids.md`); they show a grid another node simulates and
+change no owner. The Registry's actions and the node's guards on its messages came with
+[SE-2850](https://tasks.cometworks.se/tasks/SE-2850); see [Code](#code). Pre-sync, the flip and
+recovery on the nodes are not built yet (SE-2851, SE-2852). The model found that the plan's recovery rule allows two owners and that a node loss right after
 a flip can roll the group back past it. The design decisions that close these gaps are under
 [Findings](#findings). Ghost visuals, hit relay, safe zones, voxels, characters and placement are
 out of scope; they do not change who owns a unit.
@@ -22,8 +24,9 @@ out of scope; they do not change who owns a unit.
 - The partition handover the unit flip replaces: `Models/Handover` and its README.
 - Node leases and fencing: `Models/NodeLifecycle`, `Models/RegionLinkLoss`.
 
-There is no code to differ from. Where the ticket leaves a step open, the model takes the reading
-named in the table below; the variant constants keep the other readings checkable.
+Where the ticket leaves a step open, the model takes the reading named in the table below; the
+variant constants keep the other readings checkable. The code follows the decided readings
+(`Arbiter = "probe"`, `ResumeNewest`, `SaveAtStop`, `PreferPrevious`).
 
 | Ticket | Model |
 | --- | --- |
@@ -75,6 +78,47 @@ named in the table below; the variant constants keep the other readings checkabl
 | `OnDecision`, `RegResend` | A node acts on a newer owner decision; the Registry repeats a lost one to the owner | |
 | `Lose` | A link drop loses a message | "Lost announcement, lost ack, link drop at each step" |
 | `Crash`, `RegLost`, `RegReassign` | A node is lost; the Registry declares it once its lease lapsed and gives its group to another node | "Node loss", decision 2 |
+
+## Code
+
+The Registry's side is `ClusterRegistry/UnitOwnership.cs` (`GatewayRegistry`, one owner row per unit in
+`RegistryState.Units`, written through like the partition rows), with a self-test section per action in
+`ClusterRegistry/UnitOwnershipSelfTest.cs` (`dotnet run --project ClusterRegistry -- --self-test unit-...`). The
+node's side is `Shared/Cluster/UnitNodeState.cs`, checked by `Test/GhostGrids/GhostGridsChecks.csproj`. Messages travel
+in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `ClusterRegistry/DirectGateway.cs`).
+
+| Model | Code |
+| --- | --- |
+| `reg.owner`, `reg.ep`, `reg.prev`, `reg.next` | `UnitRow.Owner`, `Epoch`, `Previous`, `Next`. A node is a `UnitNode` (name and node epoch) |
+| `reg.grant` | `UnitRow.Grant` (`UnitGrant`: target and epoch) |
+| `reg.rec` | `UnitRow.Probing` |
+| `reg.lost` | `UnitNodeLost`: the node's registration is Dead, gone, or under a newer node epoch |
+| `Dec` messages in `msgs` | `UnitRow.Tell` (`UnitTell`), repeated in the node's heartbeat answers until its report says `Handled` |
+| `grant`, `probe` messages | `UnitMessage` `grant` to the owner and `probe` to the target, in every heartbeat answer while pending |
+| `started`, `query`, `abandon`, `answer` messages | `UnitReport.Role` = `sim` at the grant's epoch, `Query`, `Abandoned`, `Answer` |
+| Init (`First` owns at epoch 1) | `GatewayRegistry.CreateUnit` |
+| `RegGrant` | `GatewayRegistry.GrantUnit` |
+| `RegResendGrant`, `RegReprobe`, `RegResend` | `UnitMessagesFor`, called by `UnitHeartbeat` |
+| `RegOnAbandon`, `RegOnStarted`, `RegOnAnswer`, `RegOnQuery` | `OnUnitReport` |
+| `Commit`, `SetOwner` | `Commit`, `SetUnitOwner` |
+| `RegLost`, `RegReassign` | `ReconcileUnits`, from the lease sweep (`ExpireLeases`); `ReassignTarget` picks the owner before the last flip, else the live node with the fewest units |
+| `seen`, `refused`, `uep`, `role`, `flip` | `UnitNodeState.Seen`, `Refused`, `Epoch`, `Role`, `FlipGrant` and `FlipTarget` |
+| `OnDecision`, `OnGrant`, `OnProbe`, `Abandon` | `UnitNodeState.OnDecision`, `OnGrant`, `OnProbe`, `Abandon`; `Apply` takes a heartbeat answer |
+| The guards of `OnDelta` and `OnEnd` | `UnitNodeState.MayShadow`, `MayStart` |
+| `Report` | `UnitNodeState.Report`: a simulating node reports its role on every heartbeat |
+| `Tick`, `AutoSave`, `OnDelta`, `Announce` to `OnStarted`, `Query`, `StopSave`, `Resume` | Not built (SE-2851, SE-2852) |
+
+Where the code differs from the model:
+
+- A decision is repeated only until the node reports it handled, acted on or ignored as outdated. The model keeps
+  every message on the wire for good, so a handled decision could still arrive again; a node ignores it then (it is
+  not newer than `seen`, or it names the node from before its grant), so dropping it removes only steps that change
+  nothing.
+- The Registry learns of a lost node from its lease sweep, once a second, instead of once per node: `ReconcileUnits`
+  applies `RegLost` to every row whose grant target or owner is lost, and `RegReassign` in the same pass. Both are
+  idempotent: a cleared grant or a set probe is not changed again.
+- A restarted node process registers under a new node epoch and counts as lost for the rows that name its old one,
+  as the model's lost node that never comes back. It gets a unit again only by a new decision.
 
 ## Simplifications and assumptions
 
@@ -133,8 +177,12 @@ switch carries.
 
 ## Findings
 
-All found on 2026-12-18. The design has no code, so there are no tickets; the
-decisions are logged on [SE-2837](https://tasks.cometworks.se/tasks/SE-2837).
+All found on 2026-12-18, before the code; the decisions are logged on
+[SE-2837](https://tasks.cometworks.se/tasks/SE-2837). The Registry's half of each is a self-test section of
+[SE-2850](https://tasks.cometworks.se/tasks/SE-2850) (findings 1 and 6: `unit-query-probes`, `unit-answer-*`; 2:
+`unit-reassign`; 4: the repeated grant, probe, decision and start in `unit-grant`, `unit-query-probes`,
+`unit-decision-handled`, `unit-started`) and the node's guards are in `GhostGridsChecks` (finding 5). The rig cases
+come with the flip (SE-2852).
 
 1. **Two owners after a recovery (S1), either reading of the plan.**
    - The Registry names the grant's target (`PlanGrantee`): the ack is late, so the source keeps the
@@ -175,4 +223,4 @@ decisions are logged on [SE-2837](https://tasks.cometworks.se/tasks/SE-2837).
 
 Findings 5 and 6 refine decisions 1 to 3 and were not asked separately.
 
-A model finding still needs a rig test once the code exists (workspace `AGENTS.md`).
+A model finding still needs a rig test once the flip exists (workspace `AGENTS.md`).

@@ -1,4 +1,5 @@
-// SE-2849: checks of the ghost movement record and the shell filter. Prints a line per check and PASS or FAIL.
+// SE-2849: checks of the ghost movement record and the shell filter; SE-2850: the node side of unit ownership.
+// Prints a line per check and PASS or FAIL.
 using ClusterPlugin;
 using VRageMath;
 
@@ -152,6 +153,87 @@ foreach (
         "open room is outside",
         shell.Contains(cells.Count - 1),
         $"{shell.Count} of {cells.Count}"
+    );
+}
+
+// Unit ownership, the node side (SE-2850, Models/GhostFlip OnDecision, OnGrant, OnProbe, OnDelta and OnEnd guards)
+{
+    var unit = new UnitNodeState(7);
+    Check("ghost reports nothing", unit.Report() == null);
+    Check("named owner", unit.OnDecision(1, "one", "one", true) == UnitNodeState.Decision.Owner);
+    Check("owner role", unit.Role == UnitNodeState.Sim && unit.Epoch == 1 && unit.Seen == 1);
+    Check(
+        "started repeated",
+        unit.Report() is { Role: UnitNodeState.Sim, Epoch: 1 } && unit.Report() != null
+    );
+    Check(
+        "same decision again is ignored",
+        unit.OnDecision(1, "one", "one", true) == UnitNodeState.Decision.Ignored
+    );
+    Check("grant taken", unit.OnGrant(2, "two") && unit.FlipGrant == 2 && unit.FlipTarget == "two");
+    Check("grant taken once", !unit.OnGrant(2, "two"));
+    // Finding 5: a decision naming this node from before the grant it has taken is outdated by it, and reported handled.
+    unit.Role = UnitNodeState.Stopped;
+    Check(
+        "stale decision naming me",
+        unit.OnDecision(2, "one", "one", true) == UnitNodeState.Decision.Ignored
+    );
+    Check("stale decision handled", unit.Handled == 2 && unit.Role == UnitNodeState.Stopped);
+    // Decision 2: a stopped source drops its copy only once its final state is saved.
+    Check(
+        "wait for the save",
+        unit.OnDecision(3, "two", "one", mayDrop: false) == UnitNodeState.Decision.Wait
+    );
+    Check("not handled while waiting", unit.Handled == 2);
+    Check(
+        "drop once saved",
+        unit.OnDecision(3, "two", "one", mayDrop: true) == UnitNodeState.Decision.Dropped
+    );
+    Check(
+        "dropped to a ghost",
+        unit.Role == UnitNodeState.Ghost && unit.FlipGrant == 0 && unit.Seen == 3
+    );
+    Check(
+        "older decision ignored",
+        unit.OnDecision(2, "one", "one", true) == UnitNodeState.Decision.Ignored
+    );
+
+    // The target: a shadow, probed. Not started is a promise (finding 1); the answer carries the shadow (finding 6).
+    var target = new UnitNodeState(7);
+    Check("may shadow grant 4", target.MayShadow(4));
+    target.Role = UnitNodeState.Shadow;
+    target.Epoch = 4;
+    var answer = target.OnProbe(4);
+    Check("answer not started, shadow", answer == (4, false, true) && target.Refused == 4);
+    Check("no start after the promise", !target.MayStart(4));
+    Check("no shadow of that grant", !target.MayShadow(4) && target.MayShadow(5));
+    target.Apply([("probe", 4, null)], "two", true);
+    Check("answer repeated while probed", target.Report()?.Answer == (4, false, true));
+    target.Apply([], "two", true);
+    Check("answer ends with the probe", target.Report()?.Answer == null);
+    var started = new UnitNodeState(7) { Role = UnitNodeState.Shadow, Epoch = 6 };
+    Check("may start on the end marker", started.MayStart(6));
+    started.Role = UnitNodeState.Sim;
+    Check("answer started", started.OnProbe(6) == (6, true, false) && started.Refused == 0);
+
+    // Abandon: the grant is given back and the source keeps the unit.
+    var source = new UnitNodeState(7);
+    source.OnDecision(1, "one", "one", true);
+    source.OnGrant(2, "two");
+    source.Abandon();
+    Check(
+        "abandoned",
+        source.Abandoned == 2
+            && source.FlipGrant == 0
+            && source.Seen == 2
+            && source.Role == UnitNodeState.Sim
+    );
+    Check("abandoned grant not taken again", !source.OnGrant(2, "two"));
+    string took = null;
+    source.Apply([("decision", 1, "one"), ("grant", 3, "three")], "one", true, x => took = x);
+    Check(
+        "apply takes a newer grant",
+        took == "three" && source.FlipGrant == 3 && source.Abandoned == 0
     );
 }
 

@@ -2612,6 +2612,9 @@ internal sealed partial class GatewayRegistry : IDisposable
             long offlineRevision = _state.OfflineRevision;
             SettleOfflineRows(now);
             AuditInvariants(now);
+            bool units = ReconcileUnits();
+            if (units)
+                PersistOwnership();
             if (
                 dead.Count != 0
                 || expired.Length != 0
@@ -10002,6 +10005,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         public Dictionary<string, VoxelJournalRegistration> VoxelJournals { get; set; } = [];
         public Dictionary<string, VoxelReplicaRegistration> VoxelReplicas { get; set; } = [];
         public TrackedDictionary<string, HandoverRecord> Handovers { get; set; } = [];
+
+        /// <summary>SE-2850: the owner row of each unit, by unit id (UnitOwnership.cs).</summary>
+        public TrackedDictionary<long, UnitRow> Units { get; set; } = [];
         public Dictionary<ulong, HandoverBlockRecord> HandoverBlocks { get; set; } = [];
         public TrackedList<LineageRecord> Lineage { get; set; } = [];
         public List<SnapshotRegistration> Snapshots { get; set; } = [];
