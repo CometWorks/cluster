@@ -65,6 +65,72 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    /// <summary>
+    /// RegWithdraw (SE-2851): placement no longer wants the handover. The Registry probes the grant's target as for a
+    /// frozen unit: "started" commits the flip all the same, "not started" returns the unit to its owner at a new epoch,
+    /// which ends the target's shadow. False when no grant is pending or a probe is already out.
+    /// </summary>
+    internal bool WithdrawUnit(long unit)
+    {
+        lock (_lock)
+        {
+            UnitRow row = UnitRowOf(unit);
+            if (row.Grant == null || row.Probing)
+                return false;
+            row.Probing = true;
+            TouchUnit(row);
+            PersistOwnership();
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// SE-2851: the unit's auto-save, written by its owner (or by the owner before the last flip, which saves its final
+    /// state after the flip). Kept when its stamp is newer than the stored one; the write is durable on return.
+    /// </summary>
+    internal bool SaveUnit(
+        long unit,
+        string node,
+        long nodeEpoch,
+        long stamp,
+        long wallTicks,
+        int grids,
+        byte[] body
+    )
+    {
+        lock (_lock)
+        {
+            UnitRow row = UnitRowOf(unit);
+            var from = new UnitNode(node, nodeEpoch);
+            if (UnitNodeLost(from) || (from != row.Owner && from != row.Previous))
+                throw new RegistryConflictException(
+                    $"node {node} at epoch {nodeEpoch} neither owns unit {unit} nor owned it before the last flip"
+                );
+            if (_state.UnitSaves.TryGetValue(unit, out UnitSave? stored) && stored.Stamp >= stamp)
+                return false;
+            _state.UnitSaves[unit] = new UnitSave
+            {
+                Unit = unit,
+                Node = node,
+                Epoch = row.Epoch,
+                Stamp = stamp,
+                WallTicks = wallTicks,
+                Grids = grids,
+                Body = Convert.ToBase64String(body),
+                Sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(body)),
+            };
+            PersistOwnership();
+            return true;
+        }
+    }
+
+    /// <summary>SE-2851: the unit's newest auto-save, or null.</summary>
+    internal UnitSave? UnitSaveOf(long unit)
+    {
+        lock (_lock)
+            return _state.UnitSaves.TryGetValue(unit, out UnitSave? save) ? save : null;
+    }
+
     internal UnitRow? UnitOwner(long unit)
     {
         lock (_lock)
@@ -321,6 +387,24 @@ internal sealed partial class GatewayRegistry
 
 /// <summary>A node process: a restarted one comes back under a new epoch.</summary>
 internal sealed record UnitNode(string Node, long Epoch);
+
+/// <summary>SE-2851: a unit's auto-save: its grids' builders (a partition-save entity body, gzip) with the stamp of the
+/// state, so a node the Registry names can resume from the newest of its own copy, its shadow and this.</summary>
+internal sealed class UnitSave
+{
+    public long Unit { get; set; }
+    public string Node { get; set; } = "";
+
+    /// <summary>The unit's epoch when it was written.</summary>
+    public long Epoch { get; set; }
+    public long Stamp { get; set; }
+    public long WallTicks { get; set; }
+    public int Grids { get; set; }
+
+    /// <summary>Base64 of the body.</summary>
+    public string Body { get; set; } = "";
+    public string Sha256 { get; set; } = "";
+}
 
 /// <summary>A pending grant: the target and the unit epoch it will own the unit at.</summary>
 internal sealed record UnitGrant(UnitNode Target, long Epoch);

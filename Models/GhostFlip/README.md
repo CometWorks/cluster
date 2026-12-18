@@ -10,8 +10,8 @@ The model was written to check the plan in the ticket before any code existed. T
 themselves (`role` = `ghost`) came first, with [SE-2849](https://tasks.cometworks.se/tasks/SE-2849)
 (`Shared/Cluster/GhostGrids.cs`, `Docs/GhostGrids.md`); they show a grid another node simulates and
 change no owner. The Registry's actions and the node's guards on its messages came with
-[SE-2850](https://tasks.cometworks.se/tasks/SE-2850); see [Code](#code). Pre-sync, the flip and
-recovery on the nodes are not built yet (SE-2851, SE-2852). The model found that the plan's recovery rule allows two owners and that a node loss right after
+[SE-2850](https://tasks.cometworks.se/tasks/SE-2850); see [Code](#code). Pre-sync came with
+[SE-2851](https://tasks.cometworks.se/tasks/SE-2851); the flip and recovery on the nodes are not built yet (SE-2852). The model found that the plan's recovery rule allows two owners and that a node loss right after
 a flip can roll the group back past it. The design decisions that close these gaps are under
 [Findings](#findings). Ghost visuals, hit relay, safe zones, voxels, characters and placement are
 out of scope; they do not change who owns a unit.
@@ -63,6 +63,7 @@ variant constants keep the other readings checkable. The code follows the decide
 | --- | --- | --- |
 | `Tick`, `AutoSave` | The owner simulates (and streams deltas when it holds a grant), and saves | |
 | `RegGrant` | Placement grants the next epoch to a target; the grant is only a permission | "Prepared flip and link loss" |
+| `RegWithdraw` | Placement withdraws a pending grant: the Registry probes the target as in a recovery (`Withdraw` switch) | (SE-2851) |
 | `RegResendGrant` | The Registry repeats the grant until the source takes it or gives it back | Decision 4 |
 | `OnGrant` | The source takes the grant once and sends the snapshot | "Pre-sync" |
 | `OnDelta` | The target's shadow applies the snapshot and the deltas | "The flip", step 1 |
@@ -106,7 +107,12 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `OnDecision`, `OnGrant`, `OnProbe`, `Abandon` | `UnitNodeState.OnDecision`, `OnGrant`, `OnProbe`, `Abandon`; `Apply` takes a heartbeat answer |
 | The guards of `OnDelta` and `OnEnd` | `UnitNodeState.MayShadow`, `MayStart` |
 | `Report` | `UnitNodeState.Report`: a simulating node reports its role on every heartbeat |
-| `Tick`, `AutoSave`, `OnDelta`, `Announce` to `OnStarted`, `Query`, `StopSave`, `Resume` | Not built (SE-2851, SE-2852) |
+| `RegWithdraw` | `GatewayRegistry.WithdrawUnit` (`POST /registry/units/withdraw`): placement withdraws a pending grant by probing its target |
+| `Tick` with a grant (the deltas) | `GhostGrids.TickShadows` and `SendShadow` (SE-2851): the owner streams the unit's states to the grant's target, started and stopped by `UnitService.Reconcile` |
+| `OnDelta` | `GhostGrids.ApplyShadow`, guarded by `UnitNodeState.OnDelta` (through `UnitService.OnShadowState`) |
+| `AutoSave`, `save` | `GhostGrids.TickUnitSaves` writes `POST /registry/units/save`; `GatewayRegistry.SaveUnit` keeps the newest stamp, from the owner or the owner before the last flip |
+| `ver` | The state's stamp: wall-time ticks, raised above every stamp the node has seen (`GhostGrids.NextStamp`, `SeenStamp`) |
+| `Announce` to `OnStarted`, `Query`, `StopSave`, `Resume` | Not built (SE-2852) |
 
 Where the code differs from the model:
 
@@ -117,6 +123,10 @@ Where the code differs from the model:
 - The Registry learns of a lost node from its lease sweep, once a second, instead of once per node: `ReconcileUnits`
   applies `RegLost` to every row whose grant target or owner is lost, and `RegReassign` in the same pass. Both are
   idempotent: a cleared grant or a set probe is not changed again.
+- `RegWithdraw` is not in the plan: placement may take back a grant it no longer wants, for example when the target
+  is gone from the area. It probes the target like a recovery, so the target's answer decides as in `RegOnAnswer`;
+  the model has it in the validated configurations (`Withdraw = TRUE`). It has no fairness: placement may never
+  withdraw.
 - A restarted node process registers under a new node epoch and counts as lost for the rows that name its old one,
   as the model's lost node that never comes back. It gets a unit again only by a new decision.
 
@@ -134,8 +144,8 @@ Where the code differs from the model:
   Registry's answer when the owner does not report the unit).
 - Clients, the relay's input switch and the skipped link delay of sim time are left out; they do
   not change who simulates.
-- A grant is revoked only by the source (`Abandon`) or by a recovery. Placement does not take a grant
-  back by itself.
+- A grant is revoked by the source (`Abandon`), by a recovery, or by placement (`RegWithdraw`), which
+  goes through the same probe as a recovery.
 
 ## Properties
 

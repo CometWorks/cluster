@@ -29,10 +29,49 @@ heartbeat loses nothing.
 - `Shared/Cluster/UnitNodeState.cs` is the node's side: it ignores a decision that is not newer than one it acted on,
   or that names it from before a grant it has taken.
 
-Nothing creates unit rows yet outside the self-tests; partitions still decide what a node simulates until the flip
-(SE-2852) uses the rows. The Registry stays the only decider: unlike the region delegation of SE-2300, a flip needs no
+Placement creates unit rows and grants them (`/registry/units/create`, `/registry/units/grant`); nothing in the cluster
+calls those yet, only the tests do. The Registry stays the only decider: unlike the region delegation of SE-2300, a flip needs no
 round trip to it at the moment of the handover, because the grant is prepared during pre-sync and the target's start
 commits it afterwards.
+
+## Shadows
+
+Once the Registry has granted a unit to another node, the grant's target keeps a full-state shadow of it (SE-2851,
+`Shared/Cluster/GhostGrids.Shadow.cs`): a copy that applies the owner's states and is never simulated. It is what the
+flip (SE-2852) starts from.
+
+- **Start.** The owner learns of the grant in its heartbeat answer (`UnitService`, the node side of the unit rows) and
+  starts a stream to the target. Each heartbeat brings the stream in line with the unit's state: it runs while the
+  owner simulates the unit and holds the grant, and stops when a decision ends the grant.
+- **States.** Every `shadow.intervalMs` the owner takes the builders of the unit's grids (the physical group of the
+  unit's grid: mechanical links, connectors, landing gear) on the game thread, without running the scripts' `Save()`
+  (vanilla runs it only when the world is saved). Off the game thread it serializes each grid's header (the builder
+  without blocks) and each block, and sends `POST /cluster/ghost-shadow` with what changed since the state the target
+  acknowledged last: changed headers, changed and removed blocks, grids that left the unit. The first state, and any
+  state after a refused or lost one, is a snapshot of everything.
+- **Apply.** The target upgrades its ghost of each grid in place to a shadow: it is built again once, from the
+  snapshot, with the source's entity ids and names, and from then on a state is applied to it with the handover
+  delta's appliers (`DeltaAppliers.Apply`): inventories, timers, mod storage and custom data, programmable block
+  storage, program and argument, battery charge, tank fill, names and switches. A change no applier covers (a block
+  added or removed, damage, an armor block) builds that grid again. The pose stays with the ghost feed.
+- **Guard.** A state is taken only as the model's `OnDelta` allows (`UnitNodeState.OnDelta`): for a grant newer than
+  any it refused or saw decided, and newer than the state it holds. The target answers 409 to anything else, and the
+  owner's next state is a snapshot.
+- **Stamps.** Every state carries a stamp: the source's wall time in ticks, raised by at least one above every stamp
+  the node has seen. It orders the states of a unit like a sequence number (the recovery rule of `StateDurability.md`)
+  and still tells when a state was taken. Shadows and auto-saves keep their stamps, so a node can start from the newest
+  of its own copy, its shadow and the auto-save.
+- **End.** When the grant ends without a flip (the owner keeps the unit at a new epoch, and the Registry tells the
+  target), the target's shadow goes back to a plain ghost: it keeps its entity and the next detail pass may build it
+  again as a shell with fresh ids.
+
+Placement can withdraw a pending grant (`POST /registry/units/withdraw`, the model's `RegWithdraw`): the Registry
+probes the target as for a frozen unit, and the answer decides. "Not started" binds the target, the owner keeps the
+unit at a new epoch and the target's shadow ends.
+
+The owner of a unit also writes the unit's auto-save to the Registry every `unit.saveSeconds`
+(`POST /registry/units/save`, the scripts' `Save()` runs as for a world save). The Registry keeps the newest per unit,
+written by the owner or the owner before the last flip, and stores it before it answers.
 
 ## How it works
 
@@ -86,6 +125,8 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player |
 | `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
+| `shadow.intervalMs` | 1000 | the owner of a granted unit sends the target a state this often |
+| `unit.saveSeconds` | 30 | the owner of a unit writes its auto-save to the Registry this often; 0 = never |
 
 ## Routes
 
@@ -93,10 +134,16 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | --- | --- | --- |
 | `POST /cluster/ghost-watch?source=node&grid=id[&detail=auto\|full\|shell]` | viewer, operator | ghost a grid of another node: `{grid, ghost, detail, blocks, snapshotBytes}` |
 | `DELETE /cluster/ghost-watch[?grid=id]` | viewer, operator | drop one ghost, or all of them |
-| `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds; `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
+| `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds; `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
 | `GET /cluster/ghost-snapshot?grid=&detail=` | source, peer | the grid's gzip'd builder |
 | `POST /cluster/ghost-subscribe?node=` | source, peer | body: comma-separated grid ids this node ghosts |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
+| `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
+| `GET /cluster/ghost-shadow-sent?unit=` | owner, peer | the builders of the state the target acknowledged last, stamp in `X-Shadow-Stamp` |
+| `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
+| `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken) |
+| `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=` | Registry | the unit rows, for placement and tests |
+| `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp` |
 
 ## Cost bench
 
@@ -119,5 +166,10 @@ walks every Havok handle once a second, real or ghost.
   (5 m at 100 m/s with the defaults), which matters for whatever touches it on the node, not for the clients.
 - A ghost doesn't react to anything on its node: weapons pass through it (SE-2853), and it can't be docked to,
   boarded or ground.
-- Block changes on the source after the snapshot don't reach the ghost until a detail switch rebuilds it.
+- Block changes on the source after the snapshot don't reach a plain ghost until a detail switch rebuilds it; only a
+  shadow follows them.
+- A shadow's state is applied on the game thread in one piece: 1.8 ms for the 22-block test station (P2-GHOST-SHADOW).
+  Large units will need the apply spread over frames.
+- Unit grids still belong to partitions, which save and hand them over as before; leaving them is part of the flip
+  (SE-2852).
 - Characters, floating objects and voxels are never ghosted.

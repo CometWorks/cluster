@@ -8261,6 +8261,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && path.StartsWith("/registry/units", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                HandleUnits(context, path);
+                return;
+            }
+            if (
+                _registry != null
                 && context.Request.HttpMethod == "GET"
                 && path.Equals("/registry/handover-config", StringComparison.OrdinalIgnoreCase)
             )
@@ -14233,6 +14241,90 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             stamps[entity] = version;
         }
         return stamps;
+    }
+
+    /// <summary>
+    /// SE-2850/SE-2851 unit ownership: GET /registry/units (the rows), POST /registry/units/create?unit=&amp;node=,
+    /// POST /registry/units/grant?unit=&amp;target=, POST /registry/units/withdraw?unit=, and the auto-saves:
+    /// POST /registry/units/save?unit=&amp;node=&amp;epoch=&amp;stamp=&amp;wall=&amp;grids= with the body, GET
+    /// /registry/units/save?unit= (the body, its stamp in X-Unit-Stamp). Create, grant and withdraw are placement's and
+    /// the tests'; nothing in the cluster calls them yet.
+    /// </summary>
+    private void HandleUnits(HttpListenerContext context, string path)
+    {
+        GatewayRegistry registry = _registry!;
+        long Unit() => long.Parse(Required(context, "unit"), CultureInfo.InvariantCulture);
+        string method = context.Request.HttpMethod;
+        string tail = path.Substring("/registry/units".Length).Trim('/').ToLowerInvariant();
+        switch (tail, method)
+        {
+            case ("", "GET"):
+                WriteJson(context, 200, registry.Units());
+                return;
+            case ("create", "POST"):
+                WriteJson(context, 200, registry.CreateUnit(Unit(), Required(context, "node")));
+                return;
+            case ("grant", "POST"):
+                WriteJson(
+                    context,
+                    200,
+                    new { grant = registry.GrantUnit(Unit(), Required(context, "target")) }
+                );
+                return;
+            case ("withdraw", "POST"):
+                WriteJson(context, 200, new { withdrawn = registry.WithdrawUnit(Unit()) });
+                return;
+            case ("save", "POST"):
+            {
+                using var memory = new System.IO.MemoryStream();
+                context.Request.InputStream.CopyTo(memory);
+                bool kept = registry.SaveUnit(
+                    Unit(),
+                    Required(context, "node"),
+                    long.Parse(Required(context, "epoch"), CultureInfo.InvariantCulture),
+                    long.Parse(Required(context, "stamp"), CultureInfo.InvariantCulture),
+                    long.Parse(Required(context, "wall"), CultureInfo.InvariantCulture),
+                    int.Parse(Required(context, "grids"), CultureInfo.InvariantCulture),
+                    memory.ToArray()
+                );
+                WriteJson(context, 200, new { kept });
+                return;
+            }
+            case ("save", "GET"):
+            {
+                UnitSave? save = registry.UnitSaveOf(Unit());
+                if (save == null)
+                {
+                    WriteText(context, 404, "no auto-save of unit " + Unit());
+                    return;
+                }
+                byte[] body = Convert.FromBase64String(save.Body);
+                context.Response.StatusCode = 200;
+                context.Response.ContentType = "application/octet-stream";
+                context.Response.AddHeader(
+                    "X-Unit-Stamp",
+                    save.Stamp.ToString(CultureInfo.InvariantCulture)
+                );
+                context.Response.AddHeader(
+                    "X-Unit-Wall",
+                    save.WallTicks.ToString(CultureInfo.InvariantCulture)
+                );
+                context.Response.AddHeader(
+                    "X-Unit-Epoch",
+                    save.Epoch.ToString(CultureInfo.InvariantCulture)
+                );
+                context.Response.AddHeader(
+                    "X-Unit-Grids",
+                    save.Grids.ToString(CultureInfo.InvariantCulture)
+                );
+                context.Response.AddHeader("X-Unit-Node", save.Node);
+                context.Response.ContentLength64 = body.Length;
+                context.Response.OutputStream.Write(body, 0, body.Length);
+                context.Response.Close();
+                return;
+            }
+        }
+        WriteText(context, 404, "no unit route " + method + " " + path);
     }
 
     private static string Required(HttpListenerContext context, string key) =>

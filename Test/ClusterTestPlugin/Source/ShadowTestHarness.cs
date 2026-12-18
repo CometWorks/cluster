@@ -1,0 +1,178 @@
+using System;
+using System.Linq;
+using ClusterPlugin;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Game;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Cube;
+using VRage;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
+using VRageMath;
+
+namespace ClusterTestPlugin;
+
+/// <summary>
+/// SE-2851 test seam (shadow_scenario.py): a station whose state changes all the time. Its programmable block runs every
+/// 10 ticks: it moves a few items from one cargo container to the other through a conveyor junction, writes its run
+/// count to Storage and to its custom data. Batteries power it.
+/// </summary>
+internal static class ShadowTestHarness
+{
+    private const string Script =
+        @"int n;
+public Program() { int.TryParse(Storage, out n); Runtime.UpdateFrequency = UpdateFrequency.Update10; }
+public void Main(string argument, UpdateType updateSource) {
+    n++;
+    var a = GridTerminalSystem.GetBlockWithName(""shadow-a"") as IMyCargoContainer;
+    var b = GridTerminalSystem.GetBlockWithName(""shadow-b"") as IMyCargoContainer;
+    if (a != null && b != null) {
+        var from = (n / 30) % 2 == 0 ? a : b;
+        var to = from == a ? b : a;
+        var inv = from.GetInventory(0);
+        if (inv.ItemCount > 0) inv.TransferItemTo(to.GetInventory(0), 0, null, true, 1 + n % 5);
+    }
+    Storage = n.ToString();
+    Me.CustomData = ""n="" + n;
+}";
+
+    public static void Register()
+    {
+        // POST /shadow-test-spawn?x=&y=&z=&owner= -> {grid}
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-spawn",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                long owner = long.Parse(TestRoutes.Query(context, "owner", "0"));
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Spawn(at, owner)));
+            }
+        );
+        // GET /shadow-test-state?grid= -> the PB's run count and the containers' item amounts
+        TestRoutes.Add(
+            "GET",
+            "/shadow-test-state",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => State(grid)));
+            }
+        );
+    }
+
+    private static T Block<T>(string subtype, int x, int y, long owner, string name = null)
+        where T : MyObjectBuilder_CubeBlock, new()
+    {
+        T block = MyObjectBuilderSerializerKeen.CreateNewObject<T>(subtype);
+        block.Min = new SerializableVector3I(x, y, 0);
+        block.Owner = owner;
+        block.BuiltBy = owner;
+        block.ShareMode = MyOwnershipShareModeEnum.All;
+        if (block is MyObjectBuilder_TerminalBlock terminal && name != null)
+            terminal.CustomName = name;
+        if (block is MyObjectBuilder_FunctionalBlock functional)
+            functional.Enabled = true;
+        return block;
+    }
+
+    private static object Spawn(Vector3D at, long owner)
+    {
+        var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
+        builder.GridSizeEnum = MyCubeSize.Large;
+        builder.IsStatic = true;
+        builder.CreatePhysics = true;
+        builder.PersistentFlags =
+            MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows;
+        builder.PositionAndOrientation = new MyPositionAndOrientation(
+            at,
+            Vector3D.Forward,
+            Vector3D.Up
+        );
+        builder.DisplayName = "shadow-station";
+        for (int x = 0; x < 16; x++)
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock", x, 0, owner)
+            );
+        foreach (int x in new[] { 0, 15 })
+        {
+            var battery = Block<MyObjectBuilder_BatteryBlock>(
+                "LargeBlockBatteryBlock",
+                x,
+                1,
+                owner,
+                "shadow-battery-" + x
+            );
+            battery.CurrentStoredPower = 3f;
+            builder.CubeBlocks.Add(battery);
+        }
+        builder.CubeBlocks.Add(
+            Block<MyObjectBuilder_CargoContainer>(
+                "LargeBlockSmallContainer",
+                5,
+                1,
+                owner,
+                "shadow-a"
+            )
+        );
+        builder.CubeBlocks.Add(Block<MyObjectBuilder_Conveyor>("LargeBlockConveyor", 6, 1, owner));
+        builder.CubeBlocks.Add(
+            Block<MyObjectBuilder_CargoContainer>(
+                "LargeBlockSmallContainer",
+                7,
+                1,
+                owner,
+                "shadow-b"
+            )
+        );
+        var pb = Block<MyObjectBuilder_MyProgrammableBlock>(
+            "LargeProgrammableBlock",
+            10,
+            1,
+            owner,
+            "shadow-pb"
+        );
+        pb.Program = Script;
+        pb.Storage = "";
+        builder.CubeBlocks.Add(pb);
+        MyCubeGrid grid =
+            MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) as MyCubeGrid
+            ?? throw new InvalidOperationException("Could not spawn the shadow station");
+        MyCargoContainer a = grid.GetFatBlocks<MyCargoContainer>()
+            .First(block => block.CustomName.ToString() == "shadow-a");
+        MyInventory inventory = a.GetInventory(0);
+        inventory.AddItems(400, new MyObjectBuilder_Ingot { SubtypeName = "Iron" });
+        inventory.AddItems(200, new MyObjectBuilder_Ore { SubtypeName = "Stone" });
+        inventory.AddItems(50, new MyObjectBuilder_Component { SubtypeName = "SteelPlate" });
+        return new { grid = grid.EntityId, blocks = grid.BlocksCount };
+    }
+
+    private static object State(long gridId)
+    {
+        MyCubeGrid grid =
+            MyEntities.GetEntityById(gridId) as MyCubeGrid
+            ?? throw new InvalidOperationException("no grid " + gridId);
+        MyProgrammableBlock pb = grid.GetFatBlocks<MyProgrammableBlock>().FirstOrDefault();
+        return new
+        {
+            ghost = GhostGrids.IsGhost(grid),
+            runs = ((Sandbox.ModAPI.Ingame.IMyProgrammableBlock)pb)?.CustomData,
+            storage = pb == null ? null : ((Sandbox.ModAPI.IMyProgrammableBlock)pb).StorageData,
+            containers = grid.GetFatBlocks<MyCargoContainer>()
+                .Select(block => new
+                {
+                    name = block.CustomName.ToString(),
+                    amount = (double)block.GetInventory(0).CurrentMass,
+                    items = block.GetInventory(0).ItemCount,
+                })
+                .ToArray(),
+        };
+    }
+}
