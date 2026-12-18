@@ -100,7 +100,7 @@ public static class ClusterConfig
         ["release.closePerFrame"] = "0",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a
-        // reconnect. 0 = off.
+        // reconnect. The bots of cleanup.botSteamIds are skipped: their packets never name a controlled entity. 0 = off.
         ["control.clientSilentSeconds"] = "10",
         // SE-1525: a store trade finishes against the node's banking replica and settles with the World Authority in the
         // background. false: every trade waits on the game thread for the WA to approve its debit, as before.

@@ -319,6 +319,9 @@ public static class ControlReassertService
             ) as MyClientState;
         string skip =
             window <= 0 ? "off"
+            // The NPC fleets' bots (cleanup.botSteamIds) never name a controlled entity in their state packets:
+            // the check kicked every one of them ten seconds after each join.
+            : BotShipCleaner.Bots().Contains(client) ? "bot"
             : MySession.Static.Settings.EnableSpectator ? "spectator-enabled"
             : HasCreativeRights(client) ? "creative-rights"
             : held is MyCharacter { IsDead: true } ? "dead"
