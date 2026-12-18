@@ -591,6 +591,34 @@ def p1_chr_silent(bench) -> None:
     bench.assert_move_probe(CLIENT_ID, "after-client-silent-reconnect", legs=("jetpack",))
 
 
+def p1_chr_silent_bot(bench) -> None:
+    """SE-2836 follow-up: the client-silent check leaves the NPC fleets' bots alone.
+
+    The bots' state packets never name a controlled entity, so on live 0.3.83 the check reconnected every
+    bot about ten seconds after each join. Same break as P1-CHR-SILENT, but the client is listed in
+    cleanup.botSteamIds: no alarm, verdict "bot", the session stays. CLUSTER_TEST_SILENT_BOT_IDS overrides
+    the list; "" is the red run, the client counted as a human."""
+    bots = os.environ.get("CLUSTER_TEST_SILENT_BOT_IDS", str(CLIENT_ID))
+    bench.cluster.config.world_template = survival_template(bench)
+    bench.start_cluster()
+    bench.cluster.handover_config({"cleanup.botSteamIds": bots})
+    bench.start_client(CLIENT_ID)
+    bench.wait_spawned(CLIENT_ID)
+    node = _node_of_entity(bench, bench._server_character(CLIENT_ID))
+    bench.record("break", bench.cluster.node(node, f"/debug/force-client-silent?client={CLIENT_ID}&seconds=40", "POST"))
+    # Two windows of the default 10 s knob, and the notice at half of one, all inside the forced 40 s.
+    time.sleep(30)
+    liveness = bench.cluster.node(node, "/control-liveness")
+    bench.record("liveness", liveness)
+    alarms = [line for line in liveness["alarms"] if str(CLIENT_ID) in line and "client-controls-nothing" in line]
+    verdict = liveness.get("clientSilent", {}).get(str(CLIENT_ID))
+    bench.check("a bot's silent packets raise no alarm", not alarms, str(alarms))
+    bench.check("the check's verdict for the bot is 'bot'", verdict == "bot", str(verdict))
+    bench.check("the bot was not told to reconnect",
+                not _lines(bench, node, rf"control_client_silent client={CLIENT_ID} .*action=notified"))
+    bench.check("the bot keeps its Gateway session", bool(_session(bench, CLIENT_ID)))
+
+
 def _leave(bench, client_id: int, timeout: float = 180) -> None:
     """Leave the way a player does, and wait until the cluster has really let go of the session.
 
@@ -1691,6 +1719,7 @@ SCENARIOS = {
     "P1-CHR-02": (p1_chr_02, "on-foot cross-node handover: no dup, settings intact, controls live", "3"),
     "P1-CHR-03": (p1_chr_03, "control-liveness fallback", "4"),
     "P1-CHR-SILENT": (p1_chr_silent, "SE-2836: a client controlling nothing is reconnected", "4"),
+    "P1-CHR-SILENT-BOT": (p1_chr_silent_bot, "SE-2836: the client-silent check skips the NPC bots", "4"),
     "P1-CHR-04": (p1_chr_04, "cross-node transition corner-case matrix", "3/4"),
     "P1-BAL-01": (p1_bal_01, "automatic balancing exists and converges", "3"),
     "P1-BAL-RATIO": (p1_bal_ratio, "a single sim-ratio dip moves nothing, a lasting overload does", "3"),
