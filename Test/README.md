@@ -83,7 +83,9 @@ checks the movement record's codec and prediction (thrust, the speed cap, brakin
 and the shell filter. `python Test/ghost_cost_scenario.py` (P2-GHOST-COST, a benchmark: run it alone) measures what a
 ghost costs the node that shows it against the same grid simulated there, for a small ship, a large ship and a
 station, at rest and moving, and the ghost's position error at 0, 25 and 110 ms one-way link delay; `--quick` checks
-the rig with short windows.
+the rig with short windows. `python Test/ghost_profile.py [--class large]` (P2-GHOST-PROFILE) writes CPU traces of the viewing node with
+no grids, with resting ghosts and with the real grids (`.nettrace`, speedscope and top-N reports in the results
+folder), to find what an idle ghost's frame time is spent on.
 
 The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
 `dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on

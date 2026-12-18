@@ -80,6 +80,13 @@ simulated there for real, for a small ship, a large ship and a station, at rest 
 error at EU and cross-region link delays. The results are in note
 [SE-2856](https://tasks.cometworks.se/tasks/SE-2856).
 
+`Test/ghost_profile.py` (P2-GHOST-PROFILE) answers where that time goes: it takes CPU traces (dotnet-trace) of the
+node with no grids, with resting ghosts and with the same grids simulated there. The first traces found that most of
+an idle ghost's frame time went to once-a-second scans of every grid that took the ghosts for local grids: the
+character registry's seat walk, the trash component and the IGC endpoint and antenna graph captures. Ghosts are
+skipped there now. What remains is mostly replication, which the clients need, and the T-0266 Havok body audit, which
+walks every Havok handle once a second, real or ghost.
+
 ## Limits of the prototype
 
 - Nothing decides which grids to ghost; the bench and operators ask for each one.
