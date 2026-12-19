@@ -256,5 +256,3 @@ grant is given back) and `kill-presync`; finding 5 is `two-flips` with the Regis
    decision 2 applies (`RegOnAnswer`, `RegReassign`).
 
 Findings 5 and 6 refine decisions 1 to 3 and were not asked separately.
-
-A model finding still needs a rig test once the flip exists (workspace `AGENTS.md`).

@@ -399,7 +399,7 @@ def case_cut_after_stop(bench, case: Case) -> None:
         30,
         "cut-after-stop: node-1 stops at T",
     )
-    resumed = case.owner_is(N1, timeout=60, epoch_above=grant)
+    case.owner_is(N1, timeout=60, epoch_above=grant)
     fault(bench, N1, end=0)
     r = row(bench, case.grid)
     case.check(
@@ -495,7 +495,7 @@ def case_kill_presync(bench, case: Case) -> None:
 
 
 def case_kill_after_t(bench, case: Case) -> None:
-    grant = case.grant()
+    case.grant()
     fault(bench, N1, end=1000)
     before = last_runs(bench, N1, case.grid)
     case.flip()
