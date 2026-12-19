@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import time
 import urllib.parse
@@ -32,15 +33,19 @@ from pathlib import Path
 
 import bench as bench_module
 from cluster import ClusterError, wait_until
+from scenarios_core import HANDOVER_TIMEOUT, _owners
 from scenarios_recovery import RECOVERY_TIMEOUT
 from scenarios_restart import (
     SERVER_TIMEOUT,
     _graceful_shutdown,
+    _newest,
+    _retry_post,
+    _sequence,
     _preserve_logs,
-    _read_registry_state,
     _start_gateway,
     _start_restarted,
     _tool_json,
+    _entity_ids,
     _values,
     _verifies,
     _wait_all_exited,
@@ -149,6 +154,34 @@ def wait_present(
         return census(bench)
 
 
+def registry_state(directory: Path) -> dict:
+    """The Registry's state from its SQLite store (RegistryStore.cs): the small properties in table ``state``, one
+    row per name, and each tracked collection in a table of its own name, keyed rows of JSON. scenarios_restart.py's
+    reader still expects the registry.json of the store before T-0227."""
+    db = sqlite3.connect(directory / "registry.db")
+    try:
+        state = {
+            name: json.loads(value)
+            for name, value in db.execute('SELECT k, v FROM "state"')
+        }
+        tables = [
+            row[0]
+            for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        ]
+        for table in tables:
+            if table in ("state", "ArchivedSaves", "ArchiveRetention"):
+                continue
+            state[table] = {
+                key: json.loads(value) if value is not None else True
+                for key, value in db.execute(
+                    f'SELECT k, v FROM "{table}" ORDER BY rowid'
+                )
+            }
+        return state
+    finally:
+        db.close()
+
+
 def shutdown(bench, leg: str) -> tuple[dict, dict]:
     result = _graceful_shutdown(bench, f"shutdown-{leg}")
     bench.check(
@@ -158,7 +191,11 @@ def shutdown(bench, leg: str) -> tuple[dict, dict]:
     )
     _wait_all_exited(bench, f"after the {leg} shutdown")
     _preserve_logs(bench, leg)
-    state = _read_registry_state(bench.run_root / "gateway-registry")
+    state = registry_state(bench.run_root / "gateway-registry")
+    bench.record(
+        f"registry-tables-{leg}",
+        {name: len(rows) for name, rows in state.items() if isinstance(rows, dict)},
+    )
     return result, state
 
 
@@ -190,6 +227,21 @@ def warm_restart(bench, leg: str, result: dict, state: dict) -> None:
         path = save["Locations"][0]
         paths[N2 if f"/{N2}-data" in path else N1].append(path)
     bench.record(f"finals-{leg}", paths)
+    saved = {
+        entity
+        for found in paths.values()
+        for path in found
+        for entity in _entity_ids(bench, path)
+    }
+    bench.record(f"finals-{leg}-entities", sorted(saved))
+    expect = [
+        entity for entity in getattr(bench, "expect_saved", []) if entity not in saved
+    ]
+    bench.check(
+        f"{leg}: the Finals hold every grid the leg expects",
+        not expect,
+        f"missing {expect}",
+    )
     bench.check(
         f"{leg}: every staged Final verifies",
         all(_verifies(bench, p) for ps in paths.values() for p in ps),
@@ -228,6 +280,26 @@ def units(bench, name: str, grid: int) -> dict:
     return {"unit": grid, "role": "ghost", "epoch": 0}
 
 
+def snapshot(bench) -> None:
+    """A fresh save of every owned partition, as the restart lanes take before their graceful shutdown."""
+    for row in _owners(bench):
+        partition, owner = row["Partition"], row.get("Node")
+        if owner not in (N1, N2):
+            continue
+        before = _sequence(
+            _newest(bench, f"/registry/saves/newest?partition={partition}")
+        )
+        _retry_post(bench, owner, f"/save-capture?partition={partition}")
+        wait_until(
+            lambda: _sequence(
+                _newest(bench, f"/registry/saves/newest?partition={partition}")
+            )
+            > before,
+            HANDOVER_TIMEOUT,
+            f"a fresh save of partition {partition}",
+        )
+
+
 def leg_main(bench, main: Path) -> dict:
     use(bench, main, "main")
     bench.start_cluster()
@@ -246,12 +318,29 @@ def leg_main(bench, main: Path) -> dict:
         all(g in found for gs in grids.values() for g in gs),
         json.dumps({str(k): v for k, v in grids.items()}),
     )
+    ships = [g for gs in grids.values() for g in gs]
+
+    def members():
+        partitions = {
+            ship: max(
+                node(bench, name, f"/partition-of?entity={ship}")["partition"]
+                for name in (N1, N2)
+            )
+            for ship in ships
+        }
+        return partitions if all(partitions.values()) else None
+
+    # A new grid joins its partition a little after the spawn; a drain before that saves the partition without it.
+    joined = wait_until(members, 120, "main: the ships join partitions as members")
+    bench.check("main: the four ships are partition members", True, json.dumps(joined))
     bench.quiesce()
+    snapshot(bench)
     return {"grids": grids, "census": census(bench)}
 
 
 def leg_ghosts(bench, ghosts: Path, before: dict) -> dict:
     result, state = shutdown(bench, "main")
+    bench.expect_saved = [g for gs in before["grids"].values() for g in gs]
     use(bench, ghosts, "ghosts")
     warm_restart(bench, "ghosts", result, state)
     everything = list(before["census"])
@@ -364,6 +453,7 @@ def leg_rollback(bench, main: Path, before: dict, used: dict) -> None:
         "ghosts: the Registry database holds the unit row",
         any(row.get("Unit") == used["unit"] for row in _values(state.get("Units"))),
     )
+    bench.expect_saved = [g for i, gs in before["grids"].items() if i != 0 for g in gs]
     use(bench, main, "rollback")
     warm_restart(bench, "rollback", result, state)
     expected = [
