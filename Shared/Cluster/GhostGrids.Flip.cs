@@ -825,8 +825,10 @@ internal static partial class GhostGrids
         foreach (MyObjectBuilder_CubeGrid builder in builders)
             if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
                 created.Add(entity);
+        List<MyCubeGrid> neighbors = SleepingNeighbors(created);
         foreach (MyEntity entity in created)
             MyEntities.Add(entity);
+        KeepAsleep(unit, builders, created, neighbors);
         UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
         Held[unit] = UnitService.StateOf(unit).Epoch;
         SeenStamp(stamp);
@@ -860,6 +862,133 @@ internal static partial class GhostGrids
                 + ")"
         );
     }
+
+    /// <summary>SE-2898: how far around a loading unit's grids <see cref="KeepAsleep"/> looks for sleeping bodies.</summary>
+    private const double NeighborMeters = 100;
+
+    /// <summary>Game thread, before the unit's grids are added: the dynamic grids already on the node near them whose
+    /// bodies sleep.</summary>
+    private static List<MyCubeGrid> SleepingNeighbors(List<MyEntity> created)
+    {
+        List<MyCubeGrid> asleep = new List<MyCubeGrid>();
+        if (created.Count == 0 || !ClusterConfig.GetBool("unit.keepAsleep"))
+            return asleep;
+        VRageMath.BoundingBoxD box = VRageMath.BoundingBoxD.CreateInvalid();
+        foreach (MyEntity entity in created)
+            box.Include(entity.PositionComp.WorldAABB);
+        box.Inflate(NeighborMeters);
+        List<MyEntity> nearby = new List<MyEntity>();
+        MyEntities.GetTopMostEntitiesInBox(ref box, nearby);
+        foreach (MyEntity entity in nearby)
+            if (
+                entity is MyCubeGrid grid
+                && !grid.IsStatic
+                && !grid.MarkedForClose
+                && grid.Physics?.RigidBody != null
+                && grid.Physics.Enabled
+                && !grid.Physics.RigidBody.IsActive
+            )
+                asleep.Add(grid);
+        return asleep;
+    }
+
+    /// <summary>
+    /// SE-2898 (unit.keepAsleep), right after a unit's grids are added: a unit loads without waking resting physics,
+    /// its own or that of the grids already on the node. Havok adds every body awake, and an awake body wakes every
+    /// sleeping one it touches, so each unit load near the Moon's resting grids woke them all and the node solved them
+    /// together until they settled again (sim speed 0.12). As SE-1272 does for handovers: the unit's grids saved at rest
+    /// are put to sleep now and, still at rest two frames later, once more (the first step after an add wakes them).
+    /// Neighbors that slept before the add and are awake but still at rest two frames later are put back to sleep too.
+    /// One that moves by then was woken by something real and is left alone. Logs unit_keep_asleep ten frames later,
+    /// with the knob off too.
+    /// </summary>
+    private static void KeepAsleep(
+        long unit,
+        MyObjectBuilder_CubeGrid[] builders,
+        List<MyEntity> created,
+        List<MyCubeGrid> neighbors
+    )
+    {
+        bool on = ClusterConfig.GetBool("unit.keepAsleep");
+        HashSet<long> resting = builders
+            .Where(builder =>
+                ((VRageMath.Vector3)builder.LinearVelocity).LengthSquared() < 0.01f
+                && ((VRageMath.Vector3)builder.AngularVelocity).LengthSquared() < 0.0001f
+            )
+            .Select(builder => builder.EntityId)
+            .ToHashSet();
+        List<MyCubeGrid> own = created
+            .OfType<MyCubeGrid>()
+            .Where(grid => resting.Contains(grid.EntityId))
+            .Where(grid =>
+                !grid.IsStatic && grid.Physics?.RigidBody != null && grid.Physics.Enabled
+            )
+            .ToList();
+        if (own.Count == 0 && neighbors.Count == 0)
+            return;
+        if (on)
+            foreach (MyCubeGrid grid in own)
+                ClusterControlServer.SleepIsland(grid);
+        int neighborsAwakeNow = Awake(neighbors);
+        ClusterControlServer.AfterFrames(
+            2,
+            () =>
+            {
+                int awake2 = Awake(own);
+                int neighborsAwake2 = Awake(neighbors);
+                int slept = 0;
+                if (on)
+                    foreach (
+                        MyCubeGrid grid in ClusterControlServer
+                            .LiveGrids(own)
+                            .Concat(ClusterControlServer.LiveGrids(neighbors))
+                            .Where(grid =>
+                                grid.Physics.RigidBody.IsActive && ClusterControlServer.AtRest(grid)
+                            )
+                            .ToList()
+                    )
+                    {
+                        ClusterControlServer.SleepIsland(grid);
+                        slept++;
+                    }
+                ClusterControlServer.AfterFrames(
+                    8,
+                    () =>
+                    {
+                        Interlocked.Add(ref m_neighborsWoken, Awake(neighbors));
+                        Log(
+                            "unit_keep_asleep unit="
+                                + unit
+                                + " keepAsleep="
+                                + on.ToString().ToLowerInvariant()
+                                + " resting="
+                                + own.Count
+                                + " neighbors="
+                                + neighbors.Count
+                                + " neighborsAwakeNow="
+                                + neighborsAwakeNow
+                                + " awake2="
+                                + awake2
+                                + " neighborsAwake2="
+                                + neighborsAwake2
+                                + " slept2="
+                                + slept
+                                + " awake10="
+                                + Awake(own)
+                                + " neighborsAwake10="
+                                + Awake(neighbors)
+                        );
+                    }
+                );
+            }
+        );
+    }
+
+    // SE-2898: neighbors still awake ten frames after a unit loaded beside them, summed over the loads.
+    private static long m_neighborsWoken;
+
+    private static int Awake(List<MyCubeGrid> grids) =>
+        ClusterControlServer.LiveGrids(grids).Count(grid => grid.Physics.RigidBody.IsActive);
 
     /// <summary>Game thread: closes <paramref name="entities"/> now, not at the end of the frame: their ids are free
     /// once it returns.</summary>

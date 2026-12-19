@@ -42,7 +42,7 @@ public void Main(string argument, UpdateType updateSource) {
 
     public static void Register()
     {
-        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0] -> {grid}
+        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0] -> {grid}
         TestRoutes.Add(
             "POST",
             "/shadow-test-spawn",
@@ -56,10 +56,11 @@ public void Main(string argument, UpdateType updateSource) {
                 long owner = long.Parse(TestRoutes.Query(context, "owner", "0"));
                 bool rotor = TestRoutes.Query(context, "rotor", "0") == "1";
                 bool pb = TestRoutes.Query(context, "pb", "1") == "1";
+                bool isStatic = TestRoutes.Query(context, "static", "1") == "1";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Spawn(at, owner, rotor, pb))
+                    TestRoutes.OnGameThread(() => Spawn(at, owner, rotor, pb, isStatic))
                 );
             }
         );
@@ -171,6 +172,81 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
+        // POST /shadow-test-pile?x=&y=&z=&count= -> {grids} (SE-2898): a row of one-block ships along +x, each touching the
+        // next, a resting pile once /shadow-test-sleep put it to sleep.
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-pile",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                int count = int.Parse(TestRoutes.Query(context, "count", "10"));
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        new
+                        {
+                            grids = Enumerable
+                                .Range(0, count)
+                                .Select(i => PileBlock(at + new Vector3D(i * 2.5, 0, 0)))
+                                .ToArray(),
+                        }
+                    )
+                );
+            }
+        );
+        // POST /shadow-test-sleep?grids= (SE-2898): puts the grids' bodies to sleep now.
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-sleep",
+            context =>
+            {
+                long[] grids = GridList(context);
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        int slept = 0;
+                        foreach (MyCubeGrid grid in Bodies(grids))
+                        {
+                            grid.Physics.HavokWorld?.DeactivateSimulationIslandRigidBodies(
+                                grid.Physics.RigidBody
+                            );
+                            slept++;
+                        }
+                        return new { slept };
+                    })
+                );
+            }
+        );
+        // GET /shadow-test-awake?grids= -> {live, awake} (SE-2898): how many of the grids have an awake body.
+        TestRoutes.Add(
+            "GET",
+            "/shadow-test-awake",
+            context =>
+            {
+                long[] grids = GridList(context);
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyCubeGrid[] live = Bodies(grids).ToArray();
+                        return new
+                        {
+                            live = live.Length,
+                            awake = live.Count(grid => grid.Physics.RigidBody.IsActive),
+                        };
+                    })
+                );
+            }
+        );
         // GET /shadow-test-state?grid= -> the PB's run count and the containers' item amounts
         TestRoutes.Add(
             "GET",
@@ -181,6 +257,44 @@ public void Main(string argument, UpdateType updateSource) {
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => State(grid)));
             }
         );
+    }
+
+    private static long[] GridList(HttpListenerContext context) =>
+        TestRoutes
+            .Query(context, "grids", "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(long.Parse)
+            .ToArray();
+
+    private static System.Collections.Generic.IEnumerable<MyCubeGrid> Bodies(long[] grids) =>
+        grids
+            .Select(id => MyEntities.GetEntityById(id) as MyCubeGrid)
+            .Where(grid =>
+                grid != null
+                && !grid.MarkedForClose
+                && grid.Physics?.RigidBody != null
+                && grid.Physics.Enabled
+            );
+
+    private static long PileBlock(Vector3D at)
+    {
+        var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
+        builder.GridSizeEnum = MyCubeSize.Large;
+        builder.IsStatic = false;
+        builder.CreatePhysics = true;
+        builder.PersistentFlags =
+            MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows;
+        builder.PositionAndOrientation = new MyPositionAndOrientation(
+            at,
+            Vector3D.Forward,
+            Vector3D.Up
+        );
+        builder.DisplayName = "shadow-pile";
+        builder.CubeBlocks.Add(Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock", 0, 0, 0));
+        return (
+            MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
+            ?? throw new InvalidOperationException("Could not spawn a pile block")
+        ).EntityId;
     }
 
     private static T Block<T>(string subtype, int x, int y, long owner, string name = null)
@@ -199,12 +313,18 @@ public void Main(string argument, UpdateType updateSource) {
     }
 
     /// <summary>SE-2880: rotor=1 adds a rotor with its top, so the station is a unit of two grids. SE-2893: pb=0 leaves
-    /// out the programmable block.</summary>
-    private static object Spawn(Vector3D at, long owner, bool rotor = false, bool withPb = true)
+    /// out the programmable block. SE-2898: static=0 spawns it as a ship.</summary>
+    private static object Spawn(
+        Vector3D at,
+        long owner,
+        bool rotor = false,
+        bool withPb = true,
+        bool isStatic = true
+    )
     {
         var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
         builder.GridSizeEnum = MyCubeSize.Large;
-        builder.IsStatic = true;
+        builder.IsStatic = isStatic;
         builder.CreatePhysics = true;
         builder.PersistentFlags =
             MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows;

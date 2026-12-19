@@ -1443,6 +1443,7 @@ internal static partial class GhostGrids
             unitSaveErrors = Interlocked.Read(ref m_unitSaveErrors),
             unitSavesUnchanged = Interlocked.Read(ref m_unitSavesUnchanged),
             unitSavesDeferred = Interlocked.Read(ref m_unitSavesDeferred),
+            unitNeighborsWoken = Interlocked.Read(ref m_neighborsWoken),
             unitSavesInFlight = Volatile.Read(ref m_periodicSaves),
             ownedUnits = m_ownedUnits,
             oldestUnitSaveAgeS = m_oldestSaveAgeS,
