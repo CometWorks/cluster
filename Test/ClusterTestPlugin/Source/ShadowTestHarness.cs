@@ -138,6 +138,39 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
+        // POST /shadow-test-toggle?grids=1,2,3 (SE-2893): turns each station's shadow-battery-0 off or back on, a setting
+        // change the unit's save watch sees.
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-toggle",
+            context =>
+            {
+                long[] grids = TestRoutes
+                    .Query(context, "grids", "")
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(long.Parse)
+                    .ToArray();
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        int toggled = 0;
+                        foreach (long id in grids)
+                            if (MyEntities.GetEntityById(id) is MyCubeGrid grid)
+                            {
+                                MyFunctionalBlock battery = grid.GetFatBlocks<MyFunctionalBlock>()
+                                    .First(block =>
+                                        block.CustomName.ToString() == "shadow-battery-0"
+                                    );
+                                battery.Enabled = !battery.Enabled;
+                                toggled++;
+                            }
+                        return new { toggled };
+                    })
+                );
+            }
+        );
         // GET /shadow-test-state?grid= -> the PB's run count and the containers' item amounts
         TestRoutes.Add(
             "GET",

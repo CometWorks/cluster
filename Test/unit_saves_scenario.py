@@ -1,14 +1,15 @@
 """SE-2893: hundreds of owned units save without flooding the Registry.
 
-    python Test/unit_saves_scenario.py [--units 300] [--changing 60] [--seconds 90]   (Test/'s virtualenv, host.env done)
+    python Test/unit_saves_scenario.py [--units 300] [--changing 60] [--toggled 20] [--seconds 90]   (Test/'s virtualenv, host.env done)
 
 WA + node-1, no client. node-1 spawns --units static stations far from the origin and the Registry makes each one a
 unit owned by node-1. unit.saveSeconds is 5, so every unit is looked at every 5 s. Each pass the scenario adds stone
-to --changing of them, more each pass so it stays over 5 % of what they hold; the rest stay as they are. While this runs for --seconds, the scenario times a Registry read
+to --changing of them, more each pass so it stays over 5 % of what they hold. On the third pass it also turns a
+battery off in --toggled of the others, a setting change. The rest stay as they are. While this runs for --seconds, the scenario times a Registry read
 every 0.2 s, which waits for the same lock as the node heartbeats.
 
 PASS when the Registry stays fast (no read over 250 ms, no heartbeat_slow line, no lease expiry), no save fails,
-the changing units are saved about once per pass, the unchanged ones are skipped, and node-1 reports the age of its
+the changing units are saved about once per pass and the toggled ones once more, the unchanged ones are skipped, and node-1 reports the age of its
 units' saves.
 """
 
@@ -38,7 +39,7 @@ def counters(bench) -> dict:
     return node(bench, "/ghosts")["shadow"]
 
 
-def run(bench, units: int, changing: int, seconds: float) -> None:
+def run(bench, units: int, changing: int, toggled: int, seconds: float) -> None:
     bench.start_cluster()
     bench.record(
         "config",
@@ -67,6 +68,7 @@ def run(bench, units: int, changing: int, seconds: float) -> None:
         "every unit has its first save",
     )
     moving = grids[:changing]
+    switched = grids[changing : changing + toggled]
     before = counters(bench)
     expired_before = len(_lines(bench, "gateway", r"lease expired partition="))
     slow_before = len(_lines(bench, NODE, r"heartbeat_slow ms="))
@@ -92,6 +94,12 @@ def run(bench, units: int, changing: int, seconds: float) -> None:
             f"/shadow-test-cargo?grids={','.join(map(str, moving))}&kg={100 * passes}",
             "POST",
         )
+        if passes == 3:
+            node(
+                bench,
+                f"/shadow-test-toggle?grids={','.join(map(str, switched))}",
+                "POST",
+            )
         time.sleep(SAVE_SECONDS)
     stop.set()
     prober.join()
@@ -109,6 +117,7 @@ def run(bench, units: int, changing: int, seconds: float) -> None:
     summary = {
         "units": units,
         "changing": changing,
+        "toggled": toggled,
         "passes": passes,
         "saves": saves,
         "unchanged": unchanged,
@@ -138,13 +147,13 @@ def run(bench, units: int, changing: int, seconds: float) -> None:
         f"{slow} {expired}",
     )
     bench.check(
-        "the changing units are saved about once per pass",
-        changing * (passes - 1) <= saves <= changing * (passes + 2),
-        f"{saves} saves, {changing} x {passes} passes",
+        "the changing units are saved about once per pass, the toggled ones once",
+        changing * (passes - 1) + toggled <= saves <= changing * (passes + 2) + toggled,
+        f"{saves} saves, {changing} x {passes} passes + {toggled}",
     )
     bench.check(
         "the unchanged units are skipped",
-        unchanged >= (units - changing) * (passes - 1),
+        unchanged >= (units - changing) * (passes - 1) - toggled,
         f"{unchanged} skipped, {units - changing} x {passes} passes",
     )
     bench.check(
@@ -158,6 +167,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--units", type=int, default=300)
     parser.add_argument("--changing", type=int, default=60)
+    parser.add_argument("--toggled", type=int, default=20)
     parser.add_argument("--seconds", type=float, default=90)
     args = parser.parse_args()
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-unit-saves")
@@ -165,7 +175,7 @@ def main() -> int:
     results.mkdir(parents=True, exist_ok=True)
 
     def scenario(bench):
-        run(bench, args.units, args.changing, args.seconds)
+        run(bench, args.units, args.changing, args.toggled, args.seconds)
 
     scenario.regular_nodes = 1
     outcome = bench_module.run_scenario(

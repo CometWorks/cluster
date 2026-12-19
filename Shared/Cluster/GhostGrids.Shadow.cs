@@ -528,6 +528,7 @@ internal static partial class GhostGrids
             UnitSnapshot snapshot = TakeSnapshot(unit);
             if (
                 state.Saved != null
+                && !snapshot.Dirty
                 && !Changed(state.Saved, snapshot, moveMeters)
                 && nowMs - since < maxMs
             )
@@ -618,6 +619,114 @@ internal static partial class GhostGrids
             Gas,
             GasCapacity,
             Volume;
+        public bool Dirty;
+    }
+
+    /// <summary>SE-2893: grids with a block whose settings changed since the unit's last periodic save.</summary>
+    private static readonly ConcurrentDictionary<long, bool> DirtyGrids = new();
+
+    /// <summary>SE-2893: game thread only. Grids whose blocks report setting changes to <see cref="DirtyGrids"/>.</summary>
+    private static readonly HashSet<long> WatchedGrids = new();
+
+    /// <summary>SE-2893: synced fields that carry a block's running state, not a setting: a change of only these is not
+    /// worth a save. Energy and gas count through <see cref="Changed"/> instead. Others the list misses only make a unit
+    /// save once per <c>unit.saveSeconds</c>.</summary>
+    private static readonly HashSet<string> StateSyncs = new()
+    {
+        "m_storedPower",
+        "m_isFull",
+        "m_isRecharging",
+        "m_currentProgress",
+        "m_currentItemIndex",
+        "m_currentState",
+        "m_rotationAndElevationSync",
+        "m_rotationVelocitySync",
+        "m_targetSync",
+        "m_viewRotation",
+        "m_focusedTarget",
+        "m_focusedTargetBy",
+        "m_cachedAmmunitionAmount",
+        "m_lateStartRandom",
+        "m_initedOnServer",
+        "m_cameraPosition",
+        "m_cameraRotation",
+        "m_oxygenFillLevel",
+        "TimeOfConnection",
+        "m_connectionState",
+        "m_approaching",
+        "m_connecting",
+        "m_attachedState",
+        "m_isLockActive",
+        "m_active",
+        "m_forceShoot",
+    };
+
+    private static readonly ConcurrentDictionary<
+        Type,
+        System.Reflection.FieldInfo[]
+    > StateSyncFields = new();
+
+    /// <summary>Game thread: SE-2893 a grid's blocks, now and added later, mark it dirty when a setting changes: a synced
+    /// field other than <see cref="StateSyncs"/> (on/off and terminal settings), the name, custom data, owner or
+    /// show on HUD. A timer's countdown is not synced, so it alone marks nothing.</summary>
+    private static void WatchGrid(MyCubeGrid grid)
+    {
+        if (!WatchedGrids.Add(grid.EntityId))
+            return;
+        long id = grid.EntityId;
+        ((VRage.ModAPI.IMyEntity)grid).OnClose += _ => WatchedGrids.Remove(id);
+        ((VRage.Game.ModAPI.IMyCubeGrid)grid).OnBlockAdded += slim =>
+        {
+            if (slim.FatBlock is MyCubeBlock fat)
+                WatchBlock(fat, id);
+        };
+        foreach (MyCubeBlock block in grid.GetFatBlocks())
+            WatchBlock(block, id);
+    }
+
+    private static void WatchBlock(MyCubeBlock block, long grid)
+    {
+        void Mark() => DirtyGrids[grid] = true;
+        if (block is Sandbox.ModAPI.IMyTerminalBlock terminal)
+        {
+            terminal.CustomNameChanged += _ => Mark();
+            terminal.CustomDataChanged += _ => Mark();
+            terminal.OwnershipChanged += _ => Mark();
+            terminal.ShowOnHUDChanged += _ => Mark();
+        }
+        if (block is MySyncedBlock synced && synced.SyncType != null)
+        {
+            HashSet<object> state = StateSyncFields
+                .GetOrAdd(
+                    block.GetType(),
+                    type =>
+                    {
+                        var fields = new List<System.Reflection.FieldInfo>();
+                        for (Type t = type; t != null; t = t.BaseType)
+                            fields.AddRange(
+                                t.GetFields(
+                                        System.Reflection.BindingFlags.Instance
+                                            | System.Reflection.BindingFlags.Public
+                                            | System.Reflection.BindingFlags.NonPublic
+                                            | System.Reflection.BindingFlags.DeclaredOnly
+                                    )
+                                    .Where(f =>
+                                        StateSyncs.Contains(f.Name)
+                                        && typeof(VRage.Sync.SyncBase).IsAssignableFrom(f.FieldType)
+                                    )
+                            );
+                        return fields.ToArray();
+                    }
+                )
+                .Select(f => f.GetValue(block))
+                .Where(x => x != null)
+                .ToHashSet(ReferenceEqualityComparer.Instance);
+            synced.SyncType.PropertyChanged += sync =>
+            {
+                if (!state.Contains(sync))
+                    Mark();
+            };
+        }
     }
 
     /// <summary>Game thread: SE-2893 the unit's grids (blocks, integrity, position), stored energy and gas, and cargo
@@ -627,6 +736,8 @@ internal static partial class GhostGrids
         var snapshot = new UnitSnapshot();
         foreach (MyCubeGrid grid in UnitGrids(unit))
         {
+            WatchGrid(grid);
+            snapshot.Dirty |= DirtyGrids.ContainsKey(grid.EntityId);
             double integrity = 0;
             foreach (MySlimBlock block in grid.GetBlocks())
                 integrity += block.Integrity;
@@ -711,6 +822,8 @@ internal static partial class GhostGrids
             Saving.TryRemove(unit, out _);
             return 0;
         }
+        foreach (long grid in snapshot.Grids.Keys)
+            DirtyGrids.TryRemove(grid, out _);
         long stamp = NextStamp();
         long epoch = state.Epoch;
         Interlocked.Increment(ref m_periodicSaves);
@@ -721,15 +834,15 @@ internal static partial class GhostGrids
             DateTime.UtcNow.Ticks,
             kept =>
             {
-                if (kept)
-                    Pending.Enqueue(() =>
-                    {
-                        if (
-                            UnitSaveStates.TryGetValue(unit, out UnitSaveState now)
-                            && now.Epoch == epoch
-                        )
-                            now.Saved = snapshot;
-                    });
+                // A failed save is written again on the next pass: its setting changes were taken off DirtyGrids.
+                Pending.Enqueue(() =>
+                {
+                    if (
+                        UnitSaveStates.TryGetValue(unit, out UnitSaveState now)
+                        && now.Epoch == epoch
+                    )
+                        now.Saved = kept ? snapshot : null;
+                });
             },
             periodic: true
         );

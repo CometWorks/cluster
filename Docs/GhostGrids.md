@@ -78,8 +78,12 @@ Periodic saves (SE-2893) are paced so that hundreds of owned units don't flood t
   periodic saves.
 - It saves the unit only when it changed since its last save at this epoch, or that save is `unit.saveMaxSeconds` old.
   A change is a grid that came or went, a changed block count or integrity (damage, building), a move of more than
-  `unit.saveMoveMeters`, stored energy or gas off by more than 5 % of capacity, or an item type whose amount moved by
-  more than 5 % of itself or of the unit's cargo capacity.
+  `unit.saveMoveMeters`, stored energy or gas off by more than 5 % of capacity, an item type whose amount moved by
+  more than 5 % of itself or of the unit's cargo capacity, or a block setting: a synced field (on/off and terminal
+  settings), the name, custom data, owner or show on HUD. Synced fields that carry running state (stored power,
+  production progress, turret aim, connector and landing gear state and the like, `StateSyncs` in
+  `GhostGrids.Shadow.cs`) don't count, and a timer's countdown isn't synced. Text and programs that are not synced
+  fields (LCD text, programmable block code and storage) are saved by the age limit.
 - A node writes at most `unit.savesPerSecond` saves and `unit.saveBytesPerSecond` bytes per second, four at a time.
   A unit over the budget waits for the next pass.
 - The Registry commits a periodic save with its next flush. The final save after a flip and the park save, which the
