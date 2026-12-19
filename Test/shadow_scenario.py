@@ -52,6 +52,7 @@ def run(bench, seconds: float) -> None:
                 "offline.enabled": "false",
                 "shadow.intervalMs": "1000",
                 "unit.saveSeconds": "5",
+                "unit.saveMaxSeconds": "5",
             }
         ),
     )

@@ -143,6 +143,15 @@ internal static class UnitService
     internal static bool OnShadowState(long unit, long grant, long stamp, long held) =>
         Change(unit, state => state.OnDelta(grant, stamp, held));
 
+    /// <summary>SE-2893: true while this node simulates <paramref name="unit"/> at <paramref name="epoch"/>.</summary>
+    internal static bool Simulates(long unit, long epoch)
+    {
+        lock (Lock)
+            return States.TryGetValue(unit, out UnitNodeState state)
+                && state.Role == UnitNodeState.Sim
+                && state.Epoch == epoch;
+    }
+
     /// <summary>The units this node simulates (role sim), with their epochs.</summary>
     internal static List<(long Unit, long Epoch)> Owned()
     {
