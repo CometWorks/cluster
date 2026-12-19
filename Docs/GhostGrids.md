@@ -238,6 +238,14 @@ is and whether a player sits in it, once a second in its heartbeat.
 - A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
 - A unit with a seated player is neither granted nor unloaded: the flip doesn't move a client yet (SE-2861).
 
+A unit loads without waking resting physics (SE-2898, `unit.keepAsleep`). Havok adds every body awake, and an awake
+body wakes every sleeping body it touches, so each load near a field of resting grids woke the whole field. Now the
+node puts the unit's grids that were saved at rest to sleep right after the add, and once more two frames later if they
+are still at rest. It does the same for neighbors within 100 m that slept before the add and are awake but at rest two
+frames after it. A body that moves by then was woken by something real and stays awake. Each load logs
+`unit_keep_asleep` ten frames later, with the knob off too. `GET /cluster/ghosts` counts the neighbors still awake then
+as `unitNeighborsWoken`. Rig: `Test/keep_asleep_scenario.py`.
+
 Each decision is a placement action of the GhostFlip model (RegLoad, RegGrant, RegWithdraw, RegUnload), which the
 model lets placement take at any time; the Registry's guards keep the unit safe whatever placement decides. The rule
 itself is `DirectGateway.DecideUnit`, checked by the Registry self-test section `unit-placement`.
@@ -301,6 +309,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.placement` | false | the Gateway places units (see "Placement"); the owners flip what it grants |
 | `unit.wakeMeters` | 5000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
+| `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
 
