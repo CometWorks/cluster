@@ -21,7 +21,8 @@ internal static partial class ClusterSelfTest
     // than wait for a medical room with that id that never exists.
     private static void PlanetRespawnLocal()
     {
-        const long planet = 6261090881314925117, medical = 72057603735167665;
+        const long planet = 6261090881314925117,
+            medical = 72057603735167665;
         bool IsPlanet(long id) => id == planet;
         bool Local(long entity, bool newIdentity) =>
             RespawnRegistryService.SpawnsLocally(
@@ -151,12 +152,21 @@ internal static partial class ClusterSelfTest
         var empty = AdminSafeZones.ReadSet("""{"Generation":1,"Version":5,"Zones":[]}""");
         var links = empty.PadLinks ?? new Dictionary<long, long>();
         var first = new AdminSafeZones.Request("LinkPads", 11, OtherPad: 22);
-        if (!AdminSafeZones.ChangePadLinks(links, first) || AdminSafeZones.ChangePadLinks(links, first))
-            throw new InvalidOperationException("Creating or retrying the link did not preserve the pair");
+        if (
+            !AdminSafeZones.ChangePadLinks(links, first)
+            || AdminSafeZones.ChangePadLinks(links, first)
+        )
+            throw new InvalidOperationException(
+                "Creating or retrying the link did not preserve the pair"
+            );
 
-        var restored = AdminSafeZones.ReadSet(JsonSerializer.Serialize(empty with { PadLinks = links })).PadLinks;
+        var restored = AdminSafeZones
+            .ReadSet(JsonSerializer.Serialize(empty with { PadLinks = links }))
+            .PadLinks;
         if (restored.Count != 2 || restored[11] != 22 || restored[22] != 11)
-            throw new InvalidOperationException("The saved link was not restored in both directions");
+            throw new InvalidOperationException(
+                "The saved link was not restored in both directions"
+            );
 
         void CheckRefused(AdminSafeZones.Request request)
         {

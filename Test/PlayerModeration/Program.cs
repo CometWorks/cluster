@@ -229,6 +229,7 @@ string Access(int level, DateTimeOffset expiry, ulong user = 7) =>
 var expires = DateTimeOffset.UtcNow.AddMinutes(1);
 GlobalStateChannel.SetAccess("$gateway", Access(4, expires));
 Check(Entries().Single().Level == 4, "Discord role overlays manual level");
+
 // The player loads on or moves to another node, whose vanilla promotion event reports the leased level back.
 GlobalStateChannel.Report(
     "node-b",

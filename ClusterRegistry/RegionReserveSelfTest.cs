@@ -302,41 +302,35 @@ internal static partial class SelfTest
         );
 
         // §12.2 on the live sessions: 201 (eu) and 101 (home) online.
-        gateway.TestNodeRegions = new()
-        {
-            ["home-0"] = GatewayOptions.HomeRegion,
-            ["eu-0"] = "eu",
-        };
+        gateway.TestNodeRegions = new() { ["home-0"] = GatewayOptions.HomeRegion, ["eu-0"] = "eu" };
         List<(double At, ulong Client, string Text)> lines = [];
         double now = 0;
         gateway.TestNoticeSink = (_, client, text) => lines.Add((now, client, text));
         CostModel model = CostModel.Deployed();
         DateTime start = new(2026, 12, 3, 0, 0, 0, DateTimeKind.Utc);
         (PartitionReport Report, string Node)[] At(string euNode) =>
-        [
-            (
-                new PartitionReport(
-                    3000,
-                    1000,
-                    [
-                        RegionPart(1, 0, 1000, euNode == "home-0" ? [101, 201] : [101]),
-                    ],
-                    0,
-                    50
+            [
+                (
+                    new PartitionReport(
+                        3000,
+                        1000,
+                        [RegionPart(1, 0, 1000, euNode == "home-0" ? [101, 201] : [101])],
+                        0,
+                        50
+                    ),
+                    "home-0"
                 ),
-                "home-0"
-            ),
-            (
-                new PartitionReport(
-                    3000,
-                    1000,
-                    euNode == "eu-0" ? [RegionPart(2, 1e6, 1000, [201])] : [],
-                    0,
-                    50
+                (
+                    new PartitionReport(
+                        3000,
+                        1000,
+                        euNode == "eu-0" ? [RegionPart(2, 1e6, 1000, [201])] : [],
+                        0,
+                        50
+                    ),
+                    "eu-0"
                 ),
-                "eu-0"
-            ),
-        ];
+            ];
         void Run(double until, Func<double, string> euNodeAt)
         {
             for (; now < until; now++)
@@ -353,7 +347,9 @@ internal static partial class SelfTest
         );
         Run(60, _ => "eu-0");
         ReserveCheck(
-            lines.Count == 2 && lines[1] is { At: 33, Client: 201 } && lines[1].Text == notice.BackText,
+            lines.Count == 2
+                && lines[1] is { At: 33, Client: 201 }
+                && lines[1].Text == notice.BackText,
             $"region-notice: one back line 3 s after the area is local again ({lines[^1]})"
         );
         // The partition bounces every 5 s for 40 s: one away line once the 20 s repeat has passed since the last.

@@ -34,7 +34,9 @@ internal sealed class GuestRespawnRequests
     private readonly ConcurrentDictionary<ulong, byte> pending = new();
 
     internal void Request(ulong client) => pending[client] = 0;
+
     internal bool Ready(ulong client, bool worldReady) => worldReady && pending.ContainsKey(client);
+
     internal void Clear(ulong client) => pending.TryRemove(client, out _);
 }
 
@@ -60,7 +62,10 @@ internal static class LobbySpawnPolicy
     /// <summary>A line of the Custom Data equals the marker, ignoring case and surrounding whitespace.</summary>
     internal static bool IsMarked(string? customData)
     {
-        if (string.IsNullOrEmpty(customData) || customData!.IndexOf(Marker, StringComparison.OrdinalIgnoreCase) < 0)
+        if (
+            string.IsNullOrEmpty(customData)
+            || customData!.IndexOf(Marker, StringComparison.OrdinalIgnoreCase) < 0
+        )
             return false;
         foreach (var line in customData.Split('\n'))
             if (string.Equals(line.Trim(), Marker, StringComparison.OrdinalIgnoreCase))
@@ -73,7 +78,11 @@ internal static class LobbySpawnPolicy
 
     internal static LobbySpawnState Select(IEnumerable<LobbySpawnBlockState> blocks)
     {
-        var all = blocks.GroupBy(b => b.EntityId).Select(g => g.First()).OrderBy(b => b.EntityId).ToArray();
+        var all = blocks
+            .GroupBy(b => b.EntityId)
+            .Select(g => g.First())
+            .OrderBy(b => b.EntityId)
+            .ToArray();
         var working = all.Where(b => b.Working).ToArray();
         var marked = working.Where(b => b.Marked).ToArray();
         LobbySpawnBlockState? chosen;

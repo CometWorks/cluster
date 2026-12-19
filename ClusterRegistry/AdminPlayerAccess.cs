@@ -159,7 +159,10 @@ internal sealed partial class DirectGateway
         {
             // Reclaim a saved character on its owner before co-location moves it to the station.
             var join = _registry.ResolveAccessLobbyJoin(
-                session.ClientId, lobby.Route, grid, probe => GuestHomePresent(session, probe)
+                session.ClientId,
+                lobby.Route,
+                grid,
+                probe => GuestHomePresent(session, probe)
             );
             if (join == null)
                 return false;
@@ -185,7 +188,10 @@ internal sealed partial class DirectGateway
             lock (_teleportIntents)
                 _teleportIntents[session.ClientId] = DateTimeOffset.UtcNow;
         }
-        if (session.AccessLobby?.GridId != grid || session.AccessLobby.MoveRevision != lobby.Anchor.MoveRevision)
+        if (
+            session.AccessLobby?.GridId != grid
+            || session.AccessLobby.MoveRevision != lobby.Anchor.MoveRevision
+        )
         {
             var point = lobby.Landing;
             SetAccessLobby(
@@ -195,7 +201,8 @@ internal sealed partial class DirectGateway
                     point.X,
                     point.Y,
                     point.Z,
-                    awaitCharacter ?? session.AccessLobby?.AwaitExistingCharacter
+                    awaitCharacter
+                        ?? session.AccessLobby?.AwaitExistingCharacter
                         ?? _registry.HasAccessLobbyCharacterHome(session.ClientId),
                     lobby.Anchor.MoveRevision
                 )
@@ -226,19 +233,33 @@ internal sealed partial class DirectGateway
     {
         try
         {
-            var reply = await SendLobbyRequest(probe.Control, new
+            var reply = await SendLobbyRequest(
+                probe.Control,
+                new
+                {
+                    mode = "guest-home",
+                    probe.Route.Node,
+                    probe.Route.Epoch,
+                    probe.Route.Partition,
+                    probe.Route.Generation,
+                    character = probe.Home.Entity,
+                    identity = probe.Home.Identity,
+                }
+            );
+            return reply.Status switch
             {
-                mode = "guest-home",
-                probe.Route.Node,
-                probe.Route.Epoch,
-                probe.Route.Partition,
-                probe.Route.Generation,
-                character = probe.Home.Entity,
-                identity = probe.Home.Identity,
-            });
-            return reply.Status switch { "living" => true, "absent" => false, _ => null };
+                "living" => true,
+                "absent" => false,
+                _ => null,
+            };
         }
-        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException)
+        catch (Exception error)
+            when (error
+                    is HttpRequestException
+                        or TaskCanceledException
+                        or JsonException
+                        or InvalidDataException
+            )
         {
             return null;
         }

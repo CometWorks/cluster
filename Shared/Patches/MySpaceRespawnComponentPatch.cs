@@ -46,7 +46,11 @@ public static class MySpaceRespawnComponentPatch
 /// <see cref="MySpaceRespawnComponentSeams.ClusterRespawnScreenRequest"/> can answer instead and skip vanilla. Inert
 /// while the seam is null.
 /// </summary>
-[HarmonyPatch(typeof(MySpaceRespawnComponent), "RespawnRequest_Implementation", new[] { typeof(int) })]
+[HarmonyPatch(
+    typeof(MySpaceRespawnComponent),
+    "RespawnRequest_Implementation",
+    new[] { typeof(int) }
+)]
 public static class MySpaceRespawnComponentRespawnRequestPatch
 {
     [HarmonyPrefix]

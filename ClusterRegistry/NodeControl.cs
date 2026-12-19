@@ -542,7 +542,9 @@ internal sealed partial class GatewayRegistry
     internal string? RegionOfNode(string node)
     {
         lock (_lock)
-            return HostOfNode(node) is { } host ? Control.Hosts.GetValueOrDefault(host)?.Region : null;
+            return HostOfNode(node) is { } host
+                ? Control.Hosts.GetValueOrDefault(host)?.Region
+                : null;
     }
 
     /// <summary>SE-2205: the host a node runs on, as registered or planned; null when unknown.</summary>

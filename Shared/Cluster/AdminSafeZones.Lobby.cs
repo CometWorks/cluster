@@ -4,9 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Definitions;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game;
-using Sandbox.Definitions;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.World;
@@ -38,14 +38,21 @@ internal static partial class AdminSafeZones
     private static Anchor s_installed;
     private static Lobby s_lobby; // World Authority, persisted with its zone set under Gate.
 
-    internal sealed record AccessLobbyReport(long GridId, long Generation, Point Landing, long MoveRevision);
+    internal sealed record AccessLobbyReport(
+        long GridId,
+        long Generation,
+        Point Landing,
+        long MoveRevision
+    );
 
     internal static volatile AccessLobbyReport AccessLobby;
     private static double s_nextPadProbe;
     private static bool s_padPolicyAvailable;
 
     internal static bool CanAttachGuest(PlayerAccessLobby guest) =>
-        AccessLobby is { } ready && ready.GridId == guest.GridId && ready.MoveRevision == guest.MoveRevision;
+        AccessLobby is { } ready
+        && ready.GridId == guest.GridId
+        && ready.MoveRevision == guest.MoveRevision;
 
     // A station can be temporarily unready for arrivals and still be the registered lobby.
     internal static string LobbyCleanupBlocker(long grid)
@@ -93,7 +100,11 @@ internal static partial class AdminSafeZones
                 long id = s_lobby?.Zone ?? MyEntityIdentifier.AllocateId();
                 var zone = s_zones.TryGetValue(id, out var xml) ? FromXml(xml) : null;
                 // Compare the binding itself so an admin-adjusted zone keeps its pose across restarts.
-                if (zone != null && s_lobby.Grid == anchor.GridId && s_lobby.MoveRevision == anchor.MoveRevision)
+                if (
+                    zone != null
+                    && s_lobby.Grid == anchor.GridId
+                    && s_lobby.MoveRevision == anchor.MoveRevision
+                )
                 {
                     s_installed = anchor;
                     return;
@@ -111,7 +122,8 @@ internal static partial class AdminSafeZones
                     AccessTypeFactions = MySafeZoneAccess.Blacklist,
                     AccessTypeFloatingObjects = MySafeZoneAccess.Blacklist,
                 };
-                var pose = zone.PositionAndOrientation
+                var pose =
+                    zone.PositionAndOrientation
                     ?? new MyPositionAndOrientation(position, Vector3.Forward, Vector3.Up);
                 pose.Position = position;
                 zone.PositionAndOrientation = pose;
@@ -230,10 +242,19 @@ internal static partial class AdminSafeZones
                 landing = new(position.X, position.Y, position.Z);
             AccessLobby =
                 ready && s_padPolicyAvailable
-                    ? new(lobby.Grid, ClusterRuntime.AuthorityGeneration, landing, lobby.MoveRevision)
+                    ? new(
+                        lobby.Grid,
+                        ClusterRuntime.AuthorityGeneration,
+                        landing,
+                        lobby.MoveRevision
+                    )
                     : null;
         }
-        if (!ready || AccessLobby?.GridId != lobby.Grid || AccessLobby.MoveRevision != lobby.MoveRevision)
+        if (
+            !ready
+            || AccessLobby?.GridId != lobby.Grid
+            || AccessLobby.MoveRevision != lobby.MoveRevision
+        )
             AccessLobby = null;
 
         foreach (var binding in MyPlayerCollectionPatch.AccessGuests)
@@ -247,9 +268,15 @@ internal static partial class AdminSafeZones
             var boundary = ready && lobby.Grid == guest.GridId ? zone : null;
             var arrival = new Vector3D(guest.X, guest.Y, guest.Z);
             bool spawnRequested = MyPlayerCollectionPatch.GuestRespawns.Ready(
-                binding.Key, ReplicationServerPatch.IsClientReady(binding.Key)
+                binding.Key,
+                ReplicationServerPatch.IsClientReady(binding.Key)
             );
-            if (spawnRequested && SpaceEngineers.Game.World.MySpaceRespawnComponent.TryFindExistingCharacter(player))
+            if (
+                spawnRequested
+                && SpaceEngineers.Game.World.MySpaceRespawnComponent.TryFindExistingCharacter(
+                    player
+                )
+            )
             {
                 MyPlayerCollectionPatch.GuestRespawns.Clear(binding.Key);
                 spawnRequested = false;
@@ -271,7 +298,8 @@ internal static partial class AdminSafeZones
             {
                 // A reconnect or handover must let the native respawn path reclaim the saved body.
                 if (
-                    !spawnRequested || player.SavedCharacters.Any(saved => !saved.IsDead)
+                    !spawnRequested
+                    || player.SavedCharacters.Any(saved => !saved.IsDead)
                     || character == null && guest.AwaitExistingCharacter
                 )
                     continue;
@@ -319,7 +347,8 @@ internal static partial class AdminSafeZones
         lock (Gate)
             lobby =
                 s_newest?.Generation == ClusterRuntime.AuthorityGeneration ? s_newest.Lobby : null;
-        return lobby != null
+        return
+            lobby != null
             && TryZone(lobby, out var zone)
             && s_spawnGrid is { IsStatic: true } grid
             && grid.EntityId == lobby.Grid

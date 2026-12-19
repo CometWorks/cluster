@@ -40,9 +40,20 @@ double Follow(int seed, double oneWayMs, double jitterMs, double skew, double st
 
 double lan = Follow(1, 0.5, 0.2, 0, 5000);
 Check(lan < 5, $"LAN node follows the authority within 5 ms (worst {lan:F1} ms)");
-double[] region = Enumerable.Range(2, 8).Select(seed => Follow(seed, 110, 10, 20e-6, -3000)).ToArray();
-Check(region.Max() < 25, $"node 220 ± 20 ms away follows the authority within 25 ms (worst {region.Max():F1} ms over 8 runs)");
+double[] region = Enumerable
+    .Range(2, 8)
+    .Select(seed => Follow(seed, 110, 10, 20e-6, -3000))
+    .ToArray();
+Check(
+    region.Max() < 25,
+    $"node 220 ± 20 ms away follows the authority within 25 ms (worst {region.Max():F1} ms over 8 runs)"
+);
 double spike = Follow(11, 110, 10, 20e-6, 2000);
-Check(spike < 25, $"a node starting 2 s off converges within the first minute (worst after it {spike:F1} ms)");
-Console.WriteLine(failures == 0 ? "PASS cluster clock under region-link delay" : $"FAIL {failures} check(s)");
+Check(
+    spike < 25,
+    $"a node starting 2 s off converges within the first minute (worst after it {spike:F1} ms)"
+);
+Console.WriteLine(
+    failures == 0 ? "PASS cluster clock under region-link delay" : $"FAIL {failures} check(s)"
+);
 return failures == 0 ? 0 : 1;

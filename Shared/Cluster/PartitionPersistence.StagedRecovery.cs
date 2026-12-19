@@ -276,10 +276,7 @@ internal sealed partial class PartitionPersistence
             // the released row straight back: node-1 claimed 3432 71 times in 3 minutes, 2026-11-06).
             // Quarantine it: visible on /cluster/quarantine, repairable in place, and the registry
             // hands it to nobody while this node reports it. The claim is still released.
-            string staged = m_assignedRecoveries.TryGetValue(
-                recovery.Partition,
-                out var assigned
-            )
+            string staged = m_assignedRecoveries.TryGetValue(recovery.Partition, out var assigned)
                 ? assigned.Path
                 : "<recovery claim " + recovery.Partition + ">";
             Quarantine(staged, exception, recovery.Partition);

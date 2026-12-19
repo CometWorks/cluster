@@ -274,7 +274,11 @@ public static partial class PromotionService
         MergeReport(Read(payload), explicitRole: origin == "$gateway");
     }
 
-    private static void MergeReport(PromotionReport report, bool defaultRole = false, bool explicitRole = false)
+    private static void MergeReport(
+        PromotionReport report,
+        bool defaultRole = false,
+        bool explicitRole = false
+    )
     {
         lock (SyncRoot)
         {
@@ -299,7 +303,10 @@ public static partial class PromotionService
                     // promotion event outside the replication pass. That is the lease's own effect, not a manual role.
                     // Taking it as the baseline made revocation restore the leased level, so a player banned from
                     // Discord or unlinked was never demoted.
-                    bool echo = active && !defaultRole && !explicitRole
+                    bool echo =
+                        active
+                        && !defaultRole
+                        && !explicitRole
                         && entry.Level == Math.Max(lease.Baseline ?? 0, lease.Level);
                     if (!echo)
                         Access[entry.SteamId] = lease with { Baseline = entry.Level };

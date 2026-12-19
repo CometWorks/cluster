@@ -36,7 +36,12 @@ internal sealed record LobbyNodeReply(
     Admin.LobbySpawn? Spawn = null
 );
 
-internal sealed record GuestHomeProbe(ClientRoute Route, string Control, CharacterHome Home, long PlacementEntity);
+internal sealed record GuestHomeProbe(
+    ClientRoute Route,
+    string Control,
+    CharacterHome Home,
+    long PlacementEntity
+);
 
 internal sealed partial class GatewayRegistry
 {
@@ -131,7 +136,11 @@ internal sealed partial class GatewayRegistry
     }
 
     // Under _lock.
-    private (Admin.LobbyAnchor Anchor, ulong Partition, Admin.LobbyPosition Landing)? ReadyLobbyLanding()
+    private (
+        Admin.LobbyAnchor Anchor,
+        ulong Partition,
+        Admin.LobbyPosition Landing
+    )? ReadyLobbyLanding()
     {
         if (_state.LobbyAnchor is not { } anchor || !WorldAuthorityLive())
             return null;
@@ -167,7 +176,9 @@ internal sealed partial class GatewayRegistry
         && node.State == NodeState.Active
         && node.AccessLobby is { } report
         && report.GridId == grid
-        && _state.LobbyAnchor is { } anchor && anchor.GridId == grid && report.MoveRevision == anchor.MoveRevision
+        && _state.LobbyAnchor is { } anchor
+        && anchor.GridId == grid
+        && report.MoveRevision == anchor.MoveRevision
         && report.Generation == WorldAuthorityGeneration
         && node.LeaseExpires > _clock()
         && _clock() - node.AccessLobbyReportedAt < TimeSpan.FromSeconds(5);
@@ -207,7 +218,9 @@ internal sealed partial class GatewayRegistry
                         return null;
                     // Re-resolved each pass. An answer for an earlier body, owner or generation
                     // cannot authorize spawning a replacement after recovery or a handover.
-                    bool? present = hasLivingBody(new(route, node.ControlEndpoint, home, location.Entity));
+                    bool? present = hasLivingBody(
+                        new(route, node.ControlEndpoint, home, location.Entity)
+                    );
                     if (!present.HasValue)
                         return null;
                     if (!present.Value)
@@ -218,7 +231,7 @@ internal sealed partial class GatewayRegistry
                             Persist();
                         Console.WriteLine(
                             $"Guest {client}: {node.Node} confirmed character {home.Entity} absent from"
-                            + $" home partition {homePartition}; joining lobby partition {lobbyRoute.Partition}"
+                                + $" home partition {homePartition}; joining lobby partition {lobbyRoute.Partition}"
                         );
                         _joining[client] = (lobbyRoute.Partition, _clock() + JoiningPlacementTtl);
                         return (lobbyRoute, false);
@@ -329,8 +342,9 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>The reply stands at the explicit position or at one of the automatic candidates.</summary>
     private static bool AtLobbySite(LobbyNodeReply reply, LobbyIntent intent) =>
-        intent.Update.Position is { } explicitSite ? AtLobbySite(reply, explicitSite)
-        : intent.Sites?.Any(site => AtLobbySite(reply, site)) == true;
+        intent.Update.Position is { } explicitSite
+            ? AtLobbySite(reply, explicitSite)
+            : intent.Sites?.Any(site => AtLobbySite(reply, site)) == true;
 
     private static bool AtLobbySite(LobbyNodeReply reply, Admin.LobbyPosition target)
     {
@@ -371,7 +385,8 @@ internal sealed partial class GatewayRegistry
                 return false;
             var previous = _state.LobbyAnchor;
             bool sameGrid = previous?.GridId == reply.GridEntityId;
-            bool relocated = intent.Update.Moves || (sameGrid && !AtLobbySite(reply, previous!.Position));
+            bool relocated =
+                intent.Update.Moves || (sameGrid && !AtLobbySite(reply, previous!.Position));
             // Every lobbyPartition=v1 placement waits until the node reports the station alone in its partition.
             _state.LobbyAnchor = new(
                 reply.GridEntityId,
@@ -380,21 +395,24 @@ internal sealed partial class GatewayRegistry
                 new(reply.X, reply.Y, reply.Z)
             )
             {
-                MoveRevision = relocated ? _state.LobbyRevision + 1 : sameGrid ? previous!.MoveRevision : 0,
+                MoveRevision =
+                    relocated ? _state.LobbyRevision + 1
+                    : sameGrid ? previous!.MoveRevision
+                    : 0,
                 Dedicated = true,
             };
             _state.LobbyRevision++;
             _state.LobbyIntent = null;
             var result = new Dictionary<string, string>
-                {
-                    ["gridId"] = reply.GridEntityId.ToString(CultureInfo.InvariantCulture),
-                    ["partition"] = reply.Partition.ToString(CultureInfo.InvariantCulture),
-                    ["revision"] = _state.LobbyRevision.ToString(CultureInfo.InvariantCulture),
-                    ["x"] = reply.X.ToString("R", CultureInfo.InvariantCulture),
-                    ["y"] = reply.Y.ToString("R", CultureInfo.InvariantCulture),
-                    ["z"] = reply.Z.ToString("R", CultureInfo.InvariantCulture),
-                    ["converted"] = intent.Converts ? "true" : "false",
-                };
+            {
+                ["gridId"] = reply.GridEntityId.ToString(CultureInfo.InvariantCulture),
+                ["partition"] = reply.Partition.ToString(CultureInfo.InvariantCulture),
+                ["revision"] = _state.LobbyRevision.ToString(CultureInfo.InvariantCulture),
+                ["x"] = reply.X.ToString("R", CultureInfo.InvariantCulture),
+                ["y"] = reply.Y.ToString("R", CultureInfo.InvariantCulture),
+                ["z"] = reply.Z.ToString("R", CultureInfo.InvariantCulture),
+                ["converted"] = intent.Converts ? "true" : "false",
+            };
             // lobbySpawn=v1: setting the lobby never fails over its landing; the result reports it and warns.
             reply.Spawn?.WriteTo(result);
             CompleteAdminOperation(intent.Operation, result);
@@ -525,7 +543,10 @@ internal sealed partial class DirectGateway
             return;
         }
         // The lobbyMove=v1 form names the observed partition. The Gateway locates the grid itself.
-        update = update with { Partition = null };
+        update = update with
+        {
+            Partition = null,
+        };
         string hash = Convert.ToHexString(
             SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(update, AdminJson))
         );
@@ -540,7 +561,10 @@ internal sealed partial class DirectGateway
     private Admin.LobbySite PreviewLobbySite()
     {
         if (LobbyObstacles() is not { } obstacles)
-            return new(null, "Not every partition could be accounted for. Try again when every node is serving.");
+            return new(
+                null,
+                "Not every partition could be accounted for. Try again when every node is serving."
+            );
         var sites = LobbySiteCandidates(obstacles);
         if (sites.Length == 0)
             return new(null, NoClearLobbySite);
@@ -549,14 +573,30 @@ internal sealed partial class DirectGateway
             return new(null, "No serving node is available to check the site.");
         try
         {
-            var probe = new LobbyIntent("preview", new(0), 0, node.Node, node.Epoch, DateTimeOffset.UtcNow, Sites: sites);
+            var probe = new LobbyIntent(
+                "preview",
+                new(0),
+                0,
+                node.Node,
+                node.Epoch,
+                DateTimeOffset.UtcNow,
+                Sites: sites
+            );
             var reply = LobbyNodeRequest(node, probe, "probe", 0).GetAwaiter().GetResult();
             return reply.Status == "ready"
                 ? new(new(reply.X, reply.Y, reply.Z))
-                : new(null, reply.Status == "invalid" ? OutdatedNode : reply.Reason ?? NoClearLobbySite);
+                : new(
+                    null,
+                    reply.Status == "invalid" ? OutdatedNode : reply.Reason ?? NoClearLobbySite
+                );
         }
         catch (Exception error)
-            when (error is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException)
+            when (error
+                    is HttpRequestException
+                        or TaskCanceledException
+                        or JsonException
+                        or InvalidDataException
+            )
         {
             return new(null, "The game node did not answer the site check.");
         }
@@ -590,7 +630,9 @@ internal sealed partial class DirectGateway
             blueprint = mode == "create"
                 ? Convert.ToBase64String(Encoding.UTF8.GetBytes(intent.Update.BlueprintXml!))
                 : null,
-            sites = pos == null ? intent.Sites?.Select(site => new[] { site.X, site.Y, site.Z }).ToArray() : null,
+            sites = pos == null
+                ? intent.Sites?.Select(site => new[] { site.X, site.Y, site.Z }).ToArray()
+                : null,
             dedicated = true,
         };
         return await SendLobbyRequest(node.ControlEndpoint!, request);
@@ -650,14 +692,21 @@ internal sealed partial class DirectGateway
             : null;
     }
 
-    private static bool ClearLobbySite(Admin.LobbyPosition position, IEnumerable<PartitionSphere> obstacles)
+    private static bool ClearLobbySite(
+        Admin.LobbyPosition position,
+        IEnumerable<PartitionSphere> obstacles
+    )
     {
         var site = new PartitionSphere(position.X, position.Y, position.Z, LobbyClearanceMetres);
         return obstacles.All(part => SphereGap(site, part) > 0);
     }
 
     // The automatic search: 26 lattice directions from the world origin, at the origin and at doubling radii.
-    private static readonly double[] LobbySiteRadii = [0, .. Enumerable.Range(0, 12).Select(k => 150_000d * (1 << k))];
+    private static readonly double[] LobbySiteRadii =
+    [
+        0,
+        .. Enumerable.Range(0, 12).Select(k => 150_000d * (1 << k)),
+    ];
     private static readonly (int X, int Y, int Z)[] LobbySiteDirections =
     [
         .. (
@@ -676,24 +725,26 @@ internal sealed partial class DirectGateway
     /// with 100 km of separation clears every partition. The node takes the first one inside the world and free of
     /// entities. Identical partition geometry gives an identical list, and the list is persisted before dispatch.
     /// </summary>
-    internal static Admin.LobbyPosition[] LobbySiteCandidates(IReadOnlyCollection<PartitionSphere> obstacles)
+    internal static Admin.LobbyPosition[] LobbySiteCandidates(
+        IReadOnlyCollection<PartitionSphere> obstacles
+    )
     {
         var sites = new List<Admin.LobbyPosition>();
         foreach (double radius in LobbySiteRadii)
-            foreach (var d in radius == 0 ? LobbySiteDirections.Take(1) : LobbySiteDirections)
-            {
-                double scale = radius == 0 ? 0 : radius / Math.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
-                // Whole metres keep the wire form and the 1 m confirmation match exact.
-                var site = new Admin.LobbyPosition(
-                    Math.Round(d.X * scale),
-                    Math.Round(d.Y * scale),
-                    Math.Round(d.Z * scale)
-                );
-                if (ClearLobbySite(site, obstacles))
-                    sites.Add(site);
-                if (sites.Count == MaxLobbySites)
-                    return [.. sites];
-            }
+        foreach (var d in radius == 0 ? LobbySiteDirections.Take(1) : LobbySiteDirections)
+        {
+            double scale = radius == 0 ? 0 : radius / Math.Sqrt(d.X * d.X + d.Y * d.Y + d.Z * d.Z);
+            // Whole metres keep the wire form and the 1 m confirmation match exact.
+            var site = new Admin.LobbyPosition(
+                Math.Round(d.X * scale),
+                Math.Round(d.Y * scale),
+                Math.Round(d.Z * scale)
+            );
+            if (ClearLobbySite(site, obstacles))
+                sites.Add(site);
+            if (sites.Count == MaxLobbySites)
+                return [.. sites];
+        }
         return [.. sites];
     }
 
@@ -740,10 +791,12 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>The node that owns the grid now, or why there is none.</summary>
-    private async Task<(NodeRegistration? Node, LobbyNodeReply? Located, string? Code, string? Reason)> LocateLobbyGrid(
-        LobbyIntent intent,
-        NodeRegistration[] nodes
-    )
+    private async Task<(
+        NodeRegistration? Node,
+        LobbyNodeReply? Located,
+        string? Code,
+        string? Reason
+    )> LocateLobbyGrid(LobbyIntent intent, NodeRegistration[] nodes)
     {
         var registry = _registry!;
         bool uncertain = false;
@@ -755,7 +808,12 @@ internal sealed partial class DirectGateway
                 reply = await LobbyNodeRequest(node, intent, "locate", 0);
             }
             catch (Exception error)
-                when (error is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException)
+                when (error
+                        is HttpRequestException
+                            or TaskCanceledException
+                            or JsonException
+                            or InvalidDataException
+                )
             {
                 uncertain = true;
                 continue;
@@ -791,11 +849,12 @@ internal sealed partial class DirectGateway
         var nodes = LobbyNodes();
         if (DateTimeOffset.UtcNow - intent.Started > TimeSpan.FromMinutes(5))
         {
-            string reason = intent.Dispatched
-                ? $"Could not confirm placement of grid {intent.Grid}. Inspect it before trying again."
+            string reason =
+                intent.Dispatched
+                    ? $"Could not confirm placement of grid {intent.Grid}. Inspect it before trying again."
                 : intent.Update.Moves
                     ? $"Could not reach the serving owner of grid {intent.Grid} before the operation timed out."
-                    : "Could not reach a serving owner before the operation timed out.";
+                : "Could not reach a serving owner before the operation timed out.";
             registry.RejectLobby(
                 intent,
                 intent.Dispatched ? "placement_unconfirmed" : "owner_unavailable",
@@ -833,7 +892,11 @@ internal sealed partial class DirectGateway
         }
 
         // An in-place adoption accepted by an older Gateway must not turn into a relocation after an upgrade.
-        if (intent.Update.Moves && intent.Update.Partition != null && intent.Update.Position == null)
+        if (
+            intent.Update.Moves
+            && intent.Update.Partition != null
+            && intent.Update.Position == null
+        )
         {
             registry.RejectLobby(intent, "invalid_lobby", Admin.LobbyUpdate.InPlaceUnsupported);
             return;
@@ -858,7 +921,9 @@ internal sealed partial class DirectGateway
             converts = !located.Static;
         }
         else
-            destination = nodes.FirstOrDefault(n => n.Node == intent.Node && n.Epoch == intent.Epoch);
+            destination = nodes.FirstOrDefault(n =>
+                n.Node == intent.Node && n.Epoch == intent.Epoch
+            );
 
         if (destination == null || registry.ShuttingDown)
             return;
@@ -895,7 +960,9 @@ internal sealed partial class DirectGateway
         if (
             sites != null
             && !intent.Update.Moves
-            && (await LobbyNodeRequest(destination, intent with { Sites = sites }, "probe", 0)).Status == "invalid"
+            && (
+                await LobbyNodeRequest(destination, intent with { Sites = sites }, "probe", 0)
+            ).Status == "invalid"
         )
         {
             registry.RejectLobby(intent, "node_outdated", OutdatedNode);
@@ -903,7 +970,11 @@ internal sealed partial class DirectGateway
         }
         intent = registry.MarkLobbyDispatched(intent, sites, converts);
         var result = await LobbyNodeRequest(
-            destination, intent, intent.Update.Moves ? "move" : "create", partition, generation
+            destination,
+            intent,
+            intent.Update.Moves ? "move" : "create",
+            partition,
+            generation
         );
         if (result.Status == "ready")
             registry.AcceptLobby(intent, destination, result);

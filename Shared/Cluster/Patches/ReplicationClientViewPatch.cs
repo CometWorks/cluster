@@ -1259,8 +1259,13 @@ public static class ReplicationClientViewPatch
         if (
             state.ControlledReplicableId == 0
             && state.CharacterReplicableId == 0
-            && (clientState.ControlledReplicable == null || DeadBody(clientState.ControlledReplicable))
-            && (clientState.CharacterReplicable == null || DeadBody(clientState.CharacterReplicable))
+            && (
+                clientState.ControlledReplicable == null
+                || DeadBody(clientState.ControlledReplicable)
+            )
+            && (
+                clientState.CharacterReplicable == null || DeadBody(clientState.CharacterReplicable)
+            )
         )
             return;
         if (

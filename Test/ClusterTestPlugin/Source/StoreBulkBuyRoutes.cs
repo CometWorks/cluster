@@ -86,16 +86,18 @@ internal static class StoreBulkBuyRoutes
         builder.GridSizeEnum = MyCubeSize.Large;
         builder.IsStatic = false;
         builder.CreatePhysics = true;
-        builder.PersistentFlags = MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows;
+        builder.PersistentFlags =
+            MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows;
         builder.PositionAndOrientation = new MyPositionAndOrientation(
             new Vector3D(-30000, 20000, 0),
             Vector3D.Forward,
             Vector3D.Up
         );
         builder.DisplayName = "se1892-bulk-buy-ship";
-        var container = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CargoContainer>(
-            "LargeBlockLargeContainer"
-        );
+        var container =
+            MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CargoContainer>(
+                "LargeBlockLargeContainer"
+            );
         container.Min = new SerializableVector3I(0, 0, 0);
         builder.CubeBlocks.Add(container);
         var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false);

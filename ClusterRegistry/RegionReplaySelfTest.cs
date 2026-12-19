@@ -18,7 +18,9 @@ internal static partial class SelfTest
         string? files = Environment.GetEnvironmentVariable("REGION_REPLAY");
         if (string.IsNullOrEmpty(files))
         {
-            Console.WriteLine("self-test section region-replay: SKIPPED (REGION_REPLAY is not set)");
+            Console.WriteLine(
+                "self-test section region-replay: SKIPPED (REGION_REPLAY is not set)"
+            );
             return;
         }
         Console.WriteLine(
@@ -39,8 +41,7 @@ internal static partial class SelfTest
             .Select(m =>
                 (
                     Minute: long.Parse(m.Name),
-                    Players: m
-                        .Value.EnumerateObject()
+                    Players: m.Value.EnumerateObject()
                         .Select(p =>
                             (
                                 Name: p.Name,
@@ -62,11 +63,12 @@ internal static partial class SelfTest
             VisitorBase = 1_000_000_000;
         Dictionary<string, ulong> ids = [];
         ulong IdOf(string name) =>
-            ids.TryGetValue(name, out ulong id) ? id
-            : ids[name] =
-                name.StartsWith("visitor") ? VisitorBase + (ulong)ids.Count
-                : ulong.TryParse(name, out ulong steam) ? steam
-                : VisitorBase / 2 + (ulong)ids.Count;
+            ids.TryGetValue(name, out ulong id)
+                ? id
+                : ids[name] =
+                    name.StartsWith("visitor") ? VisitorBase + (ulong)ids.Count
+                    : ulong.TryParse(name, out ulong steam) ? steam
+                    : VisitorBase / 2 + (ulong)ids.Count;
         Dictionary<ulong, string> clientRegion = [];
         var inputs = new RegionInputs(
             [.. nodes.Select(n => n[..n.IndexOf('-')])],
@@ -92,7 +94,9 @@ internal static partial class SelfTest
                 movesWithPlayers = 0;
             foreach (var (minute, players) in grid)
             {
-                DateTime now = start.AddMinutes(minute - grid[0].Minute + pass * (grid.Length + 1440));
+                DateTime now = start.AddMinutes(
+                    minute - grid[0].Minute + pass * (grid.Length + 1440)
+                );
                 Dictionary<ulong, List<ulong>> clients = [];
                 clientRegion.Clear();
                 foreach (var (name, region, partition) in players)
@@ -106,7 +110,8 @@ internal static partial class SelfTest
                         // A new partition inherits the region of the player's last one, else the main host's,
                         // on that region's node with the fewest partitions.
                         string region0 =
-                            previous.TryGetValue(name, out ulong last) && node.TryGetValue(last, out string? at)
+                            previous.TryGetValue(name, out ulong last)
+                            && node.TryGetValue(last, out string? at)
                                 ? at[..at.IndexOf('-')]
                                 : "eu";
                         node[p] = nodes
@@ -126,11 +131,13 @@ internal static partial class SelfTest
                         own.TryGetValue(p, out var o)
                             ?
                             [
-                                .. o.Select(x => new[]
-                                {
-                                    x.Key == "far" ? FarOwnerId : EuOwnerId,
-                                    (ulong)x.Value,
-                                }),
+                                .. o.Select(x =>
+                                    new[]
+                                    {
+                                        x.Key == "far" ? FarOwnerId : EuOwnerId,
+                                        (ulong)x.Value,
+                                    }
+                                ),
                             ]
                             : null
                     );
