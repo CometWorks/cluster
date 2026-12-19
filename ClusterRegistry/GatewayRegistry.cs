@@ -10563,7 +10563,9 @@ internal sealed record DeleteDirective(
 );
 
 /// <summary>A replica source. <see cref="Proxy"/> set: the holder is gone and <see cref="Endpoint"/> is the proxy's, which serves
-/// exactly <see cref="Location"/> under a grant naming the proxy and that location (T-0323).</summary>
+/// exactly <see cref="Location"/> under a grant naming the proxy and that location (T-0323). <see cref="Location"/> without
+/// a proxy, for a global save only: the holder is a parked World Authority slot on the asking node's host, which reads
+/// that file from disk; <see cref="Endpoint"/> is empty (SE-2660).</summary>
 internal sealed record HolderSource(
     string Holder,
     string Endpoint,
