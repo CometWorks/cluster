@@ -29,8 +29,8 @@ heartbeat loses nothing.
 - `Shared/Cluster/UnitNodeState.cs` is the node's side: it ignores a decision that is not newer than one it acted on,
   or that names it from before a grant it has taken.
 
-Placement creates unit rows and grants them (`/registry/units/create`, `/registry/units/grant`); nothing in the cluster
-calls those yet, only the tests do. The Registry stays the only decider: unlike the region delegation of SE-2300, a flip needs no
+Placement creates unit rows, grants them and asks for the flip (`/registry/units/create`, `/registry/units/grant`,
+`/cluster/unit-flip`); nothing in the cluster calls those yet, only the tests and operators do. The Registry stays the only decider: unlike the region delegation of SE-2300, a flip needs no
 round trip to it at the moment of the handover, because the grant is prepared during pre-sync and the target's start
 commits it afterwards.
 
@@ -72,6 +72,41 @@ unit at a new epoch and the target's shadow ends.
 The owner of a unit also writes the unit's auto-save to the Registry every `unit.saveSeconds`
 (`POST /registry/units/save`, the scripts' `Save()` runs as for a world save). The Registry keeps the newest per unit,
 written by the owner or the owner before the last flip, and stores it before it answers.
+
+## The flip
+
+A flip hands a unit from its owner to the grant's target in one tick (SE-2852, `Shared/Cluster/GhostGrids.Flip.cs`),
+the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings").
+
+1. Placement asks the owner to flip a granted unit (`POST /cluster/unit-flip?unit=`; `flip.auto` flips every granted unit
+   once its shadow holds a state). The owner waits until the target has acknowledged a state and no player sits in the
+   unit: the relay doesn't move a player's input to another node yet.
+2. The owner announces "I release at wall time T", `flip.leadMs` ahead, and simulates on. The target's shadow acks
+   that T (`POST /cluster/ghost-announce`).
+3. At T the owner stops only with the ack for that T. It takes the final state (the scripts' `Save()` runs), closes its
+   grids, sends the final state with the end marker on the shadow stream, and writes it as the unit's auto-save. Without
+   the ack it keeps the unit and announces again; after `flip.attempts` announcements it gives the grant back.
+4. The target starts on the end marker: it applies the final state to its shadow and builds the simulated grids from
+   it with the same ids. It tells the owner in its answer, and the Registry by reporting the role `sim` at the grant's
+   epoch, which commits the grant.
+5. The owner drops its final state once the target started and the state is saved (decision 2), then shows the unit as
+   a ghost of the new owner.
+
+**Frozen units.** A stopped owner that hasn't heard "started" within `flip.queryMs`, and a shadow with no state or end
+marker for that long (after an acked T, or since its last state), ask the Registry who owns the unit. While the grant is
+pending the Registry probes the target, and the answer binds it. "Started" commits the grant. "Not started" is a promise
+never to start at that grant, after which the owner resumes at a new epoch and a late end marker is dropped. A node that
+can't reach the Registry keeps the unit frozen.
+
+**Resume.** A node the Registry names owner starts from the newest of its stopped copy, its shadow and the Registry's
+auto-save, by their stamps (decision 3), once it serves: a restarted node's startup clean-up would drop grids built
+before that. A unit whose grids were deleted after this node held them is not brought back. A node that loses a unit
+closes the grids it simulates.
+
+**Partitions.** A unit's grids leave the partitions: the census skips them (`UnitService.IsUnitGrid`), so partition
+saves, handover captures and offline unloads don't hold them. A partition whose last member became a unit grid is
+released like one whose last member was destroyed: an empty Final, then the Registry reaps the row. A recovery
+therefore can't load the grid again next to the unit.
 
 ## How it works
 
@@ -127,6 +162,10 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
 | `shadow.intervalMs` | 1000 | the owner of a granted unit sends the target a state this often |
 | `unit.saveSeconds` | 30 | the owner of a unit writes its auto-save to the Registry this often; 0 = never |
+| `flip.leadMs` | 300 | the owner announces T this far ahead; at least one link delay |
+| `flip.attempts` | 3 | announcements before the owner gives the grant back |
+| `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
+| `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
 
 ## Routes
 
@@ -141,7 +180,10 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
 | `GET /cluster/ghost-shadow-sent?unit=` | owner, peer | the builders of the state the target acknowledged last, stamp in `X-Shadow-Stamp` |
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
-| `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken) |
+| `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
+| `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes |
+| `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=` | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp` |
 
@@ -170,6 +212,8 @@ walks every Havok handle once a second, real or ghost.
   shadow follows them.
 - A shadow's state is applied on the game thread in one piece: 1.8 ms for the 22-block test station (P2-GHOST-SHADOW).
   Large units will need the apply spread over frames.
-- Unit grids still belong to partitions, which save and hand them over as before; leaving them is part of the flip
-  (SE-2852).
+- A unit grid leaves its partition when the unit is made; until the partition's next save (or its release, when the
+  grid was its last member), a crash of the owner could let a recovery load the grid from the old partition save.
+- A player seated in a unit holds its flip back; moving the client with the flip is
+  [SE-2861](https://tasks.cometworks.se/tasks/SE-2861).
 - Characters, floating objects and voxels are never ghosted.

@@ -88,7 +88,11 @@ no grids, with resting ghosts and with the real grids (`.nettrace`, speedscope a
 folder), to find what an idle ghost's frame time is spent on. `python Test/shadow_scenario.py` (P2-GHOST-SHADOW, SE-2851) grants a
 station with a running programmable block to node-2 and checks that node-2's shadow equals node-1's state after a
 minute of patches, that the unit's auto-save reaches the Registry, and that a withdrawn grant turns the shadow back into
-a ghost; it prints the stream's bytes per second and both sides' game-thread cost.
+a ghost; it prints the stream's bytes per second and both sides' game-thread cost. `python Test/flip_scenario.py [--cases ...]` (P2-UNIT-FLIP,
+SE-2852) flips such a station from node-1 to node-2 once per GhostFlip scenario: lost announcement and ack, an ack after
+T, the link cut before T, after the stop and before "started", each node killed, and two flips with the Registry's
+answers delayed. Each case checks that the nodes' role histories never overlap in `sim`, that one simulated copy is left,
+that the run count never falls below the newest surviving state, and that the station runs again.
 
 The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
 `dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on

@@ -201,6 +201,7 @@ internal static partial class GhostGrids
             && Incoming.IsEmpty
             && Streams.IsEmpty
             && Pending.IsEmpty
+            && !UnitService.HasUnits
         )
             return;
         long started = Stopwatch.GetTimestamp();
@@ -1030,6 +1031,6 @@ internal static partial class GhostGrids
         return output.ToArray();
     }
 
-    private static void Log(string message) =>
+    internal static void Log(string message) =>
         VRage.Utils.MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] ghost: " + message);
 }

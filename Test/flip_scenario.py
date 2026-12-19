@@ -1,0 +1,595 @@
+"""SE-2852: the flip of a unit at wall time T and the recovery of a frozen unit, one case per GhostFlip scenario.
+
+    python Test/flip_scenario.py [--cases clean,lost-announce,...]   (Test/'s virtualenv, host.env done)
+
+WA + node-1 + node-2, no client, timeouts in seconds (shadow.intervalMs 500, unit.saveSeconds 2, flip.leadMs 300,
+flip.attempts 2, flip.queryMs 3000, a 6 s Registry lease). Every case spawns a station of its own (ShadowTestHarness:
+a programmable block counts its runs in Storage every 10 ticks), makes it a unit of node-1, grants it to node-2 and
+flips it with a fault injected through the test plugin's /unit-fault (messages dropped, an ack held back, the link
+between the nodes cut, the Registry's answers delayed) or a node killed. Each case asserts:
+
+- at most one simulating node: the role histories of both nodes (GET /cluster/units, wall-time stamped) never show
+  two nodes in role sim at once, and at the end one node holds the station as a simulated grid;
+- no rollback past a surviving state: the run count the station resumes with is not below the newest state that
+  survived the fault (named per case);
+- the unit is simulated again once the fault ends, by the node the Registry names.
+
+The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
+
+  clean            the flip itself
+  lost-announce    the first announcement is lost: the second one flips
+  lost-ack         the first ack is lost: the second announcement flips
+  late-ack         every ack arrives after T: the owner gives the grant back and simulates on
+  cut-before-t     the link between the nodes is cut before the announcement: the silent shadow asks, the probe ends
+                   the grant, the owner keeps the unit at a new epoch
+  cut-after-stop   the end marker never arrives: the Registry probes the target, the owner resumes at a new epoch
+  cut-before-started  the target started but its answer is lost: the owner learns it from the Registry
+  kill-presync     the owner is killed while its shadow is current: the unit resumes on whichever node the Registry
+                   names (the shadow's query can beat the lease), from a state no older than before the kill
+  kill-after-t     the owner is killed after T, its end marker lost: the unit resumes from the final state
+  kill-target      the target is killed right after the flip: the owner before it resumes from the auto-save
+  two-flips        node-1 -> node-2 -> node-1 with the Registry's answers to both nodes 2.5 s late (finding 5)
+
+Prints a line per check and PASS or FAIL.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from datetime import datetime, timezone
+
+import bench as bench_module
+from cluster import wait_until
+
+N1, N2 = "node-1", "node-2"
+CASES = [
+    "clean",
+    "lost-announce",
+    "lost-ack",
+    "late-ack",
+    "cut-before-t",
+    "cut-after-stop",
+    "cut-before-started",
+    "two-flips",
+    "kill-presync",
+    "kill-after-t",
+    "kill-target",
+]
+CONFIG = {
+    "offline.enabled": "false",
+    "shadow.intervalMs": "500",
+    "unit.saveSeconds": "2",
+    "flip.leadMs": "300",
+    "flip.attempts": "2",
+    "flip.queryMs": "3000",
+}
+LEASE_SECONDS = "6"
+NODE_TIMEOUT = 600
+
+
+def node(bench, name: str, path: str, method: str = "GET", timeout: float = 120):
+    return bench.cluster.node(name, path, method, timeout=timeout)
+
+
+def units(bench, name: str, grid: int) -> dict:
+    """This node's state of the unit; a node that never heard of it is a ghost."""
+    for row in node(bench, name, "/units"):
+        if row["unit"] == grid:
+            return row
+    return {"unit": grid, "role": "ghost", "epoch": 0, "history": []}
+
+
+def station(bench, name: str, grid: int) -> dict:
+    return node(bench, name, f"/shadow-test-state?grid={grid}")
+
+
+def runs(state: dict) -> int:
+    return int(state.get("storage") or 0)
+
+
+def row(bench, grid: int) -> dict:
+    return next(r for r in bench.cluster.get("/registry/units") if r["Unit"] == grid)
+
+
+def fault(bench, name: str, **values) -> None:
+    query = "&".join(f"{key}={value}" for key, value in values.items())
+    node(bench, name, f"/unit-fault?{query}", "POST")
+
+
+def clear_faults(bench) -> None:
+    for name in (N1, N2):
+        fault(
+            bench,
+            name,
+            announce=0,
+            ack=0,
+            end=0,
+            started=0,
+            ackDelayMs=0,
+            cut=0,
+            messageDelayMs=0,
+        )
+
+
+class Case:
+    """One station made a unit of node-1 and granted to node-2."""
+
+    def __init__(self, bench, name: str, index: int):
+        self.bench = bench
+        self.name = name
+        self.started_ms = int(time.time() * 1000)
+        spawned = node(
+            bench, N1, f"/shadow-test-spawn?x={index * 20000.0}&y=0&z=0&owner=0", "POST"
+        )
+        self.grid = spawned["grid"]
+        first = station(bench, N1, self.grid)
+        wait_until(
+            lambda: runs(station(bench, N1, self.grid)) > runs(first),
+            60,
+            f"{name}: the station runs",
+        )
+        partition = node(bench, N1, f"/partition-of?entity={self.grid}")["partition"]
+        bench.cluster.post(f"/registry/units/create?unit={self.grid}&node={N1}")
+        wait_until(
+            lambda: units(bench, N1, self.grid)["role"] == "sim",
+            30,
+            f"{name}: node-1 owns the unit",
+        )
+        # The grid leaves its partition, whose empty Final releases it: no recovery loads the station again.
+        wait_until(
+            lambda: node(bench, N1, f"/partition-of?entity={self.grid}")["partition"]
+            == 0,
+            30,
+            f"{name}: the station leaves partition {partition}",
+        )
+        if partition:
+            wait_until(
+                lambda: partition
+                not in {
+                    int(r["Partition"])
+                    for r in bench.cluster.get("/registry/partitions")
+                },
+                60,
+                f"{name}: partition {partition} is released",
+            )
+
+    def check(self, label: str, ok: bool, detail: str = "") -> bool:
+        self.bench.check(f"{self.name}: {label}", ok, detail)
+        return ok
+
+    def grant(self, target: str = N2) -> int:
+        grant = self.bench.cluster.post(
+            f"/registry/units/grant?unit={self.grid}&target={target}"
+        )["grant"]
+        wait_until(
+            lambda: units(self.bench, target, self.grid)["role"] == "shadow"
+            and units(self.bench, target, self.grid)["epoch"] == grant,
+            30,
+            f"{self.name}: {target} holds the shadow of grant {grant}",
+        )
+        # The owner's stream has a state acknowledged once the shadow exists; one more interval for a delta.
+        time.sleep(1.0)
+        return grant
+
+    def flip(self, source: str = N1) -> None:
+        node(self.bench, source, f"/unit-flip?unit={self.grid}", "POST")
+
+    def owner_is(self, name: str, timeout: float = 60, epoch_above: int = 0) -> dict:
+        """Waits until ``name`` simulates the station (role sim, a real grid that runs) and returns its state."""
+
+        def ready():
+            unit = units(self.bench, name, self.grid)
+            state = station(self.bench, name, self.grid)
+            if (
+                unit["role"] == "sim"
+                and unit["epoch"] > epoch_above
+                and state["present"]
+                and not state["ghost"]
+            ):
+                return state
+            return None
+
+        return wait_until(ready, timeout, f"{self.name}: {name} simulates the unit")
+
+    def owner_any(self, timeout: float = 120) -> str:
+        """Waits until the Registry's row has no grant and its owner simulates the station; returns the owner. After
+        a kill the shadow's query can beat the lease, so either node may end up with the unit.
+        """
+        owner = wait_until(
+            lambda: (r := row(self.bench, self.grid))["Grant"] is None
+            and r["Owner"]["Node"] in (N1, N2)
+            and units(self.bench, r["Owner"]["Node"], self.grid)["role"] == "sim"
+            and r["Owner"]["Node"],
+            timeout,
+            f"{self.name}: a node owns the unit again",
+        )
+        self.owner_is(owner, timeout=60)
+        return owner
+
+    def runs_on(self, name: str, above: int, timeout: float = 30) -> int:
+        return wait_until(
+            lambda: runs(station(self.bench, name, self.grid)) > above
+            and runs(station(self.bench, name, self.grid)),
+            timeout,
+            f"{self.name}: the station runs on {name}",
+        )
+
+    def finish(self, owner: str, floor: int, floor_name: str) -> None:
+        """The three promises of every case."""
+        histories = {
+            name: units(self.bench, name, self.grid)["history"] or []
+            for name in (N1, N2)
+        }
+        overlap = sim_overlap(histories, self.started_ms)
+        self.check(
+            "at most one simulating node (role histories)",
+            overlap is None,
+            json.dumps(overlap or histories),
+        )
+        states = {name: station(self.bench, name, self.grid) for name in (N1, N2)}
+        simulated = [
+            name
+            for name, state in states.items()
+            if state["present"] and not state["ghost"]
+        ]
+        self.check(
+            f"one simulated copy, on {owner}", simulated == [owner], json.dumps(states)
+        )
+        resumed = self.runs_on(owner, 0)
+        self.check(
+            f"no rollback past {floor_name}",
+            resumed >= floor,
+            f"runs {resumed} on {owner}, {floor_name} {floor}",
+        )
+        later = self.runs_on(owner, resumed)
+        self.check("simulated again", later > resumed, f"{resumed} -> {later}")
+        self.bench.record(f"{self.name}-histories", histories)
+
+
+def sim_overlap(histories: dict, since_ms: int):
+    """The first moment two nodes were both in role sim, from each node's role changes; None when there is none."""
+    intervals = {}
+    for name, history in histories.items():
+        spans, start = [], None
+        for entry in history:
+            if entry["role"] == "sim" and start is None:
+                start = entry["wallMs"]
+            elif entry["role"] != "sim" and start is not None:
+                spans.append((start, entry["wallMs"]))
+                start = None
+        if start is not None:
+            spans.append((start, 1 << 62))
+        intervals[name] = [(a, b) for a, b in spans if b > since_ms]
+    for a0, a1 in intervals[N1]:
+        for b0, b1 in intervals[N2]:
+            if max(a0, b0) < min(a1, b1):
+                return {"node-1": [a0, a1], "node-2": [b0, b1]}
+    return None
+
+
+def flips(bench, name: str) -> dict:
+    return node(bench, name, "/unit-flips")
+
+
+def last_runs(bench, name: str, grid: int) -> int:
+    return runs(station(bench, name, grid))
+
+
+# ---------------------------------------------------------------------------- cases
+
+
+def case_clean(bench, case: Case) -> None:
+    grant = case.grant()
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    case.owner_is(N2)
+    wait_until(
+        lambda: row(bench, case.grid)["Owner"]["Node"] == N2,
+        30,
+        "clean: the Registry commits the grant",
+    )
+    r = row(bench, case.grid)
+    case.check(
+        "the Registry's row moved to node-2 at the grant",
+        r["Epoch"] == grant and r["Grant"] is None,
+        json.dumps(r),
+    )
+    wait_until(
+        lambda: units(bench, N1, case.grid)["role"] == "ghost",
+        30,
+        "clean: node-1 drops its final state",
+    )
+    case.check("one announcement", flips(bench, N1)["attempts"] >= 1)
+    case.finish(N2, before, "the state before the announcement")
+
+
+def case_lost_announce(bench, case: Case) -> None:
+    case.grant()
+    attempts = flips(bench, N1)["attempts"]
+    fault(bench, N1, announce=1)
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    case.owner_is(N2)
+    case.check(
+        "the second announcement flipped", flips(bench, N1)["attempts"] - attempts == 2
+    )
+    case.finish(N2, before, "the state before the announcement")
+
+
+def case_lost_ack(bench, case: Case) -> None:
+    case.grant()
+    attempts = flips(bench, N1)["attempts"]
+    fault(bench, N2, ack=1)
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    case.owner_is(N2)
+    case.check(
+        "the second announcement flipped", flips(bench, N1)["attempts"] - attempts == 2
+    )
+    case.finish(N2, before, "the state before the announcement")
+
+
+def case_late_ack(bench, case: Case) -> None:
+    case.grant()
+    abandons = flips(bench, N1)["abandons"]
+    fault(bench, N2, ackDelayMs=1500)
+    case.flip()
+    wait_until(
+        lambda: flips(bench, N1)["abandons"] > abandons,
+        30,
+        "late-ack: the owner gives the grant back",
+    )
+    wait_until(
+        lambda: row(bench, case.grid)["Grant"] is None,
+        30,
+        "late-ack: the Registry clears the grant",
+    )
+    wait_until(
+        lambda: units(bench, N2, case.grid)["role"] == "ghost",
+        30,
+        "late-ack: node-2's shadow ends",
+    )
+    fault(bench, N2, ackDelayMs=0)
+    r = row(bench, case.grid)
+    case.check("node-1 keeps the unit", r["Owner"]["Node"] == N1, json.dumps(r))
+    case.finish(N1, 0, "nothing (node-1 never stopped)")
+
+
+def case_cut_before_t(bench, case: Case) -> None:
+    grant = case.grant()
+    fault(bench, N1, cut=1)
+    fault(bench, N2, cut=1)
+    case.flip()
+    # The owner can't announce without a current shadow; the shadow's stream goes silent and it asks the Registry,
+    # whose probe binds it to "not started": the owner keeps the unit at a new epoch and the grant ends.
+    wait_until(
+        lambda: row(bench, case.grid)["Grant"] is None,
+        60,
+        "cut-before-t: the grant ends",
+    )
+    wait_until(
+        lambda: units(bench, N2, case.grid)["role"] == "ghost",
+        30,
+        "cut-before-t: node-2's shadow ends",
+    )
+    clear_faults(bench)
+    r = row(bench, case.grid)
+    case.check(
+        "node-1 keeps the unit at a new epoch",
+        r["Owner"]["Node"] == N1 and r["Epoch"] > grant,
+        json.dumps(r),
+    )
+    case.check(
+        "node-2 promised not to start", units(bench, N2, case.grid)["refused"] >= grant
+    )
+    case.finish(N1, 0, "nothing (node-1 never stopped)")
+
+
+def case_cut_after_stop(bench, case: Case) -> None:
+    grant = case.grant()
+    fault(bench, N1, end=1000)
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    wait_until(
+        lambda: units(bench, N1, case.grid)["role"] == "stopped",
+        30,
+        "cut-after-stop: node-1 stops at T",
+    )
+    resumed = case.owner_is(N1, timeout=60, epoch_above=grant)
+    fault(bench, N1, end=0)
+    r = row(bench, case.grid)
+    case.check(
+        "node-1 owns it at a new epoch",
+        r["Owner"]["Node"] == N1 and r["Epoch"] > grant,
+        json.dumps(r),
+    )
+    case.check(
+        "node-2 promised not to start", units(bench, N2, case.grid)["refused"] >= grant
+    )
+    case.finish(N1, before, "the state before the announcement")
+
+
+def case_cut_before_started(bench, case: Case) -> None:
+    case.grant()
+    fault(bench, N2, started=1000)
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    case.owner_is(N2)
+    wait_until(
+        lambda: units(bench, N1, case.grid)["role"] == "ghost",
+        60,
+        "cut-before-started: node-1 drops its copy",
+    )
+    fault(bench, N2, started=0)
+    case.check(
+        "node-1 learned the start from the Registry", not flips(bench, N1)["stopped"]
+    )
+    case.finish(N2, before, "the state before the announcement")
+
+
+def case_two_flips(bench, case: Case) -> None:
+    case.grant(N2)
+    fault(bench, N1, messageDelayMs=2500)
+    fault(bench, N2, messageDelayMs=2500)
+    before = last_runs(bench, N1, case.grid)
+    case.flip(N1)
+    case.owner_is(N2)
+    wait_until(
+        lambda: row(bench, case.grid)["Owner"]["Node"] == N2,
+        60,
+        "two-flips: the first flip commits",
+    )
+    second = bench.cluster.post(f"/registry/units/grant?unit={case.grid}&target={N1}")[
+        "grant"
+    ]
+    wait_until(
+        lambda: units(bench, N1, case.grid)["role"] == "shadow"
+        and units(bench, N1, case.grid)["epoch"] == second,
+        60,
+        "two-flips: node-1 holds the shadow of the second grant",
+    )
+    time.sleep(1.0)
+    middle = last_runs(bench, N2, case.grid)
+    node(bench, N2, f"/unit-flip?unit={case.grid}", "POST")
+    case.owner_is(N1, epoch_above=second - 1)
+    clear_faults(bench)
+    wait_until(
+        lambda: row(bench, case.grid)["Owner"]["Node"] == N1,
+        60,
+        "two-flips: the second flip commits",
+    )
+    case.check(
+        "the first flip kept the count", middle >= before, f"{before} -> {middle}"
+    )
+    case.finish(N1, middle, "the state before the second announcement")
+
+
+def restart(bench, name: str) -> None:
+    bench.cluster.restart_node(name)
+
+    # wait_node_log can match "Game ready" in the killed process's game log: the test routes answer only in the new one.
+    def up():
+        try:
+            node(bench, name, "/unit-fault?announce=0", "POST")
+            return True
+        except Exception:
+            return False
+
+    wait_until(up, NODE_TIMEOUT, f"{name} answers again after the restart")
+
+
+def case_kill_presync(bench, case: Case) -> None:
+    case.grant()
+    before = last_runs(bench, N1, case.grid)
+    # One auto-save interval later the Registry holds a state at least this new.
+    time.sleep(2.5)
+    restart(bench, N1)
+    # The shadow's query and the lease race: the probe binds node-2 to "not started" while node-1's lease lasts, and
+    # the lost owner's unit then goes to the least loaded node; once the lease is over the grant's target takes it.
+    owner = case.owner_any()
+    case.finish(owner, before, "the state before the kill")
+
+
+def case_kill_after_t(bench, case: Case) -> None:
+    grant = case.grant()
+    fault(bench, N1, end=1000)
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    wait_until(
+        lambda: any(
+            s["unit"] == case.grid and s["saved"] for s in flips(bench, N1)["stopped"]
+        ),
+        30,
+        "kill-after-t: node-1 stopped and saved its final state",
+    )
+    restart(bench, N1)
+    owner = case.owner_any()
+    case.finish(owner, before, "the final state (saved before the kill)")
+
+
+def case_kill_target(bench, case: Case) -> None:
+    case.grant()
+    case.flip()
+    flipped = case.owner_is(N2)
+    wait_until(
+        lambda: units(bench, N1, case.grid)["role"] == "ghost",
+        30,
+        "kill-target: node-1 drops its copy",
+    )
+    final = runs(flipped)
+    restart(bench, N2)
+    case.owner_is(N1, timeout=120)
+    case.finish(N1, final, "the final state of the flip")
+
+
+def run(bench, selected: list[str]) -> None:
+    bench.start_cluster()
+    bench.record("config", bench.cluster.handover_config(CONFIG))
+    bench.cluster.post(
+        "/balance/cost-model?BalanceRiskTolerance=1000&ColocationEngageFraction=0.1"
+    )
+    for index, name in enumerate(selected, start=1):
+        print(f"--- case {name}", flush=True)
+        try:
+            case = Case(bench, name, index)
+            globals()["case_" + name.replace("-", "_")](bench, case)
+        except (
+            Exception
+        ) as exception:  # noqa: BLE001 - one case failing must not hide the others
+            bench.check(
+                f"{name}: ran to the end",
+                False,
+                f"{type(exception).__name__}: {exception}",
+            )
+        finally:
+            clear_faults(bench)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cases", default=",".join(CASES))
+    args = parser.parse_args()
+    selected = [name for name in args.cases.split(",") if name]
+    unknown = [name for name in selected if name not in CASES]
+    if unknown:
+        parser.error(f"unknown cases {unknown}")
+    os.environ.setdefault("CLUSTER_LEASE_TTL_SECONDS", LEASE_SECONDS)
+    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-flip")
+    results = bench_module.HOST.results / label
+    results.mkdir(parents=True, exist_ok=True)
+
+    def scenario(bench):
+        run(bench, selected)
+
+    scenario.regular_nodes = 2
+    outcome = bench_module.run_scenario(
+        scenario,
+        "P2-UNIT-FLIP",
+        "SE-2852: the flip of a unit at T and the recovery of a frozen unit",
+        "2",
+        results,
+    )
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
+    for item in outcome.checks:
+        print(
+            ("ok     " if item.passed else "FAILED ")
+            + item.label
+            + (f" - {item.detail}" if item.detail else "")
+        )
+    print("PASS" if outcome.passed else "FAIL")
+    return 0 if outcome.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
