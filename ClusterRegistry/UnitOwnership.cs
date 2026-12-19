@@ -686,7 +686,16 @@ internal sealed record UnitReport(
 
 /// <summary>SE-2881: where a simulated unit is (its grids' bounding sphere) and whether a player sits in it, as its owner
 /// measured it.</summary>
-internal sealed record UnitPlace(double X, double Y, double Z, double Radius, bool Aboard);
+/// <summary>SE-2881: where a simulated unit is and whether a player sits in it. SE-2899: Fast while the owner measures
+/// it over fast.enterMps (T-0292's rule for partition members).</summary>
+internal sealed record UnitPlace(
+    double X,
+    double Y,
+    double Z,
+    double Radius,
+    bool Aboard,
+    bool Fast = false
+);
 
 /// <summary>SE-2880: a parked owner's offer: the unload it parked for and the stamp of its saved final state.</summary>
 internal sealed record UnitOffer(long Unload, long Stamp);

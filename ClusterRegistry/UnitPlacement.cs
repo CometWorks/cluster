@@ -8,7 +8,8 @@ namespace ClusterRegistry;
 /// - a simulated unit is granted to the node of the nearest player when its owner has no player as near (the owners
 ///   flip what is granted, unless a player sits in the unit: SE-2861);
 /// - a simulated unit with no player within 1.5 x <c>unit.wakeMeters</c> for <c>unit.idleSeconds</c>, and nobody
-///   seated in it, is unloaded.
+///   seated in it, is unloaded;
+/// - SE-2899: a fast player (its partition fast, or riding a fast unit) counts for none of these until it slows down.
 ///
 /// Every decision is one the GhostFlip model lets placement make at any time (RegLoad, RegGrant, RegWithdraw,
 /// RegUnload); the Registry's guards keep each one safe whatever this pass decides.
@@ -59,6 +60,14 @@ internal sealed partial class DirectGateway
                 )
                     players.Add(new PlayerPlace(node.Node, partition));
         }
+        // SE-2899: a player passing by fast (a trade lane) wakes no unit and pulls none to its node until it slows down.
+        UnitPlace[] rides = registry
+            .Units()
+            .Select(row => registry.UnitPlaceOf(row.Unit))
+            .OfType<UnitPlace>()
+            .Where(place => place.Aboard && place.Fast)
+            .ToArray();
+        players.RemoveAll(player => FastPlayer(player, rides));
         var served = reports.Select(x => x.Node.Node).ToHashSet();
         foreach (UnitRow row in registry.Units())
         {
@@ -229,6 +238,36 @@ internal sealed partial class DirectGateway
             closest.Node,
             $"its player is {nearestGap:F0} m away, {row.Owner.Node}'s "
                 + (ownGap == double.MaxValue ? "none" : ownGap.ToString("F0") + " m")
+        );
+    }
+
+    /// <summary>SE-2899: the player's partition is fast, or the player rides a fast unit (a member of its partition
+    /// is inside the sphere of a fast unit with a player aboard).</summary>
+    internal static bool FastPlayer(PlayerPlace player, IReadOnlyList<UnitPlace> rides)
+    {
+        if (player.Partition.Fast)
+            return true;
+        if (rides.Count == 0)
+            return false;
+        IEnumerable<double[]> spheres = player.Partition.MemberSpheres is { Length: > 0 } members
+            ? members
+            :
+            [
+                [
+                    player.Partition.Sphere.X,
+                    player.Partition.Sphere.Y,
+                    player.Partition.Sphere.Z,
+                    0,
+                ],
+            ];
+        return spheres.Any(s =>
+            rides.Any(ride =>
+            {
+                double dx = s[0] - ride.X,
+                    dy = s[1] - ride.Y,
+                    dz = s[2] - ride.Z;
+                return Math.Sqrt(dx * dx + dy * dy + dz * dz) <= ride.Radius;
+            })
         );
     }
 
