@@ -100,7 +100,12 @@ back. It checks that node-1 applies the hits, that the block damage is equal on 
 (P2-NEAR-FIELD, SE-2854) is a benchmark, run alone: one area of ships on one node against the same area split over two
 nodes with mutual ghosts, flips of a drifting ship at three link delays, a ship closing on the other node's station at
 several speeds and trigger distances, and a turret shooting at a moving ghost. It prints a table per part and the
-proposed option defaults.
+proposed option defaults. `python Test/upgrade_rollback_scenario.py --main BUILD --ghosts BUILD` (P2-GHOST-UPGRADE, SE-2854)
+takes a world made on a build without ghost grids through a warm restart on the ghosts build, makes a unit, flips it and
+ghosts a ship there, then warm restarts on the first build again. Each BUILD folder holds that build's three cluster
+DLLs and its test plugin, which the rig swaps into the package (give it a package copy of its own). It checks that
+nothing is lost or doubled on the way up and that the rollback loads, serves and saved no ghost; it reports whether the
+unit's ship survives the rollback.
 
 The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
 `dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on
