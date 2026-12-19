@@ -408,6 +408,15 @@ Packaging also records `spaceEngineersVersion`, the game version (x.yyy.zzz, fro
 against. The plugins patch game code, so the release runs only on that game version.
 Quasar refuses guided setup on a Dedicated Server of another version.
 
+Release capability `steamLoginToken: 1` (SE-2104) declares the optional specification key
+`steamLoginTokenEnvironmentVariable`: the name of the Host environment variable that holds the cluster's Steam game
+server login token, a reference like the other credentials (needs `steamListen`). Only the process that runs the main
+Steam GameServer gets it, as `CLUSTER_STEAM_LOGIN_TOKEN` in its `secretEnvironment`: the Gateway host's `relay`
+(gateway-rs) with the external relay, the `gateway` with `gatewayRelay: internal`. A region relay and the nodes never
+get it ([EnvVars.md](EnvVars.md#steam-login-token)). Quasar.Host removes `QSR_MANAGED_*` variables from every child
+process, so a token kept under such a name reaches no other process. The Gateway reports the logon in
+`GET /admin/v1/status` (`steamLogon`, [AdminAPI.md](AdminAPI.md#steam-logon)).
+
 Release capability `storageService: 1` declares the shared storage service
 ([SharedStorage.md](SharedStorage.md), SE-2282). A specification with `storageListen`
 (`<address>:<port>` of the Gateway host inside `internalNetworks`) gets it: the Gateway host's
