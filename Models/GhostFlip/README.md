@@ -162,6 +162,9 @@ Where the code differs from the model:
   withdraw.
 - An offline unit's save also holds its offline profiles, and a load credits the interval offline (Concealment's
   compensation). The model has no simulated time while offline: `ver` does not move.
+- Placement (SE-2881, `ClusterRegistry/UnitPlacement.cs`) only takes the model's placement actions: `RegLoad`,
+  `RegGrant`, `RegWithdraw` and `RegUnload`, which the model lets happen at any time, so its rule needs no model of
+  its own.
 - `RegUnload` is placement's and has no fairness, like `RegWithdraw`. A grant drops a pending unload, so the owner
   never meets both; the model lets both exist and has the owner refuse to park in a flip.
 - A restarted node process registers under a new node epoch and counts as lost for the rows that name its old one,

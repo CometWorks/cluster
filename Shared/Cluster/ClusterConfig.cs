@@ -140,6 +140,11 @@ public static class ClusterConfig
         ["flip.attempts"] = "3",
         ["flip.queryMs"] = "5000",
         ["flip.auto"] = "false",
+        // SE-2881: the Gateway places units (load near players, follow the nearest player's node, unload when nobody
+        // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants.
+        ["unit.placement"] = "false",
+        ["unit.wakeMeters"] = "5000",
+        ["unit.idleSeconds"] = "120",
         ["release.closePerFrame"] = "0",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a

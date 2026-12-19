@@ -60,6 +60,7 @@ internal sealed partial class GatewayRegistry
             if (UnitNodeLost(row.Owner))
                 throw new RegistryConflictException($"the owner of unit {unit} is lost");
             row.Grant = new UnitGrant(to, row.Next);
+            _unitGrantedAt[unit] = DateTime.UtcNow;
             row.Next++;
             // Placement changed its mind: an unload not acted on yet is dropped (the owner refuses to park in a flip).
             row.Unload = 0;
@@ -256,6 +257,9 @@ internal sealed partial class GatewayRegistry
                 changed = true;
             }
         }
+        // SE-2881: placement's view of the unit, from its owner only; kept in memory, not in the store.
+        if (report.Place is { } place && row.Owner == from && row.Epoch == report.Epoch)
+            _unitPlaces[row.Unit] = (place, DateTime.UtcNow);
         // RegOnOffer (SE-2880): a parked owner whose final state is saved offers the unit.
         if (report.Offer is { } offer)
             changed |= OnOffer(row, from, report, offer, replies);
@@ -519,6 +523,40 @@ internal sealed partial class GatewayRegistry
 
     private void TouchUnit(UnitRow row) => _state.Units.Touch(row.Unit);
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        long,
+        (UnitPlace Place, DateTime At)
+    > _unitPlaces = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        long,
+        DateTime
+    > _unitGrantedAt = new();
+
+    /// <summary>SE-2881: the unit's place as its current owner last reported it, if within 10 s.</summary>
+    internal UnitPlace? UnitPlaceOf(long unit)
+    {
+        lock (_lock)
+            return
+                _unitPlaces.TryGetValue(unit, out var place)
+                && DateTime.UtcNow - place.At < TimeSpan.FromSeconds(10)
+                && _state.Units.TryGetValue(unit, out UnitRow? row)
+                && !row.Offline
+                ? place.Place
+                : null;
+    }
+
+    /// <summary>SE-2881: how long the unit's pending grant has been pending (since this Gateway process granted it).</summary>
+    internal TimeSpan? UnitGrantAge(long unit)
+    {
+        lock (_lock)
+        {
+            if (!_state.Units.TryGetValue(unit, out UnitRow? row) || row.Grant == null)
+                return null;
+            DateTime at = _unitGrantedAt.GetOrAdd(unit, DateTime.UtcNow);
+            return DateTime.UtcNow - at;
+        }
+    }
+
     /// <summary>SE-2880: the owner of an offline unit: no node.</summary>
     internal static readonly UnitNode OfflineOwner = new("", 0);
 }
@@ -622,7 +660,8 @@ internal sealed record UnitReport(
     bool Query = false,
     long Abandoned = 0,
     UnitAnswer? Answer = null,
-    UnitOffer? Offer = null
+    UnitOffer? Offer = null,
+    UnitPlace? Place = null
 )
 {
     public const string Sim = "sim";
@@ -632,6 +671,10 @@ internal sealed record UnitReport(
     /// <summary>SE-2880: an owner unloading the unit.</summary>
     public const string Parked = "parked";
 }
+
+/// <summary>SE-2881: where a simulated unit is (its grids' bounding sphere) and whether a player sits in it, as its owner
+/// measured it.</summary>
+internal sealed record UnitPlace(double X, double Y, double Z, double Radius, bool Aboard);
 
 /// <summary>SE-2880: a parked owner's offer: the unload it parked for and the stamp of its saved final state.</summary>
 internal sealed record UnitOffer(long Unload, long Stamp);
