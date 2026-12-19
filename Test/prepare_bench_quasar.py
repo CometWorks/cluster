@@ -112,6 +112,9 @@ def run(args) -> None:
     temporary.mkdir(exist_ok=True)
     for index in range(args.runs):
         destination = cluster / f"config-{index}"
+        if destination.exists():  # an earlier run's folder would make this run a replay check instead of a preparation
+            subprocess.run(["chmod", "-R", "u+w", str(destination)], check=True)
+            shutil.rmtree(destination)
         command = [
             str(args.host_binary),
             "deployment",
