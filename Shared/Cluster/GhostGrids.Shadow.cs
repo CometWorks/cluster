@@ -10,7 +10,11 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Sandbox.Definitions;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Cube;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.Library.Collections;
@@ -451,21 +455,253 @@ internal static partial class GhostGrids
     private static long m_unitSaves;
     private static long m_unitSaveBytes;
     private static long m_unitSaveErrors;
+    private static long m_unitSavesUnchanged;
+    private static long m_unitSavesDeferred;
 
-    /// <summary>Game thread: every <c>unit.saveSeconds</c> the owner writes each of its units' auto-save to the Registry.</summary>
+    /// <summary>SE-2893: game thread only. The periodic save state of each owned unit.</summary>
+    private sealed class UnitSaveState
+    {
+        public long DueMs;
+        public long SinceMs;
+        public long Epoch;
+        public UnitSnapshot Saved;
+    }
+
+    private static readonly Dictionary<long, UnitSaveState> UnitSaveStates = new();
+
+    /// <summary>SE-2893: when each unit's last kept save (periodic, stop or park) was written, any thread.</summary>
+    private static readonly ConcurrentDictionary<long, long> LastSavedMs = new();
+
+    /// <summary>SE-2893: the periodic auto-saves being written, at most <see cref="UnitSaveConcurrency"/>.</summary>
+    private static int m_periodicSaves;
+
+    /// <summary>SE-2893: one POST per owned unit at once tied up a thread pool thread each and flooded the Registry's
+    /// lock, so its heartbeats took seconds and leases lapsed. A few at a time keep up with hundreds of units.</summary>
+    private const int UnitSaveConcurrency = 4;
+
+    private static double m_saveTokens;
+    private static long m_saveByteTokens;
+    private static long m_lastSaveTickMs;
+    private static long m_nextSaveReportMs;
+    private static double m_oldestSaveAgeS;
+    private static double m_p95SaveAgeS;
+    private static int m_ownedUnits;
+
+    /// <summary>Game thread: SE-2893 periodic auto-saves. Each owned unit is looked at once per <c>unit.saveSeconds</c>
+    /// (its shortest save period). It is saved when it changed (<see cref="Changed"/>) since its last save at this
+    /// epoch, or that save is <c>unit.saveMaxSeconds</c> old, within the node's budget of
+    /// <c>unit.savesPerSecond</c> and <c>unit.saveBytesPerSecond</c>, a few at a time. A unit the budget defers is
+    /// looked at again on the next pass.</summary>
     private static void TickUnitSaves(long nowMs)
     {
         int seconds = ClusterConfig.GetInt("unit.saveSeconds");
         if (seconds <= 0 || nowMs < m_nextUnitSaveMs)
             return;
-        m_nextUnitSaveMs = nowMs + seconds * 1000L;
-        foreach ((long unit, _) in UnitService.Owned())
-            SaveUnitNow(unit);
+        m_nextUnitSaveMs = nowMs + 100;
+        double rate = Math.Max(0.1, ClusterConfig.GetInt("unit.savesPerSecond"));
+        long byteRate = Math.Max(1, ClusterConfig.GetLong("unit.saveBytesPerSecond"));
+        double elapsed = m_lastSaveTickMs == 0 ? 1 : (nowMs - m_lastSaveTickMs) / 1000.0;
+        m_lastSaveTickMs = nowMs;
+        m_saveTokens = Math.Min(Math.Max(1, rate), m_saveTokens + elapsed * rate);
+        long bytes = Interlocked.Read(ref m_saveByteTokens);
+        Interlocked.Add(
+            ref m_saveByteTokens,
+            Math.Min(byteRate, bytes + (long)(elapsed * byteRate)) - bytes
+        );
+        long maxMs = Math.Max(seconds, ClusterConfig.GetInt("unit.saveMaxSeconds")) * 1000L;
+        double moveMeters = Math.Max(0.1, ClusterConfig.GetInt("unit.saveMoveMeters"));
+
+        List<(long Unit, long Epoch)> owned = UnitService.Owned();
+        foreach ((long unit, long epoch) in owned)
+        {
+            if (!UnitSaveStates.TryGetValue(unit, out UnitSaveState state))
+                UnitSaveStates[unit] = state = new UnitSaveState { SinceMs = nowMs };
+            if (state.Epoch != epoch)
+            {
+                state.Epoch = epoch;
+                state.Saved = null;
+                state.DueMs = 0;
+            }
+            if (nowMs < state.DueMs)
+                continue;
+            long since = LastSavedMs.TryGetValue(unit, out long saved) ? saved : state.SinceMs;
+            UnitSnapshot snapshot = TakeSnapshot(unit);
+            if (
+                state.Saved != null
+                && !Changed(state.Saved, snapshot, moveMeters)
+                && nowMs - since < maxMs
+            )
+            {
+                state.DueMs = nowMs + seconds * 1000L;
+                Interlocked.Increment(ref m_unitSavesUnchanged);
+                continue;
+            }
+            if (
+                m_saveTokens < 1
+                || Interlocked.Read(ref m_saveByteTokens) <= 0
+                || Volatile.Read(ref m_periodicSaves) >= UnitSaveConcurrency
+            )
+            {
+                Interlocked.Increment(ref m_unitSavesDeferred);
+                break;
+            }
+            if (SaveUnitNow(unit, snapshot, state) == 0)
+                continue;
+            m_saveTokens -= 1;
+            state.DueMs = nowMs + seconds * 1000L;
+        }
+        if (UnitSaveStates.Count > owned.Count + 64)
+        {
+            HashSet<long> kept = owned.Select(x => x.Unit).ToHashSet();
+            foreach (long gone in UnitSaveStates.Keys.Where(x => !kept.Contains(x)).ToList())
+            {
+                UnitSaveStates.Remove(gone);
+                LastSavedMs.TryRemove(gone, out _);
+            }
+        }
+        if (nowMs >= m_nextSaveReportMs)
+        {
+            m_nextSaveReportMs = nowMs + 60_000;
+            ReportSaveAges(owned, nowMs);
+        }
+    }
+
+    /// <summary>Game thread: SE-2893 how long ago each owned unit was last saved, oldest and 95th percentile.</summary>
+    private static void ReportSaveAges(List<(long Unit, long Epoch)> owned, long nowMs)
+    {
+        double[] ages = owned
+            .Select(x =>
+                (
+                    nowMs
+                    - (
+                        LastSavedMs.TryGetValue(x.Unit, out long saved) ? saved
+                        : UnitSaveStates.TryGetValue(x.Unit, out UnitSaveState state)
+                            ? state.SinceMs
+                        : nowMs
+                    )
+                ) / 1000.0
+            )
+            .OrderBy(x => x)
+            .ToArray();
+        m_ownedUnits = ages.Length;
+        m_oldestSaveAgeS = ages.Length == 0 ? 0 : ages[^1];
+        m_p95SaveAgeS = ages.Length == 0 ? 0 : ages[(int)Math.Ceiling(ages.Length * 0.95) - 1];
+        if (ages.Length > 0)
+            Log(
+                "unit_saves owned="
+                    + ages.Length
+                    + " saves="
+                    + Interlocked.Read(ref m_unitSaves)
+                    + " unchanged="
+                    + Interlocked.Read(ref m_unitSavesUnchanged)
+                    + " deferred="
+                    + Interlocked.Read(ref m_unitSavesDeferred)
+                    + " errors="
+                    + Interlocked.Read(ref m_unitSaveErrors)
+                    + " oldestS="
+                    + m_oldestSaveAgeS.ToString("F0", CultureInfo.InvariantCulture)
+                    + " p95S="
+                    + m_p95SaveAgeS.ToString("F0", CultureInfo.InvariantCulture)
+            );
+    }
+
+    /// <summary>SE-2893: what a periodic save must not miss, as the unit was at its last save.</summary>
+    private sealed class UnitSnapshot
+    {
+        public readonly Dictionary<
+            long,
+            (int Blocks, long Integrity, VRageMath.Vector3D At)
+        > Grids = new();
+        public readonly Dictionary<MyDefinitionId, double> Items = new();
+        public double Power,
+            PowerCapacity,
+            Gas,
+            GasCapacity,
+            Volume;
+    }
+
+    /// <summary>Game thread: SE-2893 the unit's grids (blocks, integrity, position), stored energy and gas, and cargo
+    /// per item type.</summary>
+    private static UnitSnapshot TakeSnapshot(long unit)
+    {
+        var snapshot = new UnitSnapshot();
+        foreach (MyCubeGrid grid in UnitGrids(unit))
+        {
+            double integrity = 0;
+            foreach (MySlimBlock block in grid.GetBlocks())
+                integrity += block.Integrity;
+            snapshot.Grids[grid.EntityId] = (
+                grid.BlocksCount,
+                (long)integrity,
+                grid.PositionComp.GetPosition()
+            );
+            foreach (MyCubeBlock block in grid.GetFatBlocks())
+            {
+                for (int i = 0; i < block.InventoryCount; i++)
+                {
+                    MyInventory inventory = block.GetInventory(i);
+                    snapshot.Volume += (double)inventory.MaxVolume;
+                    foreach (MyPhysicalInventoryItem item in inventory.GetItems())
+                    {
+                        MyDefinitionId id = item.Content.GetId();
+                        snapshot.Items[id] =
+                            snapshot.Items.GetValueOrDefault(id) + (double)item.Amount;
+                    }
+                }
+                if (block is MyBatteryBlock battery)
+                {
+                    snapshot.Power += battery.CurrentStoredPower;
+                    snapshot.PowerCapacity += battery.MaxStoredPower;
+                }
+                else if (block is MyGasTank tank)
+                {
+                    snapshot.Gas += tank.FilledRatio * tank.Capacity;
+                    snapshot.GasCapacity += tank.Capacity;
+                }
+            }
+        }
+        return snapshot;
+    }
+
+    /// <summary>SE-2893: a change worth a save: a grid came or went, its block count or integrity (damage, building)
+    /// changed or it moved more than <paramref name="moveMeters"/>; stored energy or gas changed by more than 5 % of
+    /// capacity; an item type's amount changed by more than 5 % of itself or by more than 5 % of the cargo
+    /// capacity.</summary>
+    private static bool Changed(UnitSnapshot old, UnitSnapshot now, double moveMeters)
+    {
+        if (old.Grids.Count != now.Grids.Count)
+            return true;
+        foreach ((long id, var grid) in now.Grids)
+            if (
+                !old.Grids.TryGetValue(id, out var was)
+                || was.Blocks != grid.Blocks
+                || was.Integrity != grid.Integrity
+                || VRageMath.Vector3D.DistanceSquared(was.At, grid.At) > moveMeters * moveMeters
+            )
+                return true;
+        if (
+            Math.Abs(now.Power - old.Power) > 0.05 * Math.Max(old.PowerCapacity, now.PowerCapacity)
+            || Math.Abs(now.Gas - old.Gas) > 0.05 * Math.Max(old.GasCapacity, now.GasCapacity)
+        )
+            return true;
+        foreach (MyDefinitionId id in old.Items.Keys.Union(now.Items.Keys))
+        {
+            double was = old.Items.GetValueOrDefault(id),
+                amount = now.Items.GetValueOrDefault(id),
+                delta = Math.Abs(amount - was);
+            if (delta == 0)
+                continue;
+            float volume = MyDefinitionManager.Static.TryGetPhysicalItemDefinition(id)?.Volume ?? 0;
+            if (delta > 0.05 * was || delta * volume > 0.05 * Math.Max(old.Volume, now.Volume))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>Game thread: captures <paramref name="unit"/> as a save (the scripts' Save() runs) and writes it to the
-    /// Registry off the game thread. Returns the stamp, 0 when the unit is not here or a save of it is still out.</summary>
-    internal static long SaveUnitNow(long unit, Action<bool> done = null)
+    /// Registry off the game thread as a periodic save. Returns the stamp, 0 when the unit is not here or a save of it
+    /// is still out.</summary>
+    private static long SaveUnitNow(long unit, UnitSnapshot snapshot, UnitSaveState state)
     {
         if (!Saving.TryAdd(unit, true))
             return 0;
@@ -476,14 +712,36 @@ internal static partial class GhostGrids
             return 0;
         }
         long stamp = NextStamp();
-        WriteUnitSave(unit, builders, stamp, DateTime.UtcNow.Ticks, done);
+        long epoch = state.Epoch;
+        Interlocked.Increment(ref m_periodicSaves);
+        WriteUnitSave(
+            unit,
+            builders,
+            stamp,
+            DateTime.UtcNow.Ticks,
+            kept =>
+            {
+                if (kept)
+                    Pending.Enqueue(() =>
+                    {
+                        if (
+                            UnitSaveStates.TryGetValue(unit, out UnitSaveState now)
+                            && now.Epoch == epoch
+                        )
+                            now.Saved = snapshot;
+                    });
+            },
+            periodic: true
+        );
         return stamp;
     }
 
     /// <summary>Any thread: writes <paramref name="builders"/> as the unit's auto-save off the game thread. The caller
-    /// holds the unit's <see cref="Saving"/> entry, released when the write ends.</summary>
-    /// <summary>Writes the unit's auto-save. SE-2880: a parked unit's save also carries its offline profiles (appended
-    /// to the body, their length in <c>profiles</c>) and its bounding sphere, for the offline row.</summary>
+    /// holds the unit's <see cref="Saving"/> entry, released when the write ends. SE-2880: a parked unit's save also
+    /// carries its offline profiles (appended to the body, their length in <c>profiles</c>) and its bounding sphere, for
+    /// the offline row. SE-2893: the Registry commits a <paramref name="periodic"/> save with its next flush instead of
+    /// before answering; the stop and park saves, which the node acts on, stay durable on return. A periodic save's
+    /// bytes count against <c>unit.saveBytesPerSecond</c>.</summary>
     private static void WriteUnitSave(
         long unit,
         MyObjectBuilder_CubeGrid[] builders,
@@ -491,7 +749,8 @@ internal static partial class GhostGrids
         long wall,
         Action<bool> done,
         byte[] profiles = null,
-        VRageMath.BoundingSphereD? sphere = null
+        VRageMath.BoundingSphereD? sphere = null,
+        bool periodic = false
     )
     {
         Task.Run(() =>
@@ -504,6 +763,8 @@ internal static partial class GhostGrids
                         builders.Cast<MyObjectBuilder_EntityBase>().ToList()
                     )
                 );
+                if (periodic)
+                    Interlocked.Add(ref m_saveByteTokens, -body.Length);
                 string offline = "";
                 if (sphere is { } s)
                     offline =
@@ -541,6 +802,7 @@ internal static partial class GhostGrids
                             + wall.ToString(CultureInfo.InvariantCulture)
                             + "&grids="
                             + builders.Length.ToString(CultureInfo.InvariantCulture)
+                            + (periodic ? "&durable=0" : "")
                             + offline,
                         new ByteArrayContent(body)
                     )
@@ -550,6 +812,7 @@ internal static partial class GhostGrids
                 if (!response.IsSuccessStatusCode)
                     throw new InvalidOperationException((int)response.StatusCode + " " + answer);
                 kept = true;
+                LastSavedMs[unit] = Environment.TickCount64;
                 Interlocked.Increment(ref m_unitSaves);
                 Interlocked.Add(ref m_unitSaveBytes, body.Length);
             }
@@ -561,6 +824,8 @@ internal static partial class GhostGrids
             finally
             {
                 Saving.TryRemove(unit, out _);
+                if (periodic)
+                    Interlocked.Decrement(ref m_periodicSaves);
                 done?.Invoke(kept);
             }
         });
@@ -1058,6 +1323,12 @@ internal static partial class GhostGrids
             unitSaves = Interlocked.Read(ref m_unitSaves),
             unitSaveBytes = Interlocked.Read(ref m_unitSaveBytes),
             unitSaveErrors = Interlocked.Read(ref m_unitSaveErrors),
+            unitSavesUnchanged = Interlocked.Read(ref m_unitSavesUnchanged),
+            unitSavesDeferred = Interlocked.Read(ref m_unitSavesDeferred),
+            unitSavesInFlight = Volatile.Read(ref m_periodicSaves),
+            ownedUnits = m_ownedUnits,
+            oldestUnitSaveAgeS = m_oldestSaveAgeS,
+            p95UnitSaveAgeS = m_p95SaveAgeS,
         };
         if (reset)
         {
