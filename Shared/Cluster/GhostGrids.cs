@@ -718,6 +718,7 @@ internal static partial class GhostGrids
                 ClusterConfig.GetInt("ghost.feedMaxMs") * Stopwatch.Frequency / 1000
             );
             m_sourceSampled = ClusterConfig.GetLong("ghost.sampleGrid");
+            TrimPoseHistory(wall);
         }
         double errorMeters = m_errorMeters;
         double errorRadians = m_errorRadians;
@@ -740,6 +741,12 @@ internal static partial class GhostGrids
                 if (!measured.TryGetValue(grid, out GhostPose? current))
                 {
                     current = measured[grid] = Measure(grid, now, wall);
+                    if (current is GhostPose measuredPose)
+                        RecordPose(
+                            grid,
+                            wall,
+                            measuredPose.Predict(0, float.MaxValue, out _, out _)
+                        );
                     if (grid == sampled && current is GhostPose truth)
                         Sample(
                             TruthSamples,
