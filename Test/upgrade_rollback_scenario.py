@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -67,6 +68,15 @@ GHOST_CONFIG = {
     "flip.queryMs": "3000",
 }
 PREFAB = "Economy/Sales/Eco_Ship_TIon.sbc"
+# --world, --workshop, --plugins and --at (set in main()): another world than the package's example, its Workshop mods
+# linked into every data root, plugin folders the nodes run on top of the build's (a live node's), and where the
+# ships go.
+WORKSHOP: Path | None = None
+PLUGINS: list[Path] = []
+AT = (0.0, 0.0, 0.0)
+# With --world the world's own entities may churn between the legs (MES encounters spawn and despawn): only the rig's
+# ships and the ghost are checked strictly then, the rest is recorded.
+STRICT_WORLD = True
 SHIPS = [
     (0.0, 0.0, 600.0),
     (400.0, 0.0, 600.0),
@@ -92,11 +102,51 @@ def use(bench, build: Path, label: str) -> dict:
         shutil.copy2(source, package / folder / dll)
         digests[dll] = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
     bench.cluster.config.extra_plugins = {
-        "node": [build / "test-plugin/ClusterTestNode"],
+        "node": [build / "test-plugin/ClusterTestNode", *PLUGINS],
         "wa": [build / "test-plugin/ClusterTestWA"],
     }
     bench.record(f"build-{label}", {"folder": str(build), "sha256": digests})
     return digests
+
+
+def world_mods(bench) -> list[str]:
+    config = Path(bench.cluster.config.world_template) / "Sandbox_config.sbc"
+    text = config.read_text(encoding="utf-8-sig")
+    return [
+        mod
+        for mod in re.findall(r"<PublishedFileId>(\d+)</PublishedFileId>", text)
+        if mod != "0"
+    ]
+
+
+def stage_mods(bench) -> None:
+    """Links the world's Workshop mods into every process's current data root (round_trip_sweep.py's stage_mods)."""
+    if WORKSHOP is None:
+        return
+    mods = world_mods(bench)
+    sources = {
+        mod: next(
+            (f for f in (WORKSHOP / f"{mod}.sbm", WORKSHOP / mod) if f.is_dir()), None
+        )
+        for mod in mods
+    }
+    missing = [mod for mod, source in sources.items() if source is None]
+    if missing:
+        raise ClusterError(
+            f"Workshop items missing in {WORKSHOP}: {', '.join(missing)}"
+        )
+    config = bench.cluster.config
+    for spec in config.nodes:
+        folder = config.node_data(spec) / "Mods"
+        folder.mkdir(parents=True, exist_ok=True)
+        for mod in mods:
+            link = folder / f"{mod}.sbm"
+            if not link.exists():
+                link.symlink_to(sources[mod])
+
+
+def ship_at(offset) -> tuple[float, float, float]:
+    return (AT[0] + offset[0], AT[1] + offset[1], AT[2] + offset[2])
 
 
 def blueprint(bench) -> Path:
@@ -249,6 +299,7 @@ def warm_restart(bench, leg: str, result: dict, state: dict) -> None:
     for spec in config.nodes:
         shutil.rmtree(root / f"{spec.node_id}-data-{leg}", ignore_errors=True)
     config.node_data = lambda spec: root / f"{spec.node_id}-data-{leg}"
+    stage_mods(bench)
     _start_gateway(bench)
     lifecycle = bench.cluster.get("/registry/status").get("lifecycle") or {}
     bench.check(
@@ -281,32 +332,60 @@ def units(bench, name: str, grid: int) -> dict:
 
 
 def snapshot(bench) -> None:
-    """A fresh save of every owned partition, as the restart lanes take before their graceful shutdown."""
+    """A fresh save of every owned partition, as the restart lanes take before their graceful shutdown. A partition
+    may change owners meanwhile (the balancer co-locates the world's own grids): ask its owner again then.
+    """
     for row in _owners(bench):
-        partition, owner = row["Partition"], row.get("Node")
-        if owner not in (N1, N2):
+        partition = row["Partition"]
+        if row.get("Node") not in (N1, N2):
             continue
         before = _sequence(
             _newest(bench, f"/registry/saves/newest?partition={partition}")
         )
-        _retry_post(bench, owner, f"/save-capture?partition={partition}")
-        wait_until(
-            lambda: _sequence(
-                _newest(bench, f"/registry/saves/newest?partition={partition}")
+        for attempt in range(3):
+            owner = next(
+                (r.get("Node") for r in _owners(bench) if r["Partition"] == partition),
+                None,
             )
-            > before,
-            HANDOVER_TIMEOUT,
-            f"a fresh save of partition {partition}",
-        )
+            if owner not in (N1, N2):
+                break
+            _retry_post(bench, owner, f"/save-capture?partition={partition}")
+            try:
+                wait_until(
+                    lambda: _sequence(
+                        _newest(bench, f"/registry/saves/newest?partition={partition}")
+                    )
+                    > before,
+                    HANDOVER_TIMEOUT,
+                    f"a fresh save of partition {partition}",
+                )
+                break
+            except ClusterError:
+                if attempt == 2:
+                    raise
+
+
+def churn(bench, leg: str, lost: list[int], new: list[int]) -> None:
+    bench.record(f"churn-{leg}", {"lost": lost, "new": new})
+    print(
+        f"  {leg}: {len(lost)} entities of the main world gone, {len(new)} new",
+        flush=True,
+    )
 
 
 def leg_main(bench, main: Path) -> dict:
     use(bench, main, "main")
-    bench.start_cluster()
+    # bench.start_cluster() with the mods linked between the prepare and the start
+    bench.cluster.kill()
+    bench.cluster.prepare(wipe=True)
+    bench_module.hostenv.repoint_cached_assets()
+    stage_mods(bench)
+    bench.cluster.start()
+    bench.cluster.wait_ready(nodes=None, serving=True)
     bench.record("config-main", bench.cluster.handover_config(CONFIG))
     grids = {}
     for index, at in enumerate(SHIPS):
-        grids[index] = spawn(bench, N1, at, f"se2854-upgrade-{index}")
+        grids[index] = spawn(bench, N1, ship_at(at), f"se2854-upgrade-{index}")
     found = wait_present(
         bench,
         [g for gs in grids.values() for g in gs],
@@ -348,9 +427,15 @@ def leg_ghosts(bench, ghosts: Path, before: dict) -> dict:
         bench, everything, "ghosts: every entity of the main world is back"
     )
     lost = [entity for entity in everything if entity not in found]
+    ships = [g for gs in before["grids"].values() for g in gs]
+    churn(bench, "ghosts", lost, [e for e in found if e not in before["census"]])
     bench.check(
-        "ghosts: the upgrade loaded every entity of the main world",
-        not lost,
+        (
+            "ghosts: the upgrade loaded every entity of the main world"
+            if STRICT_WORLD
+            else "ghosts: the upgrade loaded the rig's ships"
+        ),
+        not (lost if STRICT_WORLD else [e for e in lost if e in ships]),
         f"lost {lost}",
     )
     doubled = {entity: owners for entity, owners in found.items() if len(owners) > 1}
@@ -463,8 +548,16 @@ def leg_rollback(bench, main: Path, before: dict, used: dict) -> None:
         bench, expected, "rollback: every entity outside the unit is back"
     )
     lost = [entity for entity in expected if entity not in found]
+    ships = [g for i, gs in before["grids"].items() if i != 0 for g in gs]
+    churn(bench, "rollback", lost, [e for e in found if e not in before["census"]])
     bench.check(
-        "rollback: main loaded every entity outside the unit", not lost, f"lost {lost}"
+        (
+            "rollback: main loaded every entity outside the unit"
+            if STRICT_WORLD
+            else "rollback: main loaded the rig's ships outside the unit"
+        ),
+        not (lost if STRICT_WORLD else [e for e in lost if e in ships]),
+        f"lost {lost}",
     )
     doubled = {entity: owners for entity, owners in found.items() if len(owners) > 1}
     bench.check(
@@ -473,7 +566,7 @@ def leg_rollback(bench, main: Path, before: dict, used: dict) -> None:
     extra = [entity for entity in found if entity not in before["census"]]
     bench.check(
         "rollback: no saved ghost came back as an entity",
-        used["ghost"] not in found and not extra,
+        used["ghost"] not in found and (not extra or not STRICT_WORLD),
         f"extra {extra}",
     )
     unit_back = [grid for grid in used["unitGrids"] if grid in found]
@@ -483,7 +576,7 @@ def leg_rollback(bench, main: Path, before: dict, used: dict) -> None:
         flush=True,
     )
     bench.cluster.handover_config(CONFIG)
-    fresh = spawn(bench, N1, (800.0, 0.0, 600.0), "se2854-upgrade-after")
+    fresh = spawn(bench, N1, ship_at((800.0, 0.0, 600.0)), "se2854-upgrade-after")
     after = wait_present(bench, fresh, "rollback: a new ship joins a partition", 120)
     bench.check(
         "rollback: main serves, a new ship joins a partition",
@@ -497,7 +590,32 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--main", type=Path, required=True)
     parser.add_argument("--ghosts", type=Path, required=True)
+    parser.add_argument(
+        "--world",
+        type=Path,
+        help="the world to start from (default: the package's example)",
+    )
+    parser.add_argument(
+        "--workshop",
+        type=Path,
+        help="the world's Workshop mods: <id>.sbm or <id> folders",
+    )
+    parser.add_argument(
+        "--plugins", type=Path, help="a folder of plugin folders the nodes run too"
+    )
+    parser.add_argument(
+        "--at", default="0,0,0", help="x,y,z the ships are placed around"
+    )
     args = parser.parse_args()
+    global WORKSHOP, PLUGINS, AT, STRICT_WORLD
+    STRICT_WORLD = args.world is None
+    WORKSHOP = args.workshop.resolve() if args.workshop else None
+    PLUGINS = (
+        sorted(p.resolve() for p in args.plugins.iterdir() if p.is_dir())
+        if args.plugins
+        else []
+    )
+    AT = tuple(float(v) for v in args.at.split(","))
     for build in (args.main, args.ghosts):
         missing = [
             name
@@ -522,6 +640,8 @@ def main() -> int:
         leg_rollback(bench, args.main.resolve(), before, used)
 
     scenario.regular_nodes = 2
+    if args.world:
+        scenario.world_template = args.world.resolve()
     outcome = bench_module.run_scenario(
         scenario,
         "P2-GHOST-UPGRADE",
