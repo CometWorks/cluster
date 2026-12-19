@@ -222,7 +222,7 @@ def registry_state(directory: Path) -> dict:
             if table in ("state", "ArchivedSaves", "ArchiveRetention"):
                 continue
             state[table] = {
-                key: json.loads(value) if value is not None else True
+                key: json.loads(value) if value else True
                 for key, value in db.execute(
                     f'SELECT k, v FROM "{table}" ORDER BY rowid'
                 )
