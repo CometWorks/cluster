@@ -871,7 +871,7 @@ internal static partial class GhostGrids
     private static List<MyCubeGrid> SleepingNeighbors(List<MyEntity> created)
     {
         List<MyCubeGrid> asleep = new List<MyCubeGrid>();
-        if (created.Count == 0 || !ClusterConfig.GetBool("unit.keepAsleep"))
+        if (created.Count == 0)
             return asleep;
         VRageMath.BoundingBoxD box = VRageMath.BoundingBoxD.CreateInvalid();
         foreach (MyEntity entity in created)

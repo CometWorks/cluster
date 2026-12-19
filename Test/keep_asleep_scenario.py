@@ -8,9 +8,10 @@ it. Then node-1 spawns a row of --pile one-block ships right under where the sta
 the station's bottom row, and puts them to sleep: a resting pile. The Registry loads the unit on node-1 again, from
 its parked save, into contact with the pile.
 
-PASS when, with unit.keepAsleep on, no pile body is awake 3 s after the load, the station itself sleeps again, and
-node-1 logged unit_keep_asleep for the unit with the whole pile as its neighbors. The run with the knob off is
-reported (how many pile bodies the load woke), not checked.
+PASS when, with unit.keepAsleep on, node-1 logged unit_keep_asleep for the unit with the whole pile as its neighbors,
+neither the pile nor the station is awake ten frames after the load, and both still sleep 3 s later. The run with the
+knob off is reported (how many pile bodies the load woke), not checked: Havok puts a pile at rest in zero gravity back
+to sleep on its own within seconds, so the cost of the wake is the frames in between.
 """
 
 from __future__ import annotations
@@ -110,21 +111,32 @@ def run(bench, pile: int) -> None:
         on["pileBefore"] == {"live": pile, "awake": 0},
         json.dumps(on["pileBefore"]),
     )
-    bench.check(
-        "no pile body is awake 3 s after the unit loaded into contact with it",
-        on["pileAfter"] == {"live": pile, "awake": 0},
-        f"on {json.dumps(on['pileAfter'])}, off {json.dumps(off['pileAfter'])}",
-    )
-    bench.check(
-        "the unit's station sleeps again",
-        on["station"] == {"live": 1, "awake": 0},
-        json.dumps(on["station"]),
-    )
-    logged = on["logged"][-1] if on["logged"] else ""
+    logged, before = fields(on), fields(off)
     bench.check(
         "node-1 logged unit_keep_asleep with the pile as neighbors",
-        f"neighbors={pile} " in logged and "resting=1 " in logged,
-        logged,
+        logged.get("neighbors") == str(pile) and logged.get("resting") == "1",
+        json.dumps(logged),
+    )
+    bench.check(
+        "ten frames after the load no pile body and not the station is awake",
+        logged.get("neighborsAwake10") == "0" and logged.get("awake10") == "0",
+        f"on {json.dumps(logged)}, off {json.dumps(before)}",
+    )
+    bench.check(
+        "3 s after the load the pile and the station sleep",
+        on["pileAfter"] == {"live": pile, "awake": 0}
+        and on["station"] == {"live": 1, "awake": 0},
+        f"pile {json.dumps(on['pileAfter'])}, station {json.dumps(on['station'])}",
+    )
+
+
+def fields(result: dict) -> dict:
+    """The unit_keep_asleep line's key=value pairs."""
+    line = result["logged"][-1] if result["logged"] else ""
+    return dict(
+        part.split("=", 1)
+        for part in line.split("unit_keep_asleep ", 1)[-1].split()
+        if "=" in part
     )
 
 
