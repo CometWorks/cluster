@@ -34,6 +34,10 @@ internal static class UnitService
     internal static bool IsUnitGrid(long entity) =>
         !UnitGridIds.IsEmpty && UnitGridIds.ContainsKey(entity);
 
+    /// <summary>Any thread (SE-2891): the unit <paramref name="entity"/> is a grid of, 0 for a partition member.</summary>
+    internal static long UnitOf(long entity) =>
+        !UnitGridIds.IsEmpty && UnitGridIds.TryGetValue(entity, out long unit) ? unit : 0;
+
     /// <summary>Game thread: the grids of <paramref name="unit"/> now, replacing what it had.</summary>
     internal static void SetUnitGrids(long unit, IEnumerable<long> grids)
     {

@@ -188,6 +188,42 @@ internal static partial class SelfTest
                     }
                 );
                 Assert(owner.Code == PluginResultCode.Success);
+                // SE-2891: a unit id resolves to the unit's owner at the unit epoch, and a fence on it validates
+                const long unitId = 72_057_600_000_000_001;
+                var unitOwner = new PluginRequest
+                {
+                    Plugin = "example",
+                    Action = "owner",
+                    Node = first.Node,
+                    Incarnation = first.Epoch,
+                    Target = new PluginTarget
+                    {
+                        Kind = PluginTargetKind.Partition,
+                        Partition = unitId,
+                    },
+                };
+                Assert(registry.PluginOperation(unitOwner).Code == PluginResultCode.Unavailable);
+                registry.CreateUnit(unitId, first.Node);
+                var unitFence = registry.PluginOperation(unitOwner);
+                Assert(
+                    unitFence.Code == PluginResultCode.Success
+                        && unitFence.Owner.Node == first.Node
+                        && unitFence.Owner.Generation == 1
+                );
+                Assert(
+                    registry
+                        .PluginOperation(
+                            new PluginRequest
+                            {
+                                Plugin = "example",
+                                Action = "validate",
+                                Node = first.Node,
+                                Incarnation = first.Epoch,
+                                Fence = unitFence.Owner,
+                            }
+                        )
+                        .Code == PluginResultCode.Success
+                );
                 var message = new PluginMessage
                 {
                     Id = Guid.NewGuid(),

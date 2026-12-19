@@ -1,6 +1,6 @@
 """SE-2852: the flip of a unit at wall time T and the recovery of a frozen unit, one case per GhostFlip scenario.
 
-    python Test/flip_scenario.py [--cases clean,lost-announce,...]   (Test/'s virtualenv, host.env done)
+    python Test/flip_scenario.py [--cases clean,lost-announce,...] [--credentials]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2, no client, timeouts in seconds (shadow.intervalMs 500, unit.saveSeconds 2, flip.leadMs 300,
 flip.attempts 2, flip.queryMs 3000, a 6 s Registry lease). Every case spawns a station of its own (ShadowTestHarness:
@@ -37,12 +37,16 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
                    unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
+--credentials (SE-2891) runs the nodes the way Quasar does: their control endpoints on this host's LAN address, where
+the peer routes want the join token, and checks that no node refused a ghost call for a missing credential.
+
 Prints a line per check and PASS or FAIL.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import sys
@@ -672,7 +676,51 @@ def case_placement_idle(bench, case: Case) -> None:
         )
 
 
-def run(bench, selected: list[str]) -> None:
+def credentialed(bench) -> None:
+    """SE-2891: node control on the LAN address with a join and an admin token, as a Quasar-managed cluster runs."""
+    from scenarios_admin import MANAGE_TOKEN, host_ip
+
+    ip = host_ip()
+    networks = f"127.0.0.0/8,{ip}/32"
+    join = base64.b64encode(bytes(32)).decode()
+    config = bench.cluster.config
+    # The harness presents this token on its own calls (the Gateway wants one on loopback too once it has it)
+    os.environ["CLUSTER_ADMIN_TOKEN"] = MANAGE_TOKEN
+    config.gateway_env.update(
+        {
+            "CLUSTER_JOIN_TOKEN_CURRENT": join,
+            "CLUSTER_ADMIN_TOKEN": MANAGE_TOKEN,
+            "CLUSTER_ALLOW_TEST_ACCEPT_ALL": "true",
+            "CLUSTER_INTERNAL_NETWORKS": networks,
+        }
+    )
+    config.node_env.update(
+        {
+            "CLUSTER_JOIN_TOKEN": join,
+            "CLUSTER_ADMIN_TOKEN": MANAGE_TOKEN,
+            "CLUSTER_INTERNAL_NETWORKS": networks,
+            "CLUSTER_CONTROL_BIND": ip,
+        }
+    )
+    for spec in config.nodes:
+        port = spec.control.rpartition(":")[2]
+        config.node_env_by_id.setdefault(spec.node_id, {})[
+            "CLUSTER_NODE_CONTROL_ENDPOINT"
+        ] = f"http://{ip}:{port}"
+
+
+def refused_ghost_calls(bench) -> int:
+    return sum(
+        log.read_text(errors="replace").count(
+            "control credential refused path=/cluster/ghost"
+        )
+        for log in bench.run_root.glob("node-*.log")
+    )
+
+
+def run(bench, selected: list[str], credentials: bool = False) -> None:
+    if credentials:
+        credentialed(bench)
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
     bench.cluster.post(
@@ -693,11 +741,19 @@ def run(bench, selected: list[str]) -> None:
             )
         finally:
             clear_faults(bench)
+    if credentials:
+        refused = refused_ghost_calls(bench)
+        bench.check(
+            "credentials: no node refused a ghost call for a missing credential",
+            refused == 0,
+            f"{refused} refusals",
+        )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cases", default=",".join(CASES))
+    parser.add_argument("--credentials", action="store_true")
     args = parser.parse_args()
     selected = [name for name in args.cases.split(",") if name]
     unknown = [name for name in selected if name not in CASES]
@@ -709,7 +765,7 @@ def main() -> int:
     results.mkdir(parents=True, exist_ok=True)
 
     def scenario(bench):
-        run(bench, selected)
+        run(bench, selected, args.credentials)
 
     scenario.regular_nodes = 2
     outcome = bench_module.run_scenario(
