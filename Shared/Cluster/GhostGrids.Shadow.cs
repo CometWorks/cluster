@@ -492,6 +492,9 @@ internal static partial class GhostGrids
     /// epoch, or that save is <c>unit.saveMaxSeconds</c> old, within the node's budget of
     /// <c>unit.savesPerSecond</c> and <c>unit.saveBytesPerSecond</c>, a few at a time. A unit the budget defers is
     /// looked at again on the next pass.</summary>
+    // SE-2893: the delay of a new owner's first periodic save of a unit.
+    private const long FirstSaveDelayMs = 5000;
+
     private static void TickUnitSaves(long nowMs)
     {
         int seconds = ClusterConfig.GetInt("unit.saveSeconds");
@@ -520,7 +523,9 @@ internal static partial class GhostGrids
             {
                 state.Epoch = epoch;
                 state.Saved = null;
-                state.DueMs = 0;
+                // A new owner just loaded the state it would save, and the Registry may not have recorded it as the
+                // owner yet: a save sent at once was refused (409) after many flips on the test cluster.
+                state.DueMs = nowMs + Math.Min(seconds * 1000L, FirstSaveDelayMs);
             }
             if (nowMs < state.DueMs)
                 continue;
