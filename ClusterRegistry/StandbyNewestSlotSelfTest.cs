@@ -7,7 +7,8 @@ internal static partial class SelfTest
     /// newest World Authority generation is promoted, because each slot keeps its own voxel journal and global saves.
     /// The other waits for it, and takes over only once <see cref="GatewayRegistry.NewestWorldAuthorityWait"/> has
     /// passed without it. Red before SE-2661: the first slot to ask was promoted, so on the nas rehearsal the stale slot
-    /// served and the Registry dropped 263 voxel journal entries.
+    /// served and the Registry dropped 263 voxel journal entries. During a swap the newest slot, the old World Authority
+    /// restarting, never takes the place of the standby the swap promotes.
     /// </summary>
     private static void TestStandbyNewestSlot()
     {
@@ -85,13 +86,32 @@ internal static partial class SelfTest
                 "the newest slot serves: " + fleet.Registry.WorldAuthority().Node
             );
             fleet.Tick(6); // the old standby process stops asking
-            Check(!fleet.Registry.StandbyPoll(Asks("wa-2")), "the other slot parks as the standby");
+            NodeJoinRequest parked = Asks("wa-2");
+            Check(!fleet.Registry.StandbyPoll(parked), "the other slot parks as the standby");
 
-            // The newest slot never comes back: the other one takes over after the wait.
+            // A swap onto the parked standby. The old World Authority is the newest slot, and its slot restarts to park
+            // as the standby again. If its new process asks before the swap promotes the standby, it must not take the
+            // standby's place: PromoteStandby would refuse and the swap would fail into recovery.
+            fleet.Registry.HoldStandby(true);
+            StopWorldAuthority(); // its Final is registered
+            Check(
+                Throws<RegistryBusyException>(() => fleet.Registry.StandbyPoll(Asks("wa-1"))),
+                "during a swap the restarted newest slot waits behind the standby the swap promotes"
+            );
+            fleet.Registry.PromoteStandby(parked.Node, parked.Instance);
+            fleet.Registry.HoldStandby(false);
+            Check(fleet.Registry.StandbyPoll(parked), "the swap promotes the parked standby");
+            Serve(parked);
+            Check(
+                fleet.Registry.WorldAuthority().Node == "wa-2",
+                "the standby serves after the swap: " + fleet.Registry.WorldAuthority().Node
+            );
+
+            // The newest slot, wa-2 since the swap, never comes back: the other one takes over after the wait.
             fleet.Tick(2);
             StopWorldAuthority();
             fleet.Restart();
-            NodeJoinRequest fallback = Asks("wa-2");
+            NodeJoinRequest fallback = Asks("wa-1");
             bool promoted = false;
             int waited = 0;
             for (; waited <= GatewayRegistry.NewestWorldAuthorityWait.TotalSeconds + 5; waited++)

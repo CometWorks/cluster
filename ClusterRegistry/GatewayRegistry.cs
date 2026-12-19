@@ -1026,8 +1026,14 @@ internal sealed partial class GatewayRegistry : IDisposable
                 _standby is { } other
                 && (other.Node != request.Node || other.Instance != request.Instance)
                 && now - other.Seen < StandbyFreshness
-                // SE-2661: the slot that wrote the newest generation takes the place of another waiting standby
-                && !(request.Node == newest && other.Node != newest && !other.Promote)
+                // SE-2661: the slot that wrote the newest generation takes the place of another waiting standby, but
+                // not during a swap, which promotes the standby it holds
+                && !(
+                    request.Node == newest
+                    && other.Node != newest
+                    && !other.Promote
+                    && !_standbyHeld
+                )
             )
                 throw new RegistryBusyException(
                     $"'{other.Node}' is already the standby World Authority"
