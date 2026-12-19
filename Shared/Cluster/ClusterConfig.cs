@@ -131,9 +131,9 @@ public static class ClusterConfig
         ["shadow.intervalMs"] = "1000",
         ["unit.saveSeconds"] = "30",
         // SE-2852, the flip of a unit (Docs/GhostGrids.md "The flip"): the owner announces a release this far ahead of
-        // the wall time T it stops at (at least one link delay), tries this many announcements before it gives the
-        // grant back, and a node holding a unit frozen (stopped without "started", a shadow without states or an end
-        // marker) asks the Registry after flip.queryMs. flip.auto flips every granted unit once its shadow holds a state
+        // the wall time T it stops at (at least the ack's round trip plus jitter), tries this many announcements before
+        // it gives the grant back, and a node holding a unit frozen (stopped without "started", a shadow without states
+        // or an end marker) asks the Registry after flip.queryMs. flip.auto flips every granted unit once its shadow holds a state
         // (benches); placement asks for each flip otherwise.
         // 500 covers a cross-region link (SE-2854: 110 ms one way, 35 ms jitter); inside a region 300 is enough.
         ["flip.leadMs"] = "500",

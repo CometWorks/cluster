@@ -57,7 +57,7 @@ public void Main(string argument, UpdateType updateSource) {
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Spawn(at, owner)));
             }
         );
-        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs= (SE-2852): drops to make on this node, a held
+        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs=&peerDelayMs= (SE-2852, SE-2854): drops to make on this node, a held
         // ack and a cut link to the other nodes; each one given replaces what it was.
         TestRoutes.Add(
             "POST",

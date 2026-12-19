@@ -106,10 +106,10 @@ ghosts a ship there, then warm restarts on the first build again. Each BUILD fol
 DLLs and its test plugin, which the rig swaps into the package (give it a package copy of its own). It checks that
 nothing is lost or doubled on the way up and that the rollback loads, serves and saved no ghost; it reports whether the
 unit's ship survives the rollback. `--world` starts it from another world instead of the package's example, such as a
-fresh Octahedron world from `build_world.py`, with `--workshop` (the world's Workshop mods, a `fetch_backup.py --mods`
+fresh Octahedron world from the worlds repo's `octahedron/build_world.py`, with `--workshop` (the world's Workshop mods, a `Tools/round-trip-sweep/fetch_backup.py --mods`
 mirror), `--plugins` (plugin folders the nodes also run) and `--at` (where the ships go). The world's own entities may
 come and go between the legs then (MES encounters), so only the rig's ships are checked strictly and the rest is
-recorded. `registry_upgrade_check.py --db registry.db --main BUILD --ghosts BUILD` takes a Registry database, such as
+recorded. `python Test/registry_upgrade_check.py --db registry.db --main BUILD --ghosts BUILD` takes a Registry database, such as
 a live backup's, through main, the ghosts build, main and the ghosts build again with the Gateway alone, and checks that
 no table is lost or changed beyond what a start on main changes by itself. Run it inside `unshare -rn` so the Gateway
 cannot reach the hosts the database names.
