@@ -163,20 +163,20 @@ Where the code differs from the model:
 
 Three nodes in every run. Constants in the order ticks, grants, attempts, losses, crashes; the
 switches are `probe`, `ResumeNewest`, `SaveAtStop` and `PreferPrevious` on unless named. On sirius
-(Linux, 2026-12-18), 6 workers and 8 GB heap for the `ci` runs.
+(Linux, 2026-12-19), `check.sh GhostFlip --all` with 8 workers and a 16 GB heap.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `Validated` | 2, 1, 2, 1, 1 | S1 to S4 hold | 45,391,439, 10,693,200 | 123 s |
-| `ValidatedLive` | 0, 1, 1, 1, 1 | L1 to L3 hold | 926,049, 257,400 | 43 s |
-| `PlanGrantee` | 2, 1, 2, 2, 1; `Arbiter = "grantee"`, the other switches off | S1 violated | 6,498, 2,465 | 1 s |
-| `PlanRow` | same; `Arbiter = "row"` | S1 violated | 620,408, 153,116 | 5 s |
-| `ResumeOwnCopy` | 2, 1, 2, 2, 1; `ResumeNewest = FALSE` | S4 violated | 2,569,809, 560,085 | 5 s |
-| `DropAtStart` | 2, 1, 2, 2, 1; `SaveAtStop = FALSE` | S4 violated | 1,487,159, 331,864 | 4 s |
-| `AnyNodeOnLoss` | 2, 1, 2, 2, 1; `PreferPrevious = FALSE` | S4 violated | 3,306,970, 715,774 | 6 s |
-| `ValidatedTwoLosses` (manual) | 2, 1, 2, 2, 1 | S1 to S4 hold | 310,078,663, 57,236,392 | 919 s (4 workers, 10 GB) |
-| `ValidatedTwoGrantsNoLoss` (manual) | 1, 2, 1, 0, 1 | S1 to S4 hold | 401,531,453, 105,446,744 | 686 s (10 workers, 16 GB) |
-| `ValidatedLiveTwoAttempts` (manual) | 1, 1, 2, 1, 1 | L1 to L3 hold | 21,369,393, 5,304,760 | 1891 s (4 workers, 10 GB) |
+| `Validated` | 2, 1, 2, 1, 1 | S1 to S4 hold | 60,633,705, 13,974,304 | 76 s |
+| `ValidatedLive` | 0, 1, 1, 1, 1 | L1 to L3 hold | 1,316,069, 359,184 | 30 s |
+| `PlanGrantee` | 2, 1, 2, 2, 1; `Arbiter = "grantee"`, the other switches off | S1 violated | 8,930, 3,343 | 1 s |
+| `PlanRow` | same; `Arbiter = "row"` | S1 violated | 574,609, 144,807 | 1 s |
+| `ResumeOwnCopy` | 2, 1, 2, 2, 1; `ResumeNewest = FALSE` | S4 violated | 2,785,086, 608,804 | 4 s |
+| `DropAtStart` | 2, 1, 2, 2, 1; `SaveAtStop = FALSE` | S4 violated | 1,802,408, 405,319 | 2 s |
+| `AnyNodeOnLoss` | 2, 1, 2, 2, 1; `PreferPrevious = FALSE` | S4 violated | 3,947,773, 847,961 | 4 s |
+| `ValidatedTwoLosses` (manual) | 2, 1, 2, 2, 1 | S1 to S4 hold | 392,337,049, 71,159,632 | 434 s |
+| `ValidatedTwoGrantsNoLoss` (manual) | 1, 2, 1, 0, 1 | S1 to S4 hold | 551,365,347, 146,367,016 | 1140 s |
+| `ValidatedLiveTwoAttempts` (manual) | 1, 1, 2, 1, 1 | L1 to L3 hold | 28,796,649, 6,982,408 | 911 s |
 
 Two grants with a lost message do not finish in an hour and have no configuration. Stopped by
 their time limit without a violation: 2, 2, 2, 1, 1 after 444 million distinct states (depth 26,
