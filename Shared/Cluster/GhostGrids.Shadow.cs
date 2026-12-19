@@ -844,7 +844,7 @@ internal static partial class GhostGrids
                         now.Saved = kept ? snapshot : null;
                 });
             },
-            periodic: true
+            periodicEpoch: epoch
         );
         return stamp;
     }
@@ -852,9 +852,10 @@ internal static partial class GhostGrids
     /// <summary>Any thread: writes <paramref name="builders"/> as the unit's auto-save off the game thread. The caller
     /// holds the unit's <see cref="Saving"/> entry, released when the write ends. SE-2880: a parked unit's save also
     /// carries its offline profiles (appended to the body, their length in <c>profiles</c>) and its bounding sphere, for
-    /// the offline row. SE-2893: the Registry commits a <paramref name="periodic"/> save with its next flush instead of
-    /// before answering; the stop and park saves, which the node acts on, stay durable on return. A periodic save's
-    /// bytes count against <c>unit.saveBytesPerSecond</c>.</summary>
+    /// the offline row. SE-2893: a periodic save (<paramref name="periodicEpoch"/> set, the epoch the node simulates the
+    /// unit at) is dropped once the node no longer simulates the unit at that epoch, the Registry commits it with its
+    /// next flush instead of before answering, and its bytes count against <c>unit.saveBytesPerSecond</c>. The stop
+    /// and park saves, which the node acts on, stay durable on return.</summary>
     private static void WriteUnitSave(
         long unit,
         MyObjectBuilder_CubeGrid[] builders,
@@ -863,9 +864,10 @@ internal static partial class GhostGrids
         Action<bool> done,
         byte[] profiles = null,
         VRageMath.BoundingSphereD? sphere = null,
-        bool periodic = false
+        long periodicEpoch = 0
     )
     {
+        bool periodic = periodicEpoch != 0;
         Task.Run(() =>
         {
             bool kept = false;
@@ -895,6 +897,9 @@ internal static partial class GhostGrids
                         "&profiles=" + profiles.Length.ToString(CultureInfo.InvariantCulture);
                     body = body.Concat(profiles).ToArray();
                 }
+                // SE-2893: a periodic save of a unit that flipped away meanwhile is not sent; the Registry would refuse it.
+                if (periodic && !UnitService.Simulates(unit, periodicEpoch))
+                    return;
                 string gateway = Environment
                     .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
                     ?.TrimEnd('/');
