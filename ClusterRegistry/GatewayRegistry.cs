@@ -1021,10 +1021,19 @@ internal sealed partial class GatewayRegistry : IDisposable
                 throw new RegistryConflictException(
                     $"'{request.Node}' is the World Authority, not a standby"
                 );
+            string? newest = NewestWorldAuthoritySlot();
             if (
                 _standby is { } other
                 && (other.Node != request.Node || other.Instance != request.Instance)
                 && now - other.Seen < StandbyFreshness
+                // SE-2661: the slot that wrote the newest generation takes the place of another waiting standby, but
+                // not during a swap, which promotes the standby it holds
+                && !(
+                    request.Node == newest
+                    && other.Node != newest
+                    && !other.Promote
+                    && !_standbyHeld
+                )
             )
                 throw new RegistryBusyException(
                     $"'{other.Node}' is already the standby World Authority"
@@ -1047,6 +1056,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 && !_standbyHeld
                 && !WorldAuthorityLive()
                 && !WorldAuthorityDraining()
+                && !WaitsForNewestWorldAuthority(request.Node, newest, now)
             )
             {
                 standby.Promote = true;
@@ -1058,6 +1068,55 @@ internal sealed partial class GatewayRegistry : IDisposable
             }
             return standby.Promote;
         }
+    }
+
+    /// <summary>SE-2661: how long a standby waits at a cold start for the World Authority slot that wrote the newest
+    /// generation. That slot parks before its world load, so it asks within seconds of its start; this covers the
+    /// Host's restart backoff of a crashed slot (7 + 12 + 21 + 41 s). After it, the other slot takes over.</summary>
+    internal static TimeSpan NewestWorldAuthorityWait = TimeSpan.FromSeconds(120);
+
+    // SE-2661: when a standby first waited for the newest slot, since no World Authority serves. Memory only.
+    private DateTimeOffset? _newestWaitSince;
+
+    /// <summary>
+    /// SE-2661: the planned World Authority slot whose row registered the newest World Authority generation, or null
+    /// without a managed deployment of two World Authority slots. Each slot keeps its own voxel journal and global
+    /// saves, so the other one would serve without the newest journal tail.
+    /// </summary>
+    private string? NewestWorldAuthoritySlot()
+    {
+        if (_state.ManagedDeployment is not { } deployment)
+            return null;
+        string[] slots = deployment
+            .Slots.Where(slot => slot.Role == NodeRole.WA)
+            .Select(slot => slot.Node)
+            .ToArray();
+        if (slots.Length < 2)
+            return null;
+        NodeRegistration? newest = null;
+        foreach (string slot in slots)
+            if (
+                _state.Nodes.TryGetValue(slot, out NodeRegistration? row)
+                && row.AuthorityGeneration > (newest?.AuthorityGeneration ?? 0)
+            )
+                newest = row;
+        return newest?.Node;
+    }
+
+    /// <summary>SE-2661: a standby other than the newest slot waits for it, up to <see cref="NewestWorldAuthorityWait"/>.</summary>
+    private bool WaitsForNewestWorldAuthority(string node, string? newest, DateTimeOffset now)
+    {
+        if (newest is null || newest == node)
+            return false;
+        _newestWaitSince ??= now;
+        if (now - _newestWaitSince.Value < NewestWorldAuthorityWait)
+            return true;
+        Emit(
+            "wa.standby.newest-missing",
+            node,
+            new Dictionary<string, string> { ["newest"] = newest }
+        );
+        return false;
     }
 
     /// <summary>SE-2155: the cluster stops, so a waiting standby World Authority ends instead of asking again.</summary>
@@ -1156,6 +1215,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 // SE-2096: a promoted standby is the World Authority now, and no longer the standby.
                 if (_standby?.Node == node)
                     _standby = null;
+                _newestWaitSince = null;
                 authorityGeneration = ++_state.WorldAuthority.Generation;
                 _state.WorldAuthority.Node = node;
                 _state.WorldAuthority.Epoch = epoch;
@@ -4712,9 +4772,38 @@ internal sealed partial class GatewayRegistry : IDisposable
                     throw new RegistryConflictException(
                         $"Voxel journal watermark for {watermark.StorageName} cannot move backward"
                     );
+                // SE-2661: from another World Authority slot the entries above the new tail are in that slot's data dir
+                // only, so they are lost. Refusing would not bring them back and would stall the storage (SE-2123);
+                // the warning and event make the loss visible instead.
+                bool otherSlot = old.Node != node;
                 Console.WriteLine(
-                    $"Voxel journal watermark for {watermark.StorageName} moves back from {old.BaseVersion}/{old.TailSeq} (World Authority generation {old.AuthorityGeneration}) to {watermark.BaseVersion}/{watermark.TailSeq} (generation {authorityGeneration})"
+                    (otherSlot ? "WARNING: " : "")
+                        + $"Voxel journal watermark for {watermark.StorageName} moves back from {old.BaseVersion}/{old.TailSeq} (World Authority generation {old.AuthorityGeneration}"
+                        + (otherSlot ? $", slot {old.Node}" : "")
+                        + $") to {watermark.BaseVersion}/{watermark.TailSeq} (generation {authorityGeneration}"
+                        + (
+                            otherSlot
+                                ? $", slot {node}; the other slot's journal tail is dropped"
+                                : ""
+                        )
+                        + ")"
                 );
+                if (otherSlot)
+                    Emit(
+                        "voxel.journal.dropped",
+                        watermark.StorageName,
+                        new Dictionary<string, string>
+                        {
+                            ["from"] = old.Node,
+                            ["to"] = node,
+                            ["oldTail"] = old.TailSeq.ToString(
+                                System.Globalization.CultureInfo.InvariantCulture
+                            ),
+                            ["newTail"] = watermark.TailSeq.ToString(
+                                System.Globalization.CultureInfo.InvariantCulture
+                            ),
+                        }
+                    );
             }
             if (
                 old is { AuthorityGeneration: var generation }
@@ -5088,6 +5177,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                                 && item.LocationHolders.Values.Where(GlobalHolderUsable)
                                     .Distinct()
                                     .Count() < 2
+                                // SE-2660: only a global this node can copy, so one without a source holds up no other
+                                && GlobalSources(item, node).Length > 0
                     )
                 )
                 .OrderByDescending(item => item.SaveId.Generation)
@@ -5098,13 +5189,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             HolderSource[] globalSources =
                 _hostStore && HeldByHost(global.LocationHolders)
                     ? HostGlobalSources(global)
-                    : global
-                        .LocationHolders.Values.Distinct()
-                        .Where(holder =>
-                            GlobalHolderUsable(holder) && global.HolderEndpoints.ContainsKey(holder)
-                        )
-                        .Select(holder => new HolderSource(holder, global.HolderEndpoints[holder]))
-                        .ToArray();
+                    : GlobalSources(global, node);
             if (globalSources.Length == 0)
                 return [];
             _globalBudget.Spend(global.SizeBytes);
@@ -5124,6 +5209,46 @@ internal sealed partial class GatewayRegistry : IDisposable
             ];
         }
     }
+
+    /// <summary>
+    /// Where <paramref name="node"/> can copy a global save from: each usable holder's endpoint. SE-2660: a parked World
+    /// Authority slot (its row Empty or Dead with its lease lapsed, while a standby or between starts) has no process
+    /// that serves files, and its row keeps the endpoints of its last registration. Its catalogued file is offered to
+    /// a node on the same host instead, which reads it from disk; a node on another host gets no source from it.
+    /// </summary>
+    private HolderSource[] GlobalSources(GlobalSaveRegistration global, string node)
+    {
+        var sources = new List<HolderSource>();
+        foreach (var (location, holder) in global.LocationHolders)
+        {
+            if (!GlobalHolderUsable(holder) || sources.Any(source => source.Holder == holder))
+                continue;
+            if (ParkedWorldAuthority(holder) is { } parked)
+            {
+                if (
+                    _state.Nodes.TryGetValue(node, out NodeRegistration? requester)
+                    && string.Equals(
+                        HostKey(parked),
+                        HostKey(requester),
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+                    sources.Add(new HolderSource(holder, string.Empty, Location: location));
+            }
+            else if (global.HolderEndpoints.TryGetValue(holder, out string? endpoint))
+                sources.Add(new HolderSource(holder, endpoint));
+        }
+        return [.. sources];
+    }
+
+    /// <summary>SE-2660: the row of a World Authority slot with no live process behind it, else null.</summary>
+    private NodeRegistration? ParkedWorldAuthority(string holder) =>
+        _state.Nodes.TryGetValue(holder, out NodeRegistration? row)
+        && row.Role == NodeRole.WA
+        && row.State is NodeState.Empty or NodeState.Dead
+        && row.LeaseExpires <= _clock()
+            ? row
+            : null;
 
     private (
         int Globals,
@@ -10438,7 +10563,9 @@ internal sealed record DeleteDirective(
 );
 
 /// <summary>A replica source. <see cref="Proxy"/> set: the holder is gone and <see cref="Endpoint"/> is the proxy's, which serves
-/// exactly <see cref="Location"/> under a grant naming the proxy and that location (T-0323).</summary>
+/// exactly <see cref="Location"/> under a grant naming the proxy and that location (T-0323). <see cref="Location"/> without
+/// a proxy, for a global save only: the holder is a parked World Authority slot on the asking node's host, which reads
+/// that file from disk; <see cref="Endpoint"/> is empty (SE-2660).</summary>
 internal sealed record HolderSource(
     string Holder,
     string Endpoint,

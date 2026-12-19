@@ -17,7 +17,10 @@ it. A standby that has not asked for 5 s is gone.
 
 The standby is also the failover: when no World Authority is left (none registered yet, or its lease
 lapsed), it is promoted at its next poll. Not while the World Authority drains (Closed, writing its
-Final) and not while a swap runs, which promotes it itself once the Final is safe.
+Final) and not while a swap runs, which promotes it itself once the Final is safe. With two managed World
+Authority slots, a standby in the slot without the newest generation waits up to 120 s for the other slot
+first, and that slot takes its place when it asks, except during a swap (SE-2661,
+[ManagedDeployment.md](ManagedDeployment.md) "Standby World Authority").
 
 ## The swap
 
@@ -66,9 +69,9 @@ staged; `POST /admin/v1/roll/confirm` restarts the standby on the new build.
 
 A managed deployment gets the standby as a second World Authority slot
 ([ManagedDeployment.md](ManagedDeployment.md) "Standby World Authority"); Quasar stages it with
-`standby-world-authority-preparation`. Both slots start as standbys and the first one is promoted. A roll
-restarts the parked standby on the candidate, so the swap moves the World Authority onto the candidate, and
-the old slot comes back as the standby on the deployment's revision. A stopping cluster answers the standby's
+`standby-world-authority-preparation`. Both slots start as standbys and the one with the newest generation is
+promoted. A roll restarts the parked standby on the candidate, so the swap moves the World Authority onto
+the candidate, and the old slot comes back as the standby on the deployment's revision. A stopping cluster answers the standby's
 poll with `Stop`, so it ends with exit code 0 instead of a refusal.
 
 ## Test

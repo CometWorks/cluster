@@ -156,9 +156,13 @@ configuration, holds nothing and runs dormant (4 Hz) until it is needed.
 
 The inventory may hold a second World Authority slot, the warm standby of
 [WorldAuthoritySwap.md](WorldAuthoritySwap.md). `prepare` then starts both World Authority slots with
-`CLUSTER_WA_STANDBY=1`: both park before they register, the first one to ask is promoted because no World Authority
-serves yet, and the other one waits. A failover or a swap moves the World Authority to whichever slot holds the
-standby, so neither slot is the World Authority for good. The cluster serves once every regular slot and one World
+`CLUSTER_WA_STANDBY=1`: both park before they register. Each slot keeps its own voxel journal and global saves, so
+when no World Authority serves, the slot that registered the newest World Authority generation is promoted and the
+other one waits for it (SE-2661). If that slot doesn't ask within 120 s, the other one is promoted and the Registry
+emits `wa.standby.newest-missing`. After a crash this brings the World Authority's own slot back. A swap moves the
+World Authority to the slot that holds the standby, so neither slot is the World Authority for good. A parked slot
+serves no files: a node on its host copies the parked slot's global saves from disk, and a node on another host
+copies them from other holders only (SE-2660). The cluster serves once every regular slot and one World
 Authority slot serve; the standby never registers until it is promoted. A third World Authority slot is refused.
 
 While parked, the standby's receipt (below) has epoch 0 and `standby: true`, and Host keeps the process past its
