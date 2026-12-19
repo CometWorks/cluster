@@ -4,14 +4,14 @@ using System.Linq;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.EntityComponents;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
-using VRage.Network;
-using VRage.Game.Components;
-using Sandbox.Game.EntityComponents;
 using Sandbox.ModAPI;
+using VRage.Game.Components;
 using VRage.Game.ModAPI;
 using VRage.ModAPI;
+using VRage.Network;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -65,7 +65,9 @@ internal static partial class AdminSafeZones
             && MyEntities.TryGetEntityById(lobby.Grid, out MyCubeGrid found)
             && !found.MarkedForClose
             && !ClusterRuntime.IsFrozen(found.EntityId)
-            && ClusterControlServer.OwnedGeneration(ClusterControlServer.StandingPartitionOfEntity(found.EntityId)) != 0
+            && ClusterControlServer.OwnedGeneration(
+                ClusterControlServer.StandingPartitionOfEntity(found.EntityId)
+            ) != 0
         )
             grid = found;
         if (grid != s_spawnGrid)
@@ -91,10 +93,14 @@ internal static partial class AdminSafeZones
 
     /// <summary>The selection for a station's respawn blocks, also answered when the lobby is set.</summary>
     internal static LobbySpawnState EvaluateLobbySpawn(MyCubeGrid grid) =>
-        EvaluateLobbySpawn(grid.GetFatBlocks().OfType<MyTerminalBlock>().Where(block => RespawnOf(block) != null));
+        EvaluateLobbySpawn(
+            grid.GetFatBlocks().OfType<MyTerminalBlock>().Where(block => RespawnOf(block) != null)
+        );
 
     private static LobbySpawnState EvaluateLobbySpawn(IEnumerable<MyTerminalBlock> blocks) =>
-        LobbySpawnPolicy.Select(blocks.Where(block => !block.MarkedForClose).Select(DescribeSpawnBlock));
+        LobbySpawnPolicy.Select(
+            blocks.Where(block => !block.MarkedForClose).Select(DescribeSpawnBlock)
+        );
 
     private static LobbySpawnBlockState DescribeSpawnBlock(MyTerminalBlock block)
     {
@@ -149,7 +155,11 @@ internal static partial class AdminSafeZones
 
     private static void WatchSpawnBlock(MyCubeBlock block)
     {
-        if (block is not MyTerminalBlock terminal || RespawnOf(block) == null || !s_spawnBlocks.Add(terminal))
+        if (
+            block is not MyTerminalBlock terminal
+            || RespawnOf(block) == null
+            || !s_spawnBlocks.Add(terminal)
+        )
             return;
         ((IMyCubeBlock)terminal).IsWorkingChanged += SpawnBlockWorkingChanged;
         ((IMyTerminalBlock)terminal).CustomDataChanged += SpawnBlockTextChanged;
@@ -165,10 +175,13 @@ internal static partial class AdminSafeZones
     }
 
     // One instance each, so unsubscribing removes exactly what was added.
-    private static readonly Action<IMySlimBlock> SpawnBlockAdded = slim => WatchSpawnBlock(slim?.FatBlock as MyCubeBlock);
+    private static readonly Action<IMySlimBlock> SpawnBlockAdded = slim =>
+        WatchSpawnBlock(slim?.FatBlock as MyCubeBlock);
     private static readonly Action<IMySlimBlock> SpawnBlockRemoved = OnSpawnBlockRemoved;
-    private static readonly Action<IMyCubeBlock> SpawnBlockWorkingChanged = _ => s_spawnDirty = true;
-    private static readonly Action<IMyTerminalBlock> SpawnBlockTextChanged = _ => s_spawnDirty = true;
+    private static readonly Action<IMyCubeBlock> SpawnBlockWorkingChanged = _ =>
+        s_spawnDirty = true;
+    private static readonly Action<IMyTerminalBlock> SpawnBlockTextChanged = _ =>
+        s_spawnDirty = true;
     private static readonly Action<IMyEntity> SpawnGridClosing = grid =>
     {
         if (ReferenceEquals(grid, s_spawnGrid))

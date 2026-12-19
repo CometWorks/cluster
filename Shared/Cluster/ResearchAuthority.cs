@@ -51,7 +51,8 @@ internal static class ResearchAuthority
     public static void Install()
     {
         MySessionComponentResearchSeams.ClusterUnlocked = Unlocked;
-        MySessionComponentResearchSeams.ClusterReset = identity => Forward("reset|" + identity, identity);
+        MySessionComponentResearchSeams.ClusterReset = identity =>
+            Forward("reset|" + identity, identity);
         MySessionComponentResearchSeams.ClusterLocked = (identity, id) =>
             Forward("lock|" + identity + "|" + (MyDefinitionId)id, identity, id);
         MySessionComponentResearchSeams.ClusterResetAll = () => Forward("resetall", null);
@@ -118,7 +119,9 @@ internal static class ResearchAuthority
             "\n",
             batch
                 .GroupBy(x => x.Item1)
-                .Select(g => "add|" + g.Key + "|" + string.Join(";", g.Select(x => x.Item2.ToString())))
+                .Select(g =>
+                    "add|" + g.Key + "|" + string.Join(";", g.Select(x => x.Item2.ToString()))
+                )
         );
         if (GlobalStateChannel.SendRequest(Subsystem, payload))
         {
@@ -176,7 +179,9 @@ internal static class ResearchAuthority
                 ids.Clear();
             else
                 ids.Remove(id.Value);
-            m_unsent.RemoveWhere(x => x.Item1 == identity.Value && (id == null || x.Item2 == id.Value));
+            m_unsent.RemoveWhere(x =>
+                x.Item1 == identity.Value && (id == null || x.Item2 == id.Value)
+            );
         }
         GlobalStateChannel.SendRequest(Subsystem, payload);
     }
@@ -221,7 +226,9 @@ internal static class ResearchAuthority
                 wanted.TryGetValue(identity, out var keep);
                 m_unconfirmed.TryGetValue(identity, out var mine);
                 var drop = local
-                    .Where(id => (keep == null || !keep.Contains(id)) && (mine == null || !mine.Contains(id)))
+                    .Where(id =>
+                        (keep == null || !keep.Contains(id)) && (mine == null || !mine.Contains(id))
+                    )
                     .ToList();
                 if (drop.Count == 0)
                     continue;
@@ -234,7 +241,12 @@ internal static class ResearchAuthority
         {
             m_applying = false;
         }
-        foreach (long identity in m_unconfirmed.Where(x => x.Value.Count == 0).Select(x => x.Key).ToList())
+        foreach (
+            long identity in m_unconfirmed
+                .Where(x => x.Value.Count == 0)
+                .Select(x => x.Key)
+                .ToList()
+        )
             m_unconfirmed.Remove(identity);
         if (added > 0 || removed > 0)
             Log("applied added=" + added + " removed=" + removed + " identities=" + wanted.Count);
@@ -270,7 +282,12 @@ internal static class ResearchAuthority
             }
             if (
                 parts.Length < 2
-                || !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out long identity)
+                || !long.TryParse(
+                    parts[1],
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out long identity
+                )
             )
                 continue;
             switch (parts[0])
@@ -314,7 +331,12 @@ internal static class ResearchAuthority
         foreach (var (identity, ids) in research.Where(x => x.Value.Count > 0).OrderBy(x => x.Key))
             text.Append(identity.ToString(CultureInfo.InvariantCulture))
                 .Append('=')
-                .Append(string.Join(";", ids.Select(id => id.ToString()).OrderBy(x => x, StringComparer.Ordinal)))
+                .Append(
+                    string.Join(
+                        ";",
+                        ids.Select(id => id.ToString()).OrderBy(x => x, StringComparer.Ordinal)
+                    )
+                )
                 .Append('\n');
         return text.ToString();
     }
@@ -327,7 +349,12 @@ internal static class ResearchAuthority
             int split = line.IndexOf('=');
             if (
                 split <= 0
-                || !long.TryParse(line.Substring(0, split), NumberStyles.Integer, CultureInfo.InvariantCulture, out long identity)
+                || !long.TryParse(
+                    line.Substring(0, split),
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out long identity
+                )
             )
                 continue;
             var ids = new HashSet<MyDefinitionId>();

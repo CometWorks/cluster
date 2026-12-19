@@ -1138,7 +1138,10 @@ public static class MyFactionCollectionPatch
         var snapshot = FactionAuthorityCodec.ReadSnapshot(payload);
         var before = factions.GetObjectBuilder();
         EconomyStations.KeepLocalBuilds(snapshot);
-        if (FactionAuthorityCodec.WriteSnapshot(before) == FactionAuthorityCodec.WriteSnapshot(snapshot))
+        if (
+            FactionAuthorityCodec.WriteSnapshot(before)
+            == FactionAuthorityCodec.WriteSnapshot(snapshot)
+        )
             return;
         ReplaceLocally(factions, snapshot);
         int added = 0,

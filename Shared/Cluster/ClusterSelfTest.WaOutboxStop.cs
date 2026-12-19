@@ -24,7 +24,10 @@ internal static partial class ClusterSelfTest
                 throw new InvalidOperationException("wa-outbox-stop: " + message);
         }
         const string Subsystem = "self-test-wa-outbox";
-        string directory = Path.Combine(Path.GetTempPath(), "wa-outbox-" + Guid.NewGuid().ToString("N"));
+        string directory = Path.Combine(
+            Path.GetTempPath(),
+            "wa-outbox-" + Guid.NewGuid().ToString("N")
+        );
         string journal = Path.Combine(directory, "wa-outbox.jsonl");
         string previous = WaOutbox.ResetForTest(journal);
         var applied = new Dictionary<Guid, int>();
@@ -60,12 +63,22 @@ internal static partial class ClusterSelfTest
             Guid[] journaled = File.Exists(journal)
                 ? File.ReadAllLines(journal)
                     .Where(x => x.Length != 0)
-                    .Select(x => System.Text.Json.JsonSerializer.Deserialize<WaOutbox.Journaled>(x)!.OperationId)
+                    .Select(x =>
+                        System
+                            .Text.Json.JsonSerializer.Deserialize<WaOutbox.Journaled>(x)!
+                            .OperationId
+                    )
                     .ToArray()
                 : [];
-            Check(flushed && stop.Elapsed < TimeSpan.FromSeconds(3), $"the stop took {stop.ElapsedMilliseconds} ms");
+            Check(
+                flushed && stop.Elapsed < TimeSpan.FromSeconds(3),
+                $"the stop took {stop.ElapsedMilliseconds} ms"
+            );
             Check(journaled.Length == 3, $"journaled {journaled.Length} of 3 commands");
-            Check(Interlocked.Read(ref answered) == 0, "a command was answered while the WA was unreachable");
+            Check(
+                Interlocked.Read(ref answered) == 0,
+                "a command was answered while the WA was unreachable"
+            );
             Guid[] before;
             lock (applied)
             {
@@ -83,7 +96,10 @@ internal static partial class ClusterSelfTest
                 Thread.Sleep(20);
             lock (applied)
             {
-                Check(Interlocked.Read(ref answered) == 3, $"{Interlocked.Read(ref answered)} of 3 replayed commands answered");
+                Check(
+                    Interlocked.Read(ref answered) == 3,
+                    $"{Interlocked.Read(ref answered)} of 3 replayed commands answered"
+                );
                 // "a" was sent (and applied) before the stop; "b" and "c" went from the queue to the journal unsent.
                 Check(
                     before.Length == 1
@@ -97,7 +113,9 @@ internal static partial class ClusterSelfTest
                 );
             }
             Check(!File.Exists(journal), "the journal was left after the replay");
-            Console.WriteLine($"[ClusterPlugin] wa-outbox-stop: stop in {stop.ElapsedMilliseconds} ms, 3 journaled, each applied once after the restart");
+            Console.WriteLine(
+                $"[ClusterPlugin] wa-outbox-stop: stop in {stop.ElapsedMilliseconds} ms, 3 journaled, each applied once after the restart"
+            );
         }
         finally
         {

@@ -240,8 +240,9 @@ internal static partial class SelfTest
             );
             answer = relay.Read(RelayIpcType.JoinAnswer, m => m.Correlation == 8);
             Assert(answer.Json.GetProperty("decision").GetString() == "accept");
-            relay.Read(RelayIpcType.SessionUpdate, m =>
-                m.Json.GetProperty("clientId").GetUInt64() == 8
+            relay.Read(
+                RelayIpcType.SessionUpdate,
+                m => m.Json.GetProperty("clientId").GetUInt64() == 8
             );
             book.PlayerAccess.Apply(
                 policy with
@@ -251,9 +252,11 @@ internal static partial class SelfTest
                 },
                 target
             );
-            relay.Read(RelayIpcType.NodeFrame, m =>
-                m.Json.GetProperty("kind").GetString() == "attach"
-                && m.Json.GetProperty("clientId").GetUInt64() == 8
+            relay.Read(
+                RelayIpcType.NodeFrame,
+                m =>
+                    m.Json.GetProperty("kind").GetString() == "attach"
+                    && m.Json.GetProperty("clientId").GetUInt64() == 8
             );
             Assert(
                 !relay.Seen.Any(m =>
@@ -297,7 +300,12 @@ internal static partial class SelfTest
                 )
             );
             // Placing the station is a relocation, so its node reports that relocation's revision.
-            var report = new AccessLobbyReport(grid, authority.AuthorityGeneration, new(100, 3, 0), MoveRevision: 1);
+            var report = new AccessLobbyReport(
+                grid,
+                authority.AuthorityGeneration,
+                new(100, 3, 0),
+                MoveRevision: 1
+            );
             void Report(AccessLobbyReport? status) =>
                 registry.Heartbeat(node.Node, node.Epoch, [], liveness: true, accessLobby: status);
             Report(report with { MoveRevision = 0 });
@@ -326,7 +334,10 @@ internal static partial class SelfTest
             homeControl.Prefixes.Add(controlUrl + "/");
             homeControl.Start();
             var home = registry.RegisterNode(
-                Join("home", "127.0.0.1:" + FreeUdpPort(), Guid.NewGuid()) with { ControlEndpoint = controlUrl }
+                Join("home", "127.0.0.1:" + FreeUdpPort(), Guid.NewGuid()) with
+                {
+                    ControlEndpoint = controlUrl,
+                }
             );
             registry.Heartbeat(home.Node, home.Epoch, []);
             var homeOwner = registry.ClaimPartition(22, home.Node, home.Epoch, 0);
@@ -341,10 +352,23 @@ internal static partial class SelfTest
                 0,
                 0
             );
-            registry.SetCharacterHome(9, 4245, 789, 22, home.Node, home.Epoch, homeOwner.Generation, 0, 0);
+            registry.SetCharacterHome(
+                9,
+                4245,
+                789,
+                22,
+                home.Node,
+                home.Epoch,
+                homeOwner.Generation,
+                0,
+                0
+            );
             Report(report);
             var lobbyRoute = registry.ResolveAccessLobby(10)!.Value.Route;
-            Assert(registry.ResolveAccessLobbyJoin(10, lobbyRoute, grid, _ => throw new Exception()) == null);
+            Assert(
+                registry.ResolveAccessLobbyJoin(10, lobbyRoute, grid, _ => throw new Exception())
+                    == null
+            );
             registry.Heartbeat(
                 home.Node,
                 home.Epoch,
@@ -356,12 +380,20 @@ internal static partial class SelfTest
                 }
             );
             Assert(registry.ResolveAccessLobbyJoin(10, lobbyRoute, grid, _ => null) == null);
-            var reclaim = registry.ResolveAccessLobbyJoin(10, lobbyRoute, grid, probe =>
-            {
-                Assert(probe.Route.Partition == 22 && probe.Route.Generation == homeOwner.Generation);
-                Assert(probe.Route.Epoch == home.Epoch && probe.Home.Entity == 456);
-                return true;
-            });
+            var reclaim = registry.ResolveAccessLobbyJoin(
+                10,
+                lobbyRoute,
+                grid,
+                probe =>
+                {
+                    Assert(
+                        probe.Route.Partition == 22
+                            && probe.Route.Generation == homeOwner.Generation
+                    );
+                    Assert(probe.Route.Epoch == home.Epoch && probe.Home.Entity == 456);
+                    return true;
+                }
+            );
             Assert(reclaim is { AwaitCharacter: true } && reclaim.Value.Route.Node == home.Node);
             // CJ: the partition is still owned and contains a ship, but the owner found no body or pilot.
             registry.RouteClient(10, 22, 111); // Last controlled the grid in this partition.
@@ -376,37 +408,60 @@ internal static partial class SelfTest
             {
                 while (true)
                 {
-                    var context = homeControl.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(4)).GetAwaiter().GetResult();
+                    var context = homeControl
+                        .GetContextAsync()
+                        .WaitAsync(TimeSpan.FromSeconds(4))
+                        .GetAwaiter()
+                        .GetResult();
                     if (context.Request.Url!.AbsolutePath != "/cluster/lobby-anchor")
                     {
                         context.Response.StatusCode = 404;
                         context.Response.Close();
                         continue;
                     }
-                    using var request = System.Text.Json.JsonDocument.Parse(context.Request.InputStream);
+                    using var request = System.Text.Json.JsonDocument.Parse(
+                        context.Request.InputStream
+                    );
                     Assert(request.RootElement.GetProperty("mode").GetString() == "guest-home");
                     Assert(request.RootElement.GetProperty("character").GetInt64() == character);
-                    Assert(request.RootElement.GetProperty("generation").GetInt64() == homeOwner.Generation);
+                    Assert(
+                        request.RootElement.GetProperty("generation").GetInt64()
+                            == homeOwner.Generation
+                    );
                     beforeReply?.Invoke();
                     context.Response.ContentType = "application/json";
                     context.Response.Close("{\"status\":\"absent\"}"u8.ToArray(), false);
                     return;
                 }
             }
-            AnswerProbe(789, () =>
-            {
-                var old = registry.GetCharacterHome(9)!;
-                registry.SetCharacterHome(9, 4245, 790, 22, home.Node, home.Epoch, homeOwner.Generation,
-                    old.Version, old.WriteRevision);
-            });
+            AnswerProbe(
+                789,
+                () =>
+                {
+                    var old = registry.GetCharacterHome(9)!;
+                    registry.SetCharacterHome(
+                        9,
+                        4245,
+                        790,
+                        22,
+                        home.Node,
+                        home.Epoch,
+                        homeOwner.Generation,
+                        old.Version,
+                        old.WriteRevision
+                    );
+                }
+            );
             AnswerProbe(790);
             homeControl.Stop();
             AnswerPlayerBinding(relay, wa, authority.AuthorityGeneration, 9, 3);
             void ExpectBinding(bool guest, bool awaitCharacter = false)
             {
-                var attach = relay.Read(RelayIpcType.NodeFrame, m =>
-                    m.Json.GetProperty("kind").GetString() == "attach"
-                    && m.Json.GetProperty("clientId").GetUInt64() == 9
+                var attach = relay.Read(
+                    RelayIpcType.NodeFrame,
+                    m =>
+                        m.Json.GetProperty("kind").GetString() == "attach"
+                        && m.Json.GetProperty("clientId").GetUInt64() == 9
                 );
                 Assert(attach.Json.GetProperty("endpoint").GetString() == endpoint);
                 using var body = System.Text.Json.JsonDocument.Parse(
@@ -417,7 +472,8 @@ internal static partial class SelfTest
                     guest
                         ? binding.GetProperty("GridId").GetInt64() == grid
                             && binding.GetProperty("Y").GetDouble() == 3
-                            && binding.GetProperty("AwaitExistingCharacter").GetBoolean() == awaitCharacter
+                            && binding.GetProperty("AwaitExistingCharacter").GetBoolean()
+                                == awaitCharacter
                         : binding.ValueKind == System.Text.Json.JsonValueKind.Null
                 );
                 relay.Send(
@@ -431,10 +487,12 @@ internal static partial class SelfTest
                         kind = "attachAck",
                     }
                 );
-                relay.Read(RelayIpcType.SessionUpdate, m =>
-                    m.Json.GetProperty("clientId").GetUInt64() == 9
-                    && m.Json.GetProperty("attached").GetBoolean()
-                    && m.Json.GetProperty("routable").GetBoolean()
+                relay.Read(
+                    RelayIpcType.SessionUpdate,
+                    m =>
+                        m.Json.GetProperty("clientId").GetUInt64() == 9
+                        && m.Json.GetProperty("attached").GetBoolean()
+                        && m.Json.GetProperty("routable").GetBoolean()
                 );
             }
             ExpectBinding(true);
@@ -457,8 +515,9 @@ internal static partial class SelfTest
             Assert(gateway.SessionForSelfTest(9) is { DisconnectReason: null });
             Report(null);
             elapsed.Restart();
-            relay.Read(RelayIpcType.Disconnect, m =>
-                m.Json.GetProperty("clientId").GetUInt64() == 9
+            relay.Read(
+                RelayIpcType.Disconnect,
+                m => m.Json.GetProperty("clientId").GetUInt64() == 9
             );
             Assert(elapsed.Elapsed >= TimeSpan.FromSeconds(2));
         }

@@ -243,7 +243,9 @@ internal static partial class SelfTest
         Assert(noticed >= DeadSeconds - 1.5);
         // SE-2199: /admin/v1/regions shows the held link as Quasar (SE-2198) reads it: state "hold" and whole seconds left.
         using (
-            JsonDocument regions = JsonDocument.Parse(JsonSerializer.Serialize(gateway.RegionsStatus()))
+            JsonDocument regions = JsonDocument.Parse(
+                JsonSerializer.Serialize(gateway.RegionsStatus())
+            )
         )
         {
             JsonElement link = regions.RootElement.GetProperty("links")[0];

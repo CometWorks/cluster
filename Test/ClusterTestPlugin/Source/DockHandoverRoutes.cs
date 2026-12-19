@@ -6,10 +6,10 @@ using Sandbox.Engine.Physics;
 using Sandbox.Engine.Voxels;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
+using SpaceEngineers.Game.Entities.Blocks;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
-using SpaceEngineers.Game.Entities.Blocks;
 using VRageMath;
 using IMyLandingGear = SpaceEngineers.Game.ModAPI.IMyLandingGear;
 using IMyShipConnector = Sandbox.ModAPI.IMyShipConnector;
@@ -257,7 +257,12 @@ internal static class DockHandoverRoutes
         );
         for (int z = 0; z <= 2; z++)
             builder.Armor(0, 0, z);
-        var lockedGear = builder.Add<MyObjectBuilder_LandingGear>("LargeBlockLandingGear", 0, -2, 0);
+        var lockedGear = builder.Add<MyObjectBuilder_LandingGear>(
+            "LargeBlockLandingGear",
+            0,
+            -2,
+            0
+        );
         lockedGear.AutoLock = false;
         lockedGear.IsLocked = true;
         lockedGear.LockMode = SpaceEngineers.Game.ModAPI.Ingame.LandingGearMode.Locked;

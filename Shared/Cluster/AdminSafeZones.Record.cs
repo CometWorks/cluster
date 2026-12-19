@@ -16,7 +16,12 @@ internal static partial class AdminSafeZones
 {
     internal sealed record Passage(long Generation, long Milliseconds, bool Departed);
 
-    internal sealed record Lobby(long Grid, long Zone, Dictionary<ulong, Passage> Travel, long MoveRevision = 0);
+    internal sealed record Lobby(
+        long Grid,
+        long Zone,
+        Dictionary<ulong, Passage> Travel,
+        long MoveRevision = 0
+    );
 
     internal sealed record Set(
         long Generation,

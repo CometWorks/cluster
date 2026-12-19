@@ -385,7 +385,11 @@ public static class MyStoreBlockPatch
         code[add] = new CodeInstruction(OpCodes.Call, AddPurchasedMethod).MoveLabelsFrom(code[add]);
         code.InsertRange(
             add,
-            new[] { CodeInstruction.LoadArgument(2), CodeInstruction.LoadLocal(counter, useAddress: true) }
+            new[]
+            {
+                CodeInstruction.LoadArgument(2),
+                CodeInstruction.LoadLocal(counter, useAddress: true),
+            }
         );
     }
 

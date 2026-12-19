@@ -55,7 +55,10 @@ public sealed record LobbyUpdate(
             if (System.Text.Encoding.UTF8.GetByteCount(BlueprintXml) > MaxBlueprintBytes)
                 return "Blueprint exceeds 1 MiB.";
         }
-        if (Position is { } site && (!double.IsFinite(site.X) || !double.IsFinite(site.Y) || !double.IsFinite(site.Z)))
+        if (
+            Position is { } site
+            && (!double.IsFinite(site.X) || !double.IsFinite(site.Y) || !double.IsFinite(site.Z))
+        )
             return "World coordinates must be finite metres.";
         return null;
     }
@@ -180,16 +183,25 @@ public sealed record LobbySpawn(
             return null;
         var invariant = System.Globalization.CultureInfo.InvariantCulture;
         int Count(string key) =>
-            result.TryGetValue(key, out var text) && int.TryParse(text, System.Globalization.NumberStyles.Integer, invariant, out int n) ? n : 0;
+            result.TryGetValue(key, out var text)
+            && int.TryParse(text, System.Globalization.NumberStyles.Integer, invariant, out int n)
+                ? n
+                : 0;
         LobbySpawnBlock? block =
             result.TryGetValue(ResultKeys.BlockId, out var id)
-            && long.TryParse(id, System.Globalization.NumberStyles.Integer, invariant, out long entity)
+            && long.TryParse(
+                id,
+                System.Globalization.NumberStyles.Integer,
+                invariant,
+                out long entity
+            )
                 ? new(
                     entity,
                     result.GetValueOrDefault(ResultKeys.BlockName) ?? "",
                     result.GetValueOrDefault(ResultKeys.BlockType) ?? "",
                     true,
-                    selection == ByMarker || (selection == ByDefault && Count(ResultKeys.Marked) > 1)
+                    selection == ByMarker
+                        || (selection == ByDefault && Count(ResultKeys.Marked) > 1)
                 )
                 : null;
         return new(

@@ -208,7 +208,8 @@ internal static class TestLinkDelay
             () =>
             {
                 t_serving = true;
-                t_bodyDue = Stopwatch.GetTimestamp() + Rounds(bodyRounds) * Stopwatch.Frequency / 1000;
+                t_bodyDue =
+                    Stopwatch.GetTimestamp() + Rounds(bodyRounds) * Stopwatch.Frequency / 1000;
                 try
                 {
                     serve();

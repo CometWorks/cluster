@@ -102,11 +102,20 @@ internal sealed partial class ClusterControlServer
     private static LobbyResult ProbeGuestHome(LobbyRequest request)
     {
         ulong partition = request.Partition;
-        if (request.Character == 0 || request.Identity == 0 || request.Generation <= 0 || partition == 0)
+        if (
+            request.Character == 0
+            || request.Identity == 0
+            || request.Generation <= 0
+            || partition == 0
+        )
             return new("invalid", "Specify the recorded character and its owned partition.");
-        if (m_persistence.OwnedGeneration(partition) != request.Generation
-            || m_persistence.ClaimPending(partition) || m_persistence.Offlining(partition)
-            || m_partitions.IsStartupFenced(partition) || m_partitions.HoldTopology)
+        if (
+            m_persistence.OwnedGeneration(partition) != request.Generation
+            || m_persistence.ClaimPending(partition)
+            || m_persistence.Offlining(partition)
+            || m_partitions.IsStartupFenced(partition)
+            || m_partitions.HoldTopology
+        )
             return new("pending", "Character home ownership is changing.");
         var layout = m_partitions.Peek(partition);
         if (layout.HasPending || layout.Members.Any(ClusterRuntime.IsFrozen))
@@ -115,16 +124,24 @@ internal sealed partial class ClusterControlServer
         // FindCharacter also checks cockpit pilots, which may be outside the scene entity set.
         static bool Living(MyCharacter body) =>
             body is { IsDead: false, Closed: false, MarkedForClose: false };
-        if (Living(PlayerStateService.FindCharacter(request.Character))
+        if (
+            Living(PlayerStateService.FindCharacter(request.Character))
             || MySession.Static.Players.TryGetIdentity(request.Identity) is { } identity
-                && (Living(identity.Character)
-                    || identity.SavedCharacters.Any(id => id != request.Character
-                        && Living(PlayerStateService.FindCharacter(id)))))
+                && (
+                    Living(identity.Character)
+                    || identity.SavedCharacters.Any(id =>
+                        id != request.Character && Living(PlayerStateService.FindCharacter(id))
+                    )
+                )
+        )
             return new("living", null);
         // A live instance reported elsewhere, or still converging after a move, is not absence.
-        if (CharacterRegistryService.LiveBodyOfIdentity(request.Identity) != null
-            || CharacterRegistryService.LiveInstanceOf(request.Character) is { OwningNode: { } other }
-                && other != request.Node)
+        if (
+            CharacterRegistryService.LiveBodyOfIdentity(request.Identity) != null
+            || CharacterRegistryService.LiveInstanceOf(request.Character)
+                is { OwningNode: { } other }
+                && other != request.Node
+        )
             return new("pending", "The character registry still reports a living body.");
         return new("absent", null);
     }
@@ -133,7 +150,8 @@ internal sealed partial class ClusterControlServer
     {
         if (
             request == null
-            || request.Mode is not ("inspect" or "create" or "move" or "locate" or "probe" or "guest-home")
+            || request.Mode
+                is not ("inspect" or "create" or "move" or "locate" or "probe" or "guest-home")
         )
             return new("invalid", "Unknown lobby request mode.");
         if (

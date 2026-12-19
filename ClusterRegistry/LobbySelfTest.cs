@@ -42,18 +42,27 @@ internal static partial class SelfTest
                 );
                 // lobbyMove=v1 form: the partition is still accepted with a position (and ignored).
                 var move = new Admin.LobbyUpdate(0, 7, 21, Position: new(1e7, 0, 0));
-                Assert(move.ValidationError() == null && move.Moves && !move.Creates && !move.AutoSite);
+                Assert(
+                    move.ValidationError() == null && move.Moves && !move.Creates && !move.AutoSite
+                );
                 Assert(desired.Creates && !desired.Moves);
                 // lobbyPartition=v1: a grid ID alone, or a blueprint alone, lets the cluster choose the site.
                 var pick = new Admin.LobbyUpdate(0, GridId: 7);
                 Assert(pick.ValidationError() == null && pick.Moves && pick.AutoSite);
                 Assert(
-                    new Admin.LobbyUpdate(0, BlueprintXml: "<Definitions/>") is { AutoSite: true, Creates: true } auto
+                    new Admin.LobbyUpdate(0, BlueprintXml: "<Definitions/>")
+                        is { AutoSite: true, Creates: true } auto
                         && auto.ValidationError() == null
                 );
                 // Adopting a station in place is gone, with or without a grid.
-                Assert(new Admin.LobbyUpdate(0, null, 21).ValidationError() == Admin.LobbyUpdate.InPlaceUnsupported);
-                Assert(new Admin.LobbyUpdate(0, 7, 21).ValidationError() == Admin.LobbyUpdate.InPlaceUnsupported);
+                Assert(
+                    new Admin.LobbyUpdate(0, null, 21).ValidationError()
+                        == Admin.LobbyUpdate.InPlaceUnsupported
+                );
+                Assert(
+                    new Admin.LobbyUpdate(0, 7, 21).ValidationError()
+                        == Admin.LobbyUpdate.InPlaceUnsupported
+                );
                 Assert(new Admin.LobbyUpdate(0).ValidationError() != null);
                 Assert(new Admin.LobbyUpdate(0, 0).ValidationError() != null);
                 Assert((move with { GridId = null }).ValidationError() != null);
@@ -120,15 +129,27 @@ internal static partial class SelfTest
                         && created.Result["converted"] == "false"
                 );
                 Assert(
-                    Admin.LobbySpawn.FromOperationResult(created.Result) is
-                    { Selection: "none", Block: null } read
+                    Admin.LobbySpawn.FromOperationResult(created.Result)
+                        is { Selection: "none", Block: null } read
                         && read.Warning == spawn.Warning
                 );
                 // The status shows the owner's latest report for this station, and nothing for another station.
                 Assert(r.LobbyStatus().Spawn == null);
-                r.Heartbeat(node.Node, node.Epoch, [], liveness: true, lobbySpawn: new(grid, 0, spawn));
+                r.Heartbeat(
+                    node.Node,
+                    node.Epoch,
+                    [],
+                    liveness: true,
+                    lobbySpawn: new(grid, 0, spawn)
+                );
                 Assert(r.LobbyStatus() is { Owner: not null, Spawn.Selection: "none" });
-                r.Heartbeat(node.Node, node.Epoch, [], liveness: true, lobbySpawn: new(grid + 1, 0, spawn));
+                r.Heartbeat(
+                    node.Node,
+                    node.Epoch,
+                    [],
+                    liveness: true,
+                    lobbySpawn: new(grid + 1, 0, spawn)
+                );
                 Assert(r.LobbyStatus().Spawn == null);
                 r.Heartbeat(node.Node, node.Epoch, [], liveness: true);
                 Assert(r.LobbyStatus().Spawn == null);
@@ -145,12 +166,15 @@ internal static partial class SelfTest
                 Assert(moving.Grid == grid && moving.Node == node.Node && moving.Update.Moves);
                 Assert(!r.AcceptLobby(moving, node, result with { X = 2e7 }));
                 moving = r.MarkLobbyDispatched(moving);
-                Assert(!r.AcceptLobby(moving, node, result with { GridEntityId = grid + 1, X = 2e7 }));
+                Assert(
+                    !r.AcceptLobby(moving, node, result with { GridEntityId = grid + 1, X = 2e7 })
+                );
                 Assert(!r.AcceptLobby(moving, node, result));
                 Assert(!r.AcceptLobby(moving, node, result with { X = 2e7, Status = "pending" }));
                 Assert(r.AcceptLobby(moving, node, result with { X = 2e7 }));
                 Assert(
-                    r.LobbyStatus() is { Revision: 2, Anchor.Position.X: 2e7, Anchor.MoveRevision: 2 }
+                    r.LobbyStatus()
+                        is { Revision: 2, Anchor.Position.X: 2e7, Anchor.MoveRevision: 2 }
                         && r.PendingLobby == null
                 );
                 ulong piece = r.AllocatePartitionIds(node.Node, node.Epoch, 1).Single();
@@ -165,7 +189,10 @@ internal static partial class SelfTest
                     100
                 );
                 Assert(r.LobbyStatus().Anchor!.Partition == piece);
-                Assert(r.LobbyPartition() == piece && r.AdminPartitions().Single(p => p.Lobby).Partition == piece);
+                Assert(
+                    r.LobbyPartition() == piece
+                        && r.AdminPartitions().Single(p => p.Lobby).Partition == piece
+                );
                 var replace = Begin(r, "replace");
                 r.ReserveLobby(replace, new(2, grid + 7));
                 r.RejectLobby(r.PendingLobby!, "grid_not_found", "Unknown grid");
@@ -219,7 +246,17 @@ internal static partial class SelfTest
                 auto = r.MarkLobbyDispatched(auto, sites, converts: true);
                 Assert(auto.Sites == sites && auto.Converts);
                 var peer = r.ClaimPartition(77, node.Node, node.Epoch, 0);
-                var ship = new LobbyNodeReply("ready", 99, 77, peer.Generation, "Ship", 0, 3e7, 0, null);
+                var ship = new LobbyNodeReply(
+                    "ready",
+                    99,
+                    77,
+                    peer.Generation,
+                    "Ship",
+                    0,
+                    3e7,
+                    0,
+                    null
+                );
                 Assert(!r.AcceptLobby(auto, node, ship with { Y = 2e7 }));
                 Assert(r.AcceptLobby(auto, node, ship));
                 var converted = r.AdminOperationView(pick.OperationId)!.Result!;
@@ -229,7 +266,12 @@ internal static partial class SelfTest
                         && r.LobbyPartition() == 77
                 );
                 // The former lobby partition is ordinary again.
-                Assert(r.AdminPartitions().Where(p => p.Lobby).Select(p => p.Partition).SequenceEqual([77ul]));
+                Assert(
+                    r.AdminPartitions()
+                        .Where(p => p.Lobby)
+                        .Select(p => p.Partition)
+                        .SequenceEqual([77ul])
+                );
             }
             using var reopened = new GatewayRegistry(dir, Admission);
             Assert(
@@ -248,13 +290,23 @@ internal static partial class SelfTest
     {
         // Nothing to clear: the origin comes first, then the +X axis at 150 km.
         var open = DirectGateway.LobbySiteCandidates([]);
-        Assert(open.Length == DirectGateway.MaxLobbySites && open[0] == new Admin.LobbyPosition(0, 0, 0));
-        Assert(open[1] == new Admin.LobbyPosition(150_000, 0, 0) && open[2] == new Admin.LobbyPosition(-150_000, 0, 0));
+        Assert(
+            open.Length == DirectGateway.MaxLobbySites
+                && open[0] == new Admin.LobbyPosition(0, 0, 0)
+        );
+        Assert(
+            open[1] == new Admin.LobbyPosition(150_000, 0, 0)
+                && open[2] == new Admin.LobbyPosition(-150_000, 0, 0)
+        );
         // A partition at the origin pushes the lobby out by more than 101 km of clearance.
         PartitionSphere[] home = [new(0, 0, 0, 10_000)];
         var near = DirectGateway.LobbySiteCandidates(home);
         Assert(near[0] == new Admin.LobbyPosition(150_000, 0, 0));
-        Assert(near.All(site => Math.Sqrt(site.X * site.X + site.Y * site.Y + site.Z * site.Z) > 111_000));
+        Assert(
+            near.All(site =>
+                Math.Sqrt(site.X * site.X + site.Y * site.Y + site.Z * site.Z) > 111_000
+            )
+        );
         // Deterministic for the same geometry, so retries and the preview agree.
         Assert(near.SequenceEqual(DirectGateway.LobbySiteCandidates([new(0, 0, 0, 10_000)])));
         // A crowded +X axis is skipped for the next direction in the fixed order.
@@ -263,7 +315,12 @@ internal static partial class SelfTest
         // A world-sized blob leaves only the far rings, every one clear of it.
         PartitionSphere[] blob = [new(0, 0, 0, 5_000_000)];
         var far = DirectGateway.LobbySiteCandidates(blob);
-        Assert(far.Length > 0 && far.All(site => Math.Sqrt(site.X * site.X + site.Y * site.Y + site.Z * site.Z) > 5_101_000));
+        Assert(
+            far.Length > 0
+                && far.All(site =>
+                    Math.Sqrt(site.X * site.X + site.Y * site.Y + site.Z * site.Z) > 5_101_000
+                )
+        );
         Assert(DirectGateway.LobbySiteCandidates([new(0, 0, 0, 1e12)]).Length == 0);
     }
 }

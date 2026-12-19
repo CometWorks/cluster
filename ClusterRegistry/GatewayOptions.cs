@@ -628,7 +628,8 @@ internal sealed record RegionPolicy(
                 n.TryGetProperty("backText", out var back) && back.GetString() is { Length: > 0 } b
                     ? b
                     : notice.BackText,
-                n.TryGetProperty("pausedText", out var paused) && paused.GetString() is { Length: > 0 } p
+                n.TryGetProperty("pausedText", out var paused)
+                && paused.GetString() is { Length: > 0 } p
                     ? p
                     : notice.PausedText,
                 n.TryGetProperty("resumedText", out var resumed)

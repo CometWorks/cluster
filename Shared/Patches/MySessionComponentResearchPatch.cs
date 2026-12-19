@@ -25,8 +25,10 @@ public static class MySessionComponentResearchPatch
 
     [HarmonyPostfix]
     [HarmonyPatch("LockResearchSync")]
-    private static void LockResearchSyncPostfix(long characterId, SerializableDefinitionId itemId) =>
-        MySessionComponentResearchSeams.ClusterLocked?.Invoke(characterId, itemId);
+    private static void LockResearchSyncPostfix(
+        long characterId,
+        SerializableDefinitionId itemId
+    ) => MySessionComponentResearchSeams.ClusterLocked?.Invoke(characterId, itemId);
 
     [HarmonyPostfix]
     [HarmonyPatch("ResetResearchForAllSync")]

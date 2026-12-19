@@ -144,7 +144,9 @@ internal static class EconomyStations
             removed += faction.m_stations.Count;
             faction.m_stations.Clear();
         }
-        new MyStationGenerator(economy.EconomyDefinition).GenerateStations(MySession.Static.Factions);
+        new MyStationGenerator(economy.EconomyDefinition).GenerateStations(
+            MySession.Static.Factions
+        );
         economy.ForceEconomyTick();
         var placed = factions
             .SelectMany(f => f.Stations)
@@ -169,7 +171,9 @@ internal static class EconomyStations
                 && !m_recorded.Contains(built.Id)
                 && MyEntities.EntityExists(built.StationEntityId)
             )
-                result.Add((faction.FactionId, built.Id, built.StationEntityId, built.SafeZoneEntityId));
+                result.Add(
+                    (faction.FactionId, built.Id, built.StationEntityId, built.SafeZoneEntityId)
+                );
         return result;
     }
 
@@ -181,13 +185,7 @@ internal static class EconomyStations
         foreach (var station in Unrecorded())
             GlobalStateChannel.SendRequest(
                 Subsystem,
-                string.Join(
-                    ",",
-                    station.Faction,
-                    station.Station,
-                    station.Grid,
-                    station.SafeZone
-                )
+                string.Join(",", station.Faction, station.Station, station.Grid, station.SafeZone)
             );
     }
 
@@ -231,7 +229,11 @@ internal static class EconomyStations
     {
         long[] parts = (payload ?? "")
             .Split(',')
-            .Select(x => long.TryParse(x, NumberStyles.Integer, CultureInfo.InvariantCulture, out long v) ? v : 0)
+            .Select(x =>
+                long.TryParse(x, NumberStyles.Integer, CultureInfo.InvariantCulture, out long v)
+                    ? v
+                    : 0
+            )
             .ToArray();
         if (parts.Length != 4 || parts[2] == 0)
             return;

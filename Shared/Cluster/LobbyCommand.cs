@@ -39,7 +39,10 @@ public sealed class LobbyCommand : CommandModule
         ServerCommands.Register(typeof(LobbyCommand).Assembly, typeof(LobbyCommand));
     }
 
-    [Command("", "Teleport to the cluster lobby's landing, on whichever server holds the lobby station.")]
+    [Command(
+        "",
+        "Teleport to the cluster lobby's landing, on whichever server holds the lobby station."
+    )]
     [Permission(MyPromoteLevel.Admin)]
     public void Go()
     {
@@ -70,7 +73,8 @@ public sealed class LobbyCommand : CommandModule
     // Game thread.
     private static string Move(ulong client, Vector3D landing, bool remote)
     {
-        MyPlayer player = MySession.Static.Players.GetOnlinePlayers()
+        MyPlayer player = MySession
+            .Static.Players.GetOnlinePlayers()
             .FirstOrDefault(p => p.Id.SteamId == client && p.Id.SerialId == 0);
         if (player?.Character is not { IsDead: false } character)
             return "You need a living character to go to the lobby.";

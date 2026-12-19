@@ -172,8 +172,10 @@ public static class RespawnRegistryService
     // send the planet's entity id with no ship, and NewIdentity only once the identity has done its first spawn. A
     // planet is not a medical room, so arbitration would never find it and the request would sit pending until its
     // deadline; vanilla instead picks the planet's respawn ship and lands it there.
-    internal static bool SpawnsLocally(MyPlayerCollection.RespawnMsg msg, Func<long, bool> isPlanet) =>
-        msg.NewIdentity || msg.RespawnEntityId <= 0 || isPlanet(msg.RespawnEntityId);
+    internal static bool SpawnsLocally(
+        MyPlayerCollection.RespawnMsg msg,
+        Func<long, bool> isPlanet
+    ) => msg.NewIdentity || msg.RespawnEntityId <= 0 || isPlanet(msg.RespawnEntityId);
 
     /// <summary>SE-2193: set while this node runs a respawn it already routed, so the request is not routed again.</summary>
     [ThreadStatic]
@@ -1668,19 +1670,22 @@ public static class RespawnRegistryService
                     )
                     && (settings & AdminSettingsEnum.UseTerminals) != 0;
                 long lobbyGrid = AdminSafeZones.LobbyRespawnGrid;
-                ClusterRespawnDecision decision = RespawnArbiter.Select(points, request, point =>
-                    point.GridEntityId != lobbyGrid
-                    && (
-                        admin
-                        || point.SetFactionToSpawnee
-                        || MyIDModule
-                            .GetRelationPlayerBlock(
-                                point.OwnerIdentityId,
-                                request.IdentityId,
-                                (VRage.Game.MyOwnershipShareModeEnum)point.ShareMode
-                            )
-                            .IsFriendly()
-                    )
+                ClusterRespawnDecision decision = RespawnArbiter.Select(
+                    points,
+                    request,
+                    point =>
+                        point.GridEntityId != lobbyGrid
+                        && (
+                            admin
+                            || point.SetFactionToSpawnee
+                            || MyIDModule
+                                .GetRelationPlayerBlock(
+                                    point.OwnerIdentityId,
+                                    request.IdentityId,
+                                    (VRage.Game.MyOwnershipShareModeEnum)point.ShareMode
+                                )
+                                .IsFriendly()
+                        )
                 );
                 m_arbitrationWindow.Record(
                     request.IdentityId,
