@@ -43,6 +43,8 @@ from ghost_cost_scenario import close, drive, spawn
 N1, N2 = "node-1", "node-2"
 SHIPS = int(os.environ.get("SE2854_SHIPS", "16"))
 SAMPLE_S = float(os.environ.get("SE2854_SAMPLE_S", "30"))
+# The area's layouts run this many times each, alternating: the spread shows the noise.
+AREA_REPS = int(os.environ.get("SE2854_AREA_REPS", "2"))
 WARM_S = float(os.environ.get("SE2854_WARM_S", "10"))
 FLIPS = int(os.environ.get("SE2854_FLIPS", "4"))
 FLIP_SPEED = 50.0
@@ -153,20 +155,26 @@ def other(name: str) -> str:
 # ---------------------------------------------------------------------------------------------------------- 1. area
 
 
-def window(bench, seconds: float) -> dict:
+def window(bench, seconds: float, groups: dict | None = None) -> dict:
+    query = {
+        name: "/ghost-bench-sample?grids="
+        + ",".join(map(str, (groups or {}).get(name, [])))
+        for name in (N1, N2)
+    }
     for name in (N1, N2):
-        node(bench, name, "/ghost-bench-sample?grids=&reset=true")
+        node(bench, name, query[name] + "&reset=true")
         node(bench, name, "/ghosts?reset=true")
     time.sleep(seconds)
     out = {}
     for name in (N1, N2):
-        sample = node(bench, name, "/ghost-bench-sample?grids=")
+        sample = node(bench, name, query[name])
         ghosts = node(bench, name, "/ghosts")
         frames = max(1, sample["frames"])
         out[name] = {
             "simSpeed": sample["frames"] / max(0.001, sample["seconds"]) / 60,
             "busyUsPerFrame": sample["busyUs"] / frames,
             "physicsUsPerFrame": sample["physicsUs"] / frames,
+            "gridCostUsPerFrame": sample["gridCostUs"] / frames,
             "ghostUsPerFrame": ghosts["receiverUs"] / frames,
             "sourceUsPerFrame": ghosts["sourceUs"] / frames,
             "feedBytesPerSecond": ghosts["feedBytesIn"] / max(0.001, ghosts["seconds"]),
@@ -198,8 +206,9 @@ def watch(bench, viewer: str, grids: list[int]) -> None:
 
 def part_area(bench) -> list[dict]:
     rows = []
-    base = window(bench, SAMPLE_S)
-    for layout in ("one node", "two nodes"):
+    for layout in ("one node", "two nodes") * AREA_REPS:
+        # The frame time drifts over minutes: each layout against an empty window right before it.
+        base = window(bench, SAMPLE_S)
         before = memory(bench)
         if layout == "one node":
             groups = {N1: spawn_units(bench, N1, AREA_AT, SHIPS)}
@@ -216,7 +225,7 @@ def part_area(bench) -> list[dict]:
             bench.record(f"area-{layout}-drive-{name}", drive(bench, name, grids, True))
         time.sleep(WARM_S)
         after = memory(bench)
-        data = window(bench, SAMPLE_S)
+        data = window(bench, SAMPLE_S, groups)
         for name in (N1, N2):
             row = {
                 "layout": layout,
@@ -284,7 +293,18 @@ def flip_once(bench, grid: int, owner: str) -> dict:
         if entry["role"] == "sim" and entry["epoch"] >= grant
     ]
     committed(bench, grid, target)
-    speed = state(bench, target, grid)["velocity"]
+    # The speed from the distance it moved over a second on the new owner (the body's velocity reads 0 for a frame
+    # after the start).
+    first = state(bench, target, grid)
+    time.sleep(1)
+    second = state(bench, target, grid)
+    speed = math.dist(first["position"], second["position"]) / max(
+        0.001, (second["wallMs"] - first["wallMs"]) / 1000
+    )
+    print(
+        f"  speed on {target}: body {first['velocity']:.1f} then {second['velocity']:.1f} m/s, moved {speed:.1f} m/s",
+        flush=True,
+    )
     skip = (started[-1] - stopped[-1]) if stopped and started else None
     return {
         "from": owner,
@@ -584,6 +604,7 @@ def run(bench) -> None:
                     "busyUsPerFrame",
                     "busyDeltaUsPerFrame",
                     "physicsUsPerFrame",
+                    "gridCostUsPerFrame",
                     "ghostUsPerFrame",
                     "sourceUsPerFrame",
                     "feedBytesPerSecond",
@@ -660,9 +681,9 @@ def main() -> int:
         "--quick", action="store_true", help="short windows and fewer ships"
     )
     args = parser.parse_args()
-    global SHIPS, SAMPLE_S, WARM_S, FLIPS, SPEEDS, TRIGGERS
+    global SHIPS, SAMPLE_S, WARM_S, FLIPS, SPEEDS, TRIGGERS, AREA_REPS
     if args.quick:
-        SHIPS, SAMPLE_S, WARM_S, FLIPS = 4, 5, 3, 2
+        SHIPS, SAMPLE_S, WARM_S, FLIPS, AREA_REPS = 4, 5, 3, 2, 1
         SPEEDS, TRIGGERS = (50.0,), (500.0,)
     run.parts = set(args.parts.split(","))
     run.regular_nodes = 2
