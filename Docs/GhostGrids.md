@@ -116,10 +116,11 @@ A ghost has no body in the Havok world, so weapons would fly through it. SE-2853
    (`MyCubeGrid.RayCastBlocks`). The nearest ghost block wins when it is nearer than what the physics ray found.
 2. The hit is not applied to the ghost. A projectile hit interceptor takes its damage, after the vanilla safe zone
    check: a shot the zone stopped has no damage and sends nothing. The shot's line, the hit point, the pose the node
-   displayed, its wall time, the damage, the ammunition and the attacker's identity go to the simulating node
+   displayed and the wall time of that pose (the ghost entity moves every `ghost.poseFrames` frames, so it shows the
+   grid as it was at its last move), the damage, the ammunition and the attacker's identity go to the simulating node
    (`POST /cluster/ghost-hit`). Decals and particles stay on the shooter's node.
 3. The simulating node rewinds the grid to the wall time from its pose history (`ghost.hitHistoryMs` of the poses it
-   measures for its ghosts' viewers, interpolated). If the displayed pose was within `ghost.hitToleranceCm` of the true
+   measures for its ghosts' viewers, interpolated, and between the newest of them and the grid now). If the displayed pose was within `ghost.hitToleranceCm` of the true
    past pose at the hit point, the shot counts as the shooter saw it; otherwise the true past pose decides. The line is
    then cast on the grid as it is now; a miss is rejected. A hit is applied as a bullet hit on the block, with the
    grid's damage modifiers and the attacker's reputation loss. The target's node does no safe zone check of its own
@@ -194,8 +195,8 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `ghost.feedMaxMs` | 2000 | at least one record per grid this often |
 | `ghost.leaseSeconds` | 10 | a subscription without a renewal lapses after this |
 | `ghost.maxExtrapolationMs` | 3000 | the viewer stops extrapolating a record this old |
-| `ghost.poseFrames` | 3 | a full ghost entity is moved every N frames (its clients get every snapshot's predicted pose) |
-| `ghost.shellPoseFrames` | 15 | the same for a shell ghost |
+| `ghost.poseFrames` | 10 | a full ghost entity is moved every N frames (its clients get every snapshot's predicted pose) |
+| `ghost.shellPoseFrames` | 30 | the same for a shell ghost |
 | `ghost.childrenEvery` | 6 | a moving ghost's blocks that keep their own world matrix are moved every Nth pose move (each move when it comes to rest) |
 | `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player |
 | `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
@@ -224,10 +225,10 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
-| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
-| `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side) and the last 50 hits |
+| `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=` | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp` |
 

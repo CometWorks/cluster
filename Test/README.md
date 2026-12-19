@@ -96,7 +96,11 @@ that the run count never falls below the newest surviving state, and that the st
 (P2-GHOST-HITS, SE-2853) shoots at a ghost: node-2 shows node-1's armor wall as a ghost and fires a fixed gatling gun and
 a gatling turret at it, then fires again after node-1 moved the wall out of the line while node-2's pose feed was held
 back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, and that the shots beyond
-`ghost.hitToleranceCm` are rejected.
+`ghost.hitToleranceCm` are rejected. `python Test/near_field_bench.py [--parts area,flip,course,combat] [--quick]`
+(P2-NEAR-FIELD, SE-2854) is a benchmark, run alone: one area of ships on one node against the same area split over two
+nodes with mutual ghosts, flips of a drifting ship at three link delays, a ship closing on the other node's station at
+several speeds and trigger distances, and a turret shooting at a moving ghost. It prints a table per part and the
+proposed option defaults.
 
 The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
 `dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on

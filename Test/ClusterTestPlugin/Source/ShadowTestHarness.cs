@@ -76,6 +76,7 @@ public void Main(string argument, UpdateType updateSource) {
                 Set(context, "ackDelayMs", ref UnitFaults.AckDelayMs);
                 Set(context, "cut", ref UnitFaults.Cut);
                 Set(context, "messageDelayMs", ref UnitFaults.MessageDelayMs);
+                Set(context, "peerDelayMs", ref UnitFaults.PeerDelayMs);
                 TestRoutes.Json(
                     context,
                     200,
@@ -88,6 +89,7 @@ public void Main(string argument, UpdateType updateSource) {
                         ackDelayMs = UnitFaults.AckDelayMs,
                         cut = UnitFaults.Cut,
                         messageDelayMs = UnitFaults.MessageDelayMs,
+                        peerDelayMs = UnitFaults.PeerDelayMs,
                     }
                 );
             }

@@ -564,6 +564,7 @@ internal static partial class GhostGrids
             }
             byte[] body = WriteShadow(stream.Unit, grant, stamp, wall, baseStamp, grids, baseline);
             Interlocked.Add(ref m_shadowEncodeTicks, Stopwatch.GetTimestamp() - started);
+            UnitFaults.LinkDelay();
             string control = SpawnDirectorService.ResolveNodeControl(target).Control;
             using HttpResponseMessage response = Http.PostAsync(
                     control.TrimEnd('/')
@@ -573,6 +574,7 @@ internal static partial class GhostGrids
                 )
                 .GetAwaiter()
                 .GetResult();
+            UnitFaults.LinkDelay();
             Interlocked.Add(ref m_shadowBytesOut, body.Length);
             string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
             lock (stream)

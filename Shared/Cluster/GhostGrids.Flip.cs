@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Net.Http;
@@ -286,6 +287,7 @@ internal static partial class GhostGrids
             {
                 if (Volatile.Read(ref UnitFaults.Cut) == 1)
                     throw new HttpRequestException("test: the link to " + flip.Target + " is cut");
+                UnitFaults.LinkDelay();
                 string control = SpawnDirectorService.ResolveNodeControl(flip.Target).Control;
                 using HttpResponseMessage response = Http.PostAsync(
                         control.TrimEnd('/')
@@ -303,6 +305,7 @@ internal static partial class GhostGrids
                     )
                     .GetAwaiter()
                     .GetResult();
+                UnitFaults.LinkDelay();
                 // Only the ack of this T counts (OnAck): a late one for an earlier attempt changes nothing.
                 if (response.IsSuccessStatusCode)
                     while (true)
@@ -332,6 +335,19 @@ internal static partial class GhostGrids
     /// <summary>Game thread: AtT with the ack. The owner takes the final state, closes its grids, and from then on holds
     /// the state until the target started and the state is saved.</summary>
     private static void StopUnit(FlipState flip, long nowMs)
+    {
+        long started = Stopwatch.GetTimestamp();
+        try
+        {
+            StopUnitNow(flip, nowMs);
+        }
+        finally
+        {
+            AddCost(ref m_stopTicks, ref m_stopMaxTicks, started);
+        }
+    }
+
+    private static void StopUnitNow(FlipState flip, long nowMs)
     {
         MyObjectBuilder_CubeGrid[] builders = CaptureUnit(flip.Unit, save: true);
         if (builders.Length == 0 || !UnitService.Stop(flip.Unit, flip.Grant))
@@ -420,6 +436,7 @@ internal static partial class GhostGrids
                     stopped.Baseline,
                     end: true
                 );
+                UnitFaults.LinkDelay();
                 string control = SpawnDirectorService.ResolveNodeControl(stopped.Target).Control;
                 using HttpResponseMessage response = Http.PostAsync(
                         control.TrimEnd('/')
@@ -429,6 +446,7 @@ internal static partial class GhostGrids
                     )
                     .GetAwaiter()
                     .GetResult();
+                UnitFaults.LinkDelay();
                 Interlocked.Add(ref m_shadowBytesOut, body.Length);
                 string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 if (response.IsSuccessStatusCode)
@@ -663,6 +681,42 @@ internal static partial class GhostGrids
         string from
     )
     {
+        long started = Stopwatch.GetTimestamp();
+        try
+        {
+            MaterializeNow(unit, builders, stamp, from);
+        }
+        finally
+        {
+            AddCost(ref m_startTicks, ref m_startMaxTicks, started);
+        }
+    }
+
+    // Game-thread time of the stops at T (capture and save) and of the starts (materialize), for the benches.
+    private static long m_stopTicks;
+    private static long m_stopMaxTicks;
+    private static long m_startTicks;
+    private static long m_startMaxTicks;
+
+    private static void AddCost(ref long total, ref long max, long started)
+    {
+        long ticks = Stopwatch.GetTimestamp() - started;
+        Interlocked.Add(ref total, ticks);
+        long seen;
+        while (ticks > (seen = Interlocked.Read(ref max)))
+            if (Interlocked.CompareExchange(ref max, ticks, seen) == seen)
+                break;
+    }
+
+    private static double Us(long ticks) => ticks * 1e6 / Stopwatch.Frequency;
+
+    private static void MaterializeNow(
+        long unit,
+        MyObjectBuilder_CubeGrid[] builders,
+        long stamp,
+        string from
+    )
+    {
         List<MyEntity> old = new List<MyEntity>();
         foreach (MyObjectBuilder_CubeGrid builder in builders)
         {
@@ -755,6 +809,10 @@ internal static partial class GhostGrids
             abandons = Interlocked.Read(ref m_flipAbandons),
             starts = Interlocked.Read(ref m_flipStarts),
             resumes = Interlocked.Read(ref m_unitResumes),
+            stopUs = Us(Interlocked.Read(ref m_stopTicks)),
+            stopMaxUs = Us(Interlocked.Read(ref m_stopMaxTicks)),
+            startUs = Us(Interlocked.Read(ref m_startTicks)),
+            startMaxUs = Us(Interlocked.Read(ref m_startMaxTicks)),
         };
         if (reset)
         {
@@ -763,6 +821,10 @@ internal static partial class GhostGrids
             Interlocked.Exchange(ref m_flipAbandons, 0);
             Interlocked.Exchange(ref m_flipStarts, 0);
             Interlocked.Exchange(ref m_unitResumes, 0);
+            Interlocked.Exchange(ref m_stopTicks, 0);
+            Interlocked.Exchange(ref m_stopMaxTicks, 0);
+            Interlocked.Exchange(ref m_startTicks, 0);
+            Interlocked.Exchange(ref m_startMaxTicks, 0);
         }
         return status;
     }
@@ -779,6 +841,17 @@ internal static class UnitFaults
     internal static int AckDelayMs;
     internal static int Cut;
     internal static int MessageDelayMs;
+
+    /// <summary>Benches (SE-2854): one way delay of the node link for the flip, shadow and hit messages, slept before
+    /// the request and again before its answer is read.</summary>
+    internal static int PeerDelayMs;
+
+    internal static void LinkDelay()
+    {
+        int delay = Volatile.Read(ref PeerDelayMs);
+        if (delay > 0)
+            Thread.Sleep(delay);
+    }
 
     /// <summary>Takes one drop off <paramref name="count"/>; true when the message is to be dropped.</summary>
     internal static bool Take(ref int count)
