@@ -14247,8 +14247,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// SE-2850/SE-2851 unit ownership: GET /registry/units (the rows), POST /registry/units/create?unit=&amp;node=,
     /// POST /registry/units/grant?unit=&amp;target=, POST /registry/units/withdraw?unit=, and the auto-saves:
     /// POST /registry/units/save?unit=&amp;node=&amp;epoch=&amp;stamp=&amp;wall=&amp;grids= with the body, GET
-    /// /registry/units/save?unit= (the body, its stamp in X-Unit-Stamp). Create, grant and withdraw are placement's and
-    /// the tests'; nothing in the cluster calls them yet.
+    /// /registry/units/save?unit= (the body, its stamp in X-Unit-Stamp). SE-2880 offline units: POST
+    /// /registry/units/unload?unit= and /load?unit=&amp;node=; a parked unit's save carries its offline profiles after the
+    /// body (profiles= their length, X-Unit-Profiles on the GET) and its sphere (x, y, z, r). Create, grant, withdraw,
+    /// unload and load are placement's and the tests'.
     /// </summary>
     private void HandleUnits(HttpListenerContext context, string path)
     {
@@ -14274,10 +14276,35 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             case ("withdraw", "POST"):
                 WriteJson(context, 200, new { withdrawn = registry.WithdrawUnit(Unit()) });
                 return;
+            case ("unload", "POST"):
+                WriteJson(context, 200, new { unload = registry.UnloadUnit(Unit()) });
+                return;
+            case ("load", "POST"):
+                WriteJson(context, 200, registry.LoadUnit(Unit(), Required(context, "node")));
+                return;
             case ("save", "POST"):
             {
                 using var memory = new System.IO.MemoryStream();
                 context.Request.InputStream.CopyTo(memory);
+                byte[] all = memory.ToArray();
+                // SE-2880: a parked unit's offline profiles follow the body, their length in profiles=.
+                int profileBytes = int.TryParse(
+                    context.Request.QueryString["profiles"],
+                    CultureInfo.InvariantCulture,
+                    out int p
+                )
+                    ? p
+                    : 0;
+                if (profileBytes < 0 || profileBytes > all.Length)
+                    throw new ArgumentException("profiles= is longer than the body");
+                double[]? sphere = context.Request.QueryString["r"] is { } r
+                    ? new[] { "x", "y", "z" }
+                        .Select(k =>
+                            double.Parse(Required(context, k), CultureInfo.InvariantCulture)
+                        )
+                        .Append(double.Parse(r, CultureInfo.InvariantCulture))
+                        .ToArray()
+                    : null;
                 bool kept = registry.SaveUnit(
                     Unit(),
                     Required(context, "node"),
@@ -14285,7 +14312,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     long.Parse(Required(context, "stamp"), CultureInfo.InvariantCulture),
                     long.Parse(Required(context, "wall"), CultureInfo.InvariantCulture),
                     int.Parse(Required(context, "grids"), CultureInfo.InvariantCulture),
-                    memory.ToArray()
+                    all[..(all.Length - profileBytes)],
+                    profileBytes > 0 ? all[(all.Length - profileBytes)..] : null,
+                    sphere
                 );
                 WriteJson(context, 200, new { kept });
                 return;
@@ -14299,6 +14328,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     return;
                 }
                 byte[] body = Convert.FromBase64String(save.Body);
+                if (save.Profiles != null)
+                {
+                    byte[] profiles = Convert.FromBase64String(save.Profiles);
+                    context.Response.AddHeader(
+                        "X-Unit-Profiles",
+                        profiles.Length.ToString(CultureInfo.InvariantCulture)
+                    );
+                    body = [.. body, .. profiles];
+                }
                 context.Response.StatusCode = 200;
                 context.Response.ContentType = "application/octet-stream";
                 context.Response.AddHeader(

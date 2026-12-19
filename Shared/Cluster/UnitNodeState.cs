@@ -16,6 +16,10 @@ internal sealed class UnitNodeState
     public const string Sim = "sim";
     public const string Stopped = "stopped";
 
+    /// <summary>SE-2880: an owner unloading the unit; it holds the final state until the Registry takes the unit
+    /// offline or refuses.</summary>
+    public const string Parked = "parked";
+
     public enum Decision
     {
         /// <summary>Outdated: not newer than what this node acted on, or naming it from before the grant it has taken.</summary>
@@ -35,7 +39,8 @@ internal sealed class UnitNodeState
 
     public long Unit { get; }
 
-    /// <summary><see cref="Ghost"/>, <see cref="Shadow"/>, <see cref="Sim"/> or <see cref="Stopped"/>.</summary>
+    /// <summary><see cref="Ghost"/>, <see cref="Shadow"/>, <see cref="Sim"/>, <see cref="Stopped"/> or
+    /// <see cref="Parked"/>.</summary>
     public string Role { get; set; } = Ghost;
 
     /// <summary>The unit epoch <see cref="Role"/> belongs to (the model's <c>uep</c>).</summary>
@@ -63,7 +68,20 @@ internal sealed class UnitNodeState
     /// <summary>The answer to the latest probe, repeated while the Registry keeps probing.</summary>
     public (long Grant, bool Started, bool Shadow)? Answer { get; private set; }
 
-    /// <summary>OnDecision. <paramref name="mayDrop"/>: a stopped source has saved its final state (decision 2).</summary>
+    /// <summary>SE-2880: the number of the unload this node parked the unit for (the model's <c>flip.att</c> while
+    /// parked), 0 when it is not parked.</summary>
+    public long Unload { get; private set; }
+
+    /// <summary>SE-2880 (the model's <c>unlSeen</c>): the newest unload this node parked for. An older or repeated
+    /// one is not acted on again: after a refusal its message may still arrive.</summary>
+    public long UnloadSeen { get; private set; }
+
+    /// <summary>SE-2880: the stamp of the parked unit's final state once it is saved; the node then offers the unit
+    /// on every heartbeat until the Registry answers. 0 while the save is on its way.</summary>
+    public long OfferStamp { get; private set; }
+
+    /// <summary>OnDecision. <paramref name="mayDrop"/>: a stopped source or a parked owner has saved its final state
+    /// (decision 2). The Registry names no owner (<paramref name="owner"/> empty) for an offline unit.</summary>
     public Decision OnDecision(long epoch, string owner, string self, bool mayDrop)
     {
         bool mine = owner == self;
@@ -81,6 +99,8 @@ internal sealed class UnitNodeState
         FlipTarget = null;
         Query = false;
         Abandoned = 0;
+        Unload = 0;
+        OfferStamp = 0;
         if (mine)
         {
             Role = Sim;
@@ -186,20 +206,76 @@ internal sealed class UnitNodeState
     }
 
     /// <summary>
+    /// OnUnload (SE-2880): placement unloads the unit. The owner at <paramref name="epoch"/> parks it, unless it is in a
+    /// flip. True when it parked: the caller takes the final state, closes the grids and saves it.
+    /// </summary>
+    public bool Park(long epoch, long unload)
+    {
+        if (Role != Sim || Epoch != epoch || FlipGrant != 0 || unload <= UnloadSeen)
+            return false;
+        Role = Parked;
+        Unload = unload;
+        UnloadSeen = unload;
+        OfferStamp = 0;
+        return true;
+    }
+
+    /// <summary>ParkSave (SE-2880): the parked final state with <paramref name="stamp"/> is saved; Offer starts.</summary>
+    public bool OnParkSaved(long unload, long stamp)
+    {
+        if (Role != Parked || Unload != unload)
+            return false;
+        OfferStamp = stamp;
+        return true;
+    }
+
+    /// <summary>OnRefuse (SE-2880): a refusal of this unload thaws the unit. True when the caller simulates it again.</summary>
+    public bool OnRefuse(long epoch, long unload)
+    {
+        if (Role != Parked || Epoch != epoch || Unload != unload)
+            return false;
+        Role = Sim;
+        Unload = 0;
+        OfferStamp = 0;
+        return true;
+    }
+
+    /// <summary>
     /// The answer's messages for this unit, in order. A probe that is no longer sent ends the repeated answer.
     /// <paramref name="onGrant"/> is called with the target when a grant is taken.
     /// </summary>
     public void Apply(
-        IEnumerable<(string Type, long Epoch, string Node)> messages,
+        IEnumerable<(string Type, long Epoch, string Node, long Number)> messages,
         string self,
         bool mayDrop,
-        Action<string> onGrant = null
+        Action<string> onGrant = null,
+        Action<long> onUnload = null,
+        Action onRefuse = null,
+        Func<long, bool> mayPark = null
     )
     {
         bool probed = false;
-        foreach ((string type, long epoch, string node) in messages)
+        foreach ((string type, long epoch, string node, long number) in messages)
             switch (type)
             {
+                case "unload":
+                    // The owner may hold the park back (its offline profile still observes the unit); the Registry
+                    // repeats the unload, which the model's OnUnload allows to be taken late.
+                    if (
+                        Role == Sim
+                        && Epoch == epoch
+                        && FlipGrant == 0
+                        && number > UnloadSeen
+                        && mayPark?.Invoke(number) == false
+                    )
+                        break;
+                    if (Park(epoch, number))
+                        onUnload?.Invoke(number);
+                    break;
+                case "refuse":
+                    if (OnRefuse(epoch, number))
+                        onRefuse?.Invoke();
+                    break;
                 case "decision":
                     OnDecision(epoch, node, self, mayDrop);
                     break;
@@ -218,7 +294,8 @@ internal sealed class UnitNodeState
 
     /// <summary>
     /// The unit's heartbeat entry, or null when the node holds nothing of it and has nothing to say. A simulating node
-    /// reports its role on every heartbeat, which repeats "started" until the Registry's row has moved.
+    /// reports its role on every heartbeat, which repeats "started" until the Registry's row has moved. A parked owner
+    /// whose final state is saved offers the unit (<c>Offer</c>: the unload and the saved stamp).
     /// </summary>
     public (
         string Role,
@@ -226,9 +303,18 @@ internal sealed class UnitNodeState
         long Handled,
         bool Query,
         long Abandoned,
-        (long Grant, bool Started, bool Shadow)? Answer
+        (long Grant, bool Started, bool Shadow)? Answer,
+        (long Unload, long Stamp)? Offer
     )? Report() =>
         Role == Ghost && Handled == 0 && !Query && Abandoned == 0 && Answer == null
             ? null
-            : (Role, Epoch, Handled, Query, Abandoned, Answer);
+            : (
+                Role,
+                Epoch,
+                Handled,
+                Query,
+                Abandoned,
+                Answer,
+                Role == Parked && OfferStamp > 0 ? (Unload, OfferStamp) : null
+            );
 }

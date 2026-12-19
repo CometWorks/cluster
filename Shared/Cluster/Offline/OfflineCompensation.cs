@@ -58,14 +58,22 @@ internal static class OfflineCompensation
                     (Func<ulong, uint, bool>)(
                         (scope, generation) =>
                             !ClusterRuntime.IsClustered
-                            || AccountingClock.Ready && ClusterRuntime.CanProfile(scope, generation)
+                            || AccountingClock.Ready
+                                && (
+                                    UnitService.IsUnitScope(scope)
+                                        ? UnitService.CanProfile(scope, generation)
+                                        : ClusterRuntime.CanProfile(scope, generation)
+                                )
                     ),
                 ["generation"] =
                     (Func<ulong, uint>)(
                         scope =>
-                            ClusterRuntime.PluginOwnershipSnapshot().TryGetValue(scope, out long g)
+                            UnitService.IsUnitScope(scope) ? UnitService.Generation(scope)
+                            : ClusterRuntime
+                                .PluginOwnershipSnapshot()
+                                .TryGetValue(scope, out long g)
                                 ? checked((uint)g)
-                                : 0
+                            : 0
                     ),
                 ["observe"] =
                     (Func<bool>)(
@@ -151,6 +159,43 @@ internal static class OfflineCompensation
         !ClusterConfig.GetBool("offline.compensate")
             ? null
             : (byte[])Call("Capture", partition.Id, Groups(partition), Occluders(partition), quick);
+
+    /// <summary>SE-2880: the offline profiles of a parked unit, scope = the unit id (its epoch is the generation the
+    /// admit callback checks). Game thread.</summary>
+    internal static byte[] CaptureForUnit(long unit, List<MyCubeGrid> grids, bool quick)
+    {
+        if (!ClusterConfig.GetBool("offline.compensate") || grids.Count == 0)
+            return null;
+        (MyCubeGrid[][] groups, MyCubeGrid[] occluders) = UnitGroups(grids);
+        return (byte[])Call("Capture", (ulong)unit, groups, occluders, quick);
+    }
+
+    /// <summary>SE-2880: one profiling step of a unit about to park, as a partition's grace runs <see cref="Prepare"/>;
+    /// true once every group's profile is complete. Game thread.</summary>
+    internal static bool PrepareUnit(long unit, List<MyCubeGrid> grids)
+    {
+        if (!ClusterConfig.GetBool("offline.compensate") || grids.Count == 0)
+            return true;
+        (MyCubeGrid[][] groups, MyCubeGrid[] occluders) = UnitGroups(grids);
+        return (bool)Call("Prepare", (ulong)unit, groups, occluders, false);
+    }
+
+    /// <summary>The unit's logical groups, as Groups makes them for a partition; a unit holds whole physical groups.</summary>
+    private static (MyCubeGrid[][] Groups, MyCubeGrid[] Occluders) UnitGroups(
+        List<MyCubeGrid> grids
+    )
+    {
+        MyCubeGrid[] occluders = grids.OrderBy(g => g.EntityId).ToArray();
+        MyCubeGrid[][] groups = occluders
+            .GroupBy(g =>
+                MyCubeGridGroups.Static.Logical.GetGroup(g) is { } logical
+                    ? logical.Nodes.Min(n => n.NodeData.EntityId)
+                    : g.EntityId
+            )
+            .Select(group => group.ToArray())
+            .ToArray();
+        return (groups, occluders);
+    }
 
     internal static byte[] CaptureForDrain(PartitionManager.Partition partition) =>
         DrainCapture(partition.Id, () => CaptureFor(partition, true));

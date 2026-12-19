@@ -207,7 +207,7 @@ foreach (
     Check("answer not started, shadow", answer == (4, false, true) && target.Refused == 4);
     Check("no start after the promise", !target.MayStart(4));
     Check("no shadow of that grant", !target.MayShadow(4) && target.MayShadow(5));
-    target.Apply([("probe", 4, null)], "two", true);
+    target.Apply([("probe", 4, null, 0)], "two", true);
     Check("answer repeated while probed", target.Report()?.Answer == (4, false, true));
     target.Apply([], "two", true);
     Check("answer ends with the probe", target.Report()?.Answer == null);
@@ -230,11 +230,82 @@ foreach (
     );
     Check("abandoned grant not taken again", !source.OnGrant(2, "two"));
     string took = null;
-    source.Apply([("decision", 1, "one"), ("grant", 3, "three")], "one", true, x => took = x);
+    source.Apply([("decision", 1, "one", 0), ("grant", 3, "three", 0)], "one", true, x => took = x);
     Check(
         "apply takes a newer grant",
         took == "three" && source.FlipGrant == 3 && source.Abandoned == 0
     );
+}
+
+// SE-2880: offline units, the owner's side (Models/GhostFlip OnUnload, ParkSave, Offer, OnRefuse, OnDecision).
+{
+    var unit = new UnitNodeState(7);
+    unit.OnDecision(3, "one", "one", true);
+    Check(
+        "an unload of another epoch is ignored",
+        !unit.Park(2, 1) && unit.Role == UnitNodeState.Sim
+    );
+    long parked = 0;
+    unit.Apply(
+        [("unload", 3, null, 1)],
+        "one",
+        true,
+        onUnload: n => parked = n,
+        mayPark: _ => false
+    );
+    Check(
+        "an owner still profiling holds the park back",
+        parked == 0 && unit.Role == UnitNodeState.Sim && unit.UnloadSeen == 0
+    );
+    unit.Apply([("unload", 3, null, 1)], "one", true, onUnload: n => parked = n);
+    Check("parked", parked == 1 && unit.Role == UnitNodeState.Parked && unit.Unload == 1);
+    Check("no offer before the save", unit.Report() is { Role: UnitNodeState.Parked, Offer: null });
+    Check("a parked owner takes no grant", !unit.OnGrant(4, "two"));
+    Check("save of another unload ignored", !unit.OnParkSaved(2, 50));
+    Check("saved", unit.OnParkSaved(1, 50));
+    Check("offer repeated", unit.Report()?.Offer == (1, 50) && unit.Report()?.Offer == (1, 50));
+    Check(
+        "refusal of another unload ignored",
+        !unit.OnRefuse(3, 2) && unit.Role == UnitNodeState.Parked
+    );
+    bool thawed = false;
+    unit.Apply([("refuse", 3, null, 1)], "one", true, onRefuse: () => thawed = true);
+    Check(
+        "refusal thaws",
+        thawed && unit.Role == UnitNodeState.Sim && unit.Unload == 0 && unit.Report()?.Offer == null
+    );
+    Check("a late refusal changes nothing", !unit.OnRefuse(3, 1));
+    // The model's ValidatedOfflineLive: the refused unload's message arrives again; parking for it would loop.
+    Check(
+        "a refused unload is not acted on again",
+        !unit.Park(3, 1) && unit.Role == UnitNodeState.Sim && unit.UnloadSeen == 1
+    );
+    Check("parked again", unit.Park(3, 2) && unit.OnParkSaved(2, 60));
+    Check(
+        "a parked copy not saved waits",
+        new Func<bool>(() =>
+        {
+            var other = new UnitNodeState(8);
+            other.OnDecision(1, "one", "one", true);
+            other.Park(1, 1);
+            return other.OnDecision(2, "", "one", false) == UnitNodeState.Decision.Wait
+                && other.Role == UnitNodeState.Parked;
+        })()
+    );
+    Check(
+        "offline drops the parked copy",
+        unit.OnDecision(4, "", "one", true) == UnitNodeState.Decision.Dropped
+            && unit.Role == UnitNodeState.Ghost
+            && unit.Unload == 0
+            && unit.Report()?.Offer == null
+    );
+    Check(
+        "a load names it owner again",
+        unit.OnDecision(5, "one", "one", true) == UnitNodeState.Decision.Owner
+            && unit.Role == UnitNodeState.Sim
+            && unit.Epoch == 5
+    );
+    Check("an unload in a flip is ignored", unit.OnGrant(6, "two") && !unit.Park(5, 3));
 }
 
 // SE-2851: the shadow states (Models/GhostFlip OnDelta).

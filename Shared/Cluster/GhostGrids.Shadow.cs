@@ -87,24 +87,31 @@ internal static partial class GhostGrids
         return body;
     }
 
-    /// <summary>Off the game thread: the grid's header and block bytes. Leaves <paramref name="grid"/> as it was.</summary>
+    private static readonly Func<object, object> ShallowCopy =
+        (Func<object, object>)
+            Delegate.CreateDelegate(
+                typeof(Func<object, object>),
+                typeof(object).GetMethod(
+                    "MemberwiseClone",
+                    System.Reflection.BindingFlags.Instance
+                        | System.Reflection.BindingFlags.NonPublic
+                )!
+            );
+
+    /// <summary>Off the game thread: the grid's header and block bytes. Never changes <paramref name="grid"/>: other
+    /// threads read the same builders (a unit save serializing them while the header was written without its blocks
+    /// stored an empty grid).</summary>
     private static GridState Encode(MyObjectBuilder_CubeGrid grid)
     {
         GridState state = new GridState();
         using BitStream stream = new BitStream();
         List<MyObjectBuilder_CubeBlock> blocks = grid.CubeBlocks;
-        try
-        {
-            grid.CubeBlocks = new List<MyObjectBuilder_CubeBlock>();
-            MyObjectBuilder_EntityBase header = grid;
-            stream.ResetWrite();
-            MySerializer.Write(stream, ref header, MyObjectBuilderSerializerKeen.Dynamic);
-            state.Header = Bytes(stream);
-        }
-        finally
-        {
-            grid.CubeBlocks = blocks;
-        }
+        var copy = (MyObjectBuilder_CubeGrid)ShallowCopy(grid);
+        copy.CubeBlocks = new List<MyObjectBuilder_CubeBlock>();
+        MyObjectBuilder_EntityBase header = copy;
+        stream.ResetWrite();
+        MySerializer.Write(stream, ref header, MyObjectBuilderSerializerKeen.Dynamic);
+        state.Header = Bytes(stream);
         foreach (MyObjectBuilder_CubeBlock each in blocks)
         {
             MyObjectBuilder_CubeBlock block = each;
@@ -475,12 +482,16 @@ internal static partial class GhostGrids
 
     /// <summary>Any thread: writes <paramref name="builders"/> as the unit's auto-save off the game thread. The caller
     /// holds the unit's <see cref="Saving"/> entry, released when the write ends.</summary>
+    /// <summary>Writes the unit's auto-save. SE-2880: a parked unit's save also carries its offline profiles (appended
+    /// to the body, their length in <c>profiles</c>) and its bounding sphere, for the offline row.</summary>
     private static void WriteUnitSave(
         long unit,
         MyObjectBuilder_CubeGrid[] builders,
         long stamp,
         long wall,
-        Action<bool> done
+        Action<bool> done,
+        byte[] profiles = null,
+        VRageMath.BoundingSphereD? sphere = null
     )
     {
         Task.Run(() =>
@@ -493,6 +504,23 @@ internal static partial class GhostGrids
                         builders.Cast<MyObjectBuilder_EntityBase>().ToList()
                     )
                 );
+                string offline = "";
+                if (sphere is { } s)
+                    offline =
+                        "&x="
+                        + s.Center.X.ToString("R", CultureInfo.InvariantCulture)
+                        + "&y="
+                        + s.Center.Y.ToString("R", CultureInfo.InvariantCulture)
+                        + "&z="
+                        + s.Center.Z.ToString("R", CultureInfo.InvariantCulture)
+                        + "&r="
+                        + s.Radius.ToString("R", CultureInfo.InvariantCulture);
+                if (profiles is { Length: > 0 })
+                {
+                    offline +=
+                        "&profiles=" + profiles.Length.ToString(CultureInfo.InvariantCulture);
+                    body = body.Concat(profiles).ToArray();
+                }
                 string gateway = Environment
                     .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
                     ?.TrimEnd('/');
@@ -512,7 +540,8 @@ internal static partial class GhostGrids
                             + "&wall="
                             + wall.ToString(CultureInfo.InvariantCulture)
                             + "&grids="
-                            + builders.Length.ToString(CultureInfo.InvariantCulture),
+                            + builders.Length.ToString(CultureInfo.InvariantCulture)
+                            + offline,
                         new ByteArrayContent(body)
                     )
                     .GetAwaiter()

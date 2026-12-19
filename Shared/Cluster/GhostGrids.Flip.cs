@@ -128,6 +128,8 @@ internal static partial class GhostGrids
     /// <summary>Game thread, every frame from <see cref="TickShadows"/>.</summary>
     private static void TickFlips(long nowMs)
     {
+        TickParked();
+        TickPreparing(nowMs);
         // A unit this node owns but holds no grids of resumes once the node serves: the startup clean-up drops
         // anything materialized before that.
         if (nowMs >= m_nextResumeCheckMs && UnitService.HasUnits && ClusterRuntime.IsServing)
@@ -580,10 +582,11 @@ internal static partial class GhostGrids
             Resume(unit, epoch);
             return;
         }
-        if (role == UnitNodeState.Stopped)
+        if (role == UnitNodeState.Stopped || role == UnitNodeState.Parked)
             return;
         if (StoppedUnits.ContainsKey(unit))
             DropStopped(unit, "another node owns it");
+        DropParked(unit, "the Registry took it offline or another node owns it");
         if (live)
         {
             Log("unit " + unit + " is owned elsewhere: its grids here close");
@@ -600,14 +603,31 @@ internal static partial class GhostGrids
     private static void Resume(long unit, long epoch)
     {
         long ownStamp = StoppedUnits.TryGetValue(unit, out StoppedUnit stopped) ? stopped.Stamp : 0;
+        long parkedStamp = ParkedStamp(unit);
         long shadowStamp = Shadows.TryGetValue(unit, out ShadowUnit shadow) ? shadow.Stamp : 0;
         Resuming.Add(unit);
         Task.Run(() =>
         {
-            (MyObjectBuilder_CubeGrid[] Builders, long Stamp) saved = (null, 0);
+            (MyObjectBuilder_CubeGrid[] Builders, long Stamp, byte[] Profiles) saved = (
+                null,
+                0,
+                null
+            );
+            object wake = null;
             try
             {
                 saved = FetchUnitSave(unit);
+                // SE-2880: an offline unit's save carries its profiles: the offline interval is credited before the
+                // grids are built, once (a later auto-save carries none).
+                if (
+                    saved.Profiles != null
+                    && saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp)
+                )
+                {
+                    wake = OfflineCompensation.BeginWake([saved.Profiles]);
+                    while (wake != null && !OfflineCompensation.WakeReady(wake))
+                        Thread.Sleep(50);
+                }
             }
             catch (Exception exception)
             {
@@ -621,8 +641,40 @@ internal static partial class GhostGrids
                 string from;
                 MyObjectBuilder_CubeGrid[] builders;
                 long stamp;
-                if (saved.Stamp > Math.Max(ownStamp, shadowStamp))
+                if (saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp))
+                {
                     (from, builders, stamp) = ("the auto-save", saved.Builders, saved.Stamp);
+                    if (wake != null)
+                        try
+                        {
+                            Dictionary<
+                                long,
+                                VRage.ObjectBuilders.MyObjectBuilder_EntityBase
+                            > entities = builders.ToDictionary(
+                                grid => grid.EntityId,
+                                grid => (VRage.ObjectBuilders.MyObjectBuilder_EntityBase)grid
+                            );
+                            OfflineCompensation.Apply(
+                                entities,
+                                [(saved.Profiles, entities.Keys.ToHashSet())],
+                                wake
+                            );
+                            builders = builders
+                                .Select(grid => (MyObjectBuilder_CubeGrid)entities[grid.EntityId])
+                                .ToArray();
+                            from += " (offline interval credited)";
+                            Interlocked.Increment(ref m_unitCredits);
+                        }
+                        catch (Exception exception)
+                        {
+                            Log("offline credit of unit " + unit + " failed: " + exception.Message);
+                        }
+                }
+                else if (
+                    parkedStamp >= Math.Max(ownStamp, shadowStamp)
+                    && TakeParked(unit) is { } parkedBuilders
+                )
+                    (from, builders, stamp) = ("its parked state", parkedBuilders, parkedStamp);
                 else if (
                     ownStamp >= shadowStamp
                     && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
@@ -651,7 +703,9 @@ internal static partial class GhostGrids
     }
 
     /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none.</summary>
-    private static (MyObjectBuilder_CubeGrid[] Builders, long Stamp) FetchUnitSave(long unit)
+    private static (MyObjectBuilder_CubeGrid[] Builders, long Stamp, byte[] Profiles) FetchUnitSave(
+        long unit
+    )
     {
         string gateway = Environment
             .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
@@ -663,18 +717,31 @@ internal static partial class GhostGrids
             .GetAwaiter()
             .GetResult();
         if ((int)response.StatusCode == 404)
-            return (null, 0);
+            return (null, 0, null);
         response.EnsureSuccessStatusCode();
         byte[] body = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
         long stamp = long.Parse(
             response.Headers.GetValues("X-Unit-Stamp").First(),
             CultureInfo.InvariantCulture
         );
+        byte[] profiles = null;
+        if (
+            response.Headers.TryGetValues("X-Unit-Profiles", out IEnumerable<string> lengths)
+            && int.Parse(lengths.First(), CultureInfo.InvariantCulture) is > 0 and var length
+        )
+        {
+            profiles = body.Skip(body.Length - length).ToArray();
+            body = body.Take(body.Length - length).ToArray();
+        }
+        // Every grid of the unit: a physical group saves as several (X-Unit-Grids), and reading one dropped the rest.
+        int grids = response.Headers.TryGetValues("X-Unit-Grids", out IEnumerable<string> counts)
+            ? int.Parse(counts.First(), CultureInfo.InvariantCulture)
+            : 1;
         MyObjectBuilder_CubeGrid[] builders = PartitionSaveFile
-            .DeserializeEntities(Unzip(body), 1)
+            .DeserializeEntities(Unzip(body), grids)
             .OfType<MyObjectBuilder_CubeGrid>()
             .ToArray();
-        return (builders, stamp);
+        return (builders, stamp, profiles);
     }
 
     /// <summary>Game thread: the unit's grids become simulated entities on this node, with the ids they had, in place
@@ -732,11 +799,24 @@ internal static partial class GhostGrids
                     Interlocked.Decrement(ref m_count);
                 old.Add(ghost.Entity);
             }
-            else if (
+            // Besides the ghost: an entity under the grid's own id still registered, even one already marked for
+            // close, would keep the new grid from taking the id (the resume after a lost target read a dead copy).
+            if (
                 MyEntities.GetEntityById(builder.EntityId) is MyEntity existing
-                && !existing.MarkedForClose
+                && !existing.Closed
+                && !old.Contains(existing)
             )
+            {
+                if (existing.MarkedForClose)
+                    Log(
+                        "unit "
+                            + unit
+                            + ": grid "
+                            + builder.EntityId
+                            + " was still closing; closed now"
+                    );
                 old.Add(existing);
+            }
         }
         Shadows.Remove(unit);
         CloseNow(old);
@@ -761,7 +841,22 @@ internal static partial class GhostGrids
                 + created.Count
                 + " of "
                 + builders.Length
-                + " grids)"
+                + " grids: "
+                + string.Join(
+                    ", ",
+                    builders.Select(builder =>
+                        builder.EntityId
+                        + " "
+                        + (builder.CubeBlocks?.Count ?? 0)
+                        + " blocks -> "
+                        + (
+                            MyEntities.GetEntityById(builder.EntityId) is MyCubeGrid made
+                                ? made.BlocksCount + (made.MarkedForClose ? " closing" : "")
+                                : "none"
+                        )
+                    )
+                )
+                + ")"
         );
     }
 
@@ -818,6 +913,7 @@ internal static partial class GhostGrids
             stopMaxUs = Us(Interlocked.Read(ref m_stopMaxTicks)),
             startUs = Us(Interlocked.Read(ref m_startTicks)),
             startMaxUs = Us(Interlocked.Read(ref m_startMaxTicks)),
+            offline = OfflineStatus(),
         };
         if (reset)
         {
@@ -846,6 +942,9 @@ internal static class UnitFaults
     internal static int AckDelayMs;
     internal static int Cut;
     internal static int MessageDelayMs;
+
+    /// <summary>SE-2880: a parked owner holds its offer back (1): the test kills it between the park and the offer.</summary>
+    internal static int HoldOffer;
 
     /// <summary>Benches (SE-2854): one way delay of the node link for the flip, shadow and hit messages, slept before
     /// the request and again before its answer is read.</summary>
