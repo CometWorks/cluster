@@ -367,6 +367,83 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>RegWithdraw (SE-2851): placement withdraws a pending grant. The target is probed; "not started" returns the
+    /// unit to its owner at a new epoch and tells the target, which ends its shadow; a second withdraw is refused.</summary>
+    private static void TestUnitWithdraw()
+    {
+        using var bed = new UnitBed();
+        UnitAssert(!bed.Registry.WithdrawUnit(TestUnit), "nothing to withdraw without a grant");
+        long grant = bed.Registry.GrantUnit(TestUnit, "two");
+        bed.Beat("one", UnitReportOf(UnitReport.Sim, 1));
+        UnitAssert(bed.Registry.WithdrawUnit(TestUnit), "withdrawn");
+        UnitAssert(bed.Row.Probing, "probing");
+        UnitAssert(!bed.Registry.WithdrawUnit(TestUnit), "the probe is already out");
+        UnitAssert(
+            !UnitHas(bed.Beat("one"), UnitMessage.GrantType, grant),
+            "no grant while probing"
+        );
+        UnitAssert(
+            UnitHas(bed.Beat("two"), UnitMessage.Probe, grant, null),
+            "the target is probed"
+        );
+        bed.Beat(
+            "two",
+            UnitReportOf(UnitReport.Shadow, grant) with
+            {
+                Answer = new UnitAnswer(grant, false, true),
+            }
+        );
+        UnitRow row = bed.Row;
+        UnitAssert(
+            row.Owner.Node == "one" && row.Epoch == grant + 1 && row.Grant == null && !row.Probing,
+            "the owner keeps the unit at a new epoch"
+        );
+        UnitAssert(
+            UnitHas(bed.Beat("two"), UnitMessage.Decision, grant + 1, "one"),
+            "the target is told, which ends its shadow"
+        );
+    }
+
+    /// <summary>SE-2851 auto-saves: only the owner (or the owner before the last flip) writes, a newer stamp replaces an
+    /// older one, and the save survives a Gateway restart.</summary>
+    private static void TestUnitSave()
+    {
+        using var bed = new UnitBed();
+        NodeRegistration one = bed.Nodes["one"],
+            two = bed.Nodes["two"];
+        byte[] body = [1, 2, 3];
+        UnitAssert(
+            bed.Registry.SaveUnit(TestUnit, "one", one.Epoch, 10, 100, 1, body),
+            "owner saves"
+        );
+        UnitAssert(
+            !bed.Registry.SaveUnit(TestUnit, "one", one.Epoch, 9, 100, 1, [9]),
+            "an older stamp is not kept"
+        );
+        UnitAssert(
+            UnitRefused(() => bed.Registry.SaveUnit(TestUnit, "two", two.Epoch, 11, 100, 1, [9])),
+            "a stranger"
+        );
+        UnitAssert(
+            UnitRefused(() =>
+                bed.Registry.SaveUnit(TestUnit, "one", one.Epoch + 1, 11, 100, 1, [9])
+            ),
+            "an old process"
+        );
+        UnitAssert(
+            bed.Registry.SaveUnit(TestUnit, "one", one.Epoch, 12, 120, 2, [4, 5]),
+            "newer stamp"
+        );
+        bed.Reopen();
+        UnitSave save = bed.Registry.UnitSaveOf(TestUnit)!;
+        UnitAssert(
+            save.Stamp == 12
+                && save.Grids == 2
+                && Convert.FromBase64String(save.Body).SequenceEqual(new byte[] { 4, 5 }),
+            "the newest save survives a Gateway restart"
+        );
+    }
+
     /// <summary>RegOnAnswer "not started" with the owner lost (finding 6): the target takes the unit only with a shadow;
     /// without one the grant ends and the owner before the last flip gets the unit.</summary>
     private static void TestUnitAnswerOwnerLost()

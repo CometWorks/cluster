@@ -116,6 +116,22 @@ internal sealed class UnitNodeState
     /// <summary>OnDelta's guard: a snapshot or delta of <paramref name="grant"/> may build or update the shadow.</summary>
     public bool MayShadow(long grant) => grant > Refused && grant > Seen;
 
+    /// <summary>
+    /// OnDelta (SE-2851): a snapshot or delta of <paramref name="grant"/> with <paramref name="stamp"/> builds or
+    /// updates the shadow, whose state so far has stamp <paramref name="held"/>. True when it may; the node is then the
+    /// grant's shadow.
+    /// </summary>
+    public bool OnDelta(long grant, long stamp, long held)
+    {
+        if (!MayShadow(grant))
+            return false;
+        if (!(Role == Ghost || Role == Shadow && (Epoch < grant || Epoch == grant && held < stamp)))
+            return false;
+        Role = Shadow;
+        Epoch = grant;
+        return true;
+    }
+
     /// <summary>OnEnd's guard: the end marker of <paramref name="grant"/> may start this node.</summary>
     public bool MayStart(long grant) =>
         Role == Shadow && Epoch == grant && grant > Refused && grant > Seen;

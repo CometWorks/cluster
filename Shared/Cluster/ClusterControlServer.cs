@@ -1586,6 +1586,73 @@ internal sealed partial class ClusterControlServer
                 );
                 return;
             }
+            // SE-2851: ghost-shadow and ghost-shadow-sent are peer routes (N12) too; ghost-shadow-check and units are the
+            // operator's.
+            if (
+                path.EndsWith("/ghost-shadow", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                (int shadowStatus, object shadowAnswer) = GhostGrids.OnShadow(
+                    context.Request.QueryString["source"],
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                Write(
+                    context,
+                    shadowStatus,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(shadowAnswer))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-shadow-sent", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                (byte[] sentBody, long sentStamp, int sentGrids) = GhostGrids.ShadowSent(
+                    long.Parse(context.Request.QueryString["unit"], CultureInfo.InvariantCulture)
+                );
+                context.Response.AddHeader(
+                    "X-Shadow-Stamp",
+                    sentStamp.ToString(CultureInfo.InvariantCulture)
+                );
+                context.Response.AddHeader(
+                    "X-Shadow-Grids",
+                    sentGrids.ToString(CultureInfo.InvariantCulture)
+                );
+                Write(context, 200, "application/octet-stream", sentBody);
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-shadow-check", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                object check = GhostGrids.ShadowCheck(
+                    long.Parse(context.Request.QueryString["unit"], CultureInfo.InvariantCulture)
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(check))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/units", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(UnitService.Status()))
+                );
+                return;
+            }
             if (path.EndsWith("/ghost-watch", StringComparison.OrdinalIgnoreCase))
             {
                 object watched = context.Request.HttpMethod switch

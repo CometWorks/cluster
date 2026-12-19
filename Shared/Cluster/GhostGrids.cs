@@ -41,7 +41,7 @@ namespace ClusterPlugin;
 /// this node, the full block list inside it. Which grids to ghost is asked for with <c>POST /cluster/ghost-watch</c>;
 /// discovery from the Registry is part of the ownership work (SE-2850).
 /// </summary>
-internal static class GhostGrids
+internal static partial class GhostGrids
 {
     internal enum Detail
     {
@@ -67,6 +67,10 @@ internal static class GhostGrids
         public bool Rebuilding;
         public int Phase;
         public int Moves;
+
+        /// <summary>SE-2851: the unit whose full-state shadow this ghost is, 0 for a plain ghost. A shadow keeps the
+        /// source's entity ids and is never rebuilt as a shell.</summary>
+        public long Unit;
 
         /// <summary>Read by the replication patches on any thread: swapped whole, never changed in place.</summary>
         public volatile Motion Motion = Motion.Rest;
@@ -191,7 +195,13 @@ internal static class GhostGrids
     /// <summary>Every game frame on a regular node (ClusterRuntime.Tick).</summary>
     internal static void Tick()
     {
-        if (Ghosts.Count == 0 && Subscribers.IsEmpty && Incoming.IsEmpty)
+        if (
+            Ghosts.Count == 0
+            && Subscribers.IsEmpty
+            && Incoming.IsEmpty
+            && Streams.IsEmpty
+            && Pending.IsEmpty
+        )
             return;
         long started = Stopwatch.GetTimestamp();
         long wall = DateTime.UtcNow.Ticks;
@@ -209,6 +219,7 @@ internal static class GhostGrids
             TickSource(started, wall);
             Interlocked.Add(ref m_sourceTicks, Stopwatch.GetTimestamp() - started);
         }
+        TickShadows();
     }
 
     private static void TickReceiver(long now, long wall)
@@ -255,7 +266,7 @@ internal static class GhostGrids
         {
             if (ghost.Entity == null || ghost.Entity.MarkedForClose)
                 continue;
-            if (evaluate && ghost.Auto && !ghost.Rebuilding)
+            if (evaluate && ghost.Auto && !ghost.Rebuilding && ghost.Unit == 0)
                 Reconsider(ghost);
             if (!ghost.HasPose || ghost.Placed)
                 continue;
@@ -440,6 +451,28 @@ internal static class GhostGrids
         bool auto,
         Detail detail,
         byte[] snapshot
+    ) =>
+        Install(
+            source,
+            grid,
+            auto,
+            detail,
+            PartitionSaveFile.DeserializeEntities(Unzip(snapshot), 1)[0] as MyObjectBuilder_CubeGrid
+                ?? throw new InvalidDataException("The snapshot of " + grid + " holds no grid"),
+            snapshot.Length,
+            0
+        );
+
+    /// <summary>Game thread: build the ghost from <paramref name="builder"/> and replace the one it had, if any. A
+    /// <paramref name="unit"/> other than 0 builds a shadow: the source's entity ids and names stay.</summary>
+    private static object Install(
+        string source,
+        long grid,
+        bool auto,
+        Detail detail,
+        MyObjectBuilder_CubeGrid builder,
+        int snapshotBytes,
+        long unit
     )
     {
         if (!Ghosts.TryGetValue(grid, out Ghost ghost))
@@ -451,12 +484,24 @@ internal static class GhostGrids
             };
         ghost.Auto = auto;
         ghost.Rebuilding = false;
-        if (MyEntities.GetEntityById(grid) != null)
+        if (MyEntities.GetEntityById(grid) is MyEntity existing && existing != ghost.Entity)
             throw new InvalidOperationException("Grid " + grid + " is simulated on this node");
-        MyObjectBuilder_CubeGrid builder =
-            PartitionSaveFile.DeserializeEntities(Unzip(snapshot), 1)[0] as MyObjectBuilder_CubeGrid
-            ?? throw new InvalidDataException("The snapshot of " + grid + " holds no grid");
-        Prepare(builder);
+        MyCubeGrid old = ghost.Entity;
+        Prepare(builder, keepIds: unit != 0);
+        // A shadow carries the source's ids, which the entity it replaces holds: that one goes first.
+        if (unit != 0 && old != null)
+        {
+            // Closed now, not at the end of the frame: until the close its ids are taken.
+            if (ByEntity.TryRemove(old.EntityId, out _))
+                Interlocked.Decrement(ref m_count);
+            ClusterCloseScope.Run(() =>
+            {
+                old.Close();
+                MyEntities.DeleteRememberedEntities();
+            });
+            ghost.Entity = null;
+            old = null;
+        }
         MyCubeGrid entity =
             MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) as MyCubeGrid
             ?? throw new InvalidOperationException("Could not build the ghost of " + grid);
@@ -474,11 +519,11 @@ internal static class GhostGrids
         else
             ByEntity[entity.EntityId] = ghost;
         MyEntities.Add(entity);
-        MyCubeGrid old = ghost.Entity;
         ghost.Entity = entity;
         ghost.Built = detail;
+        ghost.Unit = unit;
         ghost.Blocks = entity.BlocksCount;
-        ghost.SnapshotBytes = snapshot.Length;
+        ghost.SnapshotBytes = snapshotBytes;
         ghost.MaxSpeed = entity.IsStatic
             ? 0
             : MyGridPhysics.GetShipMaxLinearVelocity(entity.GridSizeEnum);
@@ -493,15 +538,19 @@ internal static class GhostGrids
             ghost = entity.EntityId,
             detail = detail.ToString().ToLowerInvariant(),
             blocks = entity.BlocksCount,
-            snapshotBytes = snapshot.Length,
+            snapshotBytes,
         };
     }
 
-    /// <summary>The ghost's builder: fresh entity ids (the real grid keeps its own), nothing that acts or can be changed.</summary>
-    private static void Prepare(MyObjectBuilder_CubeGrid builder)
+    /// <summary>The ghost's builder: fresh entity ids (the real grid keeps its own), nothing that acts or can be changed.
+    /// A shadow (<paramref name="keepIds"/>) keeps the source's ids and name, so its state can follow the source's.</summary>
+    private static void Prepare(MyObjectBuilder_CubeGrid builder, bool keepIds = false)
     {
-        MyEntities.RemapObjectBuilder(builder);
-        builder.Name = null;
+        if (!keepIds)
+        {
+            MyEntities.RemapObjectBuilder(builder);
+            builder.Name = null;
+        }
         builder.CreatePhysics = true;
         builder.DestructibleBlocks = false;
         builder.Editable = false;
@@ -893,10 +942,12 @@ internal static class GhostGrids
                 )
                 .ToArray()
         );
+        object shadow = MySandboxGameInvoke(() => ShadowStatus(reset));
         double seconds = Since.Elapsed.TotalSeconds;
         object result = new
         {
             node = NodeId,
+            shadow,
             seconds = Math.Round(seconds, 3),
             ghosts,
             subscribers = Subscribers

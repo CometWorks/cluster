@@ -27,6 +27,8 @@ CONSTANTS
     ResumeNewest,   \* TRUE: a node the Registry names starts from the newest of its own copy,
                     \* its shadow and the auto-save. FALSE: from its own simulated copy, and
                     \* without one from the auto-save.
+    Withdraw,       \* TRUE: placement may withdraw a pending grant (SE-2851): the Registry probes
+                    \* the grant's target as for a frozen group, and the answer decides
     PreferPrevious, \* TRUE: a lost owner's group goes to the owner before the last flip, if that
                     \* node is not lost (it holds the final state or has saved it). FALSE: to
                     \* any node, by placement.
@@ -35,6 +37,7 @@ CONSTANTS
                     \* soon as it hears that the target started.
 
 ASSUME /\ First \in Nodes
+       /\ Withdraw \in BOOLEAN
        /\ {MaxTicks, MaxGrants, MaxAttempts, MaxLosses, MaxCrashes} \subseteq Nat
        /\ Arbiter \in {"grantee", "row", "probe"}
        /\ ResumeNewest \in BOOLEAN /\ SaveAtStop \in BOOLEAN /\ PreferPrevious \in BOOLEAN
@@ -446,6 +449,17 @@ RegLost(n) ==
     /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
                    losses, crashes>>
 
+\* Placement no longer wants the handover: the Registry withdraws the pending grant by probing its
+\* target, as for a frozen group. "Started" commits the flip all the same; "not started" binds the
+\* target and returns the group to the source at a new epoch, which ends the target's shadow.
+RegWithdraw ==
+    /\ Withdraw /\ Arbiter = "probe"
+    /\ reg.grant # NoGrant /\ ~reg.rec
+    /\ reg' = [reg EXCEPT !.rec = TRUE]
+    /\ Send(Probe)
+    /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes>>
+
 \* The owner is lost and no grant is pending: another node takes the group and loads the newest
 \* of what it has and the auto-save.
 RegReassign ==
@@ -485,7 +499,7 @@ Next ==
                         \/ Announce(n) \/ AtT(n) \/ Abandon(n) \/ Query(n)
                         \/ StopSave(n) \/ Report(n)
                         \/ Crash(n) \/ RegLost(n)
-    \/ RegResend \/ RegResendGrant \/ RegReprobe \/ RegReassign
+    \/ RegResend \/ RegResendGrant \/ RegReprobe \/ RegReassign \/ RegWithdraw
 
 Spec == Init /\ [][Next]_vars
 

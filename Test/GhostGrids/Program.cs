@@ -237,5 +237,35 @@ foreach (
     );
 }
 
+// SE-2851: the shadow states (Models/GhostFlip OnDelta).
+{
+    var shadow = new UnitNodeState(7);
+    Check(
+        "ghost takes a snapshot",
+        shadow.OnDelta(4, 100, 0) && shadow.Role == UnitNodeState.Shadow && shadow.Epoch == 4
+    );
+    Check("newer state of the grant", shadow.OnDelta(4, 101, 100));
+    Check(
+        "older or same state refused",
+        !shadow.OnDelta(4, 101, 101) && !shadow.OnDelta(4, 99, 101)
+    );
+    Check("a later grant replaces it", shadow.OnDelta(5, 50, 101) && shadow.Epoch == 5);
+    Check("an earlier grant is refused", !shadow.OnDelta(4, 200, 50));
+    shadow.OnProbe(5);
+    Check("refused grant takes no state", !shadow.OnDelta(5, 300, 50));
+    var owner = new UnitNodeState(7);
+    owner.OnDecision(1, "one", "one", true);
+    Check(
+        "a simulating node takes no shadow",
+        !owner.OnDelta(2, 100, 0) && owner.Role == UnitNodeState.Sim
+    );
+    var seen = new UnitNodeState(7);
+    seen.OnDecision(6, "one", "two", true);
+    Check(
+        "a grant not newer than a decision is refused",
+        !seen.OnDelta(6, 100, 0) && seen.OnDelta(7, 100, 0)
+    );
+}
+
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;
