@@ -107,6 +107,47 @@ saves, handover captures and offline unloads don't hold them. A partition whose 
 released like one whose last member was destroyed: an empty Final, then the Registry reaps the row. A recovery
 therefore can't load the grid again next to the unit.
 
+## Hits on ghosts
+
+A ghost has no body in the Havok world, so weapons would fly through it. SE-2853 (`Shared/Cluster/GhostGrids.Hits.cs`,
+`Shared/Patches/GhostHitPatches.cs`) makes them hit it, and the node that simulates the grid applies the damage.
+
+1. The projectile ray test of the shooter's node also walks the cells of every ghost whose box the segment crosses
+   (`MyCubeGrid.RayCastBlocks`). The nearest ghost block wins when it is nearer than what the physics ray found.
+2. The hit is not applied to the ghost. A projectile hit interceptor takes its damage, after the vanilla safe zone
+   check: a shot the zone stopped has no damage and sends nothing. The shot's line, the hit point, the pose the node
+   displayed, its wall time, the damage, the ammunition and the attacker's identity go to the simulating node
+   (`POST /cluster/ghost-hit`). Decals and particles stay on the shooter's node.
+3. The simulating node rewinds the grid to the wall time from its pose history (`ghost.hitHistoryMs` of the poses it
+   measures for its ghosts' viewers, interpolated). If the displayed pose was within `ghost.hitToleranceCm` of the true
+   past pose at the hit point, the shot counts as the shooter saw it; otherwise the true past pose decides. The line is
+   then cast on the grid as it is now; a miss is rejected. A hit is applied as a bullet hit on the block, with the
+   grid's damage modifiers and the attacker's reputation loss. The target's node does no safe zone check of its own
+   (SE-2837 accepts the window of one link delay).
+4. The answer, sent a frame later, lists every block within two cells of the hit whose integrity changed or that is
+   gone: a destroyed block deforms and damages its neighbors after the simulation step. The shooter's node copies the
+   integrities to its ghost and razes the gone blocks (a destroyed block would deform the ghost's neighbors a second
+   time), and the game replicates that to its clients.
+
+Turrets target ghosts: the grid's target scan and the turrets' target checks read a ghost's disabled body as enabled
+(`GhostTurretTargetPatch`), and they lead it by the velocity its pose feed gives (`GhostTurretLeadPatch`). The
+visibility ray passes through the ghost, so it sees nothing in the way. P2-GHOST-HITS tests turrets on a ghost at rest
+only.
+
+**What is not covered yet.** Missiles (rockets, artillery, assault cannons) collide by Havok contact, not by a ray, and
+explode through the explosion system. They pass through a ghost, and a blast next to a ghost damages only the
+shooter's own grids. Ammunition with an explosion on impact explodes on the shooter's node without hurting the ghost.
+The bullet's armor deformation of the hit block and the hit impulse are not carried over. A ghost still not handed over at contact range doesn't get
+a kinematic body yet, so grids pass through each other ([SE-2859](https://tasks.cometworks.se/tasks/SE-2859)). Missiles
+and explosions are [SE-2860](https://tasks.cometworks.se/tasks/SE-2860).
+
+**WeaponCore.** WeaponCore runs its own projectiles and hit tests (its own ray casts against Havok and its own grid
+cell walk) and applies damage itself, so none of the vanilla hooks above see its shots. It would need: its target
+acquisition to accept ghosts (it filters grids without an enabled body as well), its hit test to include ghost cells,
+and its damage application to send hits on ghosts to the simulating node and apply the answer, for both its direct
+damage and its area effects. WeaponCore's API offers damage handler callbacks but no hook into its hit test, so this
+means patching WeaponCore or a WeaponCore change.
+
 ## How it works
 
 Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record and prediction), `GhostShell.cs`
@@ -165,6 +206,8 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
 | `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
+| `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
+| `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
 
 ## Routes
 
@@ -183,6 +226,8 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
 | `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes |
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
+| `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
+| `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side) and the last 50 hits |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=` | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp` |
 
@@ -205,8 +250,8 @@ walks every Havok handle once a second, real or ghost.
 - Nothing decides which grids to ghost; the bench and operators ask for each one.
 - Between moves the ghost entity on its node lags the predicted pose by up to `ghost.poseFrames` frames of motion
   (5 m at 100 m/s with the defaults), which matters for whatever touches it on the node, not for the clients.
-- A ghost doesn't react to anything on its node: weapons pass through it (SE-2853), and it can't be docked to,
-  boarded or ground.
+- A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it; missiles don't
+  yet (see "Hits on ghosts").
 - Block changes on the source after the snapshot don't reach a plain ghost until a detail switch rebuilds it; only a
   shadow follows them.
 - A shadow's state is applied on the game thread in one piece: 1.8 ms for the 22-block test station (P2-GHOST-SHADOW).
