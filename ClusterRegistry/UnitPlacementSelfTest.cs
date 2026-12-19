@@ -108,6 +108,27 @@ internal static partial class SelfTest
                 == DirectGateway.UnitMove.None,
             "a unit with a seated player is never unloaded"
         );
+        // SE-2899: a fast player wakes nothing.
+        var ride = new UnitPlace(3000, 0, 0, 40, true, true);
+        UnitAssert(
+            DirectGateway.FastPlayer(Player("two", 3000), [ride]),
+            "a player inside a fast unit with a player aboard is fast"
+        );
+        UnitAssert(
+            !DirectGateway.FastPlayer(Player("two", 3100), [ride]),
+            "a player outside it is not"
+        );
+        UnitAssert(
+            DirectGateway.FastPlayer(
+                Player("two", 3000) with
+                {
+                    Partition = Player("two", 3000).Partition with { Fast = true },
+                },
+                []
+            ),
+            "a player of a fast partition is fast"
+        );
+
         var unloading = PlacedRow();
         unloading.Unload = 1;
         UnitAssert(

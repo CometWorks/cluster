@@ -237,6 +237,10 @@ is and whether a player sits in it, once a second in its heartbeat.
   way `flip.auto` does. A grant not flipped within 60 s is withdrawn.
 - A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
 - A unit with a seated player is neither granted nor unloaded: the flip doesn't move a client yet (SE-2861).
+- A fast player counts for none of these until it slows down (SE-2899): one whose partition is fast (T-0292), or one
+  inside a fast unit with a player aboard. The unit's owner measures that speed the way it does for partition members
+  (`FastMotionTracker`, over `fast.enterMps`) and reports it with the unit's place. A ship in a trade lane so wakes no
+  unit along its way and pulls none to its node.
 
 A unit loads without waking resting physics (SE-2898, `unit.keepAsleep`). Havok adds every body awake, and an awake
 body wakes every sleeping body it touches, so each load near a field of resting grids woke the whole field. Now the

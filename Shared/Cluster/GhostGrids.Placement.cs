@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using Sandbox.Game.Entities;
 using VRageMath;
 
@@ -7,7 +8,9 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// SE-2881: what placement needs to know of a unit this node simulates: where it is and whether a player sits in it.
-/// Measured on the game thread once a second; the heartbeat reports it (<see cref="UnitService.Reports"/>).
+/// Measured on the game thread once a second; the heartbeat reports it (<see cref="UnitService.Reports"/>). SE-2899:
+/// and whether it is fast, by the same rule as a fast partition member (T-0292, <see cref="FastMotionTracker"/>:
+/// displacement between the once-a-second samples, over fast.enterMps): a player in a fast unit wakes no other unit.
 /// </summary>
 internal static partial class GhostGrids
 {
@@ -16,11 +19,13 @@ internal static partial class GhostGrids
         double Y,
         double Z,
         double Radius,
-        bool Aboard
+        bool Aboard,
+        bool Fast
     );
 
     private static readonly ConcurrentDictionary<long, UnitPlace> Places = new();
     private static long m_nextPlaceMs;
+    private static readonly FastMotionTracker UnitMotion = new FastMotionTracker();
 
     /// <summary>Any thread: the last measured place of a unit simulated here.</summary>
     internal static UnitPlace? PlaceOf(long unit) =>
@@ -33,6 +38,7 @@ internal static partial class GhostGrids
             return;
         m_nextPlaceMs = nowMs + 1000;
         HashSet<long> simulated = new HashSet<long>();
+        Dictionary<long, BoundingSphereD> spheres = new Dictionary<long, BoundingSphereD>();
         foreach ((long unit, long _) in UnitService.Owned())
         {
             List<MyCubeGrid> grids = UnitGrids(unit);
@@ -41,12 +47,25 @@ internal static partial class GhostGrids
             BoundingSphereD sphere = grids[0].PositionComp.WorldVolume;
             for (int i = 1; i < grids.Count; i++)
                 sphere = sphere.Include(grids[i].PositionComp.WorldVolume);
+            spheres[unit] = sphere;
+        }
+        // The unit's first grid, not the sphere's center: a grid joining or leaving moves the center, not the grid.
+        UnitMotion.Sample(
+            spheres.Keys.Select(unit => new KeyValuePair<long, Vector3D>(
+                unit,
+                UnitGrids(unit)[0].PositionComp.GetPosition()
+            )),
+            nowMs / 1000.0
+        );
+        foreach ((long unit, BoundingSphereD sphere) in spheres)
+        {
             Places[unit] = new UnitPlace(
                 sphere.Center.X,
                 sphere.Center.Y,
                 sphere.Center.Z,
                 sphere.Radius,
-                Aboard(unit)
+                Aboard(unit),
+                UnitMotion.IsFast(unit)
             );
             simulated.Add(unit);
         }
