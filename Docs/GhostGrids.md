@@ -83,7 +83,9 @@ the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings")
 2. The owner announces "I release at wall time T", `flip.leadMs` ahead, and simulates on. The target's shadow acks
    that T (`POST /cluster/ghost-announce`).
 3. At T the owner stops only with the ack for that T. It takes the final state (the scripts' `Save()` runs), closes its
-   grids, sends the final state with the end marker on the shadow stream, and writes it as the unit's auto-save. Without
+   grids, sends the final state with the end marker on the shadow stream, and writes it as the unit's auto-save. The
+   final state is a delta on the last state the target acknowledged, or a snapshot while a state is still on its way
+   (or when the target answers that it holds another one). Without
    the ack it keeps the unit and announces again; after `flip.attempts` announcements it gives the grant back.
 4. The target starts on the end marker: it applies the final state to its shadow and builds the simulated grids from
    it with the same ids. It tells the owner in its answer, and the Registry by reporting the role `sim` at the grant's
@@ -116,10 +118,11 @@ A ghost has no body in the Havok world, so weapons would fly through it. SE-2853
    (`MyCubeGrid.RayCastBlocks`). The nearest ghost block wins when it is nearer than what the physics ray found.
 2. The hit is not applied to the ghost. A projectile hit interceptor takes its damage, after the vanilla safe zone
    check: a shot the zone stopped has no damage and sends nothing. The shot's line, the hit point, the pose the node
-   displayed, its wall time, the damage, the ammunition and the attacker's identity go to the simulating node
+   displayed and the wall time of that pose (the ghost entity moves every `ghost.poseFrames` frames, so it shows the
+   grid as it was at its last move), the damage, the ammunition and the attacker's identity go to the simulating node
    (`POST /cluster/ghost-hit`). Decals and particles stay on the shooter's node.
 3. The simulating node rewinds the grid to the wall time from its pose history (`ghost.hitHistoryMs` of the poses it
-   measures for its ghosts' viewers, interpolated). If the displayed pose was within `ghost.hitToleranceCm` of the true
+   measures for its ghosts' viewers, interpolated, and between the newest of them and the grid now). If the displayed pose was within `ghost.hitToleranceCm` of the true
    past pose at the hit point, the shot counts as the shooter saw it; otherwise the true past pose decides. The line is
    then cast on the grid as it is now; a miss is rejected. A hit is applied as a bullet hit on the block, with the
    grid's damage modifiers and the attacker's reputation loss. The target's node does no safe zone check of its own
@@ -194,15 +197,15 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `ghost.feedMaxMs` | 2000 | at least one record per grid this often |
 | `ghost.leaseSeconds` | 10 | a subscription without a renewal lapses after this |
 | `ghost.maxExtrapolationMs` | 3000 | the viewer stops extrapolating a record this old |
-| `ghost.poseFrames` | 3 | a full ghost entity is moved every N frames (its clients get every snapshot's predicted pose) |
-| `ghost.shellPoseFrames` | 15 | the same for a shell ghost |
+| `ghost.poseFrames` | 10 | a full ghost entity is moved every N frames (its clients get every snapshot's predicted pose) |
+| `ghost.shellPoseFrames` | 30 | the same for a shell ghost |
 | `ghost.childrenEvery` | 6 | a moving ghost's blocks that keep their own world matrix are moved every Nth pose move (each move when it comes to rest) |
 | `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player |
 | `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
 | `shadow.intervalMs` | 1000 | the owner of a granted unit sends the target a state this often |
 | `unit.saveSeconds` | 30 | the owner of a unit writes its auto-save to the Registry this often; 0 = never |
-| `flip.leadMs` | 300 | the owner announces T this far ahead; at least one link delay |
+| `flip.leadMs` | 500 | the owner announces T this far ahead; at least the ack's round trip with jitter (see "Near-field bench") |
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
 | `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
@@ -224,10 +227,10 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
-| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
-| `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side) and the last 50 hits |
+| `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=` | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp` |
 
@@ -244,6 +247,36 @@ an idle ghost's frame time went to once-a-second scans of every grid that took t
 character registry's seat walk, the trash component and the IGC endpoint and antenna graph captures. Ghosts are
 skipped there now. What remains is mostly replication, which the clients need, and the T-0266 Havok body audit, which
 walks every Havok handle once a second, real or ghost.
+
+## Near-field bench
+
+`Test/near_field_bench.py` (P2-NEAR-FIELD) runs one area on two nodes end to end, at no delay, EU (25 ms one way, 14
+ms jitter) and cross-region (110 ms, 35 ms) link delays. It has four parts (`--parts`), each printing a table:
+
+- area: 16 drifting ships on one node against 8 on each node, each half ghosted on the other node;
+- flip: a ship at 50 m/s flipped back and forth: the sim time it skips, the jump a client sees, the announcements and
+  the game-thread time of the stop and the start;
+- course: a ship closing on the other node's station at 25 to 100 m/s, granted at 250 to 1000 m: how long the
+  handover took, how far from the station it ended and whether it ended inside contact range (50 m);
+- combat: a turret on one node shooting the other node's ship through its ghost, the ship steady or jinking: hits
+  accepted, the hit's round trip and the error of the pose the shooter saw.
+
+The results and the proposed defaults are in note [SE-2864](https://tasks.cometworks.se/tasks/SE-2864). In short:
+two nodes split the grids' frame cost (236 µs on one node, at most 161 µs per node on two), ghosts add 4 to 5 µs a
+frame and 2 to 3 KB/s per 8 ships; a flip skips 12 ms of sim time with no delay, 34 ms in a region and 118 ms across
+regions; no closing course ended inside contact range; a hit is judged on the pose the shooter saw within 0.5 m
+inside a region. The defaults:
+
+| Value | Default | From |
+|---|---|---|
+| `flip.leadMs` | 500 | twice (one-way delay + 3 jitter) + 2 frames, cross-region, rounded up |
+| `flip.attempts` | 3 | every flip took one announcement |
+| `ghost.hitToleranceCm` | 300 | 1.5 times the p95 pose error of a jinking target in a region (0.5 m), at least 3 m |
+| collision horizon | 4 s | twice the p95 handover time (1.6 s), rounded up |
+| pre-sync trigger distance | 900 m | contact range + two ships at full speed (2 x 104.4 m/s) over the horizon |
+| quiet time | 40 s | ten horizons |
+
+The last three have no option yet: they belong to the placement that asks for flips, which is a later ticket.
 
 ## Limits of the prototype
 
