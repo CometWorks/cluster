@@ -17,8 +17,13 @@ specification, a verified installation and pinned world seed. It emits a per-hos
 execution bundle, config files, canonical plugin envelopes and initial data directories.
 Preparation accepts Workshop mods only when the caller supplies one locally staged
 `<id>.sbm` directory per listed mod and a SHA-256 inventory in `modFiles`. The
-`--mods` input is copied into every node seed; nodes and World Authority load these
-bytes locally and never fetch Workshop content at start. A `profileSettingsXml` patch
+`--mods` input goes into every node seed; nodes and World Authority load these
+bytes locally and never fetch Workshop content at start. The seeds share files by hard
+link wherever no write can reach them (SE-2874): a read-only input file, like Quasar's
+content store objects for the mods and the installation's plugins, is linked rather than
+copied, a writable one is copied, and the node seeds' premade worlds link one read-only
+copy of the world seed. Quasar.Host copies everything but the mods into each node's own
+folders. The inventories of one preparation hash each linked file once. A `profileSettingsXml` patch
 updates session settings and the mod list in a copy of the world seed. The bundle
 records `profileContent` so Quasar.Host can apply the same selection to stopped,
 preserved worlds. Cluster 1.1.11 advertises this with `managedProfileMigration: 1`.

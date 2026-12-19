@@ -1,6 +1,7 @@
 """Inert fixtures: no Gateway, launcher, world tool or game starts."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -241,6 +242,12 @@ class ManagedPreparationTest(unittest.TestCase):
                         cfg.findtext("MessageOfTheDay"), cfg.find("MessageOfTheDayUrl")))
                     # Quasar seeds mod configs into Saves/<worldId>: the save folder must not follow the name (SE-788).
                     self.assertEqual("world-1", bundle["nodes"][0]["environment"]["CLUSTER_SAVE_FOLDER"])
+                    # SE-2874: the configuration seed links the installation's read-only plugin files. Its manifests
+                    # name the seed's own paths, so they are new files.
+                    local = manifest.parent / f"config/{node['slotKey']}/Local"
+                    installed = root / "Dependencies/payload/CommonPlugins/Linux"
+                    self.assertTrue((local / "Linux/Linux.dll").samefile(installed / "Linux.dll"))
+                    self.assertFalse((local / "Linux/Linux.xml").samefile(installed / "Linux.xml"))
                     self.assertEqual(result, managed.prepare(root, spec_path, sha, host, world, manifest.parent))
                 self.assertEqual({"WorldAuthority", "Regular"}, roles)
                 shared_spec = json.loads(json.dumps(spec))
@@ -591,6 +598,8 @@ class ManagedPreparationTest(unittest.TestCase):
                     self.assertEqual((config / "seed/world/Mods/123456789.sbm/Data.sbc").stat().st_ino,
                                      (config / f"seed/{slot}/Mods/123456789.sbm/Data.sbc").stat().st_ino)
                     self.assertFalse((config / f"seed/{slot}/premade-world/Mods").exists())
+                    # SE-2874: the mods in a (writable) world input are copied, so no write to the seeds reaches the input.
+                    self.assertFalse((config / "seed/world/Mods/123456789.sbm/Data.sbc").samefile(payload / "Data.sbc"))
                 overlay = base / "overlay"
                 shutil.copytree(modded_world / "Mods", overlay)
                 for file in overlay.rglob("*"):  # Quasar passes its read-only content-store input (#1397)
@@ -601,10 +610,24 @@ class ManagedPreparationTest(unittest.TestCase):
                 patched_spec["modFiles"] = managed.inventory(overlay)
                 patched_path = base / "patched-spec.json"
                 managed.write_json(patched_path, patched_spec)
-                patched = managed.prepare(root, patched_path, managed.digest(patched_path), "host-1",
-                                          world, base / "patched-config", overlay)
+                hashed = []
+                digest = managed.digest
+                with patch.object(managed, "digest", side_effect=lambda path: hashed.append(os.stat(path).st_ino) or digest(path)):
+                    patched = managed.prepare(root, patched_path, managed.digest(patched_path), "host-1",
+                                              world, base / "patched-config", overlay)
                 self.assertEqual(["123456789"], managed.read_json(Path(patched["manifest"]))["profileContent"]["modIds"])
                 self.assertIn(b"123456789.sbm", (Path(patched["manifest"]).parent / "seed/world/Sandbox.sbc").read_bytes())
+                # SE-2874: the seeds link the read-only payload's files and hash them once in the whole preparation.
+                config, mod_file = Path(patched["manifest"]).parent, overlay / "123456789.sbm/Data.sbc"
+                for seed in ("world", "node-1"):
+                    self.assertTrue((config / f"seed/{seed}/Mods/123456789.sbm/Data.sbc").samefile(mod_file))
+                self.assertEqual(1, hashed.count(mod_file.stat().st_ino))
+                # Every premade world links one read-only staged copy; the world input is copied, never linked.
+                premade = config / "seed/node-1/premade-world/Sandbox.sbc"
+                self.assertTrue(premade.samefile(config / "seed/world/Sandbox.sbc"))
+                self.assertFalse(premade.samefile(world / "Sandbox.sbc"))
+                self.assertEqual(0, premade.stat().st_mode & 0o222)
+                self.assertTrue(os.access(world / "Sandbox.sbc", os.W_OK))
                 with self.assertRaisesRegex(ValueError, "mod payload hash mismatch"):
                     managed.prepare(root, patched_path, managed.digest(patched_path), "host-1",
                                     world, base / "bad-patch", modded_world)
