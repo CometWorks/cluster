@@ -80,7 +80,7 @@ that the octree stores in parent nodes.
 
 Ghost grids (SE-2849, `Docs/GhostGrids.md`): `dotnet run -c Release --project Test/GhostGrids/GhostGridsChecks.csproj`
 checks the movement record's codec and prediction (thrust, the speed cap, braking, rotation about the centre of mass)
-and the shell filter. `python Test/ghost_cost_scenario.py` (P2-GHOST-COST, a benchmark: run it alone) measures what a
+the shell filter, and the node side of unit ownership (`UnitNodeState`). `python Test/ghost_cost_scenario.py` (P2-GHOST-COST, a benchmark: run it alone) measures what a
 ghost costs the node that shows it against the same grid simulated there, for a small ship, a large ship and a
 station, at rest and moving, and the ghost's position error at 0, 25 and 110 ms one-way link delay; `--quick` checks
 the rig with short windows, `--skip-error` runs the cost phases only. `python Test/ghost_profile.py [--class large]` (P2-GHOST-PROFILE) writes CPU traces of the viewing node with

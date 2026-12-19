@@ -1,0 +1,178 @@
+using System;
+using System.Collections.Generic;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-2850: a node's side of one unit's ownership, the node handlers of the GhostFlip model (Models/GhostFlip) that
+/// guard what the Registry sends in the heartbeat answer. It holds no game state: the pre-sync (SE-2851) and the flip
+/// (SE-2852) ask it before they act and set <see cref="Role"/> as they go. <see cref="Report"/> is the unit's entry in the
+/// heartbeat (ClusterRegistry UnitReport) and <see cref="Apply"/> takes the answer's messages (UnitMessage).
+/// </summary>
+internal sealed class UnitNodeState
+{
+    public const string Ghost = "ghost";
+    public const string Shadow = "shadow";
+    public const string Sim = "sim";
+    public const string Stopped = "stopped";
+
+    public enum Decision
+    {
+        /// <summary>Outdated: not newer than what this node acted on, or naming it from before the grant it has taken.</summary>
+        Ignored,
+
+        /// <summary>This node owns the unit at <see cref="Epoch"/>: it starts from the newest copy it can reach.</summary>
+        Owner,
+
+        /// <summary>Another node owns the unit: this node drops what it holds and keeps a ghost.</summary>
+        Dropped,
+
+        /// <summary>Another node owns the unit, but this node may not drop its copy yet (its final state is not saved).</summary>
+        Wait,
+    }
+
+    public UnitNodeState(long unit) => Unit = unit;
+
+    public long Unit { get; }
+
+    /// <summary><see cref="Ghost"/>, <see cref="Shadow"/>, <see cref="Sim"/> or <see cref="Stopped"/>.</summary>
+    public string Role { get; set; } = Ghost;
+
+    /// <summary>The unit epoch <see cref="Role"/> belongs to (the model's <c>uep</c>).</summary>
+    public long Epoch { get; set; }
+
+    /// <summary>The newest epoch this node acted on (<c>seen</c>).</summary>
+    public long Seen { get; private set; }
+
+    /// <summary>The newest grant epoch this node promised the Registry never to start at (<c>refused</c>).</summary>
+    public long Refused { get; private set; }
+
+    /// <summary>The newest decision epoch handled, acted on or ignored; the Registry stops repeating those.</summary>
+    public long Handled { get; private set; }
+
+    /// <summary>The grant this node took as the source (<c>flip.g</c>), 0 without one, and its target.</summary>
+    public long FlipGrant { get; private set; }
+    public string FlipTarget { get; private set; }
+
+    /// <summary>A stopped source or a shadow without an end marker asks the Registry (set by the flip).</summary>
+    public bool Query { get; set; }
+
+    /// <summary>A grant given back after the last announcement went unanswered, repeated until a newer message.</summary>
+    public long Abandoned { get; private set; }
+
+    /// <summary>The answer to the latest probe, repeated while the Registry keeps probing.</summary>
+    public (long Grant, bool Started, bool Shadow)? Answer { get; private set; }
+
+    /// <summary>OnDecision. <paramref name="mayDrop"/>: a stopped source has saved its final state (decision 2).</summary>
+    public Decision OnDecision(long epoch, string owner, string self, bool mayDrop)
+    {
+        bool mine = owner == self;
+        // Finding 5: a decision naming this node from before the grant it has taken is outdated by that grant.
+        if (epoch <= Seen || (mine && epoch <= FlipGrant))
+        {
+            Handled = Math.Max(Handled, epoch);
+            return Decision.Ignored;
+        }
+        if (!mine && !mayDrop)
+            return Decision.Wait;
+        Seen = epoch;
+        Handled = Math.Max(Handled, epoch);
+        FlipGrant = 0;
+        FlipTarget = null;
+        Query = false;
+        Abandoned = 0;
+        if (mine)
+        {
+            Role = Sim;
+            Epoch = epoch;
+            return Decision.Owner;
+        }
+        Role = Ghost;
+        return Decision.Dropped;
+    }
+
+    /// <summary>OnGrant: the owner takes a grant once. True when the pre-sync to <paramref name="target"/> starts.</summary>
+    public bool OnGrant(long epoch, string target)
+    {
+        if (Role != Sim || epoch <= Epoch || epoch <= FlipGrant || epoch <= Seen)
+            return false;
+        FlipGrant = epoch;
+        FlipTarget = target;
+        Abandoned = 0;
+        return true;
+    }
+
+    /// <summary>OnProbe: the answer binds this node. Not started is a promise never to start at that grant.</summary>
+    public (long Grant, bool Started, bool Shadow) OnProbe(long grant)
+    {
+        bool started = Role == Sim && Epoch == grant;
+        bool shadow = Role == Shadow && Epoch == grant;
+        if (!started)
+            Refused = Math.Max(Refused, grant);
+        Answer = (grant, started, shadow);
+        return Answer.Value;
+    }
+
+    /// <summary>OnDelta's guard: a snapshot or delta of <paramref name="grant"/> may build or update the shadow.</summary>
+    public bool MayShadow(long grant) => grant > Refused && grant > Seen;
+
+    /// <summary>OnEnd's guard: the end marker of <paramref name="grant"/> may start this node.</summary>
+    public bool MayStart(long grant) =>
+        Role == Shadow && Epoch == grant && grant > Refused && grant > Seen;
+
+    /// <summary>Abandon: out of announcements, the source keeps the unit and gives the grant back.</summary>
+    public void Abandon()
+    {
+        Abandoned = FlipGrant;
+        Seen = Math.Max(Seen, FlipGrant);
+        FlipGrant = 0;
+        FlipTarget = null;
+    }
+
+    /// <summary>
+    /// The answer's messages for this unit, in order. A probe that is no longer sent ends the repeated answer.
+    /// <paramref name="onGrant"/> is called with the target when a grant is taken.
+    /// </summary>
+    public void Apply(
+        IEnumerable<(string Type, long Epoch, string Node)> messages,
+        string self,
+        bool mayDrop,
+        Action<string> onGrant = null
+    )
+    {
+        bool probed = false;
+        foreach ((string type, long epoch, string node) in messages)
+            switch (type)
+            {
+                case "decision":
+                    OnDecision(epoch, node, self, mayDrop);
+                    break;
+                case "grant":
+                    if (OnGrant(epoch, node))
+                        onGrant?.Invoke(node);
+                    break;
+                case "probe":
+                    OnProbe(epoch);
+                    probed = true;
+                    break;
+            }
+        if (!probed)
+            Answer = null;
+    }
+
+    /// <summary>
+    /// The unit's heartbeat entry, or null when the node holds nothing of it and has nothing to say. A simulating node
+    /// reports its role on every heartbeat, which repeats "started" until the Registry's row has moved.
+    /// </summary>
+    public (
+        string Role,
+        long Epoch,
+        long Handled,
+        bool Query,
+        long Abandoned,
+        (long Grant, bool Started, bool Shadow)? Answer
+    )? Report() =>
+        Role == Ghost && Handled == 0 && !Query && Abandoned == 0 && Answer == null
+            ? null
+            : (Role, Epoch, Handled, Query, Abandoned, Answer);
+}

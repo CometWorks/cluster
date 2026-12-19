@@ -10,6 +10,30 @@ This PR has no ownership change and no discovery: which grids a node ghosts is a
 `POST /cluster/ghost-watch`. Ownership, pre-sync and the announced flip are SE-2850 to SE-2852; the GhostFlip model
 (`Models/GhostFlip`) holds their requirements.
 
+## Unit ownership
+
+A unit is a connected grid group, the thing one node simulates once units take the place of partitions. The Registry
+keeps an owner row per unit (`ClusterRegistry/UnitOwnership.cs`, SE-2850): the owner and its unit epoch, the owner
+before the last flip, and at most one pending grant to a target node. It talks to the nodes only in the heartbeat. A
+node reports each unit it holds anything of (its role and epoch, the decisions it has handled, a query, a grant it
+gives back, a probe answer), and the answer carries what the Registry owes it: who owns a unit at which epoch, the
+pending grant to its owner, and the probe to the grant's target. Each is repeated until it is handled, so a lost
+heartbeat loses nothing.
+
+- A grant is a permission for one handover. The owner takes it once and gives it back after its announcements went
+  unanswered; the target's report of simulating at the grant's epoch commits it.
+- While a grant is pending and a node asks who owns the unit, the Registry probes the target, and its answer binds it:
+  started commits the grant, not started is a promise never to start at it and the owner resumes at a new epoch.
+- A lost owner's unit goes to the owner before the last flip, which still holds or has saved the final state, else to
+  the live node with the fewest units. A grant target takes a lost owner's unit only if it holds a shadow.
+- `Shared/Cluster/UnitNodeState.cs` is the node's side: it ignores a decision that is not newer than one it acted on,
+  or that names it from before a grant it has taken.
+
+Nothing creates unit rows yet outside the self-tests; partitions still decide what a node simulates until the flip
+(SE-2852) uses the rows. The Registry stays the only decider: unlike the region delegation of SE-2300, a flip needs no
+round trip to it at the moment of the handover, because the grant is prepared during pre-sync and the target's start
+commits it afterwards.
+
 ## How it works
 
 Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record and prediction), `GhostShell.cs`
