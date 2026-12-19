@@ -1536,6 +1536,100 @@ internal sealed partial class ClusterControlServer
                 Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
                 return;
             }
+            // SE-2849 ghost grids: ghost-feed, ghost-snapshot and ghost-subscribe are peer routes (N12); ghost-watch and
+            // ghosts are the operator's.
+            if (
+                path.EndsWith("/ghost-feed", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                int records = GhostGrids.OnFeed(
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"records\":" + records + "}")
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-snapshot", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                byte[] ghostSnapshot = GhostGrids.Snapshot(
+                    long.Parse(context.Request.QueryString["grid"], CultureInfo.InvariantCulture),
+                    context.Request.QueryString["detail"] == "full"
+                );
+                Write(context, 200, "application/octet-stream", ghostSnapshot);
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-subscribe", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                string subscribeBody = Encoding.UTF8.GetString(
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                object subscribed = GhostGrids.OnSubscribe(
+                    context.Request.QueryString["node"],
+                    subscribeBody
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(subscribed))
+                );
+                return;
+            }
+            if (path.EndsWith("/ghost-watch", StringComparison.OrdinalIgnoreCase))
+            {
+                object watched = context.Request.HttpMethod switch
+                {
+                    "POST" => GhostGrids.Watch(
+                        context.Request.QueryString["source"],
+                        long.Parse(
+                            context.Request.QueryString["grid"],
+                            CultureInfo.InvariantCulture
+                        ),
+                        context.Request.QueryString["detail"]
+                    ),
+                    "DELETE" => GhostGrids.Unwatch(
+                        context.Request.QueryString["grid"] is string unwatched
+                            ? long.Parse(unwatched, CultureInfo.InvariantCulture)
+                            : null
+                    ),
+                    _ => throw new ArgumentException("POST or DELETE"),
+                };
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(watched))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/ghosts", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                object ghostStatus = GhostGrids.Status(
+                    context.Request.QueryString["reset"] == "true",
+                    context.Request.QueryString["samples"] == "true"
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(ghostStatus))
+                );
+                return;
+            }
             if (
                 context.Request.HttpMethod == "POST"
                 && path.EndsWith("/igc-deliver", StringComparison.OrdinalIgnoreCase)
@@ -7661,7 +7755,7 @@ internal sealed partial class ClusterControlServer
         VoxelJournalService.Instance?.AwaitRecoveryFence(wait);
     }
 
-    private static T Invoke<T>(Func<T> action)
+    internal static T Invoke<T>(Func<T> action)
     {
         if (MySandboxGame.Static == null)
         {

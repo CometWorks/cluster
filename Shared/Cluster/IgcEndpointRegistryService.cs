@@ -93,6 +93,8 @@ public static class IgcEndpointRegistryService
             MyProgrammableBlock block in MyEntities
                 .GetEntities()
                 .OfType<MyCubeGrid>()
+                // A ghost's blocks are endpoints of its source node (SE-2849).
+                .Where(grid => !GhostGrids.IsGhost(grid))
                 .SelectMany(grid => grid.GetFatBlocks().OfType<MyProgrammableBlock>())
         )
         {

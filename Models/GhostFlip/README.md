@@ -7,7 +7,9 @@ flip announced for wall time T with its ack and end marker, the recovery of a gr
 drop left frozen, and node loss with the reload of the group's auto-save. Three nodes, one group.
 
 The design has no code yet. The model was written to check the plan in the ticket before any code
-exists. It found that the plan's recovery rule allows two owners and that a node loss right after
+exists. The ghost copies themselves (`role` = `ghost`) came first, with
+[SE-2849](https://tasks.cometworks.se/tasks/SE-2849) (`Shared/Cluster/GhostGrids.cs`, `Docs/GhostGrids.md`); they
+show a grid another node simulates and change no owner, so no action of the model has code yet. It found that the plan's recovery rule allows two owners and that a node loss right after
 a flip can roll the group back past it. The design decisions that close these gaps are under
 [Findings](#findings). Ghost visuals, hit relay, safe zones, voxels, characters and placement are
 out of scope; they do not change who owns a unit.

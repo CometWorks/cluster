@@ -11,7 +11,7 @@ using VRageMath;
 namespace ClusterTestPlugin;
 
 /// <summary>
-/// T-0401 bench: paste a ship blueprint (bp.sbc on the node's host) as the live pilots' ships are, parked: dynamic
+/// T-0401 bench: paste a ship blueprint (bp.sbc on the node's host, or a prefab file) as the live pilots' ships are, parked: dynamic
 /// unless static=true, zero velocity, every block owned by <c>owner</c> (0 = unowned), no AI switched on, nobody
 /// seated. The live cluster's ships are 'Visitor Ion' pastes (40 blocks); the bench handover-imports K of them to
 /// time MyEntities.Add on a realistic grid. /ai-route-test-spawn reads the same file format but puts its ship on an
@@ -68,11 +68,15 @@ internal static class BlueprintTestRoutes
                 path,
                 out MyObjectBuilder_Definitions definitions
             )
-            || definitions?.ShipBlueprints == null
-            || definitions.ShipBlueprints.Length == 0
+            || (definitions?.ShipBlueprints?.Length ?? 0) == 0
+                && (definitions?.Prefabs?.Length ?? 0) == 0
         )
             throw new InvalidOperationException("Could not read blueprint " + path);
-        MyObjectBuilder_CubeGrid[] grids = definitions.ShipBlueprints[0].CubeGrids;
+        // SE-2849: a prefab file (the game's Content/Data/Prefabs) works too.
+        MyObjectBuilder_CubeGrid[] grids =
+            definitions.ShipBlueprints?.Length > 0
+                ? definitions.ShipBlueprints[0].CubeGrids
+                : definitions.Prefabs[0].CubeGrids;
         if (grids == null || grids.Length == 0)
             throw new InvalidOperationException("Blueprint " + path + " has no grid");
         Vector3D origin = grids[0].PositionAndOrientation?.Position ?? Vector3D.Zero;
