@@ -466,6 +466,15 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
     join_ref = variable(spec["joinTokenEnvironmentVariable"])
     admin_ref = variable(spec["adminTokenEnvironmentVariable"])
     tokens_ref = variable(spec["adminTokensFileEnvironmentVariable"])
+    # SE-2104: the optional Steam game server login token, by its host environment-variable name. A token allows one
+    # logon at a time, so only the process that runs the main Steam GameServer gets it: gateway-rs with the external
+    # relay, the Gateway with the in-process one, never a region relay (which logs on anonymously).
+    steam_token_ref = spec.get("steamLoginTokenEnvironmentVariable")
+    if steam_token_ref is not None:
+        if not isinstance(steam_token_ref, str) or not steam_listen:
+            raise ValueError("steamLoginTokenEnvironmentVariable needs steamListen and a variable name")
+        steam_token_ref = variable(steam_token_ref)
+    steam_token = {"CLUSTER_STEAM_LOGIN_TOKEN": steam_token_ref} if steam_token_ref else {}
     variable(hosts[host_id]["executorTokenEnvironmentVariable"])
     revision = hashlib.sha256((expected_sha + digest(root / "inputs.json")).encode()).hexdigest()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -646,7 +655,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                     "CLUSTER_ALLOW_TEST_ACCEPT_ALL": "true" if direct_listen else "false",
                     "CLUSTER_BINARY_VERSION": spec["binaryVersion"], "CLUSTER_REPLICATION_TABLE_HASH": replication_hash},
                 "secretEnvironment": {"CLUSTER_JOIN_TOKEN_CURRENT": join_ref, "CLUSTER_ADMIN_TOKEN": admin_ref,
-                    "CLUSTER_ADMIN_TOKENS": tokens_ref}}
+                    "CLUSTER_ADMIN_TOKENS": tokens_ref, **({} if external else steam_token)}}
             if external:
                 # SE-2684: the Gateway runs its main relay as gateway-rs beside it (the "relay" entry below), which
                 # holds the client ports. SE-2205: with region relays it also takes their TCP connections on their
@@ -671,6 +680,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
         if external and host_id == spec["gatewayHost"]:
             relay = {"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",
                 "arguments": ["--socket", RELAY_SOCKET], "environment": {},
+                **({"secretEnvironment": steam_token} if steam_token else {}),
                 "reservedPorts": [endpoint(a) for a in (steam_listen, direct_listen) if a]}
         elif layout and (entry := layout["relays"].get(host_id)):
             relay = {"executable": "Package/gateway-rs/gateway-rs", "workingDirectory": "{runRoot}",
