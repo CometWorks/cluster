@@ -649,7 +649,10 @@ public static class ClusterRuntime
             PluginSdk.Clustering.PluginTargetKind.WorldAuthority => IsWorldAuthority
                 && fence.Generation == AuthorityGeneration,
             PluginSdk.Clustering.PluginTargetKind.Partition => m_persistence != null
-                && m_persistence.OwnedGeneration(fence.Target.Partition) == fence.Generation,
+                && m_persistence.OwnedGeneration(fence.Target.Partition) == fence.Generation
+                // SE-2891: a unit this node simulates at the fence's generation (its epoch)
+                || UnitService.StateOf((long)fence.Target.Partition)
+                    == (UnitNodeState.Sim, fence.Generation),
             _ => false,
         };
     }
