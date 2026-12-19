@@ -1199,6 +1199,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     {
                         Console.Error.WriteLine("Offline wake pass failed: " + exception.Message);
                     }
+                    try
+                    {
+                        PlaceUnits(reports, routed);
+                    }
+                    catch (Exception exception)
+                    {
+                        Console.Error.WriteLine("Unit placement pass failed: " + exception.Message);
+                    }
                     // Partitioning.md 7.1: co-locate everything inside the D + m envelope. Which is not a
                     // pairwise property, and treating it as one is why three partitions could thrash a node
                     // pair indefinitely: with A and B on this node and C on the other, and B within envelope
@@ -1878,6 +1886,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             reports.Select(x => (x.Node.Node, x.Report)).ToArray()
                         );
                     WakeOfflinePartitions(reports, routed);
+                    PlaceUnits(reports, routed);
                 }
             }
             catch (Exception e)

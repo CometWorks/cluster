@@ -174,6 +174,17 @@ internal static class UnitService
                                     answer.Shadow,
                                 }
                                 : null,
+                            Place = report.Role == UnitNodeState.Sim
+                            && GhostGrids.PlaceOf(state.Unit) is { } place
+                                ? new
+                                {
+                                    place.X,
+                                    place.Y,
+                                    place.Z,
+                                    place.Radius,
+                                    place.Aboard,
+                                }
+                                : null,
                             Offer = report.Offer is { } offer
                             && System.Threading.Volatile.Read(ref UnitFaults.HoldOffer) == 0
                                 ? new { offer.Unload, offer.Stamp }

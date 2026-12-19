@@ -34,6 +34,8 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   offline-refused  SE-2880: an unload whose offer meets a pending grant is refused: node-1 thaws and simulates on
   kill-parked      SE-2880: node-1 is killed parked, its offer held back: the unit is reassigned and resumes from the
                    parked save, not offline
+  placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
+                   unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
 Prints a line per check and PASS or FAIL.
 """
@@ -66,6 +68,7 @@ CASES = [
     "offline",
     "offline-refused",
     "kill-parked",
+    "placement-idle",
 ]
 CONFIG = {
     "offline.enabled": "false",
@@ -647,6 +650,26 @@ def case_kill_parked(bench, case: Case) -> None:
         json.dumps(parked),
     )
     case.finish(owner, floor, "the state before the unload")
+
+
+def case_placement_idle(bench, case: Case) -> None:
+    bench.cluster.handover_config({"unit.placement": "true", "unit.idleSeconds": "5"})
+    try:
+        wait_until(
+            lambda: (r := row(bench, case.grid))["Offline"] and r,
+            120,
+            "placement-idle: the Gateway unloads the idle unit",
+        )
+        states = {name: station(bench, name, case.grid) for name in (N1, N2)}
+        case.check(
+            "nobody simulates the unloaded unit",
+            not any(s["present"] and not s["ghost"] for s in states.values()),
+            json.dumps(states),
+        )
+    finally:
+        bench.cluster.handover_config(
+            {"unit.placement": None, "unit.idleSeconds": None}
+        )
 
 
 def run(bench, selected: list[str]) -> None:
