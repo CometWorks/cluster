@@ -25,7 +25,7 @@ import time
 from datetime import datetime, timezone
 
 import bench as bench_module
-from cluster import ClusterError, wait_until
+from cluster import wait_until
 
 SOURCE, TARGET = "node-1", "node-2"
 AT = (0.0, 0.0, 0.0)

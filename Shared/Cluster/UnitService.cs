@@ -32,15 +32,6 @@ internal static class UnitService
             return Get(unit).OnDelta(grant, stamp, held);
     }
 
-    /// <summary>The role this node has in <paramref name="unit"/>, <see cref="UnitNodeState.Ghost"/> when it has none.</summary>
-    internal static string RoleOf(long unit)
-    {
-        lock (Lock)
-            return States.TryGetValue(unit, out UnitNodeState state)
-                ? state.Role
-                : UnitNodeState.Ghost;
-    }
-
     /// <summary>The units this node simulates (role sim), with their epochs.</summary>
     internal static List<(long Unit, long Epoch)> Owned()
     {

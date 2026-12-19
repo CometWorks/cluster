@@ -17,7 +17,6 @@ using VRage.Library.Collections;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
 using VRage.Serialization;
-using VRageMath;
 
 namespace ClusterPlugin;
 
@@ -840,10 +839,6 @@ internal static partial class GhostGrids
             Downgrade(grid);
         Log("shadow of unit " + unit + " is a ghost again (stamp " + shadow.Stamp + ")");
     }
-
-    /// <summary>Game thread: the stamp of this node's shadow of <paramref name="unit"/>, 0 when it holds none.</summary>
-    internal static long ShadowStamp(long unit) =>
-        Shadows.TryGetValue(unit, out ShadowUnit shadow) ? shadow.Stamp : 0;
 
     /// <summary>
     /// Handler thread: GET /cluster/ghost-shadow-check?unit= - the handover gate between this node's shadow and the

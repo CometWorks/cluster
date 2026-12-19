@@ -52,7 +52,7 @@ flip (SE-2852) starts from.
 - **Apply.** The target upgrades its ghost of each grid in place to a shadow: it is built again once, from the
   snapshot, with the source's entity ids and names, and from then on a state is applied to it with the handover
   delta's appliers (`DeltaAppliers.Apply`): inventories, timers, mod storage and custom data, programmable block
-  storage, program and argument, battery charge, tank fill, names and switches. A change no applier covers (a block
+  storage, program and argument, battery charge, tank fill, text panel screens, names and switches. A change no applier covers (a block
   added or removed, damage, an armor block) builds that grid again. The pose stays with the ghost feed.
 - **Guard.** A state is taken only as the model's `OnDelta` allows (`UnitNodeState.OnDelta`): for a grant newer than
   any it refused or saw decided, and newer than the state it holds. The target answers 409 to anything else, and the

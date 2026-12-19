@@ -162,7 +162,8 @@ Where the code differs from the model:
 ## Runs
 
 Three nodes in every run. Constants in the order ticks, grants, attempts, losses, crashes; the
-switches are `probe`, `ResumeNewest`, `SaveAtStop` and `PreferPrevious` on unless named. On sirius
+switches are `probe`, `ResumeNewest`, `SaveAtStop`, `PreferPrevious` and `Withdraw` on unless named
+(`Withdraw` is off in the five plan configurations that are expected to fail). On sirius
 (Linux, 2026-12-19), `check.sh GhostFlip --all` with 8 workers and a 16 GB heap.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
