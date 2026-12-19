@@ -9,3 +9,9 @@ AnyNodeOnLoss.cfg             GhostFlip.tla violates:NoLostUpdate   ci
 ValidatedTwoLosses.cfg        GhostFlip.tla pass                    manual
 ValidatedLiveTwoAttempts.cfg  GhostFlip.tla pass                    manual
 ValidatedTwoGrantsNoLoss.cfg  GhostFlip.tla pass                    manual
+ValidatedOffline.cfg          GhostFlip.tla pass                    ci
+ValidatedOfflineCrash.cfg     GhostFlip.tla pass                    ci
+ValidatedOfflineLive.cfg      GhostFlip.tla pass                    ci
+ValidatedOfflineLiveCrash.cfg GhostFlip.tla pass                    manual
+ValidatedOfflineFull.cfg      GhostFlip.tla pass                    manual
+ValidatedOfflineTwoUnloads.cfg GhostFlip.tla pass                   manual

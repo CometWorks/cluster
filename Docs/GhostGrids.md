@@ -184,6 +184,28 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
 The ghost routes travel the peer channel `N12` (`ClusterNet.ChannelOf`), on the same node control endpoints
 cross-node IGC uses.
 
+## Offline units
+
+A unit nobody is near goes offline (SE-2880): no node simulates it, and its state is the auto-save in the Registry.
+Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on demand
+(`POST /registry/units/load?unit=&node=`).
+
+1. The unload is repeated to the owner in its heartbeat answers. The owner parks the unit unless it is in a flip: it
+   captures the unit's final state and its offline profiles (the Concealment compensation's, scope = the unit id), and
+   closes the grids.
+2. It writes that state as the unit's auto-save, with the profiles and the unit's bounding sphere, and then offers
+   the unit in its heartbeat report: the unload's number and the saved stamp.
+3. The Registry takes the unit offline only from its owner at the row's epoch, with no grant pending and an auto-save
+   at least as new as the offer. The row gets a new epoch and no owner, and keeps the sphere for placement's wake
+   pass. Any other offer is refused, and the owner thaws the parked state and simulates on; an unload not acted on
+   yet is dropped by a grant.
+4. The parked owner drops its copy once it hears that no node owns the unit. A lost parked owner's unit is reassigned
+   like any other (it never went offline), and resumes from the parked save.
+5. A load names a node at a new epoch. The node resumes the unit from the auto-save and credits the offline interval
+   with the saved profiles, as an offline partition's wake does.
+
+A later save of the unit carries no profiles, so the credit applies only to the interval since the park.
+
 ## Configuration
 
 Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`:
@@ -227,12 +249,12 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
-| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes; `offline`: parked units and the parks, thaws, offline drops and credited resumes; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
-| `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=` | Registry | the unit rows, for placement and tests |
-| `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp` |
+| `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=` | Registry | the unit rows, for placement and tests |
+| `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere |
 
 ## Cost bench
 
@@ -294,3 +316,7 @@ The last three have no option yet: they belong to the placement that asks for fl
 - A player seated in a unit holds its flip back; moving the client with the flip is
   [SE-2861](https://tasks.cometworks.se/tasks/SE-2861).
 - Characters, floating objects and voxels are never ghosted.
+- A resumed or loaded unit is materialized from its builders as they are: the clean-ups of a partition recovery
+  (pilots stripped, stale members, fence-tainted copies) don't run on it yet.
+- Offline units keep their whole state in the Registry's store as base64; the converter's dry run
+  ([SE-2883](https://tasks.cometworks.se/tasks/SE-2883)) measures what that costs for a live world.
