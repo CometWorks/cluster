@@ -223,6 +223,33 @@ Each decision is a placement action of the GhostFlip model (RegLoad, RegGrant, R
 model lets placement take at any time; the Registry's guards keep the unit safe whatever placement decides. The rule
 itself is `DirectGateway.DecideUnit`, checked by the Registry self-test section `unit-placement`.
 
+## Converting a world
+
+A world partitioned before units converts once, on a stopped cluster (SE-2882): every grid group becomes an offline
+unit, and placement loads them near players. Back up the run root first; the conversion changes `registry.db` and the
+partition saves in place.
+
+```
+dotnet registry/ClusterRegistry.dll --convert-units plan RUN_ROOT/gateway-registry plan.json
+dotnet tools/MagnetarWorld/MagnetarWorld.dll to-units plan.json out --dry-run   # counts only
+dotnet tools/MagnetarWorld/MagnetarWorld.dll to-units plan.json out
+dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-registry out
+```
+
+- `plan` needs a clean shutdown and lists the current save of every partition: the shutdown's manifest and the
+  offline partitions' Finals.
+- `to-units` reads each save (checking its checksum against the catalogue), splits it into physical groups
+  (mechanical, connector and landing gear links) and writes each all-grid group as a unit: `units.jsonl` holds the
+  unit id (the group's lowest grid id), its sphere and its auto-save body. Characters, floating objects and groups with
+  a seated pilot stay in the partition. The saves are written again without the units' grids, under the same ids.
+  `result.json` has the counts; a dry run writes only that.
+- `apply` puts the rewritten saves at every location the catalogue names that this host can reach (and drops the
+  others from the catalogue), updates the saves' checksums and the offline partitions' members, adds the units as
+  offline rows with their auto-saves, turns `unit.placement` on and stamps the registry unit format 1. A registry in a
+  newer format than the build knows is refused at start, and a converted one isn't converted again.
+
+The partitions' offline profiles are dropped with the grids: the first load of a converted unit credits nothing.
+
 ## Configuration
 
 Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`:
@@ -340,3 +367,5 @@ The last three have no option yet: they belong to the placement that asks for fl
   (pilots stripped, stale members, fence-tainted copies) don't run on it yet.
 - Offline units keep their whole state in the Registry's store as base64; the converter's dry run
   ([SE-2883](https://tasks.cometworks.se/tasks/SE-2883)) measures what that costs for a live world.
+- The converter keeps a seated pilot's group in its partition, so that group never becomes a unit, and it doesn't
+  carry the World Authority's per-grid ledgers over to the units.
