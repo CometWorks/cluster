@@ -1,0 +1,795 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Sandbox.Game.Entities;
+using VRage.Game;
+using VRage.Game.Entity;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-2852: the flip of a unit from its owner to the grant's target, as the GhostFlip model validated it
+/// (Models/GhostFlip). The owner announces a release at wall time T (<c>flip.leadMs</c> ahead) and simulates on; the
+/// target's shadow acks that T. At T the owner stops only with the ack for that T: it takes the final state, closes its
+/// grids, sends the final state with the end marker and writes it as the unit's auto-save. Without the ack it announces
+/// again, and after <c>flip.attempts</c> it gives the grant back. The target starts on the end marker and turns its shadow
+/// into the simulated grids; the owner drops its final state once the target started and the state is saved.
+///
+/// A unit left frozen (a stopped owner without "started", a shadow whose stream went silent) is resolved by the
+/// Registry: the node asks (<see cref="UnitService.SetQuery"/>), the Registry probes the grant's target, and a node it
+/// names owner resumes from the newest of its stopped copy, its shadow and the Registry's auto-save
+/// (<see cref="ReconcileUnit"/>).
+/// </summary>
+internal static partial class GhostGrids
+{
+    /// <summary>The owner's side of one flip. Game thread, except <see cref="Acked"/>.</summary>
+    private sealed class FlipState
+    {
+        public long Unit;
+        public long Grant;
+        public string Target;
+        public int Attempt;
+        public bool Announced;
+        public long TWallMs;
+        public long NotBeforeMs;
+
+        /// <summary>The attempt the target acked; written by the announcement's answer.</summary>
+        public int Acked;
+    }
+
+    /// <summary>A stopped owner's final state, held until the target started and the state is saved.</summary>
+    private sealed class StoppedUnit
+    {
+        public long Unit;
+        public long Grant;
+        public string Target;
+        public MyObjectBuilder_CubeGrid[] Builders;
+        public long Stamp;
+        public long WallTicks;
+        public long StoppedMs;
+        public Dictionary<long, GridState> Baseline;
+        public long BaseStamp;
+        public int Saved;
+        public int Started;
+        public int EndAnswered;
+        public int Sending;
+        public long NextEndMs;
+    }
+
+    private static readonly Dictionary<long, FlipState> Flips = new();
+    private static readonly ConcurrentDictionary<long, StoppedUnit> StoppedUnits = new();
+
+    /// <summary>Units this node is resuming (fetching the Registry's auto-save). Game thread.</summary>
+    private static readonly HashSet<long> Resuming = new();
+    private static long m_nextResumeCheckMs;
+
+    /// <summary>Unit -> the epoch this node last held its grids live at. A unit whose grids went away after that (a
+    /// player deleted them) is not brought back from a copy.</summary>
+    private static readonly Dictionary<long, long> Held = new();
+
+    private static long m_flipAttempts;
+    private static long m_flipStops;
+    private static long m_flipAbandons;
+    private static long m_flipStarts;
+    private static long m_unitResumes;
+
+    /// <summary>Any thread: the stopped owner's final state of <paramref name="unit"/> is saved (decision 2).</summary>
+    internal static bool StoppedSaved(long unit) =>
+        StoppedUnits.TryGetValue(unit, out StoppedUnit stopped)
+        && Volatile.Read(ref stopped.Saved) == 1;
+
+    /// <summary>Game thread: POST /cluster/unit-flip?unit= - flip the unit to its grant's target as soon as the shadow
+    /// holds a state (placement's call; tests and operators make it by hand).</summary>
+    internal static object RequestFlip(long unit)
+    {
+        (long grant, string target) = UnitService.FlipOf(unit);
+        if (grant == 0)
+            throw new InvalidOperationException("unit " + unit + " has no grant on this node");
+        if (!Flips.ContainsKey(unit))
+            Flips[unit] = new FlipState
+            {
+                Unit = unit,
+                Grant = grant,
+                Target = target,
+            };
+        return new
+        {
+            unit,
+            grant,
+            target,
+        };
+    }
+
+    private static bool StreamAcked(long unit, long grant)
+    {
+        if (!Streams.TryGetValue(unit, out ShadowStream stream))
+            return false;
+        lock (stream)
+            return stream.Grant == grant && stream.Acked != null;
+    }
+
+    /// <summary>A player in a seat of the unit: the relay does not move its input yet, so the flip waits.</summary>
+    private static bool Aboard(long unit) =>
+        UnitGrids(unit)
+            .Any(grid =>
+                grid.GetFatBlocks<Sandbox.Game.Entities.MyShipController>()
+                    .Any(seat => seat.Pilot != null)
+            );
+
+    private static long WallMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    /// <summary>Game thread, every frame from <see cref="TickShadows"/>.</summary>
+    private static void TickFlips(long nowMs)
+    {
+        // A unit this node owns but holds no grids of resumes once the node serves: the startup clean-up drops
+        // anything materialized before that.
+        if (nowMs >= m_nextResumeCheckMs && UnitService.HasUnits && ClusterRuntime.IsServing)
+        {
+            m_nextResumeCheckMs = nowMs + 1000;
+            foreach ((long unit, long epoch) in UnitService.Owned())
+                if (Live(unit))
+                    Held[unit] = epoch;
+                else if (
+                    !Resuming.Contains(unit)
+                    && !(Held.TryGetValue(unit, out long held) && held == epoch)
+                )
+                    Resume(unit, epoch);
+        }
+        if (
+            Flips.Count == 0
+            && StoppedUnits.IsEmpty
+            && Shadows.Count == 0
+            && !ClusterConfig.GetBool("flip.auto")
+        )
+            return;
+        int lead = Math.Max(20, ClusterConfig.GetInt("flip.leadMs"));
+        int attempts = Math.Max(1, ClusterConfig.GetInt("flip.attempts"));
+        int queryMs = Math.Max(100, ClusterConfig.GetInt("flip.queryMs"));
+        int interval = Math.Max(50, ClusterConfig.GetInt("shadow.intervalMs"));
+        if (ClusterConfig.GetBool("flip.auto"))
+            foreach (ShadowStream stream in Streams.Values)
+                if (!Flips.ContainsKey(stream.Unit) && StreamAcked(stream.Unit, stream.Grant))
+                    RequestFlip(stream.Unit);
+        long wallMs = WallMs;
+        foreach (FlipState flip in Flips.Values.ToArray())
+        {
+            (long grant, _) = UnitService.FlipOf(flip.Unit);
+            if (grant != flip.Grant || UnitService.StateOf(flip.Unit).Role != UnitNodeState.Sim)
+            {
+                Flips.Remove(flip.Unit);
+                continue;
+            }
+            if (!flip.Announced)
+            {
+                if (nowMs < flip.NotBeforeMs || !StreamAcked(flip.Unit, flip.Grant))
+                    continue;
+                if (flip.Attempt >= attempts)
+                {
+                    // Abandon: the owner keeps the unit and gives the grant back.
+                    Flips.Remove(flip.Unit);
+                    UnitService.Abandon(flip.Unit);
+                    Interlocked.Increment(ref m_flipAbandons);
+                    Log(
+                        "flip of unit "
+                            + flip.Unit
+                            + " to "
+                            + flip.Target
+                            + " abandoned after "
+                            + flip.Attempt
+                            + " announcements: grant "
+                            + flip.Grant
+                            + " given back"
+                    );
+                    continue;
+                }
+                if (Aboard(flip.Unit))
+                    continue;
+                flip.Attempt++;
+                flip.Announced = true;
+                flip.TWallMs = wallMs + lead;
+                Interlocked.Increment(ref m_flipAttempts);
+                SendAnnounce(flip, flip.Attempt, flip.TWallMs);
+            }
+            else if (wallMs >= flip.TWallMs)
+            {
+                if (Volatile.Read(ref flip.Acked) == flip.Attempt)
+                {
+                    Flips.Remove(flip.Unit);
+                    StopUnit(flip, nowMs);
+                }
+                else
+                {
+                    flip.Announced = false;
+                    flip.NotBeforeMs = nowMs + lead;
+                    Log(
+                        "flip of unit "
+                            + flip.Unit
+                            + ": no ack for T of attempt "
+                            + flip.Attempt
+                            + ", it simulates on"
+                    );
+                }
+            }
+        }
+        foreach (StoppedUnit stopped in StoppedUnits.Values)
+        {
+            if (Volatile.Read(ref stopped.Saved) == 0 && !Saving.ContainsKey(stopped.Unit))
+            {
+                Saving.TryAdd(stopped.Unit, true);
+                WriteUnitSave(
+                    stopped.Unit,
+                    stopped.Builders,
+                    stopped.Stamp,
+                    stopped.WallTicks,
+                    kept => OnStopSaved(stopped, kept)
+                );
+            }
+            if (
+                Volatile.Read(ref stopped.Started) == 1
+                && Volatile.Read(ref stopped.Saved) == 1
+                && UnitService.OnStarted(stopped.Unit, stopped.Grant, saved: true)
+            )
+            {
+                DropStopped(stopped.Unit, "the target started and the final state is saved");
+                continue;
+            }
+            if (
+                Volatile.Read(ref stopped.EndAnswered) == 0
+                && Volatile.Read(ref stopped.Sending) == 0
+                && nowMs >= stopped.NextEndMs
+            )
+            {
+                stopped.NextEndMs = nowMs + interval;
+                SendEnd(stopped);
+            }
+            if (Volatile.Read(ref stopped.Started) == 0 && nowMs - stopped.StoppedMs > queryMs)
+                UnitService.SetQuery(stopped.Unit);
+        }
+        foreach (ShadowUnit shadow in Shadows.Values)
+        {
+            long since = Math.Max(shadow.LastStateMs, shadow.AckedTMs);
+            if (
+                since > 0
+                && nowMs - since > queryMs
+                && UnitService.StateOf(shadow.Unit).Role == UnitNodeState.Shadow
+            )
+                UnitService.SetQuery(shadow.Unit);
+        }
+    }
+
+    private static void OnStopSaved(StoppedUnit stopped, bool kept)
+    {
+        if (!kept)
+            return;
+        Volatile.Write(ref stopped.Saved, 1);
+        Log("final state of unit " + stopped.Unit + " saved (stamp " + stopped.Stamp + ")");
+    }
+
+    // ------------------------------------------------------------------ the owner
+
+    private static void SendAnnounce(FlipState flip, int attempt, long tWallMs)
+    {
+        if (UnitFaults.Take(ref UnitFaults.DropAnnounce))
+        {
+            Log("test: announcement " + attempt + " of unit " + flip.Unit + " dropped");
+            return;
+        }
+        Task.Run(() =>
+        {
+            try
+            {
+                if (Volatile.Read(ref UnitFaults.Cut) == 1)
+                    throw new HttpRequestException("test: the link to " + flip.Target + " is cut");
+                string control = SpawnDirectorService.ResolveNodeControl(flip.Target).Control;
+                using HttpResponseMessage response = Http.PostAsync(
+                        control.TrimEnd('/')
+                            + "/cluster/ghost-announce?source="
+                            + Uri.EscapeDataString(NodeId)
+                            + "&unit="
+                            + flip.Unit.ToString(CultureInfo.InvariantCulture)
+                            + "&grant="
+                            + flip.Grant.ToString(CultureInfo.InvariantCulture)
+                            + "&attempt="
+                            + attempt.ToString(CultureInfo.InvariantCulture)
+                            + "&t="
+                            + tWallMs.ToString(CultureInfo.InvariantCulture),
+                        null
+                    )
+                    .GetAwaiter()
+                    .GetResult();
+                // Only the ack of this T counts (OnAck): a late one for an earlier attempt changes nothing.
+                if (response.IsSuccessStatusCode)
+                    while (true)
+                    {
+                        int acked = Volatile.Read(ref flip.Acked);
+                        if (
+                            acked >= attempt
+                            || Interlocked.CompareExchange(ref flip.Acked, attempt, acked) == acked
+                        )
+                            break;
+                    }
+            }
+            catch (Exception exception)
+            {
+                Log(
+                    "announcement "
+                        + attempt
+                        + " of unit "
+                        + flip.Unit
+                        + " failed: "
+                        + exception.Message
+                );
+            }
+        });
+    }
+
+    /// <summary>Game thread: AtT with the ack. The owner takes the final state, closes its grids, and from then on holds
+    /// the state until the target started and the state is saved.</summary>
+    private static void StopUnit(FlipState flip, long nowMs)
+    {
+        MyObjectBuilder_CubeGrid[] builders = CaptureUnit(flip.Unit, save: true);
+        if (builders.Length == 0 || !UnitService.Stop(flip.Unit, flip.Grant))
+            return;
+        long stamp = NextStamp();
+        Dictionary<long, GridState> baseline = null;
+        long baseStamp = 0;
+        if (Streams.TryGetValue(flip.Unit, out ShadowStream stream))
+            lock (stream)
+                if (stream.Grant == flip.Grant)
+                {
+                    baseline = stream.Acked;
+                    baseStamp = stream.AckedStamp;
+                }
+        StopShadow(flip.Unit);
+        List<MyCubeGrid> grids = UnitGrids(flip.Unit);
+        CloseNow(grids);
+        StoppedUnit stopped = new StoppedUnit
+        {
+            Unit = flip.Unit,
+            Grant = flip.Grant,
+            Target = flip.Target,
+            Builders = builders,
+            Stamp = stamp,
+            WallTicks = DateTime.UtcNow.Ticks,
+            StoppedMs = nowMs,
+            Baseline = baseline,
+            BaseStamp = baseStamp,
+        };
+        StoppedUnits[flip.Unit] = stopped;
+        Interlocked.Increment(ref m_flipStops);
+        Log(
+            "unit "
+                + flip.Unit
+                + " stopped at T for "
+                + flip.Target
+                + " (grant "
+                + flip.Grant
+                + ", attempt "
+                + flip.Attempt
+                + ", final stamp "
+                + stamp
+                + ", "
+                + builders.Length
+                + " grids)"
+        );
+        if (Saving.TryAdd(flip.Unit, true))
+            WriteUnitSave(
+                flip.Unit,
+                builders,
+                stamp,
+                stopped.WallTicks,
+                kept => OnStopSaved(stopped, kept)
+            );
+        stopped.NextEndMs = nowMs;
+    }
+
+    /// <summary>The final state with the end marker, repeated until the target answers.</summary>
+    private static void SendEnd(StoppedUnit stopped)
+    {
+        if (UnitFaults.Take(ref UnitFaults.DropEnd))
+        {
+            Log("test: end marker of unit " + stopped.Unit + " dropped");
+            return;
+        }
+        Interlocked.Exchange(ref stopped.Sending, 1);
+        Task.Run(() =>
+        {
+            try
+            {
+                if (Volatile.Read(ref UnitFaults.Cut) == 1)
+                    throw new HttpRequestException(
+                        "test: the link to " + stopped.Target + " is cut"
+                    );
+                Dictionary<long, GridState> grids = stopped.Builders.ToDictionary(
+                    grid => grid.EntityId,
+                    Encode
+                );
+                byte[] body = WriteShadow(
+                    stopped.Unit,
+                    stopped.Grant,
+                    stopped.Stamp,
+                    stopped.WallTicks,
+                    stopped.BaseStamp,
+                    grids,
+                    stopped.Baseline,
+                    end: true
+                );
+                string control = SpawnDirectorService.ResolveNodeControl(stopped.Target).Control;
+                using HttpResponseMessage response = Http.PostAsync(
+                        control.TrimEnd('/')
+                            + "/cluster/ghost-shadow?source="
+                            + Uri.EscapeDataString(NodeId),
+                        new ByteArrayContent(body)
+                    )
+                    .GetAwaiter()
+                    .GetResult();
+                Interlocked.Add(ref m_shadowBytesOut, body.Length);
+                string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                if (response.IsSuccessStatusCode)
+                {
+                    using JsonDocument json = JsonDocument.Parse(answer);
+                    if (
+                        json.RootElement.TryGetProperty("started", out JsonElement started)
+                        && started.GetBoolean()
+                    )
+                        Volatile.Write(ref stopped.Started, 1);
+                    Volatile.Write(ref stopped.EndAnswered, 1);
+                }
+                else if ((int)response.StatusCode == 409)
+                {
+                    if (answer.Contains("\"base\"", StringComparison.Ordinal))
+                        // The target holds another state: the final state goes as a snapshot.
+                        stopped.Baseline = null;
+                    else
+                        // Refused: the target promised the Registry not to start. The query decides.
+                        Volatile.Write(ref stopped.EndAnswered, 1);
+                }
+                Log(
+                    "end marker of unit "
+                        + stopped.Unit
+                        + " to "
+                        + stopped.Target
+                        + ": "
+                        + (int)response.StatusCode
+                        + " "
+                        + answer
+                );
+            }
+            catch (Exception exception)
+            {
+                Log("end marker of unit " + stopped.Unit + " failed: " + exception.Message);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref stopped.Sending, 0);
+            }
+        });
+    }
+
+    private static void DropStopped(long unit, string why)
+    {
+        if (!StoppedUnits.TryRemove(unit, out StoppedUnit stopped))
+            return;
+        UnitService.SetUnitGrids(unit, Array.Empty<long>());
+        Log("unit " + unit + ": the final state is dropped, " + why);
+        // The node shows the unit as the new owner simulates it.
+        string owner = stopped.Target;
+        Task.Run(() =>
+        {
+            try
+            {
+                Watch(owner, unit, "auto");
+            }
+            catch (Exception exception)
+            {
+                Log("ghost of unit " + unit + " from " + owner + " failed: " + exception.Message);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ the target
+
+    /// <summary>Handler thread: POST /cluster/ghost-announce - OnAnnounce. 200 acks that T; 409 when this node holds no
+    /// shadow of that grant or promised not to start at it.</summary>
+    internal static (int Status, object Answer) OnAnnounce(
+        long unit,
+        long grant,
+        int attempt,
+        long tWallMs
+    )
+    {
+        if (Volatile.Read(ref UnitFaults.Cut) == 1)
+            return (503, new { ack = false, reason = "test: cut" });
+        bool ack = MySandboxGameInvoke(() =>
+        {
+            if (
+                !UnitService.MayAck(unit, grant)
+                || !Shadows.TryGetValue(unit, out ShadowUnit shadow)
+            )
+                return false;
+            shadow.AckedTMs = Environment.TickCount64 + Math.Max(0, tWallMs - WallMs);
+            return true;
+        });
+        if (!ack)
+            return (409, new { ack = false, reason = "no shadow of grant " + grant });
+        int delay = Volatile.Read(ref UnitFaults.AckDelayMs);
+        if (delay > 0)
+            Thread.Sleep(delay);
+        if (UnitFaults.Take(ref UnitFaults.DropAck))
+            return (503, new { ack = false, reason = "test: ack dropped" });
+        return (200, new { ack = true, attempt });
+    }
+
+    /// <summary>Game thread: OnEnd started this node: the shadow's grids become the simulated unit.</summary>
+    private static void StartFromShadow(ShadowUnit shadow)
+    {
+        MyObjectBuilder_CubeGrid[] builders = shadow.Grids.Values.Select(Assemble).ToArray();
+        Materialize(shadow.Unit, builders, shadow.Stamp, "its shadow at the end marker");
+        Interlocked.Increment(ref m_flipStarts);
+    }
+
+    // ------------------------------------------------------------------ both: the grids follow the role
+
+    /// <summary>
+    /// Game thread, after every heartbeat answer: a node the Registry names owner simulates the unit, resumed from the
+    /// newest copy it can reach (decision 3); a node that lost it closes what it simulates and drops its stopped copy.
+    /// </summary>
+    internal static void ReconcileUnit(long unit, string role, long epoch)
+    {
+        if (role != UnitNodeState.Shadow)
+            DowngradeUnit(unit);
+        bool live = Live(unit);
+        if (role == UnitNodeState.Sim)
+        {
+            if (live)
+            {
+                UnitService.SetUnitGrids(unit, UnitGrids(unit).Select(grid => grid.EntityId));
+                return;
+            }
+            if (Resuming.Contains(unit) || !ClusterRuntime.IsServing)
+                return;
+            Resume(unit, epoch);
+            return;
+        }
+        if (role == UnitNodeState.Stopped)
+            return;
+        if (StoppedUnits.ContainsKey(unit))
+            DropStopped(unit, "another node owns it");
+        if (live)
+        {
+            Log("unit " + unit + " is owned elsewhere: its grids here close");
+            CloseNow(UnitGrids(unit));
+            UnitService.SetUnitGrids(unit, Array.Empty<long>());
+        }
+    }
+
+    /// <summary>The unit's grid is simulated here (a real entity, not a ghost or shadow).</summary>
+    private static bool Live(long unit) =>
+        MyEntities.GetEntityById(unit) is MyCubeGrid grid && !grid.MarkedForClose && !IsGhost(grid);
+
+    /// <summary>Game thread: resume from the newest of the stopped copy, the shadow and the Registry's auto-save.</summary>
+    private static void Resume(long unit, long epoch)
+    {
+        long ownStamp = StoppedUnits.TryGetValue(unit, out StoppedUnit stopped) ? stopped.Stamp : 0;
+        long shadowStamp = Shadows.TryGetValue(unit, out ShadowUnit shadow) ? shadow.Stamp : 0;
+        Resuming.Add(unit);
+        Task.Run(() =>
+        {
+            (MyObjectBuilder_CubeGrid[] Builders, long Stamp) saved = (null, 0);
+            try
+            {
+                saved = FetchUnitSave(unit);
+            }
+            catch (Exception exception)
+            {
+                Log("auto-save of unit " + unit + " unreadable: " + exception.Message);
+            }
+            Post(() =>
+            {
+                Resuming.Remove(unit);
+                if (UnitService.StateOf(unit) != (UnitNodeState.Sim, epoch) || Live(unit))
+                    return;
+                string from;
+                MyObjectBuilder_CubeGrid[] builders;
+                long stamp;
+                if (saved.Stamp > Math.Max(ownStamp, shadowStamp))
+                    (from, builders, stamp) = ("the auto-save", saved.Builders, saved.Stamp);
+                else if (
+                    ownStamp >= shadowStamp
+                    && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
+                )
+                    (from, builders, stamp) = ("its final state", own.Builders, own.Stamp);
+                else if (Shadows.TryGetValue(unit, out ShadowUnit held))
+                    (from, builders, stamp) = (
+                        "its shadow",
+                        held.Grids.Values.Select(Assemble).ToArray(),
+                        held.Stamp
+                    );
+                else
+                {
+                    // Logged once: the retry in TickFlips skips a unit held at this epoch.
+                    Held[unit] = epoch;
+                    Log(
+                        "unit " + unit + ": owner at epoch " + epoch + " but no copy of it anywhere"
+                    );
+                    return;
+                }
+                StoppedUnits.TryRemove(unit, out _);
+                Materialize(unit, builders, stamp, from);
+                Interlocked.Increment(ref m_unitResumes);
+            });
+        });
+    }
+
+    /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none.</summary>
+    private static (MyObjectBuilder_CubeGrid[] Builders, long Stamp) FetchUnitSave(long unit)
+    {
+        string gateway = Environment
+            .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
+            ?.TrimEnd('/');
+        using HttpResponseMessage response = ClusterRuntime
+            .RegistryClient.GetAsync(
+                gateway + "/registry/units/save?unit=" + unit.ToString(CultureInfo.InvariantCulture)
+            )
+            .GetAwaiter()
+            .GetResult();
+        if ((int)response.StatusCode == 404)
+            return (null, 0);
+        response.EnsureSuccessStatusCode();
+        byte[] body = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+        long stamp = long.Parse(
+            response.Headers.GetValues("X-Unit-Stamp").First(),
+            CultureInfo.InvariantCulture
+        );
+        MyObjectBuilder_CubeGrid[] builders = PartitionSaveFile
+            .DeserializeEntities(Unzip(body), 1)
+            .OfType<MyObjectBuilder_CubeGrid>()
+            .ToArray();
+        return (builders, stamp);
+    }
+
+    /// <summary>Game thread: the unit's grids become simulated entities on this node, with the ids they had, in place
+    /// of any ghost or shadow of them.</summary>
+    private static void Materialize(
+        long unit,
+        MyObjectBuilder_CubeGrid[] builders,
+        long stamp,
+        string from
+    )
+    {
+        List<MyEntity> old = new List<MyEntity>();
+        foreach (MyObjectBuilder_CubeGrid builder in builders)
+        {
+            Watched.TryRemove(builder.EntityId, out _);
+            if (Ghosts.Remove(builder.EntityId, out Ghost ghost) && ghost.Entity != null)
+            {
+                if (ByEntity.TryRemove(ghost.Entity.EntityId, out _))
+                    Interlocked.Decrement(ref m_count);
+                old.Add(ghost.Entity);
+            }
+            else if (
+                MyEntities.GetEntityById(builder.EntityId) is MyEntity existing
+                && !existing.MarkedForClose
+            )
+                old.Add(existing);
+        }
+        Shadows.Remove(unit);
+        CloseNow(old);
+        List<MyEntity> created = new List<MyEntity>();
+        foreach (MyObjectBuilder_CubeGrid builder in builders)
+            if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
+                created.Add(entity);
+        foreach (MyEntity entity in created)
+            MyEntities.Add(entity);
+        UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
+        Held[unit] = UnitService.StateOf(unit).Epoch;
+        SeenStamp(stamp);
+        Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        Log(
+            "unit "
+                + unit
+                + " simulated here from "
+                + from
+                + " (stamp "
+                + stamp
+                + ", "
+                + created.Count
+                + " of "
+                + builders.Length
+                + " grids)"
+        );
+    }
+
+    /// <summary>Game thread: closes <paramref name="entities"/> now, not at the end of the frame: their ids are free
+    /// once it returns.</summary>
+    private static void CloseNow(IEnumerable<MyEntity> entities)
+    {
+        MyEntity[] list = entities.Where(entity => entity != null && !entity.Closed).ToArray();
+        if (list.Length == 0)
+            return;
+        ClusterCloseScope.Run(() =>
+        {
+            foreach (MyEntity entity in list)
+                entity.Close();
+            MyEntities.DeleteRememberedEntities();
+        });
+    }
+
+    private static void CloseNow(IEnumerable<MyCubeGrid> grids) => CloseNow(grids.Cast<MyEntity>());
+
+    internal static object FlipStatus(bool reset)
+    {
+        object status = new
+        {
+            flips = Flips
+                .Values.Select(flip => new
+                {
+                    unit = flip.Unit,
+                    grant = flip.Grant,
+                    target = flip.Target,
+                    attempt = flip.Attempt,
+                    announced = flip.Announced,
+                    acked = Volatile.Read(ref flip.Acked),
+                })
+                .ToArray(),
+            stopped = StoppedUnits
+                .Values.Select(stopped => new
+                {
+                    unit = stopped.Unit,
+                    grant = stopped.Grant,
+                    target = stopped.Target,
+                    stamp = stopped.Stamp,
+                    saved = Volatile.Read(ref stopped.Saved) == 1,
+                    started = Volatile.Read(ref stopped.Started) == 1,
+                    endAnswered = Volatile.Read(ref stopped.EndAnswered) == 1,
+                })
+                .ToArray(),
+            attempts = Interlocked.Read(ref m_flipAttempts),
+            stops = Interlocked.Read(ref m_flipStops),
+            abandons = Interlocked.Read(ref m_flipAbandons),
+            starts = Interlocked.Read(ref m_flipStarts),
+            resumes = Interlocked.Read(ref m_unitResumes),
+        };
+        if (reset)
+        {
+            Interlocked.Exchange(ref m_flipAttempts, 0);
+            Interlocked.Exchange(ref m_flipStops, 0);
+            Interlocked.Exchange(ref m_flipAbandons, 0);
+            Interlocked.Exchange(ref m_flipStarts, 0);
+            Interlocked.Exchange(ref m_unitResumes, 0);
+        }
+        return status;
+    }
+}
+
+/// <summary>SE-2852 test faults (ClusterTestPlugin <c>/unit-fault</c>): messages to drop, an ack held back, a cut link
+/// between the nodes. Counts are drops still to make; zero in production.</summary>
+internal static class UnitFaults
+{
+    internal static int DropAnnounce;
+    internal static int DropAck;
+    internal static int DropEnd;
+    internal static int DropStarted;
+    internal static int AckDelayMs;
+    internal static int Cut;
+    internal static int MessageDelayMs;
+
+    /// <summary>Takes one drop off <paramref name="count"/>; true when the message is to be dropped.</summary>
+    internal static bool Take(ref int count)
+    {
+        while (true)
+        {
+            int left = Volatile.Read(ref count);
+            if (left <= 0)
+                return false;
+            if (Interlocked.CompareExchange(ref count, left - 1, left) == left)
+                return true;
+        }
+    }
+}

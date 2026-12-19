@@ -126,6 +126,15 @@ public static class ClusterConfig
         // auto-save to the Registry every unit.saveSeconds (0 = never).
         ["shadow.intervalMs"] = "1000",
         ["unit.saveSeconds"] = "30",
+        // SE-2852, the flip of a unit (Docs/GhostGrids.md "The flip"): the owner announces a release this far ahead of
+        // the wall time T it stops at (at least one link delay), tries this many announcements before it gives the
+        // grant back, and a node holding a unit frozen (stopped without "started", a shadow without states or an end
+        // marker) asks the Registry after flip.queryMs. flip.auto flips every granted unit once its shadow holds a state
+        // (benches); placement asks for each flip otherwise.
+        ["flip.leadMs"] = "300",
+        ["flip.attempts"] = "3",
+        ["flip.queryMs"] = "5000",
+        ["flip.auto"] = "false",
         ["release.closePerFrame"] = "0",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a

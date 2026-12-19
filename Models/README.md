@@ -20,7 +20,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | [RegionLinkLoss](RegionLinkLoss/README.md) | Multi-region link loss: the hold timers of the Registry, the relays and the Gateway, the return inside the window and the takeover from save copies |
 | [Maintenance](Maintenance/README.md) | Planned simulation pause, replacement, Gateway crash and verified resume |
 | [OnlineRoll](OnlineRoll/README.md) | The online roll of a managed deployment: rollback, confirm, the Gateway-only confirm, and the World Authority swap onto the warm standby against the revisions the Registry admits |
-| [GhostFlip](GhostFlip/README.md) | Design model for SE-2837, the Registry side built (SE-2850, `ClusterRegistry/UnitOwnership.cs`): ownership of a grid group as the unit of simulation, the flip announced for wall time T with its ack and end marker, the recovery of a frozen group through the Registry, node loss |
+| [GhostFlip](GhostFlip/README.md) | Design model for SE-2837, built in SE-2850 to SE-2852 (`UnitOwnership.cs`, `UnitNodeState.cs`, `GhostGrids.Shadow.cs` and `.Flip.cs`): ownership of a grid group as the unit of simulation, the flip announced for wall time T with its ack and end marker, the recovery of a frozen group through the Registry, node loss |
 
 ## Running
 

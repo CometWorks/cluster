@@ -267,5 +267,43 @@ foreach (
     );
 }
 
+// SE-2852: the flip (Models/GhostFlip AtT, OnEnd, OnStarted).
+{
+    var source = new UnitNodeState(9);
+    source.OnDecision(1, "one", "one", true);
+    Check("no stop without a grant", !source.Stop(2) && source.Role == UnitNodeState.Sim);
+    source.OnGrant(2, "two");
+    Check("stop with the grant", source.Stop(2) && source.Role == UnitNodeState.Stopped);
+    Check("an unsaved copy stays", !source.OnStarted(2, saved: false));
+    Check(
+        "a stopped source waits for its save before a drop",
+        source.OnDecision(3, "two", "one", mayDrop: false) == UnitNodeState.Decision.Wait
+    );
+    Check(
+        "the saved copy goes",
+        source.OnStarted(2, saved: true) && source.Role == UnitNodeState.Ghost && source.Seen == 2
+    );
+    Check(
+        "finding 5: an old decision naming it does not restart it",
+        source.OnDecision(2, "one", "one", true) == UnitNodeState.Decision.Ignored
+    );
+
+    var target = new UnitNodeState(9);
+    Check("no ack without a shadow", !target.MayAck(2));
+    target.OnDelta(2, 100, 0);
+    Check("the shadow acks its grant", target.MayAck(2) && !target.MayAck(3));
+    Check("no start at another grant", !target.OnEnd(3));
+    Check(
+        "the end marker starts it",
+        target.OnEnd(2) && target.Role == UnitNodeState.Sim && target.Epoch == 2 && target.Seen == 2
+    );
+    Check("a repeated end marker starts nothing", !target.OnEnd(2));
+
+    var refused = new UnitNodeState(9);
+    refused.OnDelta(4, 100, 0);
+    refused.OnProbe(4);
+    Check("decision 1: a late end marker is dropped", !refused.MayAck(4) && !refused.OnEnd(4));
+}
+
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;

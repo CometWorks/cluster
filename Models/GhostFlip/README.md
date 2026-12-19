@@ -11,7 +11,8 @@ themselves (`role` = `ghost`) came first, with [SE-2849](https://tasks.cometwork
 (`Shared/Cluster/GhostGrids.cs`, `Docs/GhostGrids.md`); they show a grid another node simulates and
 change no owner. The Registry's actions and the node's guards on its messages came with
 [SE-2850](https://tasks.cometworks.se/tasks/SE-2850); see [Code](#code). Pre-sync came with
-[SE-2851](https://tasks.cometworks.se/tasks/SE-2851); the flip and recovery on the nodes are not built yet (SE-2852). The model found that the plan's recovery rule allows two owners and that a node loss right after
+[SE-2851](https://tasks.cometworks.se/tasks/SE-2851); the flip and recovery on the nodes with
+[SE-2852](https://tasks.cometworks.se/tasks/SE-2852). The model found that the plan's recovery rule allows two owners and that a node loss right after
 a flip can roll the group back past it. The design decisions that close these gaps are under
 [Findings](#findings). Ghost visuals, hit relay, safe zones, voxels, characters and placement are
 out of scope; they do not change who owns a unit.
@@ -112,7 +113,18 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `OnDelta` | `GhostGrids.ApplyShadow`, guarded by `UnitNodeState.OnDelta` (through `UnitService.OnShadowState`) |
 | `AutoSave`, `save` | `GhostGrids.TickUnitSaves` writes `POST /registry/units/save`; `GatewayRegistry.SaveUnit` keeps the newest stamp, from the owner or the owner before the last flip |
 | `ver` | The state's stamp: wall-time ticks, raised above every stamp the node has seen (`GhostGrids.NextStamp`, `SeenStamp`) |
-| `Announce` to `OnStarted`, `Query`, `StopSave`, `Resume` | Not built (SE-2852) |
+| `Announce` | `GhostGrids.TickFlips` and `SendAnnounce` (SE-2852, `Shared/Cluster/GhostGrids.Flip.cs`): T is `flip.leadMs` ahead in wall time |
+| `OnAnnounce` | `GhostGrids.OnAnnounce` (`POST /cluster/ghost-announce`), guarded by `UnitNodeState.MayAck` |
+| `OnAck` | The announcement's answer, kept only for its own attempt (`FlipState.Acked`) |
+| `AtT` | `TickFlips` at T: `StopUnit` with the ack (`UnitNodeState.Stop`), else the next attempt |
+| `Abandon` | `TickFlips` after `flip.attempts` announcements: `UnitNodeState.Abandon` |
+| `end` message | `SendEnd`: the final state on the shadow stream with the end marker, repeated until the target answers |
+| `OnEnd` | `GhostGrids.ApplyShadow` with the end marker: `UnitNodeState.OnEnd`, then `StartFromShadow` |
+| `StopSave`, `MayDrop` | `StopUnit` writes the final state as the auto-save; `GhostGrids.StoppedSaved` is the `mayDrop` of `OnDecision` |
+| `OnStarted` | The end marker's answer (`started`), then `UnitNodeState.OnStarted` in `TickFlips` |
+| `Query` | `UnitService.SetQuery`: a stopped owner without "started", a shadow without a state or end marker, after `flip.queryMs` |
+| `Resume` | `GhostGrids.ReconcileUnit` and `Resume`: the newest of the stopped copy, the shadow and the Registry's auto-save, by stamp; once the node serves (`TickFlips` retries a unit it owns but holds no grids of) |
+| `role` = `sim` | The unit's grids are simulated entities on the node (`GhostGrids.Materialize`); every other role closes them |
 
 Where the code differs from the model:
 
@@ -123,6 +135,14 @@ Where the code differs from the model:
 - The Registry learns of a lost node from its lease sweep, once a second, instead of once per node: `ReconcileUnits`
   applies `RegLost` to every row whose grant target or owner is lost, and `RegReassign` in the same pass. Both are
   idempotent: a cleared grant or a set probe is not changed again.
+- A node's role changes the grids it holds: `sim` simulates them, `stopped` holds the final state with the grids closed,
+  `shadow` and `ghost` hold copies that are never simulated. A unit's grids leave the partitions (`UnitService.IsUnitGrid`
+  in the partition census), so no partition save or recovery holds a second copy; the model has no partitions.
+- A node resumes a unit it owns only while it serves: the node's startup clean-up drops grids built before that, and
+  `TickFlips` resumes the unit afterwards. A unit whose grids this node held live at its epoch and that are gone since
+  (a player deleted them) is not brought back from a copy; the model has no deletion.
+- The owner announces only while no player sits in the unit (the relay doesn't move a player's input yet). The model's
+  `Announce` may happen at any time, so a delayed one is one of its traces.
 - `RegWithdraw` is not in the plan: placement may take back a grant it no longer wants, for example when the target
   is gone from the area. It probes the target like a recovery, so the target's answer decides as in `RegOnAnswer`;
   the model has it in the validated configurations (`Withdraw = TRUE`). It has no fairness: placement may never
@@ -193,7 +213,10 @@ All found on 2026-12-18, before the code; the decisions are logged on
 [SE-2850](https://tasks.cometworks.se/tasks/SE-2850) (findings 1 and 6: `unit-query-probes`, `unit-answer-*`; 2:
 `unit-reassign`; 4: the repeated grant, probe, decision and start in `unit-grant`, `unit-query-probes`,
 `unit-decision-handled`, `unit-started`) and the node's guards are in `GhostGridsChecks` (finding 5). The rig cases
-come with the flip (SE-2852).
+are `Test/flip_scenario.py` (P2-UNIT-FLIP, [SE-2852](https://tasks.cometworks.se/tasks/SE-2852)): finding 1 is
+`cut-after-stop` (the probe's "not started" binds the target, the owner resumes) and `cut-before-started`; findings 2
+and 3 are `kill-target` and `kill-after-t` (resume from the newest copy); finding 4 is `late-ack` and `cut-before-t` (the
+grant is given back) and `kill-presync`; finding 5 is `two-flips` with the Registry's answers delayed.
 
 1. **Two owners after a recovery (S1), either reading of the plan.**
    - The Registry names the grant's target (`PlanGrantee`): the ack is late, so the source keeps the
@@ -233,5 +256,3 @@ come with the flip (SE-2852).
    decision 2 applies (`RegOnAnswer`, `RegReassign`).
 
 Findings 5 and 6 refine decisions 1 to 3 and were not asked separately.
-
-A model finding still needs a rig test once the flip exists (workspace `AGENTS.md`).

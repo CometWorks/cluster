@@ -1653,6 +1653,59 @@ internal sealed partial class ClusterControlServer
                 );
                 return;
             }
+            // SE-2852: the flip. ghost-announce is a peer route (N12); unit-flip and unit-flips are the operator's.
+            if (
+                path.EndsWith("/ghost-announce", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                (int announceStatus, object announceAnswer) = GhostGrids.OnAnnounce(
+                    long.Parse(context.Request.QueryString["unit"], CultureInfo.InvariantCulture),
+                    long.Parse(context.Request.QueryString["grant"], CultureInfo.InvariantCulture),
+                    int.Parse(context.Request.QueryString["attempt"], CultureInfo.InvariantCulture),
+                    long.Parse(context.Request.QueryString["t"], CultureInfo.InvariantCulture)
+                );
+                Write(
+                    context,
+                    announceStatus,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(announceAnswer))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/unit-flip", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                long flipUnit = long.Parse(
+                    context.Request.QueryString["unit"],
+                    CultureInfo.InvariantCulture
+                );
+                object flip = Invoke(() => GhostGrids.RequestFlip(flipUnit));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(flip))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/unit-flips", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                bool flipReset = context.Request.QueryString["reset"] == "true";
+                object flips = Invoke(() => GhostGrids.FlipStatus(flipReset));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(flips))
+                );
+                return;
+            }
             if (path.EndsWith("/ghost-watch", StringComparison.OrdinalIgnoreCase))
             {
                 object watched = context.Request.HttpMethod switch

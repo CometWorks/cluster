@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Net;
 using ClusterPlugin;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game;
@@ -54,6 +55,41 @@ public void Main(string argument, UpdateType updateSource) {
                 );
                 long owner = long.Parse(TestRoutes.Query(context, "owner", "0"));
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Spawn(at, owner)));
+            }
+        );
+        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs= (SE-2852): drops to make on this node, a held
+        // ack and a cut link to the other nodes; each one given replaces what it was.
+        TestRoutes.Add(
+            "POST",
+            "/unit-fault",
+            context =>
+            {
+                static void Set(HttpListenerContext c, string name, ref int field)
+                {
+                    if (c.Request.QueryString[name] is { } value)
+                        System.Threading.Volatile.Write(ref field, int.Parse(value));
+                }
+                Set(context, "announce", ref UnitFaults.DropAnnounce);
+                Set(context, "ack", ref UnitFaults.DropAck);
+                Set(context, "end", ref UnitFaults.DropEnd);
+                Set(context, "started", ref UnitFaults.DropStarted);
+                Set(context, "ackDelayMs", ref UnitFaults.AckDelayMs);
+                Set(context, "cut", ref UnitFaults.Cut);
+                Set(context, "messageDelayMs", ref UnitFaults.MessageDelayMs);
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new
+                    {
+                        announce = UnitFaults.DropAnnounce,
+                        ack = UnitFaults.DropAck,
+                        end = UnitFaults.DropEnd,
+                        started = UnitFaults.DropStarted,
+                        ackDelayMs = UnitFaults.AckDelayMs,
+                        cut = UnitFaults.Cut,
+                        messageDelayMs = UnitFaults.MessageDelayMs,
+                    }
+                );
             }
         );
         // GET /shadow-test-state?grid= -> the PB's run count and the containers' item amounts
@@ -156,12 +192,12 @@ public void Main(string argument, UpdateType updateSource) {
 
     private static object State(long gridId)
     {
-        MyCubeGrid grid =
-            MyEntities.GetEntityById(gridId) as MyCubeGrid
-            ?? throw new InvalidOperationException("no grid " + gridId);
+        if (MyEntities.GetEntityById(gridId) is not MyCubeGrid grid || grid.MarkedForClose)
+            return new { present = false };
         MyProgrammableBlock pb = grid.GetFatBlocks<MyProgrammableBlock>().FirstOrDefault();
         return new
         {
+            present = true,
             ghost = GhostGrids.IsGhost(grid),
             runs = ((Sandbox.ModAPI.Ingame.IMyProgrammableBlock)pb)?.CustomData,
             storage = pb == null ? null : ((Sandbox.ModAPI.IMyProgrammableBlock)pb).StorageData,
