@@ -6666,7 +6666,7 @@ internal sealed partial class ClusterControlServer
         return on ? asleep.Count : 0;
     }
 
-    private static void SleepIsland(MyCubeGrid grid)
+    internal static void SleepIsland(MyCubeGrid grid)
     {
         Havok.HkWorld world = grid.Physics.HavokWorld;
         if (world != null)
@@ -6675,7 +6675,7 @@ internal sealed partial class ClusterControlServer
             grid.Physics.RigidBody.Deactivate();
     }
 
-    private static IEnumerable<MyCubeGrid> LiveGrids(List<MyCubeGrid> grids) =>
+    internal static IEnumerable<MyCubeGrid> LiveGrids(List<MyCubeGrid> grids) =>
         grids.Where(grid =>
             !grid.MarkedForClose && grid.Physics?.RigidBody != null && grid.Physics.Enabled
         );
@@ -6684,12 +6684,12 @@ internal sealed partial class ClusterControlServer
         LiveGrids(grids).Count(grid => grid.Physics.RigidBody.IsActive);
 
     /// <summary>SE-1272: the speeds a resting grid keeps (solver jitter), well under anything that moves on its own.</summary>
-    private static bool AtRest(MyCubeGrid grid) =>
+    internal static bool AtRest(MyCubeGrid grid) =>
         grid.Physics.LinearVelocity.LengthSquared() < 0.01f
         && grid.Physics.AngularVelocity.LengthSquared() < 0.0001f;
 
     /// <summary>Runs <paramref name="action"/> on the game thread <paramref name="frames"/> frames from now.</summary>
-    private static void AfterFrames(int frames, Action action) =>
+    internal static void AfterFrames(int frames, Action action) =>
         MySandboxGame.Static.Invoke(
             () =>
             {
