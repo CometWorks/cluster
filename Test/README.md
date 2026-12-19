@@ -95,6 +95,8 @@ answers delayed. Its SE-2880 cases unload the station (offline, nobody simulates
 offline interval credited), have the offer refused by a grant, and kill node-1 while it is parked. Its SE-2881 case
 turns placement on with no player connected and checks that the Gateway unloads the idle station. Each case checks that the nodes' role histories never overlap in
 `sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
+With `--credentials` (SE-2891) the nodes run the way Quasar runs them, control on the host's LAN address with a join
+and an admin token, and the rig also checks that no node refused a ghost call for a missing credential.
 `python Test/convert_units_scenario.py` (P2-UNIT-CONVERT, SE-2882) stops a cluster with two such stations, one with a
 rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: both stations are offline units that no
 node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on
