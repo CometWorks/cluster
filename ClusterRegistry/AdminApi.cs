@@ -55,7 +55,32 @@ internal sealed partial class DirectGateway
         ["regions"] = "v1",
         ["gatewaySwap"] = "v1",
         ["rollBack"] = "v1",
+        ["steamLogon"] = "v1",
     };
+
+    /// <summary>steamLogon=v1: the status with the Steam logon; a failed logon is the reason code
+    /// <c>steamLogonFailed</c>, at least a Warning (Steam clients cannot join while it lasts).</summary>
+    internal static Admin.ClusterStatus WithSteamLogon(
+        Admin.ClusterStatus status,
+        Admin.SteamLogonStatus? logon
+    )
+    {
+        if (logon?.State != Admin.SteamLogonState.Failed)
+            return status with { SteamLogon = logon };
+        return status with
+        {
+            SteamLogon = logon,
+            ReasonCodes =
+            [
+                .. status.ReasonCodes.Where(x => x != "steamLogonFailed"),
+                "steamLogonFailed",
+            ],
+            Health =
+                status.Health == Admin.AdminHealth.Healthy
+                    ? Admin.AdminHealth.Warning
+                    : status.Health,
+        };
+    }
 
     /// <summary>
     /// Who is calling the admin contract, or null for 401. A loopback bind is the
@@ -223,7 +248,10 @@ internal sealed partial class DirectGateway
             )
         )
         {
-            WriteAdminEnvelope(context, _registry.AdminStatus(_clients.Count, _paused));
+            WriteAdminEnvelope(
+                context,
+                WithSteamLogon(_registry.AdminStatus(_clients.Count, _paused), SteamLogon())
+            );
             return;
         }
         if (HandleAdminOfflineRead(context, path))

@@ -344,6 +344,41 @@ class ManagedPreparationTest(unittest.TestCase):
                                   "reservedPorts": [28000, 27116]}, region_bundle["relay"])
                 self.assertIsNone(region_bundle["gateway"])
                 self.assertNotIn("storage", gateway_bundle)
+                # SE-2104: the Steam login token goes to the process that runs the main GameServer only: gateway-rs with
+                # the external relay, the Gateway with the in-process one, never a region relay. By reference only.
+                self.assertNotIn("secretEnvironment", gateway_bundle["relay"])
+                self.assertEqual(1, managed.read_json(
+                    Path(managed.__file__).with_name("deployment-capabilities.json"))["steamLoginToken"])
+                token_spec = json.loads(json.dumps(region_spec))
+                token_spec["steamLoginTokenEnvironmentVariable"] = "STEAM_GSLT"
+                managed.write_json(base / "token-spec.json", token_spec)
+                token_sha = managed.digest(base / "token-spec.json")
+                main_bundle, far_bundle = (managed.read_json(Path(managed.prepare(
+                    root, base / "token-spec.json", token_sha, host, world, base / (host + "-token-config"))["manifest"]))
+                    for host in ("host-1", "host-2"))
+                self.assertEqual({"CLUSTER_STEAM_LOGIN_TOKEN": "STEAM_GSLT"}, main_bundle["relay"]["secretEnvironment"])
+                self.assertNotIn("CLUSTER_STEAM_LOGIN_TOKEN", main_bundle["gateway"]["secretEnvironment"])
+                self.assertEqual({"CLUSTER_RELAY_TOKEN": "JOIN_TOKEN"}, far_bundle["relay"]["secretEnvironment"])
+                for token_bundle in (main_bundle, far_bundle):
+                    self.assertTrue(all("CLUSTER_STEAM_LOGIN_TOKEN" not in n.get("secretEnvironment", {})
+                                        and "CLUSTER_STEAM_LOGIN_TOKEN" not in n["environment"]
+                                        for n in token_bundle["nodes"]))
+                inprocess_spec = json.loads(json.dumps(spec))
+                inprocess_spec["gatewayRelay"] = "internal"
+                inprocess_spec["steamLoginTokenEnvironmentVariable"] = "STEAM_GSLT"
+                managed.write_json(base / "inprocess-token-spec.json", inprocess_spec)
+                inprocess = managed.read_json(Path(managed.prepare(
+                    root, base / "inprocess-token-spec.json", managed.digest(base / "inprocess-token-spec.json"),
+                    "host-1", world, base / "inprocess-token-config")["manifest"]))
+                self.assertNotIn("relay", inprocess)
+                self.assertEqual("STEAM_GSLT", inprocess["gateway"]["secretEnvironment"]["CLUSTER_STEAM_LOGIN_TOKEN"])
+                for name, bad in (("bad-name", "not a variable"), ("bad-type", 5)):
+                    bad_spec = json.loads(json.dumps(spec))
+                    bad_spec["steamLoginTokenEnvironmentVariable"] = bad
+                    managed.write_json(base / f"{name}.json", bad_spec)
+                    with self.subTest(bad=bad), self.assertRaises(ValueError):
+                        managed.prepare(root, base / f"{name}.json", managed.digest(base / f"{name}.json"), "host-1",
+                                        world, base / f"{name}-config")
                 # SE-2282: with storageListen the Gateway host runs the storage service on its shared directory and
                 # every node is pointed at it; the region host gets no directory of its own.
                 storage_spec = json.loads(json.dumps(region_spec))
