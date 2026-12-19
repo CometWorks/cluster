@@ -357,7 +357,9 @@ internal static partial class GhostGrids
         long baseStamp = 0;
         if (Streams.TryGetValue(flip.Unit, out ShadowStream stream))
             lock (stream)
-                if (stream.Grant == flip.Grant)
+                // A shadow state still on its way may be newer than the acknowledged one by the time the end marker
+                // lands, and a delta on the wrong base costs a round trip: then the final state goes as a snapshot.
+                if (stream.Grant == flip.Grant && Volatile.Read(ref stream.Sending) == 0)
                 {
                     baseline = stream.Acked;
                     baseStamp = stream.AckedStamp;
@@ -462,8 +464,11 @@ internal static partial class GhostGrids
                 else if ((int)response.StatusCode == 409)
                 {
                     if (answer.Contains("\"base\"", StringComparison.Ordinal))
-                        // The target holds another state: the final state goes as a snapshot.
+                    {
+                        // The target holds another state: the final state goes as a snapshot, at once.
                         stopped.Baseline = null;
+                        stopped.NextEndMs = 0;
+                    }
                     else
                         // Refused: the target promised the Registry not to start. The query decides.
                         Volatile.Write(ref stopped.EndAnswered, 1);
