@@ -93,8 +93,12 @@ SE-2852) flips such a station from node-1 to node-2 once per GhostFlip scenario:
 T, the link cut before T, after the stop and before "started", each node killed, and two flips with the Registry's
 answers delayed. Its SE-2880 cases unload the station (offline, nobody simulates it, then loaded on node-2 with the
 offline interval credited), have the offer refused by a grant, and kill node-1 while it is parked. Its SE-2881 case
-turns placement on with no player connected and checks that the Gateway unloads the idle station. Each case checks that the nodes' role histories never overlap in `sim`, that one simulated copy is left,
-that the run count never falls below the newest surviving state, and that the station runs again. `python Test/ghost_hits_scenario.py`
+turns placement on with no player connected and checks that the Gateway unloads the idle station. Each case checks that the nodes' role histories never overlap in
+`sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
+`python Test/convert_units_scenario.py` (P2-UNIT-CONVERT, SE-2882) stops a cluster with two such stations, one with a
+rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: both stations are offline units that no
+node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on
+from the count it stopped with. `python Test/ghost_hits_scenario.py`
 (P2-GHOST-HITS, SE-2853) shoots at a ghost: node-2 shows node-1's armor wall as a ghost and fires a fixed gatling gun and
 a gatling turret at it, then fires again after node-1 moved the wall out of the line while node-2's pose feed was held
 back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, and that the shots beyond
