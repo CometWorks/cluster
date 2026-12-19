@@ -37,7 +37,6 @@ import urllib.parse
 from datetime import datetime, timezone
 
 import bench as bench_module
-from cluster import ClusterError, wait_until
 
 SOURCE, VIEWER = "node-1", "node-2"
 GOAL = 50.0

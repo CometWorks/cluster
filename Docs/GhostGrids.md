@@ -58,6 +58,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `ghost.maxExtrapolationMs` | 3000 | the viewer stops extrapolating a record this old |
 | `ghost.poseFrames` | 3 | a full ghost entity is moved every N frames (its clients get every snapshot's predicted pose) |
 | `ghost.shellPoseFrames` | 15 | the same for a shell ghost |
+| `ghost.childrenEvery` | 6 | a moving ghost's blocks that keep their own world matrix are moved every Nth pose move (each move when it comes to rest) |
 | `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player |
 | `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |

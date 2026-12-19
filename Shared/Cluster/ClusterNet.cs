@@ -128,7 +128,7 @@ public static class ClusterNet
         || path.EndsWith("/import", StringComparison.OrdinalIgnoreCase)
         || path.EndsWith("/save-file", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The node-to-node routes (CHANNELS.md N2-N11, and the gateway's C5 forward): the join token opens them.</summary>
+    /// <summary>The node-to-node routes (CHANNELS.md N2-N12, and the gateway's C5 forward): the join token opens them.</summary>
     public static bool IsPeerRoute(string path, string method)
     {
         string route = Route(path);
