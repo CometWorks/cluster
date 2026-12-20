@@ -198,6 +198,8 @@ internal sealed partial class GatewayRegistry
                     restSpeedCms = Setting(state, "unit.restSpeedCms", 50),
                     // SE-2940: to-units keeps a body far from every unit as its client's row only when a home names it.
                     homes = Clients(state).Values.Select(x => new { x.Identity, x.Entity }),
+                    // SE-2940: the bodies alone the Registry holds go through the same carrier rule.
+                    bodies = state.CharacterSaves.Values.Select(x => new { x.Body, x.At }),
                     problems,
                 },
                 new JsonSerializerOptions { WriteIndented = true }
@@ -579,8 +581,19 @@ internal sealed partial class GatewayRegistry
             .GroupBy(x => x.Identity)
             .ToDictionary(x => x.Key, x => x.First());
         var claimed = new HashSet<long>();
+        int kept = 0;
         Dictionary<ulong, (long Identity, long Entity)> clients = Clients(state);
         // The rows a running SE-2940 build reported name nodes and carriers of the partition world: all are written anew.
+        // Since SE-2940 no partition holds a body: a body alone is only in its save here, and a body aboard a format 1
+        // unit only in that unit's save. Those are kept as they are.
+        Dictionary<ulong, CharacterUnitRow> oldRows = state.CharacterUnits.ToDictionary(
+            x => x.Key,
+            x => x.Value
+        );
+        Dictionary<ulong, CharacterSave> oldSaves = state.CharacterSaves.ToDictionary(
+            x => x.Key,
+            x => x.Value
+        );
         state.CharacterUnits.Clear();
         state.CharacterSaves.Clear();
         foreach ((ulong client, (long Identity, long Entity) home) in clients)
@@ -589,7 +602,33 @@ internal sealed partial class GatewayRegistry
                 byEntity.GetValueOrDefault(home.Entity)
                 ?? byIdentity.GetValueOrDefault(home.Identity);
             if (body == null)
+            {
+                if (oldSaves.GetValueOrDefault(client) is { } save && save.Character == home.Entity)
+                {
+                    state.CharacterUnits[client] = new CharacterUnitRow
+                    {
+                        Identity = home.Identity,
+                        Character = save.Character,
+                    };
+                    state.CharacterSaves[client] = save;
+                    kept++;
+                }
+                else if (
+                    oldRows.GetValueOrDefault(client) is { Carrier: not 0 } aboard
+                    && aboard.Character == home.Entity
+                    && state.Units.ContainsKey(aboard.Carrier)
+                )
+                {
+                    state.CharacterUnits[client] = new CharacterUnitRow
+                    {
+                        Identity = home.Identity,
+                        Character = aboard.Character,
+                        Carrier = aboard.Carrier,
+                    };
+                    kept++;
+                }
                 continue;
+            }
             claimed.Add(body.Entity);
             state.CharacterUnits[client] = new CharacterUnitRow
             {
@@ -606,6 +645,10 @@ internal sealed partial class GatewayRegistry
                     At = body.BodyAt,
                 };
         }
-        return (claimed.Count, clients.Count, characters.Count(x => !claimed.Contains(x.Entity)));
+        return (
+            claimed.Count + kept,
+            clients.Count,
+            characters.Count(x => !claimed.Contains(x.Entity))
+        );
     }
 }

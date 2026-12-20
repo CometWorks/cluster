@@ -44,6 +44,10 @@ internal static class ToUnits
     /// <summary>A client's character home: its identity and the body entity it names.</summary>
     private sealed record PlanHome(long Identity, long Entity);
 
+    /// <summary>A body alone the Registry holds (SE-2940: no partition holds a body): its builder XML, base64, and when
+    /// it was saved, epoch ms.</summary>
+    private sealed record PlanBody(string Body, long At);
+
     /// <summary>A unit of a format 1 world: its sphere, and its auto-save body for when it gains loose entities.</summary>
     private sealed record PlanUnit(long Unit, double[] Sphere, string Body, int Entities);
 
@@ -53,6 +57,7 @@ internal static class ToUnits
         PlanSave[] Saves,
         string UnitsFile,
         PlanHome[] Homes,
+        PlanBody[] Bodies = null,
         double LooseMeters = 1000,
         double RestJoinMeters = 1,
         double RestSpeedCms = 50
@@ -220,6 +225,22 @@ internal static class ToUnits
             );
         }
 
+        // The Registry's bodies alone take the same rule as the bodies in the saves: aboard where they stand on a unit.
+        foreach (PlanBody held in plan.Bodies ?? [])
+        {
+            using var xml = new MemoryStream(Convert.FromBase64String(held.Body), writable: false);
+            if (
+                !MyObjectBuilderSerializerKeen.DeserializeXML(
+                    xml,
+                    out MyObjectBuilder_Character body
+                )
+            )
+            {
+                problems.Add("a body alone of the Registry: unreadable builder");
+                continue;
+            }
+            loose.Add((body, new PlanSave("registry", 0, 0, 0, true, [], null, held.At)));
+        }
         foreach (UnitOut unit in units)
             groups.Add((unit.Grids, 0, unit));
         (int restJoins, int restUnits) = JoinResting(plan, groups, units);
