@@ -222,7 +222,7 @@ internal static partial class SelfTest
             );
         UnitAssert(
             Spread(PlacedRow(), [Player("one", 2000)])
-                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two", Spread: true },
             "a unit beyond its player's near range moves to another node of the player's host"
         );
         UnitAssert(

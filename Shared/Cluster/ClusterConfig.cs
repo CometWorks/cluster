@@ -159,6 +159,8 @@ public static class ClusterConfig
         ["unit.spread"] = "true",
         ["unit.nearMeters"] = "500",
         ["unit.nearSeconds"] = "10",
+        // SE-2913: a unit is spread away once it has stayed beyond its player's near range this long.
+        ["unit.spreadSeconds"] = "60",
         // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
         ["unit.keepAsleep"] = "true",
         ["release.closePerFrame"] = "0",

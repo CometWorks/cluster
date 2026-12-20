@@ -249,7 +249,9 @@ is and whether a player sits in it, once a second in its heartbeat.
 Placement spreads units over the nodes of a player's host (SE-2913, `unit.spread`). Only a unit the player may reach
 soon has to be on the player's node: one within the player's near range, `unit.nearMeters` or the player's speed times
 `unit.nearSeconds`, whichever is larger. A unit farther out goes to the node of the player's host with the fewest
-units, and the player's node keeps its ghost, so the player still sees it and can shoot it. It stays on any node of
+units once it has stayed out there for `unit.spreadSeconds`, and the player's node keeps its ghost, so the player still
+sees it and can shoot it. The near range follows the player's speed, so without that wait a unit a flying player passes
+went back and forth with every change of speed. It stays on any node of
 that host until the player comes within the near range, then flips to the player's node. Between the near range and
 10% (at least 200 m) beyond it nothing moves, so a unit doesn't flip back and forth at the edge. A unit still loads on
 the player's node first and moves on from there: that flip leaves the player's node its ghost. Nodes on other hosts
@@ -343,6 +345,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.spread` | true | spread units beyond a player's near range over the nodes of the player's host |
 | `unit.nearMeters` | 500 | the smallest near range of a player |
 | `unit.nearSeconds` | 10 | the near range grows to the player's speed times this |
+| `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |

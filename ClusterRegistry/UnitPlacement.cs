@@ -22,6 +22,9 @@ internal sealed partial class DirectGateway
     private readonly Dictionary<long, DateTime> _unitAsked = [];
     private readonly Dictionary<long, DateTime> _unitIdleSince = [];
 
+    /// <summary>SE-2913: since when placement has wanted each unit spread away from its player's node.</summary>
+    private readonly Dictionary<long, DateTime> _unitFarSince = [];
+
     /// <summary>
     /// SE-2913 test pins: unit to node. Placement keeps a pinned unit on its node (loads or grants it there) and never
     /// unloads it, so a test can put a target on another node than the player's. Admin only, kept in memory.
@@ -191,9 +194,15 @@ internal sealed partial class DirectGateway
             }
         }
         foreach (
-            long gone in _unitIdleSince.Keys.Where(id => registry.UnitOwner(id) == null).ToArray()
+            long gone in _unitIdleSince
+                .Keys.Concat(_unitFarSince.Keys)
+                .Where(id => registry.UnitOwner(id) == null)
+                .ToArray()
         )
+        {
             _unitIdleSince.Remove(gone);
+            _unitFarSince.Remove(gone);
+        }
     }
 
     internal enum UnitMove
@@ -209,7 +218,8 @@ internal sealed partial class DirectGateway
     internal readonly record struct UnitDecision(
         UnitMove Move,
         string? Node = null,
-        string Why = ""
+        string Why = "",
+        bool Spread = false
     );
 
     /// <summary>The decision for one unit, made through the Registry, as a line for the log; null for none.</summary>
@@ -243,6 +253,18 @@ internal sealed partial class DirectGateway
                 retiring.Contains(row.Owner.Node),
                 spread
             );
+        // SE-2913: a unit is spread away only once it has stayed beyond its player's near range for unit.spreadSeconds.
+        // The near range follows the player's speed, so a unit a flying player passes at a steady distance went back and
+        // forth with every change of speed.
+        if (decision.Spread)
+        {
+            if (!_unitFarSince.TryGetValue(row.Unit, out DateTime far))
+                _unitFarSince[row.Unit] = far = now;
+            if (now - far < TimeSpan.FromSeconds(OfflineConfig("unit.spreadSeconds", 60)))
+                return null;
+        }
+        else
+            _unitFarSince.Remove(row.Unit);
         if (!admit(decision))
             return null;
         if (decision.Move == UnitMove.Idle)
@@ -386,7 +408,8 @@ internal sealed partial class DirectGateway
                     ? new UnitDecision(
                         UnitMove.Grant,
                         target,
-                        $"its player is {nearestGap:F0} m away, beyond its near range of {near:F0} m"
+                        $"its player is {nearestGap:F0} m away, beyond its near range of {near:F0} m",
+                        true
                     )
                     : default;
             }
