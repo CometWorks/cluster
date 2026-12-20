@@ -55,9 +55,15 @@ STORAGES = int(os.environ.get("SE2727_STORAGES", "60"))
 LOAD_MS = int(os.environ.get("SE2727_LOAD_MS", "200"))
 CATCHUP_MAX_S = int(os.environ.get("SE2727_CATCHUP_MAX_S", "60"))
 START_S = int(os.environ.get("SE2727_START_S", "60"))
-OLD_DEADLINE_S = CATCHUP_MAX_S // 2  # live: readyTimeoutSeconds 600 against CLUSTER_VOXEL_CATCHUP_MAX_SECONDS 1200
-NEW_DEADLINE_S = START_S + CATCHUP_MAX_S  # managed_deployment.NODE_READY_TIMEOUT_SECONDS, scaled
-APPLY_MS = os.environ.get("SE2727_APPLY_MS", "")  # voxel.applyCatchUpMs for the run; empty = the default
+OLD_DEADLINE_S = (
+    CATCHUP_MAX_S // 2
+)  # live: readyTimeoutSeconds 600 against CLUSTER_VOXEL_CATCHUP_MAX_SECONDS 1200
+NEW_DEADLINE_S = (
+    START_S + CATCHUP_MAX_S
+)  # managed_deployment.NODE_READY_TIMEOUT_SECONDS, scaled
+APPLY_MS = os.environ.get(
+    "SE2727_APPLY_MS", ""
+)  # voxel.applyCatchUpMs for the run; empty = the default
 WRITERS = 8
 BEHIND = 64
 
@@ -79,7 +85,9 @@ def _node(bench, name: str, path: str, method: str = "GET", timeout: float = 60)
 
 
 def _status(bench, name: str) -> dict:
-    return _try(lambda: _node(bench, name, "/voxel-journal-status", timeout=20), {}) or {}
+    return (
+        _try(lambda: _node(bench, name, "/voxel-journal-status", timeout=20), {}) or {}
+    )
 
 
 def _rows(bench) -> list:
@@ -105,11 +113,17 @@ def _write(bench, storage: str, cube, index: int):
 
 def p2_region_catchup(bench) -> None:
     """SE-2727, see the module docstring."""
-    ready = multiregion.regions() and multiregion.remote_share(2) == 1 and os.environ.get("CLUSTER_MR_DELAYED") == "1"
+    ready = (
+        multiregion.regions()
+        and multiregion.remote_share(2) == 1
+        and os.environ.get("CLUSTER_MR_DELAYED") == "1"
+    )
     bench.check(
         "runs on the two-region rig with one region node and the delay on",
         ready,
-        json.dumps({"regions": multiregion.regions(), "share": multiregion.remote_share(2)}),
+        json.dumps(
+            {"regions": multiregion.regions(), "share": multiregion.remote_share(2)}
+        ),
     )
     if not ready:
         return
@@ -134,17 +148,25 @@ def _run(bench) -> None:
     bench.start_cluster()
     # Only the replacement below runs on loaded frames: the nodes started here write and serve at full speed.
     for name in ("wa-1", MAIN_NODE, REGION_NODE):
-        _try(lambda name=name: _node(bench, name, "/test-game-thread-load?ms=0", "POST"))
+        _try(
+            lambda name=name: _node(bench, name, "/test-game-thread-load?ms=0", "POST")
+        )
     bench.quiesce(timeout=180)
     bench.cluster.post("/automatic/pause")
     bench.record(
         "config",
         bench.cluster.handover_config(
-            {"dormant.enabled": "false", **({"voxel.applyCatchUpMs": APPLY_MS} if APPLY_MS else {})}
+            {
+                "dormant.enabled": "false",
+                **({"voxel.applyCatchUpMs": APPLY_MS} if APPLY_MS else {}),
+            }
         ),
     )
     big = _node(
-        bench, "wa-1", f"/voxel-test-spawn-asteroid?x={ORIGIN}&y={ORIGIN}&z={ORIGIN}&radius={RADIUS}&seed=27", "POST"
+        bench,
+        "wa-1",
+        f"/voxel-test-spawn-asteroid?x={ORIGIN}&y={ORIGIN}&z={ORIGIN}&radius={RADIUS}&seed=27",
+        "POST",
     )["name"]
     small = [
         _node(
@@ -164,7 +186,9 @@ def _run(bench) -> None:
                 lambda storage=storage: wait_until(
                     lambda: _try(
                         lambda: _node(
-                            bench, MAIN_NODE, f"/voxel-test-dump?storage={storage}&x=0&y=0&z=0&mx=0&my=0&mz=0"
+                            bench,
+                            MAIN_NODE,
+                            f"/voxel-test-dump?storage={storage}&x=0&y=0&z=0&mx=0&my=0&mz=0",
                         )
                     ),
                     300,
@@ -172,14 +196,27 @@ def _run(bench) -> None:
                 )
             ),
         )
-    size = _node(bench, MAIN_NODE, f"/voxel-test-dump?storage={big}&x=0&y=0&z=0&mx=0&my=0&mz=0")["size"]
+    size = _node(
+        bench, MAIN_NODE, f"/voxel-test-dump?storage={big}&x=0&y=0&z=0&mx=0&my=0&mz=0"
+    )["size"]
     per_axis = max(1, (size - CUBE) // STEP + 1)
-    cubes = [(x * STEP, y * STEP, z * STEP) for x in range(per_axis) for y in range(per_axis) for z in range(per_axis)]
+    cubes = [
+        (x * STEP, y * STEP, z * STEP)
+        for x in range(per_axis)
+        for y in range(per_axis)
+        for z in range(per_axis)
+    ]
     started = time.time()
     with ThreadPoolExecutor(WRITERS) as pool:
         for index in range(PASSES):
-            list(pool.map(lambda cube, index=index: _write(bench, big, cube, index), cubes))
-            time.sleep(1.5)  # the pass settles and publishes before the same cubes are written again
+            list(
+                pool.map(
+                    lambda cube, index=index: _write(bench, big, cube, index), cubes
+                )
+            )
+            time.sleep(
+                1.5
+            )  # the pass settles and publishes before the same cubes are written again
         list(pool.map(lambda storage: _write(bench, storage, (0, 0, 0), 1), small))
     writes = round(time.time() - started, 1)
 
@@ -206,7 +243,12 @@ def _run(bench) -> None:
     known = {row.get("Node") for row in _rows(bench)}
     started = time.time()
     recycled = _try(
-        lambda: bench.cluster.nodes_stop("recycle", REGION_NODE, now=True, reason="SE-2727: catch-up on an empty root")
+        lambda: bench.cluster.nodes_stop(
+            "recycle",
+            REGION_NODE,
+            now=True,
+            reason="SE-2727: catch-up on an empty root",
+        )
     )
     replay = _try(
         lambda: wait_until(
@@ -214,7 +256,8 @@ def _run(bench) -> None:
                 (
                     row.get("Node")
                     for row in _rows(bench)
-                    if row.get("Node") not in known and str(row.get("Node", "")).startswith("node-")
+                    if row.get("Node") not in known
+                    and str(row.get("Node", "")).startswith("node-")
                 ),
                 None,
             ),
@@ -234,15 +277,35 @@ def _run(bench) -> None:
     def sample() -> bool:
         row = next((r for r in _rows(bench) if r.get("Node") == replay), {})
         applied = (_status(bench, replay).get("applied")) or {}
-        behind = sum(max(0, int(tails.get(s, 0)) - int(applied.get(s, -1))) for s in (big, *small))
-        samples.append({"t": round(time.time() - started, 1), "serving": bool(row.get("Serving")), "behind": behind})
+        behind = sum(
+            max(0, int(tails.get(s, 0)) - int(applied.get(s, -1)))
+            for s in (big, *small)
+        )
+        samples.append(
+            {
+                "t": round(time.time() - started, 1),
+                "serving": bool(row.get("Serving")),
+                "behind": behind,
+            }
+        )
         return bool(row.get("Serving")) and behind == 0
 
-    _try(lambda: wait_until(sample, NEW_DEADLINE_S + 600, f"{replay} serves and holds the WA's tails", interval=2))
+    _try(
+        lambda: wait_until(
+            sample,
+            NEW_DEADLINE_S + 600,
+            f"{replay} serves and holds the WA's tails",
+            interval=2,
+        )
+    )
     serving_at = next((s["t"] for s in samples if s["serving"]), None)
     caught_at = next((s["t"] for s in samples if s["behind"] == 0), None)
     # Serving while behind is the wait's fail-open once it reaches the maximum; before that it is a defect.
-    early = [s for s in samples if s["serving"] and s["behind"] > BEHIND and s["t"] < registered + CATCHUP_MAX_S]
+    early = [
+        s
+        for s in samples
+        if s["serving"] and s["behind"] > BEHIND and s["t"] < registered + CATCHUP_MAX_S
+    ]
     status = _status(bench, replay)
     result = {
         "journal": journal,
@@ -254,7 +317,15 @@ def _run(bench) -> None:
         "newDeadline": NEW_DEADLINE_S,
         "loadMs": LOAD_MS,
         "applyCatchUpMs": APPLY_MS or "default",
-        "fetch": {k: status.get(k) for k in ("fetchResponses", "fetchWireBytes", "fetchRawBytes", "fetchPacedMs")},
+        "fetch": {
+            k: status.get(k)
+            for k in (
+                "fetchResponses",
+                "fetchWireBytes",
+                "fetchRawBytes",
+                "fetchPacedMs",
+            )
+        },
         "early": early[:5],
         "samples": samples[:: max(1, len(samples) // 40)],
     }
@@ -288,7 +359,11 @@ def _run(bench) -> None:
         json.dumps(result),
     )
     diverged = [list(c) for c in cubes if _hash(bench, replay, big, c) != want[c]]
-    bench.check(f"{replay} holds the WA's content of every cube", not diverged, json.dumps(diverged[:10]))
+    bench.check(
+        f"{replay} holds the WA's content of every cube",
+        not diverged,
+        json.dumps(diverged[:10]),
+    )
     bench.exercised(journal=journal, servingAt=serving_at, caughtUpAt=caught_at)
 
 

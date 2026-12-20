@@ -38,7 +38,8 @@ def station(bench, grid: int) -> dict:
 
 
 def awake(bench, grids: list[int]) -> dict:
-    return node(bench, "/shadow-test-awake?grids=" + ",".join(map(str, grids)))
+    state = node(bench, "/shadow-test-awake?grids=" + ",".join(map(str, grids)))
+    return {"live": state["live"], "awake": state["awake"]}
 
 
 def row(bench, grid: int) -> dict:

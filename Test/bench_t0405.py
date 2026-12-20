@@ -24,6 +24,7 @@ before the pin moves) inverts (b) and (d): the session must still be there after
 Invocation: cd <tree>/Test && CLUSTER_PACKAGE=<pkg> DIRECT_TRANSPORT_SOURCE=<checkout|hub> PYTHONPATH=$PWD \\
             uv run python bench_t0405.py <label>
 """
+
 import json
 import os
 import re
@@ -35,11 +36,22 @@ from pathlib import Path
 from bench import run_scenario
 from cluster import ClusterError, wait_until
 from scenarios import CLIENT2_ID, _all_partitions
-from scenarios_core import CLIENT_ID, _client_partition, _handover_url, _lines, _partitions
+from scenarios_core import (
+    CLIENT_ID,
+    _client_partition,
+    _handover_url,
+    _lines,
+    _partitions,
+)
 
 LABEL = sys.argv[1] if len(sys.argv) > 1 else "run"
 RED = os.environ.get("T0405_EXPECT", "green").lower() == "red"
-OUT = Path(os.environ.get("T0405_OUT", "/home/factory/cluster-runs/regression/tools/t0405")) / f"bench-{LABEL}"
+OUT = (
+    Path(
+        os.environ.get("T0405_OUT", "/home/factory/cluster-runs/regression/tools/t0405")
+    )
+    / f"bench-{LABEL}"
+)
 OUT.mkdir(parents=True, exist_ok=True)
 GONE_S = float(os.environ.get("T0405_GONE_S", "5"))
 #: How the client quits: exit_game (the Remote plugin -> ExitThreadSafe, the path of the menu's Exit and of a window
@@ -66,28 +78,53 @@ def use_dev_transport(pulsar_data: Path, checkout: str) -> None:
     text = sources.read_text()
     # The client's home persists between runs: an entry left by an earlier run must be repointed, or Pulsar keeps
     # loading that run's cached build (bench 2026-10-08 17:45, red-8e5 ran the 084aee8 client).
-    text = re.sub(r"(<Name>direct-transport</Name>\s*<Folder>)[^<]*(</Folder>)", lambda m: m.group(1) + checkout + m.group(2),
-                  text)
+    text = re.sub(
+        r"(<Name>direct-transport</Name>\s*<Folder>)[^<]*(</Folder>)",
+        lambda m: m.group(1) + checkout + m.group(2),
+        text,
+    )
     if "<Name>direct-transport</Name>" not in text:
-        entry = ("    <LocalPlugin>\n      <Name>direct-transport</Name>\n      <Folder>" + checkout + "</Folder>\n"
-                 "      <File>DirectTransportClient.xml</File>\n      <Enabled>true</Enabled>\n    </LocalPlugin>\n")
-        text = (text.replace("<LocalPluginSources>\n", "<LocalPluginSources>\n" + entry, 1)
-                if "<LocalPluginSources>\n" in text
-                else text.replace("<LocalPluginSources />", "<LocalPluginSources>\n" + entry + "  </LocalPluginSources>", 1))
+        entry = (
+            "    <LocalPlugin>\n      <Name>direct-transport</Name>\n      <Folder>"
+            + checkout
+            + "</Folder>\n"
+            "      <File>DirectTransportClient.xml</File>\n      <Enabled>true</Enabled>\n    </LocalPlugin>\n"
+        )
+        text = (
+            text.replace("<LocalPluginSources>\n", "<LocalPluginSources>\n" + entry, 1)
+            if "<LocalPluginSources>\n" in text
+            else text.replace(
+                "<LocalPluginSources />",
+                "<LocalPluginSources>\n" + entry + "  </LocalPluginSources>",
+                1,
+            )
+        )
     sources.write_text(text)
     for profile in (pulsar_data / "Profiles").glob("*.xml"):
         xml = profile.read_text()
-        xml = re.sub(r"\s*<GitHubPluginConfig>\s*<Id>direct-transport</Id>\s*</GitHubPluginConfig>", "", xml)
+        xml = re.sub(
+            r"\s*<GitHubPluginConfig>\s*<Id>direct-transport</Id>\s*</GitHubPluginConfig>",
+            "",
+            xml,
+        )
         if "<Id>direct-transport</Id>" not in xml:
-            dev = ("    <LocalFolderConfig>\n      <Id>direct-transport</Id>\n      <DebugBuild>false</DebugBuild>\n"
-                   "    </LocalFolderConfig>\n")
-            xml = (xml.replace("<DevFolder>\n", "<DevFolder>\n" + dev, 1) if "<DevFolder>\n" in xml
-                   else xml.replace("<DevFolder />", "<DevFolder>\n" + dev + "  </DevFolder>", 1))
+            dev = (
+                "    <LocalFolderConfig>\n      <Id>direct-transport</Id>\n      <DebugBuild>false</DebugBuild>\n"
+                "    </LocalFolderConfig>\n"
+            )
+            xml = (
+                xml.replace("<DevFolder>\n", "<DevFolder>\n" + dev, 1)
+                if "<DevFolder>\n" in xml
+                else xml.replace(
+                    "<DevFolder />", "<DevFolder>\n" + dev + "  </DevFolder>", 1
+                )
+            )
         profile.write_text(xml)
 
 
 if DT_CLIENT:
     import clients as _clients
+
     _prepare = _clients.Client.prepare
 
     def _prepare_with_dev_transport(self) -> None:
@@ -110,78 +147,164 @@ def require(bench, label: str, passed, detail: str = "") -> None:
 
 
 def in_gateway(bench) -> bool:
-    return CLIENT_ID in [session["clientId"] for session in bench.cluster.get("/diag?depth=cluster")["clients"]]
+    return CLIENT_ID in [
+        session["clientId"]
+        for session in bench.cluster.get("/diag?depth=cluster")["clients"]
+    ]
 
 
 def disconnect_reasons(bench) -> list[str]:
     pattern = rf"Client {CLIENT_ID} disconnected: (.+)$"
-    return [re.search(pattern, line).group(1).strip() for name in ("gateway", "registry", "cluster-registry")
-            for line in _lines(bench, name, pattern)]
+    return [
+        re.search(pattern, line).group(1).strip()
+        for name in ("gateway", "registry", "cluster-registry")
+        for line in _lines(bench, name, pattern)
+    ]
 
 
 def goodbye_lines(client) -> list[str]:
-    return [line for path in client.game_logs() for line in path.read_text(errors="replace").splitlines()
-            if "Goodbye (" in line]
+    return [
+        line
+        for path in client.game_logs()
+        for line in path.read_text(errors="replace").splitlines()
+        if "Goodbye (" in line
+    ]
 
 
 def lobby_lines(client) -> list[str]:
-    return [line for path in client.game_logs() for line in path.read_text(errors="replace").splitlines()
-            if "DirectTransport:" in line and "obby" in line]
+    return [
+        line
+        for path in client.game_logs()
+        for line in path.read_text(errors="replace").splitlines()
+        if "DirectTransport:" in line and "obby" in line
+    ]
 
 
 def smoke(bench) -> None:
     bench.start_client(CLIENT2_ID, remote_port=24160)
     bench.wait_spawned(CLIENT2_ID)
-    sessions = lambda: {s["clientId"] for s in bench.cluster.get("/diag?depth=cluster")["clients"]}  # noqa: E731
-    require(bench, "smoke: both clients hold a Gateway session",
-            poll(lambda: {CLIENT_ID, CLIENT2_ID} <= sessions(), 60), str(sessions()))
+    sessions = lambda: {
+        s["clientId"] for s in bench.cluster.get("/diag?depth=cluster")["clients"]
+    }  # noqa: E731
+    require(
+        bench,
+        "smoke: both clients hold a Gateway session",
+        poll(lambda: {CLIENT_ID, CLIENT2_ID} <= sessions(), 60),
+        str(sessions()),
+    )
     committed_pattern = r"handover transferId=\S+ partition=\d+ state=committed"
     aborted_pattern = r"handover transferId=\S+ partition=\d+ state=aborted"
     check_failed = "Automatic handover check failed"
-    before = {pattern: len(_lines(bench, "gateway", pattern)) for pattern in (committed_pattern, aborted_pattern, check_failed)}
-    verified_before = {node: len(_lines(bench, node, r"handover state verified")) for node in ("node-1", "node-2")}
+    before = {
+        pattern: len(_lines(bench, "gateway", pattern))
+        for pattern in (committed_pattern, aborted_pattern, check_failed)
+    }
+    verified_before = {
+        node: len(_lines(bench, node, r"handover state verified"))
+        for node in ("node-1", "node-2")
+    }
     moves = []
     for index in range(SMOKE_HANDOVERS):
         owners = _all_partitions(bench)
-        source = next((node for node in ("node-1", "node-2")
-                       if _client_partition(_partitions(bench, node)) is not None), None)
+        source = next(
+            (
+                node
+                for node in ("node-1", "node-2")
+                if _client_partition(_partitions(bench, node)) is not None
+            ),
+            None,
+        )
         if source is None:
-            moves.append({"index": index, "error": "no node lists the client's partition"})
+            moves.append(
+                {"index": index, "error": "no node lists the client's partition"}
+            )
             break
         partition = _client_partition(_partitions(bench, source))
         target = "node-2" if source == "node-1" else "node-1"
         count_before = len(_lines(bench, "gateway", committed_pattern))
         started = time.time()
         try:
-            bench.cluster.post(_handover_url(bench, partition, source=source, target=target, client=CLIENT_ID),
-                               timeout=300)
+            bench.cluster.post(
+                _handover_url(
+                    bench, partition, source=source, target=target, client=CLIENT_ID
+                ),
+                timeout=300,
+            )
             error = None
         except ClusterError as failure:
             error = str(failure)[:200]
-        arrived = poll(lambda: _all_partitions(bench).get(partition) == target
-                       and len(_lines(bench, "gateway", committed_pattern)) > count_before, 90, 0.5)
-        moves.append({"index": index, "partition": partition, "from": source, "to": target, "owner": owners.get(partition),
-                      "committed": arrived is not None, "seconds": round(time.time() - started, 2), "error": error})
+        arrived = poll(
+            lambda: _all_partitions(bench).get(partition) == target
+            and len(_lines(bench, "gateway", committed_pattern)) > count_before,
+            90,
+            0.5,
+        )
+        moves.append(
+            {
+                "index": index,
+                "partition": partition,
+                "from": source,
+                "to": target,
+                "owner": owners.get(partition),
+                "committed": arrived is not None,
+                "seconds": round(time.time() - started, 2),
+                "error": error,
+            }
+        )
         print(f"  [INFO] smoke handover {index + 1}: {moves[-1]}")
         time.sleep(5)
     bench.record("smoke-handovers", moves)
-    committed = len(_lines(bench, "gateway", committed_pattern)) - before[committed_pattern]
+    committed = (
+        len(_lines(bench, "gateway", committed_pattern)) - before[committed_pattern]
+    )
     aborted = len(_lines(bench, "gateway", aborted_pattern)) - before[aborted_pattern]
     failed = len(_lines(bench, "gateway", check_failed)) - before[check_failed]
-    verified = [line for node in ("node-1", "node-2")
-                for line in _lines(bench, node, r"handover state verified")[verified_before[node]:]]
-    residuals = [int(m.group(1)) for line in verified if (m := re.search(r"residuals=(\d+)", line))]
-    bench.check(f"smoke (1): >= 5 handovers committed through the Gateway", committed >= 5,
-                f"{committed} committed of {len(moves)} requested")
-    bench.check("smoke (2): no aborted transfer and no failed automatic check", aborted == 0 and failed == 0,
-                f"aborted={aborted} checkFailed={failed}")
-    bench.check("smoke (3): every verified handover has zero residuals", bool(residuals) and not any(residuals),
-                f"{len(residuals)} verified, residuals={residuals}")
-    lobby = {client_id: lobby_lines(bench.clients[client_id]) for client_id in (CLIENT_ID, CLIENT2_ID)}
-    bench.check("smoke (4): the lobby mode stays inactive on both joining clients (no lobby line)",
-                not any(lobby.values()), str(lobby)[:300])
-    bench.record("smoke-summary", {"committed": committed, "aborted": aborted, "checkFailed": failed,
-                                   "residuals": residuals, "lobbyLines": lobby})
+    verified = [
+        line
+        for node in ("node-1", "node-2")
+        for line in _lines(bench, node, r"handover state verified")[
+            verified_before[node] :
+        ]
+    ]
+    residuals = [
+        int(m.group(1))
+        for line in verified
+        if (m := re.search(r"residuals=(\d+)", line))
+    ]
+    bench.check(
+        f"smoke (1): >= 5 handovers committed through the Gateway",
+        committed >= 5,
+        f"{committed} committed of {len(moves)} requested",
+    )
+    bench.check(
+        "smoke (2): no aborted transfer and no failed automatic check",
+        aborted == 0 and failed == 0,
+        f"aborted={aborted} checkFailed={failed}",
+    )
+    bench.check(
+        "smoke (3): every verified handover has zero residuals",
+        bool(residuals) and not any(residuals),
+        f"{len(residuals)} verified, residuals={residuals}",
+    )
+    lobby = {
+        client_id: lobby_lines(bench.clients[client_id])
+        for client_id in (CLIENT_ID, CLIENT2_ID)
+    }
+    bench.check(
+        "smoke (4): the lobby mode stays inactive on both joining clients (no lobby line)",
+        not any(lobby.values()),
+        str(lobby)[:300],
+    )
+    bench.record(
+        "smoke-summary",
+        {
+            "committed": committed,
+            "aborted": aborted,
+            "checkFailed": failed,
+            "residuals": residuals,
+            "lobbyLines": lobby,
+        },
+    )
 
 
 def check(bench) -> None:
@@ -190,8 +313,17 @@ def check(bench) -> None:
     bench.wait_spawned(CLIENT_ID)
     client = bench.clients[CLIENT_ID]
     character = poll(lambda: bench._server_character(CLIENT_ID), 60)
-    require(bench, "setup: the server holds the client's character", character, str(character))
-    require(bench, "setup: the Gateway lists the client's session", poll(lambda: in_gateway(bench), 30))
+    require(
+        bench,
+        "setup: the server holds the client's character",
+        character,
+        str(character),
+    )
+    require(
+        bench,
+        "setup: the Gateway lists the client's session",
+        poll(lambda: in_gateway(bench), 30),
+    )
     if SMOKE:
         smoke(bench)
     reasons_before = disconnect_reasons(bench)
@@ -203,56 +335,118 @@ def check(bench) -> None:
     else:
         try:
             api.exit_game()
-        except Exception:  # noqa: BLE001 - the process may die before the HTTP reply; that is the point
+        except (
+            Exception
+        ):  # noqa: BLE001 - the process may die before the HTTP reply; that is the point
             pass
     exited = poll(lambda: not client.alive(), 30)
     exit_s = round(time.time() - started, 2)
     bench.apis.pop(CLIENT_ID, None)
-    require(bench, f"(a) the game process ended by itself after {QUIT} (VOID otherwise) - {exit_s} s", exited,
-            "still alive after 30 s: the quit never reached the game's exit")
+    require(
+        bench,
+        f"(a) the game process ended by itself after {QUIT} (VOID otherwise) - {exit_s} s",
+        exited,
+        "still alive after 30 s: the quit never reached the game's exit",
+    )
 
     if RED:
         held = poll(lambda: not in_gateway(bench), RED_HOLD_S)
         gone_s = None if held is None else round(time.time() - started, 2)
-        bench.check(f"(b-red) the Gateway still lists the session {RED_HOLD_S:.0f} s after the quit (the ghost)",
-                    held is None, f"dropped after {gone_s} s")
+        bench.check(
+            f"(b-red) the Gateway still lists the session {RED_HOLD_S:.0f} s after the quit (the ghost)",
+            held is None,
+            f"dropped after {gone_s} s",
+        )
     else:
         dropped = poll(lambda: not in_gateway(bench), GONE_S)
         gone_s = None if dropped is None else round(time.time() - started, 2)
-        bench.check(f"(b) the Gateway drops the session within {GONE_S:.0f} s of the quit", dropped is not None,
-                    f"dropped after {gone_s} s")
-    released = poll(lambda: bench._server_character(CLIENT_ID) is None, GONE_S + 5 if not RED else 5)
+        bench.check(
+            f"(b) the Gateway drops the session within {GONE_S:.0f} s of the quit",
+            dropped is not None,
+            f"dropped after {gone_s} s",
+        )
+    released = poll(
+        lambda: bench._server_character(CLIENT_ID) is None, GONE_S + 5 if not RED else 5
+    )
     released_s = None if released is None else round(time.time() - started, 2)
     if not RED:
-        bench.check(f"(c) the server releases the character within {GONE_S + 5:.0f} s", released is not None,
-                    f"released after {released_s} s")
+        bench.check(
+            f"(c) the server releases the character within {GONE_S + 5:.0f} s",
+            released is not None,
+            f"released after {released_s} s",
+        )
 
     # The reason line: in the red arm it only appears at the timeout, so wait for it there (bounded).
-    reasons = poll(lambda: disconnect_reasons(bench)[len(reasons_before):] or None, 15 if not RED else 200, 1.0) or []
+    reasons = (
+        poll(
+            lambda: disconnect_reasons(bench)[len(reasons_before) :] or None,
+            15 if not RED else 200,
+            1.0,
+        )
+        or []
+    )
     reason = reasons[0] if reasons else None
     if RED:
-        bench.check("(d-red) the Gateway's disconnect reason is Timeout", reason is not None and "Timeout" in reason,
-                    str(reasons))
+        bench.check(
+            "(d-red) the Gateway's disconnect reason is Timeout",
+            reason is not None and "Timeout" in reason,
+            str(reasons),
+        )
     else:
-        bench.check("(d) the Gateway's disconnect reason is not Timeout", reason is not None and "Timeout" not in reason,
-                    str(reasons))
+        bench.check(
+            "(d) the Gateway's disconnect reason is not Timeout",
+            reason is not None and "Timeout" not in reason,
+            str(reasons),
+        )
     goodbye = goodbye_lines(client)[goodbye_before:]
     if SMOKE:
-        bench.check("smoke (5): the second client keeps its Gateway session through the first one's quit",
-                    CLIENT2_ID in [s["clientId"] for s in bench.cluster.get("/diag?depth=cluster")["clients"]])
+        bench.check(
+            "smoke (5): the second client keeps its Gateway session through the first one's quit",
+            CLIENT2_ID
+            in [
+                s["clientId"]
+                for s in bench.cluster.get("/diag?depth=cluster")["clients"]
+            ],
+        )
     if RED:
-        bench.check("(e-red) no client Goodbye line (the client has no fix)", not goodbye, str(goodbye[:2]))
+        bench.check(
+            "(e-red) no client Goodbye line (the client has no fix)",
+            not goodbye,
+            str(goodbye[:2]),
+        )
     else:
-        bench.check("(e) the client logged its Goodbye", any("to 1 peer(s)" in line for line in goodbye), str(goodbye[:2]))
+        bench.check(
+            "(e) the client logged its Goodbye",
+            any("to 1 peer(s)" in line for line in goodbye),
+            str(goodbye[:2]),
+        )
     bench.kill_client(CLIENT_ID)
     if SMOKE:
         bench.kill_client(CLIENT2_ID)
-    bench.exercised(expect="red" if RED else "green", quit=QUIT, smoke=SMOKE, dtClient=DT_CLIENT or "hub", exitS=exit_s, sessionGoneS=gone_s, characterReleasedS=released_s,
-                    reason=reason, goodbye=goodbye[:1], character=character)
+    bench.exercised(
+        expect="red" if RED else "green",
+        quit=QUIT,
+        smoke=SMOKE,
+        dtClient=DT_CLIENT or "hub",
+        exitS=exit_s,
+        sessionGoneS=gone_s,
+        characterReleasedS=released_s,
+        reason=reason,
+        goodbye=goodbye[:1],
+        character=character,
+    )
 
 
 check.regular_nodes = 2
-result = run_scenario(check, "T0405-dt-goodbye", f"a direct-transport client that quits ({QUIT}) closes its session at once"
-                      + (" (RED baseline: no fix)" if RED else ""), "3", OUT)
-(OUT / "verdict.json").write_text(json.dumps(vars(result), default=lambda x: vars(x), indent=2))
+result = run_scenario(
+    check,
+    "T0405-dt-goodbye",
+    f"a direct-transport client that quits ({QUIT}) closes its session at once"
+    + (" (RED baseline: no fix)" if RED else ""),
+    "3",
+    OUT,
+)
+(OUT / "verdict.json").write_text(
+    json.dumps(vars(result), default=lambda x: vars(x), indent=2)
+)
 raise SystemExit(0 if result.passed else 1)

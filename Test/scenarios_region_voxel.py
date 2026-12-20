@@ -70,11 +70,16 @@ def _node(bench, name: str, path: str, method: str = "GET", timeout: float = 60)
 def _endpoints(bench, name: str) -> tuple[str, str]:
     """A node's control and backend endpoint as the registry lists them (a replacement node too)."""
     row = next(r for r in bench.cluster.get("/registry/nodes") if r.get("Node") == name)
-    return tuple(re.sub(r"^https?://", "", str(row.get(key))).rstrip("/") for key in ("ControlEndpoint", "Endpoint"))
+    return tuple(
+        re.sub(r"^https?://", "", str(row.get(key))).rstrip("/")
+        for key in ("ControlEndpoint", "Endpoint")
+    )
 
 
 def _status(bench, name: str) -> dict:
-    return _try(lambda: _node(bench, name, "/voxel-journal-status", timeout=20), {}) or {}
+    return (
+        _try(lambda: _node(bench, name, "/voxel-journal-status", timeout=20), {}) or {}
+    )
 
 
 def _place(bench, entity: int):
@@ -97,7 +102,14 @@ def link_bytes(config) -> dict[str, int]:
         lines = stats.splitlines()
         for at, line in enumerate(lines):
             if line.startswith(f"qdisc netem {handle}"):
-                match = next((SENT.search(rest) for rest in lines[at + 1 : at + 3] if SENT.search(rest)), None)
+                match = next(
+                    (
+                        SENT.search(rest)
+                        for rest in lines[at + 1 : at + 3]
+                        if SENT.search(rest)
+                    ),
+                    None,
+                )
                 if match:
                     key = f"{leg.side.name}->{leg.peer.name}"
                     out[key] = out.get(key, 0) + int(match.group(1))
@@ -110,10 +122,15 @@ def _delta(after: dict, before: dict) -> dict:
 
 def _fetch(bench, name: str) -> dict:
     status = _status(bench, name)
-    return {key: status.get(key) for key in ("fetchResponses", "fetchWireBytes", "fetchRawBytes", "fetchPacedMs")}
+    return {
+        key: status.get(key)
+        for key in ("fetchResponses", "fetchWireBytes", "fetchRawBytes", "fetchPacedMs")
+    }
 
 
-def _write_passes(bench, node: str, storage: str, cubes: list, first: int, passes: int) -> None:
+def _write_passes(
+    bench, node: str, storage: str, cubes: list, first: int, passes: int
+) -> None:
     with ThreadPoolExecutor(WRITERS) as pool:
         for index in range(first, first + passes):
             content, material = 40 + (index * 37) % 200, 1 + index % 5
@@ -129,7 +146,9 @@ def _write_passes(bench, node: str, storage: str, cubes: list, first: int, passe
                 )
 
             list(pool.map(write, cubes))
-            time.sleep(1.5)  # the pass settles and publishes before the same cubes are written again
+            time.sleep(
+                1.5
+            )  # the pass settles and publishes before the same cubes are written again
 
 
 def _wa_settled(bench, storage: str, cubes: list, writers: tuple[str, ...]) -> dict:
@@ -146,18 +165,38 @@ def _wa_settled(bench, storage: str, cubes: list, writers: tuple[str, ...]) -> d
     return _try(lambda: wait_until(settled, 600, "the WA's copy settles", interval=5))
 
 
-def _converged(bench, nodes, storage: str, cubes: list, want: dict, timeout: float = 900) -> dict:
+def _converged(
+    bench, nodes, storage: str, cubes: list, want: dict, timeout: float = 900
+) -> dict:
     seen: dict = {}
 
     def done():
         for node in nodes:
             got = seen.setdefault(node, {})
-            got.update({cube: _hash(bench, node, storage, cube) for cube in cubes if got.get(cube) != want[cube]})
-        return all(seen[node].get(cube) == want[cube] for node in nodes for cube in cubes)
+            got.update(
+                {
+                    cube: _hash(bench, node, storage, cube)
+                    for cube in cubes
+                    if got.get(cube) != want[cube]
+                }
+            )
+        return all(
+            seen[node].get(cube) == want[cube] for node in nodes for cube in cubes
+        )
 
-    ok = _try(lambda: wait_until(done, timeout, f"{', '.join(nodes)} converge", interval=5), False)
+    ok = _try(
+        lambda: wait_until(done, timeout, f"{', '.join(nodes)} converge", interval=5),
+        False,
+    )
     return (
-        {node: [list(cube) for cube in cubes if seen.get(node, {}).get(cube) != want[cube]][:10] for node in nodes}
+        {
+            node: [
+                list(cube)
+                for cube in cubes
+                if seen.get(node, {}).get(cube) != want[cube]
+            ][:10]
+            for node in nodes
+        }
         if not ok
         else {}
     )
@@ -187,7 +226,8 @@ def p2_region_voxel(bench) -> None:
     storage = _node(
         bench,
         "wa-1",
-        f"/voxel-test-spawn-asteroid?x={ORIGIN}&y={ORIGIN}&z={ORIGIN}" f"&radius={RADIUS}&seed=23",
+        f"/voxel-test-spawn-asteroid?x={ORIGIN}&y={ORIGIN}&z={ORIGIN}"
+        f"&radius={RADIUS}&seed=23",
         "POST",
     )["name"]
     held = {}
@@ -195,7 +235,11 @@ def p2_region_voxel(bench) -> None:
         held[node] = _try(
             lambda node=node: wait_until(
                 lambda: _try(
-                    lambda: _node(bench, node, f"/voxel-test-dump?storage={storage}&x=0&y=0&z=0&mx=0&my=0&mz=0")
+                    lambda: _node(
+                        bench,
+                        node,
+                        f"/voxel-test-dump?storage={storage}&x=0&y=0&z=0&mx=0&my=0&mz=0",
+                    )
                 ),
                 300,
                 f"asteroid on {node}",
@@ -208,14 +252,23 @@ def p2_region_voxel(bench) -> None:
         json.dumps({node: bool(value) for node, value in held.items()}),
     )
     per_axis = max(1, (held[MAIN_NODE]["size"] - CUBE) // STEP + 1)
-    cubes = [(x * STEP, y * STEP, z * STEP) for x in range(per_axis) for y in range(per_axis) for z in range(per_axis)]
+    cubes = [
+        (x * STEP, y * STEP, z * STEP)
+        for x in range(per_axis)
+        for y in range(per_axis)
+        for z in range(per_axis)
+    ]
     results: dict = {"storage": storage, "cubes": len(cubes), "passes": PASSES}
 
     def retained() -> int:
         return int(_status(bench, "wa-1").get("retainedBytes") or 0)
 
     # 1. Edits on the main host reach the region nodes.
-    link0, journal0, fetch0 = link_bytes(config), retained(), {n: _fetch(bench, n) for n in REGION_NODES}
+    link0, journal0, fetch0 = (
+        link_bytes(config),
+        retained(),
+        {n: _fetch(bench, n) for n in REGION_NODES},
+    )
     started = time.time()
     _write_passes(bench, MAIN_NODE, storage, cubes, 0, PASSES)
     want = _wa_settled(bench, storage, cubes, (MAIN_NODE,))
@@ -231,9 +284,13 @@ def p2_region_voxel(bench) -> None:
     }
     results["phase1"] = phase1
     bench.check(
-        "1: node-2 and node-3 hold the WA's content of every cube node-1 wrote", not diverged, json.dumps(diverged)
+        "1: node-2 and node-3 hold the WA's content of every cube node-1 wrote",
+        not diverged,
+        json.dumps(diverged),
     )
-    to_region = sum(v for k, v in phase1["link"].items() if k.startswith(config.main.name))
+    to_region = sum(
+        v for k, v in phase1["link"].items() if k.startswith(config.main.name)
+    )
     per_node = phase1["journalBytes"] * len(REGION_NODES)
     bench.check(
         f"[INFO] 1: {phase1['journalBytes']} journal bytes, {to_region} bytes main -> region on the link "
@@ -253,7 +310,9 @@ def p2_region_voxel(bench) -> None:
     _require(bench, "2: node-2's edits reached the WA and its copy is stable", want)
     diverged = _converged(bench, (MAIN_NODE, REGION_NODES[1]), storage, cubes, want)
     bench.check(
-        "2: node-1 and node-3 hold the WA's content of every cube node-2 wrote", not diverged, json.dumps(diverged)
+        "2: node-1 and node-3 hold the WA's content of every cube node-2 wrote",
+        not diverged,
+        json.dumps(diverged),
     )
 
     # 3. A region node starting on an empty data root replays the whole journal across the link: the case of a spare
@@ -262,7 +321,11 @@ def p2_region_voxel(bench) -> None:
     # and nothing may be handed to it; once caught up, a handover onto it lands on the terrain everyone else has.
     replay = REGION_NODES[1]
     capped = _try(
-        lambda: bench.cluster.handover_config({"voxel.regionFetchBytesPerSecond": str(PHASE3_CAP)}) or True, False
+        lambda: bench.cluster.handover_config(
+            {"voxel.regionFetchBytesPerSecond": str(PHASE3_CAP)}
+        )
+        or True,
+        False,
     )
     cap = PHASE3_CAP if capped else CAP
     probe = _try(
@@ -274,23 +337,34 @@ def p2_region_voxel(bench) -> None:
     )
     history0 = {
         row.get("Id") or row.get("TransferId")
-        for row in _try(lambda: bench.cluster.get("/registry/handovers/history"), []) or []
+        for row in _try(lambda: bench.cluster.get("/registry/handovers/history"), [])
+        or []
     }
     link0, started = link_bytes(config), time.time()
     # The region host's own launcher (hostd) runs node-3, so it is replaced the way a region host replaces a node: a
     # node-control recycle, which starts a new node id on that host with an empty data root. (The bench's
     # restart_node only knows the main host's processes: it started a second node-3 there, without the asteroid.)
-    known = {row.get("Node") for row in _try(lambda: bench.cluster.get("/registry/nodes"), []) or []}
+    known = {
+        row.get("Node")
+        for row in _try(lambda: bench.cluster.get("/registry/nodes"), []) or []
+    }
     recycled = _try(
-        lambda: bench.cluster.nodes_stop("recycle", replay, now=True, reason="SE-2326: a region node on an empty root")
+        lambda: bench.cluster.nodes_stop(
+            "recycle",
+            replay,
+            now=True,
+            reason="SE-2326: a region node on an empty root",
+        )
     )
     replacement = _try(
         lambda: wait_until(
             lambda: next(
                 (
                     row.get("Node")
-                    for row in _try(lambda: bench.cluster.get("/registry/nodes"), []) or []
-                    if row.get("Node") not in known and str(row.get("Node", "")).startswith("node-")
+                    for row in _try(lambda: bench.cluster.get("/registry/nodes"), [])
+                    or []
+                    if row.get("Node") not in known
+                    and str(row.get("Node", "")).startswith("node-")
                 ),
                 None,
             ),
@@ -309,26 +383,50 @@ def p2_region_voxel(bench) -> None:
         replay = replacement
     if restarted:
         bench.cluster.post("/automatic/resume")
-        tail = max(int((_status(bench, "wa-1").get("applied") or {}).get(storage, 0)), 0)
+        tail = max(
+            int((_status(bench, "wa-1").get("applied") or {}).get(storage, 0)), 0
+        )
         samples: list[dict] = []
 
         def sample() -> bool:
             row = next(
-                (r for r in _try(lambda: bench.cluster.get("/registry/nodes"), []) or [] if r.get("Node") == replay), {}
+                (
+                    r
+                    for r in _try(lambda: bench.cluster.get("/registry/nodes"), [])
+                    or []
+                    if r.get("Node") == replay
+                ),
+                {},
             )
-            applied = int(((_try(lambda: _status(bench, replay), {}) or {}).get("applied") or {}).get(storage, -1))
+            applied = int(
+                (
+                    (_try(lambda: _status(bench, replay), {}) or {}).get("applied")
+                    or {}
+                ).get(storage, -1)
+            )
             samples.append(
-                {"t": round(time.time() - started, 1), "serving": bool(row.get("Serving")), "applied": applied}
+                {
+                    "t": round(time.time() - started, 1),
+                    "serving": bool(row.get("Serving")),
+                    "applied": applied,
+                }
             )
             return applied >= tail
 
-        caught = _try(lambda: wait_until(sample, 1800, f"{replay} applied {tail}", interval=2), False)
+        caught = _try(
+            lambda: wait_until(sample, 1800, f"{replay} applied {tail}", interval=2),
+            False,
+        )
         seconds = round(time.time() - started, 1)
         early = [s for s in samples if s["serving"] and s["applied"] < tail - 64]
         handed = [
             row
-            for row in _try(lambda: bench.cluster.get("/registry/handovers/history"), []) or []
-            if (row.get("Id") or row.get("TransferId")) not in history0 and row.get("TargetNode") == replay
+            for row in _try(
+                lambda: bench.cluster.get("/registry/handovers/history"), []
+            )
+            or []
+            if (row.get("Id") or row.get("TransferId")) not in history0
+            and row.get("TargetNode") == replay
         ]
         bench.cluster.post("/automatic/pause")
         diverged = _converged(bench, (replay,), storage, cubes, want)
@@ -354,7 +452,11 @@ def p2_region_voxel(bench) -> None:
             not early,
             json.dumps(phase3),
         )
-        bench.check(f"3: nothing was handed to {replay} before it caught up", not handed, json.dumps(phase3))
+        bench.check(
+            f"3: nothing was handed to {replay} before it caught up",
+            not handed,
+            json.dumps(phase3),
+        )
         wire = phase3["fetch"].get("fetchWireBytes")
         rate = (wire or 0) / max(seconds, 1)
         bench.check(
@@ -365,7 +467,11 @@ def p2_region_voxel(bench) -> None:
         )
         # The handover onto the caught-up node: node-1's probe moves to it, and it still holds every cube.
         if probe is not None:
-            partition = _try(lambda: wait_until(lambda: _place(bench, probe), 120, "the probe's partition"))
+            partition = _try(
+                lambda: wait_until(
+                    lambda: _place(bench, probe), 120, "the probe's partition"
+                )
+            )
             moved = partition is not None and _try(
                 lambda: bench.cluster.post(
                     # The replacement is not in the bench's own node list: its endpoints come from the registry.
@@ -377,15 +483,25 @@ def p2_region_voxel(bench) -> None:
                 False,
             )
             owner = _try(
-                lambda: wait_until(lambda: (_place(bench, probe) or (None,))[0] == replay, 120, "probe on node")
+                lambda: wait_until(
+                    lambda: (_place(bench, probe) or (None,))[0] == replay,
+                    120,
+                    "probe on node",
+                )
             )
             diverged = _converged(bench, (replay,), storage, cubes, want, timeout=60)
             bench.check(
                 f"3: a handover onto {replay} after its catch-up lands, and {replay} holds every cube",
                 bool(moved) and bool(owner) and not diverged,
-                json.dumps({"partition": partition, "moved": bool(moved), "diverged": diverged}),
+                json.dumps(
+                    {"partition": partition, "moved": bool(moved), "diverged": diverged}
+                ),
             )
-        _try(lambda: bench.cluster.handover_config({"voxel.regionFetchBytesPerSecond": str(CAP)}))
+        _try(
+            lambda: bench.cluster.handover_config(
+                {"voxel.regionFetchBytesPerSecond": str(CAP)}
+            )
+        )
 
     # 4. A cut while the main host edits: the region nodes can't fetch, and catch up after the return. (The bench's
     # own calls to the region nodes cross the cut, so the region side can't be driven during it.)
@@ -401,7 +517,9 @@ def p2_region_voxel(bench) -> None:
     _require(bench, "4: node-1's edits during the cut reached the WA", want)
     diverged = _converged(bench, (MAIN_NODE, *region_nodes), storage, cubes, want)
     bench.check(
-        f"4: after a {CUT_S} s cut during edits every node holds the WA's content", not diverged, json.dumps(diverged)
+        f"4: after a {CUT_S} s cut during edits every node holds the WA's content",
+        not diverged,
+        json.dumps(diverged),
     )
 
     bench.record("voxel-link", results)

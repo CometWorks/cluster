@@ -7,8 +7,8 @@ game's cluster size is 20 km) and puts them to sleep. It measures the physics st
 worlds stepped per frame for 10 s with physics.skipIdleWorlds off, then on. Then it pushes one sleeping ship and
 checks that it moves: a world that wakes is stepped again.
 
-PASS when, with the knob on, node-1 skips worlds, steps fewer worlds per frame than with it off, and the pushed ship
-moves about as far as its speed says.
+PASS when, with the knob on, node-1 skips worlds, its physics step takes less time per frame than with the knob off (the
+game's own step runs then, uncounted), and the pushed ship moves about as far as its speed says.
 """
 
 from __future__ import annotations
@@ -78,8 +78,8 @@ def run(bench, worlds: int) -> None:
         json.dumps(on),
     )
     bench.check(
-        "with the knob on, fewer worlds are stepped per frame",
-        on["steppedPerFrame"] < off["steppedPerFrame"] - worlds * 0.5,
+        "with the knob on, the physics step takes less time per frame",
+        on["stepUsPerFrame"] < 0.8 * off["stepUsPerFrame"],
         json.dumps({"off": off, "on": on}),
     )
     print(

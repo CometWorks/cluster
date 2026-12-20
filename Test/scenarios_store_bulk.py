@@ -12,6 +12,7 @@ small fraction of vanilla's time. The node starting at all proves the transpiler
 
 * ``P2-STORE-BULK-ADD`` - 78,063 ingots (the largest live purchase), three rounds of each mode.
 """
+
 from __future__ import annotations
 
 import statistics
@@ -25,23 +26,36 @@ ROUNDS = 3
 
 
 def _add(bench, mode: str) -> dict:
-    return bench.cluster.node(NODE, f"/test-store-bulk-add?amount={AMOUNT}&mode={mode}", "POST", timeout=120)
+    return bench.cluster.node(
+        NODE, f"/test-store-bulk-add?amount={AMOUNT}&mode={mode}", "POST", timeout=120
+    )
 
 
 def p2_store_bulk_add(bench) -> None:
     bench.start_cluster(nodes=STARTED)
-    runs = {mode: [_add(bench, mode) for _ in range(ROUNDS)] for mode in ("vanilla", "patched")}
+    runs = {
+        mode: [_add(bench, mode) for _ in range(ROUNDS)]
+        for mode in ("vanilla", "patched")
+    }
     bench.record("bulk-add", runs)
     loop = statistics.median(r["ms"] for r in runs["vanilla"])
     batched = statistics.median(r["ms"] for r in runs["patched"])
     amounts = {r["inInventory"] for mode in runs.values() for r in mode}
-    if not bench.check(f"both modes leave {AMOUNT} ingots", amounts == {float(AMOUNT)}, str(amounts)):
+    if not bench.check(
+        f"both modes leave {AMOUNT} ingots", amounts == {float(AMOUNT)}, str(amounts)
+    ):
         raise ClusterError(f"amounts {amounts}")
-    bench.check(f"patched loop {batched:.1f} ms is under a tenth of vanilla's {loop:.1f} ms",
-                batched * 10 < loop)
+    bench.check(
+        f"patched loop {batched:.1f} ms is under a tenth of vanilla's {loop:.1f} ms",
+        batched * 10 < loop,
+    )
     bench.exercised(amount=AMOUNT, vanillaMedianMs=loop, patchedMedianMs=batched)
 
 
 SCENARIOS_STORE_BULK = {
-    "P2-STORE-BULK-ADD": (p2_store_bulk_add, "SE-1892: a bulk store purchase's items are added in one call", "3"),
+    "P2-STORE-BULK-ADD": (
+        p2_store_bulk_add,
+        "SE-1892: a bulk store purchase's items are added in one call",
+        "3",
+    ),
 }

@@ -23,10 +23,18 @@ from pathlib import Path
 
 from bench import run_scenario
 from cluster import ClusterError
-from scenarios_core import CLIENT_ID, _client_partition, _handover_url, _join, _partitions
+from scenarios_core import (
+    CLIENT_ID,
+    _client_partition,
+    _handover_url,
+    _join,
+    _partitions,
+)
 
 LABEL = sys.argv[1] if len(sys.argv) > 1 else "run"
-OUT = Path(os.environ.get("SOAK_OUT", str(Path.home() / "ws/se/tmp/se1149-soak"))) / LABEL
+OUT = (
+    Path(os.environ.get("SOAK_OUT", str(Path.home() / "ws/se/tmp/se1149-soak"))) / LABEL
+)
 OUT.mkdir(parents=True, exist_ok=True)
 GRIDS = int(os.environ.get("SOAK_GRIDS", "6"))
 MINUTES = float(os.environ.get("SOAK_MINUTES", "30"))
@@ -37,7 +45,11 @@ TOOLCORE = os.environ.get("SOAK_TOOLCORE", "")
 TOOLCORE_ID = 3040438530
 TOOLCORE_DIR = Path(
     os.environ.get(
-        "SOAK_TOOLCORE_DIR", str(Path.home() / f".steam/steam/steamapps/workshop/content/244850/{TOOLCORE_ID}")
+        "SOAK_TOOLCORE_DIR",
+        str(
+            Path.home()
+            / f".steam/steam/steamapps/workshop/content/244850/{TOOLCORE_ID}"
+        ),
     )
 )
 TOOLCORE_CFG = """<?xml version="1.0" encoding="utf-16"?>
@@ -52,8 +64,15 @@ def start_with_toolcore(bench) -> None:
     """Cluster-Simple listing ToolCore, its world config set by SOAK_TOOLCORE, the mod staged per process."""
     import bench as benchmod
 
-    source = Path(bench.cluster.config.world_template or benchmod.HOST.package / "examples/Cluster-Simple")
-    template = bench.run_root.parent / f"{bench.run_root.name}-templates" / "Cluster-Simple-toolcore"
+    source = Path(
+        bench.cluster.config.world_template
+        or benchmod.HOST.package / "examples/Cluster-Simple"
+    )
+    template = (
+        bench.run_root.parent
+        / f"{bench.run_root.name}-templates"
+        / "Cluster-Simple-toolcore"
+    )
     if template.exists():
         shutil.rmtree(template)
     shutil.copytree(source, template)
@@ -76,26 +95,36 @@ def start_with_toolcore(bench) -> None:
     bench.cluster.prepare(wipe=True)
     for process in ("wa-1", *NODES):
         data = bench.run_root / f"{process}-data"
-        shutil.copytree(TOOLCORE_DIR, data / f"Mods/{TOOLCORE_ID}.sbm", dirs_exist_ok=True)
+        shutil.copytree(
+            TOOLCORE_DIR, data / f"Mods/{TOOLCORE_ID}.sbm", dirs_exist_ok=True
+        )
         # The DS saves the premade world to Saves/<WorldName> and the mod reads its config from there; the bench
         # copies no Storage into that save, which a managed node gets from the deployment
-        target = data / f"Saves/{template.name}/Storage/{TOOLCORE_ID}.sbm_ToolCore/ToolCore.cfg"
+        target = (
+            data
+            / f"Saves/{template.name}/Storage/{TOOLCORE_ID}.sbm_ToolCore/ToolCore.cfg"
+        )
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(cfg, target)
     bench.cluster.start()
     bench.cluster.wait_ready()
     for process in NODES:
-        log = sorted((bench.run_root / f"{process}-data").glob("SpaceEngineersDedicated_*.log"))[-1].read_text(
-            errors="replace"
-        )
+        log = sorted(
+            (bench.run_root / f"{process}-data").glob("SpaceEngineersDedicated_*.log")
+        )[-1].read_text(errors="replace")
         if "cluster_local_world_mods ok: 1 mod(s)" not in log:
-            raise AssertionError(f"{process}: ToolCore not loaded from the staged folder")
+            raise AssertionError(
+                f"{process}: ToolCore not loaded from the staged folder"
+            )
         if "Found up to date config file" not in (
             data_log := (
-                bench.run_root / f"{process}-data/Storage/{TOOLCORE_ID}.sbm_ToolCore/ToolCore0.log"
+                bench.run_root
+                / f"{process}-data/Storage/{TOOLCORE_ID}.sbm_ToolCore/ToolCore0.log"
             ).read_text()
         ):
-            raise AssertionError(f"{process}: ToolCore did not read the staged config: {data_log[-300:]}")
+            raise AssertionError(
+                f"{process}: ToolCore did not read the staged config: {data_log[-300:]}"
+            )
 
 
 def node_pid(bench, name: str) -> int | None:
@@ -104,10 +133,19 @@ def node_pid(bench, name: str) -> int | None:
         if not proc.name.isdigit():
             continue
         try:
-            cmdline = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+            cmdline = (
+                (proc / "cmdline")
+                .read_bytes()
+                .replace(b"\0", b" ")
+                .decode(errors="replace")
+            )
         except OSError:
             continue
-        if cmdline.startswith("/") and "MagnetarInterim.bin" in cmdline.split(" ")[0] and marker in cmdline:
+        if (
+            cmdline.startswith("/")
+            and "MagnetarInterim.bin" in cmdline.split(" ")[0]
+            and marker in cmdline
+        ):
             return int(proc.name)
     return None
 
@@ -118,13 +156,22 @@ def gcdump(bench, name: str, tag: str) -> dict:
         return {"node": name, "error": "no pid"}
     path = OUT / f"{name}-{tag}.gcdump"
     started = time.time()
-    subprocess.run([GCDUMP, "collect", "-p", str(pid), "-o", str(path)], capture_output=True, text=True, timeout=600)
+    subprocess.run(
+        [GCDUMP, "collect", "-p", str(pid), "-o", str(path)],
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
     pause = time.time() - started
-    report = subprocess.run([GCDUMP, "report", str(path)], capture_output=True, text=True, timeout=600).stdout
+    report = subprocess.run(
+        [GCDUMP, "report", str(path)], capture_output=True, text=True, timeout=600
+    ).stdout
     (OUT / f"{name}-{tag}.txt").write_text(report)
     heap = re.search(r"([\d,]+)\s+GC Heap bytes", report)
     grids = re.findall(
-        r"^\s*[\d,]+\s+([\d,]+)\s+Sandbox\.Game\.Entities\.MyCubeGrid(?: \(Bytes[^)]*\))?\s+\[", report, re.M
+        r"^\s*[\d,]+\s+([\d,]+)\s+Sandbox\.Game\.Entities\.MyCubeGrid(?: \(Bytes[^)]*\))?\s+\[",
+        report,
+        re.M,
     )
     rss = (
         int(
@@ -154,7 +201,9 @@ def soak(bench) -> None:
     bench.quiesce()
     for index in range(GRIDS):
         x = 600_000.0 + index * 20_000.0
-        bench.cluster.node("node-1", f"/trash-test-spawn?x={x}&y=0&z=0&static=false", "POST")
+        bench.cluster.node(
+            "node-1", f"/trash-test-spawn?x={x}&y=0&z=0&static=false", "POST"
+        )
     time.sleep(20)
     dumps = [gcdump(bench, name, "t0000") for name in NODES]
     print(json.dumps(dumps), flush=True)
@@ -165,24 +214,41 @@ def soak(bench) -> None:
         for source, target in (("node-1", "node-2"), ("node-2", "node-1")):
             try:
                 partitions = [
-                    p["id"] for p in _partitions(bench, source) if not p.get("clients") and p.get("memberCount")
+                    p["id"]
+                    for p in _partitions(bench, source)
+                    if not p.get("clients") and p.get("memberCount")
                 ]
             except ClusterError:
                 continue
             for partition in partitions:
                 try:
                     bench.cluster.post(
-                        _handover_url(bench, partition, clientless=True, source=source, target=target), timeout=120
+                        _handover_url(
+                            bench,
+                            partition,
+                            clientless=True,
+                            source=source,
+                            target=target,
+                        ),
+                        timeout=120,
                     )
                     handovers += 1
                 except ClusterError as error:
                     failures += 1
-                    print(f"  handover {partition} {source}->{target} failed: {str(error)[:160]}", flush=True)
+                    print(
+                        f"  handover {partition} {source}->{target} failed: {str(error)[:160]}",
+                        flush=True,
+                    )
         if time.time() >= next_dump:
             tag = f"t{int(time.time() - started):04d}"
             row = [gcdump(bench, name, tag) for name in NODES]
             dumps += row
-            print(json.dumps({"handovers": handovers, "failures": failures, "dumps": row}), flush=True)
+            print(
+                json.dumps(
+                    {"handovers": handovers, "failures": failures, "dumps": row}
+                ),
+                flush=True,
+            )
             next_dump += DUMP_EVERY
     dumps += [gcdump(bench, name, "end") for name in NODES]
     summary = {"handovers": handovers, "failures": failures, "dumps": dumps}
@@ -215,19 +281,30 @@ def soak_client(bench) -> None:
             continue
         try:
             bench.cluster.post(
-                _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID), timeout=300
+                _handover_url(
+                    bench, partition, source=source, target=target, client=CLIENT_ID
+                ),
+                timeout=300,
             )
             handovers += 1
             source, target = target, source
         except ClusterError as error:
             failures += 1
-            print(f"  handover {partition} {source}->{target} failed: {str(error)[:160]}", flush=True)
+            print(
+                f"  handover {partition} {source}->{target} failed: {str(error)[:160]}",
+                flush=True,
+            )
         time.sleep(float(os.environ.get("SOAK_GAP", "5")))
         if time.time() >= next_dump:
             tag = f"t{int(time.time() - started):04d}"
             row = [gcdump(bench, name, tag) for name in NODES]
             dumps += row
-            print(json.dumps({"handovers": handovers, "failures": failures, "dumps": row}), flush=True)
+            print(
+                json.dumps(
+                    {"handovers": handovers, "failures": failures, "dumps": row}
+                ),
+                flush=True,
+            )
             next_dump += DUMP_EVERY
     if os.environ.get("SOAK_FULLDUMP"):
         tool = str(Path(GCDUMP).with_name("dotnet-dump"))
@@ -235,7 +312,16 @@ def soak_client(bench) -> None:
             pid = node_pid(bench, name)
             if pid:
                 subprocess.run(
-                    [tool, "collect", "-p", str(pid), "--type", "Full", "-o", str(OUT / f"{name}.dmp")],
+                    [
+                        tool,
+                        "collect",
+                        "-p",
+                        str(pid),
+                        "--type",
+                        "Full",
+                        "-o",
+                        str(OUT / f"{name}.dmp"),
+                    ],
                     capture_output=True,
                     timeout=900,
                 )
@@ -269,7 +355,9 @@ def soak_antenna(bench) -> None:
         for source, target in (("node-1", "node-2"), ("node-2", "node-1")):
             try:
                 partitions = [
-                    p["id"] for p in _partitions(bench, source) if not p.get("clients") and p.get("memberCount")
+                    p["id"]
+                    for p in _partitions(bench, source)
+                    if not p.get("clients") and p.get("memberCount")
                 ]
             except ClusterError:
                 continue
@@ -277,20 +365,33 @@ def soak_antenna(bench) -> None:
                 try:
                     bench.cluster.post(
                         _handover_url(
-                            bench, partition, clientless=True, source=source, target=target, client=CLIENT_ID
+                            bench,
+                            partition,
+                            clientless=True,
+                            source=source,
+                            target=target,
+                            client=CLIENT_ID,
                         ),
                         timeout=120,
                     )
                     handovers += 1
                 except ClusterError as error:
                     failures += 1
-                    print(f"  handover {partition} {source}->{target} failed: {str(error)[:160]}", flush=True)
+                    print(
+                        f"  handover {partition} {source}->{target} failed: {str(error)[:160]}",
+                        flush=True,
+                    )
             time.sleep(float(os.environ.get("SOAK_GAP", "3")))
         if time.time() >= next_dump:
             tag = f"t{int(time.time() - started):04d}"
             row = [gcdump(bench, name, tag) for name in NODES]
             dumps += row
-            print(json.dumps({"handovers": handovers, "failures": failures, "dumps": row}), flush=True)
+            print(
+                json.dumps(
+                    {"handovers": handovers, "failures": failures, "dumps": row}
+                ),
+                flush=True,
+            )
             next_dump += DUMP_EVERY
     if os.environ.get("SOAK_FULLDUMP"):
         tool = str(Path(GCDUMP).with_name("dotnet-dump"))
@@ -298,7 +399,16 @@ def soak_antenna(bench) -> None:
             pid = node_pid(bench, name)
             if pid:
                 subprocess.run(
-                    [tool, "collect", "-p", str(pid), "--type", "Full", "-o", str(OUT / f"{name}.dmp")],
+                    [
+                        tool,
+                        "collect",
+                        "-p",
+                        str(pid),
+                        "--type",
+                        "Full",
+                        "-o",
+                        str(OUT / f"{name}.dmp"),
+                    ],
                     capture_output=True,
                     timeout=900,
                 )
@@ -316,17 +426,29 @@ def check_toolcore(bench, dumps: list[dict], handovers: int) -> None:
     bench.check(f"{handovers} handovers ran", handovers >= 50, str(handovers))
     if TOOLCORE == "on":
         bench.check(
-            f"red: closed grids pile up with the PCU queue on ({start} -> {end})", end - start >= handovers // 4
+            f"red: closed grids pile up with the PCU queue on ({start} -> {end})",
+            end - start >= handovers // 4,
         )
     else:
-        bench.check(f"live grids stay at the grids spawned ({start} -> {end}, {GRIDS} spawned)", end <= 2 * GRIDS + 2)
+        bench.check(
+            f"live grids stay at the grids spawned ({start} -> {end}, {GRIDS} spawned)",
+            end <= 2 * GRIDS + 2,
+        )
 
 
 if __name__ == "__main__" and os.environ.get("SOAK_MODE") == "antenna":
-    result = run_scenario(soak_antenna, "SE1149-SOAK-ANTENNA", "node heap under antenna proxy churn", "3", OUT)
+    result = run_scenario(
+        soak_antenna,
+        "SE1149-SOAK-ANTENNA",
+        "node heap under antenna proxy churn",
+        "3",
+        OUT,
+    )
     print("PASSED" if result.passed else f"FAILED {result.error}", flush=True)
 elif __name__ == "__main__" and os.environ.get("SOAK_MODE") == "client":
-    result = run_scenario(soak_client, "SE1149-SOAK-CLIENT", "node heap under client traversals", "3", OUT)
+    result = run_scenario(
+        soak_client, "SE1149-SOAK-CLIENT", "node heap under client traversals", "3", OUT
+    )
     print("PASSED" if result.passed else f"FAILED {result.error}", flush=True)
 elif __name__ == "__main__":
     result = run_scenario(soak, "SE1149-SOAK", "node heap under handovers", "3", OUT)

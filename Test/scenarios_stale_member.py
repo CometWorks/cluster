@@ -29,7 +29,9 @@ from scenarios_wa_ops import _poll, _require, _session, _try
 
 def _node_of(bench) -> str:
     backend = (_session(bench) or {}).get("backend")
-    return next((name for name, node in _nodes(bench).items() if node.backend == backend), "")
+    return next(
+        (name for name, node in _nodes(bench).items() if node.backend == backend), ""
+    )
 
 
 def _members(bench, node: str) -> list[int]:
@@ -44,19 +46,31 @@ def _leave(bench, label: str) -> None:
 
 def _rejoin(bench, label: str) -> bool:
     bench.start_client(CLIENT_ID, label=label)
-    return isinstance(_try(bench.wait_spawned, CLIENT_ID), dict) and bench.living_character(CLIENT_ID) is not None
+    return (
+        isinstance(_try(bench.wait_spawned, CLIENT_ID), dict)
+        and bench.living_character(CLIENT_ID) is not None
+    )
 
 
 def p2_stale_member(bench) -> None:
     """A member left behind with no session is cleared by the next join, and the leave-before-login race leaves none."""
     _join(bench)
-    bench.cluster.post("/automatic/pause")  # the character's partition stays on its node between the legs
+    bench.cluster.post(
+        "/automatic/pause"
+    )  # the character's partition stays on its node between the legs
     node = _node_of(bench)
-    _require(bench, "SETUP: the client's serving node is known", bool(node), json.dumps(_session(bench))[:300])
+    _require(
+        bench,
+        "SETUP: the client's serving node is known",
+        bool(node),
+        json.dumps(_session(bench))[:300],
+    )
 
     # -- leg 1: takeover of the leaked entry --
     _leave(bench, CLIENT_ID)
-    injected = bench.cluster.node(node, f"/stale-member-inject?client={CLIENT_ID}", method="POST")
+    injected = bench.cluster.node(
+        node, f"/stale-member-inject?client={CLIENT_ID}", method="POST"
+    )
     _require(
         bench,
         "SETUP: the node lists the client with no session",
@@ -78,7 +92,11 @@ def p2_stale_member(bench) -> None:
         },
     )
     bench.check("a client its node still listed joins again and spawns", spawned)
-    bench.check("the node cleared the stale member when the new session opened", bool(cleared), node)
+    bench.check(
+        "the node cleared the stale member when the new session opened",
+        bool(cleared),
+        node,
+    )
     bench.check(
         "the node lists the client exactly once",
         _members(bench, node).count(CLIENT_ID) == 1,
@@ -87,57 +105,141 @@ def p2_stale_member(bench) -> None:
 
     # -- leg 2: the leave runs before the queued CLIENT_CONNECTED --
     _leave(bench, takeover)
-    armed = bench.cluster.node(node, f"/stale-member-race?client={CLIENT_ID}", method="POST")
-    _require(bench, "SETUP: the leave-before-login race armed", armed.get("armed") == CLIENT_ID, json.dumps(armed))
+    armed = bench.cluster.node(
+        node, f"/stale-member-race?client={CLIENT_ID}", method="POST"
+    )
+    _require(
+        bench,
+        "SETUP: the leave-before-login race armed",
+        armed.get("armed") == CLIENT_ID,
+        json.dumps(armed),
+    )
     raced = f"{CLIENT_ID}-race"
     bench.launch_client(CLIENT_ID, label=raced)
     fired = _poll(
-        lambda: _lines(bench, node, rf"stale-member-race leave before CLIENT_CONNECTED client={CLIENT_ID}\b") or None,
+        lambda: _lines(
+            bench,
+            node,
+            rf"stale-member-race leave before CLIENT_CONNECTED client={CLIENT_ID}\b",
+        )
+        or None,
         420,
         2,
     )
     _require(bench, "SETUP: the race fired on the serving node", bool(fired))
-    dropped = _poll(lambda: _lines(bench, node, rf"client_connected_dropped client={CLIENT_ID}\b") or None, 30, 1)
+    dropped = _poll(
+        lambda: _lines(bench, node, rf"client_connected_dropped client={CLIENT_ID}\b")
+        or None,
+        30,
+        1,
+    )
     # The Gateway saw the node close the session; once it has, nothing else can add the member back.
     _poll(lambda: True if _session(bench) is None else None, 60, 1)
     members = _members(bench, node)
-    bench.record("race", {"node": node, "fired": fired, "dropped": dropped, "members": members})
-    bench.check("the node dropped the CLIENT_CONNECTED of the session it had closed", bool(dropped))
-    bench.check("the race left the client off the node's member list", CLIENT_ID not in members, json.dumps(members))
+    bench.record(
+        "race", {"node": node, "fired": fired, "dropped": dropped, "members": members}
+    )
+    bench.check(
+        "the node dropped the CLIENT_CONNECTED of the session it had closed",
+        bool(dropped),
+    )
+    bench.check(
+        "the race left the client off the node's member list",
+        CLIENT_ID not in members,
+        json.dumps(members),
+    )
     _leave(bench, raced)
-    bench.check("the client joins again after the race and spawns", _rejoin(bench, f"{CLIENT_ID}-after-race"))
-    bench.exercised(route=f"{node}: injected stale member -> takeover; leave before CLIENT_CONNECTED -> rejoin")
+    bench.check(
+        "the client joins again after the race and spawns",
+        _rejoin(bench, f"{CLIENT_ID}-after-race"),
+    )
+    bench.exercised(
+        route=f"{node}: injected stale member -> takeover; leave before CLIENT_CONNECTED -> rejoin"
+    )
 
 
 def p2_stale_member_first_login(bench) -> None:
     """A first login whose CLIENT_CONNECTED runs before its SessionRequest keeps its member and spawns."""
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
     for node in ("node-1", "node-2"):
-        armed = bench.cluster.node(node, f"/session-request-late?client={CLIENT_ID}", method="POST")
-        _require(bench, f"SETUP: late SessionRequest armed on {node}", armed.get("armed") == CLIENT_ID, json.dumps(armed))
+        armed = bench.cluster.node(
+            node, f"/session-request-late?client={CLIENT_ID}", method="POST"
+        )
+        _require(
+            bench,
+            f"SETUP: late SessionRequest armed on {node}",
+            armed.get("armed") == CLIENT_ID,
+            json.dumps(armed),
+        )
     bench.start_client(CLIENT_ID)
-    spawned = isinstance(_try(bench.wait_spawned, CLIENT_ID), dict) and bench.living_character(CLIENT_ID) is not None
+    spawned = (
+        isinstance(_try(bench.wait_spawned, CLIENT_ID), dict)
+        and bench.living_character(CLIENT_ID) is not None
+    )
     node = _node_of(bench)
-    late = {name: _lines(bench, name, rf"session-request-late released after CLIENT_CONNECTED client={CLIENT_ID}\b")
-            for name in ("node-1", "node-2")}
+    late = {
+        name: _lines(
+            bench,
+            name,
+            rf"session-request-late released after CLIENT_CONNECTED client={CLIENT_ID}\b",
+        )
+        for name in ("node-1", "node-2")
+    }
     served = next((name for name, lines in late.items() if lines), node)
     kept = _lines(bench, served, rf"session_request_after_login client={CLIENT_ID}\b")
     cleared = _lines(bench, served, rf"stale_member_cleared client={CLIENT_ID}\b")
     members = _members(bench, served) if served else []
     # Before the fix the first connection got no world and the client gave up after 40 s; the headless Pulsar client
     # then reconnects on its own and spawns, sebot bots and players did not.
-    connections = [line for name in ("node-1", "node-2")
-                   for line in _lines(bench, name, rf"Accepted client {CLIENT_ID} through cluster node link")]
-    bench.record("first-login", {"node": node, "served": served, "late": late, "kept": kept, "cleared": cleared,
-                                 "userLeft": _lines(bench, served, r"User left"), "connections": connections,
-                                 "members": members})
-    _require(bench, "SETUP: the SessionRequest reached the game thread after CLIENT_CONNECTED", any(late.values()))
-    bench.check("the node kept the member of the login whose SessionRequest came late", bool(kept), served)
-    bench.check("no stale member was cleared on the first login", not cleared, "\n".join(cleared))
+    connections = [
+        line
+        for name in ("node-1", "node-2")
+        for line in _lines(
+            bench, name, rf"Accepted client {CLIENT_ID} through cluster node link"
+        )
+    ]
+    bench.record(
+        "first-login",
+        {
+            "node": node,
+            "served": served,
+            "late": late,
+            "kept": kept,
+            "cleared": cleared,
+            "userLeft": _lines(bench, served, r"User left"),
+            "connections": connections,
+            "members": members,
+        },
+    )
+    _require(
+        bench,
+        "SETUP: the SessionRequest reached the game thread after CLIENT_CONNECTED",
+        any(late.values()),
+    )
+    bench.check(
+        "the node kept the member of the login whose SessionRequest came late",
+        bool(kept),
+        served,
+    )
+    bench.check(
+        "no stale member was cleared on the first login",
+        not cleared,
+        "\n".join(cleared),
+    )
     bench.check("the client spawned", spawned)
-    bench.check("the client spawned on its first connection", len(connections) == 1, "\n".join(connections))
-    bench.check("the node lists the client exactly once", members.count(CLIENT_ID) == 1, json.dumps(members))
-    bench.exercised(route=f"{served}: CLIENT_CONNECTED before SessionRequest on a first login -> spawn")
+    bench.check(
+        "the client spawned on its first connection",
+        len(connections) == 1,
+        "\n".join(connections),
+    )
+    bench.check(
+        "the node lists the client exactly once",
+        members.count(CLIENT_ID) == 1,
+        json.dumps(members),
+    )
+    bench.exercised(
+        route=f"{served}: CLIENT_CONNECTED before SessionRequest on a first login -> spawn"
+    )
 
 
 SCENARIOS_STALE_MEMBER = {

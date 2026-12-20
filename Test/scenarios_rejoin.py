@@ -28,8 +28,14 @@ import time
 from bench import REMOTE_PASSWORD, REMOTE_USER
 from se_remote import RemoteAPI
 from scenarios_core import CLIENT_ID, _enter_nearest_cockpit, _join, _nodes
-from scenarios_offline import (_assert_bench_endpoint, _character, _listener_pid, _owner_of, _put_config,
-                               _verified_client_pids)
+from scenarios_offline import (
+    _assert_bench_endpoint,
+    _character,
+    _listener_pid,
+    _owner_of,
+    _put_config,
+    _verified_client_pids,
+)
 from scenarios_wa_ops import _poll, _require, _session, _try
 
 HOLD_SECONDS = float(os.environ.get("SEATED_JOIN_HOLD", "0"))
@@ -65,25 +71,55 @@ def p1_seated_slow_join(bench) -> None:
     workers = [node for node in _nodes(bench) if node != "wa-1"]
     # The ship must stay online and on one node while the killed client's session drains (minutes).
     for node in workers:
-        bench.record(f"offline-off-{node}", _put_config(bench, node, {"offline.enabled": "false"}))
+        bench.record(
+            f"offline-off-{node}",
+            _put_config(bench, node, {"offline.enabled": "false"}),
+        )
     bench.cluster.post("/automatic/pause")
     cockpit = _enter_nearest_cockpit(bench, api)
     grid = cockpit["gridId"]
-    seated = _poll(lambda: (lambda c: c if c and c.get("state") == "sitting" else None)(_character(api)), 60, 2)
-    _require(bench, "SETUP: the client sits in the cockpit", seated is not None, json.dumps(_character(api))[:300])
+    seated = _poll(
+        lambda: (lambda c: c if c and c.get("state") == "sitting" else None)(
+            _character(api)
+        ),
+        60,
+        2,
+    )
+    _require(
+        bench,
+        "SETUP: the client sits in the cockpit",
+        seated is not None,
+        json.dumps(_character(api))[:300],
+    )
 
     # Leave seated: a killed client leaves its body in the seat (the live pilots were killed by the harness).
     bench.kill_client(CLIENT_ID)
     gone = _poll(lambda: True if _session(bench) is None else None, 360, 5)
-    _require(bench, "SETUP: the killed client's Gateway session cleared", gone is not None)
+    _require(
+        bench, "SETUP: the killed client's Gateway session cleared", gone is not None
+    )
     owner = _poll(lambda: _owner_of(bench, grid), 30, 2)
-    _require(bench, "SETUP: the seated ship has exactly one owning node", owner is not None, str(owner))
+    _require(
+        bench,
+        "SETUP: the seated ship has exactly one owning node",
+        owner is not None,
+        str(owner),
+    )
     node, partition = owner
-    bench.record("seated", {"grid": grid, "node": node, "partition": partition, "hold": HOLD_SECONDS})
+    bench.record(
+        "seated",
+        {"grid": grid, "node": node, "partition": partition, "hold": HOLD_SECONDS},
+    )
 
     if HOLD_SECONDS > 0:
-        bench.record("hold-arm", bench.cluster.node(node, f"/stream-test-hold?client={CLIENT_ID}&entity={grid}",
-                                                    method="POST"))
+        bench.record(
+            "hold-arm",
+            bench.cluster.node(
+                node,
+                f"/stream-test-hold?client={CLIENT_ID}&entity={grid}",
+                method="POST",
+            ),
+        )
     client = bench.launch_client(CLIENT_ID, label=REJOIN)
     timeline = []
     released = None
@@ -95,7 +131,9 @@ def p1_seated_slow_join(bench) -> None:
         while not stop_throttle.is_set() and time.time() < throttle_until[0]:
             try:
                 pids = _verified_client_pids(bench, client)
-            except Exception:  # noqa: BLE001 - the group is still forking; try the next cycle
+            except (
+                Exception
+            ):  # noqa: BLE001 - the group is still forking; try the next cycle
                 time.sleep(1)
                 continue
             for pid in pids:
@@ -110,7 +148,9 @@ def p1_seated_slow_join(bench) -> None:
 
     def node_pids() -> list[int]:
         endpoint = _nodes(bench)[node].control
-        _assert_bench_endpoint(bench, endpoint)   # a bench node under this run's root, never a live one
+        _assert_bench_endpoint(
+            bench, endpoint
+        )  # a bench node under this run's root, never a live one
         return [_listener_pid(int(endpoint.rsplit(":", 1)[1]))]
 
     def throttle_node() -> None:
@@ -131,35 +171,57 @@ def p1_seated_slow_join(bench) -> None:
     throttler = threading.Thread(target=throttle, daemon=True) if THROTTLE > 0 else None
     if throttler:
         throttler.start()
-    node_throttler = threading.Thread(target=throttle_node, daemon=True) if NODE_THROTTLE > 0 else None
+    node_throttler = (
+        threading.Thread(target=throttle_node, daemon=True)
+        if NODE_THROTTLE > 0
+        else None
+    )
     if node_throttler:
         node_throttler.start()
     try:
         answered = _poll(lambda: True if _answered(client) else None, 420, 1)
         answered_at = time.time()
-        _require(bench, "PRECONDITION: the rejoining client sent its respawn request",
-                 answered is not None)
+        _require(
+            bench,
+            "PRECONDITION: the rejoining client sent its respawn request",
+            answered is not None,
+        )
         throttle_until[0] = answered_at + THROTTLE_AFTER
         if HOLD_SECONDS > 0:
             while time.time() - answered_at < HOLD_SECONDS:
                 time.sleep(1)
-            view = _try(lambda: bench.cluster.node(node, f"/stream-test-hold?client={CLIENT_ID}&entity={grid}"))
+            view = _try(
+                lambda: bench.cluster.node(
+                    node, f"/stream-test-hold?client={CLIENT_ID}&entity={grid}"
+                )
+            )
             bench.record("held", view)
             released = bench.cluster.node(node, "/stream-test-release", method="POST")
             bench.record("hold-release", released)
-            _require(bench, "PRECONDITION: the hold kept the ship's stream back (heldSends > 0)",
-                     (released or {}).get("heldSends", 0) > 0, json.dumps(released))
+            _require(
+                bench,
+                "PRECONDITION: the hold kept the ship's stream back (heldSends > 0)",
+                (released or {}).get("heldSends", 0) > 0,
+                json.dumps(released),
+            )
         # Polled while the throttles still run: the live hosts stayed starved for the harness's whole budget.
         client.wait_api_listening(240)
-        rejoined = RemoteAPI(client.url, username=REMOTE_USER, password=REMOTE_PASSWORD, timeout=180)
+        rejoined = RemoteAPI(
+            client.url, username=REMOTE_USER, password=REMOTE_PASSWORD, timeout=180
+        )
         rejoined.wait_for_api(max_wait=240)
         state = None
         deadline = answered_at + POLL_SECONDS
         while time.time() < deadline:
             view = _try(rejoined.get_view)
             character = _character(rejoined)
-            timeline.append({"t": round(time.time() - answered_at, 1), "view": view,
-                             "character": (character or {}).get("state")})
+            timeline.append(
+                {
+                    "t": round(time.time() - answered_at, 1),
+                    "view": view,
+                    "character": (character or {}).get("state"),
+                }
+            )
             if character and character.get("state") == "sitting":
                 state = character
                 break
@@ -167,18 +229,40 @@ def p1_seated_slow_join(bench) -> None:
     finally:
         stop_throttle.set()
         if HOLD_SECONDS > 0 and released is None:
-            _try(lambda: bench.cluster.node(node, "/stream-test-release", method="POST"))
-    loading = [line for log in client.game_logs() if log.stat().st_mtime >= client.launched_at
-               for line in log.read_text(errors="replace").splitlines() if "Loading duration" in line or ANSWER in line]
-    bench.record("throttle", {"fraction": THROTTLE, "nodeFraction": NODE_THROTTLE, "afterRequest": THROTTLE_AFTER,
-                              "loading": loading})
+            _try(
+                lambda: bench.cluster.node(node, "/stream-test-release", method="POST")
+            )
+    loading = [
+        line
+        for log in client.game_logs()
+        if log.stat().st_mtime >= client.launched_at
+        for line in log.read_text(errors="replace").splitlines()
+        if "Loading duration" in line or ANSWER in line
+    ]
+    bench.record(
+        "throttle",
+        {
+            "fraction": THROTTLE,
+            "nodeFraction": NODE_THROTTLE,
+            "afterRequest": THROTTLE_AFTER,
+            "loading": loading,
+        },
+    )
 
     bench.record("rejoin-timeline", timeline)
     bench.record("rejoined-character", state or _character(rejoined))
-    bench.check(f"the rejoined client is back in its seat with a local character (ship held {HOLD_SECONDS:g} s, "
-                f"client throttled {THROTTLE:g}, node {NODE_THROTTLE:g}, until {THROTTLE_AFTER:g} s after its request)", state is not None, json.dumps(timeline[-1:])[:400])
+    bench.check(
+        f"the rejoined client is back in its seat with a local character (ship held {HOLD_SECONDS:g} s, "
+        f"client throttled {THROTTLE:g}, node {NODE_THROTTLE:g}, until {THROTTLE_AFTER:g} s after its request)",
+        state is not None,
+        json.dumps(timeline[-1:])[:400],
+    )
 
 
 SCENARIOS_REJOIN = {
-    "P1-SEATED-SLOW-JOIN": (p1_seated_slow_join, "a rejoin into a seated body survives a late ship or a starved client (#1236)", "3"),
+    "P1-SEATED-SLOW-JOIN": (
+        p1_seated_slow_join,
+        "a rejoin into a seated body survives a late ship or a starved client (#1236)",
+        "3",
+    ),
 }

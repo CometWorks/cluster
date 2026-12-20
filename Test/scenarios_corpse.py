@@ -24,7 +24,14 @@ import json
 import threading
 import time
 
-from scenarios_core import CLIENT_ID, _client_partition, _handover_url, _join, _lines, _partitions
+from scenarios_core import (
+    CLIENT_ID,
+    _client_partition,
+    _handover_url,
+    _join,
+    _lines,
+    _partitions,
+)
 from scenarios_wa_ops import _owned_by, _poll, _require, _try
 
 NODES = ("node-1", "node-2")
@@ -48,7 +55,11 @@ def _body(bench) -> int | None:
 
 
 def _rows(bench) -> dict[str, list[dict]]:
-    return {node: (_try(bench.cluster.node, node, "/characters") or {}).get("characters") or [] for node in NODES}
+    return {
+        node: (_try(bench.cluster.node, node, "/characters") or {}).get("characters")
+        or []
+        for node in NODES
+    }
 
 
 def _corpse(bench, entity: int) -> tuple[str, dict] | tuple[None, None]:
@@ -60,8 +71,19 @@ def _corpse(bench, entity: int) -> tuple[str, dict] | tuple[None, None]:
 
 
 def _gold(bench, node: str, entity: int) -> float:
-    state = _try(bench.cluster.node, node, f"/inv-dupe-test-state?entity={entity}&client={CLIENT_ID}") or {}
-    return sum(float(item.get("amount") or 0) for item in state.get("items") or [] if "Gold" in json.dumps(item))
+    state = (
+        _try(
+            bench.cluster.node,
+            node,
+            f"/inv-dupe-test-state?entity={entity}&client={CLIENT_ID}",
+        )
+        or {}
+    )
+    return sum(
+        float(item.get("amount") or 0)
+        for item in state.get("items") or []
+        if "Gold" in json.dumps(item)
+    )
 
 
 def _carry_gold(bench, node: str, body: int) -> None:
@@ -85,7 +107,9 @@ def _carry_gold(bench, node: str, body: int) -> None:
 
 def _medicals(bench) -> bool:
     screens = _try(bench.apis[CLIENT_ID].list_screens)
-    return isinstance(screens, list) and any(s.get("type") == "MyGuiScreenMedicals" for s in screens)
+    return isinstance(screens, list) and any(
+        s.get("type") == "MyGuiScreenMedicals" for s in screens
+    )
 
 
 def _corpse_kept(bench, corpse: int, leg: str) -> None:
@@ -100,7 +124,12 @@ def _corpse_kept(bench, corpse: int, leg: str) -> None:
     respawned = bench.wait_spawned(CLIENT_ID)
     body = _body(bench)
     bench.record(f"{leg}-respawned", respawned)
-    _require(bench, f"{leg}: SETUP: the client respawned in a new body", body not in (None, corpse), str(body))
+    _require(
+        bench,
+        f"{leg}: SETUP: the client respawned in a new body",
+        body not in (None, corpse),
+        str(body),
+    )
     seen, missing_at = [], None
     started = time.monotonic()
     while time.monotonic() - started < WATCH_SECONDS:
@@ -112,7 +141,11 @@ def _corpse_kept(bench, corpse: int, leg: str) -> None:
         time.sleep(1)
     node, row = _corpse(bench, corpse)
     registry = _try(bench.cluster.node, "wa-1", "/character-registry") or {}
-    orders = [o for o in registry.get("pendingDespawn") or [] if o.get("EntityId") in (corpse, body)]
+    orders = [
+        o
+        for o in registry.get("pendingDespawn") or []
+        if o.get("EntityId") in (corpse, body)
+    ]
     bench.record(
         f"{leg}-corpse",
         {
@@ -128,19 +161,34 @@ def _corpse_kept(bench, corpse: int, leg: str) -> None:
     bench.check(
         f"{leg}: the corpse is still there {WATCH_SECONDS} s after the respawn",
         missing_at is None and node is not None,
-        f"gone after {missing_at} s" if missing_at is not None else json.dumps(row)[:300],
+        (
+            f"gone after {missing_at} s"
+            if missing_at is not None
+            else json.dumps(row)[:300]
+        ),
     )
     # Vanilla moves a dead character's items into a backpack at the body (MyInventorySpawnComponent.SpawnBackpack).
     bags = (
-        _try(bench.cluster.node, died_on, "/bag-test-near?x={}&y={}&z={}&radius=10".format(*died_row["position"]))
+        _try(
+            bench.cluster.node,
+            died_on,
+            "/bag-test-near?x={}&y={}&z={}&radius=10".format(*died_row["position"]),
+        )
         if died_row
         else {}
     ) or {}
     gold = sum(
-        i.get("amount") or 0 for b in bags.get("bags") or [] for i in b.get("items") or [] if i.get("subtype") == "Gold"
+        i.get("amount") or 0
+        for b in bags.get("bags") or []
+        for i in b.get("items") or []
+        if i.get("subtype") == "Gold"
     )
     bench.record(f"{leg}-backpack", {"node": died_on, "bags": bags})
-    bench.check(f"{leg}: the {GOLD} gold ingots are in the backpack at the body", gold == GOLD, json.dumps(bags)[:300])
+    bench.check(
+        f"{leg}: the {GOLD} gold ingots are in the backpack at the body",
+        gold == GOLD,
+        json.dumps(bags)[:300],
+    )
     bench.check(
         f"{leg}: the registry orders neither the corpse nor the new body despawned",
         not orders,
@@ -148,7 +196,9 @@ def _corpse_kept(bench, corpse: int, leg: str) -> None:
     )
     bench.check(
         f"{leg}: the registry elects the living body",
-        any(i.get("CharacterEntityId") == body for i in registry.get("instances") or []),
+        any(
+            i.get("CharacterEntityId") == body for i in registry.get("instances") or []
+        ),
         json.dumps(registry.get("instances"))[:400],
     )
 
@@ -157,13 +207,30 @@ def p2_chr_corpse_kept(bench) -> None:
     """SE-2341: die and respawn on the same node; the corpse and its gold stay."""
     _join(bench)
     node, _ = _client_node(bench)
-    _require(bench, "SETUP: the living client is on a node's partition", node is not None)
+    _require(
+        bench, "SETUP: the living client is on a node's partition", node is not None
+    )
     body = _body(bench)
     _carry_gold(bench, node, body)
-    killed = _try(bench.cluster.node, node, f"/respawn-test-kill?userId={CLIENT_ID}", method="POST") or {}
-    _require(bench, f"SETUP: {node} killed the client's character", killed.get("killed") is True, json.dumps(killed))
+    killed = (
+        _try(
+            bench.cluster.node,
+            node,
+            f"/respawn-test-kill?userId={CLIENT_ID}",
+            method="POST",
+        )
+        or {}
+    )
+    _require(
+        bench,
+        f"SETUP: {node} killed the client's character",
+        killed.get("killed") is True,
+        json.dumps(killed),
+    )
     _corpse_kept(bench, body, "same-node")
-    bench.exercised(route=f"gold -> dies on {node} -> respawns on {node} -> corpse kept")
+    bench.exercised(
+        route=f"gold -> dies on {node} -> respawns on {node} -> corpse kept"
+    )
 
 
 def _suicide(api) -> float:
@@ -172,7 +239,9 @@ def _suicide(api) -> float:
         api.set_input_state(keys=["Back"], mode="enqueue")
         deadline = time.time() + 4
         while time.time() < deadline:
-            boxes = [b for b in api.list_screens() if "MessageBox" in str(b.get("type"))]
+            boxes = [
+                b for b in api.list_screens() if "MessageBox" in str(b.get("type"))
+            ]
             if boxes:
                 api.control_click(text="Yes", screen=boxes[-1]["index"])
                 return time.monotonic()
@@ -185,17 +254,23 @@ def p2_hnd_suicide_in_flight_corpse(bench) -> None:
     the death, and the corpse and its gold stay after the respawn."""
     _join(bench)
     source, partition = _client_node(bench)
-    _require(bench, "SETUP: the living client is on a node's partition", source is not None)
+    _require(
+        bench, "SETUP: the living client is on a node's partition", source is not None
+    )
     target = "node-2" if source == "node-1" else "node-1"
     body = _body(bench)
     _carry_gold(bench, source, body)
-    captured_before = len(_lines(bench, "gateway", rf"partition={partition} state=captured"))
+    captured_before = len(
+        _lines(bench, "gateway", rf"partition={partition} state=captured")
+    )
     result: dict = {}
 
     def handover():
         result["answer"] = _try(
             bench.cluster.post,
-            _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID),
+            _handover_url(
+                bench, partition, source=source, target=target, client=CLIENT_ID
+            ),
             timeout=120,
         )
 
@@ -203,7 +278,9 @@ def p2_hnd_suicide_in_flight_corpse(bench) -> None:
     worker = threading.Thread(target=handover, daemon=True)
     worker.start()
     captured = _poll(
-        lambda: len(_lines(bench, "gateway", rf"partition={partition} state=captured")) > captured_before or None,
+        lambda: len(_lines(bench, "gateway", rf"partition={partition} state=captured"))
+        > captured_before
+        or None,
         10,
         0.1,
     )
@@ -213,9 +290,15 @@ def p2_hnd_suicide_in_flight_corpse(bench) -> None:
     worker.join(120)
     bench.record("d2-handover", result)
     bench.check(
-        f"the handover {source} -> {target} committed", _owned_by(bench, partition, target), json.dumps(result)[:400]
+        f"the handover {source} -> {target} committed",
+        _owned_by(bench, partition, target),
+        json.dumps(result)[:400],
     )
-    node, row = _corpse(bench, body) if _poll(lambda: _corpse(bench, body)[0], 30, 0.5) else (None, None)
+    node, row = (
+        _corpse(bench, body)
+        if _poll(lambda: _corpse(bench, body)[0], 30, 0.5)
+        else (None, None)
+    )
     bench.check(
         f"{target} applied the death: the body it imported is dead there",
         node == target,
@@ -223,7 +306,8 @@ def p2_hnd_suicide_in_flight_corpse(bench) -> None:
     )
     _corpse_kept(bench, body, "in-flight")
     bench.exercised(
-        route=f"gold -> capture {source} -> suicide in the freeze -> dies on {target} -> respawns -> " "corpse kept"
+        route=f"gold -> capture {source} -> suicide in the freeze -> dies on {target} -> respawns -> "
+        "corpse kept"
     )
 
 

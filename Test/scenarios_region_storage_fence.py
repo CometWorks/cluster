@@ -78,7 +78,11 @@ def _bench(cluster, prefix: str, identity: str | None) -> dict:
     for name, median, p99, rate in re.findall(
         r"^(.+?)\s+median\s+([\d.]+) ms\s+p99\s+([\d.]+) ms.*?(\d+)/s", out, re.M
     ):
-        rows[name.strip()] = {"medianMs": float(median), "p99Ms": float(p99), "perSecond": int(rate)}
+        rows[name.strip()] = {
+            "medianMs": float(median),
+            "p99Ms": float(p99),
+            "perSecond": int(rate),
+        }
     return rows or {"error": out[-300:]}
 
 
@@ -106,40 +110,83 @@ def p2_region_storage_fence(bench) -> None:
     cluster.post("/automatic/pause")
 
     def store(node: str, **query) -> dict:
-        return _try(lambda: cluster.node(node, "/plugin-store?" + urllib.parse.urlencode(query), timeout=30), {}) or {}
+        return (
+            _try(
+                lambda: cluster.node(
+                    node, "/plugin-store?" + urllib.parse.urlencode(query), timeout=30
+                ),
+                {},
+            )
+            or {}
+        )
 
     def link():
         answer = cluster.get("/admin/v1/regions")
         rows = answer.get("data", answer).get("linkLoss") or []
         return next((row for row in rows if row.get("host") == host), {})
 
-    self_test = _try(lambda: cluster.node("node-1", "/self-test?section=storage-fence", timeout=60)) or {}
+    self_test = (
+        _try(
+            lambda: cluster.node(
+                "node-1", "/self-test?section=storage-fence", timeout=60
+            )
+        )
+        or {}
+    )
     bench.check(
         "node self-test storage-fence (the shared store identifies itself, and closes at a refused write or a fence)",
         self_test.get("ok") is True and self_test.get("ran") == ["storage-fence"],
         json.dumps(self_test)[:300],
     )
     wrote = store(REGION_NODE, op="put", key=KEY, text=BEFORE)
-    bench.check("node-2, a member, writes the record", wrote.get("code") == "Ok", json.dumps(wrote)[:300])
+    bench.check(
+        "node-2, a member, writes the record",
+        wrote.get("code") == "Ok",
+        json.dumps(wrote)[:300],
+    )
     stats0 = _storage_stats(cluster)
     epochs = {row["Node"]: row["Epoch"] for row in cluster.get("/registry/nodes")}
-    plugin_folder = sorted((cluster.config.root / "shared").glob(f"plugins/*/{KEY}"))[0].parents[2].name
+    plugin_folder = (
+        sorted((cluster.config.root / "shared").glob(f"plugins/*/{KEY}"))[0]
+        .parents[2]
+        .name
+    )
     direct_key = f"plugins/{plugin_folder}/{KEY}"
 
     # What the check costs, on the main host, where the service, the Registry and the disk are.
     # Without, with, without: the second run without shows how much two runs differ by themselves.
     unchecked = _bench(cluster, f"plugins/{plugin_folder}/bed/bench-unchecked", None)
-    checked = _bench(cluster, f"plugins/{plugin_folder}/bed/bench-checked", f"node-1:{epochs['node-1']}")
+    checked = _bench(
+        cluster,
+        f"plugins/{plugin_folder}/bed/bench-checked",
+        f"node-1:{epochs['node-1']}",
+    )
     again = _bench(cluster, f"plugins/{plugin_folder}/bed/bench-unchecked", None)
-    bench.record("check-cost", {"asNode1": checked, "asNoNode": unchecked, "asNoNodeAgain": again})
+    bench.record(
+        "check-cost",
+        {"asNode1": checked, "asNoNode": unchecked, "asNoNodeAgain": again},
+    )
     cost = {
-        name: (checked.get(name) or {}, unchecked.get(name) or {}, again.get(name) or {})
-        for name in ("put record 1.4 KB", "compare-and-set record", "upload blob 0.5 MB", "upload blob 34 MB")
+        name: (
+            checked.get(name) or {},
+            unchecked.get(name) or {},
+            again.get(name) or {},
+        )
+        for name in (
+            "put record 1.4 KB",
+            "compare-and-set record",
+            "upload blob 0.5 MB",
+            "upload blob 34 MB",
+        )
     }
     bench.check(
         "[INFO] writes with the Registry check / without / without again, median ms (p99 ms, per second): "
         + "; ".join(
-            f"{name} " + " / ".join(f"{r.get('medianMs')} ({r.get('p99Ms')}, {r.get('perSecond')}/s)" for r in rows)
+            f"{name} "
+            + " / ".join(
+                f"{r.get('medianMs')} ({r.get('p99Ms')}, {r.get('perSecond')}/s)"
+                for r in rows
+            )
             for name, rows in cost.items()
         ),
         "error" not in checked and "error" not in unchecked,
@@ -155,7 +202,8 @@ def p2_region_storage_fence(bench) -> None:
     ).read()
     bench.record("check-cost-in-turn", {"output": compared.splitlines()})
     bench.check(
-        "[INFO] record writes in turn: " + " | ".join(" ".join(line.split()) for line in compared.splitlines()),
+        "[INFO] record writes in turn: "
+        + " | ".join(" ".join(line.split()) for line in compared.splitlines()),
         compared.count("median") == 2,
         compared[-300:],
     )
@@ -168,7 +216,9 @@ def p2_region_storage_fence(bench) -> None:
         connection.request(
             "GET",
             f"/registry/nodes/member?node=node-1&epoch={epochs['node-1']}",
-            headers={"Authorization": "Bearer " + cluster.config.read_secret("join.token")},
+            headers={
+                "Authorization": "Bearer " + cluster.config.read_secret("join.token")
+            },
         )
         answer = connection.getresponse()
         answer.read()
@@ -188,16 +238,24 @@ def p2_region_storage_fence(bench) -> None:
     token = cluster.config.admin_token()
     calls = {}
     for node in ("node-1", REGION_NODE):
-        query = urllib.parse.urlencode({"op": "put", "key": f"bed/fence/swap-{node}.txt", "text": "during"})
-        calls[node] = f"curl -s -m 8 -H {shlex.quote('Authorization: Bearer ' + token)} " + shlex.quote(
-            f"http://{cluster.node_endpoint(node)}/cluster/plugin-store?{query}"
+        query = urllib.parse.urlencode(
+            {"op": "put", "key": f"bed/fence/swap-{node}.txt", "text": "during"}
+        )
+        calls[node] = (
+            f"curl -s -m 8 -H {shlex.quote('Authorization: Bearer ' + token)} "
+            + shlex.quote(
+                f"http://{cluster.node_endpoint(node)}/cluster/plugin-store?{query}"
+            )
         )
     during = {}
 
     def write_during(node: str) -> None:
         began = time.time()
         if node == REGION_NODE:
-            out = _try(lambda: multiregion.ssh(config, calls[node], timeout=20, check=False), "")
+            out = _try(
+                lambda: multiregion.ssh(config, calls[node], timeout=20, check=False),
+                "",
+            )
         else:
             out = os.popen(calls[node]).read()
         during[node] = {
@@ -205,7 +263,10 @@ def p2_region_storage_fence(bench) -> None:
             "s": round(time.time() - began, 2),
         }
 
-    writers = [threading.Thread(target=write_during, args=(node,), daemon=True) for node in calls]
+    writers = [
+        threading.Thread(target=write_during, args=(node,), daemon=True)
+        for node in calls
+    ]
     for pid in gateway:
         os.kill(pid, signal.SIGSTOP)
     stopped = time.time()
@@ -225,7 +286,9 @@ def p2_region_storage_fence(bench) -> None:
     bench.check(
         f"with the Gateway stopped for {away} s, node-1 and node-2 still write ({during.get('node-1', {}).get('s')} s and "
         f"{during.get(REGION_NODE, {}).get('s')} s; {graced} write(s) on the last verdict)",
-        len(gateway) >= 1 and all(row.get("code") == "Ok" for row in during.values()) and graced >= 2,
+        len(gateway) >= 1
+        and all(row.get("code") == "Ok" for row in during.values())
+        and graced >= 2,
         json.dumps({"gatewayPids": gateway, "during": during, "graced": graced}),
     )
     time.sleep(5)
@@ -236,7 +299,9 @@ def p2_region_storage_fence(bench) -> None:
     control = cluster.node_endpoint(REGION_NODE)
     token = cluster.config.admin_token()
     stop_file = f"/tmp/storage-fence-stop-{os.getpid()}"
-    url = f"http://{control}/cluster/plugin-store?" + urllib.parse.urlencode({"op": "put", "key": KEY})
+    url = f"http://{control}/cluster/plugin-store?" + urllib.parse.urlencode(
+        {"op": "put", "key": KEY}
+    )
     loop = (
         f"rm -f {stop_file}; n=0; end=$(( $(date +%s) + {WRITER_SECONDS} )); "
         f'while [ $(date +%s) -lt $end ] && [ ! -e {stop_file} ]; do n=$((n+1)); printf "%s " $(date +%s.%N); '
@@ -246,7 +311,13 @@ def p2_region_storage_fence(bench) -> None:
     output: list[str] = []
     writer = threading.Thread(
         target=lambda: output.append(
-            _try(lambda: multiregion.ssh(config, loop, timeout=WRITER_SECONDS + 60, check=False), "") or ""
+            _try(
+                lambda: multiregion.ssh(
+                    config, loop, timeout=WRITER_SECONDS + 60, check=False
+                ),
+                "",
+            )
+            or ""
         ),
         daemon=True,
     )
@@ -256,7 +327,11 @@ def p2_region_storage_fence(bench) -> None:
     writer.start()
     dead_at = None
     try:
-        wait_until(lambda: link().get("state") == "lost" or None, 30 + hold + 60, "the window to run out")
+        wait_until(
+            lambda: link().get("state") == "lost" or None,
+            30 + hold + 60,
+            "the window to run out",
+        )
         wait_until(
             lambda: _lines(
                 bench,
@@ -271,14 +346,23 @@ def p2_region_storage_fence(bench) -> None:
         dead_at = time.time()
         timings["deadAfterS"] = round(dead_at - started, 1)
         # The service's own check, without the race between node-2's reconnect and its heartbeat.
-        as_dead = _put_as(cluster, REGION_NODE, epochs[REGION_NODE], direct_key, "rolled-back-direct")
-        as_member = _put_as(cluster, "node-1", epochs["node-1"], direct_key + ".node-1", "from-node-1")
+        as_dead = _put_as(
+            cluster, REGION_NODE, epochs[REGION_NODE], direct_key, "rolled-back-direct"
+        )
+        as_member = _put_as(
+            cluster, "node-1", epochs["node-1"], direct_key + ".node-1", "from-node-1"
+        )
         time.sleep(5)
     finally:
         netem.cut(config, False)
         returned_at = time.time()
         timings["cutS"] = round(returned_at - started, 1)
-    fenced = _try(lambda: wait_until(lambda: _lines(bench, REGION_NODE, FENCE) or None, 120, "node-2 to fence"), None)
+    fenced = _try(
+        lambda: wait_until(
+            lambda: _lines(bench, REGION_NODE, FENCE) or None, 120, "node-2 to fence"
+        ),
+        None,
+    )
     timings["fencedAfterReturnS"] = round(time.time() - returned_at, 1)
     time.sleep(3)  # a write in flight at the fence has its answer by now
     multiregion.ssh(config, f"touch {stop_file}", check=False)
@@ -294,7 +378,11 @@ def p2_region_storage_fence(bench) -> None:
         code = (_try(lambda: json.loads(answer), {}) or {}).get("code") or "no answer"
         if at is None:
             continue
-        phase = "gap" if at >= returned_at else "dead" if dead_at and at >= dead_at else "cut"
+        phase = (
+            "gap"
+            if at >= returned_at
+            else "dead" if dead_at and at >= dead_at else "cut"
+        )
         codes[phase][code] = codes[phase].get(code, 0) + 1
         if code == "Ok" and phase != "cut":
             accepted.append(line[:200])
@@ -304,7 +392,9 @@ def p2_region_storage_fence(bench) -> None:
     stats = _storage_stats(cluster)
     refused = stats.get("fencedWrites", 0) - stats0.get("fencedWrites", 0)
     closed = _lines(bench, REGION_NODE, r"shared store closed, this node is fenced")
-    answered_in_gap = sum(count for code, count in codes["gap"].items() if code != "no answer")
+    answered_in_gap = sum(
+        count for code, count in codes["gap"].items() if code != "no answer"
+    )
     result = {
         "codes": codes,
         "accepted": accepted[:5],
@@ -345,7 +435,9 @@ def p2_region_storage_fence(bench) -> None:
         seen.get("text") == BEFORE and disk_text == BEFORE,
         json.dumps(result),
     )
-    bench.check("node-2's shared store closed at the fence", bool(closed), json.dumps(result))
+    bench.check(
+        "node-2's shared store closed at the fence", bool(closed), json.dumps(result)
+    )
     bench.exercised(**timings, writesAfterReturn=answered_in_gap, fencedWrites=refused)
 
 

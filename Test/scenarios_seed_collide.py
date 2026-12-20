@@ -31,9 +31,15 @@ from scenarios_core import _lines, _owners, _partitions
 from scenarios_fast import _poll, _spawn, _where
 from scenarios_seed_id import _registry_owners, _seed_ids
 
-BASE = 900_000.0          # m, far from every seed partition: each stray makes a layout of its own
-CLAIM_DELAY_MS = 90_000   # node-1 holds its startup claims this long after its seed saves loaded
-REHOME_S = 300            # the first registry probe after the claims, then the next membership pass
+BASE = (
+    900_000.0  # m, far from every seed partition: each stray makes a layout of its own
+)
+CLAIM_DELAY_MS = (
+    90_000  # node-1 holds its startup claims this long after its seed saves loaded
+)
+REHOME_S = (
+    300  # the first registry probe after the claims, then the next membership pass
+)
 
 
 def _collide(bench, node1_env: dict[str, str] | None = None) -> int | None:
@@ -41,17 +47,27 @@ def _collide(bench, node1_env: dict[str, str] | None = None) -> int | None:
     seed ids. Returns that id, or None."""
     env = bench.cluster.config.node_env_by_id
     env["node-2"] = {**env.get("node-2", {}), "CLUSTER_TEST_MINT_SEED_IDS": "1"}
-    env["node-1"] = {**env.get("node-1", {}), "CLUSTER_TEST_STARTUP_CLAIM_DELAY_MS": str(CLAIM_DELAY_MS),
-                     **(node1_env or {})}
+    env["node-1"] = {
+        **env.get("node-1", {}),
+        "CLUSTER_TEST_STARTUP_CLAIM_DELAY_MS": str(CLAIM_DELAY_MS),
+        **(node1_env or {}),
+    }
     bench.start_cluster(nodes=["wa-1", "node-2"])
-    bench.cluster.post("/automatic/pause")   # no balancing: every partition stays where it is made
+    bench.cluster.post(
+        "/automatic/pause"
+    )  # no balancing: every partition stays where it is made
     selftest = bench.cluster.node("node-2", "/self-test?section=fenced-id-collision")
-    bench.check("node self-test fenced-id-collision (kept, stale or collision by row, generations and census)",
-                selftest.get("ok") is True, json.dumps(selftest)[:300])
+    bench.check(
+        "node self-test fenced-id-collision (kept, stale or collision by row, generations and census)",
+        selftest.get("ok") is True,
+        json.dumps(selftest)[:300],
+    )
     slots = _seed_ids(bench)
     bench.record("seed-ids", slots)
     mine = set(slots.get(1) or [])
-    bench.check("the seed has partitions in slot 1 (node-1's)", bool(mine), json.dumps(slots))
+    bench.check(
+        "the seed has partitions in slot 1 (node-1's)", bool(mine), json.dumps(slots)
+    )
 
     bench.cluster.start_node("node-1")
     held = _poll(lambda: _lines(bench, "node-1", r"startup claims held") or None, 600)
@@ -64,13 +80,23 @@ def _collide(bench, node1_env: dict[str, str] | None = None) -> int | None:
 
         def claimed():
             _, partition, _ = _where(bench, stray)
-            return partition if partition is not None and _registry_owners(bench).get(partition) == "node-2" else None
+            return (
+                partition
+                if partition is not None
+                and _registry_owners(bench).get(partition) == "node-2"
+                else None
+            )
+
         partition = _poll(claimed, 30)
         bench.record(f"stray-{index}", {"grid": stray, "partition": partition})
         if partition in mine:
             collided = partition
             break
-    bench.check("a stray's layout on node-2 took a seed id of node-1", collided is not None, f"node-1 seed ids {sorted(mine)}")
+    bench.check(
+        "a stray's layout on node-2 took a seed id of node-1",
+        collided is not None,
+        f"node-1 seed ids {sorted(mine)}",
+    )
     return collided
 
 
@@ -86,9 +112,23 @@ def p3_seed_collide(bench) -> None:
 
     def refused():
         if not members:
-            row = next((p for p in _partitions(bench, "node-1") if p["id"] == collided), None) or {}
+            row = (
+                next(
+                    (p for p in _partitions(bench, "node-1") if p["id"] == collided),
+                    None,
+                )
+                or {}
+            )
             members.extend(m["id"] for m in row.get("members") or [])
-        return _lines(bench, "node-1", rf"startup partition fenced, waiting for recovery: {collided} ") or None
+        return (
+            _lines(
+                bench,
+                "node-1",
+                rf"startup partition fenced, waiting for recovery: {collided} ",
+            )
+            or None
+        )
+
     fenced = _poll(refused, CLAIM_DELAY_MS / 1000 + 120)
     bench.check(f"node-1's startup claim of seed {collided} is refused", bool(fenced))
     bench.record("fenced-seed", {"partition": collided, "members": members})
@@ -99,23 +139,49 @@ def p3_seed_collide(bench) -> None:
         if len(places) != 1:
             return None
         node, partition = next(iter(places))
-        return (node, partition) if node == "node-1" and partition not in (None, collided) \
-            and _registry_owners(bench).get(partition) == "node-1" else None
+        return (
+            (node, partition)
+            if node == "node-1"
+            and partition not in (None, collided)
+            and _registry_owners(bench).get(partition) == "node-1"
+            else None
+        )
+
     place = _poll(rehomed, REHOME_S) if members else None
     time.sleep(5)
-    purged = [line for line in _lines(bench, "node-1", rf"purged stale fenced partition: {collided} ")
-              if "(0 leftover" not in line]
-    bench.record("outcome", {"place": place, "where": [_where(bench, m)[:2] for m in members], "purged": purged[-3:],
-                             "rehomed": _lines(bench, "node-1", r"re-homed startup partition")[-3:]})
+    purged = [
+        line
+        for line in _lines(
+            bench, "node-1", rf"purged stale fenced partition: {collided} "
+        )
+        if "(0 leftover" not in line
+    ]
+    bench.record(
+        "outcome",
+        {
+            "place": place,
+            "where": [_where(bench, m)[:2] for m in members],
+            "purged": purged[-3:],
+            "rehomed": _lines(bench, "node-1", r"re-homed startup partition")[-3:],
+        },
+    )
     bench.check("no member of the seed was purged", not purged, "\n".join(purged[-2:]))
-    bench.check("the seed's members live on node-1 in one partition with a fresh id the registry gives to node-1",
-                place is not None, json.dumps([_where(bench, m)[:2] for m in members]))
+    bench.check(
+        "the seed's members live on node-1 in one partition with a fresh id the registry gives to node-1",
+        place is not None,
+        json.dumps([_where(bench, m)[:2] for m in members]),
+    )
     owners = {int(r["Partition"]): r.get("Node") for r in _owners(bench)}
-    bench.check(f"the registry still gives id {collided} to node-2's stray", owners.get(collided) == "node-2",
-                str(owners.get(collided)))
+    bench.check(
+        f"the registry still gives id {collided} to node-2's stray",
+        owners.get(collided) == "node-2",
+        str(owners.get(collided)),
+    )
 
 
-SERVING_DELAY_S = 400     # node-1's Serving held this long after its startup claims (the voxel catch-up)
+SERVING_DELAY_S = (
+    400  # node-1's Serving held this long after its startup claims (the voxel catch-up)
+)
 
 
 def p3_fenced_probe_early(bench) -> None:
@@ -126,21 +192,48 @@ def p3_fenced_probe_early(bench) -> None:
     collided = _collide(bench, node1)
     if collided is None:
         return
-    fenced = _poll(lambda: _lines(bench, "node-1", rf"startup partition fenced, waiting for recovery: {collided} ")
-                   or None, CLAIM_DELAY_MS / 1000 + 300)
+    fenced = _poll(
+        lambda: _lines(
+            bench,
+            "node-1",
+            rf"startup partition fenced, waiting for recovery: {collided} ",
+        )
+        or None,
+        CLAIM_DELAY_MS / 1000 + 300,
+    )
     bench.check(f"node-1's startup claim of seed {collided} is refused", bool(fenced))
     pattern = rf"startup-fenced partition id taken by another node's partition \(SE-1461\): {collided}\b"
     found = _poll(lambda: _lines(bench, "node-1", pattern) or None, 180)
-    serving = _lines(bench, "node-1", r"node Serving: startup claims and voxel catch-up done")
-    bench.record("outcome", {"red": red, "fenced": fenced and fenced[-1][-200:], "probe": found and found[-1][-200:],
-                             "serving": serving[-1:]})
-    bench.check("the startup-fenced probe found the collision while node-1 was not Serving yet",
-                bool(found) and not serving, f"probe {'found' if found else 'not found'} within 180 s of the refusal; "
-                                             f"Serving {'reported' if serving else 'not reported yet'}")
+    serving = _lines(
+        bench, "node-1", r"node Serving: startup claims and voxel catch-up done"
+    )
+    bench.record(
+        "outcome",
+        {
+            "red": red,
+            "fenced": fenced and fenced[-1][-200:],
+            "probe": found and found[-1][-200:],
+            "serving": serving[-1:],
+        },
+    )
+    bench.check(
+        "the startup-fenced probe found the collision while node-1 was not Serving yet",
+        bool(found) and not serving,
+        f"probe {'found' if found else 'not found'} within 180 s of the refusal; "
+        f"Serving {'reported' if serving else 'not reported yet'}",
+    )
     bench.exercised(partition=collided, red=red, servingDelaySeconds=SERVING_DELAY_S)
 
 
 SCENARIOS_SEED_COLLIDE = {
-    "P3-SEED-COLLIDE": (p3_seed_collide, "SE-1461: a seed whose id another node took keeps its content under a fresh id instead of being purged", "2"),
-    "P3-FENCED-PROBE-EARLY": (p3_fenced_probe_early, "SE-2411: the startup-fenced probe runs after the startup claims, not after a long voxel catch-up", "2"),
+    "P3-SEED-COLLIDE": (
+        p3_seed_collide,
+        "SE-1461: a seed whose id another node took keeps its content under a fresh id instead of being purged",
+        "2",
+    ),
+    "P3-FENCED-PROBE-EARLY": (
+        p3_fenced_probe_early,
+        "SE-2411: the startup-fenced probe runs after the startup claims, not after a long voxel catch-up",
+        "2",
+    ),
 }

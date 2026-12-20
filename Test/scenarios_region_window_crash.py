@@ -46,10 +46,16 @@ def _kill_gateway(bench) -> None:
     bench.check("the Gateway process is found", bool(pids), str(pids))
     for pid in pids:
         os.kill(pid, signal.SIGKILL)
-    wait_until(lambda: not cluster._pgrep(pattern) or None, 30, "the killed Gateway to exit")
+    wait_until(
+        lambda: not cluster._pgrep(pattern) or None, 30, "the killed Gateway to exit"
+    )
     cluster.restart_gateway()
     cluster.wait_node_log("gateway", "Gateway listening", timeout=120)
-    wait_until(lambda: _try(lambda: cluster.get("/registry/nodes")) or None, 60, "the restarted Registry to answer")
+    wait_until(
+        lambda: _try(lambda: cluster.get("/registry/nodes")) or None,
+        60,
+        "the restarted Registry to answer",
+    )
 
 
 def p2_region_window_crash(bench) -> None:
@@ -88,19 +94,33 @@ def p2_region_window_crash(bench) -> None:
         started = time.time()
         netem.cut(config, True)
         cut = True
-        held = wait_until(lambda: link() if link().get("state") == "held" else None, 60, "the window to open")
+        held = wait_until(
+            lambda: link() if link().get("state") == "held" else None,
+            60,
+            "the window to open",
+        )
         opened = held.get("openedAt")
         time.sleep(3)  # well inside the hour's flush interval
         _kill_gateway(bench)
         restarted = time.time() - started
         after = (
-            _try(lambda: wait_until(lambda: link() if link().get("state") else None, 30, "the window row"), {}) or {}
+            _try(
+                lambda: wait_until(
+                    lambda: link() if link().get("state") else None,
+                    30,
+                    "the window row",
+                ),
+                {},
+            )
+            or {}
         )
         cluster.node("wa-1", "/accounting-clock-hold?ms=0", "POST")
         lost = (
             _try(
                 lambda: wait_until(
-                    lambda: link() if link().get("state") == "lost" else None, hold + 120, "the window to run out"
+                    lambda: link() if link().get("state") == "lost" else None,
+                    hold + 120,
+                    "the window to run out",
                 ),
                 {},
             )
@@ -120,12 +140,16 @@ def p2_region_window_crash(bench) -> None:
         bench.record("window-crash", result)
         bench.check(
             "the window is held after the Gateway crash, with the time it opened before",
-            after.get("state") == "held" and opened is not None and after.get("openedAt") == opened,
+            after.get("state") == "held"
+            and opened is not None
+            and after.get("openedAt") == opened,
             json.dumps(result),
         )
         bench.check(
             f"the window ran out once, about {hold} s after it opened, not a window after the restart",
-            lost.get("state") == "lost" and opened is not None and lost.get("openedAt") == opened,
+            lost.get("state") == "lost"
+            and opened is not None
+            and lost.get("openedAt") == opened,
             json.dumps(result),
         )
         bench.exercised(restartedAfterS=round(restarted, 1), lostAfterS=lost_after)

@@ -30,7 +30,14 @@ from scenarios_wa_ops import _poll
 from scenarios_player import toolbar_slots
 
 SUBSYSTEM = "player-profiles"
-LOAD = {"count": 227, "cameras": 19, "heavy": 5, "heavyCameras": 200, "slots": 9, "churnSeconds": 6}
+LOAD = {
+    "count": 227,
+    "cameras": 19,
+    "heavy": 5,
+    "heavyCameras": 200,
+    "slots": 9,
+    "churnSeconds": 6,
+}
 MEASURE_SECONDS = 120
 RETENTION_SECONDS = 30
 MAX_CAMERAS = 32
@@ -44,20 +51,27 @@ def _profiles(bench, node: str) -> dict:
 
 
 def _shape(profiles: dict) -> dict:
-    return {k: (p["toolbarBytes"], p["toolbarItems"], p["cameras"]) for k, p in profiles.items()}
+    return {
+        k: (p["toolbarBytes"], p["toolbarItems"], p["cameras"])
+        for k, p in profiles.items()
+    }
 
 
 def _host(bench) -> str:
     for node in ("node-1", "node-2"):
         _, status = _profiles(bench, node)
-        if any(key.startswith(f"{CLIENT_ID}:") for key in status.get("reconciled") or []):
+        if any(
+            key.startswith(f"{CLIENT_ID}:") for key in status.get("reconciled") or []
+        ):
             return node
     raise ClusterError("no regular node hosts the client")
 
 
 def _state(bench) -> tuple[int, int]:
     state = bench.cluster.node("wa-1", "/global-state")
-    row = next((s for s in state.get("subsystems") or [] if s["subsystem"] == SUBSYSTEM), None)
+    row = next(
+        (s for s in state.get("subsystems") or [] if s["subsystem"] == SUBSYSTEM), None
+    )
     return (row["sequence"], len(row.get("payload") or "")) if row else (0, 0)
 
 
@@ -85,7 +99,9 @@ def _measure(bench, seconds: float) -> dict:
         "bytesMedian": int(statistics.median(sizes)) if sizes else 0,
         "bytesMax": max(sizes, default=0),
         # Missed samples are counted at the median size.
-        "bytesPerMinute": int((sum(sizes) + missed * (statistics.median(sizes) if sizes else 0)) / minutes),
+        "bytesPerMinute": int(
+            (sum(sizes) + missed * (statistics.median(sizes) if sizes else 0)) / minutes
+        ),
     }
 
 
@@ -98,7 +114,9 @@ def p3_plr_03(bench) -> None:
         record["host"] = host
 
         query = "&".join(f"{k}={v}" for k, v in {**LOAD, "seconds": 3600}.items())
-        record["load"] = bench.cluster.node("wa-1", "/player-profile-test-load?" + query, "POST")
+        record["load"] = bench.cluster.node(
+            "wa-1", "/player-profile-test-load?" + query, "POST"
+        )
         time.sleep(15)
         record["recordPlayers"] = len(_profiles(bench, "wa-1")[0])
 
@@ -117,12 +135,22 @@ def p3_plr_03(bench) -> None:
         def same() -> dict | None:
             a, _ = _profiles(bench, "wa-1")
             b, _ = _profiles(bench, other)
-            diff = {k: (v, _shape(b).get(k)) for k, v in _shape(a).items() if _shape(b).get(k) != v}
-            return {"players": len(a), "nodePlayers": len(b)} if not diff and len(a) == len(b) else None
+            diff = {
+                k: (v, _shape(b).get(k))
+                for k, v in _shape(a).items()
+                if _shape(b).get(k) != v
+            }
+            return (
+                {"players": len(a), "nodePlayers": len(b)}
+                if not diff and len(a) == len(b)
+                else None
+            )
 
         agreed = _poll(same, 60, interval=2)
         record["replicaAgrees"] = agreed
-        bench.check(f"{other} holds the WA's record, player by player", agreed is not None)
+        bench.check(
+            f"{other} holds the WA's record, player by player", agreed is not None
+        )
 
         # 3. a toolbar edit reaches the other node
         api.set_toolbar_slot(MARK_SLOT, MARK)
@@ -133,27 +161,44 @@ def p3_plr_03(bench) -> None:
             b, _ = _profiles(bench, other)
             if player not in a or player not in b or a[player]["toolbarItems"] == 0:
                 return None
-            return a[player] if a[player]["toolbarBytes"] == b[player]["toolbarBytes"] else None
+            return (
+                a[player]
+                if a[player]["toolbarBytes"] == b[player]["toolbarBytes"]
+                else None
+            )
 
         before = _profiles(bench, "wa-1")[0].get(player, {}).get("toolbarBytes")
-        reached = _poll(lambda: (r := toolbar_reached()) and r["toolbarBytes"] != before and r, 30)
+        reached = _poll(
+            lambda: (r := toolbar_reached()) and r["toolbarBytes"] != before and r, 30
+        )
         record["toolbarEdit"] = {"before": before, "reached": reached}
-        bench.check(f"a toolbar edit reaches {other}'s copy of the record", bool(reached))
+        bench.check(
+            f"a toolbar edit reaches {other}'s copy of the record", bool(reached)
+        )
 
         # 4. cameras of gone entities expire, also after a relog seeds them into the node's session
         # Only now: a 30 s retention refreshes the stamps every 7 s, which the broadcasts above would have counted.
         try:
             record["config"] = bench.cluster.handover_config(
-                {"profiles.cameraRetentionSeconds": str(RETENTION_SECONDS), "profiles.maxCameras": str(MAX_CAMERAS)}
+                {
+                    "profiles.cameraRetentionSeconds": str(RETENTION_SECONDS),
+                    "profiles.maxCameras": str(MAX_CAMERAS),
+                }
             )
-        except Exception as error:  # noqa: BLE001 - a build from before SE-1870 has no such keys
+        except (
+            Exception
+        ) as error:  # noqa: BLE001 - a build from before SE-1870 has no such keys
             record["config"] = {"error": str(error)[:300]}
         record["fakeCameras"] = bench.cluster.node(
-            "wa-1", f"/player-profile-test-cameras?steamId={CLIENT_ID}&serialId=0&count={FAKE_CAMERAS}", "POST"
+            "wa-1",
+            f"/player-profile-test-cameras?steamId={CLIENT_ID}&serialId=0&count={FAKE_CAMERAS}",
+            "POST",
         )
         try:
             api.exit_game(force=True)
-        except Exception as error:  # noqa: BLE001 - the client may close before it answers
+        except (
+            Exception
+        ) as error:  # noqa: BLE001 - the client may close before it answers
             record["exit"] = str(error)[:200]
         time.sleep(10)
         bench.kill_client(CLIENT_ID)
@@ -168,7 +213,11 @@ def p3_plr_03(bench) -> None:
         )
         started = time.time()
         expired = _poll(
-            lambda: (c := _profiles(bench, "wa-1")[0].get(player, {}).get("cameras", 999)) < 10 and {"cameras": c},
+            lambda: (
+                c := _profiles(bench, "wa-1")[0].get(player, {}).get("cameras", 999)
+            )
+            < 10
+            and {"cameras": c},
             RETENTION_SECONDS + 150,
             interval=5,
         )
@@ -184,14 +233,25 @@ def p3_plr_03(bench) -> None:
         )
 
         # 5. the cap
-        most = max((p["cameras"] for p in _profiles(bench, "wa-1")[0].values()), default=0)
+        most = max(
+            (p["cameras"] for p in _profiles(bench, "wa-1")[0].values()), default=0
+        )
         record["mostCameras"] = most
-        bench.check(f"no player keeps more than {MAX_CAMERAS} cameras (most: {most})", most <= MAX_CAMERAS)
-        bench.exercised(route="live-sized profile record on the WA, client relog, fake cameras")
+        bench.check(
+            f"no player keeps more than {MAX_CAMERAS} cameras (most: {most})",
+            most <= MAX_CAMERAS,
+        )
+        bench.exercised(
+            route="live-sized profile record on the WA, client relog, fake cameras"
+        )
     finally:
         try:
-            bench.cluster.node("wa-1", "/player-profile-test-load?count=0&cameras=0&heavy=0&heavyCameras=0"
-                               "&slots=0&churnSeconds=0&seconds=0", "POST")
+            bench.cluster.node(
+                "wa-1",
+                "/player-profile-test-load?count=0&cameras=0&heavy=0&heavyCameras=0"
+                "&slots=0&churnSeconds=0&seconds=0",
+                "POST",
+            )
         except Exception:  # noqa: BLE001
             pass
         bench.record("player-profiles", record)

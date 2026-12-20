@@ -64,7 +64,14 @@ def _newest(bench, partition: int) -> tuple[int, int]:
 
 
 def _row(bench, partition: int) -> dict | None:
-    return next((row for row in bench.cluster.get("/registry/partitions") if int(row["Partition"]) == partition), None)
+    return next(
+        (
+            row
+            for row in bench.cluster.get("/registry/partitions")
+            if int(row["Partition"]) == partition
+        ),
+        None,
+    )
 
 
 def _capture(bench, node: str, partition: int) -> tuple[int, int]:
@@ -90,13 +97,19 @@ def _stop(bench, label: str) -> bool:
 
 def p2_stop_reaped_seed(bench) -> None:
     bench.start_cluster(nodes=STARTED)
-    source, partition, grid = wait_until(lambda: _find_grid(bench, SEED_GRID), 120, f"the seeded grid '{SEED_GRID}'")
+    source, partition, grid = wait_until(
+        lambda: _find_grid(bench, SEED_GRID), 120, f"the seeded grid '{SEED_GRID}'"
+    )
 
     # Past the seed's generation, as a partition is after any handover or restart.
     target = REGULAR[1 - REGULAR.index(source)]
-    bench.cluster.post(_handover_url(bench, partition, clientless=True, source=source, target=target))
+    bench.cluster.post(
+        _handover_url(bench, partition, clientless=True, source=source, target=target)
+    )
     wait_until(
-        lambda: (lambda found: found if found and found[0] == target else None)(_find_grid(bench, SEED_GRID)),
+        lambda: (lambda found: found if found and found[0] == target else None)(
+            _find_grid(bench, SEED_GRID)
+        ),
         120,
         "the handover of the seeded grid",
     )
@@ -105,7 +118,10 @@ def p2_stop_reaped_seed(bench) -> None:
         _capture(bench, target, partition)
     newest = _newest(bench, partition)
     _require(
-        bench, "setup: the partition's newest saves are above the seed's generation", newest[0] > 1, json.dumps(newest)
+        bench,
+        "setup: the partition's newest saves are above the seed's generation",
+        newest[0] > 1,
+        json.dumps(newest),
     )
 
     query = urllib.parse.urlencode({"entityId": grid, "name": SEED_GRID})
@@ -114,16 +130,32 @@ def p2_stop_reaped_seed(bench) -> None:
     def deleted():
         # On the node holding it now: the balancer may have moved it on.
         found = _find_grid(bench, SEED_GRID)
-        answers.append(bench.cluster.node(found[0], f"/grid-delete?{query}", "POST") if found else {"found": None})
+        answers.append(
+            bench.cluster.node(found[0], f"/grid-delete?{query}", "POST")
+            if found
+            else {"found": None}
+        )
         return answers[-1].get("deleted")
 
     try:
-        wait_until(deleted, IMPORT_GRACE_TIMEOUT, "the delete, refused during the import grace", interval=5)
+        wait_until(
+            deleted,
+            IMPORT_GRACE_TIMEOUT,
+            "the delete, refused during the import grace",
+            interval=5,
+        )
     finally:
         bench.record("grid-delete-answers", answers)
-    wait_until(lambda: _row(bench, partition) is None, 180, "the emptied partition's row reaped")
+    wait_until(
+        lambda: _row(bench, partition) is None,
+        180,
+        "the emptied partition's row reaped",
+    )
     bench.check("setup: the emptied partition is reaped", True)
-    bench.record("reaped", {"partition": partition, "grid": grid, "newest": _newest(bench, partition)})
+    bench.record(
+        "reaped",
+        {"partition": partition, "grid": grid, "newest": _newest(bench, partition)},
+    )
 
     _stop(bench, "the stop before the warm start is clean")
     bench.cluster.start(STARTED)
@@ -131,9 +163,20 @@ def p2_stop_reaped_seed(bench) -> None:
 
     found = _find_grid(bench, SEED_GRID)
     row = _row(bench, partition)
-    bench.record("after-warm-start", {"found": found, "row": row, "newest": _newest(bench, partition)})
-    bench.check("the deleted grid stays deleted across the warm start", found is None, json.dumps(found))
-    bench.check("the reaped partition gets no row from its world seed", row is None, json.dumps(row))
+    bench.record(
+        "after-warm-start",
+        {"found": found, "row": row, "newest": _newest(bench, partition)},
+    )
+    bench.check(
+        "the deleted grid stays deleted across the warm start",
+        found is None,
+        json.dumps(found),
+    )
+    bench.check(
+        "the reaped partition gets no row from its world seed",
+        row is None,
+        json.dumps(row),
+    )
 
     # What the hang needed: a catalogue GC round after the start, and a periodic capture of what it collected.
     # The round only logs when it marks something, and with the fix there is nothing to mark, so this one waits it out.
@@ -142,25 +185,41 @@ def p2_stop_reaped_seed(bench) -> None:
         # Only a resurrected partition has a next save to refuse. It sorts below the reaped saves, so _newest cannot see it.
         def answered():
             try:
-                bench.cluster.node(found[0], f"/save-capture?partition={partition}", "POST")
+                bench.cluster.node(
+                    found[0], f"/save-capture?partition={partition}", "POST"
+                )
             except (ClusterError, urllib.error.URLError):
                 pass
             return _lines(bench, "gateway", r"sequence is fenced|skips the sequence")
 
         try:
-            wait_until(answered, 90, "the resurrected partition's next save", interval=5)
+            wait_until(
+                answered, 90, "the resurrected partition's next save", interval=5
+            )
         except ClusterError:
             pass
     refused = _lines(bench, "gateway", r"sequence is fenced")
-    bench.check("no save of the warm start is refused", not refused, "; ".join(refused)[:400])
+    bench.check(
+        "no save of the warm start is refused", not refused, "; ".join(refused)[:400]
+    )
     skipped = _lines(bench, "gateway", r"skips the sequence")
-    bench.check("no save skips a sequence: this registry lost nothing", not skipped, "; ".join(skipped)[:400])
+    bench.check(
+        "no save skips a sequence: this registry lost nothing",
+        not skipped,
+        "; ".join(skipped)[:400],
+    )
 
     _stop(bench, "the stop after the warm start is clean")
     closed = _lines(bench, "gateway", r"nodes not Empty")
-    bench.check("the stop never ended waiting on a Closed node", not closed, "; ".join(closed)[:400])
+    bench.check(
+        "the stop never ended waiting on a Closed node",
+        not closed,
+        "; ".join(closed)[:400],
+    )
     bench.exercised(
-        partition=partition, grid=grid, route="seed -> handover -> delete -> reap -> warm start -> GC -> stop"
+        partition=partition,
+        grid=grid,
+        route="seed -> handover -> delete -> reap -> warm start -> GC -> stop",
     )
 
 
@@ -169,7 +228,9 @@ p2_stop_reaped_seed.regular_nodes = 2
 
 def p2_stop_refused_final(bench) -> None:
     bench.start_cluster(nodes=STARTED)
-    source, partition, grid = wait_until(lambda: _find_grid(bench, SEED_GRID), 120, f"'{SEED_GRID}' in a partition")
+    source, partition, grid = wait_until(
+        lambda: _find_grid(bench, SEED_GRID), 120, f"'{SEED_GRID}' in a partition"
+    )
 
     # Right after a save, so no periodic capture learns of the row before the Final runs into it.
     generation, sequence = _capture(bench, source, partition)
@@ -200,7 +261,11 @@ def p2_stop_refused_final(bench) -> None:
     _stop(bench, "the stop after the refused Final is clean")
 
     refusals = _lines(bench, source, rf"save registration fenced: {partition}\b")
-    bench.check("the registry refused the drain's Final", bool(refusals), "the Final never ran into the row")
+    bench.check(
+        "the registry refused the drain's Final",
+        bool(refusals),
+        "the Final never ran into the row",
+    )
     finals = _lines(
         bench,
         source,
@@ -212,12 +277,28 @@ def p2_stop_refused_final(bench) -> None:
         any(number > ahead for number in accepted),
         f"ahead={ahead} finals={accepted}",
     )
-    unloaded = _lines(bench, source, rf"drain final registered and partition unloaded: {partition}\b")
+    unloaded = _lines(
+        bench, source, rf"drain final registered and partition unloaded: {partition}\b"
+    )
     bench.check("its members were unloaded after the accepted Final", bool(unloaded))
-    bench.check("the node went Empty", bool(_lines(bench, source, r"drain finals registered; node Empty")))
+    bench.check(
+        "the node went Empty",
+        bool(_lines(bench, source, r"drain finals registered; node Empty")),
+    )
     closed = _lines(bench, "gateway", r"nodes not Empty")
-    bench.check("the stop never ended waiting on a Closed node", not closed, "; ".join(closed)[:400])
-    bench.exercised(partition=partition, source=source, grid=grid, ahead=ahead, finals=accepted, refusals=len(refusals))
+    bench.check(
+        "the stop never ended waiting on a Closed node",
+        not closed,
+        "; ".join(closed)[:400],
+    )
+    bench.exercised(
+        partition=partition,
+        source=source,
+        grid=grid,
+        ahead=ahead,
+        finals=accepted,
+        refusals=len(refusals),
+    )
 
 
 p2_stop_refused_final.regular_nodes = 2

@@ -24,6 +24,7 @@ convergence checks pass on both).
 Knobs (environment): ``SE1946_RADIUS`` (the spawn's radius, which is the vanilla asteroid size: the storage is the
 next power of two, default 100), ``SE1946_PASSES`` (default 40).
 """
+
 from __future__ import annotations
 
 import json
@@ -41,7 +42,9 @@ ORIGIN = 2_000_000
 RADIUS = int(os.environ.get("SE1946_RADIUS", "100"))
 PASSES = int(os.environ.get("SE1946_PASSES", "40"))
 CUBE = 32
-EDGE = int(os.environ.get("SE1946_EDGE", "0"))  # first cube's offset from the storage corner
+EDGE = int(
+    os.environ.get("SE1946_EDGE", "0")
+)  # first cube's offset from the storage corner
 STEP = 40  # 8 voxels between cubes: 3 per axis in a 128^3 storage
 WRITERS = 4
 CATCH_UP_TIMEOUT = 1200
@@ -74,7 +77,11 @@ def _query(storage: str, cube: tuple[int, int, int]) -> str:
 
 
 def _hash(bench, name: str, storage: str, cube) -> str | None:
-    return _try(lambda: _node(bench, name, f"/voxel-range-hash?{_query(storage, cube)}").get("hash"))
+    return _try(
+        lambda: _node(bench, name, f"/voxel-range-hash?{_query(storage, cube)}").get(
+            "hash"
+        )
+    )
 
 
 def _log(bench) -> list[str]:
@@ -84,7 +91,9 @@ def _log(bench) -> list[str]:
 
 
 def _applied(bench, storage: str) -> int:
-    status = _try(lambda: _node(bench, NODE, "/voxel-journal-status", timeout=10), {}) or {}
+    status = (
+        _try(lambda: _node(bench, NODE, "/voxel-journal-status", timeout=10), {}) or {}
+    )
     return int((status.get("applied") or {}).get(storage, 0))
 
 
@@ -106,8 +115,14 @@ def _frames(lines: list[str]) -> list[dict]:
             stamp = _stamp(line)
             if stamp is None:
                 continue
-            frames.append({"ms": float(match.group(1)), "ageMs": int(match.group(2)), "epoch": round(stamp, 3),
-                           "journalMs": float(journal.group(1)) if journal else None})
+            frames.append(
+                {
+                    "ms": float(match.group(1)),
+                    "ageMs": int(match.group(2)),
+                    "epoch": round(stamp, 3),
+                    "journalMs": float(journal.group(1)) if journal else None,
+                }
+            )
     return frames
 
 
@@ -130,38 +145,82 @@ def _replay(bench, leg: str, storage: str, tail: int, cubes: list, want: dict) -
     end = samples[-1][0]
     lines = _log(bench)
     done = next((match for match in map(DONE.search, lines) if match), None)
-    materialized = next((index for index, line in enumerate(lines) if f"asteroid materialized name={storage}" in line), 0)
+    materialized = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if f"asteroid materialized name={storage}" in line
+        ),
+        0,
+    )
     stamp = _stamp(lines[materialized]) if lines else None
     before, after = _frames(lines[:materialized]), _frames(lines[materialized:])
     # A hitch is logged when its frame ends, so the materializing frame is the first one after the line, if that one
     # began before the line's stamp. Since SE-1952 the line is stamped and the frame is usually under 20 ms: then no
     # hitch is that frame. An unstamped line (before SE-1952) is always followed by its 3 s frame.
     first = after[0] if after else None
-    materialize = first if first and (stamp is None or first["epoch"] - first["ms"] / 1000 <= stamp + 0.002) else None
-    frames = [frame for frame in (after[1:] if materialize else after) if frame["epoch"] <= end + 1]
+    materialize = (
+        first
+        if first
+        and (stamp is None or first["epoch"] - first["ms"] / 1000 <= stamp + 0.002)
+        else None
+    )
+    frames = [
+        frame
+        for frame in (after[1:] if materialize else after)
+        if frame["epoch"] <= end + 1
+    ]
     begin = materialize["epoch"] if materialize else stamp or restarted
     startup = before + ([materialize] if materialize else [])
     bench.cluster.wait_ready(nodes=[NODE], serving=True)
     seen = {}
 
     def converged():
-        seen.update({cube: _hash(bench, NODE, storage, cube) for cube in cubes if seen.get(cube) != want[cube]})
+        seen.update(
+            {
+                cube: _hash(bench, NODE, storage, cube)
+                for cube in cubes
+                if seen.get(cube) != want[cube]
+            }
+        )
         return all(seen[cube] == want[cube] for cube in cubes)
 
-    same = _try(lambda: wait_until(converged, 120, f"{leg}: {NODE} converged", interval=2), False)
+    same = _try(
+        lambda: wait_until(converged, 120, f"{leg}: {NODE} converged", interval=2),
+        False,
+    )
     slow = [frame["ms"] for frame in frames if frame["ms"] >= SLOW_MS]
     result = {
-        "leg": leg, "restartToAppliedS": round(end - restarted, 1), "catchUpS": round(end - begin, 1),
+        "leg": leg,
+        "restartToAppliedS": round(end - restarted, 1),
+        "catchUpS": round(end - begin, 1),
         "catchUpDone": done.group(0) if done else None,
-        "materializeFrameMs": materialize["ms"] if materialize else 0.0, "startupFrames20ms": len(startup), "startupMaxFrameMs": max((frame["ms"] for frame in startup), default=0.0),
+        "materializeFrameMs": materialize["ms"] if materialize else 0.0,
+        "startupFrames20ms": len(startup),
+        "startupMaxFrameMs": max((frame["ms"] for frame in startup), default=0.0),
         "converged": bool(same),
         "diverged": [list(cube) for cube in cubes if seen.get(cube) != want[cube]][:10],
-        "frames20ms": len(frames), "frames100ms": len(slow), "slowMsTotal": round(sum(slow)),
+        "frames20ms": len(frames),
+        "frames100ms": len(slow),
+        "slowMsTotal": round(sum(slow)),
         "maxFrameMs": max((frame["ms"] for frame in frames), default=0.0),
-        "maxJournalMs": max((frame["journalMs"] or 0.0 for frame in frames), default=0.0),
-        "summaries": [line for line in _log(bench) if "voxel_journal catch_up " in line][-3:],
+        "maxJournalMs": max(
+            (frame["journalMs"] or 0.0 for frame in frames), default=0.0
+        ),
+        "summaries": [
+            line for line in _log(bench) if "voxel_journal catch_up " in line
+        ][-3:],
     }
-    bench.record(f"replay-{leg}", {**result, "begin": begin, "end": end, "samples": samples, "frames": before + after})
+    bench.record(
+        f"replay-{leg}",
+        {
+            **result,
+            "begin": begin,
+            "end": end,
+            "samples": samples,
+            "frames": before + after,
+        },
+    )
     return result
 
 
@@ -170,18 +229,39 @@ def p2_vox_catchup(bench) -> None:
     bench.cluster.post("/automatic/pause")
     hitches = {"hitch.thresholdMs": "20", "hitch.logThresholdMs": "20"}
     # Awake while it writes: a dormant node-1 runs one frame per 250 ms, and each write waits for one.
-    bench.record("config", bench.cluster.handover_config({**hitches, "dormant.enabled": "false"}))
-    storage = _node(bench, "wa-1", f"/voxel-test-spawn-asteroid?x={ORIGIN}&y={ORIGIN}&z={ORIGIN}"
-                                   f"&radius={RADIUS}&seed=19", "POST")["name"]
-    held = _try(lambda: wait_until(lambda: _try(lambda: _node(bench, NODE, f"/voxel-test-dump?storage={storage}"
-                                                                    "&x=0&y=0&z=0&mx=0&my=0&mz=0")),
-                                   180, "asteroid on node-1"))
+    bench.record(
+        "config", bench.cluster.handover_config({**hitches, "dormant.enabled": "false"})
+    )
+    storage = _node(
+        bench,
+        "wa-1",
+        f"/voxel-test-spawn-asteroid?x={ORIGIN}&y={ORIGIN}&z={ORIGIN}"
+        f"&radius={RADIUS}&seed=19",
+        "POST",
+    )["name"]
+    held = _try(
+        lambda: wait_until(
+            lambda: _try(
+                lambda: _node(
+                    bench,
+                    NODE,
+                    f"/voxel-test-dump?storage={storage}" "&x=0&y=0&z=0&mx=0&my=0&mz=0",
+                )
+            ),
+            180,
+            "asteroid on node-1",
+        )
+    )
     _require(bench, f"setup: {NODE} holds the dispatched asteroid {storage}", held)
     # SE-1950: every cube inside the storage. A write past its edge is refused; before that it was dropped, and
     # the cubes there matched as empty voxels.
     per_axis = max(1, (held["size"] - CUBE - EDGE) // STEP + 1)
-    cubes = [(EDGE + x * STEP, EDGE + y * STEP, EDGE + z * STEP)
-             for x in range(per_axis) for y in range(per_axis) for z in range(per_axis)]
+    cubes = [
+        (EDGE + x * STEP, EDGE + y * STEP, EDGE + z * STEP)
+        for x in range(per_axis)
+        for y in range(per_axis)
+        for z in range(per_axis)
+    ]
 
     want = {}
     with ThreadPoolExecutor(WRITERS) as pool:
@@ -189,11 +269,18 @@ def p2_vox_catchup(bench) -> None:
             content, material = 40 + (index * 37) % 200, 1 + index % 5
 
             def write(cube):
-                return _node(bench, NODE, f"/voxel-test-write?{_query(storage, cube)}"
-                                          f"&content={content}&material={material}", "POST")["hash"]
+                return _node(
+                    bench,
+                    NODE,
+                    f"/voxel-test-write?{_query(storage, cube)}"
+                    f"&content={content}&material={material}",
+                    "POST",
+                )["hash"]
 
             want.update(zip(cubes, pool.map(write, cubes)))
-            time.sleep(1.5)  # the pass's dirty ranges settle and publish before the same cubes are written again
+            time.sleep(
+                1.5
+            )  # the pass's dirty ranges settle and publish before the same cubes are written again
 
     # The fresh node must end where the WA is, and the WA where node-1's last write left each cube (SE-1950).
     def settled():
@@ -206,14 +293,30 @@ def p2_vox_catchup(bench) -> None:
         return second if first == second and None not in second.values() else None
 
     wa = _try(lambda: wait_until(settled, 300, "the WA's copy settles", interval=5))
-    _require(bench, "setup: node-1's journal reached the WA and the WA's copy is stable", wa)
-    journal = _node(bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=120)
+    _require(
+        bench, "setup: node-1's journal reached the WA and the WA's copy is stable", wa
+    )
+    journal = _node(
+        bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=120
+    )
     entries, tail = len(journal), max((row["sequence"] for row in journal), default=0)
     differ = [list(cube) for cube in cubes if wa[cube] != want[cube]]
-    bench.record("journal", {"entries": entries, "tail": tail, "cubes": len(cubes), "writes": len(cubes) * PASSES,
-                             "originDiffers": differ})
-    bench.check(f"setup: {entries} journal entries from {len(cubes) * PASSES} writes; "
-                f"{len(differ)} of {len(cubes)} cubes on the WA differ from node-1's last write", not differ, json.dumps(differ)[:1500])
+    bench.record(
+        "journal",
+        {
+            "entries": entries,
+            "tail": tail,
+            "cubes": len(cubes),
+            "writes": len(cubes) * PASSES,
+            "originDiffers": differ,
+        },
+    )
+    bench.check(
+        f"setup: {entries} journal entries from {len(cubes) * PASSES} writes; "
+        f"{len(differ)} of {len(cubes)} cubes on the WA differ from node-1's last write",
+        not differ,
+        json.dumps(differ)[:1500],
+    )
     want = wa
 
     bench.cluster.handover_config({**hitches, "dormant.enabled": "true"})
@@ -223,22 +326,59 @@ def p2_vox_catchup(bench) -> None:
 
     for leg in (dormant, awake):
         name = leg["leg"]
-        bench.check(f"[INFO] {name}: the fresh node applied the WA's tail {tail} in {leg['catchUpS']:.1f} s, "
-                    f"{leg['restartToAppliedS']:.1f} s after its restart",
-                    True, json.dumps(leg)[:1500])
-        bench.check(f"{name}: every cube on the fresh node matches the WA", leg["converged"], json.dumps(leg["diverged"]))
-        bench.check(f"{name}: the frame that materialized the asteroid stayed under {SLOW_MS} ms "
-                    f"({leg['materializeFrameMs']:.1f} ms; 0 is under the 20 ms hitch threshold)",
-                    leg["materializeFrameMs"] < SLOW_MS, json.dumps(leg)[:1500])
-        bench.check(f"{name}: no start-up frame reached {STARTUP_SLOW_MS} ms (max {leg['startupMaxFrameMs']:.1f} ms)",
-                    leg["startupMaxFrameMs"] < STARTUP_SLOW_MS, json.dumps(leg)[:1500])
-        bench.check(f"{name}: no catch-up frame reached {SLOW_MS} ms (max {leg['maxFrameMs']:.1f} ms, "
-                    f"{leg['frames100ms']} slow frames)", leg["frames100ms"] == 0, json.dumps(leg)[:1500])
-    bench.exercised(entries=entries, cubes=len(cubes), passes=PASSES, radius=RADIUS,
-                    **{f"{leg['leg']}{key[0].upper()}{key[1:]}": leg[key] for leg in (dormant, awake)
-                       for key in ("catchUpS", "restartToAppliedS", "frames20ms", "frames100ms", "slowMsTotal", "maxFrameMs", "maxJournalMs")})
+        bench.check(
+            f"[INFO] {name}: the fresh node applied the WA's tail {tail} in {leg['catchUpS']:.1f} s, "
+            f"{leg['restartToAppliedS']:.1f} s after its restart",
+            True,
+            json.dumps(leg)[:1500],
+        )
+        bench.check(
+            f"{name}: every cube on the fresh node matches the WA",
+            leg["converged"],
+            json.dumps(leg["diverged"]),
+        )
+        bench.check(
+            f"{name}: the frame that materialized the asteroid stayed under {SLOW_MS} ms "
+            f"({leg['materializeFrameMs']:.1f} ms; 0 is under the 20 ms hitch threshold)",
+            leg["materializeFrameMs"] < SLOW_MS,
+            json.dumps(leg)[:1500],
+        )
+        bench.check(
+            f"{name}: no start-up frame reached {STARTUP_SLOW_MS} ms (max {leg['startupMaxFrameMs']:.1f} ms)",
+            leg["startupMaxFrameMs"] < STARTUP_SLOW_MS,
+            json.dumps(leg)[:1500],
+        )
+        bench.check(
+            f"{name}: no catch-up frame reached {SLOW_MS} ms (max {leg['maxFrameMs']:.1f} ms, "
+            f"{leg['frames100ms']} slow frames)",
+            leg["frames100ms"] == 0,
+            json.dumps(leg)[:1500],
+        )
+    bench.exercised(
+        entries=entries,
+        cubes=len(cubes),
+        passes=PASSES,
+        radius=RADIUS,
+        **{
+            f"{leg['leg']}{key[0].upper()}{key[1:]}": leg[key]
+            for leg in (dormant, awake)
+            for key in (
+                "catchUpS",
+                "restartToAppliedS",
+                "frames20ms",
+                "frames100ms",
+                "slowMsTotal",
+                "maxFrameMs",
+                "maxJournalMs",
+            )
+        },
+    )
 
 
 SCENARIOS_VOXEL_CATCHUP = {
-    "P2-VOX-CATCHUP": (p2_vox_catchup, "SE-1946: a fresh node replays a long voxel journal without 100 ms frames and converges", "2"),
+    "P2-VOX-CATCHUP": (
+        p2_vox_catchup,
+        "SE-1946: a fresh node replays a long voxel journal without 100 ms frames and converges",
+        "2",
+    ),
 }

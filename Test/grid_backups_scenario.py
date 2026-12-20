@@ -88,7 +88,10 @@ def build() -> None:
     # Every process reads GridBackups/GridBackups.cfg under QUASAR_DATA_DIR
     config = QUASAR_DATA / "GridBackups"
     config.mkdir(parents=True, exist_ok=True)
-    values = "".join(f"<{k}>{str(v).lower() if isinstance(v, bool) else v}</{k}>" for k, v in CONFIG.items())
+    values = "".join(
+        f"<{k}>{str(v).lower() if isinstance(v, bool) else v}</{k}>"
+        for k, v in CONFIG.items()
+    )
     (config / "GridBackups.cfg").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n<GridBackupsConfig '
         'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
@@ -121,12 +124,19 @@ def backups(bench) -> list[dict]:
         except (OSError, ValueError):
             continue  # being written
         info["path"] = path
-        info["taken"] = datetime.fromisoformat(info["takenUtc"].replace("Z", "+00:00")).timestamp()
+        info["taken"] = datetime.fromisoformat(
+            info["takenUtc"].replace("Z", "+00:00")
+        ).timestamp()
         found.append(info)
     return found
 
 
-def of(found: list[dict], grid: int | None = None, node: str | None = None, after: float = 0) -> list[dict]:
+def of(
+    found: list[dict],
+    grid: int | None = None,
+    node: str | None = None,
+    after: float = 0,
+) -> list[dict]:
     return sorted(
         (b for b in found
          if (grid is None or b["gridId"] == grid) and (node is None or b.get("node") == node) and b["taken"] > after),
@@ -151,7 +161,10 @@ def run(bench) -> None:
                 if node in serving:
                     continue
                 try:
-                    if cluster.node(node, "/node-state", timeout=2).get("state") == "Serving":
+                    if (
+                        cluster.node(node, "/node-state", timeout=2).get("state")
+                        == "Serving"
+                    ):
                         serving[node] = time.time()
                 except (ClusterError, OSError, ValueError):
                     pass
@@ -171,7 +184,9 @@ def run(bench) -> None:
 
     def spawn(node: str, x: float) -> int:
         reply = cluster.node(
-            node, f"/blueprint-test-spawn?path={BLUEPRINT}&x={x}&y=0&z=0&owner=0&static=true&name=Gb1999-{node}", "POST"
+            node,
+            f"/blueprint-test-spawn?path={BLUEPRINT}&x={x}&y=0&z=0&owner=0&static=true&name=Gb1999-{node}",
+            "POST",
         )
         grid = reply["grids"][0]
         wait_until(lambda: cluster.node(node, f"/partition-of?entity={grid}").get("partition"), 60,
@@ -192,11 +207,18 @@ def run(bench) -> None:
         bench.check(
             f"start: {node} backed up nothing in its first {SETTLE} s of Serving",
             bool(first) and not early,
-            f"first at {first[0]['taken'] - serving[node]:.1f} s of {len(first)}" if first else "no backups",
+            (
+                f"first at {first[0]['taken'] - serving[node]:.1f} s of {len(first)}"
+                if first
+                else "no backups"
+            ),
         )
         bench.check(
             f"start: {node} logged the hold while starting",
-            any("node starting" in line for line in _lines(bench, node, "Backups on hold")),
+            any(
+                "node starting" in line
+                for line in _lines(bench, node, "Backups on hold")
+            ),
         )
     world_grids = {g["gridId"] for g in found} - {a, b}
     bench.check(
@@ -209,25 +231,44 @@ def run(bench) -> None:
     nodes_of = {}
     for g in found:
         nodes_of.setdefault(g["gridId"], set()).add(g.get("node"))
-    bench.record("nodes-per-grid", {str(k): sorted(map(str, v)) for k, v in nodes_of.items()})
+    bench.record(
+        "nodes-per-grid", {str(k): sorted(map(str, v)) for k, v in nodes_of.items()}
+    )
     bench.check("owners: before any handover each grid is backed up by one node only",
                 all(len(v) == 1 for v in nodes_of.values()), str(nodes_of))  # fmt: skip
-    bench.check("owners: the World Authority backed up nothing", not of(found, node="wa-1"))
+    bench.check(
+        "owners: the World Authority backed up nothing", not of(found, node="wa-1")
+    )
     bench.check("owners: node-1's grid only by node-1, node-2's only by node-2",
                 nodes_of.get(a) == {"node-1"} and nodes_of.get(b) == {"node-2"}, str(nodes_of))  # fmt: skip
 
     # -- handover --------------------------------------------------------------------------------
     partition = cluster.node("node-1", f"/partition-of?entity={a}")["partition"]
     t0 = time.time()
-    bench.record("handover", cluster.post(_handover_url(bench, partition, clientless=True), timeout=300))
+    bench.record(
+        "handover",
+        cluster.post(_handover_url(bench, partition, clientless=True), timeout=300),
+    )
     t1 = time.time()
-    wait_until(lambda: cluster.node("node-2", f"/partition-of?entity={a}").get("partition"), 60, "A on node-2")
-    wait_until(lambda: of(backups(bench), a, "node-2"), SETTLE + 60, "node-2's first backup of A")
+    wait_until(
+        lambda: cluster.node("node-2", f"/partition-of?entity={a}").get("partition"),
+        60,
+        "A on node-2",
+    )
+    wait_until(
+        lambda: of(backups(bench), a, "node-2"),
+        SETTLE + 60,
+        "node-2's first backup of A",
+    )
     time.sleep(3)
     found = backups(bench)
     bench.record("handover-times", {"t0": t0, "t1": t1})
     late = of(found, a, "node-1", after=t1 + SLACK)
-    bench.check("handover: node-1 backed A up no more once it left", not late, f"{len(late)} after the handover")
+    bench.check(
+        "handover: node-1 backed A up no more once it left",
+        not late,
+        f"{len(late)} after the handover",
+    )
     first = of(found, a, "node-2")
     bench.check(
         f"handover: node-2's first backup of A came {SETTLE} s after the handover began or later",
@@ -244,7 +285,10 @@ def run(bench) -> None:
                 str(sorted(map(str, folders))))  # fmt: skip
 
     # -- drain -----------------------------------------------------------------------------------
-    partitions = {name: cluster.node("node-2", f"/partition-of?entity={grid}")["partition"] for name, grid in (("A", a), ("B", b))}
+    partitions = {
+        name: cluster.node("node-2", f"/partition-of?entity={grid}")["partition"]
+        for name, grid in (("A", a), ("B", b))
+    }
     t2 = time.time()
     bench.record("close", cluster.post(f"/registry/nodes/close?node=node-2&epoch={_epoch(bench, 'node-2')}"
                                        "&forceAfterSeconds=0"))  # fmt: skip
@@ -252,11 +296,16 @@ def run(bench) -> None:
     # Log stamps are this host's local time
     released = {}
     for line in _lines(bench, "node-2", r"drain released partition [0-9]+ "):
-        match = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+): .*drain released partition (\d+) ", line)
+        match = re.search(
+            r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+): .*drain released partition (\d+) ",
+            line,
+        )
         if match is None:
             continue  # the same line without a stamp, from the process' console log
         stamp, partition = match.groups()
-        released[int(partition)] = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S.%f").timestamp()
+        released[int(partition)] = datetime.strptime(
+            stamp, "%Y-%m-%d %H:%M:%S.%f"
+        ).timestamp()
     wait_until(lambda: of(backups(bench), a, "node-1", after=t2) and of(backups(bench), b, "node-1", after=t2),
                SETTLE + 120, "node-1 backing up both grids again")  # fmt: skip
     found = backups(bench)
@@ -289,13 +338,25 @@ def main() -> int:
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
     outcome = bench_module.run_scenario(
-        run, "P2-GRID-BACKUPS", "SE-1999: Grid Backups on a cluster: shared folder, owners, holds", "3", results
+        run,
+        "P2-GRID-BACKUPS",
+        "SE-1999: Grid Backups on a cluster: shared folder, owners, holds",
+        "3",
+        results,
     )
-    print(json.dumps({"passed": outcome.passed, "error": outcome.error, "results": str(results)}))
-    print(f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed")
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
     for item in outcome.checks:
         if not item.passed:
-            print("FAILED: " + item.label + (f" - {item.detail}" if item.detail else ""))
+            print(
+                "FAILED: " + item.label + (f" - {item.detail}" if item.detail else "")
+            )
     print("PASS" if outcome.passed else "FAIL")
     return 0 if outcome.passed else 1
 

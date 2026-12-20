@@ -9,6 +9,7 @@ gate, then runs the node self-test section `big-grid-compare` (the walk stays li
 such grids in one partition. Both record the numbers: the sector's stored and body bytes, the Gateway's import
 timeout, the target's compare and total import wall time (its handover_import line) and the route's own time.
 """
+
 from __future__ import annotations
 
 import re
@@ -30,7 +31,11 @@ def _where(bench, entity: int) -> list[tuple[str, int]]:
             rows = _partitions(bench, node)
         except ClusterError:
             continue
-        out += [(node, row["id"]) for row in rows if any(m.get("id") == entity for m in row.get("members") or [])]
+        out += [
+            (node, row["id"])
+            for row in rows
+            if any(m.get("id") == entity for m in row.get("members") or [])
+        ]
     return out
 
 
@@ -41,7 +46,9 @@ def _number(line: str, key: str) -> float | None:
 
 def _all_on(bench, grids: list[int], node: str):
     homes = [_where(bench, grid) for grid in grids]
-    return homes if all(len(home) == 1 and home[0][0] == node for home in homes) else None
+    return (
+        homes if all(len(home) == 1 and home[0][0] == node for home in homes) else None
+    )
 
 
 def _big_grid_handover(bench, count: int) -> None:
@@ -52,45 +59,82 @@ def _big_grid_handover(bench, count: int) -> None:
         # 40 blocks a side (100 m); 150 m apart keeps two of them in one partition. A slow spin keeps the pose
         # moving inside the freeze window, so the gate runs its full document compare as for any ship in use; a
         # still grid imports byte for byte equal and skips it (140 ms instead of seconds).
-        answer = bench.cluster.node("node-1", f"/trash-test-spawn?x={FAR + index * 150}&y=0&z=0&static=false"
-                                              f"&spin=0.02&blocks={BLOCKS}", "POST", timeout=300)
+        answer = bench.cluster.node(
+            "node-1",
+            f"/trash-test-spawn?x={FAR + index * 150}&y=0&z=0&static=false"
+            f"&spin=0.02&blocks={BLOCKS}",
+            "POST",
+            timeout=300,
+        )
         if not answer.get("grid"):
             raise ClusterError(f"spawn {index} returned no grid: {answer}")
         grids.append(answer["grid"])
     bench.record("spawned", grids)
-    homes = wait_until(lambda: _all_on(bench, grids, "node-1"), 120, "the big grids in node-1 partitions")
+    homes = wait_until(
+        lambda: _all_on(bench, grids, "node-1"),
+        120,
+        "the big grids in node-1 partitions",
+    )
     partitions = {home[0][1] for home in homes}
     bench.record("homes", homes)
-    if not bench.check(f"the {count} grid(s) of {BLOCKS} blocks share one node-1 partition", len(partitions) == 1,
-                       str(homes)):
+    if not bench.check(
+        f"the {count} grid(s) of {BLOCKS} blocks share one node-1 partition",
+        len(partitions) == 1,
+        str(homes),
+    ):
         return
     partition = partitions.pop()
 
     started = time.monotonic()
     try:
-        answer = bench.cluster.post(_handover_url(bench, partition, clientless=True), timeout=600)
+        answer = bench.cluster.post(
+            _handover_url(bench, partition, clientless=True), timeout=600
+        )
         error = None
     except ClusterError as failure:
         answer, error = None, str(failure)[:600]
     route_s = time.monotonic() - started
-    bench.record("handover", {"answer": answer, "error": error, "routeSeconds": round(route_s, 1)})
+    bench.record(
+        "handover",
+        {"answer": answer, "error": error, "routeSeconds": round(route_s, 1)},
+    )
     bench.check("the handover route answered success", error is None, error or "")
     try:
-        moved = wait_until(lambda: _all_on(bench, grids, "node-2"), 120, "the big grids once on node-2")
+        moved = wait_until(
+            lambda: _all_on(bench, grids, "node-2"), 120, "the big grids once on node-2"
+        )
     except ClusterError:
         moved = None
-    bench.check("every big grid is on node-2, once", moved is not None, str([_where(bench, g) for g in grids]))
+    bench.check(
+        "every big grid is on node-2, once",
+        moved is not None,
+        str([_where(bench, g) for g in grids]),
+    )
     residuals = _gate_residuals(bench, "node-2", partition)
-    bench.check("node-2's round-trip gate verified the import with no residuals", residuals == 0, repr(residuals))
+    bench.check(
+        "node-2's round-trip gate verified the import with no residuals",
+        residuals == 0,
+        repr(residuals),
+    )
 
     imports = _lines(bench, "node-2", rf"handover_import .*partition={partition} ")
-    gateway = [line for line in _lines(bench, "gateway", rf"partition={partition}\b")
-               if re.search(r"captured|import|[Tt]imeout|canceled|failed", line)]
+    gateway = [
+        line
+        for line in _lines(bench, "gateway", rf"partition={partition}\b")
+        if re.search(r"captured|import|[Tt]imeout|canceled|failed", line)
+    ]
     numbers = {
         "routeSeconds": round(route_s, 1),
-        "sectorBytes": next((_number(x, "sectorBytes") for x in gateway if "sectorBytes=" in x), None),
-        "bodyBytes": next((_number(x, "bodyBytes") for x in gateway if "bodyBytes=" in x), None),
-        "importTimeoutS": next((_number(x, "importTimeoutS") for x in gateway if "importTimeoutS=" in x), None),
+        "sectorBytes": next(
+            (_number(x, "sectorBytes") for x in gateway if "sectorBytes=" in x), None
+        ),
+        "bodyBytes": next(
+            (_number(x, "bodyBytes") for x in gateway if "bodyBytes=" in x), None
+        ),
+        "importTimeoutS": next(
+            (_number(x, "importTimeoutS") for x in gateway if "importTimeoutS=" in x),
+            None,
+        ),
         "compareMs": _number(imports[-1], "compareMs") if imports else None,
         "totalWallMs": _number(imports[-1], "totalWallMs") if imports else None,
     }
@@ -103,8 +147,11 @@ def _big_grid_handover(bench, count: int) -> None:
 def p3_hnd_big(bench) -> None:
     _big_grid_handover(bench, 1)
     result = node_self_test(bench, "big-grid-compare", node="node-2")
-    bench.check("node self-test section `big-grid-compare` passes (the gate's walk is linear in the blocks)",
-                bool(result.get("ok")) and "big-grid-compare" in (result.get("ran") or []), str(result)[:400])
+    bench.check(
+        "node self-test section `big-grid-compare` passes (the gate's walk is linear in the blocks)",
+        bool(result.get("ok")) and "big-grid-compare" in (result.get("ran") or []),
+        str(result)[:400],
+    )
 
 
 def p3_hnd_big_2(bench) -> None:
@@ -112,6 +159,14 @@ def p3_hnd_big_2(bench) -> None:
 
 
 SCENARIOS_BIG_GRID = {
-    "P3-HND-BIG": (p3_hnd_big, "SE-1759: clientless handover of a partition with a 60,000-block grid", "3"),
-    "P3-HND-BIG-2": (p3_hnd_big_2, "SE-1759: clientless handover of a partition with two 60,000-block grids", "3"),
+    "P3-HND-BIG": (
+        p3_hnd_big,
+        "SE-1759: clientless handover of a partition with a 60,000-block grid",
+        "3",
+    ),
+    "P3-HND-BIG-2": (
+        p3_hnd_big_2,
+        "SE-1759: clientless handover of a partition with two 60,000-block grids",
+        "3",
+    ),
 }

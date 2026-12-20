@@ -375,6 +375,7 @@ def run(bench) -> None:
         "did not answer" in reply and LAST not in reply and LAST in markers,
         f"{markers}\n{reply}",
     )
+
     # The node catches up within seconds, and the list is whole again
     def whole_list() -> str | None:
         answer = grids_list()

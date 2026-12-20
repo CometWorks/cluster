@@ -688,6 +688,8 @@ def case_placement_pin(bench, case: Case) -> None:
     """
     bench.cluster.handover_config({"unit.placement": "true", "unit.idleSeconds": "5"})
     try:
+        # The owners report their units' places once placement is on; the pin by position needs the station's.
+        time.sleep(5)
         x = float(case.index * 20000.0)
         pinned = bench.cluster.post(f"/registry/units/pin?x={x}&y=0&z=0&node={N2}")
         case.check(

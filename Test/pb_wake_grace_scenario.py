@@ -52,7 +52,11 @@ assert "ScriptWakeRunLimitMs" in pbq.CONFIG
 
 PREFIX = "pbw-g-"
 pbq.PREFIX = PREFIX
-pbq.TURNED_OFF = re.compile(r'PB player quota turned off PB "(' + re.escape(PREFIX) + r'[^"]+)".*?this PB ([\d.]+) ms')
+pbq.TURNED_OFF = re.compile(
+    r'PB player quota turned off PB "('
+    + re.escape(PREFIX)
+    + r'[^"]+)".*?this PB ([\d.]+) ms'
+)
 RUN_MS = float(os.environ.get("PBG_RUN_MS", "150"))
 SETUP_RUNS = int(os.environ.get("PBG_SETUP_RUNS", "3"))
 FLEET = int(os.environ.get("PBQ_FLEET", "20"))
@@ -83,33 +87,58 @@ public void Main(string argument, UpdateType t) {
   Echo("n=" + n + ";c=" + c + ";k=" + k.ToString("0.0") + ";f=" + f.ToString("0.0") + ";l=" + l.ToString("0.000") + ";at=" + at.ToString("0"));
 }
 """
-GRACE = re.compile(r'PB grace run of "(' + re.escape(PREFIX) + r'[^"]+)".*?: ([\d.]+) ms, over .*\(tick (\d+)\)')
+GRACE = re.compile(
+    r'PB grace run of "('
+    + re.escape(PREFIX)
+    + r'[^"]+)".*?: ([\d.]+) ms, over .*\(tick (\d+)\)'
+)
 STOP = re.compile(
-    r'PB run limit stopped PB "(' + re.escape(PREFIX) + r'[^"]+)".*?over the ([\d.]+) ms limit per run(.*)'
+    r'PB run limit stopped PB "('
+    + re.escape(PREFIX)
+    + r'[^"]+)".*?over the ([\d.]+) ms limit per run(.*)'
 )
 
 
 def program(frequency: str, heavy: str) -> str:
-    return SCRIPT.replace("FREQ", frequency).replace("HEAVY", heavy).replace("RUN_MS", f"{RUN_MS}")
+    return (
+        SCRIPT.replace("FREQ", frequency)
+        .replace("HEAVY", heavy)
+        .replace("RUN_MS", f"{RUN_MS}")
+    )
 
 
 class GraceRig(pbq.Rig):
     def __init__(self, bench, owner: int):
         super().__init__(bench, owner)
-        self.names = {"heavy": [PREFIX + "setup"], "drones": [f"{PREFIX}fleet-{i}" for i in range(FLEET)]}
+        self.names = {
+            "heavy": [PREFIX + "setup"],
+            "drones": [f"{PREFIX}fleet-{i}" for i in range(FLEET)],
+        }
         self.steady_grid = 0
 
     def spawn_all(self) -> dict:
         setup = program("Update10", str(SETUP_RUNS))
         name = self.names["heavy"][0]
         self.grids["heavy"].append(
-            pbq.spawn(self.bench, self.owner, name + "-station", pbq.HEAVY_LATERAL, [{"name": name, "program": setup}])
+            pbq.spawn(
+                self.bench,
+                self.owner,
+                name + "-station",
+                pbq.HEAVY_LATERAL,
+                [{"name": name, "program": setup}],
+            )
         )
         fleet = program("Update1", str(SETUP_RUNS))
         at = pbq.DRONE_LATERAL
         for name in self.names["drones"]:
             self.grids["drones"].append(
-                pbq.spawn(self.bench, self.owner, name + "-station", at, [{"name": name, "program": fleet}])
+                pbq.spawn(
+                    self.bench,
+                    self.owner,
+                    name + "-station",
+                    at,
+                    [{"name": name, "program": fleet}],
+                )
             )
             at += pbq.SPACING
         return {group: len(grids) for group, grids in self.grids.items()}
@@ -124,10 +153,18 @@ class Logs:
 
     def files(self, node: str) -> list[Path]:
         root = self.bench.run_root
-        return [*(root / f"{node}-data").glob("SpaceEngineersDedicated_*.log"), root / f"{node}.log"]
+        return [
+            *(root / f"{node}-data").glob("SpaceEngineersDedicated_*.log"),
+            root / f"{node}.log",
+        ]
 
     def mark(self) -> None:
-        self.start = {path: path.stat().st_size for node in NODES for path in self.files(node) if path.is_file()}
+        self.start = {
+            path: path.stat().st_size
+            for node in NODES
+            for path in self.files(node)
+            if path.is_file()
+        }
 
     def since(self) -> dict[str, str]:
         texts = {}
@@ -142,12 +179,19 @@ class Logs:
 
 
 def grace_runs(texts: dict[str, str]) -> dict[str, list[tuple[str, float, int]]]:
-    return {node: [(m[1], float(m[2]), int(m[3])) for m in GRACE.finditer(text)] for node, text in texts.items()}
+    return {
+        node: [(m[1], float(m[2]), int(m[3])) for m in GRACE.finditer(text)]
+        for node, text in texts.items()
+    }
 
 
 def stops(texts: dict[str, str]) -> list[tuple[str, str, bool]]:
     """(PB, limit, during grace) of every logged run limit stop"""
-    return [(m[1], m[2], "loaded script" in m[3]) for text in texts.values() for m in STOP.finditer(text)]
+    return [
+        (m[1], m[2], "loaded script" in m[3])
+        for text in texts.values()
+        for m in STOP.finditer(text)
+    ]
 
 
 def probe(bench, name: str) -> dict:
@@ -169,7 +213,9 @@ def logged_stop(logs: Logs, name: str) -> dict[str, str]:
     """The node logs since the mark, once they show the PB's stop (the node writes its log a little later)"""
     return wait_for(
         f"the stop of {name} logged",
-        lambda: (lambda t: t if any(s[0] == name for s in stops(t)) else None)(logs.since()),
+        lambda: (lambda t: t if any(s[0] == name for s in stops(t)) else None)(
+            logs.since()
+        ),
         60,
     )
 
@@ -188,7 +234,9 @@ def run(bench) -> None:
     for node in NODES:
         scheduler = bench.cluster.node(node, "/pb-test-scheduler")
         bench.check(
-            f"{node}: Performance's PB counter is per thread", scheduler.get("perThread") is True, json.dumps(scheduler)
+            f"{node}: Performance's PB counter is per thread",
+            scheduler.get("perThread") is True,
+            json.dumps(scheduler),
         )
     set_offline(bench, False)
     rig = GraceRig(bench, ctx.binding_identity)
@@ -200,8 +248,15 @@ def run(bench) -> None:
         row = rig.event(label, group, action)
         texts = logs.since()
         runs = grace_runs(texts)
-        per_tick = {node: max(Counter(t for _, _, t in found).values(), default=0) for node, found in runs.items()}
-        graces[label] = {"runs": {n: len(r) for n, r in runs.items()}, "maxPerTick": per_tick, "stops": stops(texts)}
+        per_tick = {
+            node: max(Counter(t for _, _, t in found).values(), default=0)
+            for node, found in runs.items()
+        }
+        graces[label] = {
+            "runs": {n: len(r) for n, r in runs.items()},
+            "maxPerTick": per_tick,
+            "stops": stops(texts),
+        }
         print(f"[{label}] grace {json.dumps(graces[label])}", flush=True)
         return row
 
@@ -219,14 +274,21 @@ def run(bench) -> None:
     )
     node, pb = wait_for(
         "the steady probe stopped",
-        lambda: (lambda found: found if found[1].get("termination") not in (None, "None") else None)(
-            state_pb(bench, steady)
-        ),
+        lambda: (
+            lambda found: (
+                found if found[1].get("termination") not in (None, "None") else None
+            )
+        )(state_pb(bench, steady)),
     )
     texts = logged_stop(logs, steady)
-    steady_graces = [r for found in grace_runs(texts).values() for r in found if r[0] == steady]
+    steady_graces = [
+        r for found in grace_runs(texts).values() for r in found if r[0] == steady
+    ]
     steady_stops = [s for s in stops(texts) if s[0] == steady]
-    print(f"[steady] {node} {pb.get('termination')} grace runs {len(steady_graces)} stops {steady_stops}", flush=True)
+    print(
+        f"[steady] {node} {pb.get('termination')} grace runs {len(steady_graces)} stops {steady_stops}",
+        flush=True,
+    )
     bench.check(
         "steady: stopped after its grace runs",
         2 <= len(steady_graces) <= GRACE_RUNS - 1,
@@ -250,19 +312,31 @@ def run(bench) -> None:
     logs.mark()
     setup = rig.names["heavy"][0]
     node, pb = state_pb(bench, setup)
-    status, answer = _post_json(bench, node, f"/pb-test-program?block={pb['id']}", program("Update10", str(SETUP_RUNS)))
+    status, answer = _post_json(
+        bench,
+        node,
+        f"/pb-test-program?block={pb['id']}",
+        program("Update10", str(SETUP_RUNS)),
+    )
     bench.check("recompile: the program route answered", status == 200, str(answer))
     node, pb = wait_for(
         "the recompiled probe stopped",
-        lambda: (lambda found: found if found[1].get("termination") not in (None, "None") else None)(
-            state_pb(bench, setup)
-        ),
+        lambda: (
+            lambda found: (
+                found if found[1].get("termination") not in (None, "None") else None
+            )
+        )(state_pb(bench, setup)),
         120,
     )
     texts = logged_stop(logs, setup)
     recompile_stops = [s for s in stops(texts) if s[0] == setup]
-    recompile_graces = [r for found in grace_runs(texts).values() for r in found if r[0] == setup]
-    print(f"[recompile] {node} {pb.get('termination')} stops {recompile_stops} graces {recompile_graces}", flush=True)
+    recompile_graces = [
+        r for found in grace_runs(texts).values() for r in found if r[0] == setup
+    ]
+    print(
+        f"[recompile] {node} {pb.get('termination')} stops {recompile_stops} graces {recompile_graces}",
+        flush=True,
+    )
     bench.check(
         "recompile: stopped at the 100 ms limit without grace",
         recompile_stops == [(setup, str(LIMIT_MS), False)] and not recompile_graces,
@@ -276,11 +350,21 @@ def run(bench) -> None:
     probes_names = set(rig.names["heavy"] + rig.names["drones"])
     for row in rig.rows:
         label = row["event"]
-        bench.check(f"{label}: no probe turned off by the quota", not row["turnedOff"], json.dumps(row["turnedOff"]))
+        bench.check(
+            f"{label}: no probe turned off by the quota",
+            not row["turnedOff"],
+            json.dumps(row["turnedOff"]),
+        )
         stopped = {n: t for n, t in row["stopped"].items() if n in probes_names}
-        bench.check(f"{label}: no probe stopped by the run limit", not stopped, json.dumps(stopped))
+        bench.check(
+            f"{label}: no probe stopped by the run limit",
+            not stopped,
+            json.dumps(stopped),
+        )
         own = [s for s in graces[label]["stops"] if s[0] in probes_names]
-        bench.check(f"{label}: no run limit line for the probes", not own, json.dumps(own))
+        bench.check(
+            f"{label}: no run limit line for the probes", not own, json.dumps(own)
+        )
         firsts = [f for n, f in row["firstRun"].items() if n not in row["disabled"]]
         bench.check(
             f"{label}: the setup runs were heavy (f >= {RUN_MS * 0.9:.0f} ms)",
@@ -311,10 +395,20 @@ def main() -> int:
         "2",
         results,
     )
-    print(json.dumps({"passed": outcome.passed, "error": outcome.error, "results": str(results)}))
-    print(f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed")
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
     for item in outcome.checks:
-        print(("ok     " if item.passed else "FAILED ") + item.label + (f" - {item.detail}" if item.detail else ""))
+        print(
+            ("ok     " if item.passed else "FAILED ")
+            + item.label
+            + (f" - {item.detail}" if item.detail else "")
+        )
     print("PASS" if outcome.passed else "FAIL")
     return 0 if outcome.passed else 1
 

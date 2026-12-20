@@ -55,7 +55,9 @@ ENDED = r"Force reconnect client|Removed the session of client|Client \d+ discon
 FROZEN = r"stays frozen on"
 THAW_S = 45
 DECLARED_DEAD = r"Declaring node-\S+ epoch \d+ dead"
-RESHOWN = r"resumed client \d+ has no live character|still has no character .* reconnecting"
+RESHOWN = (
+    r"resumed client \d+ has no live character|still has no character .* reconnecting"
+)
 RECONCILED = r"Region relay \S+ reconciled: (\d+) session\(s\) kept, (\d+) ended on the relay, (\d+) removed"
 
 
@@ -66,7 +68,19 @@ def _after(line: str, epoch: float) -> bool:
     except ValueError:
         return False
     now = time.localtime(epoch)
-    stamp = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, clock.tm_hour, clock.tm_min, clock.tm_sec, 0, 0, -1))
+    stamp = time.mktime(
+        (
+            now.tm_year,
+            now.tm_mon,
+            now.tm_mday,
+            clock.tm_hour,
+            clock.tm_min,
+            clock.tm_sec,
+            0,
+            0,
+            -1,
+        )
+    )
     return stamp > epoch
 
 
@@ -107,7 +121,9 @@ def p2_region_link_hold(bench) -> None:
     region_gateway = multiregion.region_listen()
     for client_id in (1, *REGION_CLIENTS):
         bench.start_client(
-            client_id, remote_port=24157 + client_id, gateway=region_gateway if client_id in REGION_CLIENTS else None
+            client_id,
+            remote_port=24157 + client_id,
+            gateway=region_gateway if client_id in REGION_CLIENTS else None,
         )
     for client_id in (1, *REGION_CLIENTS):
         bench.check(f"client {client_id} spawned", bool(bench.wait_spawned(client_id)))
@@ -123,10 +139,17 @@ def p2_region_link_hold(bench) -> None:
     # Client 2 plays on the region host, client 3 across the link on node-1.
     bench.cluster.post("/automatic/pause")
     for client_id, node in ((2, "node-2"), (3, "node-1")):
-        where = wait_until(lambda: character_place(client_id), 120, f"client {client_id}'s character owner")
+        where = wait_until(
+            lambda: character_place(client_id),
+            120,
+            f"client {client_id}'s character owner",
+        )
         if where[0] != node:
             bench.cluster.post(
-                _handover_url(bench, where[1], source=where[0], target=node, client=client_id), timeout=300
+                _handover_url(
+                    bench, where[1], source=where[0], target=node, client=client_id
+                ),
+                timeout=300,
             )
             wait_until(
                 lambda: (character_place(client_id) or ("",))[0] == node or None,
@@ -139,8 +162,13 @@ def p2_region_link_hold(bench) -> None:
     def relays() -> dict:
         answer = bench.cluster.get("/admin/v1/regions")
         rows = answer.get("data", answer).get("regions") or []
-        main = next((r["relay"] for r in rows if r.get("relay") and r["relay"].get("main")), {})
-        region = next((r["relay"] for r in rows if r.get("relay") and not r["relay"].get("main")), {})
+        main = next(
+            (r["relay"] for r in rows if r.get("relay") and r["relay"].get("main")), {}
+        )
+        region = next(
+            (r["relay"] for r in rows if r.get("relay") and not r["relay"].get("main")),
+            {},
+        )
         return {
             "main": main.get("clients"),
             "region": region.get("clients"),
@@ -149,11 +177,17 @@ def p2_region_link_hold(bench) -> None:
         }
 
     def counts_right(view: dict) -> bool:
-        return view["main"] == 1 and view["region"] == len(REGION_CLIENTS) and sum(view["online"].values()) == 3
+        return (
+            view["main"] == 1
+            and view["region"] == len(REGION_CLIENTS)
+            and sum(view["online"].values()) == 3
+        )
 
     start = relays()
     bench.check(
-        "before the cuts: 1 client on the main relay, 2 on the region relay", counts_right(start), json.dumps(start)
+        "before the cuts: 1 client on the main relay, 2 on the region relay",
+        counts_right(start),
+        json.dumps(start),
     )
     for client_id in (1, *REGION_CLIENTS):
         bench.assert_move_probe(client_id, f"client {client_id} before the cuts")
@@ -177,12 +211,22 @@ def p2_region_link_hold(bench) -> None:
         returned = time.time()
         _quietly(
             lambda: wait_until(
-                lambda: len(_lines(bench, "gateway", RECONCILED)) > reconciled0 or None, 120, f"{label}: the reconcile"
+                lambda: len(_lines(bench, "gateway", RECONCILED)) > reconciled0 or None,
+                120,
+                f"{label}: the reconcile",
             )
         )
         reconcile = _lines(bench, "gateway", RECONCILED)[reconciled0:]
         playing = {
-            c: bool(_quietly(lambda c=c: wait_until(lambda: in_game(bench, c) or None, 120, f"client {c} in the game")))
+            c: bool(
+                _quietly(
+                    lambda c=c: wait_until(
+                        lambda: in_game(bench, c) or None,
+                        120,
+                        f"client {c} in the game",
+                    )
+                )
+            )
             for c in REGION_CLIENTS
         }
         after = relays()
@@ -203,17 +247,30 @@ def p2_region_link_hold(bench) -> None:
             during["region"] == len(REGION_CLIENTS),
             detail,
         )
-        bench.check(f"{label}: no region session was removed as not connected", not removed, detail)
-        bench.check(f"{label}: the relay ended no session as unknown on its return", not unknown, detail)
+        bench.check(
+            f"{label}: no region session was removed as not connected",
+            not removed,
+            detail,
+        )
+        bench.check(
+            f"{label}: the relay ended no session as unknown on its return",
+            not unknown,
+            detail,
+        )
         bench.check(
             f"{label}: the reconcile kept both sessions, ended none, removed none",
             any(
-                f"reconciled: {len(REGION_CLIENTS)} session(s) kept, 0 ended on the relay, 0 removed" in line
+                f"reconciled: {len(REGION_CLIENTS)} session(s) kept, 0 ended on the relay, 0 removed"
+                in line
                 for line in reconcile
             ),
             detail,
         )
-        bench.check(f"{label}: clients 2 and 3 are in the game after the return", all(playing.values()), detail)
+        bench.check(
+            f"{label}: clients 2 and 3 are in the game after the return",
+            all(playing.values()),
+            detail,
+        )
         for client_id in REGION_CLIENTS:
             bench.assert_move_probe(client_id, f"client {client_id} after the {label}")
         bench.check(
@@ -228,14 +285,20 @@ def p2_region_link_hold(bench) -> None:
     label = "60 s cut during a handover"
     removed0 = len(_lines(bench, "gateway", REMOVED))
     dead0 = len(_lines(bench, "gateway", DECLARED_DEAD))
-    nodes_before = sorted(r.get("Node") for r in _quietly(lambda: bench.cluster.get("/registry/nodes")) or [])
+    nodes_before = sorted(
+        r.get("Node")
+        for r in _quietly(lambda: bench.cluster.get("/registry/nodes")) or []
+    )
     where = character_place(3)
     answers: dict = {}
 
     def hand():
         try:
             answers["ok"] = bench.cluster.post(
-                _handover_url(bench, where[1], source=where[0], target="node-2", client=3), timeout=300
+                _handover_url(
+                    bench, where[1], source=where[0], target="node-2", client=3
+                ),
+                timeout=300,
             )
         except Exception as error:  # noqa: BLE001 - the cut may fail it; recorded
             answers["error"] = str(error)[:300]
@@ -255,11 +318,21 @@ def p2_region_link_hold(bench) -> None:
             if c in outcome:
                 continue
             if not in_game(bench, c):
-                outcome[c] = {"state": "disconnected", "afterS": round(time.time() - returned, 1)}
+                outcome[c] = {
+                    "state": "disconnected",
+                    "afterS": round(time.time() - returned, 1),
+                }
                 continue
             report = bench.move_probe(c)
-            if report["ran"] and report["legs"] and all(leg["moved"] for leg in report["legs"].values()):
-                outcome[c] = {"state": "playing", "afterS": round(time.time() - returned, 1)}
+            if (
+                report["ran"]
+                and report["legs"]
+                and all(leg["moved"] for leg in report["legs"].values())
+            ):
+                outcome[c] = {
+                    "state": "playing",
+                    "afterS": round(time.time() - returned, 1),
+                }
         time.sleep(5)
     for c in REGION_CLIENTS:
         outcome.setdefault(c, {"state": "silent", "afterS": None})
@@ -268,26 +341,46 @@ def p2_region_link_hold(bench) -> None:
     main_moved = None
     while time.time() < returned + SETTLE_S and main_moved is None:
         report = _quietly(lambda: bench.move_probe(1)) or {}
-        if report.get("ran") and report.get("legs") and all(leg["moved"] for leg in report["legs"].values()):
+        if (
+            report.get("ran")
+            and report.get("legs")
+            and all(leg["moved"] for leg in report["legs"].values())
+        ):
             main_moved = round(time.time() - returned, 1)
         else:
             time.sleep(5)
     declared = _lines(bench, "gateway", DECLARED_DEAD)[dead0:]
     # The frozen source thaws once the target answers again, not after the 180 s cap; nothing is lost or doubled:
     # each client's character is in exactly one partition (character_place is None for none or several).
-    frozen = [line for line in _lines(bench, "gateway", FROZEN) if _after(line, returned + THAW_S)]
+    frozen = [
+        line
+        for line in _lines(bench, "gateway", FROZEN)
+        if _after(line, returned + THAW_S)
+    ]
     # Disconnected clients rejoin below; their bodies are checked by the rejoin.
     playing = [1, *(c for c, o in outcome.items() if o["state"] == "playing")]
     places = {
-        c: _quietly(lambda c=c: wait_until(lambda: character_place(c), 60, f"client {c}'s character")) for c in playing
+        c: _quietly(
+            lambda c=c: wait_until(
+                lambda: character_place(c), 60, f"client {c}'s character"
+            )
+        )
+        for c in playing
     }
-    nodes_after = sorted(r.get("Node") for r in _quietly(lambda: bench.cluster.get("/registry/nodes")) or [])
+    nodes_after = sorted(
+        r.get("Node")
+        for r in _quietly(lambda: bench.cluster.get("/registry/nodes")) or []
+    )
     results[label] = {
         "handover": answers,
         "from": where,
         "outcome": outcome,
         "removed": _lines(bench, "gateway", REMOVED)[removed0:][:5],
-        "forced": _lines(bench, "gateway", r"Force reconnect client|not attached .* after region relay")[-5:],
+        "forced": _lines(
+            bench,
+            "gateway",
+            r"Force reconnect client|not attached .* after region relay",
+        )[-5:],
         "client1MovedAfterS": main_moved,
         "declaredDead": declared[:3],
         "frozenAfterThaw": frozen[:3],
@@ -301,32 +394,60 @@ def p2_region_link_hold(bench) -> None:
         all(o["state"] in ("playing", "disconnected") for o in outcome.values()),
         detail,
     )
-    bench.check(f"{label}: client 1 (main relay) moves again within {SETTLE_S} s", main_moved is not None, detail)
+    bench.check(
+        f"{label}: client 1 (main relay) moves again within {SETTLE_S} s",
+        main_moved is not None,
+        detail,
+    )
     bench.check(f"{label}: no node was declared dead", not declared, detail)
-    bench.check(f"{label}: the node set is unchanged", nodes_before == nodes_after, detail)
-    bench.check(f"{label}: the frozen source thawed within {THAW_S} s of the return", not frozen, detail)
-    bench.check(f"{label}: every playing client's character is in exactly one partition", all(places.values()), detail)
+    bench.check(
+        f"{label}: the node set is unchanged", nodes_before == nodes_after, detail
+    )
+    bench.check(
+        f"{label}: the frozen source thawed within {THAW_S} s of the return",
+        not frozen,
+        detail,
+    )
+    bench.check(
+        f"{label}: every playing client's character is in exactly one partition",
+        all(places.values()),
+        detail,
+    )
     for c, o in outcome.items():
         if o["state"] == "disconnected":
             bench.kill_client(c)
             bench.start_client(c, remote_port=24157 + c, gateway=region_gateway)
             bench.check(
-                f"{label}: client {c}, disconnected, rejoins through the region relay", bool(bench.wait_spawned(c))
+                f"{label}: client {c}, disconnected, rejoins through the region relay",
+                bool(bench.wait_spawned(c)),
             )
 
     # 4. Client 3 across the link dies just before a 60 s cut: the respawn exchange is in flight when its node link
     # drops. The node shows the respawn screen again on the resume, or reconnects the client when that doesn't help.
     label = "60 s cut just after a death"
-    _quietly(lambda: wait_until(lambda: in_game(bench, 3) or None, 120, "client 3 in the game"))
+    _quietly(
+        lambda: wait_until(
+            lambda: in_game(bench, 3) or None, 120, "client 3 in the game"
+        )
+    )
     _quietly(lambda: bench.wait_spawned(3))
     where = wait_until(lambda: character_place(3), 120, "client 3's character owner")
     if where[0] != "node-1":
-        bench.cluster.post(_handover_url(bench, where[1], source=where[0], target="node-1", client=3), timeout=300)
-        wait_until(lambda: (character_place(3) or ("",))[0] == "node-1" or None, 300, "client 3's character on node-1")
+        bench.cluster.post(
+            _handover_url(bench, where[1], source=where[0], target="node-1", client=3),
+            timeout=300,
+        )
+        wait_until(
+            lambda: (character_place(3) or ("",))[0] == "node-1" or None,
+            300,
+            "client 3's character on node-1",
+        )
     reshown0 = len(_lines(bench, "node-1", RESHOWN))
     ended0 = len(_lines(bench, "gateway", ENDED))
     # A client that joined a second ago ignores the suicide key for a while; _suicide gives up after 12 s.
-    wait_until(lambda: _try_suicide(bench.apis[3]), 90, "client 3's suicide confirmation")
+    wait_until(
+        lambda: _try_suicide(bench.apis[3]), 90, "client 3's suicide confirmation"
+    )
     time.sleep(0.2)
     netem.cut(config, True)
     time.sleep(60)
@@ -335,7 +456,10 @@ def p2_region_link_hold(bench) -> None:
     state, after_s = "dead", None
     while time.time() < returned + SETTLE_S:
         # Dead and still connected reads like disconnected to in_game (no living character): ask the Gateway.
-        if _quietly(lambda: bench.wait_spawned(3, timeout=10)) and bench.living_character(3) is not None:
+        if (
+            _quietly(lambda: bench.wait_spawned(3, timeout=10))
+            and bench.living_character(3) is not None
+        ):
             state = "respawned"
         elif len(_lines(bench, "gateway", ENDED)) > ended0:
             state = "disconnected"
@@ -360,7 +484,10 @@ def p2_region_link_hold(bench) -> None:
     elif state == "disconnected":
         bench.kill_client(3)
         bench.start_client(3, remote_port=24157 + 3, gateway=region_gateway)
-        bench.check(f"{label}: client 3 rejoins through the region relay", bool(bench.wait_spawned(3)))
+        bench.check(
+            f"{label}: client 3 rejoins through the region relay",
+            bool(bench.wait_spawned(3)),
+        )
 
     bench.record("link-hold", results)
     bench.exercised(holdSeconds=hold, cuts=CUTS)

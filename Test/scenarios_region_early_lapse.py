@@ -37,12 +37,19 @@ LEASE_TTL_S = 10
 REGION_NODES = 4
 FAILED = r"Node control: (node-\d+) @\S+ failed holding"
 WAITS = r"link-loss: lease of (node-\d+) .* waits up to"
-STATES = ("Active", "Closed", "Dead", "Empty")  # NodeState, serialized as a number or a name
+STATES = (
+    "Active",
+    "Closed",
+    "Dead",
+    "Empty",
+)  # NodeState, serialized as a number or a name
 
 
 def _state(row: dict | None) -> str | None:
     value = (row or {}).get("State")
-    return STATES[value] if isinstance(value, int) and 0 <= value < len(STATES) else value
+    return (
+        STATES[value] if isinstance(value, int) and 0 <= value < len(STATES) else value
+    )
 
 
 def _try(function, default=None):
@@ -80,7 +87,11 @@ def p2_region_early_lapse(bench) -> None:
 
     def region_rows() -> dict:
         rows = _try(lambda: cluster.get("/registry/nodes"), []) or []
-        return {r["Node"]: r for r in rows if r.get("Host") == host and r.get("Role", 0) in (0, "Regular")}
+        return {
+            r["Node"]: r
+            for r in rows
+            if r.get("Host") == host and r.get("Role", 0) in (0, "Regular")
+        }
 
     def link() -> dict:
         answer = _try(lambda: cluster.get("/admin/v1/regions"), {}) or {}
@@ -90,7 +101,8 @@ def p2_region_early_lapse(bench) -> None:
     before = region_rows()
     bench.check(
         f"{REGION_NODES} region nodes are Active before the cut",
-        len(before) == REGION_NODES and all(_state(r) == "Active" for r in before.values()),
+        len(before) == REGION_NODES
+        and all(_state(r) == "Active" for r in before.values()),
         json.dumps({n: _state(r) for n, r in before.items()}),
     )
     time.sleep(5)
@@ -105,7 +117,12 @@ def p2_region_early_lapse(bench) -> None:
         cut_at = time.time()
         try:
             held = _try(
-                lambda: wait_until(lambda: link() if link().get("state") == "held" else None, 60, "the window"), {}
+                lambda: wait_until(
+                    lambda: link() if link().get("state") == "held" else None,
+                    60,
+                    "the window",
+                ),
+                {},
             )
             mid = region_rows()
             time.sleep(max(0.0, CUT_S / 2 - (time.time() - cut_at)))
@@ -116,7 +133,12 @@ def p2_region_early_lapse(bench) -> None:
     finally:
         if resumed is None:
             resumed = multiregion.signal_node(bench, first, signal.SIGCONT)
-    back = _try(lambda: wait_until(lambda: link() if link().get("state") == "up" else None, 60, "the return"), {})
+    back = _try(
+        lambda: wait_until(
+            lambda: link() if link().get("state") == "up" else None, 60, "the return"
+        ),
+        {},
+    )
     time.sleep(3 * LEASE_TTL_S)
     after = region_rows()
     failed = _lines(bench, "gateway", FAILED)[failed0:]
@@ -135,24 +157,35 @@ def p2_region_early_lapse(bench) -> None:
     }
     bench.record("early-lapse", result)
     detail = json.dumps(result)
-    bench.check("the link-loss window opened during the cut", held.get("state") == "held", detail)
+    bench.check(
+        "the link-loss window opened during the cut",
+        held.get("state") == "held",
+        detail,
+    )
     bench.check(
         f"{first}, stopped before the cut, is not Dead while the window holds",
         _state(mid.get(first)) == "Active",
         detail,
     )
-    bench.check("the link came back inside the window", back.get("state") == "up", detail)
+    bench.check(
+        "the link came back inside the window", back.get("state") == "up", detail
+    )
     lost = [
         n
         for n in before
-        if _state(after.get(n)) != "Active" or (after.get(n) or {}).get("Epoch") != before[n].get("Epoch")
+        if _state(after.get(n)) != "Active"
+        or (after.get(n) or {}).get("Epoch") != before[n].get("Epoch")
     ]
     bench.check(
         f"within {3 * LEASE_TTL_S} s of the return every region node is Active on the same epoch (not: {lost})",
         not lost,
         detail,
     )
-    bench.check("no region node failed holding", not [line for line in failed if re.search(FAILED, line)], detail)
+    bench.check(
+        "no region node failed holding",
+        not [line for line in failed if re.search(FAILED, line)],
+        detail,
+    )
     bench.exercised(first=first)
 
 

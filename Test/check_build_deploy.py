@@ -31,7 +31,11 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-MAGNETAR = [f"-p:Magnetar={os.environ['MAGNETAR_HOME']}"] if os.environ.get("MAGNETAR_HOME") else []
+MAGNETAR = (
+    [f"-p:Magnetar={os.environ['MAGNETAR_HOME']}"]
+    if os.environ.get("MAGNETAR_HOME")
+    else []
+)
 
 PROJECTS = {
     "node": ("ClusterNodePlugin/ClusterNodePlugin.csproj", "Dedicated64"),
@@ -42,8 +46,11 @@ PROJECTS = {
 # label, extra build arguments, whether the step must deploy
 STEPS = (
     ("plain build", [], False),
-    ("-p:DeployPlugin=true -p:RunPostBuildEvent=Never",
-     ["-p:DeployPlugin=true", "-p:RunPostBuildEvent=Never"], False),
+    (
+        "-p:DeployPlugin=true -p:RunPostBuildEvent=Never",
+        ["-p:DeployPlugin=true", "-p:RunPostBuildEvent=Never"],
+        False,
+    ),
     ("-p:DeployPlugin=true", ["-p:DeployPlugin=true"], True),
     ("-t:Deploy", ["-t:Deploy"], True),
 )
@@ -51,9 +58,18 @@ STEPS = (
 
 def msbuild_props(project: Path, props: list[str], names: list[str]) -> dict[str, str]:
     out = subprocess.check_output(
-        ["dotnet", "msbuild", str(project), "-nologo", *MAGNETAR, *props,
-         *(f"-getProperty:{n}" for n in names)],
-        cwd=REPO, text=True)
+        [
+            "dotnet",
+            "msbuild",
+            str(project),
+            "-nologo",
+            *MAGNETAR,
+            *props,
+            *(f"-getProperty:{n}" for n in names),
+        ],
+        cwd=REPO,
+        text=True,
+    )
     if len(names) == 1:
         return {names[0]: out.strip()}
     return json.loads(out)["Properties"]
@@ -63,9 +79,14 @@ def snapshot(root: Path) -> dict[str, tuple[str, int]]:
     """Relative path -> (sha256, mtime_ns) of every file under root."""
     if not root.is_dir():
         return {}
-    return {str(path.relative_to(root)): (hashlib.sha256(path.read_bytes()).hexdigest(),
-                                          path.stat().st_mtime_ns)
-            for path in sorted(root.rglob("*")) if path.is_file()}
+    return {
+        str(path.relative_to(root)): (
+            hashlib.sha256(path.read_bytes()).hexdigest(),
+            path.stat().st_mtime_ns,
+        )
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
 
 
 def real_plugin_dirs(project: Path) -> list[Path]:
@@ -74,7 +95,10 @@ def real_plugin_dirs(project: Path) -> list[Path]:
     if props["MagnetarData"]:
         dirs.append(Path(props["MagnetarData"]) / "Local")
     if props["Pulsar"]:
-        dirs += [Path(props["Pulsar"]) / edition / "Local" for edition in ("Legacy", "Interim")]
+        dirs += [
+            Path(props["Pulsar"]) / edition / "Local"
+            for edition in ("Legacy", "Interim")
+        ]
     return dirs
 
 
@@ -84,8 +108,10 @@ def seed(scratch: Path, assembly: str) -> None:
         shutil.rmtree(scratch)
     magnetar = scratch / "Magnetar" / "Local"
     pulsar = scratch / "Pulsar" / "Interim" / "Local" / assembly
-    for folder, names in ((magnetar, (f"{assembly}.dll", f"{assembly}.pdb", f"{assembly}.dll.xml")),
-                          (pulsar, ("plugin.dll", "plugin.pdb", "plugin.xml"))):
+    for folder, names in (
+        (magnetar, (f"{assembly}.dll", f"{assembly}.pdb", f"{assembly}.dll.xml")),
+        (pulsar, ("plugin.dll", "plugin.pdb", "plugin.xml")),
+    ):
         folder.mkdir(parents=True)
         for name in names:
             (folder / name).write_text("stand-in, must survive a plain build\n")
@@ -97,27 +123,41 @@ def build(project: Path, args: list[str]) -> str | None:
     result = subprocess.run(cmd, cwd=REPO, text=True, capture_output=True)
     if result.returncode == 0:
         return None
-    errors = [line.strip() for line in (result.stdout + result.stderr).splitlines() if "error" in line]
+    errors = [
+        line.strip()
+        for line in (result.stdout + result.stderr).splitlines()
+        if "error" in line
+    ]
     return "build failed: " + (errors[0] if errors else " ".join(cmd))
 
 
 def dll_hashes(scratch: Path) -> set[str]:
-    return {hashlib.sha256(path.read_bytes()).hexdigest() for path in scratch.rglob("*.dll")}
+    return {
+        hashlib.sha256(path.read_bytes()).hexdigest() for path in scratch.rglob("*.dll")
+    }
 
 
 def check(key: str, configuration: str, work: Path) -> str:
     rel, game_prop = PROJECTS[key]
     project = REPO / rel
     scratch = work / key
-    overrides = [f"-p:MagnetarData={scratch / 'Magnetar'}", f"-p:Pulsar={scratch / 'Pulsar'}"]
+    overrides = [
+        f"-p:MagnetarData={scratch / 'Magnetar'}",
+        f"-p:Pulsar={scratch / 'Pulsar'}",
+    ]
 
-    props = msbuild_props(project, [f"-p:Configuration={configuration}", *overrides],
-                          ["AssemblyName", "TargetPath", "DeployPlugin", game_prop])
+    props = msbuild_props(
+        project,
+        [f"-p:Configuration={configuration}", *overrides],
+        ["AssemblyName", "TargetPath", "DeployPlugin", game_prop],
+    )
     if not props[game_prop] or not Path(props[game_prop]).is_dir():
         return f"SKIP {key}: {game_prop} folder {props[game_prop]!r} not found"
     if props["DeployPlugin"].lower() == "true":
-        return (f"FAIL {key}: DeployPlugin evaluates to true without -p:DeployPlugin "
-                "(set in Directory.Build.props.user?), so a plain build deploys")
+        return (
+            f"FAIL {key}: DeployPlugin evaluates to true without -p:DeployPlugin "
+            "(set in Directory.Build.props.user?), so a plain build deploys"
+        )
     assembly = props["AssemblyName"]
     target = Path(props["TargetPath"])
 
@@ -130,7 +170,9 @@ def check(key: str, configuration: str, work: Path) -> str:
             failures.append(f"{label}: {error}")
         elif not deploys and snapshot(scratch) != before:
             failures.append(f"{label} modified the scratch plugin folders")
-        elif deploys and hashlib.sha256(target.read_bytes()).hexdigest() not in dll_hashes(scratch):
+        elif deploys and hashlib.sha256(
+            target.read_bytes()
+        ).hexdigest() not in dll_hashes(scratch):
             failures.append(f"{label} did not deploy {target.name}")
     shutil.rmtree(scratch)
 
@@ -140,15 +182,22 @@ def check(key: str, configuration: str, work: Path) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--project", action="append", choices=sorted(PROJECTS),
-                        help="project to check (repeatable; default: all)")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--project",
+        action="append",
+        choices=sorted(PROJECTS),
+        help="project to check (repeatable; default: all)",
+    )
     parser.add_argument("-c", "--configuration", default="Release")
     args = parser.parse_args()
     keys = args.project or list(PROJECTS)
 
-    real_dirs = sorted({d for k in keys for d in real_plugin_dirs(REPO / PROJECTS[k][0])})
+    real_dirs = sorted(
+        {d for k in keys for d in real_plugin_dirs(REPO / PROJECTS[k][0])}
+    )
     real_before = {d: snapshot(d) for d in real_dirs}
 
     results = []
@@ -159,8 +208,11 @@ def main() -> int:
             except subprocess.CalledProcessError as error:
                 results.append(f"FAIL {key}: {error}")
 
-    results += [f"FAIL real plugin folder {d} changed during the check"
-                for d in real_dirs if snapshot(d) != real_before[d]]
+    results += [
+        f"FAIL real plugin folder {d} changed during the check"
+        for d in real_dirs
+        if snapshot(d) != real_before[d]
+    ]
 
     print("\n".join(results))
     return 1 if any(r.startswith("FAIL") for r in results) else 0

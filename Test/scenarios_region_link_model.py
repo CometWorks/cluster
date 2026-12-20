@@ -59,26 +59,34 @@ UNREACHABLE_2 = r"Declaring node-2 epoch \d+ dead: unreachable for"
 
 def _field(row: dict, name: str):
     """A field of a Registry record, whatever the casing of its JSON."""
-    return next((value for key, value in row.items() if key.lower() == name.lower()), None)
+    return next(
+        (value for key, value in row.items() if key.lower() == name.lower()), None
+    )
 
 
 class LogWatch:
     """The first time each pattern appeared in the Gateway's log (local) or the region relay's log (remote)."""
 
     def __init__(self, bench, patterns: dict[str, tuple[str, str]]):
-        self.bench, self.patterns = bench, {k: (src, re.compile(p)) for k, (src, p) in patterns.items()}
+        self.bench, self.patterns = bench, {
+            k: (src, re.compile(p)) for k, (src, p) in patterns.items()
+        }
         self.seen: dict[str, tuple[float, str]] = {}
         self.config = load()
         self.relay_log = shlex.quote(f"{bench.cluster.config.root}/region-relay.log")
         self.offsets = {"gateway": 0, "relay": 0}
         self.errors: list[str] = []
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._loop, daemon=True, name="link-model-watch")
+        self._thread = threading.Thread(
+            target=self._loop, daemon=True, name="link-model-watch"
+        )
 
     def _new_lines(self, source: str) -> list[str]:
         if source == "gateway":
             try:
-                lines = _log(self.bench, "gateway").read_text(errors="replace").splitlines()
+                lines = (
+                    _log(self.bench, "gateway").read_text(errors="replace").splitlines()
+                )
             except OSError:
                 return []
         else:
@@ -100,12 +108,18 @@ class LogWatch:
         for source in ("gateway", "relay"):
             try:
                 lines = self._new_lines(source)
-            except Exception as error:  # noqa: BLE001 - a missed poll shows as a later time, recorded
+            except (
+                Exception
+            ) as error:  # noqa: BLE001 - a missed poll shows as a later time, recorded
                 self.errors.append(f"{source}: {str(error)[:200]}")
                 continue
             for line in lines:
                 for name, (src, expression) in self.patterns.items():
-                    if src == source and name not in self.seen and expression.search(line):
+                    if (
+                        src == source
+                        and name not in self.seen
+                        and expression.search(line)
+                    ):
                         self.seen[name] = (now, line[:300])
 
     def _loop(self) -> None:
@@ -127,9 +141,10 @@ class LogWatch:
         return round(self.seen[name][0] - since, 2) if name in self.seen else None
 
     def report(self, since: float) -> dict:
-        return {name: {"atS": round(t - since, 2), "line": line} for name, (t, line) in self.seen.items()} | (
-            {"errors": self.errors[:5]} if self.errors else {}
-        )
+        return {
+            name: {"atS": round(t - since, 2), "line": line}
+            for name, (t, line) in self.seen.items()
+        } | ({"errors": self.errors[:5]} if self.errors else {})
 
 
 def _ready(bench, hold: int, lease: int) -> bool:
@@ -162,9 +177,11 @@ def _link(bench, host: str) -> dict:
 
 
 def _spawn(bench, node: str, x: int, blocks: int = 20) -> int:
-    grid = bench.cluster.node(node, f"/trash-test-spawn?x={x}&y=0&z=0&builtBy=0&static=true&blocks={blocks}", "POST")[
-        "grid"
-    ]
+    grid = bench.cluster.node(
+        node,
+        f"/trash-test-spawn?x={x}&y=0&z=0&builtBy=0&static=true&blocks={blocks}",
+        "POST",
+    )["grid"]
     wait_until(lambda: _place(bench, grid), 120, f"the probe on {node}")
     return grid
 
@@ -179,11 +196,19 @@ def p2_region_link_flap(bench) -> None:
     bench.start_client(2, remote_port=24159, gateway=multiregion.region_listen())
     bench.check("client 2 spawned", bool(bench.wait_spawned(2)))
     bench.cluster.post("/automatic/pause")
-    where = wait_until(lambda: _place(bench, bench._server_character(2)), 120, "client 2's character owner")
+    where = wait_until(
+        lambda: _place(bench, bench._server_character(2)),
+        120,
+        "client 2's character owner",
+    )
     if where[0] != "node-2":
-        bench.cluster.post(_handover_url(bench, where[1], source=where[0], target="node-2", client=2), timeout=300)
+        bench.cluster.post(
+            _handover_url(bench, where[1], source=where[0], target="node-2", client=2),
+            timeout=300,
+        )
         wait_until(
-            lambda: (_place(bench, bench._server_character(2)) or ("",))[0] == "node-2" or None,
+            lambda: (_place(bench, bench._server_character(2)) or ("",))[0] == "node-2"
+            or None,
             300,
             "client 2's character on node-2",
         )
@@ -200,7 +225,10 @@ def p2_region_link_flap(bench) -> None:
             ),
             "relayForced": ("relay", r"the hold ended without ClusterGateway"),
             "relayHold": ("relay", r"relay IPC: holding \d+ client\(s\) for"),
-            "gatewayFlap": ("gateway", r"left of (?:its hold \(the link flapped|the link-loss window the cut continues)"),
+            "gatewayFlap": (
+                "gateway",
+                r"left of (?:its hold \(the link flapped|the link-loss window the cut continues)",
+            ),
             "windowFlap": ("gateway", r"the link flapped: the window continues"),
             "silent": ("gateway", SILENT),
             "dead": ("gateway", DECLARED_DEAD_2),
@@ -224,17 +252,31 @@ def p2_region_link_flap(bench) -> None:
         watch.stop()
     time.sleep(15)
     bench.log_mirror and bench.log_mirror.sync()
-    node_flap = _lines(bench, "node-2", r"the link flapped: the hold continues \(SE-2364\)")
+    node_flap = _lines(
+        bench, "node-2", r"the link flapped: the hold continues \(SE-2364\)"
+    )
     report = watch.report(started)
     flap_left = None
     if "relayFlapHold" in watch.seen:
-        flap_left = int(re.search(r"for the (\d+) s left", watch.seen["relayFlapHold"][1]).group(1))
-    forced, dead, silent = watch.at("relayForced", started), watch.at("dead", started), watch.at("silent", started)
+        flap_left = int(
+            re.search(r"for the (\d+) s left", watch.seen["relayFlapHold"][1]).group(1)
+        )
+    forced, dead, silent = (
+        watch.at("relayForced", started),
+        watch.at("dead", started),
+        watch.at("silent", started),
+    )
     # The window's end is itself the Dead declaration ("stayed silent ... they are declared Dead"); a separate
     # "Declaring node-2 ... dead" line may follow it or not.
     dead = min((t for t in (dead, silent) if t is not None), default=None)
     bench.record(
-        "link-flap", {"watch": report, "nodeFlap": node_flap[:3], "flapLeftS": flap_left, "client2LeftAtS": left_at}
+        "link-flap",
+        {
+            "watch": report,
+            "nodeFlap": node_flap[:3],
+            "flapLeftS": flap_left,
+            "client2LeftAtS": left_at,
+        },
     )
     detail = json.dumps(report)[:1500]
     bench.check(
@@ -242,12 +284,18 @@ def p2_region_link_flap(bench) -> None:
         flap_left is not None and 0 <= flap_left <= 5,
         detail,
     )
-    bench.check("the Gateway logged the flapped hold with the seconds left", "gatewayFlap" in watch.seen, detail)
+    bench.check(
+        "the Gateway logged the flapped hold with the seconds left",
+        "gatewayFlap" in watch.seen,
+        detail,
+    )
     # The node's own hold (SE-2197) runs only for a client whose node link crosses the cut; client 2 plays on node-2
     # locally, so node-2 usually holds nobody. Checked only when it held a client.
     if _lines(bench, "node-2", r"\[ClusterPlugin\] holding client \d+ for"):
         bench.check(
-            "node-2 logged that the link flapped and the hold continues", bool(node_flap), json.dumps(node_flap[:3])
+            "node-2 logged that the link flapped and the hold continues",
+            bool(node_flap),
+            json.dumps(node_flap[:3]),
         )
     bench.check(
         "the Registry's window ran out about 40 s after the first cut (35 to 55 s)",
@@ -261,7 +309,13 @@ def p2_region_link_flap(bench) -> None:
         forced is not None and dead is not None and forced <= dead + 1,
         detail,
     )
-    bench.exercised(holdSeconds=WINDOW_S, leaseTtlSeconds=10, forcedAtS=forced, deadAtS=dead, silentAtS=silent)
+    bench.exercised(
+        holdSeconds=WINDOW_S,
+        leaseTtlSeconds=10,
+        forcedAtS=forced,
+        deadAtS=dead,
+        silentAtS=silent,
+    )
 
 
 p2_region_link_flap.regular_nodes = 3
@@ -274,7 +328,10 @@ def _claimed_cut(bench, config, partition: int, timeout: float = 120) -> dict:
     def hand():
         try:
             answers["ok"] = bench.cluster.post(
-                _handover_url(bench, partition, clientless=True, source="node-1", target="node-2"), timeout=600
+                _handover_url(
+                    bench, partition, clientless=True, source="node-1", target="node-2"
+                ),
+                timeout=600,
             )
         except Exception as error:  # noqa: BLE001 - the cut may fail it; recorded
             answers["error"] = str(error)[:300]
@@ -317,8 +374,20 @@ def p2_region_link_cap(bench) -> None:
         _, partition = _place(bench, big)
         bench.quiesce(timeout=120)
         unreachable0 = len(_lines(bench, "gateway", UNREACHABLE_2))
-        waiting0 = len(_lines(bench, "gateway", r"waiting for the link-loss window of the target's host"))
-        thawed0 = len(_lines(bench, "gateway", rf"partition={partition} state=(source-thawed|restart-abort|\S*abort\S*)"))
+        waiting0 = len(
+            _lines(
+                bench,
+                "gateway",
+                r"waiting for the link-loss window of the target's host",
+            )
+        )
+        thawed0 = len(
+            _lines(
+                bench,
+                "gateway",
+                rf"partition={partition} state=(source-thawed|restart-abort|\S*abort\S*)",
+            )
+        )
         watch = LogWatch(
             bench,
             {
@@ -336,7 +405,14 @@ def p2_region_link_cap(bench) -> None:
                 # the fix, or declares node-2 dead): the held clock starts at source-held, some 20 s after the cut,
                 # so the cap lands at about cut+85 s and the window ends at about cut+90 s.
                 if case == "a" and (
-                    len(_lines(bench, "gateway", r"waiting for the link-loss window of the target's host")) > waiting0
+                    len(
+                        _lines(
+                            bench,
+                            "gateway",
+                            r"waiting for the link-loss window of the target's host",
+                        )
+                    )
+                    > waiting0
                     or len(_lines(bench, "gateway", UNREACHABLE_2)) > unreachable0
                 ):
                     break
@@ -353,7 +429,9 @@ def p2_region_link_cap(bench) -> None:
         deadline = returned + 180
         while time.time() < deadline:
             pending = [
-                row for row in bench.cluster.get("/registry/handovers") or [] if _field(row, "Partition") == partition
+                row
+                for row in bench.cluster.get("/registry/handovers") or []
+                if _field(row, "Partition") == partition
             ]
             if not pending:
                 settled = round(time.time() - returned, 1)
@@ -363,9 +441,15 @@ def p2_region_link_cap(bench) -> None:
         time.sleep(10)
         bench.log_mirror and bench.log_mirror.sync()
         places = bench.entity_owner(bench.diag("entities"), big)
-        waiting = _lines(bench, "gateway", r"waiting for the link-loss window of the target's host")[waiting0:]
+        waiting = _lines(
+            bench, "gateway", r"waiting for the link-loss window of the target's host"
+        )[waiting0:]
         unreachable = _lines(bench, "gateway", UNREACHABLE_2)[unreachable0:]
-        thawed = _lines(bench, "gateway", rf"partition={partition} state=(source-thawed|restart-abort|\S*abort\S*)")[thawed0:]
+        thawed = _lines(
+            bench,
+            "gateway",
+            rf"partition={partition} state=(source-thawed|restart-abort|\S*abort\S*)",
+        )[thawed0:]
         blocked = [
             row
             for row in bench.cluster.get("/registry/handover-blocked") or []
@@ -386,26 +470,64 @@ def p2_region_link_cap(bench) -> None:
         }
         detail = json.dumps(results[label])[:2000]
         bench.check(
-            f"{label}: node-2 claimed the transfer before the cut", answers.get("claimedAfterS") is not None, detail
+            f"{label}: node-2 claimed the transfer before the cut",
+            answers.get("claimedAfterS") is not None,
+            detail,
         )
-        bench.check(f"{label}: the Gateway waited for the link-loss window instead of the cap", bool(waiting), detail)
-        bench.check(f"{label}: node-2 was never declared dead as unreachable", not unreachable, detail)
-        bench.check(f"{label}: the grid has exactly one owner afterwards", len(places) == 1, json.dumps(places))
-        bench.check(f"{label}: the partition is not HandoverBlocked", not blocked, json.dumps(blocked))
+        bench.check(
+            f"{label}: the Gateway waited for the link-loss window instead of the cap",
+            bool(waiting),
+            detail,
+        )
+        bench.check(
+            f"{label}: node-2 was never declared dead as unreachable",
+            not unreachable,
+            detail,
+        )
+        bench.check(
+            f"{label}: the grid has exactly one owner afterwards",
+            len(places) == 1,
+            json.dumps(places),
+        )
+        bench.check(
+            f"{label}: the partition is not HandoverBlocked",
+            not blocked,
+            json.dumps(blocked),
+        )
         if case == "a":
-            bench.check(f"{label}: /admin/v1/regions showed held during the cut", bool(held_seen), detail)
-            bench.check(f"{label}: the handover settled within 180 s of the return", settled is not None, detail)
-            bench.check(f"{label}: node-2 was not declared Dead", "dead" not in watch.seen, detail)
-            bench.check(f"{label}: node-2 is not fenced", not fenced, json.dumps(fenced[:3]))
+            bench.check(
+                f"{label}: /admin/v1/regions showed held during the cut",
+                bool(held_seen),
+                detail,
+            )
+            bench.check(
+                f"{label}: the handover settled within 180 s of the return",
+                settled is not None,
+                detail,
+            )
+            bench.check(
+                f"{label}: node-2 was not declared Dead",
+                "dead" not in watch.seen,
+                detail,
+            )
+            bench.check(
+                f"{label}: node-2 is not fenced", not fenced, json.dumps(fenced[:3])
+            )
         else:
             bench.check(
                 f"{label}: node-2 was declared Dead by the window (stayed silent for the whole window)",
                 "silent" in watch.seen,
                 detail,
             )
-            bench.check(f"{label}: the next pass aborted and the source thawed", bool(thawed), detail)
             bench.check(
-                f"{label}: the grid stayed on node-1", bool(places) and places[0][0] == "node-1", json.dumps(places)
+                f"{label}: the next pass aborted and the source thawed",
+                bool(thawed),
+                detail,
+            )
+            bench.check(
+                f"{label}: the grid stayed on node-1",
+                bool(places) and places[0][0] == "node-1",
+                json.dumps(places),
             )
     bench.record("link-cap", results)
     bench.exercised(holdSeconds=WINDOW_S, leaseTtlSeconds=lease)
@@ -420,21 +542,50 @@ def _restart_gateway(bench) -> None:
     to a restarted Gateway by themselves."""
     cluster = bench.cluster
     pattern = f"ClusterRegistry.*{re.escape(str(cluster.config.root))}/gateway-registry"
-    pids = [pid for pid in cluster._pgrep(pattern) if open(f"/proc/{pid}/comm").read().strip() not in ("bash", "sh")]
+    pids = [
+        pid
+        for pid in cluster._pgrep(pattern)
+        if open(f"/proc/{pid}/comm").read().strip() not in ("bash", "sh")
+    ]
     bench.check("the Gateway process is found", len(pids) == 1, str(pids))
     pid = pids[0]
-    argv = [a for a in open(f"/proc/{pid}/cmdline", "rb").read().decode().split("\0") if a]
-    env = dict(e.split("=", 1) for e in open(f"/proc/{pid}/environ", "rb").read().decode().split("\0") if "=" in e)
+    argv = [
+        a for a in open(f"/proc/{pid}/cmdline", "rb").read().decode().split("\0") if a
+    ]
+    env = dict(
+        e.split("=", 1)
+        for e in open(f"/proc/{pid}/environ", "rb").read().decode().split("\0")
+        if "=" in e
+    )
     cwd = os.readlink(f"/proc/{pid}/cwd")
     listening0 = len(_lines(bench, "gateway", r"Gateway listening"))
     os.kill(pid, signal.SIGKILL)
-    wait_until(lambda: not os.path.exists(f"/proc/{pid}") or None, 30, "the killed Gateway to exit")
+    wait_until(
+        lambda: not os.path.exists(f"/proc/{pid}") or None,
+        30,
+        "the killed Gateway to exit",
+    )
     with open(_log(bench, "gateway"), "a") as log:
-        subprocess.Popen(argv, env=env, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-    wait_until(lambda: len(_lines(bench, "gateway", r"Gateway listening")) > listening0 or None, 120,
-               "the restarted Gateway to listen")
-    wait_until(lambda: _quiet(lambda: cluster.get("/registry/nodes")) or None, 60, "the restarted Registry to answer")
+        subprocess.Popen(
+            argv,
+            env=env,
+            cwd=cwd,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    wait_until(
+        lambda: len(_lines(bench, "gateway", r"Gateway listening")) > listening0
+        or None,
+        120,
+        "the restarted Gateway to listen",
+    )
+    wait_until(
+        lambda: _quiet(lambda: cluster.get("/registry/nodes")) or None,
+        60,
+        "the restarted Registry to answer",
+    )
 
 
 def _quiet(function):
@@ -454,7 +605,10 @@ def p2_region_link_restart(bench) -> None:
     bench.start_cluster()
     bench.quiesce(timeout=120)
     bench.cluster.post("/automatic/pause")
-    probes = {name: _spawn(bench, name, x) for name, x in (("node-2", 700000), ("node-3", 760000))}
+    probes = {
+        name: _spawn(bench, name, x)
+        for name, x in (("node-2", 700000), ("node-3", 760000))
+    }
     bench.quiesce(timeout=120)
     region_partitions = {name: _place(bench, grid)[1] for name, grid in probes.items()}
     for name, partition in region_partitions.items():
@@ -466,7 +620,11 @@ def p2_region_link_restart(bench) -> None:
         return newest if holders & {"node-1", "wa-1"} else None
 
     for partition in region_partitions.values():
-        wait_until(lambda p=partition: main_copy(p), 180, f"a main-host copy of partition {partition}")
+        wait_until(
+            lambda p=partition: main_copy(p),
+            180,
+            f"a main-host copy of partition {partition}",
+        )
     bench.cluster.post("/automatic/resume")
     time.sleep(10)
 
@@ -487,7 +645,9 @@ def p2_region_link_restart(bench) -> None:
         while time.time() - restarted < lease:
             for row in bench.cluster.get("/registry/handovers") or []:
                 if _field(row, "TargetNode") in REGION_NODES:
-                    into_region.append({"atS": round(time.time() - started, 1), "row": row})
+                    into_region.append(
+                        {"atS": round(time.time() - started, 1), "row": row}
+                    )
             time.sleep(0.5)
         deadline = started + 120
         while time.time() < deadline and recovered is None:
@@ -515,13 +675,21 @@ def p2_region_link_restart(bench) -> None:
     )
     detail = json.dumps({"timings": timings, "afterRestart": after_restart})
     left = after_restart.get("holdSecondsLeft")
-    bench.check("right after the restart /admin/v1/regions says held", after_restart.get("state") == "held", detail)
+    bench.check(
+        "right after the restart /admin/v1/regions says held",
+        after_restart.get("state") == "held",
+        detail,
+    )
     bench.check(
         f"right after the restart about 10 to 20 s of the window are left ({left})",
         left is not None and 5 <= left <= 25,
         detail,
     )
-    bench.check("the region's partitions were recovered on the main host", recovered is not None, json.dumps(recovered))
+    bench.check(
+        "the region's partitions were recovered on the main host",
+        recovered is not None,
+        json.dumps(recovered),
+    )
     at = timings.get("recoveredAtS")
     bench.check(
         f"they were recovered about 40 to 45 s after the cut ({at} s; 35 to 60 s passes)",
@@ -538,6 +706,7 @@ def p2_region_link_restart(bench) -> None:
 
 p2_region_link_restart.regular_nodes = 3
 
+
 def p2_region_link_window_flap(bench) -> None:
     """SE-2417, see the module docstring."""
     lease = 20
@@ -549,11 +718,19 @@ def p2_region_link_window_flap(bench) -> None:
     bench.start_client(2, remote_port=24159, gateway=multiregion.region_listen())
     bench.check("client 2 spawned", bool(bench.wait_spawned(2)))
     bench.cluster.post("/automatic/pause")
-    where = wait_until(lambda: _place(bench, bench._server_character(2)), 120, "client 2's character owner")
+    where = wait_until(
+        lambda: _place(bench, bench._server_character(2)),
+        120,
+        "client 2's character owner",
+    )
     if where[0] != "node-2":
-        bench.cluster.post(_handover_url(bench, where[1], source=where[0], target="node-2", client=2), timeout=300)
+        bench.cluster.post(
+            _handover_url(bench, where[1], source=where[0], target="node-2", client=2),
+            timeout=300,
+        )
         wait_until(
-            lambda: (_place(bench, bench._server_character(2)) or ("",))[0] == "node-2" or None,
+            lambda: (_place(bench, bench._server_character(2)) or ("",))[0] == "node-2"
+            or None,
             300,
             "client 2's character on node-2",
         )
@@ -568,10 +745,19 @@ def p2_region_link_window_flap(bench) -> None:
             "windowFlap": ("gateway", r"the link flapped: the window continues"),
             "silent": ("gateway", SILENT),
             "dead": ("gateway", DECLARED_DEAD_2),
-            "relayWindowHold": ("relay", r"holding \d+ client\(s\) for the (\d+) s left of the link-loss window"),
-            "relayFreshHold": ("relay", r"holding \d+ client\(s\) for \d+ s on the last routing state"),
+            "relayWindowHold": (
+                "relay",
+                r"holding \d+ client\(s\) for the (\d+) s left of the link-loss window",
+            ),
+            "relayFreshHold": (
+                "relay",
+                r"holding \d+ client\(s\) for \d+ s on the last routing state",
+            ),
             "relayForced": ("relay", r"the hold ended without ClusterGateway"),
-            "gatewayWindowHold": ("gateway", r"left of the link-loss window the cut continues \(SE-2417\)"),
+            "gatewayWindowHold": (
+                "gateway",
+                r"left of the link-loss window the cut continues \(SE-2417\)",
+            ),
         },
     ).start()
     started = time.time()
@@ -582,14 +768,24 @@ def p2_region_link_window_flap(bench) -> None:
     try:
         for node in REGION_NODES:
             frozen.append(multiregion.signal_node(bench, node, signal.SIGSTOP))
-        wait_until(lambda: "opened" in watch.seen or None, 60, "the link-loss window opens for the frozen region")
+        wait_until(
+            lambda: "opened" in watch.seen or None,
+            60,
+            "the link-loss window opens for the frozen region",
+        )
         time.sleep(2)
     finally:
         for node in REGION_NODES:
             multiregion.signal_node(bench, node, signal.SIGCONT)
     try:
-        wait_until(lambda: "back" in watch.seen or None, 30, "the region host back inside its window")
-        time.sleep(3)  # the Gateway tells the relay about the window each second of the quiet
+        wait_until(
+            lambda: "back" in watch.seen or None,
+            30,
+            "the region host back inside its window",
+        )
+        time.sleep(
+            3
+        )  # the Gateway tells the relay about the window each second of the quiet
         in_game_at_cut = in_game(bench, 2)
         netem.cut(config, True)
         cut_at = time.time()
@@ -604,12 +800,20 @@ def p2_region_link_window_flap(bench) -> None:
     time.sleep(15)
     bench.log_mirror and bench.log_mirror.sync()
     report = watch.report(started)
-    forced, silent, dead = watch.at("relayForced", started), watch.at("silent", started), watch.at("dead", started)
+    forced, silent, dead = (
+        watch.at("relayForced", started),
+        watch.at("silent", started),
+        watch.at("dead", started),
+    )
     dead = min((t for t in (dead, silent) if t is not None), default=None)
     cut_s = round(cut_at - started, 2) if cut_at else None
     window_left = None
     if "relayWindowHold" in watch.seen:
-        window_left = int(re.search(r"for the (\d+) s left", watch.seen["relayWindowHold"][1]).group(1))
+        window_left = int(
+            re.search(r"for the (\d+) s left", watch.seen["relayWindowHold"][1]).group(
+                1
+            )
+        )
     bench.record(
         "link-window-flap",
         {
@@ -622,17 +826,31 @@ def p2_region_link_window_flap(bench) -> None:
         },
     )
     detail = json.dumps(report)[:1500]
-    bench.check("the window opened while the link was up (both region nodes frozen)", "opened" in watch.seen, detail)
-    bench.check("the region host came back inside its window", "back" in watch.seen, detail)
-    bench.check("the cut continued the window (the link flapped)", "windowFlap" in watch.seen, detail)
-    bench.check("node-2 was declared Dead by the continued window", dead is not None, detail)
+    bench.check(
+        "the window opened while the link was up (both region nodes frozen)",
+        "opened" in watch.seen,
+        detail,
+    )
+    bench.check(
+        "the region host came back inside its window", "back" in watch.seen, detail
+    )
+    bench.check(
+        "the cut continued the window (the link flapped)",
+        "windowFlap" in watch.seen,
+        detail,
+    )
+    bench.check(
+        "node-2 was declared Dead by the continued window", dead is not None, detail
+    )
     bench.check(
         "the relay's hold followed the window the cut continued (SE-2417 line), not a fresh hold",
         window_left is not None and "relayFreshHold" not in watch.seen,
         detail,
     )
     bench.check(
-        "the Gateway's hold of the relay's sessions followed the window", "gatewayWindowHold" in watch.seen, detail
+        "the Gateway's hold of the relay's sessions followed the window",
+        "gatewayWindowHold" in watch.seen,
+        detail,
     )
     bench.check(
         f"the relay's force-reconnect ({forced} s) came no later than node-2's Dead declaration ({dead} s)",
@@ -670,7 +888,11 @@ SCENARIOS_REGION_LINK_MODEL = {
         "SE-2365: the held-source cap waits for the link-loss window of the target's host",
         "2",
     ),
-    "P2-REGION-LINK-RESTART": (p2_region_link_restart, "SE-2367: the link-loss window survives a Gateway restart", "2"),
+    "P2-REGION-LINK-RESTART": (
+        p2_region_link_restart,
+        "SE-2367: the link-loss window survives a Gateway restart",
+        "2",
+    ),
     "P2-REGION-LINK-WINDOW-FLAP": (
         p2_region_link_window_flap,
         "SE-2417: a cut that continues a window the relay never held through ends the relay's hold by its end",

@@ -45,8 +45,24 @@ SPOT = 700_000.0
 
 def build(repo: Path, out: Path, magnetar: str) -> Path:
     """Hangar as a local plugin folder (DLLs + manifest) for CLUSTER_EXTRA_PLUGINS."""
-    subprocess.run(["nice", "dotnet", "build", str(repo / "ServerPlugin/ServerPlugin.csproj"), "-c", "Release", "--nologo",
-                    "-v", "q", f"-p:Magnetar={magnetar}", "-p:MagnetarData=", "-o", str(out / ".build")], check=True)
+    subprocess.run(
+        [
+            "nice",
+            "dotnet",
+            "build",
+            str(repo / "ServerPlugin/ServerPlugin.csproj"),
+            "-c",
+            "Release",
+            "--nologo",
+            "-v",
+            "q",
+            f"-p:Magnetar={magnetar}",
+            "-p:MagnetarData=",
+            "-o",
+            str(out / ".build"),
+        ],
+        check=True,
+    )
     folder = out / "Hangar"
     folder.mkdir(parents=True, exist_ok=True)
     for dll in (out / ".build").glob("*Hangar*.dll"):
@@ -55,7 +71,8 @@ def build(repo: Path, out: Path, magnetar: str) -> Path:
         '<?xml version="1.0"?>\n<PluginData xmlns:xsd="http://www.w3.org/2001/XMLSchema" '
         'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="GitHubPlugin">'
         f"<Id>{PLUGIN_ID}</Id><FriendlyName>Hangar</FriendlyName>"
-        "<RepoId>CometWorks/hangar</RepoId><Commit>local</Commit><Runtimes>CoreCLR</Runtimes></PluginData>\n")
+        "<RepoId>CometWorks/hangar</RepoId><Commit>local</Commit><Runtimes>CoreCLR</Runtimes></PluginData>\n"
+    )
     return folder
 
 
@@ -68,10 +85,19 @@ def p2_region_hangar(bench) -> None:
     from scenarios_core import _handover_url, _partitions
 
     hold = int(os.environ.get("CLUSTER_MR_HOLD_SECONDS", "0"))
-    ready = (multiregion.enabled() and multiregion.regions() and hold >= 2 * CUT_SECONDS
-             and "Hangar" in os.environ.get("CLUSTER_EXTRA_PLUGINS", ""))
-    bench.check("runs on the two-region rig with a hold window and Hangar among CLUSTER_EXTRA_PLUGINS", ready,
-                json.dumps({"hold": hold, "extra": os.environ.get("CLUSTER_EXTRA_PLUGINS", "")})[:300])
+    ready = (
+        multiregion.enabled()
+        and multiregion.regions()
+        and hold >= 2 * CUT_SECONDS
+        and "Hangar" in os.environ.get("CLUSTER_EXTRA_PLUGINS", "")
+    )
+    bench.check(
+        "runs on the two-region rig with a hold window and Hangar among CLUSTER_EXTRA_PLUGINS",
+        ready,
+        json.dumps(
+            {"hold": hold, "extra": os.environ.get("CLUSTER_EXTRA_PLUGINS", "")}
+        )[:300],
+    )
     if not ready:
         return
     config = load()
@@ -86,7 +112,10 @@ def p2_region_hangar(bench) -> None:
             data.mkdir(parents=True, exist_ok=True)
             (data / "Hangar.cfg").write_text(HANGAR_CFG, encoding="utf-8")
         remote_data = bench.run_root / "node-2-data"
-        multiregion.ssh(config, f"mkdir -p {remote_data} && cat > {remote_data}/Hangar.cfg <<'CFG'\n{HANGAR_CFG}\nCFG")
+        multiregion.ssh(
+            config,
+            f"mkdir -p {remote_data} && cat > {remote_data}/Hangar.cfg <<'CFG'\n{HANGAR_CFG}\nCFG",
+        )
         return start(nodes)
 
     cluster.start = start_with_config
@@ -96,7 +125,10 @@ def p2_region_hangar(bench) -> None:
     bench.start_cluster()
     bench.quiesce(timeout=120)
     api = bench.start_client(1, gateway=multiregion.region_listen(), render=False)
-    bench.check("the client spawned (joined through the region relay)", bool(bench.wait_spawned(1)))
+    bench.check(
+        "the client spawned (joined through the region relay)",
+        bool(bench.wait_spawned(1)),
+    )
 
     def place(entity):
         rows = bench.entity_owner(bench.diag("entities"), entity)
@@ -109,44 +141,77 @@ def p2_region_hangar(bench) -> None:
     cluster.post("/automatic/pause")
     where = wait_until(character_place, 120, "the character's owner")
     if where[0] != "node-2":
-        cluster.post(_handover_url(bench, where[1], source=where[0], target="node-2", client=1), timeout=300)
-        wait_until(lambda: (character_place() or ("",))[0] == "node-2" or None, 300, "the character on node-2")
+        cluster.post(
+            _handover_url(bench, where[1], source=where[0], target="node-2", client=1),
+            timeout=300,
+        )
+        wait_until(
+            lambda: (character_place() or ("",))[0] == "node-2" or None,
+            300,
+            "the character on node-2",
+        )
     bench.quiesce(timeout=120)
-    bench.check("the player plays on node-2, on the remote host", (character_place() or ("",))[0] == "node-2",
-                str(character_place()))
+    bench.check(
+        "the player plays on node-2, on the remote host",
+        (character_place() or ("",))[0] == "node-2",
+        str(character_place()),
+    )
 
     def hud() -> set:
-        return {(m.get("sender"), m.get("text"), m.get("timestamp")) for m in api.get_chat_messages().get("hud") or []}
+        return {
+            (m.get("sender"), m.get("text"), m.get("timestamp"))
+            for m in api.get_chat_messages().get("hud") or []
+        }
 
     def hangar(args: str, timeout: float = 60) -> tuple[str, float]:
         """The plugin's reply to a command and how long it took to arrive at the client."""
         before, sent = hud(), time.monotonic()
         api.send_chat(f"!hangar {args}")
         while time.monotonic() - sent < timeout:
-            found = [t for _, t, _ in hud() - before if t and not t.startswith("!hangar")]
+            found = [
+                t for _, t, _ in hud() - before if t and not t.startswith("!hangar")
+            ]
             if found:
                 return "\n".join(found), round(time.monotonic() - sent, 2)
             time.sleep(0.1)
         raise ClusterError(f"no reply to !hangar {args}")
 
     def records() -> list[str]:
-        return [path.read_text(errors="replace") for path in shared.glob(f"plugins/{PLUGIN_ID}*/Players/*.xml")]
+        return [
+            path.read_text(errors="replace")
+            for path in shared.glob(f"plugins/{PLUGIN_ID}*/Players/*.xml")
+        ]
 
     def blobs() -> list[Path]:
         return sorted(shared.glob(f"plugins/{PLUGIN_ID}*/GridBlobs/*/*.sbc"))
 
     def stored(name: str) -> int:
-        return sum(len(re.findall(rf"<GridName>{re.escape(name)}</GridName>", text)) for text in records())
+        return sum(
+            len(re.findall(rf"<GridName>{re.escape(name)}</GridName>", text))
+            for text in records()
+        )
 
     def spawn(offset: float) -> tuple[int, str]:
-        probe = cluster.node("node-2", f"/trash-test-spawn?x={SPOT + offset}&y=0&z=0&static=false&blocks=27", "POST")
+        probe = cluster.node(
+            "node-2",
+            f"/trash-test-spawn?x={SPOT + offset}&y=0&z=0&static=false&blocks=27",
+            "POST",
+        )
         grid = int(probe["grid"])
-        wait_until(lambda: (place(grid) or ("",))[0] == "node-2" or None, 120, "the ship on node-2")
+        wait_until(
+            lambda: (place(grid) or ("",))[0] == "node-2" or None,
+            120,
+            "the ship on node-2",
+        )
         return grid, probe["name"]
 
     def gone(grid: int) -> bool:
         try:
-            wait_until(lambda: not bench.entity_owner(bench.diag("entities"), grid) or None, 30, "the ship out of the world")
+            wait_until(
+                lambda: not bench.entity_owner(bench.diag("entities"), grid) or None,
+                30,
+                "the ship out of the world",
+            )
             return True
         except ClusterError:
             return False
@@ -155,38 +220,86 @@ def p2_region_hangar(bench) -> None:
     # 1. Save.
     grid, name = spawn(0)
     reply, timings["save"] = hangar(f"save {grid}")
-    bench.check(f"save: Hangar on node-2 stored the ship and took it out of the world ({timings['save']} s to the reply)",
-                "Saved" in reply and gone(grid), reply)
-    bench.check("save: the entry and the blob are on the main host's disk", stored(name) == 1 and len(blobs()) == 1,
-                json.dumps({"entries": stored(name), "blobs": [str(b) for b in blobs()]})[:400])
-    remote_shared = multiregion.ssh(config, f"test -e {shared} && echo present || echo absent", check=False).strip()
-    bench.check("save: the remote host has no shared directory", remote_shared == "absent", remote_shared)
+    bench.check(
+        f"save: Hangar on node-2 stored the ship and took it out of the world ({timings['save']} s to the reply)",
+        "Saved" in reply and gone(grid),
+        reply,
+    )
+    bench.check(
+        "save: the entry and the blob are on the main host's disk",
+        stored(name) == 1 and len(blobs()) == 1,
+        json.dumps({"entries": stored(name), "blobs": [str(b) for b in blobs()]})[:400],
+    )
+    remote_shared = multiregion.ssh(
+        config, f"test -e {shared} && echo present || echo absent", check=False
+    ).strip()
+    bench.check(
+        "save: the remote host has no shared directory",
+        remote_shared == "absent",
+        remote_shared,
+    )
     # 2. List and load.
     reply, timings["list"] = hangar("list")
-    bench.check(f"list: the entry is listed ({timings['list']} s)", name in reply, reply)
-    reply, timings["load"] = hangar("load 1")  # by number: a name with a space is cut at the space
+    bench.check(
+        f"list: the entry is listed ({timings['list']} s)", name in reply, reply
+    )
+    reply, timings["load"] = hangar(
+        "load 1"
+    )  # by number: a name with a space is cut at the space
     try:
-        back = wait_until(lambda: [m for row in _partitions(bench, "node-2") for m in row.get("members") or []
-                                   if m.get("name") == name] or None, 60, "the ship back")
+        back = wait_until(
+            lambda: [
+                m
+                for row in _partitions(bench, "node-2")
+                for m in row.get("members") or []
+                if m.get("name") == name
+            ]
+            or None,
+            60,
+            "the ship back",
+        )
     except ClusterError:
         back = []
-    bench.check(f"load: the ship is back in the world ({timings['load']} s to the reply)", "Loaded" in reply and bool(back), reply)
+    bench.check(
+        f"load: the ship is back in the world ({timings['load']} s to the reply)",
+        "Loaded" in reply and bool(back),
+        reply,
+    )
     try:
-        wait_until(lambda: (stored(name) == 0 and not blobs()) or None, 30, "the entry and the blob gone")
+        wait_until(
+            lambda: (stored(name) == 0 and not blobs()) or None,
+            30,
+            "the entry and the blob gone",
+        )
     except ClusterError:
         pass
-    bench.check("load: the entry and the blob are gone from the store", stored(name) == 0 and not blobs(),
-                json.dumps({"entries": stored(name), "blobs": len(blobs())}))
+    bench.check(
+        "load: the entry and the blob are gone from the store",
+        stored(name) == 0 and not blobs(),
+        json.dumps({"entries": stored(name), "blobs": len(blobs())}),
+    )
     # 3. Save another ship and remove it.
     grid, name = spawn(2000)
     reply, timings["save 2"] = hangar(f"save {grid}")
-    bench.check("a second save succeeds", "Saved" in reply and gone(grid) and stored(name) == 1, reply)
+    bench.check(
+        "a second save succeeds",
+        "Saved" in reply and gone(grid) and stored(name) == 1,
+        reply,
+    )
     reply, timings["remove"] = hangar("remove 1")
     try:
-        wait_until(lambda: (stored(name) == 0 and not blobs()) or None, 30, "the entry and the blob gone")
+        wait_until(
+            lambda: (stored(name) == 0 and not blobs()) or None,
+            30,
+            "the entry and the blob gone",
+        )
     except ClusterError:
         pass
-    bench.check(f"remove: the entry and the blob are gone ({timings['remove']} s)", stored(name) == 0 and not blobs(), reply)
+    bench.check(
+        f"remove: the entry and the blob are gone ({timings['remove']} s)",
+        stored(name) == 0 and not blobs(),
+        reply,
+    )
     bench.record("hangar-reply-seconds", timings)
     # 4. The link is cut.
     grid, name = spawn(4000)
@@ -195,34 +308,62 @@ def p2_region_hangar(bench) -> None:
     try:
         time.sleep(8)  # the storage client notices the silence within 6 s
         reply, failed_after = hangar(f"save {grid}", timeout=40)
-        bench.check(f"cut: the save answers that the storage failed ({failed_after} s)", "storage failed" in reply, reply)
-        bench.check("cut: nothing reached the store", stored(name) == 0 and not blobs(),
-                    json.dumps({"entries": stored(name), "blobs": len(blobs())}))
+        bench.check(
+            f"cut: the save answers that the storage failed ({failed_after} s)",
+            "storage failed" in reply,
+            reply,
+        )
+        bench.check(
+            "cut: nothing reached the store",
+            stored(name) == 0 and not blobs(),
+            json.dumps({"entries": stored(name), "blobs": len(blobs())}),
+        )
         time.sleep(max(0.0, CUT_SECONDS - (time.time() - cut_at)))
     finally:
         netem.cut(config, False)
     # The main host cannot ask node-2 during the cut (its control port is cut too), so the world is checked after it.
     try:
-        kept = wait_until(lambda: (place(grid) or ("",))[0] == "node-2" or None, 60, "the ship on node-2 after the cut")
+        kept = wait_until(
+            lambda: (place(grid) or ("",))[0] == "node-2" or None,
+            60,
+            "the ship on node-2 after the cut",
+        )
     except ClusterError:
         kept = False
-    bench.check("cut: the ship stayed in the world on node-2", bool(kept), str(place(grid)))
+    bench.check(
+        "cut: the ship stayed in the world on node-2", bool(kept), str(place(grid))
+    )
     healed, reply = time.time(), ""
     while time.time() - healed < 90 and "Saved" not in reply:
         time.sleep(3)
         reply, _ = hangar(f"save {grid}", timeout=40)
-    bench.check(f"after the cut the same save succeeds ({round(time.time() - healed, 1)} s after the link returned)",
-                "Saved" in reply and gone(grid) and stored(name) == 1 and len(blobs()) == 1, reply)
+    bench.check(
+        f"after the cut the same save succeeds ({round(time.time() - healed, 1)} s after the link returned)",
+        "Saved" in reply and gone(grid) and stored(name) == 1 and len(blobs()) == 1,
+        reply,
+    )
     bench.exercised(timings=timings)
 
 
 p2_region_hangar.regular_nodes = 2
 
 SCENARIOS_REGION_HANGAR = {
-    "P2-REGION-HANGAR": (p2_region_hangar, "SE-2282: Hangar on a region node stores through the storage service", "3"),
+    "P2-REGION-HANGAR": (
+        p2_region_hangar,
+        "SE-2282: Hangar on a region node stores through the storage service",
+        "3",
+    ),
 }
 
 if __name__ == "__main__":
     if len(sys.argv) != 4 or sys.argv[1] != "build":
-        sys.exit("usage: scenarios_region_hangar.py build HANGAR_REPO OUT   (MAGNETAR_HOME names the Magnetar to build against)")
-    print(build(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), os.environ["MAGNETAR_HOME"]))
+        sys.exit(
+            "usage: scenarios_region_hangar.py build HANGAR_REPO OUT   (MAGNETAR_HOME names the Magnetar to build against)"
+        )
+    print(
+        build(
+            Path(sys.argv[2]).resolve(),
+            Path(sys.argv[3]).resolve(),
+            os.environ["MAGNETAR_HOME"],
+        )
+    )

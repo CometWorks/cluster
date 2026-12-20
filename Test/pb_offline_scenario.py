@@ -39,7 +39,15 @@ import bench as bench_module  # noqa: E402  (loads host.env, sets MAGNETAR_HOME)
 from cluster import ClusterError  # noqa: E402
 from scenarios_ai import _post_json  # noqa: E402
 from scenarios_offline import _offline_row, _put_config  # noqa: E402
-from scenarios_pb_worker import CONFIG, MODE, NODES, ON, handover, partition_of, state  # noqa: E402
+from scenarios_pb_worker import (
+    CONFIG,
+    MODE,
+    NODES,
+    ON,
+    handover,
+    partition_of,
+    state,
+)  # noqa: E402
 from scenarios_planet import start_standalone  # noqa: E402
 from scenarios_wa import _founder  # noqa: E402
 
@@ -97,7 +105,13 @@ def specs() -> list[dict]:
 
 
 def spawn(bench, node: str, owner: int) -> int:
-    body = {"name": "pbw-off-station", "owner": owner, "lateral": 3000.0, "length": 16, "pbs": specs()}
+    body = {
+        "name": "pbw-off-station",
+        "owner": owner,
+        "lateral": 3000.0,
+        "length": 16,
+        "pbs": specs(),
+    }
     # The node's list of player positions can be empty for a moment, and the station is placed from it
     deadline = time.time() + 30
     while True:
@@ -127,7 +141,10 @@ def summary(pbs: dict) -> dict:
 
 
 def set_offline(bench, enabled: bool, compensate: bool = True) -> None:
-    values = FAST_OFFLINE | {"offline.enabled": str(enabled).lower(), "offline.compensate": str(compensate).lower()}
+    values = FAST_OFFLINE | {
+        "offline.enabled": str(enabled).lower(),
+        "offline.compensate": str(compensate).lower(),
+    }
     for node in NODES:
         _put_config(bench, node, values if enabled else {"offline.enabled": "false"})
 
@@ -158,10 +175,17 @@ def cycle(bench, label: str, grid: int, compensate: bool) -> dict:
             break
         time.sleep(0.3)
     set_offline(bench, False)
-    bench.check(f"{label}: the partition went offline", went is not None, f"partition {partition}")
+    bench.check(
+        f"{label}: the partition went offline",
+        went is not None,
+        f"partition {partition}",
+    )
     if went is None:
         raise ClusterError(f"{label}: partition {partition} did not go offline")
-    print(f"[{label}] offline {went:.1f} s after the switch, last runs seen {json.dumps(last)}", flush=True)
+    print(
+        f"[{label}] offline {went:.1f} s after the switch, last runs seen {json.dumps(last)}",
+        flush=True,
+    )
 
     # Offline: no node holds a probe, so nothing runs
     during = []
@@ -169,12 +193,18 @@ def cycle(bench, label: str, grid: int, compensate: bool) -> dict:
     while time.monotonic() - hold < HOLD_SECONDS:
         during.append(len(probes(bench)))
         time.sleep(1)
-    bench.check(f"{label}: no probe on any node while offline ({HOLD_SECONDS} s)", not any(during), str(during))
+    bench.check(
+        f"{label}: no probe on any node while offline ({HOLD_SECONDS} s)",
+        not any(during),
+        str(during),
+    )
 
     # Wake on the other node, the way a player's demand does: asked again every 10 s until it is back
     def resumed(pbs: dict) -> bool:
         return all(
-            pbs.get(n, {}).get("c", 0) > before.get(n, {}).get("c", 0) and pbs[n]["n"] > pbs[n]["r"] for n in ENABLED
+            pbs.get(n, {}).get("c", 0) > before.get(n, {}).get("c", 0)
+            and pbs[n]["n"] > pbs[n]["r"]
+            for n in ENABLED
         )
 
     woke = time.monotonic()
@@ -195,7 +225,9 @@ def cycle(bench, label: str, grid: int, compensate: bool) -> dict:
         time.sleep(0.3)
     back = time.monotonic() - woke
     bench.check(
-        f"{label}: every enabled probe runs again by itself after the wake", resumed(after), json.dumps(summary(after))
+        f"{label}: every enabled probe runs again by itself after the wake",
+        resumed(after),
+        json.dumps(summary(after)),
     )
     print(f"[{label}] running again {back:.1f} s after the wake request", flush=True)
     time.sleep(5)
@@ -225,7 +257,10 @@ def cycle(bench, label: str, grid: int, compensate: bool) -> dict:
             f"{label}: {name} restored its last run (r {a.get('r')} >= last seen {last.get(name)})",
             a.get("r", -1) >= last.get(name, 0),
         )
-        bench.check(f"{label}: {name} keeps running ({a.get('n')} > r {a.get('r')})", a.get("n", 0) > a.get("r", 0))
+        bench.check(
+            f"{label}: {name} keeps running ({a.get('n')} > r {a.get('r')})",
+            a.get("n", 0) > a.get("r", 0),
+        )
         # A Once loop reads None between its run and the re-arm in Main; its runs after the wake show it re-armed
         wanted = PROBES[name[len(PREFIX) :]][0]
         seen = a.get("frequency")
@@ -236,8 +271,14 @@ def cycle(bench, label: str, grid: int, compensate: bool) -> dict:
         )
     for name, b in before.items():
         a = after.get(name, {})
-        kept = [(x.get("enabled"), x.get("argument"), x.get("customData")) for x in (b, a)]
-        bench.check(f"{label}: {name} keeps enabled, argument and custom data", kept[0] == kept[1], json.dumps(kept))
+        kept = [
+            (x.get("enabled"), x.get("argument"), x.get("customData")) for x in (b, a)
+        ]
+        bench.check(
+            f"{label}: {name} keeps enabled, argument and custom data",
+            kept[0] == kept[1],
+            json.dumps(kept),
+        )
     disabled = after.get(PREFIX + "disabled", {})
     # Vanilla constructs a disabled PB's program too (see the reference), it only never runs Main
     bench.check(
@@ -256,7 +297,8 @@ def cycle(bench, label: str, grid: int, compensate: bool) -> dict:
         # The counters reset once a minute; the woken scripts are the only ones running on the target
         bench.check(
             f"{label}: the woken scripts run through the parallel phase on {target}",
-            scheduler.get("parallel") is True and (scheduler.get("parallelRuns") or 0) > 0,
+            scheduler.get("parallel") is True
+            and (scheduler.get("parallelRuns") or 0) > 0,
             json.dumps(scheduler),
         )
     return {
@@ -275,7 +317,10 @@ def cycle(bench, label: str, grid: int, compensate: bool) -> dict:
                 "during": 0,
                 "restored": after.get(name, {}).get("r"),
                 "after": after.get(name, {}).get("n"),
-                "constructed": [before.get(name, {}).get("c"), after.get(name, {}).get("c")],
+                "constructed": [
+                    before.get(name, {}).get("c"),
+                    after.get(name, {}).get("c"),
+                ],
                 "saves": [before.get(name, {}).get("s"), after.get(name, {}).get("s")],
             }
             for name in ENABLED
@@ -303,7 +348,12 @@ def handover_record(bench, grid: int) -> dict:
         and after.get(name, {}).get("r", -1) >= (before[name].get("n") or 0)
         for name in ENABLED
     )
-    return {"target": target, "seconds": round(seconds, 1), "resumed": resumed, "probes": rows}
+    return {
+        "target": target,
+        "seconds": round(seconds, 1),
+        "resumed": resumed,
+        "probes": rows,
+    }
 
 
 def sector_pbs(path: Path) -> dict[str, dict]:
@@ -321,14 +371,23 @@ def sector_pbs(path: Path) -> dict[str, dict]:
             "enabled": block.findtext("Enabled"),
             "argument": block.findtext("DefaultRunArgument"),
             # Vanilla keeps custom data in the block's mod storage component
-            "customData": next((e.text for e in block.iter("Value") if (e.text or "").startswith("se2383-cd-")), None),
+            "customData": next(
+                (
+                    e.text
+                    for e in block.iter("Value")
+                    if (e.text or "").startswith("se2383-cd-")
+                ),
+                None,
+            ),
         }
     return found
 
 
 def stock_save(bench, world: Path, name: str, seconds: float) -> tuple[Path, dict]:
     """Run ``world`` on a stock server for ``seconds`` and save it through the vanilla Remote API: the saved world"""
-    server = start_standalone(bench, world, name=name, ready=("Session loaded", "Game ready"))
+    server = start_standalone(
+        bench, world, name=name, ready=("Session loaded", "Game ready")
+    )
     try:
         time.sleep(seconds)
         saved_dir = server.data / "Saves" / world.name
@@ -352,13 +411,18 @@ def stock_save(bench, world: Path, name: str, seconds: float) -> tuple[Path, dic
 def reference(bench, node: str) -> dict:
     """The same station on a stock dedicated server: start, save, reload, save"""
     status, answer = _post_json(
-        bench, node, "/pb-test-builder", {"name": "pbw-ref", "owner": 0, "lateral": 0, "length": 16, "pbs": specs()}
+        bench,
+        node,
+        "/pb-test-builder",
+        {"name": "pbw-ref", "owner": 0, "lateral": 0, "length": 16, "pbs": specs()},
     )
     if status != 200:
         raise ClusterError(f"/pb-test-builder: {status} {answer}")
     grid = re.sub(r"^﻿?<\?xml[^>]*>\s*", "", answer["xml"])
     grid = re.sub(
-        r"^<MyObjectBuilder_CubeGrid[^>]*>", '<MyObjectBuilder_EntityBase xsi:type="MyObjectBuilder_CubeGrid">', grid
+        r"^<MyObjectBuilder_CubeGrid[^>]*>",
+        '<MyObjectBuilder_EntityBase xsi:type="MyObjectBuilder_CubeGrid">',
+        grid,
     )
     grid = grid.replace("</MyObjectBuilder_CubeGrid>", "</MyObjectBuilder_EntityBase>")
     world = bench.run_root / "pb-reference" / "PbReference"
@@ -369,20 +433,30 @@ def reference(bench, node: str) -> dict:
     text = sector.read_text(encoding="utf-8-sig")
     if "</SectorObjects>" not in text:
         raise ClusterError("the reference world has no SectorObjects")
-    sector.write_text(text.replace("</SectorObjects>", grid + "\n</SectorObjects>", 1), encoding="utf-8")
+    sector.write_text(
+        text.replace("</SectorObjects>", grid + "\n</SectorObjects>", 1),
+        encoding="utf-8",
+    )
 
     first_world, first = stock_save(bench, world, "pbref-1", 30)
     _, second = stock_save(bench, first_world, "pbref-2", 30)
-    rows = {name: {"first": first.get(name), "second": second.get(name)} for name in sorted(set(first) | set(second))}
+    rows = {
+        name: {"first": first.get(name), "second": second.get(name)}
+        for name in sorted(set(first) | set(second))
+    }
     print("[reference] " + json.dumps(rows), flush=True)
     bench.check(
-        "reference: every probe in both stock saves", len(first) == len(second) == len(PROBES), json.dumps(rows)
+        "reference: every probe in both stock saves",
+        len(first) == len(second) == len(PROBES),
+        json.dumps(rows),
     )
     for name in ENABLED:
         a, b = first.get(name) or {}, second.get(name) or {}
         bench.check(
             f"reference: {name} ran, was constructed again on reload and ran on",
-            a.get("n", 0) > 0 and b.get("c") == a.get("c", 0) + 1 and b.get("n", 0) > a.get("n", 0),
+            a.get("n", 0) > 0
+            and b.get("c") == a.get("c", 0) + 1
+            and b.get("n", 0) > a.get("n", 0),
             json.dumps([a, b]),
         )
     for name in rows:
@@ -392,10 +466,14 @@ def reference(bench, node: str) -> dict:
             all(a.get(k) == b.get(k) for k in ("enabled", "argument", "customData")),
             json.dumps([a, b]),
         )
-    disabled = [first.get(PREFIX + "disabled") or {}, second.get(PREFIX + "disabled") or {}]
+    disabled = [
+        first.get(PREFIX + "disabled") or {},
+        second.get(PREFIX + "disabled") or {},
+    ]
     bench.check(
         "reference: the disabled probe is constructed on each load and never runs",
-        [d.get("n") for d in disabled] == [0, 0] and [d.get("c") for d in disabled] == [1, 2],
+        [d.get("n") for d in disabled] == [0, 0]
+        and [d.get("c") for d in disabled] == [1, 2],
         json.dumps(disabled),
     )
     return rows
@@ -432,12 +510,17 @@ def run(bench) -> None:
     deadline = time.time() + 120
     while not all((probes(bench).get(n) or {}).get("n", 0) > 0 for n in ENABLED):
         if time.time() > deadline:
-            raise ClusterError(f"the probes did not start: {json.dumps(summary(probes(bench)))}")
+            raise ClusterError(
+                f"the probes did not start: {json.dumps(summary(probes(bench)))}"
+            )
         time.sleep(1)
     time.sleep(10)
     results = {
         "grid": grid,
-        "cycles": [cycle(bench, "compensate-on", grid, True), cycle(bench, "compensate-off", grid, False)],
+        "cycles": [
+            cycle(bench, "compensate-on", grid, True),
+            cycle(bench, "compensate-off", grid, False),
+        ],
     }
     bench.cluster.post("/automatic/pause")
     results["handover"] = handover_record(bench, grid)
@@ -458,10 +541,20 @@ def main() -> int:
         "2",
         results,
     )
-    print(json.dumps({"passed": outcome.passed, "error": outcome.error, "results": str(results)}))
-    print(f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed")
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
     for item in outcome.checks:
-        print(("ok     " if item.passed else "FAILED ") + item.label + (f" - {item.detail}" if item.detail else ""))
+        print(
+            ("ok     " if item.passed else "FAILED ")
+            + item.label
+            + (f" - {item.detail}" if item.detail else "")
+        )
     print("PASS" if outcome.passed else "FAIL")
     return 0 if outcome.passed else 1
 

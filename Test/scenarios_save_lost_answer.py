@@ -44,13 +44,19 @@ def p1_sav_lost_answer(bench) -> None:
     bench.cluster.config.lease_ttl_seconds = LEASE_TTL_SECONDS
     bench.start_cluster(nodes=["node-1", "wa-1"])
     cluster = bench.cluster
-    pids = cluster._pgrep(f"ClusterRegistry.*{re.escape(str(cluster.config.root))}/gateway-registry")
+    pids = cluster._pgrep(
+        f"ClusterRegistry.*{re.escape(str(cluster.config.root))}/gateway-registry"
+    )
     bench.check("the Gateway process is found", bool(pids), str(pids))
-    refused_before = len(_lines(bench, "node-1", REFUSED)) + len(_lines(bench, "gateway", REFUSED))
+    refused_before = len(_lines(bench, "node-1", REFUSED)) + len(
+        _lines(bench, "gateway", REFUSED)
+    )
     record: dict = {"replaced": []}
 
     def owned() -> list[int]:
-        return sorted(row["Partition"] for row in _owners(bench) if row["Node"] == "node-1")
+        return sorted(
+            row["Partition"] for row in _owners(bench) if row["Node"] == "node-1"
+        )
 
     def settle() -> None:
         # A merge after the start replaces node-1's partition (as in P2-WAR-02): wait until its set holds 10 s.
@@ -72,7 +78,9 @@ def p1_sav_lost_answer(bench) -> None:
         # The capture asks node-1, which writes the file and blocks on the frozen Registry until its timeout.
         capture = threading.Thread(
             target=lambda: _try(
-                lambda: cluster.node("node-1", f"/save-capture?partition={partition}", "POST", timeout=30)
+                lambda: cluster.node(
+                    "node-1", f"/save-capture?partition={partition}", "POST", timeout=30
+                )
             ),
             daemon=True,
         )
@@ -90,17 +98,26 @@ def p1_sav_lost_answer(bench) -> None:
 
         def lost_answer():
             lines = _lines(bench, "node-1", UNREGISTERED)[unregistered_before:]
-            found = [tuple(int(x) for x in re.search(UNREGISTERED, line).groups()) for line in lines]
+            found = [
+                tuple(int(x) for x in re.search(UNREGISTERED, line).groups())
+                for line in lines
+            ]
             found = sorted({f for f in found if f[0] == partition})
             result["unanswered"] = found
             return found or None
 
-        _try(lambda: wait_until(lost_answer, 30, "node-1 to log the unanswered registration"))
+        _try(
+            lambda: wait_until(
+                lost_answer, 30, "node-1 to log the unanswered registration"
+            )
+        )
         lost = result.get("unanswered") or []
         result["catalogued"] = bool(lost) and bool(
             _try(
                 lambda: wait_until(
-                    lambda: newest_save() >= max(s for _p, _g, s in lost) or None, 30, "the late registration"
+                    lambda: newest_save() >= max(s for _p, _g, s in lost) or None,
+                    30,
+                    "the late registration",
                 ),
                 False,
             )
@@ -124,10 +141,14 @@ def p1_sav_lost_answer(bench) -> None:
             result = {"error": str(error)[:300]}
         if owned() == before:
             break
-        record["replaced"].append({"before": before, "after": owned(), "result": result})
+        record["replaced"].append(
+            {"before": before, "after": owned(), "result": result}
+        )
         result = None
     if result is None:
-        raise ClusterError(f"node-1's partitions changed during three attempts: {record['replaced']}")
+        raise ClusterError(
+            f"node-1's partitions changed during three attempts: {record['replaced']}"
+        )
     record.update(result)
     lost = result.get("unanswered") or []
     # PRECONDITION, NOT THE RESULT: the node saw no answer for a save the Registry catalogued.
@@ -142,13 +163,26 @@ def p1_sav_lost_answer(bench) -> None:
         bool(lost) and first > max(s for _p, _g, s in lost) and second > first,
         json.dumps(record),
     )
-    refused = (_lines(bench, "node-1", REFUSED) + _lines(bench, "gateway", REFUSED))[refused_before:]
-    bench.check("no save was refused as registered differently or fenced", not refused, "; ".join(refused)[:400])
+    refused = (_lines(bench, "node-1", REFUSED) + _lines(bench, "gateway", REFUSED))[
+        refused_before:
+    ]
+    bench.check(
+        "no save was refused as registered differently or fenced",
+        not refused,
+        "; ".join(refused)[:400],
+    )
     state = _try(lambda: cluster.node("node-1", "/node-state")) or {}
     record["catalogueLag"] = state.get("catalogueLag")
-    bench.check("node-1 reports no catalogue lag", state.get("catalogueLag") == [], json.dumps(state)[:300])
+    bench.check(
+        "node-1 reports no catalogue lag",
+        state.get("catalogueLag") == [],
+        json.dumps(state)[:300],
+    )
 
-    shutdown = cluster.post("/registry/shutdown/graceful?timeoutSeconds=180&forceAfterSeconds=0", timeout=210)
+    shutdown = cluster.post(
+        "/registry/shutdown/graceful?timeoutSeconds=180&forceAfterSeconds=0",
+        timeout=210,
+    )
     last = (shutdown or {}).get("LastShutdown") or {}
     record["shutdown"] = {"phase": shutdown.get("Phase"), "dirty": last.get("Dirty")}
     bench.check(
@@ -157,9 +191,13 @@ def p1_sav_lost_answer(bench) -> None:
         json.dumps(shutdown)[:400],
     )
     blocked = _lines(bench, "node-1", r"drain blocked|drain final not accepted")
-    bench.check("node-1's drain was never blocked", not blocked, "; ".join(blocked)[:400])
+    bench.check(
+        "node-1's drain was never blocked", not blocked, "; ".join(blocked)[:400]
+    )
     bench.record("save-lost-answer", record)
-    bench.exercised(route="SIGSTOP Gateway during a save registration -> node timeout, late catalogue -> saves -> stop")
+    bench.exercised(
+        route="SIGSTOP Gateway during a save registration -> node timeout, late catalogue -> saves -> stop"
+    )
 
 
 p1_sav_lost_answer.regular_nodes = 1

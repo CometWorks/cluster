@@ -31,7 +31,11 @@ def _trash(bench, node: str) -> dict:
 
 def _weathers(bench, node: str) -> list[tuple[str, int]]:
     status = _node(bench, node, "/weather")
-    return [(w.get("weather"), w.get("maxLife")) for p in status.get("planets") or [] for w in p.get("weathers") or []]
+    return [
+        (w.get("weather"), w.get("maxLife"))
+        for p in status.get("planets") or []
+        for w in p.get("weathers") or []
+    ]
 
 
 def p2_admin_sync(bench) -> None:
@@ -55,15 +59,24 @@ def p2_admin_sync(bench) -> None:
         }
     )
     began = time.monotonic()
-    bench.record("trash-upload", _node(bench, "node-1", f"/admin-sync-trash-upload?{query}", "POST"))
+    bench.record(
+        "trash-upload",
+        _node(bench, "node-1", f"/admin-sync-trash-upload?{query}", "POST"),
+    )
     seen: dict[str, dict] = {}
 
     def everywhere(nodes: list[str]) -> bool:
         try:
             seen.update({node: _trash(bench, node) for node in nodes})
-        except (ClusterError, OSError):  # a node still starting refuses or resets the connection
+        except (
+            ClusterError,
+            OSError,
+        ):  # a node still starting refuses or resets the connection
             return False
-        return all(all(seen[node][key] == value for key, value in wanted.items()) for node in nodes)
+        return all(
+            all(seen[node][key] == value for key, value in wanted.items())
+            for node in nodes
+        )
 
     synced = _poll(lambda: everywhere(roles) or None, SYNC_SECONDS, 0.5)
     took = time.monotonic() - began
@@ -85,7 +98,11 @@ def p2_admin_sync(bench) -> None:
     )
 
     # -- weather set on a node through the weather API ---------------------------------------------------------
-    definitions = [d for d in _node(bench, "wa-1", "/weather").get("definitions") or [] if d != "Clear"]
+    definitions = [
+        d
+        for d in _node(bench, "wa-1", "/weather").get("definitions") or []
+        if d != "Clear"
+    ]
     _require(bench, "a public non-Clear weather definition is available", definitions)
     weather, length = definitions[0], 600
     mark = (weather, length * 60)  # MaxLife in frames
@@ -95,7 +112,8 @@ def p2_admin_sync(bench) -> None:
         _node(
             bench,
             "node-1",
-            f"/admin-sync-weather-set?weather=" f"{urllib.parse.quote(weather, safe='')}&length={length}",
+            f"/admin-sync-weather-set?weather="
+            f"{urllib.parse.quote(weather, safe='')}&length={length}",
             "POST",
         ),
     )
@@ -125,8 +143,13 @@ def p2_admin_sync(bench) -> None:
 
     # -- an admin client's `/weather clear` on node-2 ----------------------------------------------------------
     began = time.monotonic()
-    bench.record("weather-client-clear", _node(bench, "node-2", "/admin-sync-weather-client-clear", "POST"))
-    cleared = _poll(lambda: has(["wa-1", "node-1", "node-2"], False) or None, SYNC_SECONDS, 0.5)
+    bench.record(
+        "weather-client-clear",
+        _node(bench, "node-2", "/admin-sync-weather-client-clear", "POST"),
+    )
+    cleared = _poll(
+        lambda: has(["wa-1", "node-1", "node-2"], False) or None, SYNC_SECONDS, 0.5
+    )
     took = time.monotonic() - began
     bench.record("weather-after-clear", {"views": views, "seconds": took})
     bench.check(
@@ -140,7 +163,9 @@ def p2_admin_sync(bench) -> None:
     restored = _poll(lambda: everywhere(["wa-2", "node-1", "node-2"]) or None, 120, 2)
     bench.record("trash-after-wa-replacement", seen)
     bench.check(
-        "a replacement World Authority keeps the trash settings, and so do the nodes", bool(restored), json.dumps(seen)
+        "a replacement World Authority keeps the trash settings, and so do the nodes",
+        bool(restored),
+        json.dumps(seen),
     )
     bench.exercised(trash=wanted, weather=weather)
 

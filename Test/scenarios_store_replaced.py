@@ -39,14 +39,20 @@ def _dead(bench, node: str) -> bool:
     if not isinstance(rows, list):
         return False
     return any(
-        isinstance(row, dict) and row.get("Node") == node and row.get("State") in (2, "Dead", 3, "Empty")
+        isinstance(row, dict)
+        and row.get("Node") == node
+        and row.get("State") in (2, "Dead", 3, "Empty")
         for row in rows
     )
 
 
 def _kill_for_good(bench, node: str) -> None:
     bench.cluster.kill(slot=node)
-    _require(bench, f"the Registry has {node}'s epoch as gone", bool(_poll(lambda: _dead(bench, node) or None, 300)))
+    _require(
+        bench,
+        f"the Registry has {node}'s epoch as gone",
+        bool(_poll(lambda: _dead(bench, node) or None, 300)),
+    )
 
 
 def _money(bench, payer: int, payee: int) -> dict:
@@ -61,25 +67,42 @@ def p2_store_pay_replaced(bench) -> None:
     pay = f"/banking-test-store-payment?payerId={payer}&payeeId={payee}&amount=100&commit=true"
     first = bench.cluster.node("node-1", pay, "POST")
     _require(
-        bench, "the first trade finished at once", first.get("approved") and first.get("credit"), json.dumps(first)
+        bench,
+        "the first trade finished at once",
+        first.get("approved") and first.get("credit"),
+        json.dumps(first),
     )
     _require(
         bench,
         "its reserve reached the WA, its credit not yet",
-        bool(_poll(lambda: _money(bench, payer, payee) == {"payer": 900, "payee": 0} or None, 30)),
+        bool(
+            _poll(
+                lambda: _money(bench, payer, payee) == {"payer": 900, "payee": 0}
+                or None,
+                30,
+            )
+        ),
         json.dumps(_money(bench, payer, payee)),
     )
     second = bench.cluster.node("node-1", pay, "POST")
     _require(
-        bench, "the second trade finished at once", second.get("approved") and second.get("credit"), json.dumps(second)
+        bench,
+        "the second trade finished at once",
+        second.get("approved") and second.get("credit"),
+        json.dumps(second),
     )
     time.sleep(2)
     before = _money(bench, payer, payee)
     bench.check(
-        "before the kill the WA has the first reserve only", before == {"payer": 900, "payee": 0}, json.dumps(before)
+        "before the kill the WA has the first reserve only",
+        before == {"payer": 900, "payee": 0},
+        json.dumps(before),
     )
     _kill_for_good(bench, "node-1")
-    settled = _poll(lambda: _money(bench, payer, payee) == {"payer": 900, "payee": 100} or None, SETTLE_SECONDS)
+    settled = _poll(
+        lambda: _money(bench, payer, payee) == {"payer": 900, "payee": 100} or None,
+        SETTLE_SECONDS,
+    )
     after = _money(bench, payer, payee)
     bench.check(
         "SE-2499: the WA finished the payment whose reserve it had: payer 900, payee 100",
@@ -97,26 +120,44 @@ def p2_store_pay_replaced(bench) -> None:
 def p2_store_pay_replaced_sync(bench) -> None:
     """SE-2499, the blocking reserve: see the module docstring."""
     bench.start_cluster()
-    bench.record("config", bench.cluster.handover_config({"store.asyncPayments": "false"}))
+    bench.record(
+        "config", bench.cluster.handover_config({"store.asyncPayments": "false"})
+    )
     payer, payee = _store_accounts(bench, 1000)
     bench.store_accounts = (payer, payee)
     bench.cluster.node("node-1", "/test-store-settle-hold?ms=120000", "POST")
     pay = f"/banking-test-store-payment?payerId={payer}&payeeId={payee}&amount=100&commit=true"
     trade = bench.cluster.node("node-1", pay, "POST")
-    _require(bench, "the trade finished", trade.get("approved") and trade.get("credit"), json.dumps(trade))
+    _require(
+        bench,
+        "the trade finished",
+        trade.get("approved") and trade.get("credit"),
+        json.dumps(trade),
+    )
     _require(
         bench,
         "its reserve reached the WA, its credit not yet",
-        bool(_poll(lambda: _money(bench, payer, payee) == {"payer": 900, "payee": 0} or None, 30)),
+        bool(
+            _poll(
+                lambda: _money(bench, payer, payee) == {"payer": 900, "payee": 0}
+                or None,
+                30,
+            )
+        ),
         json.dumps(_money(bench, payer, payee)),
     )
     time.sleep(2)
     before = _money(bench, payer, payee)
     _kill_for_good(bench, "node-1")
-    settled = _poll(lambda: _money(bench, payer, payee) == {"payer": 1000, "payee": 0} or None, SETTLE_SECONDS)
+    settled = _poll(
+        lambda: _money(bench, payer, payee) == {"payer": 1000, "payee": 0} or None,
+        SETTLE_SECONDS,
+    )
     after = _money(bench, payer, payee)
     bench.check(
-        "SE-2499: the WA refunded the reserve whose credit never came: payer 1000", bool(settled), json.dumps(after)
+        "SE-2499: the WA refunded the reserve whose credit never came: payer 1000",
+        bool(settled),
+        json.dumps(after),
     )
     orphaned = _lines(bench, "wa-1", rf"store_payment_orphan_settled .*payer={payer} ")
     bench.check("[INFO] the WA's line: " + " | ".join(orphaned[-2:]), True)
@@ -131,7 +172,10 @@ def p2_store_pay_restarted_late(bench) -> None:
     p2_store_pay_replaced_sync(bench)
     payer, payee = (int(x) for x in bench.store_accounts)
     bench.cluster.restart_node("node-1")
-    settled = _poll(lambda: _money(bench, payer, payee) == {"payer": 900, "payee": 100} or None, SETTLE_SECONDS)
+    settled = _poll(
+        lambda: _money(bench, payer, payee) == {"payer": 900, "payee": 100} or None,
+        SETTLE_SECONDS,
+    )
     after = _money(bench, payer, payee)
     bench.check(
         "SE-2499: the restarted node's credit went through after the WA charged the payer again: payer 900, payee 100",
@@ -148,9 +192,15 @@ def p2_store_pay_restarted_late(bench) -> None:
 
 def p2_store_pay_report_game_thread(bench) -> None:
     """SE-2647: a store payment report the World Authority takes on its game thread (a command queued while it
-    started) is answered there. Before the fix the game thread waited on itself and the WA hung."""
+    started) is answered there. Before the fix the game thread waited on itself and the WA hung.
+    """
     from scenarios_ext import assert_node_sections
-    assert_node_sections(bench, "a store payment report on the game thread is answered", "store-payment-report")
+
+    assert_node_sections(
+        bench,
+        "a store payment report on the game thread is answered",
+        "store-payment-report",
+    )
 
 
 SCENARIOS_STORE_REPLACED = {

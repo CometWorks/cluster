@@ -65,7 +65,9 @@ def p2_region_voxel_gap(bench) -> None:
     bench.check(
         "runs on the two-region rig in plain mode with two region nodes, a hold window and the delay on",
         ready,
-        json.dumps({"regions": multiregion.regions(), "hold": hold, "tunnel": netem.tunnel()}),
+        json.dumps(
+            {"regions": multiregion.regions(), "hold": hold, "tunnel": netem.tunnel()}
+        ),
     )
     if not ready:
         return
@@ -83,18 +85,29 @@ def p2_region_voxel_gap(bench) -> None:
     def dead() -> bool:
         rows = _try(lambda: bench.cluster.get("/registry/nodes"), []) or []
         rows = rows.get("data", rows) if isinstance(rows, dict) else rows
-        return any(row.get("Node") == REGION_NODE and row.get("State") in (2, "Dead") for row in rows)
+        return any(
+            row.get("Node") == REGION_NODE and row.get("State") in (2, "Dead")
+            for row in rows
+        )
 
     storage = bench.cluster.node(
-        "wa-1", f"/voxel-test-spawn-asteroid?x={ASTEROID}&y={ASTEROID}&z={ASTEROID}&radius=60&seed=29", "POST"
+        "wa-1",
+        f"/voxel-test-spawn-asteroid?x={ASTEROID}&y={ASTEROID}&z={ASTEROID}&radius=60&seed=29",
+        "POST",
     )["name"]
     cube = f"storage={storage}&x={CUBE[0]}&y={CUBE[1]}&z={CUBE[2]}&size={CUBE_SIZE}"
 
     def cube_hash(node: str):
-        return _try(lambda: bench.cluster.node(node, f"/voxel-range-hash?{cube}", timeout=10).get("hash"))
+        return _try(
+            lambda: bench.cluster.node(
+                node, f"/voxel-range-hash?{cube}", timeout=10
+            ).get("hash")
+        )
 
     def journal_tail():
-        answer = _try(lambda: bench.cluster.node("wa-1", "/voxel-journal-tails", timeout=10))
+        answer = _try(
+            lambda: bench.cluster.node("wa-1", "/voxel-journal-tails", timeout=10)
+        )
         return None if answer is None else (answer.get("tails") or {}).get(storage, 0)
 
     control = bench.cluster.node_endpoint(REGION_NODE)
@@ -111,23 +124,41 @@ def p2_region_voxel_gap(bench) -> None:
                 f"curl -s -m 5 -X POST --data '' -H {shlex.quote('Authorization: Bearer ' + token)} "
                 f"'http://{control}/cluster/voxel-test-write?{cube}&content={content}&material=1'"
             )
-            if '"hash"' in (_try(lambda: multiregion.ssh(config, command, timeout=20, check=False), "") or ""):
+            if '"hash"' in (
+                _try(
+                    lambda: multiregion.ssh(config, command, timeout=20, check=False),
+                    "",
+                )
+                or ""
+            ):
                 mined[phase["name"]] += 1
             stop.wait(2)
 
-    wait_until(lambda: cube_hash(REGION_NODE) and cube_hash("node-1"), 180, "the asteroid on node-2 and node-1")
+    wait_until(
+        lambda: cube_hash(REGION_NODE) and cube_hash("node-1"),
+        180,
+        "the asteroid on node-2 and node-1",
+    )
     terrain = cube_hash("node-1")
     tail = journal_tail()
     refused0 = len(_lines(bench, "wa-1", VOXEL_REFUSED))
     port = int(bench.cluster.config.gateway_control.rpartition(":")[2])
-    result: dict = {"terrainBefore": terrain, "journalTailBefore": tail, "gatewayControlPort": port}
+    result: dict = {
+        "terrainBefore": terrain,
+        "journalTailBefore": tail,
+        "gatewayControlPort": port,
+    }
     started = time.time()
     held = False
     netem.cut(config, True)
     miner = threading.Thread(target=mine, daemon=True)
     miner.start()
     try:
-        wait_until(lambda: link().get("state") == "lost" or None, 30 + hold + 60, "the window to run out")
+        wait_until(
+            lambda: link().get("state") == "lost" or None,
+            30 + hold + 60,
+            "the window to run out",
+        )
         wait_until(lambda: dead() or None, 120, "node-2 to be Dead")
         result["deadAfterS"] = round(time.time() - started, 1)
         _hold_registry(config, port, True)
@@ -148,17 +179,34 @@ def p2_region_voxel_gap(bench) -> None:
         stop.set()
         miner.join(30)
     result["mined"] = mined
-    result["fenced"] = bool(_try(lambda: wait_until(lambda: _lines(bench, REGION_NODE, FENCE) or None, 120, "fence")))
+    result["fenced"] = bool(
+        _try(
+            lambda: wait_until(
+                lambda: _lines(bench, REGION_NODE, FENCE) or None, 120, "fence"
+            )
+        )
+    )
     refused = _lines(bench, "wa-1", VOXEL_REFUSED)[refused0:]
     dropped = _lines(bench, REGION_NODE, VOXEL_DROPPED)
-    result.update(voxelRefused=len(refused), voxelRefusedSample=refused[:2], voxelDropped=dropped[:3])
+    result.update(
+        voxelRefused=len(refused),
+        voxelRefusedSample=refused[:2],
+        voxelDropped=dropped[:3],
+    )
     # A live node's edit is still appended.
     before_live = journal_tail()
-    live = _try(lambda: bench.cluster.node("node-1", f"/voxel-test-write?{cube}&content=99&material=1", "POST"), {})
+    live = _try(
+        lambda: bench.cluster.node(
+            "node-1", f"/voxel-test-write?{cube}&content=99&material=1", "POST"
+        ),
+        {},
+    )
     result["liveWrite"] = bool(live and live.get("hash"))
     result["journalTailAfterLiveWrite"] = _try(
         lambda: wait_until(
-            lambda: (lambda t: t if t is not None and t > (before_live or 0) else None)(journal_tail()),
+            lambda: (lambda t: t if t is not None and t > (before_live or 0) else None)(
+                journal_tail()
+            ),
             60,
             "node-1's edit on the WA",
         )
@@ -188,13 +236,19 @@ def p2_region_voxel_gap(bench) -> None:
         terrain is not None and result["terrainAfterGap"] == terrain,
         evidence,
     )
-    bench.check("SE-2445: node-2 dropped its voxel outbox at the fence (or the WA refused it)", bool(dropped), evidence)
+    bench.check(
+        "SE-2445: node-2 dropped its voxel outbox at the fence (or the WA refused it)",
+        bool(dropped),
+        evidence,
+    )
     bench.check(
         "a live node's edit afterwards reaches the WA's journal",
         result["liveWrite"] and result["journalTailAfterLiveWrite"] is not None,
         evidence,
     )
-    bench.exercised(cubesDuringCut=mined["cut"], cubesInGap=mined["gap"], voxelRefused=len(refused))
+    bench.exercised(
+        cubesDuringCut=mined["cut"], cubesInGap=mined["gap"], voxelRefused=len(refused)
+    )
 
 
 p2_region_voxel_gap.regular_nodes = 3

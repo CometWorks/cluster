@@ -48,12 +48,18 @@ def blocking(scenario):
 
         def started(*args, **kwargs):
             result = start(*args, **kwargs)
-            bench.record("config-blocking", bench.cluster.handover_config({"wa.asyncCommands": "false"}))
+            bench.record(
+                "config-blocking",
+                bench.cluster.handover_config({"wa.asyncCommands": "false"}),
+            )
             _require(
                 bench,
                 "node-1 sends blocking WA commands (wa.asyncCommands=false)",
                 _poll(
-                    lambda: bench.cluster.node("node-1", "/config")["values"].get("wa.asyncCommands") == "false"
+                    lambda: bench.cluster.node("node-1", "/config")["values"].get(
+                        "wa.asyncCommands"
+                    )
+                    == "false"
                     or None,
                     30,
                 )
@@ -71,7 +77,11 @@ def with_blocking(scenarios: dict) -> dict:
     """Each row as is and as ``<row>-BLOCKING``."""
     variants = dict(scenarios)
     for name, (scenario, title, tier) in scenarios.items():
-        variants[name + "-BLOCKING"] = (blocking(scenario), title + " (wa.asyncCommands=false)", tier)
+        variants[name + "-BLOCKING"] = (
+            blocking(scenario),
+            title + " (wa.asyncCommands=false)",
+            tier,
+        )
     return variants
 
 
@@ -97,21 +107,44 @@ def _settle_replaced(bench, flood: int) -> None:
         contract = ledger.post("node-1", block)
         ledger.accept("node-1", contract, acceptor, block)
         balance -= COLLATERAL
-        ledger.wait_balance("accepted: the acceptor paid the collateral", acceptor, balance)
-        ledger.wait_listed("accept: every node lists the contract", contract, acceptor, True)
+        ledger.wait_balance(
+            "accepted: the acceptor paid the collateral", acceptor, balance
+        )
+        ledger.wait_listed(
+            "accept: every node lists the contract", contract, acceptor, True
+        )
 
         def holder() -> str:
             return next(
-                row["Node"] for row in bench.cluster.get("/registry/partitions") if int(row["Partition"]) == partition
+                row["Node"]
+                for row in bench.cluster.get("/registry/partitions")
+                if int(row["Partition"]) == partition
             )
 
         node = holder()
-        _capture(bench, node, partition)  # the partition's save, which the replacement loads
-        ledger.node(node, "/test-drop-command-responses?subsystem=contracts&count=1&kill=1", "POST")
-        answer = _try(lambda: ledger.node(node, f"/contract-test-finish-custom?contract={contract}", "POST"))
+        _capture(
+            bench, node, partition
+        )  # the partition's save, which the replacement loads
+        ledger.node(
+            node,
+            "/test-drop-command-responses?subsystem=contracts&count=1&kill=1",
+            "POST",
+        )
+        answer = _try(
+            lambda: ledger.node(
+                node, f"/contract-test-finish-custom?contract={contract}", "POST"
+            )
+        )
         process = bench.cluster.processes.get(node)
-        died = _poll(lambda: process is not None and process.poll() is not None or None, 60)
-        _require(bench, f"{node} died as the admission arrived", died is not None, str(answer))
+        died = _poll(
+            lambda: process is not None and process.poll() is not None or None, 60
+        )
+        _require(
+            bench,
+            f"{node} died as the admission arrived",
+            died is not None,
+            str(answer),
+        )
         generation = next(
             (
                 int(row.get("Generation") or 0)
@@ -122,11 +155,21 @@ def _settle_replaced(bench, flood: int) -> None:
         )
         if flood:
             # The WA hands the settlement on 30 s after node's epoch is gone: hold that until the flood is through.
-            bench.record("config-hold", bench.cluster.handover_config({"contracts.orphanGraceSeconds": "3600"}))
+            bench.record(
+                "config-hold",
+                bench.cluster.handover_config({"contracts.orphanGraceSeconds": "3600"}),
+            )
             other = next(n for n in ("node-1", "node-2") if n != node)
-            flooded = _try(lambda: bench.cluster.node(other, f"/test-command-flood?count={flood}", "POST", timeout=900))
+            flooded = _try(
+                lambda: bench.cluster.node(
+                    other, f"/test-command-flood?count={flood}", "POST", timeout=900
+                )
+            )
             bench.record("flood", flooded)
-            bench.record("config-release", bench.cluster.handover_config({"contracts.orphanGraceSeconds": "0"}))
+            bench.record(
+                "config-release",
+                bench.cluster.handover_config({"contracts.orphanGraceSeconds": "0"}),
+            )
             _require(
                 bench,
                 f"{other} sent {flood} contract commands while {node} was down",
@@ -138,17 +181,32 @@ def _settle_replaced(bench, flood: int) -> None:
 
         def served():
             _try(lambda: bench.cluster.post("/registry/leases/expire"))
-            rows = {int(row["Partition"]): row for row in bench.cluster.get("/registry/partitions")}
+            rows = {
+                int(row["Partition"]): row
+                for row in bench.cluster.get("/registry/partitions")
+            }
             row = rows.get(partition) or {}
-            return row.get("Node") if row.get("Node") and int(row.get("Generation") or 0) > generation else None
+            return (
+                row.get("Node")
+                if row.get("Node") and int(row.get("Generation") or 0) > generation
+                else None
+            )
 
-        wait_until(served, RECOVERY_TIMEOUT, f"partition {partition} served again after {node} was replaced")
+        wait_until(
+            served,
+            RECOVERY_TIMEOUT,
+            f"partition {partition} served again after {node} was replaced",
+        )
         replaced = time.time()
         balance += REWARD + COLLATERAL
         paid = _poll(lambda: ledger.balance(acceptor) == balance or None, PAY_SECONDS)
         bench.record(
             "after-replacement",
-            {"expected": balance, "balance": ledger.balance(acceptor), "waitedS": round(time.time() - replaced, 1)},
+            {
+                "expected": balance,
+                "balance": ledger.balance(acceptor),
+                "waitedS": round(time.time() - replaced, 1),
+            },
         )
         bench.check(
             f"SE-2499: after {node} was replaced the acceptor got the reward and the collateral ({balance})",
@@ -166,7 +224,11 @@ def _settle_replaced(bench, flood: int) -> None:
         _try(lambda: bench.cluster.post("/automatic/resume"))
     orphaned = _lines(bench, "wa-1", r"contract_settle_orphaned id=" + str(contract))
     bench.record("orphaned", orphaned)
-    bench.check("[INFO] the World Authority handed the settlement on: " + " | ".join(orphaned[-2:]), True)
+    bench.check(
+        "[INFO] the World Authority handed the settlement on: "
+        + " | ".join(orphaned[-2:]),
+        True,
+    )
     bench.exercised(block=block, contract=contract, flood=flood)
 
 

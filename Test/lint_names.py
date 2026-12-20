@@ -23,7 +23,15 @@ import pathlib
 import sys
 
 #: Module-level names Python provides that no AST node binds.
-MODULE_GLOBALS = {"__file__", "__name__", "__doc__", "__package__", "__spec__", "__loader__", "__builtins__"}
+MODULE_GLOBALS = {
+    "__file__",
+    "__name__",
+    "__doc__",
+    "__package__",
+    "__spec__",
+    "__loader__",
+    "__builtins__",
+}
 
 
 def unbound_names(path: pathlib.Path) -> list[str]:
@@ -42,12 +50,18 @@ def unbound_names(path: pathlib.Path) -> list[str]:
             bound.update(node.names)
         elif isinstance(node, ast.ExceptHandler) and node.name:
             bound.add(node.name)
-    used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+    used = {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    }
     return sorted(used - bound)
 
 
 def main(argv: list[str]) -> int:
-    paths = [pathlib.Path(arg) for arg in argv[1:]] or sorted(pathlib.Path(__file__).parent.glob("scenarios*.py"))
+    paths = [pathlib.Path(arg) for arg in argv[1:]] or sorted(
+        pathlib.Path(__file__).parent.glob("scenarios*.py")
+    )
     problems = 0
     for path in paths:
         missing = unbound_names(path)

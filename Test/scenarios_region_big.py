@@ -31,12 +31,20 @@ BLOCKS = int(os.environ.get("SE2331_BLOCKS", "300"))
 ROUNDS = int(os.environ.get("SE2331_ROUNDS", "3"))
 SPACING_M = float(os.environ.get("SE2331_SPACING_M", "25"))
 # e.g. "import.stageWorkers=4,import.activatePerFrame=50": handover config for the whole run, to try a fix
-CONFIG = dict(kv.split("=", 1) for kv in os.environ.get("SE2331_CONFIG", "").split(",") if kv)
+CONFIG = dict(
+    kv.split("=", 1) for kv in os.environ.get("SE2331_CONFIG", "").split(",") if kv
+)
 ORIGIN = 900_000.0
 MR = os.environ.get("CLUSTER_MR") == "1"
-MAIN, REMOTE = (("node-1", "node-2"), ("node-3", "node-4")) if MR else (("node-3", "node-4"), ("node-1", "node-2"))
-PHASE = re.compile(r"^(\S+ \S+): \[ClusterPlugin\] handover_phase transferId=(\S+) partition=\d+ phase=(\S+) "
-                   r"gameThreadMs=([0-9.]+) entities=(\d+) bytes=(\d+)")
+MAIN, REMOTE = (
+    (("node-1", "node-2"), ("node-3", "node-4"))
+    if MR
+    else (("node-3", "node-4"), ("node-1", "node-2"))
+)
+PHASE = re.compile(
+    r"^(\S+ \S+): \[ClusterPlugin\] handover_phase transferId=(\S+) partition=\d+ phase=(\S+) "
+    r"gameThreadMs=([0-9.]+) entities=(\d+) bytes=(\d+)"
+)
 
 
 def _states(row: dict) -> dict[str, float]:
@@ -54,27 +62,36 @@ def _phases(bench, node: str, transfer: str) -> dict:
             continue
         stamp, _, phase, ms, entities, size = match.groups()
         stamps.append(stamp)
-        row = out.setdefault(phase, {"n": 0, "gameThreadMs": 0.0, "entities": 0, "bytes": 0})
+        row = out.setdefault(
+            phase, {"n": 0, "gameThreadMs": 0.0, "entities": 0, "bytes": 0}
+        )
         row["n"] += 1
         row["gameThreadMs"] = round(row["gameThreadMs"] + float(ms), 1)
         row["entities"] += int(entities)
         row["bytes"] += int(size)
-    return {"phases": out, "first": stamps[0] if stamps else None, "last": stamps[-1] if stamps else None}
+    return {
+        "phases": out,
+        "first": stamps[0] if stamps else None,
+        "last": stamps[-1] if stamps else None,
+    }
 
 
 def _trace(bench) -> None:
     """SE2331_TRACE=node-2:/path/out.nettrace: the runtime of that node writes a CPU sampling trace (EventPipe) for
-    the whole run, to see what an import's entity builds spend their time on. `dotnet-trace convert` reads it."""
+    the whole run, to see what an import's entity builds spend their time on. `dotnet-trace convert` reads it.
+    """
     spec = os.environ.get("SE2331_TRACE", "")
     if not spec:
         return
     node, _, path = spec.partition(":")
-    bench.cluster.config.node_env_by_id.setdefault(node, {}).update({
-        "DOTNET_EnableEventPipe": "1",
-        "DOTNET_EventPipeOutputPath": path,
-        "DOTNET_EventPipeOutputStreaming": "1",
-        "DOTNET_EventPipeConfig": "Microsoft-DotNETCore-SampleProfiler:0:5,Microsoft-Windows-DotNETRuntime:4c14fccbd:5",
-    })
+    bench.cluster.config.node_env_by_id.setdefault(node, {}).update(
+        {
+            "DOTNET_EnableEventPipe": "1",
+            "DOTNET_EventPipeOutputPath": path,
+            "DOTNET_EventPipeOutputStreaming": "1",
+            "DOTNET_EventPipeConfig": "Microsoft-DotNETCore-SampleProfiler:0:5,Microsoft-Windows-DotNETRuntime:4c14fccbd:5",
+        }
+    )
     bench.record("trace", {"node": node, "path": path})
 
 
@@ -95,8 +112,12 @@ def p2_region_big_handover(bench) -> None:
         spin = "&static=false&spin=0.02" if index % 2 else "&static=true"
         x = ORIGIN + (index % 10) * SPACING_M
         y = (index // 10) * SPACING_M
-        answer = bench.cluster.node(MAIN[0], f"/trash-test-spawn?x={x}&y={y}&z=0&builtBy=0&blocks={BLOCKS}{spin}",
-                                    "POST", timeout=120)
+        answer = bench.cluster.node(
+            MAIN[0],
+            f"/trash-test-spawn?x={x}&y={y}&z=0&builtBy=0&blocks={BLOCKS}{spin}",
+            "POST",
+            timeout=120,
+        )
         if not answer.get("grid"):
             raise ClusterError(f"spawn {index} returned no grid: {answer}")
         grids.append(answer["grid"])
@@ -110,31 +131,69 @@ def p2_region_big_handover(bench) -> None:
         return partitions.pop() if len(partitions) == 1 else None
 
     try:
-        partition = wait_until(lambda: one_partition(MAIN[0]), 180, f"all {GRIDS} grids in one {MAIN[0]} partition")
+        partition = wait_until(
+            lambda: one_partition(MAIN[0]),
+            180,
+            f"all {GRIDS} grids in one {MAIN[0]} partition",
+        )
     except ClusterError:
-        bench.check(f"the {GRIDS} grids share one {MAIN[0]} partition", False,
-                    json.dumps(sorted({str(p) for p in homes(grids)}))[:600])
+        bench.check(
+            f"the {GRIDS} grids share one {MAIN[0]} partition",
+            False,
+            json.dumps(sorted({str(p) for p in homes(grids)}))[:600],
+        )
         return
-    bench.check(f"the {GRIDS} grids share one {MAIN[0]} partition", True, f"partition {partition}")
+    bench.check(
+        f"the {GRIDS} grids share one {MAIN[0]} partition",
+        True,
+        f"partition {partition}",
+    )
     rows: dict[str, list[dict]] = {}
 
     def move(label: str, source: str, target: str) -> None:
         bench.quiesce(timeout=120)
-        bench.cluster.post(f"/handover?source={nodes[source].control}&target={nodes[target].control}"
-                           f"&backend={nodes[target].backend}&partition={partition}&clientless=true", timeout=600)
-        wait_until(lambda: one_partition(target) is not None or None, 300, f"every grid once on {target}")
-        row = wait_until(lambda: next((r for r in reversed(bench.cluster.get("/registry/handovers/history"))
-                                       if int(r["Partition"]) == partition and r["SourceNode"] == source
-                                       and r["TargetNode"] == target and "released" in _states(r)), None),
-                         60, "the released transfer row")
+        bench.cluster.post(
+            f"/handover?source={nodes[source].control}&target={nodes[target].control}"
+            f"&backend={nodes[target].backend}&partition={partition}&clientless=true",
+            timeout=600,
+        )
+        wait_until(
+            lambda: one_partition(target) is not None or None,
+            300,
+            f"every grid once on {target}",
+        )
+        row = wait_until(
+            lambda: next(
+                (
+                    r
+                    for r in reversed(bench.cluster.get("/registry/handovers/history"))
+                    if int(r["Partition"]) == partition
+                    and r["SourceNode"] == source
+                    and r["TargetNode"] == target
+                    and "released" in _states(r)
+                ),
+                None,
+            ),
+            60,
+            "the released transfer row",
+        )
         states = _states(row)
-        rows.setdefault(label, []).append({"transfer": row["TransferId"], "source": source, "target": target,
-                                           "states": states,
-                                           "freezeMs": round(states.get("active", states["released"])
-                                                             - states["captured"], 1),
-                                           "totalMs": round(states["released"] - states["begun"], 1)})
+        rows.setdefault(label, []).append(
+            {
+                "transfer": row["TransferId"],
+                "source": source,
+                "target": target,
+                "states": states,
+                "freezeMs": round(
+                    states.get("active", states["released"]) - states["captured"], 1
+                ),
+                "totalMs": round(states["released"] - states["begun"], 1),
+            }
+        )
 
-    bench.record("config", bench.cluster.handover_config({"handover.fetch": "auto", **CONFIG}))
+    bench.record(
+        "config", bench.cluster.handover_config({"handover.fetch": "auto", **CONFIG})
+    )
     move("main-main", MAIN[0], MAIN[1])
     move("main-remote", MAIN[1], REMOTE[0])
     for _ in range(ROUNDS):
@@ -146,8 +205,12 @@ def p2_region_big_handover(bench) -> None:
         move("main-main", MAIN[1], MAIN[0])
 
     if MR:
-        time.sleep(6)  # the remote host's node logs reach this host through a 3 s mirror
-    captured = _lines(bench, "gateway", r"state=captured|direct capture fetch .* failed")
+        time.sleep(
+            6
+        )  # the remote host's node logs reach this host through a 3 s mirror
+    captured = _lines(
+        bench, "gateway", r"state=captured|direct capture fetch .* failed"
+    )
     for legs in rows.values():
         for leg in legs:
             line = next((x for x in captured if leg["transfer"] in x), "")
@@ -157,25 +220,46 @@ def p2_region_big_handover(bench) -> None:
             leg["target_phases"] = _phases(bench, leg["target"], leg["transfer"])
     fallbacks = [x for x in captured if "failed" in x]
     bench.record("handovers", rows)
-    summary = {label: {"n": len(legs), "freezeMedianMs": statistics.median(leg["freezeMs"] for leg in legs),
-                       "totalMedianMs": statistics.median(leg["totalMs"] for leg in legs),
-                       "bodyBytes": legs[-1]["bodyBytes"],
-                       "targetGameThreadMs": {phase: v["gameThreadMs"]
-                                              for phase, v in legs[-1]["target_phases"]["phases"].items()}}
-               for label, legs in rows.items()}
+    summary = {
+        label: {
+            "n": len(legs),
+            "freezeMedianMs": statistics.median(leg["freezeMs"] for leg in legs),
+            "totalMedianMs": statistics.median(leg["totalMs"] for leg in legs),
+            "bodyBytes": legs[-1]["bodyBytes"],
+            "targetGameThreadMs": {
+                phase: v["gameThreadMs"]
+                for phase, v in legs[-1]["target_phases"]["phases"].items()
+            },
+        }
+        for label, legs in rows.items()
+    }
     bench.record("summary", summary)
     print("SE-2331 big handover summary:", json.dumps(summary))
-    bench.check("every remote-remote leg took the sector node to node, none through the Gateway",
-                all(leg["fetch"] == "direct" for leg in rows["remote-remote"]) and not fallbacks,
-                json.dumps({"fetch": [leg["fetch"] for leg in rows["remote-remote"]], "fallbacks": fallbacks[:3]}))
+    bench.check(
+        "every remote-remote leg took the sector node to node, none through the Gateway",
+        all(leg["fetch"] == "direct" for leg in rows["remote-remote"])
+        and not fallbacks,
+        json.dumps(
+            {
+                "fetch": [leg["fetch"] for leg in rows["remote-remote"]],
+                "fallbacks": fallbacks[:3],
+            }
+        ),
+    )
     bench.check("the grids ended on one node, once", one_partition(MAIN[0]) is not None)
-    bench.exercised(grids=GRIDS, blocks=BLOCKS, **{f"{k}FreezeMs": v["freezeMedianMs"] for k, v in summary.items()})
+    bench.exercised(
+        grids=GRIDS,
+        blocks=BLOCKS,
+        **{f"{k}FreezeMs": v["freezeMedianMs"] for k, v in summary.items()},
+    )
 
 
 p2_region_big_handover.regular_nodes = 4
 
 SCENARIOS_REGION_BIG = {
-    "P2-REGION-BIG-HANDOVER": (p2_region_big_handover,
-                               "SE-2331: freeze of a live-sized partition (1.5 MB, ~150 grids) within the region host",
-                               "2"),
+    "P2-REGION-BIG-HANDOVER": (
+        p2_region_big_handover,
+        "SE-2331: freeze of a live-sized partition (1.5 MB, ~150 grids) within the region host",
+        "2",
+    ),
 }

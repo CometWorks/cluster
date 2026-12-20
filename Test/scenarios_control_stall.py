@@ -27,7 +27,9 @@ ANSWER_S = 3 * STALL_S
 def _quietly(function):
     try:
         return function()
-    except Exception as error:  # noqa: BLE001 - a timeout is a failed check below, not a crash
+    except (
+        Exception
+    ) as error:  # noqa: BLE001 - a timeout is a failed check below, not a crash
         return {"error": str(error)[:300]}
 
 
@@ -50,27 +52,43 @@ def _run(bench) -> None:
     bench.cluster.post("/automatic/pause")
     origin = 2_000_000
     probe = bench.cluster.node(
-        "node-1", f"/trash-test-spawn?x={origin}&y={origin}&z={origin}&builtBy=0&static=true&blocks=20", "POST"
+        "node-1",
+        f"/trash-test-spawn?x={origin}&y={origin}&z={origin}&builtBy=0&static=true&blocks=20",
+        "POST",
     )["grid"]
     partition = None
     deadline = time.time() + 60
     while not partition and time.time() < deadline:
         # 0 is "not in a partition yet": the probe settles into its own registered partition a moment later.
-        found = (_quietly(lambda: bench.cluster.node("node-1", f"/partition-of?entity={probe}")) or {}).get("partition")
+        found = (
+            _quietly(
+                lambda: bench.cluster.node("node-1", f"/partition-of?entity={probe}")
+            )
+            or {}
+        ).get("partition")
         rows = _quietly(lambda: bench.cluster.get("/registry/partitions")) or []
         if found and any(
-            isinstance(r, dict) and r.get("Partition") == found and r.get("Node") == "node-1" for r in rows
+            isinstance(r, dict)
+            and r.get("Partition") == found
+            and r.get("Node") == "node-1"
+            for r in rows
         ):
             partition = found
         time.sleep(1)
-    bench.check("the probe grid settled into a registered partition on node-1", bool(partition), str(probe))
+    bench.check(
+        "the probe grid settled into a registered partition on node-1",
+        bool(partition),
+        str(probe),
+    )
     if not partition:
         return
     dead0 = len(_lines(bench, "gateway", r"Declaring node-\S+ epoch \d+ dead"))
 
     # Half a body to node-2's control port, then silence with the connection open. A voxel journal append reads its
     # body first; an import without a transfer grant is refused with 401 before its body is read, so it never stalls.
-    host, port = next(n.control for n in bench.cluster.config.nodes if n.node_id == "node-2").rsplit(":", 1)
+    host, port = next(
+        n.control for n in bench.cluster.config.nodes if n.node_id == "node-2"
+    ).rsplit(":", 1)
     quiet = socket.create_connection((host, int(port)), timeout=10)
     quiet.sendall(
         f"POST /cluster/voxel-journal/append HTTP/1.1\r\nHost: {host}:{port}\r\n"
@@ -79,11 +97,18 @@ def _run(bench) -> None:
     sent = time.time()
     time.sleep(1)
     try:
-        answer = _quietly(lambda: bench.cluster.node("node-2", "/voxel-journal-status", timeout=ANSWER_S + 5))
+        answer = _quietly(
+            lambda: bench.cluster.node(
+                "node-2", "/voxel-journal-status", timeout=ANSWER_S + 5
+            )
+        )
         answered_after = round(time.time() - sent, 1)
         moved = _quietly(
             lambda: bench.cluster.post(
-                _handover_url(bench, partition, clientless=True, source="node-1", target="node-2"), timeout=120
+                _handover_url(
+                    bench, partition, clientless=True, source="node-1", target="node-2"
+                ),
+                timeout=120,
             )
         )
         moved_after = round(time.time() - sent, 1)
@@ -93,13 +118,22 @@ def _run(bench) -> None:
     deadline = time.time() + 30
     while owner != "node-2" and time.time() < deadline:
         rows = _quietly(lambda: bench.cluster.get("/registry/partitions")) or []
-        owner = next((r.get("Node") for r in rows if isinstance(r, dict) and r.get("Partition") == partition), None)
+        owner = next(
+            (
+                r.get("Node")
+                for r in rows
+                if isinstance(r, dict) and r.get("Partition") == partition
+            ),
+            None,
+        )
         time.sleep(1)
     declared = _lines(bench, "gateway", r"Declaring node-\S+ epoch \d+ dead")[dead0:]
     detail = json.dumps(
         {
             "answeredAfterS": answered_after,
-            "answer": answer if isinstance(answer, dict) and "error" in answer else "ok",
+            "answer": (
+                answer if isinstance(answer, dict) and "error" in answer else "ok"
+            ),
             "movedAfterS": moved_after,
             "handover": moved if isinstance(moved, dict) and "error" in moved else "ok",
             "owner": owner,
@@ -109,7 +143,8 @@ def _run(bench) -> None:
     bench.record("control-stall", json.loads(detail))
     bench.check(
         f"node-2 answers a control request within {ANSWER_S} s of a half-sent body",
-        not (isinstance(answer, dict) and "error" in answer) and answered_after <= ANSWER_S + 1,
+        not (isinstance(answer, dict) and "error" in answer)
+        and answered_after <= ANSWER_S + 1,
         detail,
     )
     bench.check("a clientless handover onto node-2 commits", owner == "node-2", detail)

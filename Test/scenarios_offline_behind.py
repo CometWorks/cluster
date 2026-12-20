@@ -32,13 +32,19 @@ def _require(bench, label: str, passed, detail: str = "") -> None:
 
 def _members(bench) -> dict[int, int]:
     """grid id -> the node-1 partition holding it."""
-    return {m["id"]: int(row["id"]) for row in _partitions(bench, NODE) for m in row.get("members") or []}
+    return {
+        m["id"]: int(row["id"])
+        for row in _partitions(bench, NODE)
+        for m in row.get("members") or []
+    }
 
 
 def _offline(bench) -> dict[int, list[int]]:
     return {
         int(row["Partition"]): [int(x) for x in row.get("Members") or []]
-        for row in bench.cluster.get("/registry/partitions/offline").get("Partitions", [])
+        for row in bench.cluster.get("/registry/partitions/offline").get(
+            "Partitions", []
+        )
     }
 
 
@@ -57,36 +63,66 @@ def p2_offline_behind_load(bench) -> None:
     bench.start_cluster(nodes=[NODE, "wa-1"])
     bench.record(
         "config-setup",
-        bench.cluster.handover_config({"offline.enabled": "false", "voxel.behindClaimHoldSeconds": str(HOLD_S)}),
+        bench.cluster.handover_config(
+            {"offline.enabled": "false", "voxel.behindClaimHoldSeconds": str(HOLD_S)}
+        ),
     )
-    probe = bench.cluster.node(NODE, f"/trash-test-spawn?x={FAR}&y=0&z=0&static=true&blocks=27", "POST")
+    probe = bench.cluster.node(
+        NODE, f"/trash-test-spawn?x={FAR}&y=0&z=0&static=true&blocks=27", "POST"
+    )
     grid = int(probe["grid"])
     bench.record("probe", probe)
-    partition = wait_until(lambda: _members(bench).get(grid), 120, "the probe in a node-1 partition")
+    partition = wait_until(
+        lambda: _members(bench).get(grid), 120, "the probe in a node-1 partition"
+    )
     _capture(bench, partition)
     bench.record(
         "config-offline",
         bench.cluster.handover_config(
-            {"offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}
+            {
+                "offline.enabled": "true",
+                "offline.minOnlineSeconds": "0",
+                "offline.graceSeconds": "0",
+            }
         ),
     )
     try:
-        wait_until(lambda: grid in _offline(bench).get(partition, []), 180, "the probe's partition offline")
+        wait_until(
+            lambda: grid in _offline(bench).get(partition, []),
+            180,
+            "the probe's partition offline",
+        )
         went = True
     except ClusterError:
         went = False
-    _require(bench, "setup: the probe's partition went offline", went, json.dumps(_offline(bench))[:300])
+    _require(
+        bench,
+        "setup: the probe's partition went offline",
+        went,
+        json.dumps(_offline(bench))[:300],
+    )
     # The woken partition stays online for the rest of the run.
-    bench.record("config-woken", bench.cluster.handover_config({"offline.minOnlineSeconds": "600"}))
+    bench.record(
+        "config-woken",
+        bench.cluster.handover_config({"offline.minOnlineSeconds": "600"}),
+    )
 
-    bench.record("behind-on", bench.cluster.node(NODE, "/test-voxel-behind?on=1", "POST"))
+    bench.record(
+        "behind-on", bench.cluster.node(NODE, "/test-voxel-behind?on=1", "POST")
+    )
     started = time.time()
     bench.record(
         "load",
-        bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node={NODE}&reason=approach"),
+        bench.cluster.post(
+            f"/registry/partitions/offline/load?partition={partition}&node={NODE}&reason=approach"
+        ),
     )
     try:
-        wait_until(lambda: grid in _members(bench), LOAD_LIMIT_S, "the probe back online on node-1")
+        wait_until(
+            lambda: grid in _members(bench),
+            LOAD_LIMIT_S,
+            "the probe back online on node-1",
+        )
         loaded = round(time.time() - started, 1)
     except ClusterError:
         loaded = None
@@ -96,14 +132,20 @@ def p2_offline_behind_load(bench) -> None:
         json.dumps({"offline": _offline(bench).get(partition)}),
     )
 
-    bench.record("behind-off", bench.cluster.node(NODE, "/test-voxel-behind?on=0", "POST"))
+    bench.record(
+        "behind-off", bench.cluster.node(NODE, "/test-voxel-behind?on=0", "POST")
+    )
     if loaded is None:
         bench.record(
             "load-again",
-            bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node={NODE}&reason=approach"),
+            bench.cluster.post(
+                f"/registry/partitions/offline/load?partition={partition}&node={NODE}&reason=approach"
+            ),
         )
         try:
-            wait_until(lambda: grid in _members(bench), 60, "the probe back once the hold ends")
+            wait_until(
+                lambda: grid in _members(bench), 60, "the probe back once the hold ends"
+            )
             after_hold = round(time.time() - started, 1)
         except ClusterError:
             after_hold = None

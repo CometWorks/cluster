@@ -22,7 +22,15 @@ import time
 from urllib.parse import quote
 
 from scenarios_chat_names import _medbay_to_node2, _name
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _handover_url, _join, _nodes, _partitions
+from scenarios_core import (
+    CLIENT_ID,
+    HANDOVER_TIMEOUT,
+    _client_partition,
+    _handover_url,
+    _join,
+    _nodes,
+    _partitions,
+)
 from scenarios_wa import CLIENT2_ID, start_second_client
 from scenarios_wa_ops import _poll, _require, _session
 
@@ -38,7 +46,8 @@ def _markers(api, name: str | None = None) -> list[dict]:
     return [
         e
         for e in api.list_gps().get("entries") or []
-        if (e.get("description") or "").startswith(PREFIX) and (name is None or e.get("name") == name)
+        if (e.get("description") or "").startswith(PREFIX)
+        and (name is None or e.get("name") == name)
     ]
 
 
@@ -53,19 +62,29 @@ def _distance(entry: dict, position: list[float]) -> float:
 def _one_near(api, name: str, position: list[float]):
     """The single marker named ``name`` once it is within NEAR_METERS of ``position``, else None."""
     found = _markers(api, name)
-    return found[0] if len(found) == 1 and _distance(found[0], position) < NEAR_METERS else None
+    return (
+        found[0]
+        if len(found) == 1 and _distance(found[0], position) < NEAR_METERS
+        else None
+    )
 
 
 def _on(bench, client_id: int, node_id: str) -> bool:
     session = _session(bench, client_id) or {}
-    return session.get("backend") == _nodes(bench)[node_id].backend and session.get("admissionState") == "Ready"
+    return (
+        session.get("backend") == _nodes(bench)[node_id].backend
+        and session.get("admissionState") == "Ready"
+    )
 
 
 def _hand(bench, source: str, target: str) -> dict:
     partition = _client_partition(_partitions(bench, source))
-    _require(bench, f"SETUP: {source} reports client 1's partition", partition is not None)
+    _require(
+        bench, f"SETUP: {source} reports client 1's partition", partition is not None
+    )
     result = bench.cluster.post(
-        _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID), timeout=300
+        _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID),
+        timeout=300,
     )
     _require(
         bench,
@@ -87,20 +106,35 @@ def p2_adm_showplayers(bench) -> None:
 
     # -- the flag off: vanilla, nothing --
     time.sleep(5)
-    bench.check("no Show players marker while the flag is off", not _markers(api1), json.dumps(_markers(api1)))
+    bench.check(
+        "no Show players marker while the flag is off",
+        not _markers(api1),
+        json.dumps(_markers(api1)),
+    )
 
     # -- the flag on: one marker for client 2, at its position --
     api1.set_admin_flag("showPlayers", True)
     started = time.time()
     marker = _poll(lambda: _one_near(api1, name2, _position(api2)), MARKER_TIMEOUT)
-    bench.record("marker-added", {"marker": marker, "seconds": round(time.time() - started, 1), "all": _markers(api1)})
+    bench.record(
+        "marker-added",
+        {
+            "marker": marker,
+            "seconds": round(time.time() - started, 1),
+            "all": _markers(api1),
+        },
+    )
     _require(
         bench,
         "with the flag on, client 1 gets one marker named after client 2 at client 2's position",
         marker is not None,
         json.dumps({"markers": _markers(api1), "client2": _position(api2)}),
     )
-    bench.check("the marker names client 2's node", marker["description"] == PREFIX + "node-2", marker["description"])
+    bench.check(
+        "the marker names client 2's node",
+        marker["description"] == PREFIX + "node-2",
+        marker["description"],
+    )
     bench.check(
         "client 2 gets no Show players marker (only the admin's client does)",
         not _markers(api2),
@@ -119,12 +153,20 @@ def p2_adm_showplayers(bench) -> None:
 
     # -- client 2 moves: the marker follows --
     character = api2.get_character()["entityId"]
-    bench.cluster.node("node-2", f"/test-position?entity={character}&relativeTo={character}&x=300", "POST")
+    bench.cluster.node(
+        "node-2",
+        f"/test-position?entity={character}&relativeTo={character}&x=300",
+        "POST",
+    )
     # The client takes a moment to show the teleport; until it does, the old marker is "near" client 2.
     _require(
         bench,
         "SETUP: client 2 is 300 m from where its marker was",
-        bool(_poll(lambda: _distance(marker, _position(api2)) > 250 or None, MARKER_TIMEOUT)),
+        bool(
+            _poll(
+                lambda: _distance(marker, _position(api2)) > 250 or None, MARKER_TIMEOUT
+            )
+        ),
         json.dumps(_position(api2)),
     )
     started = time.time()
@@ -147,7 +189,9 @@ def p2_adm_showplayers(bench) -> None:
     # -- the flag off: the marker goes --
     api1.set_admin_flag("showPlayers", False)
     gone = _poll(lambda: not _markers(api1) or None, MARKER_TIMEOUT)
-    bench.check("unticking the flag removes the marker", bool(gone), json.dumps(_markers(api1)))
+    bench.check(
+        "unticking the flag removes the marker", bool(gone), json.dumps(_markers(api1))
+    )
 
     # -- handover to client 2's node: the marker is taken back, and node-2 adds none (vanilla draws client 2) --
     api1.set_admin_flag("showPlayers", True)
@@ -159,7 +203,10 @@ def p2_adm_showplayers(bench) -> None:
     bench.record("handover-to-node-2", _hand(bench, "node-1", "node-2"))
     started = time.time()
     gone = _poll(lambda: not _markers(api1) or None, 15)
-    bench.record("after-handover", {"seconds": round(time.time() - started, 1), "markers": _markers(api1)})
+    bench.record(
+        "after-handover",
+        {"seconds": round(time.time() - started, 1), "markers": _markers(api1)},
+    )
     bench.check(
         "after client 1's handover to node-2 the marker is gone within 15 s (taken back, not left to expire)",
         bool(gone),
@@ -175,7 +222,11 @@ def p2_adm_showplayers(bench) -> None:
     # -- back to node-1: the marker returns --
     bench.record("handover-to-node-1", _hand(bench, "node-2", "node-1"))
     back = _poll(lambda: _one_near(api1, name2, _position(api2)), MARKER_TIMEOUT + 15)
-    bench.check("back on node-1, client 1 has client 2's marker again", back is not None, json.dumps(_markers(api1)))
+    bench.check(
+        "back on node-1, client 1 has client 2's marker again",
+        back is not None,
+        json.dumps(_markers(api1)),
+    )
 
     # -- client 2 logs out: the marker goes --
     try:
@@ -184,8 +235,15 @@ def p2_adm_showplayers(bench) -> None:
         bench.record("client2-exit", {"error": str(error)[:200]})
     started = time.time()
     gone = _poll(lambda: not _markers(api1) or None, LOGOUT_TIMEOUT)
-    bench.record("after-logout", {"seconds": round(time.time() - started, 1), "markers": _markers(api1)})
-    bench.check("client 2 logging out removes its marker", bool(gone), json.dumps(_markers(api1)))
+    bench.record(
+        "after-logout",
+        {"seconds": round(time.time() - started, 1), "markers": _markers(api1)},
+    )
+    bench.check(
+        "client 2 logging out removes its marker",
+        bool(gone),
+        json.dumps(_markers(api1)),
+    )
     bench.exercised(
         route="client 1 (admin) node-1, client 2 node-2; flag on/off; client 2 moved 300 m; "
         "client 1 handed node-1 -> node-2 -> node-1; client 2 logged out"
