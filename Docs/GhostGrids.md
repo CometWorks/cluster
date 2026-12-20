@@ -516,12 +516,14 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   to load. It turns `unit.placement` on and stamps the registry unit format 2. A registry in a newer format than the
   build knows is refused at start, and a format 2 one isn't converted again.
 
-The live Octahedron backup of 2026-12-20 03:12Z (2728 partition saves) converted with 0 problems into 4781 units
-holding all 5491 grids. 73 bodies were seated, 4 aboard and 4 alone. 239 floating objects and bags rode their nearest
-unit, 40 of the bags as far riders; 769 floating objects more than 1 km out were dropped. 2915 offline profiles and
-4781 ledgers were placed. 81 of the 437 character homes had a body and became character unit rows; the other 356 had
-none in any save (the Octahedron plugin removes parked bodies, or the home's partition was retired). Plan, to-units
-and apply took 8, 26 and 12 seconds; to-units peaked at 3.6 GB and `registry.db` grew from 1.3 to 1.9 GB.
+The live Octahedron backup of 2026-12-20 03:12Z (2728 partition saves) converted with 0 problems into 4220 units
+holding all 5491 grids: 4781 physical groups, of which 561 rest links joined grids into 194 units. 73 bodies were
+seated, 4 aboard and 4 alone. 239 floating objects and bags rode their nearest unit, 40 of the bags as far riders; 769
+floating objects more than 1 km out were dropped. 2915 offline profiles and 4220 ledgers were placed. 81 of the 437
+character homes had a body and became character unit rows; the other 356 had none in any save (the Octahedron plugin
+removes parked bodies, or the home's partition was retired). By grid boxes, a load would pull in at most 1 resting
+neighbor (2 units have one). Plan, to-units and apply took 15, 43 and 20 seconds; to-units peaked at 3.9 GB and
+`registry.db` grew from 1.3 to 1.9 GB.
 
 ## Every grid a unit
 
