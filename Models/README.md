@@ -21,6 +21,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | [Maintenance](Maintenance/README.md) | Planned simulation pause, replacement, Gateway crash and verified resume |
 | [OnlineRoll](OnlineRoll/README.md) | The online roll of a managed deployment: rollback, confirm, the Gateway-only confirm, and the World Authority swap onto the warm standby against the revisions the Registry admits |
 | [GhostFlip](GhostFlip/README.md) | Design model for SE-2837, built in SE-2850 to SE-2852 and SE-2880 (`UnitOwnership.cs`, `UnitNodeState.cs`, `GhostGrids.Shadow.cs`, `.Flip.cs` and `.Offline.cs`): ownership of a grid group as the unit of simulation, the flip announced for wall time T with its ack and end marker, the recovery of a frozen group through the Registry, node loss, offline units |
+| [UnitSaves](UnitSaves/README.md) | SE-2942 (`UnitSaveDurability.cs`, `UnitOwnership.cs` `SaveUnit`, `GhostGrids.Final.cs`): a unit's saves on the Registry, the group commit before the answer, takeover after a node or link loss, a Registry crash, and the final saves of a clean stop with its marker |
 
 ## Running
 

@@ -472,6 +472,52 @@ partition save down to the copy target:
 `manifest.jsonl` in a node's data dir (a line per save file written or deleted) had no bound and
 nothing reads it. Past 4 MB it now moves to `manifest.jsonl.1`, replacing the previous one.
 
+## Unit saves (SE-2942)
+
+With units in place of partitions ([SE-2837](https://tasks.cometworks.se/tasks/SE-2837)), a unit's
+state is its auto-save: gzip'd builders of its grids, posted by the owner to
+`/registry/units/save` and kept as a row of `registry.db`. Those rows are the primary copy. They
+live on the main host, so a region's link loss takes nothing of them away, and every registry
+backup and snapshot holds every unit. At live size this is small: the converted Octahedron world
+had 4,763 units with 158 MB of gzip'd bodies (211 MB as stored, the largest 1.06 MB) beside a
+`registry.db` of about 1.5 GB. Partition-style save files with their catalogue, holders and
+retention were rejected for units: they would add a second store for state the Registry already
+keeps.
+
+What makes the rows as durable as partition saves were:
+
+- **Group commit.** A periodic save (`durable=0`) is answered only once the row is on disk. The
+  saves that arrive within `CLUSTER_UNIT_SAVE_COMMIT_MS` (500 ms by default) share one commit, so
+  a node's 4 saves a second cost about two commits. A save the owner was told is kept survives a
+  Registry crash. Before this change the answer came at once and the row waited for the next
+  persist interval (60 s), so a crash rolled the unit back past an acknowledged save.
+- **A copy on another host.** A live node on another host than the Registry copies each unit's
+  current save into `unit-copies/U-<unit>-<stamp>.json` of its data folder, through the replica
+  channel (a third directive kind beside partition and global saves; `GET
+  /registry/unit-copies/save`, `POST /registry/unit-copies/holders`). The copies have their own
+  budget, `CLUSTER_UNIT_COPY_BYTES_PER_SECOND` (2 MiB/s by default, which copies the whole
+  converted world in under two minutes). A node keeps only the newest copy per unit. A copy counts
+  while its node's row is there and not Dead. Readiness reports a unit without a save as a missing
+  artifact and a save without a counted copy as the risk `unitSingleCopy`. After the loss of the
+  Registry host, `ClusterRegistry --import-unit-copies REGISTRY_DIR COPY_DIR...` puts copies newer
+  than the restored registry's saves back, after checking each body's SHA-256.
+- **Final saves at a clean stop.** A Closed node writes a durable save of every unit it simulates
+  and closes their grids before it reports Empty. `ShutdownDirtyState` lists a unit as `unit:N`
+  until its owner has saved it at its current epoch after the stop began. The clean-shutdown
+  marker and the CleanShutdown snapshot carry the units' epochs and stamps; a start whose unit
+  rows do not match the marker is a Recovery start, not a Warm one.
+- **Snapshots.** Online snapshots list the saved stamp of every unit, so a restore point says
+  which unit state it holds.
+- **Node and link loss.** A lost node's units, or a region's units once its link-loss window runs
+  out, go to live nodes at a new epoch, which resume from the Registry's row. Because the row was
+  committed before its answer, the takeover loses at most what was simulated since that save.
+
+The unit save interval (`unit.saveSeconds`, 120 s) is above the one-minute rollback target, so a
+crash of a node may still roll a unit back by up to two minutes. That is a setting, not a gap in
+the store.
+
+`Models/UnitSaves` checks the commit, the takeover and the clean stop.
+
 ## Durable plugin writes and Registry format v2 (superseded by the store above)
 
 Successful plugin CAS is an explicit durable commit. The first write after Gateway
