@@ -484,6 +484,8 @@ def scenario(bench) -> None:
         lifecycle.get("Startup") == 0 and {rotor, plain, lounge, old, held} <= named,
         f"Startup {lifecycle.get('Startup')}, {len(named)} units named",
     )
+    # The converted world runs as a current cluster does: SE-2939's unit pass on.
+    bench.cluster.handover_config({"unit.lifecycle": "true"})
     rows = {grid: row(bench, grid) for grid in (rotor, plain, lounge, old, held)}
     bench.check(
         "every station, the lounge and the held unit are offline unit rows",
