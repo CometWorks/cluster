@@ -605,6 +605,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             _registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(options.RegionRelays);
             // SE-2931: rotation keeps a node's place in its region by the region tier's own lookup.
             _registry.NodeRegion = RegionOfNode;
+            // SE-2943: a saved body loads in its player's region.
+            _registry.ClientRegion = id =>
+                IngressRegionOf(id) ?? PlayerRegionsStore.HomeOf(id, _options.Region);
             // SE-2235: a source held for an unreachable target waits at least the longest region link hold.
             if (_registry.RegionLinkHosts.Count != 0)
                 HeldSourceFloor = TimeSpan.FromSeconds(

@@ -264,6 +264,44 @@ internal static partial class SelfTest
         UnitAssert(RouteNode(bed) == due[0].Node, "the join goes where the body arrived");
     }
 
+    /// <summary>SE-2943: a saved body alone of a lost node loads on a serving node in its player's region, else on any
+    /// serving node. It loaded on the node with the fewest units, wherever that was.</summary>
+    private static void TestCharacterLoadRegion()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "one", Body(bed.NowMs) with { Body = "body-1" });
+        bed.Lose("one");
+        bed.Pass(GatewayRegistry.CharacterLostNodeHold);
+        // The player's region is the node the old order passes over: the one with the unit, or the second by name.
+        string home = !bed.Row.Offline ? bed.Row.Owner.Node : "two";
+        bed.Registry.NodeRegion = node => node == home ? "us" : "eu";
+        bed.Registry.ClientRegion = _ => "us";
+        HoldReason(bed);
+        bed.Pass(TimeSpan.FromSeconds(1));
+        HoldReason(bed);
+        CharacterLoad[] due = bed.Registry.CharacterLoadsDue();
+        UnitAssert(
+            due is [{ } load] && load.Node == home,
+            $"the body loads in its player's region, on {home}: {string.Join(",", due.Select(x => x.Node))}"
+        );
+        Report(bed, home, Body(bed.NowMs, online: false));
+
+        // No serving node in the player's region: any serving node will do.
+        Report(bed, home, Body(bed.NowMs + 1) with { Body = "body-2" });
+        bed.Registry.ClientRegion = _ => "au";
+        bed.Lose(home);
+        bed.Pass(GatewayRegistry.CharacterLostNodeHold);
+        HoldReason(bed);
+        bed.Pass(TimeSpan.FromSeconds(1));
+        HoldReason(bed);
+        due = bed.Registry.CharacterLoadsDue();
+        UnitAssert(
+            due is [{ } other] && other.Node != home && other.Node != "one",
+            $"without a node in its region the body loads on a serving one: {string.Join(",", due.Select(x => x.Node))}"
+        );
+    }
+
     /// <summary>The model's HopStart: an online body alone near a unit another node simulates moves there after
     /// character.hopSeconds, unless it boards, leaves or the unit flips meanwhile.</summary>
     private static void TestCharacterHops()

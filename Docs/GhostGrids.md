@@ -365,7 +365,8 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   body alone. The Registry answers a heartbeat with a save, or with a death that drops one, only after the unit saves'
   group commit has written it (SE-2942, `CLUSTER_UNIT_SAVE_COMMIT_MS`); the node sends the save with every heartbeat
   until an answer comes, so a Registry crash loses no save it acknowledged. When the body's node is lost, a join loads that save on a serving node (`/cluster/character-arrive`) and
-  goes there. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
+  goes there: one in the player's region (where it connects, else its home region) when there is one, the fewest
+  units first. An offline unit a joining player is aboard loads the same way when its last node is gone. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
   sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
   Without a save the join goes to the default backend and the player gets a fresh body.
 - One rule says what is aboard a unit (`CharacterUnits.CarrierOf`): seated in one of its seats, or inside one of its

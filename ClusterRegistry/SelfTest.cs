@@ -504,6 +504,7 @@ internal static partial class SelfTest
         ("unit-rest-pair", TestUnitRestPair),
         ("character-units", TestCharacterUnits),
         ("character-saves", TestCharacterSaves),
+        ("character-load-region", TestCharacterLoadRegion),
         ("character-places", TestCharacterPlaces),
         ("character-hops", TestCharacterHops),
         ("character-send-join-hold", TestCharacterSendJoinHold),

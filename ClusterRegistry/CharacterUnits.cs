@@ -324,7 +324,7 @@ internal sealed partial class GatewayRegistry
         {
             if (carrier.Offline)
             {
-                string load = CharacterLoadNode(row.Node);
+                string load = CharacterLoadNode(row.Node, client);
                 LoadUnit(row.Carrier, load);
                 throw new RegistryBusyException(
                     $"Client {client} character is aboard offline unit {row.Carrier}: loading it on {load}"
@@ -405,7 +405,7 @@ internal sealed partial class GatewayRegistry
             throw new RegistryBusyException(
                 $"Client {client} character on lost node {row.Node}: waiting for a heartbeat of {silent.Node}"
             );
-        string load = CharacterLoadNode(row.Node);
+        string load = CharacterLoadNode(row.Node, client);
         _characterLoads[client] = new CharacterLoad(client, load, save.Character, save.Body);
         _characterLoadMarks.Remove(client);
         Console.WriteLine(
@@ -541,17 +541,25 @@ internal sealed partial class GatewayRegistry
         );
     }
 
-    /// <summary>Where a join loads the offline unit its body is aboard: the node it was on, else the serving node with
-    /// the fewest units.</summary>
-    private string CharacterLoadNode(string preferred)
+    /// <summary>SE-2943: the region of a client for the load of its body: where it connects, else its home region.
+    /// Set by the Gateway; null leaves the region out.</summary>
+    internal Func<ulong, string?>? ClientRegion { get; set; }
+
+    /// <summary>Where a join loads the offline unit its body is aboard, or its saved body alone: the node it was on,
+    /// else a serving node in the client's region (SE-2943: a body alone of a lost node loaded on whichever node had the
+    /// fewest units, so a player of one region could wake up in another), else any serving node; the fewest units
+    /// first.</summary>
+    private string CharacterLoadNode(string preferred, ulong client)
     {
         if (LiveUnitNode(preferred) != null && RoutableNode(0, preferred) != null)
             return preferred;
+        string? region = ClientRegion?.Invoke(client);
         return _state
                 .Nodes.Values.Where(x =>
                     LiveUnitNode(x.Node) != null && RoutableNode(0, x.Node) != null
                 )
-                .OrderBy(x => _state.Units.Values.Count(u => u.Owner.Node == x.Node))
+                .OrderBy(x => region != null && UnitNodeRegion(x.Node) == region ? 0 : 1)
+                .ThenBy(x => _state.Units.Values.Count(u => u.Owner.Node == x.Node))
                 .ThenBy(x => x.Node, StringComparer.Ordinal)
                 .Select(x => x.Node)
                 .FirstOrDefault()
