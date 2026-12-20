@@ -1277,6 +1277,12 @@ internal sealed partial class PartitionPersistence
         );
         foreach (string path in AssignedPaths())
         {
+            // SE-2943: a world on units alone has no partition seed; one left over is not loaded.
+            if (!PartitionManager.On)
+            {
+                PartitionManager.Refused("loading the assigned partition save " + path);
+                continue;
+            }
             PartitionSaveFile.Parsed save;
             try
             {
@@ -2906,6 +2912,11 @@ internal sealed partial class PartitionPersistence
         }
         foreach ((ulong id, State state) in m_state.ToArray())
         {
+            if (!PartitionManager.On)
+            {
+                PartitionManager.Refused("the startup claim of partition " + id);
+                continue;
+            }
             long expectedGeneration = state.Generation - 1L;
             bool retriedAtRegistryGeneration = false;
             while (true)
@@ -3695,6 +3706,8 @@ internal sealed partial class PartitionPersistence
                         )
                         && BelowRecoveryCapacity()
                         && !m_closed
+                        // SE-2943: no recovery claim, directed offline loads included.
+                        && PartitionManager.On
                     )
                     {
                         try
@@ -4432,6 +4445,17 @@ internal sealed partial class PartitionPersistence
                         );
                         continue;
                     }
+                    if (!PartitionManager.On)
+                    {
+                        PartitionManager.Refused(
+                            "reporting the unregistered Final of partition "
+                                + entry.Partition
+                                + " at "
+                                + entry.Location
+                                + " (journal kept)"
+                        );
+                        continue;
+                    }
                     reports.Add(
                         new
                         {
@@ -4488,7 +4512,7 @@ internal sealed partial class PartitionPersistence
                             )
                             + verdict.GetProperty("Reason").GetString()
                     );
-                foreach (string journal in journals)
+                foreach (string journal in PartitionManager.On ? journals : [])
                     ClusterProtocol.UnregisteredFinals.MarkReported(journal);
                 return;
             }
@@ -7998,6 +8022,14 @@ internal sealed partial class PartitionPersistence
         byte[] profiles = null
     )
     {
+        // SE-2943: no partition save. Refused as a full queue is: null, or an exception when the caller waits for a slot.
+        if (!PartitionManager.On)
+        {
+            PartitionManager.Refused(kind + " save of partition " + partition.Id);
+            if (waitForSlot)
+                throw new InvalidOperationException("PARTITIONS OFF: no partition save");
+            return null;
+        }
         State state = GetState(partition.Id);
         PendingSave pending;
         // The async tee queues from a worker while the periodic saver queues from the game thread;

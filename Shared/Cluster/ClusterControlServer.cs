@@ -372,6 +372,19 @@ internal sealed partial class ClusterControlServer
         }
     }
 
+    /// <summary>SE-2943: the routes of a partition's handover, presync, save, restore and repair.</summary>
+    private static readonly string[] PartitionRoutes =
+    [
+        "/capture",
+        "/snapshot",
+        "/presync",
+        "/import",
+        "/commit",
+        "/save-capture",
+        "/restore-partition",
+        "/quarantine-repair",
+    ];
+
     private static void Handle(HttpListenerContext context)
     {
         // T-0411: a request the listener already answered with 411 runs nothing - its caller was told it failed (the gateway's
@@ -409,6 +422,18 @@ internal sealed partial class ClusterControlServer
             {
                 if (extension(context, path))
                     return;
+            }
+            // SE-2943: no partition handover, presync or save while partitions are off.
+            if (
+                !PartitionManager.On
+                && PartitionRoutes.Any(route =>
+                    path.EndsWith(route, StringComparison.OrdinalIgnoreCase)
+                )
+            )
+            {
+                PartitionManager.Refused(context.Request.Url.PathAndQuery);
+                WriteText(context, 409, "PARTITIONS OFF\n");
+                return;
             }
             // Orchestration §4.2: the node's lifecycle, readable without the game thread - the probe
             // P3-REC-01 sends while registration is failing, and the last thing a Failed node reports.

@@ -247,7 +247,7 @@ internal sealed class PartitionManager
         m_membership = new PartitionMembership(
             MyLayers.GetSyncDistance(),
             (SplitDistance(MyLayers.GetSyncDistance()) - MyLayers.GetSyncDistance()) / 2,
-            count => m_allocate(count),
+            count => On ? m_allocate(count) : RefusedIds(count),
             id => m_locked.Contains(id) || RegistryPending?.Invoke(id) == true
         );
         m_fast.Transition += (id, fast, speed, by) =>
@@ -339,6 +339,26 @@ internal sealed class PartitionManager
 
     public void SetAllocator(Func<int, ulong[]> allocate) =>
         m_allocate = allocate ?? throw new ArgumentNullException(nameof(allocate));
+
+    /// <summary>
+    /// SE-2943: partitions.enabled. False runs the world on units alone: the node makes, claims, saves, loads and hands
+    /// over no partition, and an entity outside every unit stays in none.
+    /// </summary>
+    internal static bool On => ClusterConfig.GetBool("partitions.enabled");
+
+    /// <summary>SE-2943: the error line of a partition step refused while partitions are off.</summary>
+    internal static void Refused(string what) =>
+        VRage.Utils.MyLog.Default?.WriteLineAndConsole(
+            "[ClusterPlugin] PARTITIONS OFF: refused " + what
+        );
+
+    private readonly HashSet<ulong> m_offLayouts = new HashSet<ulong>();
+
+    private static ulong[] RefusedIds(int count)
+    {
+        Refused(count + " new partition id(s)");
+        return null;
+    }
 
     /// <summary>
     /// Freeze the topology: no layout is rewritten while set. A closing node flips this the moment
@@ -458,6 +478,14 @@ internal sealed class PartitionManager
 
     private IReadOnlyCollection<Partition> Evaluate(ulong? held)
     {
+        // SE-2943: no census, split, merge or new partition. A layout left over (a load refused too late) is named once.
+        if (!On)
+        {
+            foreach (PartitionMembership.Layout layout in m_membership.Layouts)
+                if (m_offLayouts.Add(layout.Id))
+                    Refused("the census of partition " + layout.Id);
+            return Array.Empty<Partition>();
+        }
         double sync = MyLayers.GetSyncDistance();
         m_membership.SetDistance(sync);
         m_membership.SetMargin((SplitDistance(sync) - sync) / 2);
@@ -821,6 +849,11 @@ internal sealed class PartitionManager
 
     public void Adopt(ulong id, IEnumerable<long> members, bool mature = false)
     {
+        if (!On)
+        {
+            Refused("adopting members into partition " + id);
+            return;
+        }
         Dictionary<long, MyEntity> entities = MyEntities
             .GetEntities()
             .Where(IsMember)

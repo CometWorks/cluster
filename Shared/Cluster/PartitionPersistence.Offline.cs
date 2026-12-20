@@ -167,6 +167,8 @@ internal sealed partial class PartitionPersistence
             || m_warmRecovery
             || ClusterRuntime.IsWorldAuthority
             || MySession.Static?.Ready != true
+            // SE-2943: no partition goes offline.
+            || !PartitionManager.On
         )
             return;
         DateTime now = DateTime.UtcNow;
