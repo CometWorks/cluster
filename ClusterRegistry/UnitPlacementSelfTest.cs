@@ -153,6 +153,31 @@ internal static partial class SelfTest
             "a pin to a node that does not serve moves nothing"
         );
 
+        // SE-2913: placement's pace.
+        var pacer = new UnitMovePacer(2, new HashSet<string> { "old" }, new() { ["two"] = 1 });
+        DirectGateway.UnitDecision Move(DirectGateway.UnitMove move, string node) =>
+            new(move, node);
+        UnitAssert(
+            pacer.Admit(Move(DirectGateway.UnitMove.Grant, "two"))
+                && !pacer.Admit(Move(DirectGateway.UnitMove.Grant, "two")),
+            "a node takes grants up to the cap, counting those in flight"
+        );
+        UnitAssert(
+            pacer.Admit(Move(DirectGateway.UnitMove.Load, "two"))
+                && pacer.Admit(Move(DirectGateway.UnitMove.Load, "two"))
+                && !pacer.Admit(Move(DirectGateway.UnitMove.Load, "two")),
+            "a node takes loads up to the cap per pass"
+        );
+        UnitAssert(
+            !pacer.Admit(Move(DirectGateway.UnitMove.Grant, "old"))
+                && !pacer.Admit(Move(DirectGateway.UnitMove.Load, "old")),
+            "no unit goes to a retiring node"
+        );
+        UnitAssert(
+            pacer.Admit(new DirectGateway.UnitDecision(DirectGateway.UnitMove.Unload)),
+            "unloads are not paced"
+        );
+
         var unloading = PlacedRow();
         unloading.Unload = 1;
         UnitAssert(

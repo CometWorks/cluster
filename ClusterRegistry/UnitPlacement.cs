@@ -76,7 +76,19 @@ internal sealed partial class DirectGateway
             .ToArray();
         players.RemoveAll(player => FastPlayer(player, rides));
         var served = reports.Select(x => x.Node.Node).ToHashSet();
-        foreach (UnitRow row in registry.Units())
+        // SE-2913: grants and loads are paced. A rotation once moved a player's partition and placement granted all 214
+        // units around it to the new node in one pass: their 214 shadow streams and flips starved both nodes' thread
+        // pools, the old node missed its lease and held its simulation, and the player saw the world freeze. Now each
+        // node has at most unit.maxPendingMoves grants in flight and takes as many loads per pass, the units nearest
+        // to a player first. No unit goes to a retiring node; an idle unit of one unloads at once.
+        int cap = Math.Max(1, (int)OfflineConfig("unit.maxPendingMoves", 8));
+        var retiring = registry.RetiringNodes().ToHashSet();
+        UnitRow[] rows = registry.Units();
+        var pending = rows.Where(row => row.Grant != null)
+            .GroupBy(row => row.Grant!.Target.Node)
+            .ToDictionary(group => group.Key, group => group.Count());
+        var pacer = new UnitMovePacer(cap, retiring, pending);
+        foreach (UnitRow row in rows.OrderBy(row => PlayerGap(registry, row, players)))
         {
             if (
                 _unitAsked.TryGetValue(row.Unit, out DateTime asked)
@@ -85,7 +97,20 @@ internal sealed partial class DirectGateway
                 continue;
             try
             {
-                if (PlaceUnit(registry, row, players, served, wake, idle, now) is { } decision)
+                if (
+                    PlaceUnit(
+                        registry,
+                        row,
+                        players,
+                        served,
+                        wake,
+                        idle,
+                        now,
+                        retiring,
+                        pacer.Admit
+                    ) is
+                    { } decision
+                )
                 {
                     _unitAsked[row.Unit] = now;
                     Console.WriteLine($"Unit placement: unit {row.Unit} {decision}");
@@ -128,7 +153,9 @@ internal sealed partial class DirectGateway
         HashSet<string> served,
         double wake,
         TimeSpan idle,
-        DateTime now
+        DateTime now,
+        HashSet<string> retiring,
+        Func<UnitDecision, bool> admit
     )
     {
         TimeSpan? idleFor = _unitIdleSince.TryGetValue(row.Unit, out DateTime since)
@@ -146,6 +173,15 @@ internal sealed partial class DirectGateway
                 idleFor,
                 idle
             );
+        // SE-2913: an idle unit of a retiring node unloads now, so the node can close.
+        if (decision.Move == UnitMove.Idle && retiring.Contains(row.Owner.Node) && pin == null)
+            decision = new UnitDecision(
+                UnitMove.Unload,
+                null,
+                $"its node {row.Owner.Node} retires"
+            );
+        if (!admit(decision))
+            return null;
         if (decision.Move == UnitMove.Idle)
         {
             if (idleFor == null)
@@ -280,6 +316,21 @@ internal sealed partial class DirectGateway
             _unitPins[unit] = node;
     }
 
+    /// <summary>SE-2913: how far the unit is from the nearest player, for placement's order (nearest first).</summary>
+    private static double PlayerGap(
+        GatewayRegistry registry,
+        UnitRow row,
+        List<PlayerPlace> players
+    )
+    {
+        double[]? at = registry.UnitPlaceOf(row.Unit) is { } place
+            ? [place.X, place.Y, place.Z, place.Radius]
+            : row.Sphere;
+        return at is [var x, var y, var z, var r] && players.Count != 0
+            ? Nearest(players, x, y, z, r, _ => true).Gap
+            : double.MaxValue;
+    }
+
     /// <summary>SE-2913: the unit whose grids are nearest to a point (its place if loaded, its parked sphere if not).</summary>
     private static long NearestUnit(GatewayRegistry registry, double x, double y, double z)
     {
@@ -373,5 +424,30 @@ internal sealed partial class DirectGateway
             }
         }
         return (best, bestGap);
+    }
+}
+
+/// <summary>
+/// SE-2913: placement's pace. A grant or a load to a retiring node is refused; each node takes at most
+/// <c>cap</c> grants in flight (<c>pending</c> counts those of earlier passes) and <c>cap</c> loads per pass.
+/// </summary>
+internal sealed class UnitMovePacer(int cap, ISet<string> retiring, Dictionary<string, int> pending)
+{
+    private readonly Dictionary<string, int> _loads = [];
+
+    internal bool Admit(DirectGateway.UnitDecision decision)
+    {
+        if (decision.Move is not (DirectGateway.UnitMove.Grant or DirectGateway.UnitMove.Load))
+            return true;
+        string target = decision.Node!;
+        if (retiring.Contains(target))
+            return false;
+        Dictionary<string, int> counts =
+            decision.Move == DirectGateway.UnitMove.Grant ? pending : _loads;
+        int count = counts.GetValueOrDefault(target);
+        if (count >= cap)
+            return false;
+        counts[target] = count + 1;
+        return true;
     }
 }

@@ -242,6 +242,12 @@ is and whether a player sits in it, once a second in its heartbeat.
   (`FastMotionTracker`, over `fast.enterMps`) and reports it with the unit's place. A ship in a trade lane so wakes no
   unit along its way and pulls none to its node.
 
+Placement is paced (SE-2913). Each node has at most `unit.maxPendingMoves` grants in flight and takes as many loads
+per pass, the units nearest to a player first. A rotation that moved a player's partition once granted all 214 units
+around it in one pass; the shadow streams and flips starved both nodes, the old node missed its lease and the world
+froze for the player. No unit goes to a retiring node, an idle unit of a retiring node unloads at once, and a retiring
+node closes only once its units moved or unloaded (at most 3 minutes later).
+
 A unit loads without waking resting physics (SE-2898, `unit.keepAsleep`). Havok adds every body awake, and an awake
 body wakes every sleeping body it touches, so each load near a field of resting grids woke the whole field. Now the
 node puts the unit's grids that were saved at rest to sleep right after the add, and once more two frames later if they
@@ -318,6 +324,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.placement` | false | the Gateway places units (see "Placement"); the owners flip what it grants |
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
+| `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |

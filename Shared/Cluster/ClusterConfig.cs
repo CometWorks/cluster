@@ -152,6 +152,8 @@ public static class ClusterConfig
         ["unit.placement"] = "false",
         ["unit.wakeMeters"] = "3000",
         ["unit.idleSeconds"] = "120",
+        // SE-2913: placement's grants in flight to one node, and its loads on one node per pass, at most.
+        ["unit.maxPendingMoves"] = "8",
         // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
         ["unit.keepAsleep"] = "true",
         ["release.closePerFrame"] = "0",
