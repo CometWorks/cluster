@@ -163,6 +163,14 @@ public static class ClusterConfig
         ["unit.spreadSeconds"] = "60",
         // SE-2913: a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit (SE-2899).
         ["unit.fastMps"] = "500",
+        // SE-2917: a player's node sends units away only while its measured sim load is over unit.nodeLoadUs, to a
+        // node that stays at 85% of it, and only when a unit's load over unit.moveHorizonSeconds pays for the move's
+        // cost on the receiving node (unit.moveCostUs, times unit.moveCostOtherHost to another host; never to another
+        // region).
+        ["unit.nodeLoadUs"] = "600000",
+        ["unit.moveCostUs"] = "150000",
+        ["unit.moveHorizonSeconds"] = "120",
+        ["unit.moveCostOtherHost"] = "4",
         // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
         ["unit.keepAsleep"] = "true",
         ["release.closePerFrame"] = "0",

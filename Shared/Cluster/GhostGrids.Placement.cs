@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
@@ -21,12 +22,28 @@ internal static partial class GhostGrids
         double Radius,
         bool Aboard,
         bool Fast,
-        double Speed
+        double Speed,
+        double LoadUs
     );
 
     private static readonly ConcurrentDictionary<long, UnitPlace> Places = new();
     private static long m_nextPlaceMs;
     private static readonly FastMotionTracker UnitMotion = new FastMotionTracker();
+
+    /// <summary>SE-2917: a unit's measured sim load, us/s: the partition report's per-member cost (game-thread update
+    /// time and physics share, ~10 s EMA) summed over its grids. 0 before the first sample.</summary>
+    private static double UnitLoadUs(long unit)
+    {
+        if (
+            AppDomain.CurrentDomain.GetData(PartitionManager.GridCostSlot)
+            is not Func<long, double> cost
+        )
+            return 0;
+        double sum = 0;
+        foreach (MyCubeGrid grid in UnitGrids(unit))
+            sum += Math.Max(0, cost(grid.EntityId));
+        return sum;
+    }
 
     /// <summary>Any thread: the last measured place of a unit simulated here.</summary>
     internal static UnitPlace? PlaceOf(long unit) =>
@@ -67,7 +84,8 @@ internal static partial class GhostGrids
                 sphere.Radius,
                 Aboard(unit),
                 UnitMotion.IsFast(unit),
-                UnitMotion.SpeedOf(unit)
+                UnitMotion.SpeedOf(unit),
+                UnitLoadUs(unit)
             );
             simulated.Add(unit);
         }
