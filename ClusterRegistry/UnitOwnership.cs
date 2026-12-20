@@ -281,7 +281,7 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>
-    /// Review finding 8: the positions [x, y, z] of a unit's far riders, the bags and logged-off bodies it saves beyond
+    /// Review finding 8: the positions [x, y, z] of a unit's far riders, the bags it saves beyond
     /// its sphere plus <c>unit.looseMeters</c>, as its owner reported them last (an empty list clears them). They stay
     /// while the unit is offline and go with its row.
     /// </summary>

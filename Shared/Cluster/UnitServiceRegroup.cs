@@ -131,8 +131,11 @@ internal static class UnitRegroupPlanner
         /// <summary>An inventory bag: a dead player's items.</summary>
         Bag,
 
-        /// <summary>A logged-off player's body standing about.</summary>
-        Body,
+        /// <summary>A logged-off player's body standing on a unit's grid (SE-2940's carrier rule).</summary>
+        CarriedBody,
+
+        /// <summary>A logged-off player's body no unit carries: a body alone, SE-2940 saves it on its own.</summary>
+        LoneBody,
     }
 
     /// <summary>What becomes of a loose entity this pass.</summary>
@@ -157,8 +160,9 @@ internal static class UnitRegroupPlanner
     /// <summary>
     /// Review finding 8: the rule for a loose entity with the nearest unit simulated on its node at
     /// <paramref name="distance"/> (infinity: the node simulates no unit) from the unit's sphere center. Within the
-    /// sphere plus <paramref name="looseMeters"/> every saved kind rides the unit. Further out a bag or a logged-off
-    /// body still rides it, as a far rider; a floating object is held unsaved. Nothing here needs a partition.
+    /// sphere plus <paramref name="looseMeters"/> a floating object or bag rides the unit. Further out a bag still
+    /// rides it, as a far rider; a floating object is held unsaved. A body rides only the unit that carries it
+    /// (distance doesn't apply). Nothing here needs a partition.
     /// </summary>
     internal static LooseRide Ride(
         LooseKind kind,
@@ -167,7 +171,11 @@ internal static class UnitRegroupPlanner
         double looseMeters
     )
     {
-        if (kind == LooseKind.Transient)
+        // Review finding 3 (SE-2940's rule): a body rides only the unit CarrierOf names, the one it stands on, which a
+        // flip takes it along with and the Registry names as its carrier. Any other body is SE-2940's.
+        if (kind == LooseKind.CarriedBody)
+            return LooseRide.Near;
+        if (kind is LooseKind.Transient or LooseKind.LoneBody)
             return LooseRide.Never;
         if (double.IsInfinity(distance))
             return LooseRide.Held;
