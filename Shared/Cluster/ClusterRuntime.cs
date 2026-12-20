@@ -1956,6 +1956,7 @@ public static class ClusterRuntime
         MyBankingSystemPatch.Update();
         StorePaymentHolds.Update(); // SE-1525
         ContractLedger.Update();
+        ContractOffers.Update(); // SE-2941: a unit's contract offers follow the node that simulates it
         StationContractOffers.Update();
         MyFactionCollectionPatch.Update();
         EconomyStations.Update();

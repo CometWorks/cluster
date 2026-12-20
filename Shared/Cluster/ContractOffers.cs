@@ -86,6 +86,16 @@ internal static class ContractOffers
         var system = MySession.Static.GetComponent<MySessionComponentContractSystem>();
         if (state.Adopted || block.MarkedForClose || system == null)
             return;
+        // SE-2941: a ghost or shadow of another node's unit keeps the unit's entity ids, so it adopted the unit's offers
+        // here too, and a player could take one offer on two nodes. Only the node that simulates the block offers them;
+        // a copy adopts once it is simulated here (a flip keeps the entity), see Update.
+        if (UnitCopy(block))
+        {
+            Copies.Add(block);
+            return;
+        }
+        if (UnitService.UnitOf(block.CubeGrid.EntityId) != 0)
+            UnitBlocks.Add(block);
         try
         {
             Adopt(system, block, state);
@@ -166,6 +176,76 @@ internal static class ContractOffers
                     + " skipped="
                     + skipped
             );
+    }
+
+    // SE-2941: contract blocks of units: copies waiting to be simulated here, and simulated ones that may flip away.
+    private static readonly HashSet<MyContractBlock> Copies = new HashSet<MyContractBlock>();
+    private static readonly HashSet<MyContractBlock> UnitBlocks = new HashSet<MyContractBlock>();
+    private static double m_nextUnitPass;
+
+    /// <summary>Game thread: the block is a copy of a grid another node simulates (a ghost, a shadow, a unit stopped or
+    /// parked here).</summary>
+    private static bool UnitCopy(MyContractBlock block)
+    {
+        if (block.CubeGrid == null)
+            return false;
+        if (GhostGrids.IsGhost(block.CubeGrid))
+            return true;
+        long unit = UnitService.UnitOf(block.CubeGrid.EntityId);
+        return unit != 0 && UnitService.StateOf(unit).Role != UnitNodeState.Sim;
+    }
+
+    /// <summary>
+    /// SE-2941, game thread, once a second: a unit's contract block follows its unit. A copy that is now simulated here
+    /// (the flip kept the entity) adopts the newest entry the shadow received, and a block whose unit flipped away
+    /// drops its offers here after writing them into its entry, since the new owner offers them now. Accepted
+    /// contracts stay: the contract ledger has them.
+    /// </summary>
+    internal static void Update()
+    {
+        if (!Active || (Copies.Count == 0 && UnitBlocks.Count == 0))
+            return;
+        if (ClusterRuntime.LocalMilliseconds < m_nextUnitPass || MySession.Static?.Ready != true)
+            return;
+        m_nextUnitPass = ClusterRuntime.LocalMilliseconds + 1000;
+        var system = MySession.Static.GetComponent<MySessionComponentContractSystem>();
+        if (system == null)
+            return;
+        Copies.RemoveWhere(block => block.Closed || block.MarkedForClose);
+        UnitBlocks.RemoveWhere(block => block.Closed || block.MarkedForClose);
+        foreach (MyContractBlock block in Copies.Where(block => !UnitCopy(block)).ToArray())
+        {
+            Copies.Remove(block);
+            State state = States.GetOrCreateValue(block);
+            // The shadow's applier writes the owner's entry into the block's storage.
+            if (block.Storage != null && block.Storage.TryGetValue(Key, out string arrived))
+            {
+                state.Value = arrived;
+                BlockBuilderEntry.Forget(block, Key);
+            }
+            state.Adopted = false;
+            AddedToScene(block);
+        }
+        foreach (MyContractBlock block in UnitBlocks.Where(UnitCopy).ToArray())
+        {
+            UnitBlocks.Remove(block);
+            Copies.Add(block);
+            if (!States.TryGetValue(block, out State state) || !state.Adopted)
+                continue;
+            state.Value = Serialize(system, block.EntityId);
+            state.Ids = LocalIds(system, block.EntityId);
+            int dropped = 0;
+            foreach (long id in state.Ids)
+                if (system.m_inactiveContracts.ContainsKey(id) && system.RemoveContract(id))
+                    dropped++;
+            state.Adopted = false;
+            Console.WriteLine(
+                "[ClusterPlugin] contract offers handed on with the unit block="
+                    + block.EntityId
+                    + " dropped="
+                    + dropped
+            );
+        }
     }
 
     /// <summary>MyContractBlock.GetObjectBuilderCubeBlock postfix: write the entry into the builder.</summary>
