@@ -101,8 +101,8 @@ A flip hands a unit from its owner to the grant's target in one tick (SE-2852, `
 the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings").
 
 1. Placement asks the owner to flip a granted unit (`POST /cluster/unit-flip?unit=`; `flip.auto` flips every granted unit
-   once its shadow holds a state). The owner waits until the target has acknowledged a state and no player sits in the
-   unit: the relay doesn't move a player's input to another node yet.
+   once its shadow holds a state). The owner waits until the target has acknowledged a state. Players aboard go with
+   the unit (see "Players aboard" below).
 2. The owner announces "I release at wall time T", `flip.leadMs` ahead, and simulates on. The target's shadow acks
    that T (`POST /cluster/ghost-announce`).
 3. At T the owner stops only with the ack for that T. It takes the final state (the scripts' `Save()` runs), turns its
@@ -126,6 +126,16 @@ can't reach the Registry keeps the unit frozen.
 auto-save, by their stamps (decision 3), once it serves: a restarted node's startup clean-up would drop grids built
 before that. A unit whose grids were deleted after this node held them is not brought back. A node that loses a unit
 closes the grids it simulates.
+
+**Players aboard.** At T the owner takes the players aboard along (SE-2861, SE-2940, `Shared/Cluster/CharacterUnits.cs`
+`AtStop`): a seated pilot rides in its seat's builder, and a body standing on one of the unit's grids (inside its box
+grown by 3 m) is serialized and closed with the grids. For each body it posts a follow to the Gateway
+(`POST /registry/character-units/follow`) and keeps the client's session, reporting the body as in transit. Once the
+Registry names the target as the unit's owner, the Gateway takes the client's view from the source
+(`/cluster/character-release`), creates a standing body on the target (`/cluster/character-arrive`), switches the
+session and has the target adopt the client, and lets the source drop what it kept (`/cluster/character-drop`). A
+logged-off player's body moves the same way, without the switch. If the source resumes the unit instead, the follow
+ends and the source keeps the body. The CharacterUnits model checks these rules (`Models/CharacterUnits`).
 
 **Partitions.** A unit's grids leave the partitions: the census skips them (`UnitService.IsUnitGrid`), so partition
 saves, handover captures and offline unloads don't hold them. A partition whose last member became a unit grid is
@@ -330,14 +340,36 @@ loaded a partition that no longer held the room.
   is unavailable", "is not working", "has no oxygen", "access denied") for `respawns.refusalGraceSeconds`. A manual
   pin wins over a summons.
 
+## Characters
+
+A player's character is a unit of its own (SE-2940): the client goes where its body is, not where a partition is.
+
+- Every regular node reports the bodies it holds once a second in its heartbeat (`Characters`): online players,
+  logged-off bodies, pilots of its grids, and bodies it sent away at T. A report names the unit the body sits in or
+  stands on (its carrier), its place and speed. An online player without a body is reported dead.
+- The Registry keeps a row per client (`CharacterUnits` in its state, durable). It takes a report only from an Active
+  node at its epoch, newer than the row, and a report of a body aboard a unit only from the unit's owner (any other
+  node holds a stale copy). A dead report of a node without the body doesn't override a living body another node
+  reported in the last 5 s: that is a session that hasn't followed its body yet.
+- A join goes to the carrier's owner for a body aboard a unit, else to the row's node, else (dead) to the node the
+  player died on. It waits while the body moves with its carrier, until a report newer than the client's last log-off
+  has come in (10 s at most), and while the body's node is lost (120 s; then the default backend). A body aboard an
+  offline unit loads the unit for the join, on the node it was on if that node serves.
+- A connected session that stays on another node than its body for `SessionAwayGrace` is reconnected, which routes
+  it to the body. A client without a row still goes by its partition.
+- The spawn, encounter and drop directors resolve a player's node through `GET /registry/client-routes`, so they
+  follow the row too.
+- A respawn screen's preview of a medical room in a unit summons the unit to the player's node instead of switching
+  the client by partition (SE-2936: the switch named the unit id as a partition, which the Gateway refused).
+
 ## Placement
 
 With `unit.placement` on, the Gateway places units on every automatic balance pass (SE-2881,
-`ClusterRegistry/UnitPlacement.cs`). Players are the partitions with a client; each unit's owner reports where the unit
-is and whether a player sits in it, once a second in its heartbeat.
+`ClusterRegistry/UnitPlacement.cs`). Players are the online characters the nodes report (SE-2940, see "Characters");
+each unit's owner reports where the unit is, once a second in its heartbeat.
 
 - Of the players within `unit.wakeMeters`, a unit belongs to the one with the shortest time to contact: the gap over
-  the player's speed (the partition's fastest member, at least 10 m/s). Reports carry no headings, so it is the time if
+  the player's speed (at least 10 m/s). Reports carry no headings, so it is the time if
   the player heads straight for the unit. A ship racing in at 300 m/s from 2 km (7 s) beats a player parked 500 m
   away (50 s).
 - An offline unit loads on that player's node.
@@ -345,10 +377,10 @@ is and whether a player sits in it, once a second in its heartbeat.
   10%) of that. The owner flips it as soon as the shadow holds a state, the way `flip.auto` does. A grant not flipped
   within 60 s is withdrawn.
 - A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
-- A unit with a seated player is neither granted nor unloaded: the flip doesn't move a client yet (SE-2861).
-- A fast player counts for none of these until it slows down (SE-2899): one whose partition moves at `unit.fastMps`
-  (500 m/s) or more, or one inside a unit that fast with a player aboard. The unit's owner measures that speed the way
-  it does for partition members (`FastMotionTracker`) and reports it with the unit's place. Until SE-2913 this used the
+- A unit with a player seated in it is granted like any other, and the player goes with it. One with only a
+  logged-off player's body aboard unloads, the body with it.
+- A fast player counts for none of these until it slows down (SE-2899): one moving at `unit.fastMps` (500 m/s) or
+  more, on foot or riding (a seated or standing player moves with its ship). Until SE-2913 this used the
   partitions' `fast.enterMps`, so a ship at 360 m/s past a station pulled none of the units it could hit. A ship in a trade lane so wakes no
   unit along its way and pulls none to its node.
 
@@ -401,9 +433,9 @@ itself is `DirectGateway.DecideUnit`, checked by the Registry self-test section 
 
 ## Converting a world
 
-A world partitioned before units converts once, on a stopped cluster (SE-2882): every grid group becomes an offline
-unit, and placement loads them near players. Back up the run root first; the conversion changes `registry.db` and the
-partition saves in place.
+A world converts once, on a stopped cluster: SE-2882 wrote unit format 1 (grid groups without a pilot), SE-2944 unit
+format 2, which leaves no partition. A format 2 build converts a world in format 0 or 1. Back up the run root first;
+the conversion changes `registry.db` in place.
 
 ```
 dotnet registry/ClusterRegistry.dll --convert-units plan RUN_ROOT/gateway-registry plan.json
@@ -412,19 +444,47 @@ dotnet tools/MagnetarWorld/MagnetarWorld.dll to-units plan.json out
 dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-registry out
 ```
 
-- `plan` needs a clean shutdown and lists the current save of every partition: the shutdown's manifest and the
-  offline partitions' Finals.
-- `to-units` reads each save (checking its checksum against the catalogue), splits it into physical groups
-  (mechanical, connector and landing gear links) and writes each all-grid group as a unit: `units.jsonl` holds the
-  unit id (the group's lowest grid id), its sphere and its auto-save body. Characters, floating objects and groups with
-  a seated pilot stay in the partition. The saves are written again without the units' grids, under the same ids.
-  `result.json` has the counts; a dry run writes only that.
-- `apply` puts the rewritten saves at every location the catalogue names that this host can reach (and drops the
-  others from the catalogue), updates the saves' checksums and the offline partitions' members, adds the units as
-  offline rows with their auto-saves, turns `unit.placement` on and stamps the registry unit format 1. A registry in a
-  newer format than the build knows is refused at start, and a converted one isn't converted again.
+- `plan` needs a clean shutdown. It lists the current save of every partition (the shutdown's manifest and the offline
+  partitions' Finals). When the registry already has units (format 1, or units made at runtime) it also writes their
+  auto-saves to `plan.json.units.jsonl`, next to the plan.
+- `to-units` reads each save (checking its checksum against the catalogue) and splits it into physical groups
+  (mechanical, connector and landing gear links). Every group with a grid becomes a unit, seated pilots included: a
+  pilot, also in a cryo chamber or a bed, stays in its cockpit's builder. The unit id is the group's lowest grid id.
+  The other entities of a save follow the runtime unit pass (SE-2939):
+  - a living character, not seated, rides the unit with the nearest sphere center when it is within that sphere's
+    radius plus 50 m (`MAGNETAR_WORLD_BODY_REACH_METERS`). Further away it is alone: when a client's character home
+    names it, its builder is kept for that client's row (SE-2940: a body alone is no unit); otherwise it rides the
+    nearest unit like a bag, so it isn't lost;
+  - floating objects and bags ride the unit with the nearest sphere center, however far it is; they are dropped only
+    when the save has no unit at all. The game saves no dead body (death clears the character's Save flag);
+  - meteors and missiles are dropped;
+  - a block safe zone's entity rides the unit of its block;
+  - any other type is a problem, so nothing is dropped silently.
 
-The partitions' offline profiles are dropped with the grids: the first load of a converted unit credits nothing.
+  A unit's body is gzip of the entity stream, its grids first, then what rides with it, and its `Grids` count is every
+  entity of the body. A format 1 unit that gains loose entities is written again whole. An offline Final's profiles
+  are split per unit by each profile's members, so the unit's first load credits the offline interval. `units.jsonl`
+  holds the units (id, sphere, body, profiles, respawn points), `characters.jsonl` every living body (entity,
+  identity, its unit, and whether it is seated, aboard, stray or alone, with a lone body's builder and save time), and
+  `result.json` the counts. A dry run writes only `result.json`. The source saves are only read.
+- `apply` adds the units as offline rows with their auto-saves and profiles, with the respawn points the offline
+  partitions captured, and writes each grid unit's ledger (block-limit usage, safe zones, antennas, grid spheres) from
+  what the offline rows knew of its grids. The character unit rows are written anew, for every client with a
+  character home or a row a running build reported (that one names the newer body): a client whose body was found
+  gets a row whose carrier is the unit the body sits in or stands on, and a body alone gets carrier 0 and its builder
+  in `CharacterSaves`. A client whose body is in no save gets no row, so its client joins as before (the node restores a
+  parked body, or the player respawns). Then it removes every partition: the rows go, every catalogued partition save
+  moves to the archive with a stamp (as retention archives a retired partition's; the files stay), and the offline
+  rows, the client routes and the shutdown manifests' entries are cleared, so the next start is warm with no partition
+  to load. It turns `unit.placement` on and stamps the registry unit format 2. A registry in a newer format than the
+  build knows is refused at start, and a format 2 one isn't converted again.
+
+The live Octahedron backup of 2026-12-20 03:12Z (2728 partition saves) converted with 0 problems into 4781 units
+holding all 5491 grids. 73 bodies were seated, 4 aboard and 4 alone; 1008 floating objects and bags rode their
+nearest unit (809 of them more than 1 km away), and nothing was dropped. 2915 offline profiles and 4781 ledgers were
+placed. 81 of the 437 character homes had a body and became character unit rows; the other 356 had none in any save
+(the Octahedron plugin removes parked bodies, or the home's partition was retired). Plan, to-units and apply took 6,
+20 and 11 seconds; to-units peaked at 3.7 GB and `registry.db` grew from 1.3 to 1.9 GB.
 
 ## Every grid a unit
 
@@ -547,6 +607,9 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=` | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
+| `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
+| `POST /registry/character-units/follow?client=&source=&target=&unit=&grant=` | Registry, peer | a body went with a unit at T: the Gateway moves its session once the target started |
+| `GET /cluster/character-units`, `POST /cluster/character-release?client=&online=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
 | `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room: placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}` |
 | `POST /registry/unit-ledgers?node=`, `GET /registry/unit-ledgers` | Registry | the owner's ledger of a unit (`{Unit, Usage, SafeZones, Antennas, Spheres}`), and the offline units' ledgers for the World Authority |
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
@@ -616,8 +679,8 @@ The last three have no option yet: they belong to the placement that asks for fl
 - A ship docked to the lobby station pulls the station into its unit, and the lobby's anchor checks then wait for a
   partition that no longer holds it. Lobby anchors on units are future work.
   The world export is safe from that: it writes unit grids first and leaves the partition copies out.
-- A player seated in a unit holds its flip back; moving the client with the flip is
-  [SE-2861](https://tasks.cometworks.se/tasks/SE-2861).
+- The partitions' census still counts characters, so a body is also a member of its node's partition until the
+  census leaves them out.
 - Characters, floating objects and voxels are never ghosted.
 - Offline units keep their whole state in the Registry's store as base64; the converter's dry run
   ([SE-2883](https://tasks.cometworks.se/tasks/SE-2883)) measures what that costs for a live world.

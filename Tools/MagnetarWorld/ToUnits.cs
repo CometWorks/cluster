@@ -1,23 +1,32 @@
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ClusterPlugin;
 using Sandbox.Common.ObjectBuilders;
 using VRage.Game;
+using VRage.Game.ObjectBuilders;
 using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
 using VRageMath;
 
 /// <summary>
-/// SE-2882: the grid half of the offline unit converter (Docs/GhostGrids.md, "Converting a world"). It reads the
-/// plan <c>ClusterRegistry --convert-units plan</c> wrote (the current save of every partition), splits each save into
-/// its physical groups, and writes:
+/// The grid half of the offline unit converter (Docs/GhostGrids.md, "Converting a world"). SE-2882 wrote unit format 1
+/// (grid groups without a pilot); SE-2944 writes unit format 2, which leaves nothing in a partition. It reads the plan
+/// <c>ClusterRegistry --convert-units plan</c> wrote (the current save of every live partition and, on a format 1 world,
+/// the units already converted) and writes:
 ///
-/// - <c>units.jsonl</c>: one offline unit per grid group, its body as the node's unit auto-save (gzip of the entity
-///   stream), its bounding sphere and its grids;
-/// - <c>saves/</c>: each partition's save again without those grids (characters, floating objects, and groups that
-///   keep a seated pilot), under the same id, for the Registry half to put in place;
-/// - <c>result.json</c>: the rewritten saves (checksum, size, remaining members) and the counts.
+/// - <c>units.jsonl</c>: one offline unit per grid group, seated pilots included (a pilot stays in its cockpit's
+///   builder). Each line has the unit id (the group's lowest grid id), its sphere, its auto-save body (gzip of the
+///   entity stream: the grids, then the loose entities that ride with it), its offline profiles and its respawn points.
+///   A format 1 unit that gains loose entities is written again whole, with <c>replace</c> set.
+/// - <c>characters.jsonl</c>: every character body found: its entity, identity, the unit that carries it and how
+///   (seated, aboard, or stray: riding a unit like a bag), or, for a lone body, its builder (SE-2940's row).
+/// - <c>result.json</c>: the saves read and the counts; a dry run writes only this.
 ///
-/// The source saves are only read. With <c>--dry-run</c> nothing but <c>result.json</c> is written.
+/// Loose entities follow the rule of the runtime's unit pass (SE-2939, GhostGrids.AdoptLoose): each rides the unit whose
+/// sphere center is nearest; a living body only within <see cref="BodyReachMeters"/> of that sphere. A living body
+/// further away is lone when a client's home names it, otherwise it rides the nearest unit too. Meteors and missiles are
+/// dropped. The source saves are only read.
 /// </summary>
 internal static class ToUnits
 {
@@ -28,15 +37,56 @@ internal static class ToUnits
         long Sequence,
         bool Offline,
         string[] Locations,
-        string Checksum
+        string Checksum,
+        long CreatedMs
     );
 
-    private sealed record Plan(PlanSave[] Saves);
+    /// <summary>A client's character home: its identity and the body entity it names.</summary>
+    private sealed record PlanHome(long Identity, long Entity);
+
+    /// <summary>A unit of a format 1 world: its sphere, and its auto-save body for when it gains loose entities.</summary>
+    private sealed record PlanUnit(long Unit, double[] Sphere, string Body, int Entities);
+
+    private sealed record Plan(PlanSave[] Saves, string UnitsFile, PlanHome[] Homes);
+
+    private sealed class UnitOut
+    {
+        public long Id;
+        public ulong Partition;
+        public List<MyObjectBuilder_EntityBase> Builders = [];
+        public MyObjectBuilder_CubeGrid[] Grids = [];
+        public BoundingSphereD Sphere;
+        public JsonArray Profiles;
+
+        /// <summary>A format 1 unit: written only when it gains loose entities.</summary>
+        public bool Existing;
+        public bool Gained;
+    }
+
+    private sealed record CharacterOut(
+        long Entity,
+        long Identity,
+        long Unit,
+        string Kind,
+        long Seat,
+        double[] At,
+        string Body = null,
+        long BodyAt = 0
+    );
 
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNameCaseInsensitive = true,
     };
+
+    /// <summary>A living body rides the nearest unit only this close to its sphere (the runtime's BodyReachMeters).</summary>
+    internal static double BodyReachMeters = double.TryParse(
+        Environment.GetEnvironmentVariable("MAGNETAR_WORLD_BODY_REACH_METERS"),
+        System.Globalization.CultureInfo.InvariantCulture,
+        out double meters
+    )
+        ? meters
+        : 50;
 
     internal static int Run(string planPath, string output, bool dryRun)
     {
@@ -44,28 +94,57 @@ internal static class ToUnits
             JsonSerializer.Deserialize<Plan>(File.ReadAllText(planPath), Json)
             ?? throw new InvalidDataException("Empty plan " + planPath);
         Directory.CreateDirectory(output);
-        string savesOut = Path.Combine(output, "saves");
-        if (!dryRun)
-            Directory.CreateDirectory(savesOut);
-        using StreamWriter units = dryRun
-            ? StreamWriter.Null
-            : new StreamWriter(Path.Combine(output, "units.jsonl"));
-        var saves = new List<object>();
         var problems = new List<string>();
-        long unitCount = 0,
-            gridCount = 0,
-            unitBytes = 0,
-            keptGroups = 0,
-            seatedGroups = 0,
-            keptEntities = 0,
-            emptied = 0,
-            biggest = 0;
+        var saves = new List<object>();
+        var units = new List<UnitOut>();
+        var characters = new List<CharacterOut>();
+        var loose = new List<(MyObjectBuilder_EntityBase Entity, PlanSave Save)>();
+        var dropped = new SortedDictionary<string, long>(StringComparer.Ordinal);
+        var ridingGap = new SortedDictionary<string, long>(StringComparer.Ordinal);
         long started = Environment.TickCount64;
         int unresolved = CompatPatches.UnresolvedHashes,
             unnamed = 0;
+        long profilesSplit = 0,
+            profilesUnmatched = 0;
+
+        // Format 1: the units converted before. They take loose entities like the new ones.
+        string unitsFile =
+            plan.UnitsFile == null
+                ? null
+                : Path.Combine(Path.GetDirectoryName(planPath)!, plan.UnitsFile);
+        var existing = new Dictionary<long, PlanUnit>();
+        if (unitsFile != null)
+            foreach (string line in File.ReadLines(unitsFile))
+            {
+                PlanUnit unit =
+                    JsonSerializer.Deserialize<PlanUnit>(line, Json)
+                    ?? throw new InvalidDataException("Empty unit line in " + unitsFile);
+                existing[unit.Unit] = unit;
+                MyObjectBuilder_EntityBase[] body = PartitionSaveFile.DeserializeEntities(
+                    Unzip(Convert.FromBase64String(unit.Body)),
+                    unit.Entities
+                );
+                MyObjectBuilder_CubeGrid[] held = body.OfType<MyObjectBuilder_CubeGrid>().ToArray();
+                units.Add(
+                    new UnitOut
+                    {
+                        Id = unit.Unit,
+                        Existing = true,
+                        Builders = [.. body],
+                        Grids = held,
+                        Sphere = unit.Sphere is { Length: 4 }
+                            ? new BoundingSphereD(
+                                new Vector3D(unit.Sphere[0], unit.Sphere[1], unit.Sphere[2]),
+                                unit.Sphere[3]
+                            )
+                            : held.Select(Sphere).Aggregate(BoundingSphereD.CreateMerged),
+                    }
+                );
+            }
+
         foreach (PlanSave save in plan.Saves)
         {
-            string? path = save.Locations.FirstOrDefault(File.Exists);
+            string path = save.Locations.FirstOrDefault(File.Exists);
             if (path == null)
             {
                 problems.Add(save.Id + ": no location exists");
@@ -101,111 +180,270 @@ internal static class ToUnits
                     continue;
                 }
             }
-            var kept = new List<MyObjectBuilder_EntityBase>();
+            var made = new List<UnitOut>();
             foreach (List<int> group in ImportActivateSlices.Groups(entities))
             {
                 MyObjectBuilder_EntityBase[] members = group.Select(i => entities[i]).ToArray();
-                if (members.Any(member => member is not MyObjectBuilder_CubeGrid))
-                {
-                    kept.AddRange(members);
-                    continue;
-                }
                 MyObjectBuilder_CubeGrid[] grids = members
-                    .Cast<MyObjectBuilder_CubeGrid>()
+                    .OfType<MyObjectBuilder_CubeGrid>()
                     .OrderBy(grid => grid.EntityId)
                     .ToArray();
-                // A unit's resume doesn't move a seated character's client yet (SE-2861): the group stays.
-                if (
-                    grids.Any(grid =>
-                        grid.CubeBlocks.OfType<MyObjectBuilder_Cockpit>()
-                            .Any(seat => seat.Pilot != null)
-                    )
-                )
-                {
-                    seatedGroups++;
-                    keptGroups++;
-                    kept.AddRange(members);
+                // A landing gear locked to a floating object puts it in the group: it rides with the grids.
+                loose.AddRange(
+                    members
+                        .Where(member => member is not MyObjectBuilder_CubeGrid)
+                        .Select(member => (member, save))
+                );
+                if (grids.Length == 0)
                     continue;
-                }
-                byte[] body = Zip(PartitionSaveFile.SerializeEntities(grids));
-                BoundingSphereD sphere = grids
-                    .Select(Sphere)
-                    .Aggregate(BoundingSphereD.CreateMerged);
-                unitCount++;
-                gridCount += grids.Length;
-                unitBytes += body.Length;
-                biggest = Math.Max(biggest, body.Length);
-                if (!dryRun)
+                var unit = new UnitOut
                 {
-                    units.WriteLine(
-                        JsonSerializer.Serialize(
-                            new
-                            {
-                                unit = grids[0].EntityId,
-                                partition = save.Partition,
-                                grids = grids.Select(grid => grid.EntityId).ToArray(),
-                                sphere = new[]
-                                {
-                                    sphere.Center.X,
-                                    sphere.Center.Y,
-                                    sphere.Center.Z,
-                                    sphere.Radius,
-                                },
-                                body = Convert.ToBase64String(body),
-                                // SE-2911: the respawn screen lists the unit's medical rooms while it is offline.
-                                respawns = RespawnPoints(grids, save.Partition),
-                            }
-                        )
-                    );
-                }
+                    Id = grids[0].EntityId,
+                    Partition = save.Partition,
+                    Grids = grids,
+                    Builders = [.. grids],
+                    Sphere = grids.Select(Sphere).Aggregate(BoundingSphereD.CreateMerged),
+                };
+                // SE-2940: a seated body stays in its cockpit's builder; the character row names the unit.
+                foreach (MyObjectBuilder_CubeGrid grid in grids)
+                foreach (
+                    MyObjectBuilder_Cockpit seat in grid.CubeBlocks.OfType<MyObjectBuilder_Cockpit>()
+                )
+                    if (seat.Pilot != null)
+                        characters.Add(
+                            new CharacterOut(
+                                seat.Pilot.EntityId,
+                                seat.Pilot.OwningPlayerIdentityId ?? 0,
+                                unit.Id,
+                                "seated",
+                                seat.EntityId,
+                                At(
+                                    seat.Pilot.PositionAndOrientation?.Position
+                                        ?? unit.Sphere.Center
+                                )
+                            )
+                        );
+                made.Add(unit);
             }
-            keptEntities += kept.Count;
-            if (kept.Count == 0)
-                emptied++;
-            byte[] newBody = PartitionSaveFile.SerializeEntities(kept);
-            byte[] file = PartitionSaveFile.Write(
-                save.Partition,
-                parsed.Generation,
-                parsed.Sequence,
-                parsed.Kind,
-                parsed.Sphere,
-                parsed.Anchored,
-                kept.Count,
-                newBody,
-                parsed.ClusterTime
-            );
-            string name = save.Id.Replace(':', '-') + ".mps";
-            if (!dryRun)
-                File.WriteAllBytes(Path.Combine(savesOut, name), file);
+            (long split, long unmatched) = SplitProfiles(parsed.Profiles, made);
+            profilesSplit += split;
+            profilesUnmatched += unmatched;
+            units.AddRange(made);
             saves.Add(
                 new
                 {
                     id = save.Id,
-                    file = name,
-                    checksum = PartitionSaveFile.ReadHeader(file).BodyChecksum.ToString("X16"),
-                    size = file.LongLength,
-                    entities = kept.Count,
-                    members = kept.Select(entity => entity.EntityId).ToArray(),
-                    memberSpheres = kept.Select(MemberSphere).ToArray(),
+                    partition = save.Partition,
+                    entities = entities.Length,
                 }
             );
         }
+
+        // Block safe zones ride with their block's unit.
+        var blockUnit = new Dictionary<long, UnitOut>();
+        foreach (UnitOut unit in units)
+        foreach (MyObjectBuilder_CubeGrid grid in unit.Grids)
+        foreach (MyObjectBuilder_CubeBlock block in grid.CubeBlocks)
+            blockUnit.TryAdd(block.EntityId, unit);
+        // SE-2940: a living body far from every unit keeps its own row only when a client's home names it.
+        var homeEntities = (plan.Homes ?? []).Select(home => home.Entity).ToHashSet();
+        var homeIdentities = (plan.Homes ?? []).Select(home => home.Identity).ToHashSet();
+        long riding = 0;
+        foreach ((MyObjectBuilder_EntityBase entity, PlanSave save) in loose)
+        {
+            ulong partition = save.Partition;
+            string type = entity.TypeId.ToString().Replace("MyObjectBuilder_", "");
+            Vector3D at = entity.PositionAndOrientation?.Position ?? Vector3D.Zero;
+            UnitOut carrier;
+            switch (entity)
+            {
+                case MyObjectBuilder_Meteor or MyObjectBuilder_Missile:
+                    Count(dropped, type);
+                    continue;
+                case MyObjectBuilder_SafeZone zone:
+                    if (
+                        zone.SafeZoneBlockId == 0
+                        || !blockUnit.TryGetValue(zone.SafeZoneBlockId, out carrier)
+                    )
+                    {
+                        problems.Add(
+                            $"safe zone {zone.EntityId} (block {zone.SafeZoneBlockId}) of partition {partition}: no unit holds its block"
+                        );
+                        continue;
+                    }
+                    break;
+                case MyObjectBuilder_Character body
+                    when body.MovementState != MyCharacterMovementEnum.Died:
+                    long identity = body.OwningPlayerIdentityId ?? 0;
+                    carrier = Nearest(units, at);
+                    if (carrier != null && Gap(carrier, at) <= BodyReachMeters)
+                    {
+                        characters.Add(
+                            new CharacterOut(
+                                body.EntityId,
+                                identity,
+                                carrier.Id,
+                                "aboard",
+                                0,
+                                At(at)
+                            )
+                        );
+                        break;
+                    }
+                    if (homeEntities.Contains(body.EntityId) || homeIdentities.Contains(identity))
+                    {
+                        // SE-2940: a body alone is no unit; its character row holds its builder.
+                        using var xml = new MemoryStream();
+                        if (!MyObjectBuilderSerializerKeen.SerializeXML(xml, body))
+                        {
+                            problems.Add(
+                                $"character {body.EntityId} of partition {partition}: no XML"
+                            );
+                            continue;
+                        }
+                        characters.Add(
+                            new CharacterOut(
+                                body.EntityId,
+                                identity,
+                                0,
+                                "lone",
+                                0,
+                                At(at),
+                                Convert.ToBase64String(xml.ToArray()),
+                                save.CreatedMs
+                            )
+                        );
+                        continue;
+                    }
+                    // No client can claim it: it rides the nearest unit like a bag, so it isn't lost.
+                    if (carrier == null)
+                    {
+                        Count(dropped, type);
+                        continue;
+                    }
+                    Count(ridingGap, Band(Gap(carrier, at)));
+                    characters.Add(
+                        new CharacterOut(body.EntityId, identity, carrier.Id, "stray", 0, At(at))
+                    );
+                    break;
+                // The game doesn't save a dead body (MyCharacter.OnDeath clears Save); a modded save's would ride.
+                case MyObjectBuilder_Character:
+                case MyObjectBuilder_FloatingObject:
+                case MyObjectBuilder_InventoryBagEntity:
+                    carrier = Nearest(units, at);
+                    if (carrier == null)
+                    {
+                        Count(dropped, entity is MyObjectBuilder_Character ? "Corpse" : type);
+                        continue;
+                    }
+                    Count(ridingGap, Band(Gap(carrier, at)));
+                    break;
+                default:
+                    problems.Add(
+                        $"{type} {entity.EntityId} of partition {partition}: no rule for this type"
+                    );
+                    continue;
+            }
+            carrier.Builders.Add(entity);
+            carrier.Gained = true;
+            riding++;
+        }
+
+        long written = 0,
+            gridCount = 0,
+            unitBytes = 0,
+            biggest = 0,
+            extended = 0;
+        using StreamWriter unitLines = dryRun
+            ? StreamWriter.Null
+            : new StreamWriter(Path.Combine(output, "units.jsonl"));
+        foreach (UnitOut unit in units)
+        {
+            if (unit.Existing && !unit.Gained)
+                continue;
+            // The grids first, then what rides with them; UnitSave.Grids counts every entity (SE-2939).
+            List<MyObjectBuilder_EntityBase> builders =
+            [
+                .. unit.Builders.OfType<MyObjectBuilder_CubeGrid>(),
+                .. unit.Builders.Where(entity => entity is not MyObjectBuilder_CubeGrid),
+            ];
+            if (unit.Existing)
+                extended++;
+            byte[] body = Zip(PartitionSaveFile.SerializeEntities(builders));
+            written++;
+            gridCount += unit.Grids.Length;
+            unitBytes += body.Length;
+            biggest = Math.Max(biggest, body.Length);
+            if (dryRun)
+                continue;
+            unitLines.WriteLine(
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        unit = unit.Id,
+                        partition = unit.Partition,
+                        replace = unit.Existing,
+                        grids = builders
+                            .OfType<MyObjectBuilder_CubeGrid>()
+                            .Select(grid => grid.EntityId)
+                            .ToArray(),
+                        members = builders.Select(entity => entity.EntityId).ToArray(),
+                        entities = builders.Count,
+                        sphere = new[]
+                        {
+                            unit.Sphere.Center.X,
+                            unit.Sphere.Center.Y,
+                            unit.Sphere.Center.Z,
+                            unit.Sphere.Radius,
+                        },
+                        body = Convert.ToBase64String(body),
+                        profiles = unit.Profiles == null
+                            ? null
+                            : Convert.ToBase64String(
+                                JsonSerializer.SerializeToUtf8Bytes(unit.Profiles)
+                            ),
+                        // SE-2911: the respawn screen lists the unit's medical rooms while it is offline.
+                        respawns = unit.Existing ? null : RespawnPoints(unit.Grids, unit.Partition),
+                    }
+                )
+            );
+        }
+        if (!dryRun)
+            File.WriteAllLines(
+                Path.Combine(output, "characters.jsonl"),
+                characters.Select(character => JsonSerializer.Serialize(character))
+            );
         var result = new
         {
             dryRun,
+            format = 2,
             saves,
             problems,
             counts = new
             {
                 saves = plan.Saves.Length,
-                units = unitCount,
+                units = written,
+                gridUnits = written - extended,
+                format1UnitsExtended = extended,
+                format1Units = existing.Count,
                 grids = gridCount,
+                seatedGroups = characters
+                    .Where(x => x.Kind == "seated")
+                    .Select(x => x.Unit)
+                    .Distinct()
+                    .Count(),
+                charactersSeated = characters.Count(x => x.Kind == "seated"),
+                charactersAboard = characters.Count(x => x.Kind == "aboard"),
+                charactersLone = characters.Count(x => x.Kind == "lone"),
+                charactersStray = characters.Count(x => x.Kind == "stray"),
+                looseRiding = riding,
+                dropped,
+                looseRidingGap = ridingGap,
+                profilesSplit,
+                profilesUnmatched,
                 unitBytes,
                 biggestUnitBytes = biggest,
-                keptGroups,
-                seatedGroups,
-                keptEntities,
-                emptiedSaves = emptied,
+                bodyReachMeters = BodyReachMeters,
                 savesWithUnnamedSubtypes = unnamed,
                 seconds = (Environment.TickCount64 - started) / 1000.0,
             },
@@ -220,13 +458,78 @@ internal static class ToUnits
         return problems.Count == 0 ? 0 : 1;
     }
 
+    private static void Count(SortedDictionary<string, long> counts, string key) =>
+        counts[key] = counts.GetValueOrDefault(key) + 1;
+
+    /// <summary>How far a loose entity is from the unit it rides, as a band for the counts.</summary>
+    private static string Band(double gap) =>
+        gap switch
+        {
+            < 100 => "a: under 100 m",
+            < 1000 => "b: 100 m-1 km",
+            < 10000 => "c: 1-10 km",
+            _ => "d: over 10 km",
+        };
+
+    private static double Gap(UnitOut unit, Vector3D at) =>
+        Math.Max(0, Vector3D.Distance(unit.Sphere.Center, at) - unit.Sphere.Radius);
+
+    private static double[] At(Vector3D at) => [at.X, at.Y, at.Z];
+
+    /// <summary>The grid unit whose sphere center is nearest to <paramref name="at"/>; null when there is none.</summary>
+    private static UnitOut Nearest(List<UnitOut> units, Vector3D at)
+    {
+        UnitOut best = null;
+        double distance = double.MaxValue;
+        foreach (UnitOut unit in units)
+            if (
+                Vector3D.DistanceSquared(unit.Sphere.Center, at) is var squared
+                && squared < distance
+            )
+                (best, distance) = (unit, squared);
+        return best;
+    }
+
+    /// <summary>
+    /// SE-2944: an offline Final's profiles (Concealment's OfflineProfile[] JSON, one per physical group with its
+    /// <c>Members</c>) go to the units of their members, so a unit's first load credits the offline interval. Returns
+    /// the profiles placed and those whose members are in no unit.
+    /// </summary>
+    private static (long Split, long Unmatched) SplitProfiles(byte[] profiles, List<UnitOut> units)
+    {
+        if (profiles == null || JsonNode.Parse(profiles) is not JsonArray all)
+            return (0, 0);
+        var byGrid = new Dictionary<long, UnitOut>();
+        foreach (UnitOut unit in units)
+        foreach (MyObjectBuilder_CubeGrid grid in unit.Grids)
+            byGrid[grid.EntityId] = unit;
+        long split = 0,
+            unmatched = 0;
+        foreach (JsonNode profile in all.ToArray())
+        {
+            UnitOut unit = (profile?["Members"] as JsonArray ?? [])
+                .Select(member => member?.GetValue<long>() ?? 0)
+                .Select(member => byGrid.GetValueOrDefault(member))
+                .FirstOrDefault(found => found != null);
+            if (unit == null)
+            {
+                unmatched++;
+                continue;
+            }
+            all.Remove(profile);
+            (unit.Profiles ??= []).Add(profile);
+            split++;
+        }
+        return (split, unmatched);
+    }
+
     /// <summary>
     /// SE-2911: the medical rooms and survival kits of a unit's grids, as ClusterRespawnPoint[] JSON (null for none). A
     /// save doesn't say whether a block has power or oxygen, so each enabled one counts as working with full oxygen until
     /// the node that loads the unit reports what it finds; the Registry half prefers the points the offline partition
     /// captured, which do.
     /// </summary>
-    private static string? RespawnPoints(MyObjectBuilder_CubeGrid[] grids, ulong partition)
+    private static string RespawnPoints(MyObjectBuilder_CubeGrid[] grids, ulong partition)
     {
         var points = new List<object>();
         foreach (MyObjectBuilder_CubeGrid grid in grids)
@@ -291,22 +594,19 @@ internal static class ToUnits
         return new BoundingSphereD(center, ((max - min) * size).Length() * 0.5 + size * 2);
     }
 
-    private static double[] MemberSphere(MyObjectBuilder_EntityBase entity)
-    {
-        if (entity is MyObjectBuilder_CubeGrid grid)
-        {
-            BoundingSphereD sphere = Sphere(grid);
-            return [sphere.Center.X, sphere.Center.Y, sphere.Center.Z, sphere.Radius];
-        }
-        Vector3D at = entity.PositionAndOrientation?.Position ?? Vector3D.Zero;
-        return [at.X, at.Y, at.Z, 2];
-    }
-
     internal static byte[] Zip(byte[] data)
     {
         using MemoryStream output = new();
         using (GZipStream zip = new(output, CompressionLevel.Fastest, leaveOpen: true))
             zip.Write(data, 0, data.Length);
+        return output.ToArray();
+    }
+
+    private static byte[] Unzip(byte[] data)
+    {
+        using MemoryStream output = new();
+        using (GZipStream zip = new(new MemoryStream(data), CompressionMode.Decompress))
+            zip.CopyTo(output);
         return output.ToArray();
     }
 }

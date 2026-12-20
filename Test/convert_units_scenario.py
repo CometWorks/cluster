@@ -1,17 +1,35 @@
-"""SE-2882: the offline unit converter on a stopped cluster (P2-UNIT-CONVERT).
+"""SE-2882, SE-2944: the offline unit converter on a stopped cluster (P2-UNIT-CONVERT).
 
     python Test/convert_units_scenario.py   (Test/'s virtualenv, host.env done)
 
-WA + node-1 + node-2, no client. Two stations (ShadowTestHarness: a programmable block counts its runs in Storage),
-one with a rotor so its unit has two grids, run on the nodes and the cluster stops cleanly. The converter then runs:
-``ClusterRegistry --convert-units plan``, ``MagnetarWorld to-units`` (a dry run first, then the real one) and
-``--convert-units apply``. The cluster starts again on the converted registry and saves. Checks:
+WA + node-1 + node-2, no client. On the nodes, in partitions:
+
+- a station with a rotor (ShadowTestHarness: a programmable block counts its runs in Storage), so its unit has two
+  grids, and a plain station;
+- a lounge with a seated pilot (seated);
+- a character standing 30 m from the rotor station (aboard), one far from everything (lone), one 5 km from the plain
+  station (stray); the lone body's client has a character home, and so has a client whose body no save holds (the
+  game saves no dead body);
+- loose ore 40 m from the rotor station, a bag beside the plain station and loose ore 60 km away: each rides the
+  unit whose center is nearest, as the runtime's unit pass adopts them (SE-2939);
+- a third station that is already an offline unit, with loose ore 30 m from it, and the registry stamped unit
+  format 1: the shape of a world the first converter left.
+
+The cluster stops cleanly and the converter runs: ``ClusterRegistry --convert-units plan``, ``MagnetarWorld
+to-units`` (a dry run first, then the real one) and ``--convert-units apply``. Checks:
 
 - the dry run writes only its report, and its counts equal the real run's;
-- every station is an offline unit row with its auto-save, and no node holds it: the partition saves lost the grids;
-- a second apply is refused (the registry is stamped unit format 1);
-- a load names node-2, which builds both grids of the rotor station and runs its programmable block on from the
-  count it stopped with.
+- the counts: one seated group and pilot, one character aboard, one lone body kept for its row, the stray body, the
+  bag and both ores ride, nothing is dropped, the format 1 unit is extended with its ore;
+- the character unit rows are written anew (the nodes' reports named partition nodes): the seated and aboard bodies'
+  carry their unit, the lone body's has its builder in CharacterSaves, and the stray body (its row removed) and the
+  home without a body get none;
+- the registry is in unit format 2 with no partition row, catalogued save, offline row or manifest entry left, and
+  every partition save is archived;
+- a second apply is refused;
+- the cluster starts on it, every station and the lounge are offline unit rows, no node holds them, and a load names
+  node-2, which builds both grids of the rotor station and runs its programmable block on from the count it stopped
+  with.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -20,6 +38,8 @@ from __future__ import annotations
 
 import json
 import os
+import base64
+import sqlite3
 import subprocess
 import sys
 import time
@@ -60,6 +80,33 @@ def spawn(bench, name: str, x: float, rotor: bool) -> int:
     return grid
 
 
+def identity(bench, name: str, steam: int) -> int:
+    return node(
+        bench,
+        name,
+        f"/bot-ship-test-identity?name=convert{steam}&steamId={steam}",
+        "POST",
+    )["identityId"]
+
+
+def person(bench, name: str, x: float, y: float, steam: int) -> tuple[int, int]:
+    """A character body: its entity and identity."""
+    owner = identity(bench, name, steam)
+    return (
+        node(
+            bench,
+            name,
+            f"/hand-drill-test-spawn?x={x}&y={y}&z=0&owner={owner}",
+            "POST",
+        )["id"],
+        owner,
+    )
+
+
+def ore(bench, name: str, x: float, y: float = 0) -> None:
+    node(bench, name, f"/test-spawn-floating?x={x}&y={y}&z=0", "POST")
+
+
 def tool(bench, arguments: list[str], label: str) -> subprocess.CompletedProcess:
     package = bench_module.HOST.package
     executable = {
@@ -89,19 +136,147 @@ def row(bench, grid: int) -> dict | None:
     )
 
 
+def registry_counts(registry) -> dict:
+    db = sqlite3.connect(f"file:{registry / 'registry.db'}?mode=ro", uri=True)
+
+    def state(key: str):
+        found = db.execute("select v from state where k=?", (key,)).fetchone()
+        return json.loads(found[0]) if found else None
+
+    def count(table: str) -> int:
+        return db.execute(f"select count(*) from {table}").fetchone()[0]
+
+    try:
+        return {
+            "unitFormat": state("UnitFormat") or 0,
+            "partitions": count("Partitions"),
+            "saves": count("Saves"),
+            "archivedSaves": count("ArchivedSaves"),
+            "offlinePartitions": len(state("OfflinePartitions") or {}),
+            "clientPartitions": len(state("ClientPartitions") or {}),
+            "manifest": len((state("CleanShutdown") or {}).get("Manifest") or []),
+        }
+    finally:
+        db.close()
+
+
+def stamp_format_1(registry) -> None:
+    """The first converter's stamp, on a world whose only unit was made at runtime."""
+    db = sqlite3.connect(registry / "registry.db")
+    try:
+        db.execute(
+            "insert or replace into state(k, v) values ('UnitFormat', ?)", (b"1",)
+        )
+        db.commit()
+        db.execute("pragma wal_checkpoint(truncate)")
+    finally:
+        db.close()
+
+
+def add_homes(registry, homes: dict[int, tuple[int, int]], homeless: list[int]) -> None:
+    """Character homes as joins leave them (the scenario has no client): steam id -> (identity, body entity). The
+    clients in ``homeless`` lose the character row the nodes reported for them."""
+    db = sqlite3.connect(registry / "registry.db")
+    try:
+        found = db.execute("select v from state where k='CharacterHomes'").fetchone()
+        rows = json.loads(found[0]) if found else {}
+        for steam, (who, entity) in homes.items():
+            rows[str(steam)] = {
+                "Identity": who,
+                "Entity": entity,
+                "Partition": 0,
+                "Node": "",
+                "Updated": "2026-12-20T00:00:00+00:00",
+            }
+        db.execute(
+            "insert or replace into state(k, v) values ('CharacterHomes', ?)",
+            (json.dumps(rows).encode(),),
+        )
+        found = db.execute("select v from state where k='CharacterUnits'").fetchone()
+        people = json.loads(found[0]) if found else {}
+        for steam in homeless:
+            people.pop(str(steam), None)
+        db.execute(
+            "insert or replace into state(k, v) values ('CharacterUnits', ?)",
+            (json.dumps(people).encode(),),
+        )
+        db.commit()
+        db.execute("pragma wal_checkpoint(truncate)")
+    finally:
+        db.close()
+
+
+def character_rows(registry) -> tuple[dict, dict]:
+    """SE-2940's character unit rows and the saves of bodies alone, by client."""
+    db = sqlite3.connect(f"file:{registry / 'registry.db'}?mode=ro", uri=True)
+    try:
+        found = db.execute("select v from state where k='CharacterUnits'").fetchone()
+        saves = dict(db.execute("select k, v from CharacterSaves").fetchall())
+        return json.loads(found[0]) if found else {}, {
+            k: json.loads(v) for k, v in saves.items()
+        }
+    finally:
+        db.close()
+
+
 def scenario(bench) -> None:
     bench.start_cluster()
     rotor = spawn(bench, N1, 20000.0, rotor=True)
     plain = spawn(bench, N2, 40000.0, rotor=False)
+    lounge = node(bench, N1, "/rich-test-spawn?kind=lounge&x=24000&y=0&z=0", "POST")[
+        "grids"
+    ][0]["grid"]
+    seated = identity(bench, N1, 76561190000029441)
+    pilot = node(
+        bench, N1, f"/bot-ship-test-pilot?grid={lounge}&owner={seated}", "POST"
+    )["pilot"]
+    aboard, _ = person(bench, N1, 20000.0, 30.0, 76561190000029442)
+    lone, lone_identity = person(bench, N2, 60000.0, 0.0, 76561190000029443)
+    # Far from everything too, but no home names it.
+    stray, _ = person(bench, N2, 40000.0, 5000.0, 76561190000029445)
+    ore(bench, N1, 20000.0, 40.0)
+    ore(bench, N1, -40000.0)
+    bag = node(bench, N2, "/bag-test-spawn?x=40000&y=-15&z=0&count=1", "POST")
+    # Format 1: a station already an offline unit, loose ore beside it in a partition.
+    old = spawn(bench, N2, 45000.0, rotor=False)
+    bench.cluster.post(f"/registry/units/create?unit={old}&node={N2}")
+    wait_until(lambda: (r := row(bench, old)) and r, 30, "the unit has a row")
+    time.sleep(5)
+    bench.cluster.post(f"/registry/units/unload?unit={old}")
+    wait_until(
+        lambda: row(bench, old)["Offline"], 120, "the format 1 unit goes offline"
+    )
+    ore(bench, N2, 45000.0, 30.0)
+    bench.record(
+        "spawned",
+        {
+            "rotor": rotor,
+            "plain": plain,
+            "lounge": lounge,
+            "pilot": pilot,
+            "aboard": aboard,
+            "lone": lone,
+            "stray": stray,
+            "bag": bag,
+            "old": old,
+        },
+    )
     time.sleep(3)
-    before = {
-        rotor: runs(station(bench, N1, rotor)),
-        plain: runs(station(bench, N2, plain)),
-    }
+    before = runs(station(bench, N1, rotor))
     bench.check(
         "the cluster stops cleanly", bench.cluster.stop(grace=120), "graceful stop"
     )
     registry = bench.cluster.config.root / "gateway-registry"
+    stamp_format_1(registry)
+    # The lone body's client has a home, and so has a client whose body no save holds.
+    add_homes(
+        registry,
+        {
+            76561190000029443: (lone_identity, lone),
+            76561190000029446: (144115188075855999, 1),
+        },
+        homeless=[76561190000029445],
+    )
     work = bench.run_root / "convert"
     plan = work / "plan.json"
     work.mkdir(parents=True, exist_ok=True)
@@ -115,15 +290,75 @@ def scenario(bench) -> None:
     real = tool(bench, ["to-units", str(plan), str(work / "out")], "world")
     bench.check("to-units", real.returncode == 0, real.stdout.strip()[-400:])
     dry_counts = json.loads((work / "dry/result.json").read_text())["counts"]
-    real_counts = json.loads((work / "out/result.json").read_text())["counts"]
-    dry_counts.pop("seconds"), real_counts.pop("seconds")
+    counts = json.loads((work / "out/result.json").read_text())["counts"]
+    dry_counts.pop("seconds"), counts.pop("seconds")
     bench.check(
         "the dry run writes only its report, with the real run's counts",
         sorted(p.name for p in (work / "dry").iterdir()) == ["result.json"]
-        and dry_counts == real_counts,
-        json.dumps({"dry": dry_counts, "real": real_counts}),
+        and dry_counts == counts,
+        json.dumps({"dry": dry_counts, "real": counts}),
     )
-    bench.record("convert-counts", real_counts)
+    bench.record("convert-counts", counts)
+    lines = [
+        json.loads(line) for line in (work / "out/units.jsonl").read_text().splitlines()
+    ]
+    units = {line["unit"]: line for line in lines}
+    characters = {
+        c["Entity"]: c
+        for c in map(
+            json.loads, (work / "out/characters.jsonl").read_text().splitlines()
+        )
+    }
+    bench.check(
+        "seated: the lounge is a unit and its pilot a seated character of it",
+        lounge in units
+        and characters.get(pilot, {}).get("Kind") == "seated"
+        and characters[pilot]["Unit"] == lounge,
+        json.dumps(characters.get(pilot)),
+    )
+    bench.check(
+        "aboard: the character beside the rotor station rides its unit",
+        characters.get(aboard, {}).get("Kind") == "aboard"
+        and aboard in units.get(rotor, {}).get("members", []),
+        json.dumps(characters.get(aboard)),
+    )
+    bench.check(
+        "lone: the character far away is no unit, its builder goes with its row",
+        characters.get(lone, {}).get("Kind") == "lone"
+        and characters[lone]["Unit"] == 0
+        and "MyObjectBuilder_Character"
+        in base64.b64decode(characters[lone].get("Body") or "").decode(errors="replace")
+        and characters[lone]["BodyAt"] > 0
+        and lone not in units
+        and not any(lone in u["members"] for u in units.values()),
+        json.dumps({k: v for k, v in characters.get(lone, {}).items() if k != "Body"}),
+    )
+    bench.check(
+        "stray: a living body far away that no home names rides its nearest unit",
+        characters.get(stray, {}).get("Kind") == "stray"
+        and stray in units.get(plain, {}).get("members", []),
+        json.dumps(characters.get(stray)),
+    )
+    plain_members = units.get(plain, {}).get("members", [])
+    bench.check(
+        "loose: the bag, the near ore and the far ore ride, nothing is dropped",
+        len(plain_members) >= 3  # the station, the stray and the bag
+        and len(units.get(rotor, {}).get("members", []))
+        >= 4  # two grids, the person, the ore
+        and counts["looseRiding"] >= 6  # the person, the stray, the bag, three ores
+        and counts["dropped"] == {},
+        json.dumps(
+            {k: counts[k] for k in ("looseRiding", "looseRidingGap", "dropped")}
+        ),
+    )
+    bench.check(
+        "format 1: the existing unit takes the ore beside it, whole, and nothing else of it changes",
+        counts["format1Units"] == 1
+        and counts["format1UnitsExtended"] == 1
+        and units.get(old, {}).get("replace") is True
+        and len(units[old]["members"]) == 2,
+        json.dumps(units.get(old, {}).get("members")),
+    )
     done = tool(
         bench,
         ["--convert-units", "apply", str(registry), str(work / "out")],
@@ -132,20 +367,62 @@ def scenario(bench) -> None:
     bench.check(
         "apply", done.returncode == 0, done.stdout.strip() + done.stderr.strip()
     )
+    after = registry_counts(registry)
+    bench.check(
+        "unit format 2, and no partition row, save, offline row, client route or manifest entry left",
+        after["unitFormat"] == 2
+        and after["archivedSaves"] > 0
+        and all(
+            after[key] == 0
+            for key in (
+                "partitions",
+                "saves",
+                "offlinePartitions",
+                "clientPartitions",
+                "manifest",
+            )
+        ),
+        json.dumps(after),
+    )
+    people, bodies = character_rows(registry)
+    lone_row = people.get("76561190000029443", {})
+    lone_save = bodies.get("76561190000029443", {})
+    bench.check(
+        "character rows: written anew with no node, the seated and aboard bodies' carry their unit, the lone body's has"
+        " its save, the stray body and a home without a body get none",
+        people.get("76561190000029441", {}).get("Carrier") == lounge
+        and people.get("76561190000029442", {}).get("Carrier") == rotor
+        and lone_row.get("Character") == lone
+        and lone_row.get("Carrier") == 0
+        and not any(r.get("Dead") or r.get("Node") for r in people.values())
+        and "76561190000029445" not in people
+        and "76561190000029446" not in people
+        and set(bodies) == {"76561190000029443"}
+        and lone_save.get("Character") == lone
+        and "MyObjectBuilder_Character"
+        in base64.b64decode(lone_save.get("Body") or "").decode(errors="replace")
+        and lone_save.get("At", 0) > 0,
+        json.dumps(
+            {
+                "rows": people,
+                "saves": {k: v.get("Character") for k, v in bodies.items()},
+            }
+        ),
+    )
     again = tool(
         bench, ["--convert-units", "plan", str(registry), str(plan)], "registry"
     )
     bench.check(
         "a converted registry is refused",
-        again.returncode != 0 and "unit format 1" in again.stderr + again.stdout,
+        again.returncode != 0 and "unit format 2" in again.stderr + again.stdout,
         again.stderr.strip()[-300:],
     )
 
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
-    rows = {grid: row(bench, grid) for grid in (rotor, plain)}
+    rows = {grid: row(bench, grid) for grid in (rotor, plain, lounge, old)}
     bench.check(
-        "every station is an offline unit with a sphere",
+        "every station and the lounge are offline unit rows",
         all(r and r["Offline"] and r["Sphere"] for r in rows.values()),
         json.dumps(rows),
     )
@@ -155,13 +432,16 @@ def scenario(bench) -> None:
         for grid in (rotor, plain)
     }
     bench.check(
-        "no node holds a converted station (the partition saves lost the grids)",
+        "no node holds a converted station",
         not any(s["present"] for states in held.values() for s in states.values()),
         json.dumps(held),
     )
     bench.cluster.post(f"/registry/units/load?unit={rotor}&node={N2}")
     loaded = wait_until(
-        lambda: (s := station(bench, N2, rotor))["present"] and not s["ghost"] and s,
+        lambda: (s := station(bench, N2, rotor))["present"]
+        and not s["ghost"]
+        and s.get("groupGrids") == 2
+        and s,
         120,
         "node-2 builds the loaded station",
     )
@@ -173,8 +453,8 @@ def scenario(bench) -> None:
     resumed = runs(loaded)
     bench.check(
         "the station resumes from the count it stopped with",
-        resumed >= before[rotor],
-        f"runs {resumed}, before the stop {before[rotor]}",
+        resumed >= before,
+        f"runs {resumed}, before the stop {before}",
     )
     later = wait_until(
         lambda: runs(station(bench, N2, rotor)) > resumed
@@ -195,7 +475,7 @@ def main() -> int:
     outcome = bench_module.run_scenario(
         scenario,
         "P2-UNIT-CONVERT",
-        "SE-2882: the offline unit converter on a stopped cluster",
+        "SE-2882, SE-2944: the offline unit converter on a stopped cluster",
         "2",
         results,
     )

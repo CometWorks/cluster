@@ -235,7 +235,14 @@ public static class RemotePullService
                                 && MaySpawnAt(x, demand.Sender.Id.Value)
                             )
                     );
+                    // SE-2936: a unit's room has no partition to preview on another node. Summon the unit here
+                    // instead, like a respawn there does, and replay the demand once it is simulated here.
                     if (
+                        point != null
+                        && UnitRespawns.UnitOfOrigin(point.Origin) is var unit and not 0
+                    )
+                        UnitRespawns.Summon(unit);
+                    else if (
                         point != null
                         && !OfflinePartitionService.IsOfflineOrigin(point.Origin)
                         && point.Origin != Node

@@ -1536,6 +1536,9 @@ internal sealed partial class ClusterControlServer
                 Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
                 return;
             }
+            // SE-2940: the Gateway's follow of a body that went with its unit's flip, and the character units status.
+            if (CharacterUnits.TryHandle(context, path))
+                return;
             // SE-2849 ghost grids: ghost-feed, ghost-snapshot and ghost-subscribe are peer routes (N12); ghost-watch and
             // ghosts are the operator's.
             if (

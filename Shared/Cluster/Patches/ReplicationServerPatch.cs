@@ -261,6 +261,17 @@ public static class ReplicationServerPatch
         ) == true
         && client.IsReady;
 
+    /// <summary>SE-2940: this node's network id of an entity's replicable, 0 for none. A unit's flip doesn't keep network
+    /// ids, so a client that follows its body takes its bindings from the target.</summary>
+    public static uint NetworkIdOf(long entityId)
+    {
+        if (entityId == 0)
+            return 0;
+        MyReplicationServer server = Server();
+        IMyReplicable replicable = server.m_callback.GetReplicableByEntityId(entityId);
+        return replicable == null ? 0 : server.GetNetworkIdByObject(replicable).Value;
+    }
+
     private static MyReplicationServer Server() =>
         MyMultiplayer.Static?.ReplicationLayer as MyReplicationServer
         ?? throw new InvalidOperationException("No multiplayer server");

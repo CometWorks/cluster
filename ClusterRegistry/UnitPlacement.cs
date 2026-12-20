@@ -6,18 +6,29 @@ namespace ClusterRegistry;
 ///
 /// - an offline unit loads on the node of the nearest player within <c>unit.wakeMeters</c>;
 /// - a simulated unit is granted to the node of the nearest player when its owner has no player as near (the owners
-///   flip what is granted, unless a player sits in the unit: SE-2861);
-/// - a simulated unit with no player within 1.5 x <c>unit.wakeMeters</c> for <c>unit.idleSeconds</c>, and nobody
-///   seated in it, is unloaded;
-/// - SE-2899: a fast player (its partition fast, or riding a fast unit) counts for none of these until it slows down.
+///   flip what is granted; SE-2940: the players aboard go with it);
+/// - a simulated unit with no player within 1.5 x <c>unit.wakeMeters</c> for <c>unit.idleSeconds</c> is unloaded, a
+///   logged-off player's body aboard with it;
+/// - SE-2899: a fast player (on foot or riding, at <c>unit.fastMps</c> or more) counts for none of these until it slows
+///   down.
+///
+/// SE-2940: the players are the online characters the nodes report (<see cref="GatewayRegistry.CharacterPlaces"/>), not
+/// the partitions with a client.
 ///
 /// Every decision is one the GhostFlip model lets placement make at any time (RegLoad, RegGrant, RegWithdraw,
 /// RegUnload); the Registry's guards keep each one safe whatever this pass decides.
 /// </summary>
 internal sealed partial class DirectGateway
 {
-    /// <summary>A player's place: the partition with a client and the node that owns it.</summary>
-    internal readonly record struct PlayerPlace(string Node, PartitionInfo Partition);
+    /// <summary>A player's place: its character, the node that holds it and the speed it moves at.</summary>
+    internal readonly record struct PlayerPlace(
+        string Node,
+        double X,
+        double Y,
+        double Z,
+        double Speed,
+        bool Fast = false
+    );
 
     private readonly Dictionary<long, DateTime> _unitAsked = [];
     private readonly Dictionary<long, DateTime> _unitIdleSince = [];
@@ -32,7 +43,7 @@ internal sealed partial class DirectGateway
     private readonly System.Collections.Concurrent.ConcurrentDictionary<long, string> _unitPins =
         new();
 
-    /// <summary>A grant not flipped after this is withdrawn: its owner may hold it for a seated player for good.</summary>
+    /// <summary>A grant not flipped after this is withdrawn.</summary>
     private static readonly TimeSpan UnitGrantPatience = TimeSpan.FromSeconds(60);
 
     /// <summary>One decision per unit this often at most: a flip or a load takes a few seconds to show in the reports.</summary>
@@ -140,10 +151,7 @@ internal sealed partial class DirectGateway
         && bool.TryParse(value, out bool on)
         && on;
 
-    private void PlaceUnits(
-        (ServedNode Node, PartitionReport Report)[] reports,
-        HashSet<ulong> routed
-    )
+    private void PlaceUnits((ServedNode Node, PartitionReport Report)[] reports)
     {
         GatewayRegistry? registry = _registry;
         if (registry == null || reports.Length == 0 || !UnitPlacementOn)
@@ -151,32 +159,12 @@ internal sealed partial class DirectGateway
         double wake = OfflineConfig("unit.wakeMeters", 3000);
         TimeSpan idle = TimeSpan.FromSeconds(OfflineConfig("unit.idleSeconds", 120));
         DateTime now = DateTime.UtcNow;
-        var players = new List<PlayerPlace>();
-        foreach ((ServedNode node, PartitionReport report) in reports)
-        {
-            HashSet<ulong> owned = registry
-                .PartitionsOwnedBy(node.Node, node.Epoch)
-                .Select(x => x.Partition)
-                .ToHashSet();
-            foreach (PartitionInfo partition in report.Partitions)
-                if (
-                    owned.Contains(partition.Id)
-                    && (partition.Clients.Length != 0 || routed.Contains(partition.Id))
-                )
-                    players.Add(new PlayerPlace(node.Node, partition));
-        }
+        var served = reports.Select(x => x.Node.Node).ToHashSet();
         // SE-2899: a player passing by fast (a trade lane) wakes no unit and pulls none to its node until it slows down.
         // SE-2913: fast for placement is unit.fastMps (500 m/s), not the partitions' fast.enterMps: a ship flying at
         // 360 m/s past a station still pulls the units it may hit.
         double fastMps = OfflineConfig("unit.fastMps", 500);
-        UnitPlace[] rides = registry
-            .Units()
-            .Select(row => registry.UnitPlaceOf(row.Unit))
-            .OfType<UnitPlace>()
-            .Where(place => place.Aboard && place.Speed >= fastMps)
-            .ToArray();
-        players.RemoveAll(player => FastPlayer(player, rides, fastMps));
-        var served = reports.Select(x => x.Node.Node).ToHashSet();
+        List<PlayerPlace> players = PlayersOf(registry.CharacterPlaces(), served, fastMps);
         // SE-2913: grants and loads are paced. A rotation once moved a player's partition and placement granted all 214
         // units around it to the new node in one pass: their 214 shadow streams and flips starved both nodes' thread
         // pools, the old node missed its lease and held its simulation, and the player saw the world freeze. Now each
@@ -252,6 +240,17 @@ internal sealed partial class DirectGateway
             _unitFarSince.Remove(gone);
         }
     }
+
+    /// <summary>SE-2940: placement's players: the characters on serving nodes, without the fast ones (SE-2899).</summary>
+    internal static List<PlayerPlace> PlayersOf(
+        IEnumerable<CharacterPlace> places,
+        ISet<string> served,
+        double fastMps
+    ) =>
+        places
+            .Where(x => served.Contains(x.Node) && !x.Fast && x.Speed < fastMps)
+            .Select(x => new PlayerPlace(x.Node, x.X, x.Y, x.Z, x.Speed, x.Fast))
+            .ToList();
 
     internal enum UnitMove
     {
@@ -402,8 +401,8 @@ internal sealed partial class DirectGateway
             (nearest, nearestGap) = (soonest, soonGap);
         // SE-2913: a retiring node's unit leaves it: to the node of a player within wakeMeters, else to the Registry. A
         // unit at the edge of a player's range used to stay, and the node closed with it after the drain's patience.
-        // A unit near a player of the retiring node itself waits for that player's partition to move first.
-        if (ownerRetiring && !at.Aboard)
+        // A unit near a player of the retiring node itself waits for that player to move first.
+        if (ownerRetiring)
         {
             if (nearest is not { } near || nearestGap >= 1.5 * wake)
                 return new UnitDecision(
@@ -430,9 +429,6 @@ internal sealed partial class DirectGateway
                 );
         }
         if (nearest is not { } closest || nearestGap >= 1.5 * wake)
-        {
-            if (at.Aboard)
-                return default;
             return idleFor >= idle
                 ? new UnitDecision(
                     UnitMove.Unload,
@@ -440,12 +436,11 @@ internal sealed partial class DirectGateway
                     $"no player within {1.5 * wake:F0} m for {idle.TotalSeconds:F0} s"
                 )
                 : new UnitDecision(UnitMove.Idle);
-        }
         // SE-2913: only a unit the player may reach soon has to be on the player's node; a ghost there is enough for the
         // rest. Beyond the player's near range (unit.nearMeters, or its speed times unit.nearSeconds) a unit goes to the
         // node on the player's host with the fewest units, and stays on any node of that host. It still loads on the
         // player's node first: the flip away leaves that node the unit's ghost, which a direct load elsewhere would not.
-        if (spread is { } s && !at.Aboard)
+        if (spread is { } s)
         {
             double near = s.NearOf(closest);
             if (nearestGap >= near + Math.Max(200, 0.1 * near))
@@ -469,7 +464,7 @@ internal sealed partial class DirectGateway
             if (nearestGap >= near)
                 return default;
         }
-        if (closest.Node == row.Owner.Node || at.Aboard || nearestGap >= wake)
+        if (closest.Node == row.Owner.Node || nearestGap >= wake)
             return default;
         (_, double ownGap, double ownSeconds) = Soonest(
             players,
@@ -594,42 +589,6 @@ internal sealed partial class DirectGateway
 
     internal IReadOnlyDictionary<long, string> UnitPins => _unitPins;
 
-    /// <summary>SE-2899: the player's partition moves at <paramref name="fastMps"/> or more, or the player rides a fast
-    /// unit (a member of its partition is inside the sphere of one of <paramref name="rides"/>).</summary>
-    internal static bool FastPlayer(
-        PlayerPlace player,
-        IReadOnlyList<UnitPlace> rides,
-        double fastMps
-    )
-    {
-        if (Math.Max(player.Partition.MaxMemberSpeed, player.Partition.FastSpeed) >= fastMps)
-            return true;
-        if (rides.Count == 0)
-            return false;
-        IEnumerable<double[]> spheres = player.Partition.MemberSpheres is { Length: > 0 } members
-            ? members
-            :
-            [
-                [
-                    player.Partition.Sphere.X,
-                    player.Partition.Sphere.Y,
-                    player.Partition.Sphere.Z,
-                    0,
-                ],
-            ];
-        return spheres.Any(s =>
-            rides.Any(ride =>
-            {
-                double dx = s[0] - ride.X,
-                    dy = s[1] - ride.Y,
-                    dz = s[2] - ride.Z;
-                return Math.Sqrt(dx * dx + dy * dy + dz * dz) <= ride.Radius;
-            })
-        );
-    }
-
-    /// <summary>The nearest player and its gap to a sphere: centers apart minus both radii, by member when the
-    /// partition reports its members.</summary>
     /// <summary>SE-2913: the slowest closing speed time to contact counts with, in m/s (a player on foot or jetpack).</summary>
     internal const double UnitMinClosingSpeed = 10;
 
@@ -662,8 +621,7 @@ internal sealed partial class DirectGateway
             double gap = Nearest([player], x, y, z, radius, _ => true).Gap;
             if (gap >= maxGap)
                 continue;
-            double seconds =
-                Math.Max(0, gap) / Math.Max(UnitMinClosingSpeed, player.Partition.MaxMemberSpeed);
+            double seconds = Math.Max(0, gap) / Math.Max(UnitMinClosingSpeed, player.Speed);
             if (seconds < best.Seconds || (seconds == best.Seconds && gap < best.Gap))
                 best = (player, gap, seconds);
         }
@@ -683,29 +641,14 @@ internal sealed partial class DirectGateway
         double bestGap = double.MaxValue;
         foreach (PlayerPlace player in players.Where(which))
         {
-            IEnumerable<double[]> spheres = player.Partition.MemberSpheres
-                is { Length: > 0 } members
-                ? members
-                :
-                [
-                    [
-                        player.Partition.Sphere.X,
-                        player.Partition.Sphere.Y,
-                        player.Partition.Sphere.Z,
-                        player.Partition.Sphere.Radius,
-                    ],
-                ];
-            foreach (double[] s in spheres)
+            double dx = player.X - x,
+                dy = player.Y - y,
+                dz = player.Z - z;
+            double gap = Math.Sqrt(dx * dx + dy * dy + dz * dz) - radius;
+            if (gap < bestGap)
             {
-                double dx = s[0] - x,
-                    dy = s[1] - y,
-                    dz = s[2] - z;
-                double gap = Math.Sqrt(dx * dx + dy * dy + dz * dz) - s[3] - radius;
-                if (gap < bestGap)
-                {
-                    bestGap = gap;
-                    best = player;
-                }
+                bestGap = gap;
+                best = player;
             }
         }
         return (best, bestGap);
@@ -753,5 +696,5 @@ internal sealed record UnitSpread(
 )
 {
     internal double NearOf(DirectGateway.PlayerPlace player) =>
-        Math.Max(NearMeters, player.Partition.MaxMemberSpeed * NearSeconds);
+        Math.Max(NearMeters, player.Speed * NearSeconds);
 }

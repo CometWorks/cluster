@@ -115,7 +115,7 @@ internal static partial class GhostGrids
             return stream.Grant == grant && stream.Acked != null;
     }
 
-    /// <summary>A player in a seat of the unit: the relay does not move its input yet, so the flip waits.</summary>
+    /// <summary>A player in a seat of the unit (placement's report). The flip no longer waits for it (SE-2861).</summary>
     private static bool Aboard(long unit) =>
         UnitGrids(unit)
             .Any(grid =>
@@ -193,9 +193,9 @@ internal static partial class GhostGrids
                     );
                     continue;
                 }
-                // SE-2939: a unit docked to another unit's grids, or with a new grid in it, waits for the unit pass,
-                // which gives the grant back and merges them.
-                if (Aboard(flip.Unit) || NeedsRegroup(flip.Unit))
+                // SE-2939: a unit with a new grid in it, or docked to another unit's grids, waits for the unit pass,
+                // which gives the grant back and merges them. A pilot aboard no longer holds the flip (SE-2940).
+                if (NeedsRegroup(flip.Unit))
                     continue;
                 flip.Attempt++;
                 flip.Announced = true;
@@ -372,6 +372,8 @@ internal static partial class GhostGrids
                 }
         StopShadow(flip.Unit);
         List<MyCubeGrid> grids = UnitGrids(flip.Unit);
+        // SE-2861: the bodies aboard go with the final state, and their clients follow once the target started.
+        CharacterUnits.AtStop(flip.Unit, flip.Target, flip.Grant, grids);
         // SE-2916: the grids stay as ghosts of the target, so this node's clients see no removal.
         if (KeepEntity)
             ToGhosts(flip.Target, grids, builders);

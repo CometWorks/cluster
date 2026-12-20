@@ -64,6 +64,21 @@ internal static partial class SelfTest
             );
         }
 
+        /// <summary>The clock moves on; the nodes still talking heartbeat (SE-2940).</summary>
+        public void Pass(TimeSpan by) =>
+            Elapse(
+                ref m_now,
+                by,
+                () =>
+                {
+                    foreach (NodeRegistration row in Nodes.Values)
+                        if (!m_silent.Contains(row.Node))
+                            Registry.Heartbeat(row.Node, row.Epoch, []);
+                }
+            );
+
+        public long NowMs => m_now.ToUnixTimeMilliseconds();
+
         /// <summary>A Gateway restart: the rows come back from the store.</summary>
         public void Reopen()
         {
