@@ -259,10 +259,27 @@ internal sealed partial class GatewayRegistry
 internal sealed partial class GatewayRegistry
 {
     /// <summary>SE-2941: every unit with where it is: an online one where its owner last reported it (the newest report,
-    /// however old: its grids may be there still), else its parked sphere; an offline one at its parked sphere.</summary>
+    /// however old: its grids may be there still), else its parked sphere; an offline one at its parked sphere. The
+    /// sphere grows by <c>unit.looseMeters</c> (1000 m): the floating objects and bags a unit adopts ride with it that far
+    /// outside its grids (SE-2939).</summary>
     public VoxelResetOccupancy.UnitOccupant[] UnitOccupants()
     {
         lock (_lock)
+        {
+            double loose =
+                _state.HandoverConfig.TryGetValue("unit.looseMeters", out string? value)
+                && double.TryParse(
+                    value,
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out double parsed
+                )
+                    ? parsed
+                    : 1000;
+            double[]? Grown(double[]? sphere) =>
+                sphere is { Length: >= 4 }
+                    ? [sphere[0], sphere[1], sphere[2], sphere[3] + loose]
+                    : sphere;
             return
             [
                 .. _state.Units.Values.Select(row =>
@@ -271,7 +288,7 @@ internal sealed partial class GatewayRegistry
                             row.Unit,
                             null,
                             true,
-                            row.Sphere,
+                            Grown(row.Sphere),
                             false
                         )
                     : _unitPlaces.TryGetValue(row.Unit, out var place)
@@ -279,17 +296,23 @@ internal sealed partial class GatewayRegistry
                             row.Unit,
                             row.Owner.Node,
                             false,
-                            [place.Place.X, place.Place.Y, place.Place.Z, place.Place.Radius],
+                            Grown([
+                                place.Place.X,
+                                place.Place.Y,
+                                place.Place.Z,
+                                place.Place.Radius,
+                            ]),
                             place.Place.Fast
                         )
                     : new VoxelResetOccupancy.UnitOccupant(
                         row.Unit,
                         row.Owner.Node,
                         false,
-                        row.Sphere,
+                        Grown(row.Sphere),
                         false
                     )
                 ),
             ];
+        }
     }
 }

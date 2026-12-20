@@ -288,7 +288,7 @@ The services that learned about grids from partitions and offline partitions see
   shadow got, and the old owner writes its offers back into the block and lets them go.
 - Ship storage refuses to store a ghost or shadow, and its sweep of stored ships leaves copies to the unit's owner.
 - Voxel reset and `partitionAt`. Units are occupants: an online unit at its owner's newest reported place, an offline
-  one at its parked sphere. A unit with no known place makes the occupancy incomplete, so the reset waits. `partitionAt`
+  one at its parked sphere, each grown by `unit.looseMeters` for the floating objects and bags the unit adopts. A unit with no known place makes the occupancy incomplete, so the reset waits. `partitionAt`
   answers a position in an online unit with its owner node and no partition.
 - Cleaners. The wreckage cleaner, the bot ship cleaner, the unvisited NPC sweeper and the drop container removal act on
   a group only when one holder owns it here. A unit this node simulates, outside a flip, is such a holder
