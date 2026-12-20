@@ -187,6 +187,7 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             EnsurePersistenceHealthy();
+            RefusePartitionsOff($"offline partition {request.Partition} from {request.Node}");
             if (
                 _state.OfflinePartitions.TryGetValue(
                     request.Partition,
@@ -390,6 +391,7 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
         {
+            RefusePartitionsOff($"load of offline partition {partition} ({reason})");
             if (!_state.OfflinePartitions.TryGetValue(partition, out OfflinePartition? row))
                 return "not-offline";
             if (

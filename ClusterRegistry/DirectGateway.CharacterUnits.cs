@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -131,40 +132,7 @@ internal sealed partial class DirectGateway
                 await Task.Delay(50);
             }
             startedMs = watch.ElapsedMilliseconds;
-            NodeRegistration source = ControlNode(registry, follow.Source);
-            NodeRegistration target = ControlNode(registry, follow.Target);
-            _clients.TryGetValue(follow.Client, out ClientSession? session);
-            if (session?.Client == null)
-                session = null;
-            JsonElement released = await PostNode(
-                source,
-                $"character-release?client={follow.Client}&online={(session != null ? "true" : "false")}",
-                null
-            );
-            string? state =
-                released.TryGetProperty("state", out JsonElement s)
-                && s.ValueKind == JsonValueKind.String
-                    ? s.GetString()
-                    : null;
-            if (
-                released.TryGetProperty("body", out JsonElement body)
-                && body.ValueKind == JsonValueKind.String
-            )
-                await PostNode(
-                    target,
-                    $"character-arrive?client={follow.Client}",
-                    body.GetString()
-                );
-            if (session != null && state != null)
-            {
-                state = (await PostNode(target, $"character-bind?client={follow.Client}", state))
-                    .GetProperty("state")
-                    .GetString()!;
-                await MoveSessionToBody(session, target, state);
-                switchedMs = watch.ElapsedMilliseconds;
-            }
-            await PostNode(source, $"character-drop?client={follow.Client}", null);
-            outcome = session != null && state != null ? "switched" : "moved";
+            (outcome, switchedMs) = await CarryBody(follow, watch, null);
             Interlocked.Increment(ref _characterFollowsDone);
         }
         catch (Exception failure)
@@ -202,6 +170,54 @@ internal sealed partial class DirectGateway
                 $"character_follow client={follow.Client} unit={follow.Unit} {follow.Source}->{follow.Target} outcome={outcome} startedMs={startedMs} switchedMs={switchedMs} totalMs={watch.ElapsedMilliseconds}"
             );
         }
+    }
+
+    /// <summary>The steps of a follow once the body may go (SE-2940), shared by the flip's follow and SE-2943's send of a
+    /// body alone: the source lets the client go and hands over a standing body, the target takes the body and binds the
+    /// client's view, the session switches, the source drops what it kept. <paramref name="arrived"/>, when given, turns
+    /// true once the target holds the body. Answers the outcome and when the session switched.</summary>
+    private async Task<(string Outcome, long SwitchedMs)> CarryBody(
+        CharacterFollow follow,
+        Stopwatch watch,
+        StrongBox<bool>? arrived
+    )
+    {
+        GatewayRegistry registry = _registry!;
+        long switchedMs = -1;
+        NodeRegistration source = ControlNode(registry, follow.Source);
+        NodeRegistration target = ControlNode(registry, follow.Target);
+        _clients.TryGetValue(follow.Client, out ClientSession? session);
+        if (session?.Client == null)
+            session = null;
+        JsonElement released = await PostNode(
+            source,
+            $"character-release?client={follow.Client}&online={(session != null ? "true" : "false")}",
+            null
+        );
+        string? state =
+            released.TryGetProperty("state", out JsonElement s)
+            && s.ValueKind == JsonValueKind.String
+                ? s.GetString()
+                : null;
+        if (
+            released.TryGetProperty("body", out JsonElement body)
+            && body.ValueKind == JsonValueKind.String
+        )
+        {
+            await PostNode(target, $"character-arrive?client={follow.Client}", body.GetString());
+            if (arrived != null)
+                arrived.Value = true;
+        }
+        if (session != null && state != null)
+        {
+            state = (await PostNode(target, $"character-bind?client={follow.Client}", state))
+                .GetProperty("state")
+                .GetString()!;
+            await MoveSessionToBody(session, target, state);
+            switchedMs = watch.ElapsedMilliseconds;
+        }
+        await PostNode(source, $"character-drop?client={follow.Client}", null);
+        return (session != null && state != null ? "switched" : "moved", switchedMs);
     }
 
     /// <summary>Switches the session to the node that holds its body now and has that node adopt the client with the
