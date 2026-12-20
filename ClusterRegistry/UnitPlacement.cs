@@ -35,11 +35,14 @@ internal sealed partial class DirectGateway
     /// <summary>One decision per unit this often at most: a flip or a load takes a few seconds to show in the reports.</summary>
     private static readonly TimeSpan UnitDecisionSpacing = TimeSpan.FromSeconds(10);
 
+    // On unless set to false: the handover config holds only the keys set at runtime, not ClusterConfig's defaults.
     private bool UnitSpreadOn =>
         _registry != null
-        && _registry.HandoverConfig().Values.TryGetValue("unit.spread", out string? value)
-        && bool.TryParse(value, out bool on)
-        && on;
+        && (
+            !_registry.HandoverConfig().Values.TryGetValue("unit.spread", out string? value)
+            || !bool.TryParse(value, out bool on)
+            || on
+        );
 
     /// <summary>SE-2913: units per node this pass (simulated plus granted to it), for the spread's least-loaded pick.</summary>
     private readonly Dictionary<string, int> _spreadUnits = [];
