@@ -161,6 +161,7 @@ def registry_counts(registry) -> dict:
             "clientPartitions": len(state("ClientPartitions") or {}),
             "manifest": len((state("CleanShutdown") or {}).get("Manifest") or []),
             "unitRiders": count("UnitRiders"),
+            "characterHomes": len(state("CharacterHomes") or {}),
         }
     finally:
         db.close()
@@ -186,11 +187,13 @@ def add_homes(registry, homes: dict[int, tuple[int, int]], homeless: list[int]) 
     try:
         found = db.execute("select v from state where k='CharacterHomes'").fetchone()
         rows = json.loads(found[0]) if found else {}
+        # A home names the partition its body was in; the conversion removes that partition.
+        partition = int(db.execute("select k from Partitions limit 1").fetchone()[0])
         for steam, (who, entity) in homes.items():
             rows[str(steam)] = {
                 "Identity": who,
                 "Entity": entity,
-                "Partition": 0,
+                "Partition": partition,
                 "Node": "",
                 "Updated": "2026-12-20T00:00:00+00:00",
             }
@@ -427,7 +430,8 @@ def scenario(bench) -> None:
     )
     after = registry_counts(registry)
     bench.check(
-        "unit format 2, and no partition row, save, offline row, client route or manifest entry left; the far bag's"
+        "unit format 2, and no partition row, save, offline row, client route, character home or manifest entry left;"
+        " the far bag's"
         " unit has its far riders",
         after["unitFormat"] == 2
         and after["archivedSaves"] > 0
@@ -440,6 +444,7 @@ def scenario(bench) -> None:
                 "offlinePartitions",
                 "clientPartitions",
                 "manifest",
+                "characterHomes",
             )
         ),
         json.dumps(after),
@@ -501,6 +506,28 @@ def scenario(bench) -> None:
         and str(values.get("unit.placement", "")).lower() == "true",
         json.dumps(values)[:400],
     )
+    every = bench.cluster.get("/registry/units")
+    named = {
+        r["Unit"]: [p.get("PartitionId") for p in json.loads(r["RespawnPoints"])]
+        for r in every
+        if r.get("RespawnPoints")
+    }
+    bench.check(
+        "no unit's respawn point names a partition: each names its unit",
+        all(all(p == unit for p in points) for unit, points in named.items()),
+        json.dumps(named)[:400],
+    )
+    # The client whose body no save holds had a home in a partition the conversion removed: its join must not go
+    # looking for that partition. With no row and no home there is no route, and the join takes the default backend.
+    try:
+        route = bench.cluster.get("/registry/client-routes?client=76561190000029446")
+    except Exception as failure:
+        route = {"error": str(failure)[:200]}
+    bench.check(
+        "a client whose home named a removed partition gets no route from it",
+        "error" in route,
+        json.dumps(route),
+    )
     rows = {grid: row(bench, grid) for grid in (rotor, plain, lounge, old, held)}
     bench.check(
         "every station, the lounge and the held unit are offline unit rows with their box, grid boxes and rest flag",
@@ -553,7 +580,9 @@ def scenario(bench) -> None:
         "the station runs on node-2",
     )
     bench.check("simulated again", later > resumed, f"{resumed} -> {later}")
-    # SE-2943: a node refuses a partition with partitions off; the world's leftover catalog seed is skipped.
+    # SE-2943: a node refuses a partition with partitions off; the world's leftover catalog seed is skipped. And no
+    # join goes looking for a partition a character home named.
+    stale = ("PARTITIONS OFF", "character home partition", "is routed to client")
     refused = {
         path.name: n
         for path in sorted(
@@ -562,10 +591,10 @@ def scenario(bench) -> None:
                 *bench.run_root.glob("node-*-data/SpaceEngineersDedicated_*.log"),
             ]
         )
-        if (n := path.read_text(errors="replace").count("PARTITIONS OFF"))
+        if (n := sum(path.read_text(errors="replace").count(x) for x in stale))
     }
     bench.check(
-        "no PARTITIONS OFF line in the Gateway's or any node's log",
+        "no PARTITIONS OFF, stale home partition or route pin line in the Gateway's or any node's log",
         not refused,
         json.dumps(refused),
     )

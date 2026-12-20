@@ -234,16 +234,25 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>SE-2911: a converted unit's respawn points: the grid half's, each replaced by the point its offline
     /// partition captured when there is one (that one knows power and oxygen).</summary>
-    private static string? UnitPoints(string? converted, Dictionary<long, JsonNode> captured)
+    private static string? UnitPoints(
+        long unit,
+        string? converted,
+        Dictionary<long, JsonNode> captured
+    )
     {
         if (converted is not { Length: > 2 } || JsonNode.Parse(converted) is not JsonArray points)
             return null;
         return new JsonArray([
             .. points.Select(point =>
-                (
+            {
+                JsonNode? copy = (
                     captured.TryGetValue(RespawnEntityOf(point), out var known) ? known : point
-                )?.DeepClone()
-            ),
+                )?.DeepClone();
+                // A captured point names its old partition; a unit's points name the unit, as UnitRespawns serves them.
+                if (copy is JsonObject fields)
+                    fields["PartitionId"] = unit;
+                return copy;
+            }),
         ]).ToJsonString();
     }
 
@@ -404,7 +413,7 @@ internal sealed partial class GatewayRegistry
                 GridBoxes = unit.GridBoxes,
                 AtRest = unit.AtRest,
                 Static = unit.Static,
-                RespawnPoints = UnitPoints(unit.Respawns, captured),
+                RespawnPoints = UnitPoints(unit.Unit, unit.Respawns, captured),
             };
             // A unit's resume credits the offline interval from the profiles of an offline save (SE-2880).
             state.UnitSaves[unit.Unit] = new UnitSave
@@ -468,6 +477,11 @@ internal sealed partial class GatewayRegistry
                 ),
         ];
         (int rows, int clients, int unclaimed) = KeepCharacters(state, characters);
+        // The character homes name the partitions bodies were in. Those are gone, and a home left behind routes its
+        // client's join to a partition no one owns (the Gateway's "home partition ... not known to the registry") and
+        // pins it as client-bearing. The character unit rows took over what the homes knew.
+        int homes = state.CharacterHomes.Count;
+        state.CharacterHomes.Clear();
         int parked = ParkOwnedUnits(state);
         int boxed = state.Units.Values.Count(row => row.GridBoxes is { Length: > 0 });
         (int partitions, int archived) = RetireAllPartitions(store, state);
@@ -483,7 +497,7 @@ internal sealed partial class GatewayRegistry
         Console.WriteLine(
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
                 + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, {parked} owned units parked, {boxed}/{state.Units.Count} units with grid boxes, "
-                + $"{characters.Length} bodies, {rows} character rows of {clients} clients ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no client names), {partitions} partition rows removed, "
+                + $"{characters.Length} bodies, {rows} character rows of {clients} clients ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no client names), {homes} character homes cleared, {partitions} partition rows removed, "
                 + $"{archived} partition saves archived, unit.placement on, partitions.enabled false"
         );
         return 0;

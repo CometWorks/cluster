@@ -539,7 +539,9 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   parked body, or the player respawns). Then it removes every partition: the rows go, every catalogued partition save
   moves to the archive with a stamp (as retention archives a retired partition's; the files stay), and the offline
   rows, the client routes and the shutdown manifests' entries are cleared, so the next start is warm with no partition
-  to load. It turns `unit.placement` on and `partitions.enabled` off (see "Units only"), and stamps the registry unit
+  to load. The character homes go too: each names the partition its body was in, and a home left behind sent its
+  client's join looking for a partition no one owns. A unit's respawn points name the unit, not the partition they
+  were captured in. It turns `unit.placement` on and `partitions.enabled` off (see "Units only"), and stamps the registry unit
   format 2. The world folder's `catalog-seed.json` stays: the converter only sees the Registry and the saves, and a
   node with partitions off skips the seed. A registry in a newer format than the
   build knows is refused at start, and a format 2 one isn't converted again.
