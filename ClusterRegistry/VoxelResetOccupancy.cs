@@ -5,7 +5,7 @@ namespace ClusterRegistry;
 /// <summary>
 /// SE-1595: everything the World Authority's voxel reset must keep away from, as [x,y,z,r] member spheres: the
 /// members of every partition in the last complete report pass of the serving nodes, plus the members of every
-/// offline partition.
+/// offline partition. SE-2941: and every unit, online where its owner last reported it, offline at its parked sphere.
 /// <para>
 /// SE-1706: a live partition the pass does not list is judged by the member spheres it was last seen with
 /// (<see cref="Memory"/>), since its saved content may come back there. One its owner left out of a complete report
@@ -157,6 +157,19 @@ internal sealed record VoxelResetOccupancy(
             memory.LastSpheres[row.Partition] = rows;
             memory.UnlistedSince.Remove(row.Partition);
         }
+        // SE-2941: a unit's grids are in no partition. One whose position is unknown (made, and its owner hasn't reported
+        // yet) leaves the answer incomplete, as a partition without one does.
+        var unplaced = new List<long>();
+        foreach (UnitOccupant unit in units)
+        {
+            if (unit.Sphere is not [_, _, _, _] sphere)
+            {
+                unplaced.Add(unit.Unit);
+                continue;
+            }
+            spheres.Add(sphere);
+            occupants.Add(new(0, unit.Node, unit.Offline, [sphere], null, unit.Fast, unit.Unit));
+        }
         HashSet<string> reporters = [.. reports.Reports.Select(x => x.Node)];
         HashSet<ulong> alive = [.. known];
         var missing = new List<ulong>();
@@ -202,20 +215,22 @@ internal sealed record VoxelResetOccupancy(
         foreach (ulong gone in memory.UnlistedSince.Keys.Where(x => !alive.Contains(x)).ToArray())
             memory.UnlistedSince.Remove(gone);
         double age = Math.Round(Math.Max(0, (now - reports.At).TotalSeconds), 1);
-        return missing.Count == 0
+        string? reason =
+            missing.Count == 0
+                ? null
+                : $"partitions without a known position: {string.Join(",", missing.Take(4))}"
+                    + (missing.Count > 4 ? $" (+{missing.Count - 4})" : "");
+        if (unplaced.Count > 0)
+            reason =
+                (reason == null ? "" : reason + "; ")
+                + $"units without a known position: {string.Join(",", unplaced.Take(4))}"
+                + (unplaced.Count > 4 ? $" (+{unplaced.Count - 4})" : "");
+        return reason == null
             ? new(true, null, age, spheres.ToArray(), remembered, memberless)
             {
                 Occupants = [.. occupants],
             }
-            : new(
-                false,
-                $"partitions without a known position: {string.Join(",", missing.Take(4))}"
-                    + (missing.Count > 4 ? $" (+{missing.Count - 4})" : ""),
-                age,
-                spheres.ToArray(),
-                remembered,
-                memberless
-            )
+            : new(false, reason, age, spheres.ToArray(), remembered, memberless)
             {
                 Occupants = [.. occupants],
             };
