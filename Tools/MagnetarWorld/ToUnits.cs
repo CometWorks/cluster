@@ -424,10 +424,11 @@ internal static class ToUnits
                             ),
                         // SE-2911: the respawn screen lists the unit's medical rooms while it is offline.
                         respawns = unit.Existing ? null : RespawnPoints(unit.Grids, unit.Partition),
-                        // SE-2943: the union of the grids' world boxes, meters (min x, y, z, max x, y, z), and whether
-                        // every grid was saved at rest.
+                        // SE-2943's UnitRow Box, AtRest and Static: the union of the grids' world boxes, meters (min x,
+                        // y, z, max x, y, z), whether every grid was saved at rest, whether any grid is static.
                         box = UnitBox(unit.Grids),
-                        rest = unit.Grids.All(grid => AtRest(grid, plan)),
+                        atRest = unit.Grids.All(grid => AtRest(grid, plan)),
+                        @static = unit.Grids.Any(grid => grid.IsStatic),
                         // SE-2939's UnitRegroupPlanner.FarRiders: a decimeter, sorted.
                         riders = unit
                             .Riders.Select(p =>
