@@ -868,24 +868,24 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>
-    /// SE-2943: the node a lost owner's unit goes to. The unit stays in its region while the region has a live node, so
-    /// its players stay near it: the owner before the last flip first (decision 2), then the region's other nodes. The
-    /// owner before the flip qualifies only as a regular Active node at the same epoch that is not retiring (NodeLifecycle
-    /// U-F2: a Closed one is draining, and may have reported Empty already). Among the others, a node on a host that
-    /// holds a copy of the unit's current save (it loads from a local file), then one on the lost owner's host, then the
-    /// fewest units. A region with no live node left (its host was lost) hands its units to
-    /// the rest of the cluster by the same order. Hot spares and retiring nodes are passed over while another node will
-    /// do. Caller holds _lock.
+    /// SE-2943: the node a lost owner's unit goes to. The owner before the last flip first, whatever its region
+    /// (decision 2): it may still hold the stopped copy of the flip's final state, while the auto-save can be older
+    /// than the flip (GhostFlip's AnyNodeOnLoss: a cross-region flip whose target is lost before the final save is
+    /// written rolled back to it). It qualifies only as a regular Active node at the same epoch that is not retiring
+    /// (NodeLifecycle U-F2: a Closed one is draining, and may have reported Empty already). Then the unit stays in its
+    /// region while the region has a live node, so its players stay near it. Among those, a node on a host that holds a
+    /// copy of the unit's current save (it loads from a local file), then one on the lost owner's host, then the fewest
+    /// units. A region with no live node left (its host was lost) hands its units to the rest of the cluster by the
+    /// same order. Hot spares and retiring nodes are passed over while another node will do. Caller holds _lock.
     /// </summary>
     private UnitNode? ReassignTarget(UnitRow row)
     {
-        string? region = UnitNodeRegion(row.Owner.Node);
         if (
             LiveUnitNode(row.Previous.Node) == row.Previous
             && !_state.Scale.Retiring.Contains(row.Previous.Node)
-            && UnitNodeRegion(row.Previous.Node) == region
         )
             return row.Previous;
+        string? region = UnitNodeRegion(row.Owner.Node);
         UnitSave? save = _state.UnitSaves.GetValueOrDefault(row.Unit);
         string? ownerHost = HostOfNode(row.Owner.Node);
         var counts = _state

@@ -287,17 +287,17 @@ grant is given back) and `kill-presync`; finding 5 is `two-flips` with the Regis
 
 Findings 5 and 6 refine decisions 1 to 3 and were not asked separately.
 
-**SE-2943, the region preference (not modeled separately).** `ReassignTarget` now takes the previous
-owner only when it is not lost and in the lost owner's region, then the region's other nodes, then
-the rest of the cluster. `RegReassign` picks among the previous owner and every other node already,
-so the model needs no change: a pick that passes over a live previous owner is `AnyNodeOnLoss`. That
-run violates S4 with `SaveAtStop` on. A flip across regions whose target is lost before the source's
-final-state save is written restarts the unit in the target's region from an auto-save from before
-the flip, while the source in the other region still holds the final state. Decision 2 holds only
-when the previous owner comes first whatever its region; the region order is safe for the other
-candidates. Checked against the code on 2026-12-20, `UnitOwnership.ReassignTarget`. The same method
-also takes a Closed previous owner, since `UnitNodeLost` is false for Closed; see
-[NodeLifecycle U-F2](../NodeLifecycle/README.md#unit-mode-se-2943).
+**SE-2943, the region preference (not modeled separately).** `RegReassign` picks among the previous
+owner and every other node already, so the model needs no change: a pick that passes over a live
+previous owner is `AnyNodeOnLoss`. That run violates S4 with `SaveAtStop` on. A flip across regions
+whose target is lost before the source's final-state save is written restarts the unit in the
+target's region from an auto-save from before the flip, while the source in the other region still
+holds the final state. Decision 2 holds only when the previous owner comes first whatever its
+region; the region order is safe for the other candidates. The first region rule took the previous
+owner only within the lost owner's region, which is that run. `UnitOwnership.ReassignTarget` now
+takes the previous owner first whatever its region, and only while it is Active at the same epoch
+and not retiring ([NodeLifecycle U-F2](../NodeLifecycle/README.md#unit-mode-se-2943)), then the
+region's nodes, then the rest of the cluster. Self-test `unit-control-reassign`.
 
 ## UnitLifecycle
 

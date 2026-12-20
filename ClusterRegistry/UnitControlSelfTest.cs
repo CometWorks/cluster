@@ -111,8 +111,9 @@ internal static partial class SelfTest
         UnitControlAssert(registry.PartitionsOffErrors == 6, "on again: a claim is no error");
     }
 
-    /// <summary>A lost owner's unit stays in its region: the previous owner only when it is in that region, then the
-    /// region's nodes, those on a host holding a copy of the current save first.</summary>
+    /// <summary>A lost owner's unit goes back to the owner before its last flip whatever its region (it may hold the
+    /// flip's final state, GhostFlip AnyNodeOnLoss), else stays in its region: the region's nodes, those on a host holding
+    /// a copy of the current save first.</summary>
     private static void TestUnitControlReassign()
     {
         string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
@@ -173,6 +174,9 @@ internal static partial class SelfTest
                 [new UnitReport(Moved, "sim", grant)]
             );
             UnitControlAssert(registry.UnitOwner(Moved)?.Owner.Node == "us-a", "flipped to us-a");
+            // A unit made on us-a, with no owner before it.
+            const long Local = 7104;
+            registry.CreateUnit(Local, "us-a");
             // A unit on eu-b whose current save has a copy on eu-c's host only.
             const long Copied = 7102;
             registry.CreateUnit(Copied, "eu-b");
@@ -184,9 +188,14 @@ internal static partial class SelfTest
             );
             Lose("us-a");
             UnitControlAssert(
-                registry.UnitOwner(Moved)?.Owner.Node == "us-b",
-                "the unit stays in its region (us-b), not back to eu-a: "
+                registry.UnitOwner(Moved)?.Owner.Node == "eu-a",
+                "the flipped unit goes back to its previous owner eu-a, across regions: "
                     + registry.UnitOwner(Moved)?.Owner.Node
+            );
+            UnitControlAssert(
+                registry.UnitOwner(Local)?.Owner.Node == "us-b",
+                "a unit without a previous owner stays in its region (us-b): "
+                    + registry.UnitOwner(Local)?.Owner.Node
             );
             Lose("eu-b");
             UnitControlAssert(
@@ -197,7 +206,7 @@ internal static partial class SelfTest
             // The last node of the us region goes: its units leave the region.
             Lose("us-b");
             UnitControlAssert(
-                registry.UnitOwner(Moved)?.Owner.Node.StartsWith("eu", StringComparison.Ordinal)
+                registry.UnitOwner(Local)?.Owner.Node.StartsWith("eu", StringComparison.Ordinal)
                     == true,
                 "a region with no live node hands its unit to another region"
             );

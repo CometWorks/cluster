@@ -655,16 +655,19 @@ retiring or held node, in a flip, unloading or offline. Bots don't count. It pau
 
 ### Node loss and link loss
 
-A lost owner's unit goes back to its previous owner when that node is live and in the same region. Otherwise the
-Registry picks an Active regular node, in this order: same region as the lost owner, neither spare nor retiring, its
-host holds a copy of the unit's current save (`UnitCopies`), same host as the lost owner, fewest units, name. A region
-whose last node is gone hands its units to another region.
+A lost owner's unit goes back to its previous owner, the owner before its last flip, whatever its region, as long as
+that node is Active at the same epoch and not retiring. It may still hold the flip's final state, while the auto-save
+can be older than the flip; a flip across regions whose target is lost before the final save is written would
+otherwise restart the unit from that older save (GhostFlip `AnyNodeOnLoss`). A Closed previous owner is draining and
+is passed over (NodeLifecycle U-F2). Otherwise the Registry picks an Active regular node, in this order: same region as
+the lost owner, neither spare nor retiring, its host holds a copy of the unit's current save (`UnitCopies`), same host
+as the lost owner, fewest units, name. A region whose last node is gone hands its units to another region.
 
 While a region's link is down its nodes keep their leases for the hold window (`LinkLossHeld`), and `ReconcileUnits`
 leaves their units alone. The Registry refuses grants into or out of a held node and loads onto one, and placement
 leaves its units be. Once the window runs out the node is Dead, and its units are reassigned from their saves as above.
-Self-tests: `unit-control-switch`, `unit-control-reassign`, `unit-control-link-hold`, `unit-control-drain`,
-`unit-control-region`, `unit-save-link-loss`.
+Self-tests: `unit-control-switch`, `unit-control-reassign`, `unit-control-closed-previous`, `unit-control-link-hold`,
+`unit-control-drain`, `unit-control-region`, `unit-save-link-loss`.
 
 ## Configuration
 
