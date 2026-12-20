@@ -59,4 +59,48 @@ internal static partial class SelfTest
             "partitionAt finds an offline unit"
         );
     }
+
+    /// <summary>Only the owner sets a unit's ledger, it outlasts a restart, the World Authority reads it once the unit is
+    /// offline and not before, and it goes with the unit row.</summary>
+    private static void TestUnitLedgers()
+    {
+        using var bed = new UnitBed();
+        var report = new UnitLedgerReport(
+            TestUnit,
+            """[{"i":5,"p":100,"b":4}]""",
+            """[{"i":11,"o":5,"b":5}]""",
+            "[]",
+            [
+                [1, 2, 3, 4],
+                [1, 2],
+            ]
+        );
+        UnitAssert(!bed.Registry.ReportUnitLedger("two", report), "only the owner reports");
+        UnitAssert(bed.Registry.ReportUnitLedger("one", report), "the owner reports");
+        UnitAssert(
+            !bed.Registry.ReportUnitLedger("one", report),
+            "the same report changes nothing"
+        );
+        UnitAssert(
+            bed.Registry.OfflineUnitLedgers().Length == 0,
+            "an online unit's ledger is its owner's to count"
+        );
+        bed.Reopen();
+        bed.Registry.UnloadUnit(TestUnit);
+        bed.Beat("one", UnitReportOf(UnitReport.Sim, 1, handled: 1));
+        SaveTestUnit(bed, "one", 100);
+        bed.Beat("one", Offer(1, 1, 100));
+        UnitAssert(bed.Row.Offline, "the unit is offline");
+        UnitAssert(
+            bed.Registry.OfflineUnitLedgers() is [var offline]
+                && offline.Usage == report.Usage
+                && offline.SafeZones == report.SafeZones
+                && offline.Spheres is [[1, 2, 3, 4]],
+            "an offline unit's ledger outlasts a restart, malformed spheres dropped"
+        );
+        UnitAssert(
+            !bed.Registry.ReportUnitLedger("one", report with { Usage = "[]" }),
+            "nobody reports for an offline unit"
+        );
+    }
 }

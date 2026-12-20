@@ -8272,6 +8272,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && path.Equals("/registry/unit-ledgers", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                HandleUnitLedgers(context);
+                return;
+            }
+            if (
+                _registry != null
                 && path.StartsWith("/registry/units", StringComparison.OrdinalIgnoreCase)
             )
             {
