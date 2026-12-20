@@ -216,6 +216,7 @@ internal static partial class SelfTest
         ("managed-hot-spares", TestManagedHotSpares),
         ("managed-hung-node-kill", TestManagedHungNodeKill),
         ("managed-rotation", TestManagedRotation),
+        ("managed-rotation-region", TestManagedRotationRegion),
         ("managed-roll", TestManagedRoll),
         ("managed-standby", TestManagedStandby),
         ("wa-standby-newest-slot", TestStandbyNewestSlot),
