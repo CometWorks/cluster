@@ -424,6 +424,10 @@ internal static class ToUnits
                             ),
                         // SE-2911: the respawn screen lists the unit's medical rooms while it is offline.
                         respawns = unit.Existing ? null : RespawnPoints(unit.Grids, unit.Partition),
+                        // SE-2943: the union of the grids' world boxes, meters (min x, y, z, max x, y, z), and whether
+                        // every grid was saved at rest.
+                        box = UnitBox(unit.Grids),
+                        rest = unit.Grids.All(grid => AtRest(grid, plan)),
                         // SE-2939's UnitRegroupPlanner.FarRiders: a decimeter, sorted.
                         riders = unit
                             .Riders.Select(p =>
@@ -588,6 +592,22 @@ internal static class ToUnits
                 made++;
         }
         return (joins, made);
+    }
+
+    private static double[] UnitBox(MyObjectBuilder_CubeGrid[] grids)
+    {
+        BoundingBoxD box = grids
+            .Select(grid => WorldBox(grid, 0))
+            .Aggregate((a, b) => a.Include(ref b));
+        return
+        [
+            Math.Round(box.Min.X, 2),
+            Math.Round(box.Min.Y, 2),
+            Math.Round(box.Min.Z, 2),
+            Math.Round(box.Max.X, 2),
+            Math.Round(box.Max.Y, 2),
+            Math.Round(box.Max.Z, 2),
+        ];
     }
 
     private static bool AtRest(MyObjectBuilder_CubeGrid grid, Plan plan) =>
