@@ -41,8 +41,9 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    shadow); the same flips with ghost.keepEntity off, the behavior before, for comparison
   shadow-storm     SE-2906: six stations' shadows on node-2 turn back into ghosts at once, three times over, while
                    node-2 runs Havok penetration queries (FindFreePlace, shape probes) and projected-block placement
-                   checks next to them, one of whose models has a convex hull without vertices, as the crashed node's
-                   had; node-2 must live through it
+                   checks next to them. One model the checks use gets a single convex hull without vertices, as the
+                   crashed node's query had, and grids and asteroids sit at the broadphase corners. node-2 must live
+                   through it, and the hull must be left out of the checks (CLUSTER_EMPTY_HULL_FIX=0: queried)
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
                    unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
@@ -883,13 +884,31 @@ def case_shadow_storm(bench, case: Case) -> None:
         not hulls["empty"],
         json.dumps(hulls["empty"][:5]) + f" of {hulls['checkedBlocks']} blocks",
     )
-    # The crashed node's model held a convex hull without vertices: one more, on a model the placement checks use
+    # The crashed node's placement query held a single convex hull without vertices: give one model the placement
+    # checks use the same
     injected = node(bench, N2, "/model-shapes-inject", "POST")
     bench.record("shadow-storm-injected-hull", injected)
     stations = [case] + [
         Case(bench, f"{case.name}-{i}", case.index, offset=i * 60.0)
         for i in range(1, STORM_STATIONS)
     ]
+    # That hull's bounds are -inf, so the query's AABB is NaN, which Havok's broadphase turns into one of its corners
+    # (+-50 km). The crashed node's world had grids and voxels out there, clamped onto the broadphase faces; so does
+    # this one
+    for corner in (-60000.0, 60000.0):
+        node(
+            bench,
+            N2,
+            f"/shadow-test-spawn?x={corner}&y={corner}&z={corner}&owner=0&pb=0",
+            "POST",
+        )
+    for corner in (-49900.0, 49900.0):
+        node(
+            bench,
+            "wa-1",
+            f"/voxel-test-spawn-asteroid?x={corner}&y={corner}&z={corner}&radius=60",
+            "POST",
+        )
     # A real grid of node-2 next to them, for the projected-block placement checks (the crash's caller)
     local = node(
         bench, N2, f"/shadow-test-spawn?x={case.x - 120.0}&y=0&z=0&owner=0&pb=0", "POST"
@@ -934,6 +953,18 @@ def case_shadow_storm(bench, case: Case) -> None:
         after["queries"] > probe["queries"] + 1000 and after["placements"] > 0,
         json.dumps(after),
     )
+    if os.environ.get("CLUSTER_EMPTY_HULL_FIX") == "0":
+        case.check(
+            "with the fix off, Havok was queried with the empty hull",
+            after["hullQueries"] > 0 and after["injectedShapes"] == 1,
+            json.dumps(after),
+        )
+    else:
+        case.check(
+            "the empty hull was left out of the model's placement checks",
+            after["injectedShapes"] == 0,
+            json.dumps(after),
+        )
     for station_case in stations:
         case.check(
             f"{station_case.grid} is still simulated on node-1",

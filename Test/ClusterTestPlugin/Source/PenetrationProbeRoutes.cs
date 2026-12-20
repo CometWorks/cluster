@@ -1,8 +1,11 @@
 using System;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
+using HarmonyLib;
 using Havok;
 using Sandbox.Definitions;
+using Sandbox.Engine.Physics;
 using Sandbox.Game.Entities;
 using VRage.Game;
 using VRage.Game.ObjectBuilders.Definitions.SessionComponents;
@@ -30,6 +33,9 @@ internal static class PenetrationProbeRoutes
     private static long m_placeGrid;
     private static int m_placeIndex;
     private static long m_placements;
+    private static VRage.Game.Models.MyModel m_injected;
+    private static long m_hullQueries;
+    private static readonly System.Collections.Generic.List<HkBodyCollision> HullResults = new();
     private static MyCubeBlockDefinition[] m_modelBlocks;
     private static readonly Random Random = new(2906);
 
@@ -81,8 +87,8 @@ internal static class PenetrationProbeRoutes
         );
     }
 
-    /// <summary>Adds a convex hull without vertices to the collision shapes of the first small-grid block whose
-    /// placement check uses them, as the crashed node had (SE-2906).</summary>
+    /// <summary>Replaces the collision shapes of the first large-grid block (the size of the probe's grid) whose
+    /// placement check uses them with one convex hull without vertices, as the crashed node's query had (SE-2906).</summary>
     private static object InjectEmptyHull()
     {
         MyCubeBlockDefinition definition = MyDefinitionManager
@@ -91,7 +97,7 @@ internal static class PenetrationProbeRoutes
             .First(d =>
                 d.UseModelIntersection
                 && d.Public
-                && d.CubeSize == MyCubeSize.Small
+                && d.CubeSize == MyCubeSize.Large
                 && VRage.Game.Models.MyModels.GetModelOnlyData(d.Model)?.HavokCollisionShapes
                     != null
             );
@@ -99,16 +105,35 @@ internal static class PenetrationProbeRoutes
             definition.Model
         );
         HkShape empty = new HkConvexVerticesShape(Array.Empty<Vector3>(), 0, false, 0.05f);
-        model.HavokCollisionShapes = model.HavokCollisionShapes.Append(empty).ToArray();
-        Plugin.Log($"SE-2906: an empty hull added to {definition.Model} ({definition.Id})");
+        // The crashed node's hull (from its core dump): hkpConvexVerticesShape, no vertices, no planes, AABB center 0
+        // and half extents -inf at +0x30, which made the query's list shape AABB NaN. A hull built from no points
+        // here may get other bounds, so it is given the crashed one's.
+        IntPtr native = (IntPtr)
+            AccessTools.PropertyGetter(typeof(HkShape), "NativeObject").Invoke(empty, null);
+        string before = NativeHex(native);
+        for (int offset = 0x30; offset < 0x40; offset += 4)
+            Marshal.WriteInt32(native, offset, unchecked((int)0xff800000));
+        model.HavokCollisionShapes = new[] { empty };
+        m_injected = model;
+        Plugin.Log(
+            $"SE-2906: {definition.Model} now has a single convex hull without vertices ({definition.Id})"
+        );
         return new
         {
             block = definition.Id.ToString(),
             model = definition.Model,
             vertices = ((HkConvexVerticesShape)empty).VertexCount,
             shapes = model.HavokCollisionShapes.Length,
+            nativeBefore = before,
+            nativeAfter = NativeHex(native),
         };
     }
+
+    private static string NativeHex(IntPtr native) =>
+        string.Join(
+            " ",
+            Enumerable.Range(0, 16).Select(i => Marshal.ReadInt64(native, i * 8).ToString("x16"))
+        );
 
     private static object EmptyHulls()
     {
@@ -154,6 +179,8 @@ internal static class PenetrationProbeRoutes
             hits = Interlocked.Read(ref m_hits),
             freePlaces = Interlocked.Read(ref m_freePlaces),
             placements = Interlocked.Read(ref m_placements),
+            hullQueries = Interlocked.Read(ref m_hullQueries),
+            injectedShapes = m_injected == null ? -1 : m_injected.HavokCollisionShapes?.Length ?? 0,
         };
 
     /// <summary>Game thread, every frame.</summary>
@@ -198,7 +225,19 @@ internal static class PenetrationProbeRoutes
             Interlocked.Increment(ref m_freePlaces);
         }
         if (placeGrid != 0 && MyEntities.GetEntityById(placeGrid) is MyCubeGrid grid)
+        {
             TestPlacement(grid);
+            // The same Havok query as a model-intersection placement check, with the injected model's shapes
+            if (m_injected?.HavokCollisionShapes is { Length: > 0 } hulls)
+            {
+                var list = new HkListShape(hulls, hulls.Length, HkReferencePolicy.None);
+                Vector3D at = grid.PositionComp.WorldAABB.Center;
+                HullResults.Clear();
+                MyPhysics.GetPenetrationsShape(list.Base, ref at, ref rotation, HullResults, 7);
+                list.Base.RemoveReference();
+                Interlocked.Increment(ref m_hullQueries);
+            }
+        }
     }
 
     /// <summary>A projected block's placement check next to the grid, as a welder's or the shipyard's (SE-2906: the
