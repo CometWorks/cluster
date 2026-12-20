@@ -497,6 +497,7 @@ internal static partial class SelfTest
         ("unit-control-link-hold", TestUnitControlLinkHold),
         ("unit-control-drain", TestUnitControlDrain),
         ("unit-control-region", TestUnitControlRegion),
+        ("unit-rest-pair", TestUnitRestPair),
         ("character-units", TestCharacterUnits),
         ("character-saves", TestCharacterSaves),
         ("unit-offline-refused", TestUnitOfflineRefused),
