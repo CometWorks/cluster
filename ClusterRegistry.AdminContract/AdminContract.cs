@@ -373,7 +373,48 @@ public sealed record ClusterStatus(
     string[] ReasonCodes,
     DateTimeOffset ObservedAt,
     string? DeploymentRevision = null,
-    bool ManagedDeploymentReady = false
+    bool ManagedDeploymentReady = false,
+    // steamLogon=v1: the Gateway's Steam GameServer logon; null without a Steam frontend or while it is unknown.
+    SteamLogonStatus? SteamLogon = null
+);
+
+/// <summary>steamLogon=v1: how the Steam GameServer logged on.</summary>
+public enum SteamLogonMode
+{
+    /// <summary>A new SteamID every process.</summary>
+    Anonymous,
+
+    /// <summary>With a Steam game server login token (<c>CLUSTER_STEAM_LOGIN_TOKEN</c>): the SteamID stays.</summary>
+    Token,
+}
+
+/// <summary>steamLogon=v1: how far the Steam GameServer's logon got.</summary>
+public enum SteamLogonState
+{
+    /// <summary>Logging on: since the start, or again after a lost logon.</summary>
+    Connecting,
+    Connected,
+
+    /// <summary>The last attempt failed; <see cref="SteamLogonStatus.Retrying"/> says whether Steam tries again.</summary>
+    Failed,
+}
+
+/// <summary>
+/// steamLogon=v1, in <see cref="ClusterStatus.SteamLogon"/>: the Gateway's Steam GameServer logon. The token itself is
+/// never part of it. <c>LastResult</c> is the Steam EResult of the last failure or lost logon (kept after a later
+/// connect) and <c>LastResultName</c> its name without the <c>k_EResult</c> prefix (<c>GSLTDenied</c>,
+/// <c>InvalidParam</c>, ...; <c>EResult&lt;n&gt;</c> for one the Gateway does not name). <c>Retrying</c>: Steam keeps
+/// trying to log on by itself. <c>ServerSteamId</c>: the GameServer's SteamID while connected. <c>ChangedAt</c>: when
+/// <c>State</c> last changed. See Docs/Gateway/AdminAPI.md "Steam logon".
+/// </summary>
+public sealed record SteamLogonStatus(
+    SteamLogonMode Mode,
+    SteamLogonState State,
+    int? LastResult,
+    string? LastResultName,
+    bool Retrying,
+    ulong? ServerSteamId,
+    DateTimeOffset ChangedAt
 );
 
 /// <summary>
